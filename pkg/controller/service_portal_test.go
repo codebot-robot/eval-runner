@@ -261,24 +261,21 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 	})
 }
 
-func TestServicePortalOptions_RegistryServicePortalAddress(t *testing.T) {
+func TestServicePortalOptions_RegistryServicePortalHost(t *testing.T) {
 	testCases := []struct {
-		name        string
-		options     ServicePortalOptions
-		wantHost    string
-		wantAddress string
+		name     string
+		options  ServicePortalOptions
+		wantHost string
 	}{
 		{
-			name:        "disabled returns empty strings",
-			options:     ServicePortalOptions{RegistryServicePortalEnabled: false},
-			wantHost:    "",
-			wantAddress: "",
+			name:     "disabled returns empty string",
+			options:  ServicePortalOptions{RegistryServicePortalEnabled: false},
+			wantHost: "",
 		},
 		{
-			name:        "enabled with empty namespace uses default namespace",
-			options:     ServicePortalOptions{RegistryServicePortalEnabled: true},
-			wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
-			wantAddress: "registry-service-portal.eval-runner-service-portals.svc:5000",
+			name:     "enabled with empty namespace uses default namespace",
+			options:  ServicePortalOptions{RegistryServicePortalEnabled: true},
+			wantHost: "registry-service-portal.eval-runner-service-portals.svc",
 		},
 		{
 			name: "enabled with whitespace namespace uses default namespace",
@@ -286,8 +283,7 @@ func TestServicePortalOptions_RegistryServicePortalAddress(t *testing.T) {
 				RegistryServicePortalEnabled: true,
 				ServicePortalsNamespace:      "   ",
 			},
-			wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
-			wantAddress: "registry-service-portal.eval-runner-service-portals.svc:5000",
+			wantHost: "registry-service-portal.eval-runner-service-portals.svc",
 		},
 		{
 			name: "enabled with custom namespace trims whitespace",
@@ -295,8 +291,7 @@ func TestServicePortalOptions_RegistryServicePortalAddress(t *testing.T) {
 				RegistryServicePortalEnabled: true,
 				ServicePortalsNamespace:      " custom-service-portals ",
 			},
-			wantHost:    "registry-service-portal.custom-service-portals.svc",
-			wantAddress: "registry-service-portal.custom-service-portals.svc:5000",
+			wantHost: "registry-service-portal.custom-service-portals.svc",
 		},
 	}
 
@@ -305,17 +300,15 @@ func TestServicePortalOptions_RegistryServicePortalAddress(t *testing.T) {
 			if got := testCase.options.RegistryServicePortalHost(); got != testCase.wantHost {
 				t.Errorf("RegistryServicePortalHost() = %q, want %q", got, testCase.wantHost)
 			}
-			if got := testCase.options.RegistryServicePortalAddress(); got != testCase.wantAddress {
-				t.Errorf("RegistryServicePortalAddress() = %q, want %q", got, testCase.wantAddress)
-			}
 		})
 	}
 }
 
 func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 	const defaultRegistryHost = "registry-service-portal.eval-runner-service-portals.svc"
+	const defaultBackendURL = "http://registry-service-portal.eval-runner-service-portals.svc:5000"
 
-	t.Run("enabled with default namespace allows HTTP on port 5000 only", func(t *testing.T) {
+	t.Run("enabled with default namespace forwards HTTPS:443 to backend URL", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                 []string{"github.com", "*.googleapis.com"},
 			AllowedHTTPHosts:             []string{"deb.debian.org"},
@@ -326,32 +319,56 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			t.Fatalf("policy failed validation: %v", err)
 		}
 
-		registryRule := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000)
-		if registryRule == nil || registryRule.GetHttp() == nil {
-			t.Fatalf("expected HTTP rule matching %s:5000, got %v", defaultRegistryHost, registryRule)
+		registryRule := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 443)
+		if registryRule == nil || registryRule.GetHttps() == nil {
+			t.Fatalf("expected HTTPS rule matching %s:443, got %v", defaultRegistryHost, registryRule)
 		}
-		if gotPorts := registryRule.GetHttp().GetPorts().GetNumbers(); !reflect.DeepEqual(gotPorts, []int32{5000}) {
-			t.Fatalf("got ports %v, want [5000]", gotPorts)
+		if gotBackendURL := registryRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != defaultBackendURL {
+			t.Fatalf("got BackendUrl %q, want %q", gotBackendURL, defaultBackendURL)
 		}
-		if matchedPort80 := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 80); matchedPort80 != nil {
-			t.Fatalf("expected %s:80 not to match, got %v", defaultRegistryHost, matchedPort80)
-		}
-		if matchedHTTPS := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 5000); matchedHTTPS != nil {
-			t.Fatalf("expected HTTPS %s:5000 not to match, got %v", defaultRegistryHost, matchedHTTPS)
+		if matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000); matchedHTTP != nil {
+			t.Fatalf("expected HTTP %s:5000 not to match, got %v", defaultRegistryHost, matchedHTTP)
 		}
 	})
 
-	t.Run("enabled with empty allow lists still produces valid registry policy", func(t *testing.T) {
-		options := ServicePortalOptions{
-			RegistryServicePortalEnabled: true,
+	t.Run("enabled deduplicates registry host from AllowedHosts without validation ties", func(t *testing.T) {
+		testCases := []struct {
+			name         string
+			allowedHosts []string
+		}{
+			{
+				name:         "mixed with other allowed hosts",
+				allowedHosts: []string{"github.com", defaultRegistryHost, "*.googleapis.com"},
+			},
+			{
+				name:         "uppercase with trailing dot",
+				allowedHosts: []string{"github.com", "REGISTRY-SERVICE-PORTAL.EVAL-RUNNER-SERVICE-PORTALS.SVC."},
+			},
+			{
+				name:         "only host in AllowedHosts",
+				allowedHosts: []string{defaultRegistryHost},
+			},
+			{
+				name:         "empty AllowedHosts",
+				allowedHosts: nil,
+			},
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
-		if err := policy.Validate(); err != nil {
-			t.Fatalf("policy failed validation: %v", err)
-		}
-		registryRule := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000)
-		if registryRule == nil || registryRule.GetHttp() == nil {
-			t.Fatalf("expected HTTP rule matching %s:5000, got %v", defaultRegistryHost, registryRule)
+
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				options := ServicePortalOptions{
+					AllowedHosts:                 testCase.allowedHosts,
+					RegistryServicePortalEnabled: true,
+				}
+				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				if err := policy.Validate(); err != nil {
+					t.Fatalf("policy failed validation: %v", err)
+				}
+				registryRule := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 443)
+				if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != defaultBackendURL {
+					t.Fatalf("expected BackendUrl %q, got %v", defaultBackendURL, registryRule)
+				}
+			})
 		}
 	})
 
@@ -367,33 +384,20 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		}
 
 		wantHost := "registry-service-portal.custom-service-portals.svc"
-		registryRule := policy.Match(portalsv1.ProtocolHTTP, wantHost, 5000)
-		if registryRule == nil || registryRule.GetHttp() == nil {
-			t.Fatalf("expected HTTP rule matching %s:5000, got %v", wantHost, registryRule)
+		wantBackendURL := "http://registry-service-portal.custom-service-portals.svc:5000"
+		registryRule := policy.Match(portalsv1.ProtocolHTTPS, wantHost, 443)
+		if registryRule == nil || registryRule.GetHttps() == nil {
+			t.Fatalf("expected HTTPS rule matching %s:443, got %v", wantHost, registryRule)
 		}
-		if matchedDefault := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000); matchedDefault != nil {
+		if gotBackendURL := registryRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != wantBackendURL {
+			t.Fatalf("got BackendUrl %q, want %q", gotBackendURL, wantBackendURL)
+		}
+		if matchedDefault := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 443); matchedDefault != nil {
 			t.Fatalf("expected default namespace host %s not to match when custom namespace is set, got %v", defaultRegistryHost, matchedDefault)
 		}
 	})
 
-	t.Run("enabled coexists without ties when registry host is also in AllowedHTTPHosts on port 80", func(t *testing.T) {
-		options := ServicePortalOptions{
-			AllowedHTTPHosts:             []string{"deb.debian.org", defaultRegistryHost},
-			RegistryServicePortalEnabled: true,
-		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
-		if err := policy.Validate(); err != nil {
-			t.Fatalf("policy failed validation: %v", err)
-		}
-		if matched5000 := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000); matched5000 == nil {
-			t.Fatalf("expected HTTP match on port 5000")
-		}
-		if matched80 := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 80); matched80 == nil {
-			t.Fatalf("expected HTTP match on port 80")
-		}
-	})
-
-	t.Run("disabled leaves policy unchanged without registry port 5000 rule", func(t *testing.T) {
+	t.Run("disabled leaves policy unchanged without registry forwarding rule", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                 DefaultServicePortalAllowedHosts,
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
@@ -403,8 +407,8 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
-		if matched := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000); matched != nil {
-			t.Fatalf("expected %s:5000 not to match when disabled, got %v", defaultRegistryHost, matched)
+		if matched := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 443); matched != nil {
+			t.Fatalf("expected %s:443 not to match when disabled, got %v", defaultRegistryHost, matched)
 		}
 	})
 
@@ -414,7 +418,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
 		}
 		options := ServicePortalOptions{
-			AllowedHosts:                 append([]string{"proxy.golang.org"}, DefaultServicePortalAllowedHosts...),
+			AllowedHosts:                 append([]string{"proxy.golang.org", defaultRegistryHost}, DefaultServicePortalAllowedHosts...),
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
 			GoProxyServicePortalEnabled:  true,
 			RegistryServicePortalEnabled: true,
@@ -425,9 +429,9 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			t.Fatalf("policy failed validation: %v", err)
 		}
 
-		registryRule := policy.Match(portalsv1.ProtocolHTTP, defaultRegistryHost, 5000)
-		if registryRule == nil || registryRule.GetHttp() == nil {
-			t.Fatalf("expected HTTP registry rule matching %s:5000, got %v", defaultRegistryHost, registryRule)
+		registryRule := policy.Match(portalsv1.ProtocolHTTPS, defaultRegistryHost, 443)
+		if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != defaultBackendURL {
+			t.Fatalf("expected HTTPS registry rule with BackendUrl %q, got %v", defaultBackendURL, registryRule)
 		}
 		goProxyRule := policy.Match(portalsv1.ProtocolHTTPS, "proxy.golang.org", 443)
 		if goProxyRule == nil || goProxyRule.GetHttps().GetEffects().GetBackendUrl() == "" {

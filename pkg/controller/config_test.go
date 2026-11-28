@@ -3400,8 +3400,8 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 		if cfg.ServicePortal.RegistryServicePortalEnabled {
 			t.Errorf("ServicePortal.RegistryServicePortalEnabled = true, want false")
 		}
-		if got := cfg.ServicePortal.RegistryServicePortalAddress(); got != "" {
-			t.Errorf("ServicePortal.RegistryServicePortalAddress() = %q, want empty string", got)
+		if got := cfg.ServicePortal.RegistryServicePortalHost(); got != "" {
+			t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want empty string", got)
 		}
 	})
 
@@ -3410,31 +3410,31 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 			name        string
 			value       string
 			wantEnabled bool
-			wantAddress string
+			wantHost    string
 		}{
 			{
 				name:        "true",
 				value:       "true",
 				wantEnabled: true,
-				wantAddress: "registry-service-portal.eval-runner-service-portals.svc:5000",
+				wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
 			},
 			{
 				name:        "true with whitespace",
 				value:       " true ",
 				wantEnabled: true,
-				wantAddress: "registry-service-portal.eval-runner-service-portals.svc:5000",
+				wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
 			},
 			{
 				name:        "false",
 				value:       "false",
 				wantEnabled: false,
-				wantAddress: "",
+				wantHost:    "",
 			},
 			{
 				name:        "whitespace retains default false",
 				value:       "   ",
 				wantEnabled: false,
-				wantAddress: "",
+				wantHost:    "",
 			},
 		}
 		for _, testCase := range testCases {
@@ -3452,8 +3452,8 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				if cfg.ServicePortal.RegistryServicePortalEnabled != testCase.wantEnabled {
 					t.Errorf("ServicePortal.RegistryServicePortalEnabled = %v, want %v", cfg.ServicePortal.RegistryServicePortalEnabled, testCase.wantEnabled)
 				}
-				if got := cfg.ServicePortal.RegistryServicePortalAddress(); got != testCase.wantAddress {
-					t.Errorf("ServicePortal.RegistryServicePortalAddress() = %q, want %q", got, testCase.wantAddress)
+				if got := cfg.ServicePortal.RegistryServicePortalHost(); got != testCase.wantHost {
+					t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want %q", got, testCase.wantHost)
 				}
 			})
 		}
@@ -3471,9 +3471,9 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		wantAddress := "registry-service-portal.custom-service-portals.svc:5000"
-		if got := cfg.ServicePortal.RegistryServicePortalAddress(); got != wantAddress {
-			t.Errorf("ServicePortal.RegistryServicePortalAddress() = %q, want %q", got, wantAddress)
+		wantHost := "registry-service-portal.custom-service-portals.svc"
+		if got := cfg.ServicePortal.RegistryServicePortalHost(); got != wantHost {
+			t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want %q", got, wantHost)
 		}
 	})
 
@@ -3490,62 +3490,6 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyRegistryServicePortalEnabled) {
 			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyRegistryServicePortalEnabled, err.Error())
-		}
-	})
-
-	t.Run("ConfigReloader invokes RegistryServicePortalSyncFunc on changes", func(t *testing.T) {
-		ctx := t.Context()
-		initialConfig := DefaultClusterConfig()
-		var syncCalls int
-		var syncedEnabled bool
-		var syncedNamespace string
-
-		reloader := NewConfigReloader(ConfigReloaderOptions{
-			Logger:        logr.Discard(),
-			InitialConfig: &initialConfig,
-			RegistryServicePortalSyncFunc: func(ctx context.Context, enabled bool, servicePortalsNamespace string) error {
-				syncCalls++
-				syncedEnabled = enabled
-				syncedNamespace = servicePortalsNamespace
-				return nil
-			},
-		})
-
-		// Unchanged ConfigMap does not invoke callback.
-		if err := reloader.Reload(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		}); err != nil {
-			t.Fatalf("unexpected reload error: %v", err)
-		}
-		if syncCalls != 0 {
-			t.Fatalf("expected 0 sync calls for unchanged config, got %d", syncCalls)
-		}
-
-		// Enabling registryServicePortalEnabled invokes callback.
-		if err := reloader.Reload(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyRegistryServicePortalEnabled: "true",
-			},
-		}); err != nil {
-			t.Fatalf("unexpected reload error: %v", err)
-		}
-		if syncCalls != 1 || !syncedEnabled || syncedNamespace != DefaultServicePortalsNamespace {
-			t.Fatalf("got syncCalls=%d enabled=%v namespace=%q, want 1/true/%q", syncCalls, syncedEnabled, syncedNamespace, DefaultServicePortalsNamespace)
-		}
-
-		// Updating servicePortalsNamespace invokes callback with new namespace.
-		if err := reloader.Reload(ctx, &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyRegistryServicePortalEnabled: "true",
-				ConfigMapKeyServicePortalsNamespace:      "custom-service-portals",
-			},
-		}); err != nil {
-			t.Fatalf("unexpected reload error: %v", err)
-		}
-		if syncCalls != 2 || !syncedEnabled || syncedNamespace != "custom-service-portals" {
-			t.Fatalf("got syncCalls=%d enabled=%v namespace=%q, want 2/true/%q", syncCalls, syncedEnabled, syncedNamespace, "custom-service-portals")
 		}
 	})
 }

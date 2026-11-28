@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
@@ -40,14 +39,14 @@ const (
 
 	// DefaultServicePortalsNamespace is the default Kubernetes namespace where
 	// ecosystem caching service portals run.
-	DefaultServicePortalsNamespace = discovery.DefaultServicePortalsNamespace
+	DefaultServicePortalsNamespace = "eval-runner-service-portals"
 
 	// DefaultRegistryServicePortalServiceName is the Kubernetes Service name for the
 	// in-cluster OCI registry service portal.
 	DefaultRegistryServicePortalServiceName = "registry-service-portal"
 
-	// DefaultRegistryServicePortalPort is the TCP port for the in-cluster OCI registry service portal.
-	DefaultRegistryServicePortalPort = discovery.DefaultRegistryServicePortalPort
+	// DefaultRegistryServicePortalPort is the backend TCP port for the in-cluster OCI registry service portal.
+	DefaultRegistryServicePortalPort int32 = 5000
 
 	servicePortalCredentialURIScheme = "secret://"
 
@@ -153,20 +152,9 @@ func (options ServicePortalOptions) RegistryServicePortalHost() string {
 	return fmt.Sprintf("%s.%s.svc", DefaultRegistryServicePortalServiceName, options.EffectiveServicePortalsNamespace())
 }
 
-// RegistryServicePortalAddress returns the host:port address of the in-cluster OCI registry
-// service portal (registry-service-portal.<namespace>.svc:5000) when RegistryServicePortalEnabled
-// is true, or "" when disabled.
-func (options ServicePortalOptions) RegistryServicePortalAddress() string {
-	host := options.RegistryServicePortalHost()
-	if host == "" {
-		return ""
-	}
-	return fmt.Sprintf("%s:%d", host, DefaultRegistryServicePortalPort)
-}
-
 type cachingServicePortal struct {
 	enabled     func(options ServicePortalOptions) bool
-	hostnames   []string
+	hostnames   func(options ServicePortalOptions) []string
 	serviceName string
 	servicePort int32
 }
@@ -176,9 +164,21 @@ var builtInCachingServicePortals = []cachingServicePortal{
 		enabled: func(options ServicePortalOptions) bool {
 			return options.GoProxyServicePortalEnabled
 		},
-		hostnames:   []string{"proxy.golang.org"},
+		hostnames: func(_ ServicePortalOptions) []string {
+			return []string{"proxy.golang.org"}
+		},
 		serviceName: "goproxy-service-portal",
 		servicePort: 8080,
+	},
+	{
+		enabled: func(options ServicePortalOptions) bool {
+			return options.RegistryServicePortalEnabled
+		},
+		hostnames: func(options ServicePortalOptions) []string {
+			return []string{options.RegistryServicePortalHost()}
+		},
+		serviceName: DefaultRegistryServicePortalServiceName,
+		servicePort: DefaultRegistryServicePortalPort,
 	},
 }
 
@@ -361,13 +361,14 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		if !cachingServicePortal.enabled(options) {
 			continue
 		}
-		for _, hostname := range cachingServicePortal.hostnames {
+		ruleHostnames := cachingServicePortal.hostnames(options)
+		for _, hostname := range ruleHostnames {
 			normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
 			httpsHosts = filterOutHostname(httpsHosts, normalizedHostname)
 		}
 		cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
 			Https: &portalsv1.HttpsRule{
-				Hostnames: append([]string(nil), cachingServicePortal.hostnames...),
+				Hostnames: append([]string(nil), ruleHostnames...),
 				Effects: &portalsv1.HttpRuleEffects{
 					BackendUrl: cachingServicePortal.backendURL(options.ServicePortalsNamespace),
 				},
@@ -395,10 +396,8 @@ func BuildServicePortalEgressPolicyWithCredentials(
 	}
 
 	var credentialRule *portalsv1.EgressRule
-	var credentialHost string
-	var credentialEffectivePort int32
 	if modelCredential != nil {
-		credentialHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(modelCredential.Host)), ".")
+		credentialHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(modelCredential.Host)), ".")
 		isHTTP := strings.EqualFold(modelCredential.Protocol, "http")
 		effectivePort := modelCredential.Port
 		if effectivePort == 0 {
@@ -408,7 +407,6 @@ func BuildServicePortalEgressPolicyWithCredentials(
 				effectivePort = 443
 			}
 		}
-		credentialEffectivePort = effectivePort
 		// Remove exact duplicates on the same port from the plain allow lists so EgressPolicy.Validate() sees no ties.
 		if effectivePort == 80 {
 			httpHosts = filterOutHostname(httpHosts, credentialHost)
@@ -449,25 +447,7 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		}
 	}
 
-	var registryServicePortalRule *portalsv1.EgressRule
-	if options.RegistryServicePortalEnabled {
-		registryHost := options.RegistryServicePortalHost()
-		credentialMatchesRegistry := credentialRule != nil &&
-			credentialHost == registryHost &&
-			credentialEffectivePort == DefaultRegistryServicePortalPort
-		if !credentialMatchesRegistry {
-			registryServicePortalRule = &portalsv1.EgressRule{
-				Http: &portalsv1.HttpRule{
-					Hostnames: []string{registryHost},
-					Ports: &portalsv1.Ports{
-						Numbers: []int32{DefaultRegistryServicePortalPort},
-					},
-				},
-			}
-		}
-	}
-
-	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && registryServicePortalRule == nil && gcpCredentialRule == nil && credentialRule == nil {
+	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && gcpCredentialRule == nil && credentialRule == nil {
 		return &portalsv1.EgressPolicy{}
 	}
 	var rules []*portalsv1.EgressRule
@@ -486,9 +466,6 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		})
 	}
 	rules = append(rules, cachingServicePortalRules...)
-	if registryServicePortalRule != nil {
-		rules = append(rules, registryServicePortalRule)
-	}
 	if gcpCredentialRule != nil {
 		rules = append(rules, gcpCredentialRule)
 	}

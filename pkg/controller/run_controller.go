@@ -3168,7 +3168,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		KindClusterLimits:      kindClusterLimits,
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalAddress(),
+		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
 	})
 }
 

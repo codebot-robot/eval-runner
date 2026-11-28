@@ -125,7 +125,7 @@ const (
 	DockerInDockerHost = "tcp://127.0.0.1:2375"
 
 	// EvalImageRegistryEnvironmentVariable is the environment variable injected into task
-	// sandboxes pointing at the in-cluster OCI registry service portal (host:port) when enabled.
+	// sandboxes pointing at the in-cluster OCI registry service portal hostname when enabled.
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
 
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
@@ -739,7 +739,7 @@ fi
 		}
 		sandbox.Spec.PodTemplate.Spec.Containers = append(
 			sandbox.Spec.PodTemplate.Spec.Containers,
-			buildDockerInDockerSidecarContainer(cfg.KindClusterLimits, imageRegistry),
+			buildDockerInDockerSidecarContainer(cfg.KindClusterLimits),
 		)
 	}
 
@@ -748,7 +748,7 @@ fi
 
 // buildDockerInDockerSidecarContainer returns the privileged Docker-in-Docker sidecar
 // container attached to task sandboxes declaring the kind-cluster resource.
-func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList, imageRegistry string) corev1.Container {
+func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev1.Container {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(DefaultDockerInDockerCPULimit),
 		corev1.ResourceMemory: resource.MustParse(DefaultDockerInDockerMemoryLimit),
@@ -760,15 +760,9 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList, image
 		limits[corev1.ResourceMemory] = quantity.DeepCopy()
 	}
 
-	var args []string
-	if trimmedRegistry := strings.TrimSpace(imageRegistry); trimmedRegistry != "" {
-		args = []string{"--insecure-registry=" + trimmedRegistry}
-	}
-
 	return corev1.Container{
 		Name:  DockerInDockerContainerName,
 		Image: DockerInDockerImage,
-		Args:  args,
 		Env: []corev1.EnvVar{
 			{
 				Name:  "DOCKER_TLS_CERTDIR",

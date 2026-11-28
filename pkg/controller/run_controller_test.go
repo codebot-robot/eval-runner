@@ -14409,7 +14409,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		}
 	})
 
-	t.Run("buildPendingTaskSandbox injects EVAL_IMAGE_REGISTRY and DinD --insecure-registry when registryServicePortalEnabled is true", func(t *testing.T) {
+	t.Run("buildPendingTaskSandbox injects EVAL_IMAGE_REGISTRY without DinD --insecure-registry when registryServicePortalEnabled is true", func(t *testing.T) {
 		registryReconciler := &RunReconciler{
 			Config: ClusterConfig{
 				ServicePortal: ServicePortalOptions{
@@ -14425,7 +14425,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			},
 		}
 
-		wantAddress := "registry-service-portal.custom-service-portals.svc:5000"
+		wantHost := "registry-service-portal.custom-service-portals.svc"
 		kindSandbox := registryReconciler.buildPendingTaskSandbox(
 			run,
 			v1alpha1.TaskStatus{ID: manifest.Tasks[0].ID},
@@ -14439,16 +14439,15 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		}
 		registryEnvironmentVariableFound := false
 		for _, environmentVariable := range kindPodSpec.Containers[0].Env {
-			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable && environmentVariable.Value == wantAddress {
+			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable && environmentVariable.Value == wantHost {
 				registryEnvironmentVariableFound = true
 			}
 		}
 		if !registryEnvironmentVariableFound {
-			t.Errorf("expected %s=%q in task container env, got %+v", discovery.EvalImageRegistryEnvironmentVariable, wantAddress, kindPodSpec.Containers[0].Env)
+			t.Errorf("expected %s=%q in task container env, got %+v", discovery.EvalImageRegistryEnvironmentVariable, wantHost, kindPodSpec.Containers[0].Env)
 		}
-		wantArgs := []string{"--insecure-registry=" + wantAddress}
-		if !reflect.DeepEqual(kindPodSpec.Containers[1].Args, wantArgs) {
-			t.Errorf("dind sidecar Args = %v, want %v", kindPodSpec.Containers[1].Args, wantArgs)
+		if len(kindPodSpec.Containers[1].Args) != 0 {
+			t.Errorf("expected empty dind sidecar Args, got %v", kindPodSpec.Containers[1].Args)
 		}
 	})
 }

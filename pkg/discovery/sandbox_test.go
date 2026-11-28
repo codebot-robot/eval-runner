@@ -1787,16 +1787,16 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 		},
 	}
 	digest := AuthTokenDigest("token-registry")
-	const registryAddress = "registry-service-portal.eval-runner-service-portals.svc:5000"
+	const registryHost = "registry-service-portal.eval-runner-service-portals.svc"
 
-	t.Run("injects EVAL_IMAGE_REGISTRY and DinD --insecure-registry when enabled on kind-cluster sandbox", func(t *testing.T) {
+	t.Run("injects EVAL_IMAGE_REGISTRY without DinD --insecure-registry when enabled on kind-cluster sandbox", func(t *testing.T) {
 		sandbox := BuildTaskSandbox(run, "kind-registry-task", TaskSandboxConfig{
 			Namespace:       "eval-runner-sandbox",
 			Image:           "kube-agents-eval:v1",
 			AuthTokenDigest: digest,
 			SandboxTask:     true,
 			KindCluster:     true,
-			ImageRegistry:   registryAddress,
+			ImageRegistry:   registryHost,
 		})
 
 		podSpec := sandbox.Spec.PodTemplate.Spec
@@ -1809,22 +1809,21 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 		for _, environmentVariable := range taskContainer.Env {
 			if environmentVariable.Name == EvalImageRegistryEnvironmentVariable {
 				foundRegistryEnvironmentVariable = true
-				if environmentVariable.Value != registryAddress {
-					t.Errorf("%s = %q, want %q", EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryAddress)
+				if environmentVariable.Value != registryHost {
+					t.Errorf("%s = %q, want %q", EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryHost)
 				}
 			}
 		}
 		if !foundRegistryEnvironmentVariable {
-			t.Errorf("expected task container env to contain %s=%q", EvalImageRegistryEnvironmentVariable, registryAddress)
+			t.Errorf("expected task container env to contain %s=%q", EvalImageRegistryEnvironmentVariable, registryHost)
 		}
 
 		sidecarContainer := podSpec.Containers[1]
 		if sidecarContainer.Name != DockerInDockerContainerName {
 			t.Fatalf("sidecar Name = %q, want %q", sidecarContainer.Name, DockerInDockerContainerName)
 		}
-		wantArgs := []string{"--insecure-registry=" + registryAddress}
-		if len(sidecarContainer.Args) != len(wantArgs) || sidecarContainer.Args[0] != wantArgs[0] {
-			t.Errorf("sidecar Args = %v, want %v", sidecarContainer.Args, wantArgs)
+		if len(sidecarContainer.Args) != 0 {
+			t.Errorf("expected empty sidecar Args (HTTPS via service portal), got %v", sidecarContainer.Args)
 		}
 	})
 
@@ -1836,7 +1835,7 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 				AuthTokenDigest: digest,
 				SandboxTask:     sandboxTask,
 				KindCluster:     false,
-				ImageRegistry:   registryAddress,
+				ImageRegistry:   registryHost,
 			})
 
 			podSpec := sandbox.Spec.PodTemplate.Spec
@@ -1848,13 +1847,13 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 			for _, environmentVariable := range podSpec.Containers[0].Env {
 				if environmentVariable.Name == EvalImageRegistryEnvironmentVariable {
 					foundRegistryEnvironmentVariable = true
-					if environmentVariable.Value != registryAddress {
-						t.Errorf("SandboxTask=%v: %s = %q, want %q", sandboxTask, EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryAddress)
+					if environmentVariable.Value != registryHost {
+						t.Errorf("SandboxTask=%v: %s = %q, want %q", sandboxTask, EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryHost)
 					}
 				}
 			}
 			if !foundRegistryEnvironmentVariable {
-				t.Errorf("SandboxTask=%v: expected task container env to contain %s=%q", sandboxTask, EvalImageRegistryEnvironmentVariable, registryAddress)
+				t.Errorf("SandboxTask=%v: expected task container env to contain %s=%q", sandboxTask, EvalImageRegistryEnvironmentVariable, registryHost)
 			}
 		}
 	})
