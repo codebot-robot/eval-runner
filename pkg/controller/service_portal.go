@@ -41,6 +41,13 @@ const (
 	// ecosystem caching service portals run.
 	DefaultServicePortalsNamespace = "eval-runner-service-portals"
 
+	// DefaultRegistryServicePortalServiceName is the Kubernetes Service name for the
+	// in-cluster OCI registry service portal.
+	DefaultRegistryServicePortalServiceName = "registry-service-portal"
+
+	// DefaultRegistryServicePortalPort is the backend TCP port for the in-cluster OCI registry service portal.
+	DefaultRegistryServicePortalPort int32 = 5000
+
 	servicePortalCredentialURIScheme = "secret://"
 
 	gcpAccessTokenHost           = "*.googleapis.com"
@@ -117,14 +124,37 @@ type ServicePortalOptions struct {
 	// GoProxyServicePortalEnabled forwards proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	GoProxyServicePortalEnabled bool
 
+	// RegistryServicePortalEnabled enables the in-cluster OCI registry service portal for task sandboxes.
+	RegistryServicePortalEnabled bool
+
 	// ServicePortalsNamespace is the Kubernetes namespace where ecosystem caching service portals run.
 	// Defaults to DefaultServicePortalsNamespace when empty.
 	ServicePortalsNamespace string
 }
 
+// EffectiveServicePortalsNamespace returns the normalized Kubernetes namespace where
+// ecosystem service portals run, defaulting to DefaultServicePortalsNamespace when empty.
+func (options ServicePortalOptions) EffectiveServicePortalsNamespace() string {
+	trimmedNamespace := strings.TrimSpace(options.ServicePortalsNamespace)
+	if trimmedNamespace == "" {
+		return DefaultServicePortalsNamespace
+	}
+	return trimmedNamespace
+}
+
+// RegistryServicePortalHost returns the DNS hostname of the in-cluster OCI registry
+// service portal (registry-service-portal.<namespace>.svc) when RegistryServicePortalEnabled
+// is true, or "" when disabled.
+func (options ServicePortalOptions) RegistryServicePortalHost() string {
+	if !options.RegistryServicePortalEnabled {
+		return ""
+	}
+	return fmt.Sprintf("%s.%s.svc", DefaultRegistryServicePortalServiceName, options.EffectiveServicePortalsNamespace())
+}
+
 type cachingServicePortal struct {
 	enabled     func(options ServicePortalOptions) bool
-	hostnames   []string
+	hostnames   func(options ServicePortalOptions) []string
 	serviceName string
 	servicePort int32
 }
@@ -134,9 +164,21 @@ var builtInCachingServicePortals = []cachingServicePortal{
 		enabled: func(options ServicePortalOptions) bool {
 			return options.GoProxyServicePortalEnabled
 		},
-		hostnames:   []string{"proxy.golang.org"},
+		hostnames: func(_ ServicePortalOptions) []string {
+			return []string{"proxy.golang.org"}
+		},
 		serviceName: "goproxy-service-portal",
 		servicePort: 8080,
+	},
+	{
+		enabled: func(options ServicePortalOptions) bool {
+			return options.RegistryServicePortalEnabled
+		},
+		hostnames: func(options ServicePortalOptions) []string {
+			return []string{options.RegistryServicePortalHost()}
+		},
+		serviceName: DefaultRegistryServicePortalServiceName,
+		servicePort: DefaultRegistryServicePortalPort,
 	},
 }
 
@@ -319,13 +361,14 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		if !cachingServicePortal.enabled(options) {
 			continue
 		}
-		for _, hostname := range cachingServicePortal.hostnames {
+		ruleHostnames := cachingServicePortal.hostnames(options)
+		for _, hostname := range ruleHostnames {
 			normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
 			httpsHosts = filterOutHostname(httpsHosts, normalizedHostname)
 		}
 		cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
 			Https: &portalsv1.HttpsRule{
-				Hostnames: append([]string(nil), cachingServicePortal.hostnames...),
+				Hostnames: append([]string(nil), ruleHostnames...),
 				Effects: &portalsv1.HttpRuleEffects{
 					BackendUrl: cachingServicePortal.backendURL(options.ServicePortalsNamespace),
 				},

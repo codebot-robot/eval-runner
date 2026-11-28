@@ -14408,6 +14408,48 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			t.Errorf("expected 1 container on non-kind sandbox, got %d", len(regularPodSpec.Containers))
 		}
 	})
+
+	t.Run("buildPendingTaskSandbox injects EVAL_IMAGE_REGISTRY without DinD --insecure-registry when registryServicePortalEnabled is true", func(t *testing.T) {
+		registryReconciler := &RunReconciler{
+			Config: ClusterConfig{
+				ServicePortal: ServicePortalOptions{
+					RegistryServicePortalEnabled: true,
+					ServicePortalsNamespace:      "custom-service-portals",
+				},
+			},
+		}
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-kind-registry", Namespace: "eval-runner"},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/kube-agents.git", Commit: "abcdef1"},
+			},
+		}
+
+		wantHost := "registry-service-portal.custom-service-portals.svc"
+		kindSandbox := registryReconciler.buildPendingTaskSandbox(
+			run,
+			v1alpha1.TaskStatus{ID: manifest.Tasks[0].ID},
+			&manifest.Tasks[0],
+			"task-run-kind-registry-sandbox",
+			"token-registry",
+		)
+		kindPodSpec := kindSandbox.Spec.PodTemplate.Spec
+		if len(kindPodSpec.Containers) != 2 {
+			t.Fatalf("expected 2 containers, got %d", len(kindPodSpec.Containers))
+		}
+		registryEnvironmentVariableFound := false
+		for _, environmentVariable := range kindPodSpec.Containers[0].Env {
+			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable && environmentVariable.Value == wantHost {
+				registryEnvironmentVariableFound = true
+			}
+		}
+		if !registryEnvironmentVariableFound {
+			t.Errorf("expected %s=%q in task container env, got %+v", discovery.EvalImageRegistryEnvironmentVariable, wantHost, kindPodSpec.Containers[0].Env)
+		}
+		if len(kindPodSpec.Containers[1].Args) != 0 {
+			t.Errorf("expected empty dind sidecar Args, got %v", kindPodSpec.Containers[1].Args)
+		}
+	})
 }
 
 func gitCommandSubcommand(command []string) string {

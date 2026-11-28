@@ -117,6 +117,8 @@ const (
 	ConfigMapKeyServicePortalModelBaseURL = configkeys.ConfigMapKeyServicePortalModelBaseURL
 	// ConfigMapKeyGoProxyServicePortalEnabled is the ConfigMap key enabling forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	ConfigMapKeyGoProxyServicePortalEnabled = configkeys.ConfigMapKeyGoProxyServicePortalEnabled
+	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for task sandboxes.
+	ConfigMapKeyRegistryServicePortalEnabled = configkeys.ConfigMapKeyRegistryServicePortalEnabled
 	// ConfigMapKeyServicePortalsNamespace is the ConfigMap key for the namespace where ecosystem caching service portals run.
 	ConfigMapKeyServicePortalsNamespace = configkeys.ConfigMapKeyServicePortalsNamespace
 )
@@ -187,6 +189,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts:  {},
 	configkeys.ConfigMapKeyServicePortalModelBaseURL:      {},
 	configkeys.ConfigMapKeyGoProxyServicePortalEnabled:    {},
+	configkeys.ConfigMapKeyRegistryServicePortalEnabled:   {},
 	configkeys.ConfigMapKeyServicePortalsNamespace:        {},
 
 	// Workload Identity Federation and ephemeral GCP project creation
@@ -1005,6 +1008,16 @@ func ResolveConfig(cm *corev1.ConfigMap, flags RawFlags) (ClusterConfig, error) 
 				cfg.ServicePortal.GoProxyServicePortalEnabled = enabled
 			}
 		}
+		if value, ok := cm.Data[ConfigMapKeyRegistryServicePortalEnabled]; ok {
+			trimmed := strings.TrimSpace(value)
+			if trimmed != "" {
+				enabled, err := strconv.ParseBool(trimmed)
+				if err != nil {
+					return cfg, fmt.Errorf("invalid %s %q in ConfigMap %s/%s: %w", ConfigMapKeyRegistryServicePortalEnabled, value, ns, name, err)
+				}
+				cfg.ServicePortal.RegistryServicePortalEnabled = enabled
+			}
+		}
 		if value, ok := cm.Data[ConfigMapKeyServicePortalsNamespace]; ok {
 			trimmed := strings.TrimSpace(value)
 			if trimmed != "" {
@@ -1289,6 +1302,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"gcpProjectTaskRoles", strings.Join(resolved.GCPProjectTaskRoles, ","),
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoProxyServicePortalEnabled,
+		"registryServicePortalEnabled", resolved.ServicePortal.RegistryServicePortalEnabled,
 		"servicePortalsNamespace", resolved.ServicePortal.ServicePortalsNamespace,
 		"headTopUpInterval", resolved.HeadTopUpInterval,
 		"headTargetCIHalfWidth", resolved.HeadTargetCIHalfWidth,
