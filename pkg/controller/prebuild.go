@@ -287,6 +287,10 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		kindClusterLimits = discovery.PrebuildKindClusterResourceLimits(manifestPrebuild)
 	}
 
+	r.cfgMu.RLock()
+	servicePortalOptions := r.Config.ServicePortal
+	r.cfgMu.RUnlock()
+
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -302,6 +306,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		KindClusterLimits:      kindClusterLimits,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
+		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
 	})
 }
 

@@ -747,3 +747,77 @@ func TestPrebuild_AllDependentTasksFailRunCleanly(t *testing.T) {
 		t.Errorf("expected timed-out prebuild sandbox to be deleted, got %d", len(prebuildSandboxes.Items))
 	}
 }
+
+func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "run-prebuild-registry",
+			Namespace: "eval-runner",
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/example/kube-agents.git",
+				Commit: "abcdef123456",
+			},
+		},
+	}
+	prebuild := v1alpha1.ManifestPrebuild{
+		Image:   "builder:v1",
+		Command: []string{"./scripts/build-images.sh"},
+		Resources: []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeKindCluster},
+		},
+	}
+
+	t.Run("injects EVAL_IMAGE_REGISTRY when RegistryServicePortalEnabled is true", func(t *testing.T) {
+		reconciler := &RunReconciler{
+			Config: ClusterConfig{
+				ServicePortal: ServicePortalOptions{
+					RegistryServicePortalEnabled: true,
+					ServicePortalsNamespace:      "custom-service-portals",
+				},
+			},
+		}
+
+		wantHost := "registry-service-portal.custom-service-portals.svc"
+		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry")
+
+		podSpec := sandbox.Spec.PodTemplate.Spec
+		if len(podSpec.Containers) != 2 {
+			t.Fatalf("expected 2 containers (agent + dind), got %d", len(podSpec.Containers))
+		}
+		foundRegistryEnvironmentVariable := false
+		for _, environmentVariable := range podSpec.Containers[0].Env {
+			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable && environmentVariable.Value == wantHost {
+				foundRegistryEnvironmentVariable = true
+			}
+		}
+		if !foundRegistryEnvironmentVariable {
+			t.Errorf("expected %s=%q in prebuild container env, got %+v", discovery.EvalImageRegistryEnvironmentVariable, wantHost, podSpec.Containers[0].Env)
+		}
+		if len(podSpec.Containers[1].Args) != 0 {
+			t.Errorf("expected empty dind sidecar Args, got %v", podSpec.Containers[1].Args)
+		}
+	})
+
+	t.Run("omits EVAL_IMAGE_REGISTRY when RegistryServicePortalEnabled is false", func(t *testing.T) {
+		reconciler := &RunReconciler{
+			Config: ClusterConfig{
+				ServicePortal: ServicePortalOptions{
+					RegistryServicePortalEnabled: false,
+				},
+			},
+		}
+
+		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-no-registry")
+
+		for _, environmentVariable := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable {
+				t.Errorf("expected %s to be absent when RegistryServicePortalEnabled is false, got %+v", discovery.EvalImageRegistryEnvironmentVariable, environmentVariable)
+			}
+		}
+	})
+}
