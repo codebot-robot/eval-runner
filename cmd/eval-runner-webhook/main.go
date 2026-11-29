@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	forgegithub "github.com/gke-labs/eval-runner/pkg/forge/github"
 	"github.com/gke-labs/eval-runner/pkg/forge/gitremote"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	"github.com/gke-labs/eval-runner/pkg/webhook"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -46,44 +48,25 @@ func init() {
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
 }
 
-func main() {
-	defaultNs := os.Getenv("POD_NAMESPACE")
-	if defaultNs == "" {
-		defaultNs = webhook.DefaultNamespace
+func lookupWebhookEnv(key string) (string, bool) {
+	if value, found := os.LookupEnv(key); found {
+		return value, true
 	}
+	if key == options.DefaultEnvPrefix+"NAMESPACE" {
+		if podNamespace, found := os.LookupEnv("POD_NAMESPACE"); found && strings.TrimSpace(podNamespace) != "" {
+			return podNamespace, true
+		}
+	}
+	return "", false
+}
 
-	var listenAddr string
-	var namespace string
-	var configMapName string
-	var webhookSecretName string
-	var githubAppSecret string
-	var defaultModel string
-	var defaultCohort string
-	var defaultLimit int
-	var defaultBatchSize int
-	var defaultMaxSamplesPerTask int
-	var defaultBudgetUSD float64
-	var webhookRepositories string
-	var allowedCloneHosts string
-	var workers int
-	var queueSize int
+func main() {
+	var webhookOptions webhook.Options
 	var showVersion bool
 
-	flag.StringVar(&listenAddr, "listen-addr", webhook.DefaultListenAddr, "TCP address for HTTP webhook server to listen on")
-	flag.StringVar(&namespace, "namespace", defaultNs, "Kubernetes namespace to manage Runs and Comparisons in")
-	flag.StringVar(&configMapName, "configmap-name", webhook.DefaultConfigMapName, "Name of ConfigMap containing cluster settings")
-	flag.StringVar(&webhookSecretName, "github-webhook-secret", webhook.DefaultGitHubWebhookSecret, "Name of Secret containing GitHub webhook secret")
-	flag.StringVar(&githubAppSecret, "github-app-secret", "github-app", "Name of Secret containing GitHub App credentials")
-	flag.StringVar(&defaultModel, "default-model", "", "Default model identifier for created Runs (e.g. mockllm/model)")
-	flag.StringVar(&defaultCohort, "default-cohort", "", "Default cohort identifier for created Runs")
-	flag.IntVar(&defaultLimit, "default-limit", 0, "Default sample limit for created Runs (0 = unlimited)")
-	flag.IntVar(&defaultBatchSize, "default-batch-size", webhook.DefaultBatchSize, "Default batch size for paired adaptive sampling")
-	flag.IntVar(&defaultMaxSamplesPerTask, "default-max-samples-per-task", webhook.DefaultMaxSamplesPerTask, "Default maximum samples per task across batches")
-	flag.Float64Var(&defaultBudgetUSD, "default-budget-usd", 0.0, "Default comparison budget in USD across all tasks and batches (0 = unlimited)")
-	flag.StringVar(&webhookRepositories, "webhook-repositories", "", "Comma-separated allow-list of repositories (owner/repo)")
-	flag.StringVar(&allowedCloneHosts, "allowed-clone-hosts", webhook.DefaultAllowedCloneHosts, "Comma-separated allow-list of clone URL hosts (empty defaults to github.com)")
-	flag.IntVar(&workers, "workers", webhook.DefaultWorkers, "Number of concurrent worker goroutines")
-	flag.IntVar(&queueSize, "queue-size", webhook.DefaultQueueSize, "Queue buffer size for incoming webhook events")
+	if err := webhook.BindFlags(flag.CommandLine, &webhookOptions); err != nil {
+		log.Fatalf("unable to bind webhook flags: %v", err)
+	}
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
 	flag.Parse()
 
@@ -92,55 +75,24 @@ func main() {
 		os.Exit(0)
 	}
 
-	log.Printf("starting eval-runner-webhook %s on %s (namespace %s)", version.String(), listenAddr, namespace)
-
-	explicit := make(map[string]bool)
-	flag.Visit(func(f *flag.Flag) {
-		explicit[f.Name] = true
-	})
-
-	var limitPtr *int
-	if explicit["default-limit"] && defaultLimit > 0 {
-		limitPtr = &defaultLimit
-	}
-	var batchSizePtr *int
-	if explicit["default-batch-size"] && defaultBatchSize > 0 {
-		batchSizePtr = &defaultBatchSize
-	}
-	var maxSamplesPtr *int
-	if explicit["default-max-samples-per-task"] && defaultMaxSamplesPerTask > 0 {
-		maxSamplesPtr = &defaultMaxSamplesPerTask
-	}
-	var budgetPtr *float64
-	if explicit["default-budget-usd"] && defaultBudgetUSD >= 0 {
-		budgetPtr = &defaultBudgetUSD
+	resolveOptions := []options.ResolveOption{
+		options.WithFlagSet(flag.CommandLine),
+		options.WithLookupEnv(lookupWebhookEnv),
 	}
 
-	rawFlags := webhook.RawWebhookFlags{
-		Namespace:                namespace,
-		ConfigMapName:            configMapName,
-		ListenAddr:               listenAddr,
-		GitHubWebhookSecret:      webhookSecretName,
-		GitHubAppSecret:          githubAppSecret,
-		DefaultModel:             defaultModel,
-		DefaultCohort:            defaultCohort,
-		DefaultLimit:             limitPtr,
-		DefaultBatchSize:         batchSizePtr,
-		DefaultMaxSamplesPerTask: maxSamplesPtr,
-		DefaultBudgetUSD:         budgetPtr,
-		WebhookRepositories:      webhookRepositories,
-		AllowedCloneHosts:        allowedCloneHosts,
-		Workers:                  workers,
-		QueueSize:                queueSize,
-		Explicit:                 explicit,
+	bootstrapConfig, err := webhook.Resolve(nil, resolveOptions...)
+	if err != nil {
+		log.Fatalf("configuration error: %v", err)
 	}
 
-	restCfg, err := config.GetConfig()
+	log.Printf("starting eval-runner-webhook %s on %s (namespace %s)", version.String(), bootstrapConfig.ListenAddr, bootstrapConfig.Namespace)
+
+	restConfig, err := config.GetConfig()
 	if err != nil {
 		log.Fatalf("unable to get kubeconfig: %v", err)
 	}
 
-	k8sClient, err := client.New(restCfg, client.Options{Scheme: scheme})
+	k8sClient, err := client.New(restConfig, client.Options{Scheme: scheme})
 	if err != nil {
 		log.Fatalf("unable to create kubernetes client: %v", err)
 	}
@@ -148,15 +100,16 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	cm, err := webhook.LoadClusterConfig(ctx, k8sClient, namespace, configMapName)
+	configMap, err := webhook.LoadClusterConfig(ctx, k8sClient, bootstrapConfig.Namespace, bootstrapConfig.ConfigMapName)
 	if err != nil {
-		log.Printf("warning: could not load configmap %s/%s: %v", namespace, configMapName, err)
+		log.Printf("warning: could not load configmap %s/%s: %v", bootstrapConfig.Namespace, bootstrapConfig.ConfigMapName, err)
 	}
 
-	cfg, err := webhook.ResolveWebhookConfig(cm, rawFlags, k8sClient)
+	cfg, err := webhook.Resolve(configMap, resolveOptions...)
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
 	}
+	cfg.Client = k8sClient
 	cfg.ForgeRegistry = forge.NewDefaultRegistry(forgegithub.New(), gitremote.New())
 
 	if len(cfg.WebhookRepositories) == 0 {
