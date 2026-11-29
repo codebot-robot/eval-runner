@@ -229,10 +229,16 @@ func (s *Server) BumpConfigGeneration() int64 {
 // ReloadConfigMap updates the server's artifact sink and bumps config_generation
 // based on changes to the eval-runner-config ConfigMap.
 func (s *Server) ReloadConfigMap(ctx context.Context, cm *corev1.ConfigMap, flagConfig sinkconfig.Config, sinkFactory sinkconfig.SinkFactory) error {
+	resolvedConfig := sinkconfig.ResolveConfig(cm, flagConfig)
+	return s.ReloadArtifactConfig(ctx, resolvedConfig, sinkFactory)
+}
+
+// ReloadArtifactConfig updates the server's artifact sink and bumps config_generation
+// when the resolved artifact configuration changes.
+func (s *Server) ReloadArtifactConfig(ctx context.Context, resolvedConfig sinkconfig.Config, sinkFactory sinkconfig.SinkFactory) error {
 	if sinkFactory == nil {
 		sinkFactory = sinkconfig.NewArtifactSink
 	}
-	resolvedConfig := sinkconfig.ResolveConfig(cm, flagConfig)
 
 	s.sinkMu.Lock()
 	if resolvedConfig.ArtifactBucket == s.lastBucket &&
