@@ -833,6 +833,12 @@ const runDetailTemplate = `
                   <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
                   {{ end }}
                   {{ if .LogURL }}<a href="{{ .LogURL }}" target="_blank" rel="noopener noreferrer" title="open in Cloud Storage" style="margin-left:4px">&#8599;</a>{{ end }}
+                  {{ else if gt .ArtifactCount 0 }}
+                  {{ if .SamplesLink }}
+                  <a href="{{ .SamplesLink }}#logs-artifacts" class="log-path mono">{{ .ArtifactCount }} {{ if eq .ArtifactCount 1 }}log{{ else }}logs{{ end }}</a>
+                  {{ else }}
+                  <span class="log-path mono">{{ .ArtifactCount }} {{ if eq .ArtifactCount 1 }}log{{ else }}logs{{ end }}</span>
+                  {{ end }}
                   {{ else }}
                   <span style="color:var(--muted)">—</span>
                   {{ end }}
@@ -1453,6 +1459,23 @@ details.ev[open] > .ev-summary::before { content: "▾"; }
 .ev-body { padding: 12px 16px; border-top: 1px solid var(--line); }
 details.ev.tool > .ev-body { border-top-color: #C7D2FE; }
 details.ev.bad > .ev-body { border-top-color: #FECACA; }
+.artifacts-section { margin: 16px 24px 0; padding: 14px 16px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; }
+.artifacts-section-compact { padding: 10px 14px; }
+.artifacts-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.artifacts-title { font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
+.artifacts-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.artifacts-task-link { font-size: 12px; color: var(--indigo); }
+.artifacts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
+.artifact-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.artifact-link { font-size: 13px; font-weight: 500; color: var(--indigo); word-break: break-all; }
+.artifact-name { font-size: 13px; font-weight: 500; color: var(--ink); word-break: break-all; }
+.artifact-size { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.artifact-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.artifacts-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.artifact-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); text-decoration: none; }
+.artifact-chip:hover { background: var(--indigo-soft); border-color: #C7D2FE; text-decoration: none; }
+.artifact-chip-size { color: var(--muted); font-size: 11px; }
 `
 
 const taskSamplesListTemplate = `
@@ -1477,11 +1500,44 @@ const taskSamplesListTemplate = `
       </div>
 
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
-        <h1 class="card-title mono" style="font-size:22px">{{ .TaskID }}</h1>
+        <h1 class="card-title mono" style="font-size:22px">{{ .TaskID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}</h1>
         <div class="meta mono" style="font-size:12px;color:var(--muted)">
-          commit <span class="mono">{{ .Commit }}</span> · {{ .Model }} · <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
+          commit <span class="mono">{{ .Commit }}</span> · {{ .Model }}{{- if .LogPath }} · <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
         </div>
       </div>
+      {{- if .TaskMessage }}
+      <div class="msg-alert" style="margin:16px 24px 0">
+        {{- if .Phase }}<strong>{{ .Phase }}:</strong> {{ end }}{{ .TaskMessage }}
+      </div>
+      {{- end }}
+      {{- if .Artifacts }}
+      <section class="artifacts-section" id="logs-artifacts">
+        <div class="artifacts-header">
+          <h2 class="artifacts-title">Logs &amp; Artifacts</h2>
+          <span class="artifacts-count">{{ len .Artifacts }} {{ if eq (len .Artifacts) 1 }}file{{ else }}files{{ end }}</span>
+        </div>
+        <ul class="artifacts-list">
+          {{- range .Artifacts }}
+          <li class="artifact-item">
+            <div class="artifact-info">
+              {{- if .Link }}
+              <a href="{{ .Link }}" class="artifact-link mono" target="_blank" rel="noopener noreferrer">{{ .Name }}</a>
+              {{- else }}
+              <span class="artifact-name mono">{{ .Name }}</span>
+              {{- end }}
+              <span class="artifact-size mono">{{ .SizeText }}</span>
+            </div>
+            {{- if .Link }}
+            <div class="artifact-actions">
+              <a href="{{ .Link }}" class="btn-page" target="_blank" rel="noopener noreferrer">View</a>
+              <a href="{{ .Link }}" download="{{ .Name }}" class="btn-page">Download</a>
+            </div>
+            {{- end }}
+          </li>
+          {{- end }}
+        </ul>
+      </section>
+      {{- end }}
 
       {{ if .StorageMessage }}
       <div class="msg-alert" style="margin-bottom:16px">
@@ -1490,6 +1546,10 @@ const taskSamplesListTemplate = `
       {{ else if .IsTruncatedLog }}
       <div class="msg-alert" style="margin-bottom:16px">
         <strong>Log Truncated:</strong> {{ .TruncatedMessage }}
+      </div>
+      {{ else if .NoResultsMessage }}
+      <div class="empty-state">
+        {{ .NoResultsMessage }}
       </div>
       {{ else }}{{ with .WarningMessage }}
       <div class="msg-alert" style="margin-bottom:16px">
@@ -1594,6 +1654,25 @@ const sampleTranscriptTemplate = `
           <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
         </div>
       </div>
+      {{- if .Artifacts }}
+      <section class="artifacts-section artifacts-section-compact" id="logs-artifacts">
+        <div class="artifacts-header">
+          <h3 class="artifacts-title">Logs &amp; Artifacts</h3>
+          {{- if .TaskLogsLink }}
+          <a href="{{ .TaskLogsLink }}" class="artifacts-task-link">Task logs</a>
+          {{- end }}
+        </div>
+        <div class="artifacts-chips">
+          {{- range .Artifacts }}
+          {{- if .Link }}
+          <a href="{{ .Link }}" class="artifact-chip mono" target="_blank" rel="noopener noreferrer">{{ .Name }} <span class="artifact-chip-size">{{ .SizeText }}</span></a>
+          {{- else }}
+          <span class="artifact-chip mono">{{ .Name }} <span class="artifact-chip-size">{{ .SizeText }}</span></span>
+          {{- end }}
+          {{- end }}
+        </div>
+      </section>
+      {{- end }}
 
       {{ if .StorageMessage }}
       <div class="msg-alert" style="margin-bottom:16px">

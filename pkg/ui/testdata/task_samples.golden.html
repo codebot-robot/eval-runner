@@ -280,6 +280,23 @@ details.ev[open] > .ev-summary::before { content: "▾"; }
 .ev-body { padding: 12px 16px; border-top: 1px solid var(--line); }
 details.ev.tool > .ev-body { border-top-color: #C7D2FE; }
 details.ev.bad > .ev-body { border-top-color: #FECACA; }
+.artifacts-section { margin: 16px 24px 0; padding: 14px 16px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; }
+.artifacts-section-compact { padding: 10px 14px; }
+.artifacts-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.artifacts-title { font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
+.artifacts-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.artifacts-task-link { font-size: 12px; color: var(--indigo); }
+.artifacts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
+.artifact-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.artifact-link { font-size: 13px; font-weight: 500; color: var(--indigo); word-break: break-all; }
+.artifact-name { font-size: 13px; font-weight: 500; color: var(--ink); word-break: break-all; }
+.artifact-size { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.artifact-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.artifacts-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.artifact-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); text-decoration: none; }
+.artifact-chip:hover { background: var(--indigo-soft); border-color: #C7D2FE; text-decoration: none; }
+.artifact-chip-size { color: var(--muted); font-size: 11px; }
 </style>
 </head>
 <body>
