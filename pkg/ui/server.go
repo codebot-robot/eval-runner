@@ -22,6 +22,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -1363,8 +1364,10 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 
 		var samplesLink string
 		hasStorage := s.hasArtifactStorage()
-		artifactsUnavailable := !hasStorage && task.LogPath != ""
-		if task.LogPath != "" && hasStorage {
+		artifactCount := countValidTaskArtifacts(task.Artifacts)
+		hasTaskArtifacts := task.LogPath != "" || artifactCount > 0
+		artifactsUnavailable := !hasStorage && hasTaskArtifacts
+		if hasTaskArtifacts && hasStorage {
 			if ref.Host != "" {
 				samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(task.ID)), linkNS)
 			} else {
@@ -1474,6 +1477,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			CostSource:           task.CostSource,
 			CostTooltip:          costTooltip,
 			ArtifactsUnavailable: artifactsUnavailable,
+			ArtifactCount:        artifactCount,
 		})
 	}
 
@@ -3908,58 +3912,110 @@ func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
 	return "artifacts: none"
 }
 
-// parseRunTaskRest parses the {rest...} path segment and query parameters into taskID and sampleID.
-// It splits rest at the last "/samples" segment into (task, sample?).
-// Query parameters ?task=&sample= serve as an explicit escape hatch.
-func parseRunTaskRest(rest string, q url.Values, fragment, rawFragment string) (taskID string, sampleID string, ok bool) {
-	qTask := q.Get("task")
-	qSample := q.Get("sample")
+type runTaskRouteKind int
 
-	var parsedTask, parsedSample string
-	var foundSamples bool
+const (
+	runTaskRouteSamples runTaskRouteKind = iota
+	runTaskRouteArtifact
+)
 
-	search := "/samples"
+type parsedRunTaskRoute struct {
+	kind                runTaskRouteKind
+	taskID              string
+	sampleID            string
+	artifactName        string
+	invalidArtifactName bool
+}
+
+func findLastRestSection(rest, section string) (prefix, suffix string, index int, found bool) {
+	search := "/" + section
 	for i := len(rest) - len(search); i >= 0; i-- {
 		if rest[i:i+len(search)] == search {
 			after := i + len(search)
 			if after == len(rest) || rest[after] == '/' {
-				parsedTask = rest[:i]
-				parsedSample = strings.TrimPrefix(rest[after:], "/")
-				foundSamples = true
-				break
+				return rest[:i], strings.TrimPrefix(rest[after:], "/"), i, true
 			}
 		}
 	}
+	if rest == section || strings.HasPrefix(rest, section+"/") {
+		return "", strings.TrimPrefix(rest[len(section):], "/"), 0, true
+	}
+	return "", "", -1, false
+}
 
-	if !foundSamples {
-		if rest == "samples" || strings.HasPrefix(rest, "samples/") {
-			foundSamples = true
-			parsedTask = ""
-			if len(rest) > len("samples") {
-				parsedSample = strings.TrimPrefix(rest[len("samples"):], "/")
-			}
-		}
+// parseRunTaskRest parses the {rest...} path segment and query parameters into either
+// a task samples/transcript route or a task artifact route.
+// It splits rest at the last "/samples" or "/artifacts" segment.
+// Query parameters ?task=&sample= and ?task=&artifact= serve as explicit escape hatches.
+func parseRunTaskRest(rest string, query url.Values, fragment, rawFragment string) (parsedRunTaskRoute, bool) {
+	queryTask := query.Get("task")
+	querySample := query.Get("sample")
+	hasQueryArtifact := query.Has("artifact")
+	queryArtifact := query.Get("artifact")
+
+	if hasQueryArtifact && querySample != "" {
+		return parsedRunTaskRoute{}, false
 	}
 
-	if qTask != "" {
-		taskID = qTask
+	samplesPrefix, samplesSuffix, samplesIndex, foundSamples := findLastRestSection(rest, "samples")
+	artifactsPrefix, artifactsSuffix, artifactsIndex, foundArtifacts := findLastRestSection(rest, "artifacts")
+
+	isArtifactRoute := hasQueryArtifact || (foundArtifacts && (!foundSamples || artifactsIndex > samplesIndex))
+	if isArtifactRoute {
+		var taskID string
+		if queryTask != "" {
+			taskID = queryTask
+		} else if foundArtifacts {
+			trimmedTask := strings.TrimPrefix(artifactsPrefix, "/")
+			if unescaped, err := url.PathUnescape(trimmedTask); err == nil {
+				taskID = unescaped
+			} else {
+				taskID = trimmedTask
+			}
+		}
+		if taskID == "" {
+			return parsedRunTaskRoute{}, false
+		}
+
+		var artifactName string
+		invalidArtifactName := false
+		if hasQueryArtifact {
+			artifactName = queryArtifact
+		} else if foundArtifacts {
+			if unescaped, err := url.PathUnescape(artifactsSuffix); err == nil {
+				artifactName = unescaped
+			} else {
+				invalidArtifactName = true
+			}
+		}
+		return parsedRunTaskRoute{
+			kind:                runTaskRouteArtifact,
+			taskID:              taskID,
+			artifactName:        artifactName,
+			invalidArtifactName: invalidArtifactName,
+		}, true
+	}
+
+	var taskID, sampleID string
+	if queryTask != "" {
+		taskID = queryTask
 	} else if foundSamples {
-		parsedTask = strings.TrimPrefix(parsedTask, "/")
-		if u, err := url.PathUnescape(parsedTask); err == nil {
-			taskID = u
+		trimmedTask := strings.TrimPrefix(samplesPrefix, "/")
+		if unescaped, err := url.PathUnescape(trimmedTask); err == nil {
+			taskID = unescaped
 		} else {
-			taskID = parsedTask
+			taskID = trimmedTask
 		}
 	}
 
-	if qSample != "" {
-		sampleID = qSample
-	} else if foundSamples && parsedSample != "" {
-		parsedSample = strings.TrimSuffix(parsedSample, "/")
-		if u, err := url.PathUnescape(parsedSample); err == nil {
-			sampleID = u
+	if querySample != "" {
+		sampleID = querySample
+	} else if foundSamples && samplesSuffix != "" {
+		trimmedSample := strings.TrimSuffix(samplesSuffix, "/")
+		if unescaped, err := url.PathUnescape(trimmedSample); err == nil {
+			sampleID = unescaped
 		} else {
-			sampleID = parsedSample
+			sampleID = trimmedSample
 		}
 		if fragment != "" && !strings.Contains(sampleID, "#") {
 			sampleID = sampleID + "#" + fragment
@@ -3969,9 +4025,84 @@ func parseRunTaskRest(rest string, q url.Values, fragment, rawFragment string) (
 	}
 
 	if taskID == "" {
-		return "", "", false
+		return parsedRunTaskRoute{}, false
 	}
-	return taskID, sampleID, true
+	return parsedRunTaskRoute{
+		kind:     runTaskRouteSamples,
+		taskID:   taskID,
+		sampleID: sampleID,
+	}, true
+}
+
+func isValidTaskArtifactName(artifactName string) bool {
+	if artifactName == "" || artifactName == "." || strings.TrimSpace(artifactName) != artifactName {
+		return false
+	}
+	return artifacts.ValidateSafeComponent("artifact", artifactName) == nil
+}
+
+func countValidTaskArtifacts(taskArtifacts []v1alpha1.TaskArtifact) int {
+	count := 0
+	for _, artifact := range taskArtifacts {
+		if isValidTaskArtifactName(artifact.Name) && artifact.Path != "" {
+			count++
+		}
+	}
+	return count
+}
+
+func buildTaskArtifactRows(
+	taskArtifacts []v1alpha1.TaskArtifact,
+	ref RepoRef,
+	namespace, linkNamespace, runName, taskID string,
+	includeLinks bool,
+) []TaskArtifactRow {
+	if len(taskArtifacts) == 0 {
+		return nil
+	}
+	rows := make([]TaskArtifactRow, 0, len(taskArtifacts))
+	for _, artifact := range taskArtifacts {
+		if !isValidTaskArtifactName(artifact.Name) || artifact.Path == "" {
+			continue
+		}
+		var link string
+		if includeLinks {
+			if ref.Host != "" {
+				link = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/artifacts/%s", runName, url.PathEscape(taskID), url.PathEscape(artifact.Name)), linkNamespace)
+			} else {
+				link = BuildTaskArtifactLink(namespace, runName, taskID, artifact.Name)
+			}
+		}
+		rows = append(rows, TaskArtifactRow{
+			Name:      artifact.Name,
+			SizeBytes: artifact.SizeBytes,
+			SizeText:  FormatByteSize64(artifact.SizeBytes),
+			Link:      link,
+		})
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return rows
+}
+
+func (s *Server) validateRunArtifactPath(runName, commit, artifactPath, kindLabel string) (int, string) {
+	expectedPrefix := s.reloadableSink.ArtifactPrefix(commit)
+	if expectedPrefix == "" {
+		return 0, ""
+	}
+	if !strings.HasPrefix(artifactPath, expectedPrefix) {
+		storeRoot := strings.TrimSuffix(expectedPrefix, "runs/"+commit+"/")
+		if storeRoot != "" && strings.HasPrefix(artifactPath, storeRoot) {
+			return http.StatusForbidden, fmt.Sprintf("forbidden: %s does not match run commit prefix", kindLabel)
+		}
+		return http.StatusNotFound, fmt.Sprintf("artifacts for run %s were stored elsewhere and are not available here", runName)
+	}
+	relativePath := strings.TrimPrefix(artifactPath, expectedPrefix)
+	if strings.Contains(relativePath, "..") || strings.Contains(relativePath, "\\") {
+		return http.StatusForbidden, fmt.Sprintf("forbidden: %s does not match run commit prefix", kindLabel)
+	}
+	return 0, ""
 }
 
 func (s *Server) handleRunTasks(w http.ResponseWriter, r *http.Request) {
@@ -4014,13 +4145,13 @@ func (s *Server) handleRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, sampleID, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
-	if !ok || taskID == "" {
+	parsedRoute, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
+	if !ok || parsedRoute.taskID == "" {
 		httpError(w, http.StatusNotFound, "not found", "", nil)
 		return
 	}
 
-	s.renderRunTasks(w, r, &run, ns, RepoRef{}, taskID, sampleID)
+	s.renderRunTasks(w, r, &run, ns, RepoRef{}, parsedRoute)
 }
 
 func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
@@ -4037,8 +4168,8 @@ func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	taskID, sampleID, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
-	if !ok || taskID == "" {
+	parsedRoute, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
+	if !ok || parsedRoute.taskID == "" {
 		httpError(w, http.StatusNotFound, "not found", "", nil)
 		return
 	}
@@ -4077,11 +4208,96 @@ func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.renderRunTasks(w, r, &run, ns, ref, taskID, sampleID)
+	s.renderRunTasks(w, r, &run, ns, ref, parsedRoute)
 }
 
-func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef, taskID, sampleID string) {
+func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, namespace, taskID, artifactName string, invalidArtifactName bool) {
+	if invalidArtifactName || !isValidTaskArtifactName(artifactName) {
+		httpError(w, http.StatusBadRequest, "invalid artifact name", "", nil)
+		return
+	}
+
+	var matchedTask *v1alpha1.TaskStatus
+	for i := range run.Status.Tasks {
+		if run.Status.Tasks[i].ID == taskID {
+			matchedTask = &run.Status.Tasks[i]
+			break
+		}
+	}
+	if matchedTask == nil {
+		httpError(w, http.StatusNotFound, "task artifact not found", "", nil)
+		return
+	}
+
+	var matchedArtifact *v1alpha1.TaskArtifact
+	for i := range matchedTask.Artifacts {
+		if matchedTask.Artifacts[i].Name == artifactName && matchedTask.Artifacts[i].Path != "" {
+			matchedArtifact = &matchedTask.Artifacts[i]
+			break
+		}
+	}
+	if matchedArtifact == nil {
+		httpError(w, http.StatusNotFound, "task artifact not found", "", nil)
+		return
+	}
+
+	if !s.hasArtifactStorage() {
+		httpError(w, http.StatusServiceUnavailable, "artifact storage is not configured", "", nil)
+		return
+	}
+
+	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, matchedArtifact.Path, "artifact path"); statusCode != 0 {
+		httpError(w, statusCode, message, "", nil)
+		return
+	}
+
+	if matchedArtifact.SizeBytes > artifacts.DefaultMaxLoadBytes {
+		httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+		return
+	}
+
+	data, err := s.reloadableSink.Load(r.Context(), matchedArtifact.Path)
+	if err != nil {
+		if errors.Is(err, artifacts.ErrNotFound) {
+			httpError(w, http.StatusNotFound, "task artifact not found on storage", "", nil)
+			return
+		}
+		var tooLargeError *artifacts.ArtifactTooLargeError
+		if errors.As(err, &tooLargeError) || strings.Contains(err.Error(), "exceeds maximum load size") {
+			httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+			return
+		}
+		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading task artifact %s", matchedArtifact.Path), err)
+		return
+	}
+
+	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
+		httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if disposition := mime.FormatMediaType("inline", map[string]string{"filename": matchedArtifact.Name}); disposition != "" {
+		w.Header().Set("Content-Disposition", disposition)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	if _, writeError := w.Write(data); writeError != nil {
+		log.Printf("error writing task artifact %s for %s/%s task %s: %v", matchedArtifact.Name, namespace, run.Name, taskID, writeError)
+	}
+}
+
+func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef, parsedRoute parsedRunTaskRoute) {
+	if parsedRoute.kind == runTaskRouteArtifact {
+		s.serveTaskArtifact(w, r, run, ns, parsedRoute.taskID, parsedRoute.artifactName, parsedRoute.invalidArtifactName)
+		return
+	}
+
 	name := run.Name
+	taskID := parsedRoute.taskID
+	sampleID := parsedRoute.sampleID
+
 	var matchedTask *v1alpha1.TaskStatus
 	for i := range run.Status.Tasks {
 		if run.Status.Tasks[i].ID == taskID {
@@ -4090,26 +4306,25 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 		}
 	}
 
-	if matchedTask == nil || matchedTask.LogPath == "" {
+	hasExtraArtifacts := matchedTask != nil && countValidTaskArtifacts(matchedTask.Artifacts) > 0
+	if matchedTask == nil || (matchedTask.LogPath == "" && (sampleID != "" || !hasExtraArtifacts)) {
 		httpError(w, http.StatusNotFound, "log path not found for task", "", nil)
 		return
 	}
 
 	commit := run.Spec.Repo.Commit
-	expectedPrefix := s.reloadableSink.ArtifactPrefix(commit)
-	if expectedPrefix != "" && !strings.HasPrefix(matchedTask.LogPath, expectedPrefix) {
-		storeRoot := strings.TrimSuffix(expectedPrefix, "runs/"+commit+"/")
-		if storeRoot != "" && strings.HasPrefix(matchedTask.LogPath, storeRoot) {
-			httpError(w, http.StatusForbidden, "forbidden: log path does not match run commit prefix", "", nil)
+	if matchedTask.LogPath != "" {
+		if statusCode, message := s.validateRunArtifactPath(name, commit, matchedTask.LogPath, "log path"); statusCode != 0 {
+			httpError(w, statusCode, message, "", nil)
 			return
 		}
-		httpError(w, http.StatusNotFound, fmt.Sprintf("artifacts for run %s were stored elsewhere and are not available here", name), "", nil)
-		return
 	}
+
+	linkNS := s.linkNamespace(ns)
+	artifactRows := buildTaskArtifactRows(matchedTask.Artifacts, ref, ns, linkNS, name, taskID, s.hasArtifactStorage())
 
 	if !s.hasArtifactStorage() {
 		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, task=%s)", ns, name, taskID)
-		linkNS := s.linkNamespace(ns)
 		if sampleID == "" {
 			view := TaskSamplesListView{
 				ActiveTab:      NavTabRuns,
@@ -4119,9 +4334,13 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 				RunName:        name,
 				TaskID:         taskID,
 				EscapedTaskID:  url.PathEscape(taskID),
+				Phase:          matchedTask.Phase,
+				PhaseChip:      taskPhaseChipClass(matchedTask.Phase),
+				TaskMessage:    matchedTask.Message,
 				Commit:         ShortCommit(commit),
 				Model:          run.Spec.Model,
 				LogPath:        matchedTask.LogPath,
+				Artifacts:      artifactRows,
 				StorageMessage: "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
 				ArtifactFooter: FormatArtifactFooter(s.ArtifactSink()),
 				Version:        s.cfg.Version,
@@ -4131,6 +4350,14 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 				httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 			}
 			return
+		}
+		var taskLogsLink string
+		if len(artifactRows) > 0 {
+			if ref.Host != "" {
+				taskLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(taskID)), linkNS) + "#logs-artifacts"
+			} else {
+				taskLogsLink = BuildTaskSamplesListLink(ns, name, taskID) + "#logs-artifacts"
+			}
 		}
 		view := SampleTranscriptView{
 			ActiveTab:       NavTabRuns,
@@ -4143,6 +4370,8 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 			SampleID:        sampleID,
 			EscapedSampleID: url.PathEscape(sampleID),
 			LogPath:         matchedTask.LogPath,
+			TaskLogsLink:    taskLogsLink,
+			Artifacts:       artifactRows,
 			StorageMessage:  "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
 			ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
 			Version:         s.cfg.Version,
@@ -4155,10 +4384,10 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 	}
 
 	if sampleID == "" {
-		s.renderTaskSamplesList(w, r, ns, ref, name, taskID, commit, run.Spec.Model, matchedTask.LogPath, matchedTask.LogHash)
+		s.renderTaskSamplesList(w, r, ns, ref, name, matchedTask, commit, run.Spec.Model, artifactRows)
 		return
 	}
-	s.renderSampleTranscript(w, r, ns, ref, name, taskID, sampleID, matchedTask.LogPath, matchedTask.LogHash)
+	s.renderSampleTranscript(w, r, ns, ref, name, matchedTask, sampleID, artifactRows)
 }
 
 // Task samples list size guards.
@@ -4167,9 +4396,12 @@ const (
 	maxSampleTooltipBytes = 512
 )
 
-func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name, taskID, commit, model, logPath, logHash string) {
+func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.TaskStatus, commit, model string, artifactRows []TaskArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
+	taskID := matchedTask.ID
+	logPath := matchedTask.LogPath
+	logHash := matchedTask.LogHash
 	view := TaskSamplesListView{
 		ActiveTab:      NavTabRuns,
 		Repo:           ref,
@@ -4178,11 +4410,24 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		RunName:        name,
 		TaskID:         taskID,
 		EscapedTaskID:  url.PathEscape(taskID),
+		Phase:          matchedTask.Phase,
+		PhaseChip:      taskPhaseChipClass(matchedTask.Phase),
+		TaskMessage:    matchedTask.Message,
 		Commit:         ShortCommit(commit),
 		Model:          model,
 		LogPath:        logPath,
+		Artifacts:      artifactRows,
 		ArtifactFooter: FormatArtifactFooter(s.ArtifactSink()),
 		Version:        s.cfg.Version,
+	}
+
+	if logPath == "" {
+		view.NoResultsMessage = "No evaluation results log recorded for this task."
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := tmplTaskSamplesList.Execute(w, view); err != nil {
+			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
+		}
+		return
 	}
 
 	samples, failureReason, err := s.loadInspectSamples(ctx, logPath, logHash)
@@ -4223,6 +4468,14 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 	}
 	if err != nil {
 		if errors.Is(err, artifacts.ErrNotFound) {
+			if len(artifactRows) > 0 {
+				view.NoResultsMessage = "The evaluation results log was not found in storage."
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				if renderErr := tmplTaskSamplesList.Execute(w, view); renderErr != nil {
+					httpError(w, http.StatusInternalServerError, "template render error", "template render error", renderErr)
+				}
+				return
+			}
 			httpError(w, http.StatusNotFound, "task log not found on storage", "", nil)
 			return
 		}
@@ -4333,9 +4586,20 @@ const (
 	maxTranscriptFieldBytes = 16 * 1024
 )
 
-func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name, taskID, sampleID, logPath, logHash string) {
+func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.TaskStatus, sampleID string, artifactRows []TaskArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
+	taskID := matchedTask.ID
+	logPath := matchedTask.LogPath
+	logHash := matchedTask.LogHash
+	var taskLogsLink string
+	if len(artifactRows) > 0 {
+		if ref.Host != "" {
+			taskLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(taskID)), linkNS) + "#logs-artifacts"
+		} else {
+			taskLogsLink = BuildTaskSamplesListLink(ns, name, taskID) + "#logs-artifacts"
+		}
+	}
 	view := SampleTranscriptView{
 		ActiveTab:       NavTabRuns,
 		Repo:            ref,
@@ -4347,6 +4611,8 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		SampleID:        sampleID,
 		EscapedSampleID: url.PathEscape(sampleID),
 		LogPath:         logPath,
+		TaskLogsLink:    taskLogsLink,
+		Artifacts:       artifactRows,
 		ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
 		Version:         s.cfg.Version,
 	}

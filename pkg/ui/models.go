@@ -197,6 +197,7 @@ type RunTaskRow struct {
 	CostSource           v1alpha1.CostSource
 	CostTooltip          string // "default prices" or "configmap prices"
 	ArtifactsUnavailable bool
+	ArtifactCount        int
 }
 
 // LogURL returns a browsable web URL for the task's LogPath if it is a gs:// or http(s):// URI.
@@ -2528,6 +2529,14 @@ type TaskSampleRow struct {
 // by maxTranscriptFieldBytes) is on the transcript page.
 const sampleNotePreviewRunes = 140
 
+// TaskArtifactRow represents an extra diagnostic log or artifact captured for a task.
+type TaskArtifactRow struct {
+	Name      string
+	SizeBytes int64
+	SizeText  string
+	Link      string
+}
+
 // TaskSamplesListView is the view model for GET /runs/{ns}/{name}/tasks/{task}/samples.
 type TaskSamplesListView struct {
 	ActiveTab        NavTab
@@ -2537,9 +2546,13 @@ type TaskSamplesListView struct {
 	RunName          string
 	TaskID           string
 	EscapedTaskID    string
+	Phase            v1alpha1.TaskPhase
+	PhaseChip        string
+	TaskMessage      string
 	Commit           string
 	Model            string
 	LogPath          string
+	Artifacts        []TaskArtifactRow
 	Samples          []TaskSampleRow
 	TotalSamples     int
 	Page             int
@@ -2553,6 +2566,7 @@ type TaskSamplesListView struct {
 	NextLink         string
 	IsTruncatedLog   bool
 	TruncatedMessage string
+	NoResultsMessage string
 	WarningMessage   string
 	WarningLogPath   string
 	WarningLogURL    string
@@ -2626,16 +2640,24 @@ func formatTranscriptSizeSummary(lineCount, byteCount int) string {
 	return fmt.Sprintf("%s · %s", lineLabel, FormatByteSize(byteCount))
 }
 
-// FormatByteSize formats a byte count in human-readable B, KB, or MB units.
+// FormatByteSize formats a byte count in human-readable B, KB, MB, or GB units.
 func FormatByteSize(byteCount int) string {
+	return FormatByteSize64(int64(byteCount))
+}
+
+// FormatByteSize64 formats a 64-bit byte count in human-readable B, KB, MB, or GB units.
+func FormatByteSize64(byteCount int64) string {
 	if byteCount < 0 {
 		byteCount = 0
 	}
 	const (
-		kilobyte = 1024
-		megabyte = 1024 * 1024
+		kilobyte int64 = 1024
+		megabyte int64 = 1024 * 1024
+		gigabyte int64 = 1024 * 1024 * 1024
 	)
 	switch {
+	case byteCount >= gigabyte:
+		return fmt.Sprintf("%.1f GB", float64(byteCount)/float64(gigabyte))
 	case byteCount >= megabyte:
 		return fmt.Sprintf("%.1f MB", float64(byteCount)/float64(megabyte))
 	case byteCount >= kilobyte:
@@ -2663,6 +2685,8 @@ type SampleTranscriptView struct {
 	LatencyStr             string
 	TokensStr              string
 	LogPath                string
+	TaskLogsLink           string
+	Artifacts              []TaskArtifactRow
 	Target                 string // sample target, shown in full as "Pass rule"
 	Explanation            string // scorer explanation, shown in full as "Grader reason"
 	Rows                   []TranscriptRowView
@@ -2861,6 +2885,16 @@ func BuildTaskSamplesListLink(ns, runName, taskID string) string {
 		ns,
 		runName,
 		url.PathEscape(taskID),
+	)
+}
+
+// BuildTaskArtifactLink builds a path-escaped URL to a task artifact endpoint.
+func BuildTaskArtifactLink(namespace, runName, taskID, artifactName string) string {
+	return fmt.Sprintf("/runs/%s/%s/tasks/%s/artifacts/%s",
+		namespace,
+		runName,
+		url.PathEscape(taskID),
+		url.PathEscape(artifactName),
 	)
 }
 
