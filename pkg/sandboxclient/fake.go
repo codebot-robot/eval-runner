@@ -343,10 +343,10 @@ func (f *FakeClient) PollAsync(ctx context.Context, executionID string) (*AsyncT
 
 		if statusCopy.State == AsyncTaskCompleted {
 			if stdoutLimit > 0 && int64(len(statusCopy.Stdout)) > stdoutLimit {
-				statusCopy.Stdout = statusCopy.Stdout[:stdoutLimit]
+				statusCopy.Stdout = statusCopy.Stdout[int64(len(statusCopy.Stdout))-stdoutLimit:]
 			}
 			if stderrLimit > 0 && int64(len(statusCopy.Stderr)) > stderrLimit {
-				statusCopy.Stderr = statusCopy.Stderr[:stderrLimit]
+				statusCopy.Stderr = statusCopy.Stderr[int64(len(statusCopy.Stderr))-stderrLimit:]
 			}
 		}
 		return &statusCopy, nil

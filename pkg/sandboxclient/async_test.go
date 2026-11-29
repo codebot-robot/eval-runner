@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -322,12 +323,272 @@ func TestSandboxClient_AsyncOutputTruncation(t *testing.T) {
 	if completedStatus.ExitCode != 0 {
 		t.Fatalf("expected ExitCode 0, got %d", completedStatus.ExitCode)
 	}
-	if completedStatus.Stdout != "0123456789" {
-		t.Errorf("expected truncated Stdout %q, got %q", "0123456789", completedStatus.Stdout)
+	if completedStatus.Stdout != "abcdefghij" {
+		t.Errorf("expected trailing Stdout %q, got %q", "abcdefghij", completedStatus.Stdout)
 	}
-	if completedStatus.Stderr != "ABCDEFGH" {
-		t.Errorf("expected truncated Stderr %q, got %q", "ABCDEFGH", completedStatus.Stderr)
+	if completedStatus.Stderr != "IJKLMNOP" {
+		t.Errorf("expected trailing Stderr %q, got %q", "IJKLMNOP", completedStatus.Stderr)
 	}
+}
+
+func TestSandboxClient_AsyncOutputTailLargeStreamPreservesFinalError(t *testing.T) {
+	const stdoutLimit = 256
+	const stderrLimit = 128
+
+	client, workspaceRoot := newLocalAsyncSandboxClient(t,
+		WithStdoutLimit(stdoutLimit),
+		WithStderrLimit(stderrLimit),
+	)
+
+	// Write output much larger than tailReadChunkSize (32 KiB) so HTTP streaming
+	// exercises multiple chunks and ring buffer wrap-around.
+	taskDirectory := filepath.Join(workspaceRoot, asyncTasksRelativeDirectory, "verbose-prebuild")
+	if err := os.MkdirAll(taskDirectory, 0o755); err != nil {
+		t.Fatalf("failed to create task directory: %v", err)
+	}
+
+	stdoutPrefix := strings.Repeat("build step progress line\n", 4000)
+	stdoutFinalLine := "FINAL_STDOUT_MARKER_OK\n"
+	fullStdout := stdoutPrefix + stdoutFinalLine
+
+	stderrPrefix := strings.Repeat("downloading layer abcdef0123456789\n", 4000)
+	stderrFinalError := "ERROR: docker push failed: unauthorized: authentication required\n"
+	fullStderr := stderrPrefix + stderrFinalError
+
+	if err := os.WriteFile(filepath.Join(taskDirectory, "exit_code"), []byte("1\n"), 0o600); err != nil {
+		t.Fatalf("failed to write exit_code: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDirectory, "stdout"), []byte(fullStdout), 0o600); err != nil {
+		t.Fatalf("failed to write stdout: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDirectory, "stderr"), []byte(fullStderr), 0o600); err != nil {
+		t.Fatalf("failed to write stderr: %v", err)
+	}
+
+	completedStatus, err := client.PollAsync(t.Context(), "verbose-prebuild")
+	if err != nil {
+		t.Fatalf("PollAsync failed: %v", err)
+	}
+	if completedStatus.State != AsyncTaskCompleted {
+		t.Fatalf("expected state %q, got %q", AsyncTaskCompleted, completedStatus.State)
+	}
+	if completedStatus.ExitCode != 1 {
+		t.Fatalf("expected ExitCode 1, got %d", completedStatus.ExitCode)
+	}
+
+	expectedStdout := fullStdout[len(fullStdout)-stdoutLimit:]
+	if completedStatus.Stdout != expectedStdout {
+		t.Errorf("expected trailing Stdout of %d bytes ending with %q, got %q", stdoutLimit, stdoutFinalLine, completedStatus.Stdout)
+	}
+	if !strings.HasSuffix(completedStatus.Stdout, stdoutFinalLine) {
+		t.Errorf("expected Stdout to preserve final line %q, got %q", stdoutFinalLine, completedStatus.Stdout)
+	}
+
+	expectedStderr := fullStderr[len(fullStderr)-stderrLimit:]
+	if completedStatus.Stderr != expectedStderr {
+		t.Errorf("expected trailing Stderr of %d bytes ending with %q, got %q", stderrLimit, stderrFinalError, completedStatus.Stderr)
+	}
+	if !strings.HasSuffix(completedStatus.Stderr, stderrFinalError) {
+		t.Errorf("expected Stderr to preserve final error %q, got %q", stderrFinalError, completedStatus.Stderr)
+	}
+}
+
+func TestSandboxClient_AsyncMissingOutputFiles(t *testing.T) {
+	client, workspaceRoot := newLocalAsyncSandboxClient(t,
+		WithStdoutLimit(64),
+		WithStderrLimit(64),
+	)
+
+	taskDirectory := filepath.Join(workspaceRoot, asyncTasksRelativeDirectory, "missing-output")
+	if err := os.MkdirAll(taskDirectory, 0o755); err != nil {
+		t.Fatalf("failed to create task directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDirectory, "exit_code"), []byte("0\n"), 0o600); err != nil {
+		t.Fatalf("failed to write exit_code: %v", err)
+	}
+
+	completedStatus, err := client.PollAsync(t.Context(), "missing-output")
+	if err != nil {
+		t.Fatalf("PollAsync failed: %v", err)
+	}
+	if completedStatus.State != AsyncTaskCompleted || completedStatus.ExitCode != 0 {
+		t.Fatalf("unexpected status: %+v", completedStatus)
+	}
+	if completedStatus.Stdout != "" || completedStatus.Stderr != "" {
+		t.Errorf("expected empty outputs for missing files, got stdout=%q stderr=%q", completedStatus.Stdout, completedStatus.Stderr)
+	}
+}
+
+type chunkedReader struct {
+	chunks      [][]byte
+	index       int
+	eofWithData bool
+	finalErr    error
+}
+
+func (r *chunkedReader) Read(destination []byte) (int, error) {
+	if r.index >= len(r.chunks) {
+		if r.finalErr != nil {
+			return 0, r.finalErr
+		}
+		return 0, io.EOF
+	}
+	chunk := r.chunks[r.index]
+	copied := copy(destination, chunk)
+	if copied < len(chunk) {
+		r.chunks[r.index] = chunk[copied:]
+		return copied, nil
+	}
+	r.index++
+	if r.index == len(r.chunks) {
+		if r.finalErr != nil {
+			return copied, r.finalErr
+		}
+		if r.eofWithData {
+			return copied, io.EOF
+		}
+	}
+	return copied, nil
+}
+
+func TestReadTail(t *testing.T) {
+	largeInput := strings.Repeat("0123456789abcdef", 8*1024) + "END-MARKER"
+
+	testCases := []struct {
+		name        string
+		chunks      []string
+		limit       int64
+		eofWithData bool
+		expected    string
+	}{
+		{
+			name:     "zero limit returns empty",
+			chunks:   []string{"hello"},
+			limit:    0,
+			expected: "",
+		},
+		{
+			name:     "empty stream",
+			chunks:   nil,
+			limit:    16,
+			expected: "",
+		},
+		{
+			name:     "smaller than limit",
+			chunks:   []string{"hel", "lo"},
+			limit:    16,
+			expected: "hello",
+		},
+		{
+			name:     "exactly equal to limit",
+			chunks:   []string{"1234", "5678"},
+			limit:    8,
+			expected: "12345678",
+		},
+		{
+			name:     "one byte over limit",
+			chunks:   []string{"123456789"},
+			limit:    8,
+			expected: "23456789",
+		},
+		{
+			name:     "wraps across boundary on second chunk",
+			chunks:   []string{"ABCDE", "FGHIJ"},
+			limit:    8,
+			expected: "CDEFGHIJ",
+		},
+		{
+			name:     "multiple wraps ending at nonzero offset",
+			chunks:   []string{"ABC", "DEF", "GHI", "JKL", "MNO", "PQ"},
+			limit:    8,
+			expected: "JKLMNOPQ",
+		},
+		{
+			name:     "multiple wraps ending aligned at zero offset",
+			chunks:   []string{"ABCDE", "FGHIJ", "KLMNOP"},
+			limit:    8,
+			expected: "IJKLMNOP",
+		},
+		{
+			name:     "single chunk larger than limit followed by small chunk",
+			chunks:   []string{"0123456789ABCDEF", "xyz"},
+			limit:    6,
+			expected: "DEFxyz",
+		},
+		{
+			name:        "returns data alongside io.EOF",
+			chunks:      []string{"prefix-", "final-tail"},
+			limit:       10,
+			eofWithData: true,
+			expected:    "final-tail",
+		},
+		{
+			name:     "limit of one byte",
+			chunks:   []string{"a", "b", "cde"},
+			limit:    1,
+			expected: "e",
+		},
+		{
+			name:     "multi-chunk stream larger than read buffer size with small limit",
+			chunks:   []string{largeInput},
+			limit:    64,
+			expected: largeInput[len(largeInput)-64:],
+		},
+		{
+			name:     "multi-chunk stream larger than read buffer size with limit larger than read buffer",
+			chunks:   []string{largeInput},
+			limit:    40 * 1024,
+			expected: largeInput[len(largeInput)-40*1024:],
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			byteChunks := make([][]byte, len(testCase.chunks))
+			for index, chunk := range testCase.chunks {
+				byteChunks[index] = []byte(chunk)
+			}
+			reader := &chunkedReader{
+				chunks:      byteChunks,
+				eofWithData: testCase.eofWithData,
+			}
+
+			got, err := readTail(reader, testCase.limit)
+			if err != nil {
+				t.Fatalf("readTail returned unexpected error: %v", err)
+			}
+			if string(got) != testCase.expected {
+				t.Errorf("readTail got %q (len %d), want %q (len %d)", string(got), len(got), testCase.expected, len(testCase.expected))
+			}
+		})
+	}
+
+	t.Run("propagates read error", func(t *testing.T) {
+		readErr := errors.New("connection reset")
+		reader := &chunkedReader{
+			chunks:   [][]byte{[]byte("partial")},
+			finalErr: readErr,
+		}
+		_, err := readTail(reader, 16)
+		if !errors.Is(err, readErr) {
+			t.Fatalf("expected error %v, got %v", readErr, err)
+		}
+	})
+
+	t.Run("bounds backing capacity to limit", func(t *testing.T) {
+		const capacity = 64
+		buffer := newTailBuffer(capacity)
+		chunk := bytes.Repeat([]byte("a"), 19)
+		for i := 0; i < 100; i++ {
+			buffer.write(chunk)
+			if cap(buffer.data) > capacity {
+				t.Fatalf("tailBuffer backing capacity %d exceeded limit %d on iteration %d", cap(buffer.data), capacity, i)
+			}
+		}
+		if len(buffer.bytes()) != capacity {
+			t.Fatalf("expected %d bytes, got %d", capacity, len(buffer.bytes()))
+		}
+	})
 }
 
 func TestSandboxClient_AsyncDeadProcessWithoutExitCode(t *testing.T) {
@@ -520,11 +781,11 @@ func TestFakeClient_AsyncSupport(t *testing.T) {
 	if completedStatus.State != AsyncTaskCompleted || completedStatus.ExitCode != 3 {
 		t.Errorf("unexpected completed status: %+v", completedStatus)
 	}
-	if completedStatus.Stdout != "12345" {
-		t.Errorf("expected truncated Stdout %q, got %q", "12345", completedStatus.Stdout)
+	if completedStatus.Stdout != "67890" {
+		t.Errorf("expected trailing Stdout %q, got %q", "67890", completedStatus.Stdout)
 	}
-	if completedStatus.Stderr != "abcd" {
-		t.Errorf("expected truncated Stderr %q, got %q", "abcd", completedStatus.Stderr)
+	if completedStatus.Stderr != "cdef" {
+		t.Errorf("expected trailing Stderr %q, got %q", "cdef", completedStatus.Stderr)
 	}
 
 	fakeClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg ProcessConfig) error {
