@@ -129,6 +129,12 @@ type ServicePortalOptions struct {
 	// RegistryServicePortalEnabled enables the in-cluster OCI registry service portal for task sandboxes.
 	RegistryServicePortalEnabled bool
 
+	// HTTPCacheServicePortalEnabled forwards package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal.
+	HTTPCacheServicePortalEnabled bool
+
+	// OCICacheServicePortalEnabled forwards OCI container registry HTTPS traffic to the in-cluster OCI cache service portal.
+	OCICacheServicePortalEnabled bool
+
 	// ServicePortalsNamespace is the Kubernetes namespace where ecosystem caching service portals run.
 	// Defaults to DefaultServicePortalsNamespace when empty.
 	ServicePortalsNamespace string
@@ -146,6 +152,8 @@ func (servicePortalOptions *ServicePortalOptions) InitDefaults() {
 	servicePortalOptions.ModelBaseURL = ""
 	servicePortalOptions.GoProxyServicePortalEnabled = false
 	servicePortalOptions.RegistryServicePortalEnabled = false
+	servicePortalOptions.HTTPCacheServicePortalEnabled = false
+	servicePortalOptions.OCICacheServicePortalEnabled = false
 	servicePortalOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
 }
 
@@ -170,10 +178,11 @@ func (options ServicePortalOptions) RegistryServicePortalHost() string {
 }
 
 type cachingServicePortal struct {
-	enabled     func(options ServicePortalOptions) bool
-	hostnames   func(options ServicePortalOptions) []string
-	serviceName string
-	servicePort int32
+	enabled        func(options ServicePortalOptions) bool
+	httpHostnames  func(options ServicePortalOptions) []string
+	httpsHostnames func(options ServicePortalOptions) []string
+	serviceName    string
+	servicePort    int32
 }
 
 var builtInCachingServicePortals = []cachingServicePortal{
@@ -181,7 +190,7 @@ var builtInCachingServicePortals = []cachingServicePortal{
 		enabled: func(options ServicePortalOptions) bool {
 			return options.GoProxyServicePortalEnabled
 		},
-		hostnames: func(_ ServicePortalOptions) []string {
+		httpsHostnames: func(_ ServicePortalOptions) []string {
 			return []string{"proxy.golang.org"}
 		},
 		serviceName: "goproxy-service-portal",
@@ -191,11 +200,55 @@ var builtInCachingServicePortals = []cachingServicePortal{
 		enabled: func(options ServicePortalOptions) bool {
 			return options.RegistryServicePortalEnabled
 		},
-		hostnames: func(options ServicePortalOptions) []string {
+		httpsHostnames: func(options ServicePortalOptions) []string {
 			return []string{options.RegistryServicePortalHost()}
 		},
 		serviceName: DefaultRegistryServicePortalServiceName,
 		servicePort: DefaultRegistryServicePortalPort,
+	},
+	{
+		enabled: func(options ServicePortalOptions) bool {
+			return options.HTTPCacheServicePortalEnabled
+		},
+		httpHostnames: func(_ ServicePortalOptions) []string {
+			return []string{
+				"deb.debian.org",
+				"security.debian.org",
+				"archive.ubuntu.com",
+				"security.ubuntu.com",
+			}
+		},
+		httpsHostnames: func(_ ServicePortalOptions) []string {
+			return []string{
+				"deb.debian.org",
+				"security.debian.org",
+				"archive.ubuntu.com",
+				"security.ubuntu.com",
+				"dl.k8s.io",
+				"get.helm.sh",
+				"astral.sh",
+				"pypi.org",
+				"files.pythonhosted.org",
+			}
+		},
+		serviceName: "httpcache-service-portal",
+		servicePort: 8080,
+	},
+	{
+		enabled: func(options ServicePortalOptions) bool {
+			return options.OCICacheServicePortalEnabled
+		},
+		httpsHostnames: func(_ ServicePortalOptions) []string {
+			return []string{
+				"ghcr.io",
+				"registry-1.docker.io",
+				"registry.k8s.io",
+				"gcr.io",
+				"quay.io",
+			}
+		},
+		serviceName: "ocicache-service-portal",
+		servicePort: 8080,
 	},
 }
 
@@ -378,19 +431,41 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		if !cachingServicePortal.enabled(options) {
 			continue
 		}
-		ruleHostnames := cachingServicePortal.hostnames(options)
-		for _, hostname := range ruleHostnames {
-			normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
-			httpsHosts = filterOutHostname(httpsHosts, normalizedHostname)
+		backendURL := cachingServicePortal.backendURL(options.ServicePortalsNamespace)
+		if cachingServicePortal.httpHostnames != nil {
+			httpRuleHostnames := cachingServicePortal.httpHostnames(options)
+			if len(httpRuleHostnames) > 0 {
+				for _, hostname := range httpRuleHostnames {
+					normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+					httpHosts = filterOutHostname(httpHosts, normalizedHostname)
+				}
+				cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
+					Http: &portalsv1.HttpRule{
+						Hostnames: append([]string(nil), httpRuleHostnames...),
+						Effects: &portalsv1.HttpRuleEffects{
+							BackendUrl: backendURL,
+						},
+					},
+				})
+			}
 		}
-		cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
-			Https: &portalsv1.HttpsRule{
-				Hostnames: append([]string(nil), ruleHostnames...),
-				Effects: &portalsv1.HttpRuleEffects{
-					BackendUrl: cachingServicePortal.backendURL(options.ServicePortalsNamespace),
-				},
-			},
-		})
+		if cachingServicePortal.httpsHostnames != nil {
+			httpsRuleHostnames := cachingServicePortal.httpsHostnames(options)
+			if len(httpsRuleHostnames) > 0 {
+				for _, hostname := range httpsRuleHostnames {
+					normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+					httpsHosts = filterOutHostname(httpsHosts, normalizedHostname)
+				}
+				cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
+					Https: &portalsv1.HttpsRule{
+						Hostnames: append([]string(nil), httpsRuleHostnames...),
+						Effects: &portalsv1.HttpRuleEffects{
+							BackendUrl: backendURL,
+						},
+					},
+				})
+			}
+		}
 	}
 
 	var gcpCredentialRule *portalsv1.EgressRule
