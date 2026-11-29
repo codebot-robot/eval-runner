@@ -479,7 +479,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 		return nil, nil
 	}
 
-	if err := server.ReloadConfigMap(t.Context(), cmBucket, sinkconfig.Config{}, mockSinkFactory); err != nil {
+	if err := server.ReloadConfigMap(t.Context(), cmBucket, mockSinkFactory); err != nil {
 		t.Fatalf("ReloadConfigMap failed: %v", err)
 	}
 
@@ -511,7 +511,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 			configkeys.ConfigMapKeyArtifactDir: "/var/log/artifacts",
 		},
 	}
-	if err := server.ReloadConfigMap(t.Context(), cmDir, sinkconfig.Config{}, mockSinkFactory); err != nil {
+	if err := server.ReloadConfigMap(t.Context(), cmDir, mockSinkFactory); err != nil {
 		t.Fatalf("ReloadConfigMap failed: %v", err)
 	}
 	if server.ConfigGeneration() != 3 {
@@ -554,7 +554,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 	watchDone := make(chan struct{}, 10)
 	go func() {
 		_ = sinkconfig.WatchConfigMap(ctx, clientset, "eval-runner", sinkconfig.DefaultConfigMapName, func(cm *corev1.ConfigMap) {
-			_ = serverWatch.ReloadConfigMap(ctx, cm, sinkconfig.Config{}, mockSinkFactory)
+			_ = serverWatch.ReloadConfigMap(ctx, cm, mockSinkFactory)
 			watchDone <- struct{}{}
 		})
 	}()
@@ -640,7 +640,7 @@ func TestServer_InitialBucketDir_DoesNotDuplicateOnStartup(t *testing.T) {
 	}
 
 	// First watch callback with matching ConfigMap should be a no-op
-	if err := server.ReloadConfigMap(t.Context(), cmInitial, sinkconfig.Config{}, mockSinkFactory); err != nil {
+	if err := server.ReloadConfigMap(t.Context(), cmInitial, mockSinkFactory); err != nil {
 		t.Fatalf("ReloadConfigMap failed: %v", err)
 	}
 
@@ -678,19 +678,53 @@ func TestServer_ReloadConfigMap_FactoryErrorDoesNotAdvanceState(t *testing.T) {
 	}
 
 	// First attempt fails
-	err := server.ReloadConfigMap(t.Context(), cm, sinkconfig.Config{}, mockSinkFactory)
+	err := server.ReloadConfigMap(t.Context(), cm, mockSinkFactory)
 	if err == nil {
 		t.Fatal("expected error on first attempt, got nil")
 	}
 
 	// State should not have advanced, so re-running with the same ConfigMap retries construction
 	failNext = false
-	err = server.ReloadConfigMap(t.Context(), cm, sinkconfig.Config{}, mockSinkFactory)
+	err = server.ReloadConfigMap(t.Context(), cm, mockSinkFactory)
 	if err != nil {
 		t.Fatalf("expected retry to succeed, got %v", err)
 	}
 	if server.ConfigGeneration() != 2 {
 		t.Errorf("expected config generation 2 after successful retry, got %d", server.ConfigGeneration())
+	}
+}
+
+func TestServer_ReloadConfigMap_MalformedConfigMapDoesNotAdvanceState(t *testing.T) {
+	scheme := newTestScheme(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+	factoryCalls := 0
+	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
+		factoryCalls++
+		return &mockFooterSink{bucket: config.ArtifactBucket}, nil
+	}
+
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	malformedConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "eval-runner",
+			Name:      sinkconfig.DefaultConfigMapName,
+		},
+		Data: map[string]string{
+			configkeys.ConfigMapKeyArtifactBucket:         "should-not-apply",
+			configkeys.ConfigMapKeyArtifactMaxUploadBytes: "not-a-number",
+		},
+	}
+
+	if err := server.ReloadConfigMap(t.Context(), malformedConfigMap, mockSinkFactory); err == nil {
+		t.Fatal("expected error for malformed ConfigMap, got nil")
+	}
+	if factoryCalls != 0 {
+		t.Errorf("expected 0 sinkFactory calls on malformed ConfigMap, got %d", factoryCalls)
+	}
+	if server.ConfigGeneration() != 1 {
+		t.Errorf("expected config generation to remain 1, got %d", server.ConfigGeneration())
 	}
 }
 
@@ -724,7 +758,7 @@ func TestServer_ReloadConfigMap_WorkloadIdentityProvider(t *testing.T) {
 		},
 	}
 
-	if err := server.ReloadConfigMap(t.Context(), cm, sinkconfig.Config{}, mockSinkFactory); err != nil {
+	if err := server.ReloadConfigMap(t.Context(), cm, mockSinkFactory); err != nil {
 		t.Fatalf("ReloadConfigMap failed: %v", err)
 	}
 

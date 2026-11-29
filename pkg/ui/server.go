@@ -37,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
@@ -228,8 +229,11 @@ func (s *Server) BumpConfigGeneration() int64 {
 
 // ReloadConfigMap updates the server's artifact sink and bumps config_generation
 // based on changes to the eval-runner-config ConfigMap.
-func (s *Server) ReloadConfigMap(ctx context.Context, cm *corev1.ConfigMap, flagConfig sinkconfig.Config, sinkFactory sinkconfig.SinkFactory) error {
-	resolvedConfig := sinkconfig.ResolveConfig(cm, flagConfig)
+func (s *Server) ReloadConfigMap(ctx context.Context, configMap *corev1.ConfigMap, sinkFactory sinkconfig.SinkFactory, resolveOptions ...options.ResolveOption) error {
+	resolvedConfig, err := sinkconfig.Resolve(configMap, resolveOptions...)
+	if err != nil {
+		return fmt.Errorf("unable to resolve artifact configuration: %w", err)
+	}
 	return s.ReloadArtifactConfig(ctx, resolvedConfig, sinkFactory)
 }
 

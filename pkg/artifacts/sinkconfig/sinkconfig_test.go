@@ -137,6 +137,16 @@ func TestNewArtifactSink(t *testing.T) {
 			t.Fatalf("expected error for invalid bucket, got sink: %v", sink)
 		}
 	})
+
+	t.Run("negative artifactMaxUploadBytes returns error", func(t *testing.T) {
+		sink, err := NewArtifactSink(ctx, Config{
+			ArtifactBucket:         "my-eval-bucket",
+			ArtifactMaxUploadBytes: -1,
+		})
+		if err == nil {
+			t.Fatalf("expected error for negative artifactMaxUploadBytes, got sink: %v", sink)
+		}
+	})
 }
 
 func TestConfig_NewArtifactSink(t *testing.T) {
@@ -238,60 +248,56 @@ func TestLoadConfigMap(t *testing.T) {
 	})
 }
 
-func TestResolveConfig(t *testing.T) {
-	t.Run("nil configmap returns flag config", func(t *testing.T) {
-		flags := Config{
-			ArtifactBucket:         "flag-bucket",
-			ArtifactDir:            "/flag/dir",
-			ArtifactCacheDirectory: "/tmp/flag-cache",
-			ArtifactMaxUploadBytes: 1024,
+func TestConfig_NormalizeAndValidate(t *testing.T) {
+	t.Run("trims fields and preserves positive max upload bytes", func(t *testing.T) {
+		config := Config{
+			ArtifactBucket:              "  gs://my-bucket  ",
+			ArtifactDir:                 "  /var/lib/artifacts  ",
+			ArtifactCacheDirectory:      "  /var/cache/artifacts  ",
+			GCPWorkloadIdentityProvider: "  //iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/pr  ",
+			ArtifactMaxUploadBytes:      1024,
 		}
-		resolved := ResolveConfig(nil, flags)
-		if resolved != flags {
-			t.Errorf("expected %+v, got %+v", flags, resolved)
+		if err := config.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
 		}
-	})
-
-	t.Run("flags override configmap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			Data: map[string]string{
-				configkeys.ConfigMapKeyArtifactBucket:              "cm-bucket",
-				configkeys.ConfigMapKeyArtifactDir:                 "/cm/dir",
-				configkeys.ConfigMapKeyGCPWorkloadIdentityProvider: "cm-provider",
-			},
+		want := Config{
+			ArtifactBucket:              "gs://my-bucket",
+			ArtifactDir:                 "/var/lib/artifacts",
+			ArtifactCacheDirectory:      "/var/cache/artifacts",
+			GCPWorkloadIdentityProvider: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/pr",
+			ArtifactMaxUploadBytes:      1024,
 		}
-		flags := Config{
-			ArtifactBucket:         "flag-bucket",
-			ArtifactCacheDirectory: "/tmp/flag-cache",
-		}
-		resolved := ResolveConfig(cm, flags)
-		if resolved.ArtifactBucket != "flag-bucket" {
-			t.Errorf("expected flag-bucket, got %q", resolved.ArtifactBucket)
-		}
-		if resolved.ArtifactDir != "/cm/dir" {
-			t.Errorf("expected /cm/dir, got %q", resolved.ArtifactDir)
-		}
-		if resolved.GCPWorkloadIdentityProvider != "cm-provider" {
-			t.Errorf("expected cm-provider, got %q", resolved.GCPWorkloadIdentityProvider)
-		}
-		if resolved.ArtifactCacheDirectory != "/tmp/flag-cache" {
-			t.Errorf("expected /tmp/flag-cache, got %q", resolved.ArtifactCacheDirectory)
+		if config != want {
+			t.Errorf("NormalizeAndValidate mismatch: got %+v, want %+v", config, want)
 		}
 	})
 
-	t.Run("disabled sentinels cleared", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			Data: map[string]string{
-				configkeys.ConfigMapKeyArtifactBucket: "none",
-				configkeys.ConfigMapKeyArtifactDir:    "NONE",
-			},
+	t.Run("clears disabled sentinels on bucket and dir", func(t *testing.T) {
+		var config Config
+		config.InitDefaults()
+		config.ArtifactBucket = "  NoNe  "
+		config.ArtifactDir = "NONE"
+
+		if err := config.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
 		}
-		resolved := ResolveConfig(cm, Config{ArtifactBucket: "none"})
-		if resolved.ArtifactBucket != "" {
-			t.Errorf("expected empty ArtifactBucket for 'none', got %q", resolved.ArtifactBucket)
+		if config.ArtifactBucket != "" {
+			t.Errorf("expected empty ArtifactBucket for 'none', got %q", config.ArtifactBucket)
 		}
-		if resolved.ArtifactDir != "" {
-			t.Errorf("expected empty ArtifactDir for 'none', got %q", resolved.ArtifactDir)
+		if config.ArtifactDir != "" {
+			t.Errorf("expected empty ArtifactDir for 'none', got %q", config.ArtifactDir)
+		}
+	})
+
+	t.Run("rejects zero and negative max upload bytes", func(t *testing.T) {
+		for _, maxUploadBytes := range []int64{0, -1, -1024} {
+			config := Config{
+				ArtifactBucket:         "gs://my-bucket",
+				ArtifactMaxUploadBytes: maxUploadBytes,
+			}
+			if err := config.NormalizeAndValidate(); err == nil {
+				t.Errorf("expected error for ArtifactMaxUploadBytes=%d, got nil", maxUploadBytes)
+			}
 		}
 	})
 }
@@ -834,51 +840,6 @@ func TestResolve_ValidationErrors(t *testing.T) {
 		flagSet := flag.NewFlagSet("bad-max", flag.ContinueOnError)
 		if _, err := Parse(flagSet, []string{"--artifact-max-upload-bytes=0"}, nil, options.WithoutEnv()); err == nil {
 			t.Fatal("expected error for zero flag artifactMaxUploadBytes, got nil")
-		}
-	})
-}
-
-func TestResolveConfig_EnvAndFallback(t *testing.T) {
-	t.Run("precedence flag > env > ConfigMap > default", func(t *testing.T) {
-		t.Setenv("EVALRUNNER_ARTIFACT_BUCKET", "env-bucket")
-		t.Setenv("EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES", "2097152")
-
-		configMap := &corev1.ConfigMap{
-			Data: map[string]string{
-				"artifactBucket":         "cm-bucket",
-				"artifactDir":            "/cm/dir",
-				"artifactCacheDirectory": "/cm/cache",
-				"artifactMaxUploadBytes": "1048576",
-			},
-		}
-		resolved := ResolveConfig(configMap, Config{ArtifactDir: "/flag/dir"})
-		if resolved.ArtifactBucket != "env-bucket" {
-			t.Errorf("ArtifactBucket = %q, want env-bucket", resolved.ArtifactBucket)
-		}
-		if resolved.ArtifactDir != "/flag/dir" {
-			t.Errorf("ArtifactDir = %q, want /flag/dir", resolved.ArtifactDir)
-		}
-		if resolved.ArtifactCacheDirectory != "/cm/cache" {
-			t.Errorf("ArtifactCacheDirectory = %q, want /cm/cache", resolved.ArtifactCacheDirectory)
-		}
-		if resolved.ArtifactMaxUploadBytes != 2097152 {
-			t.Errorf("ArtifactMaxUploadBytes = %d, want 2097152", resolved.ArtifactMaxUploadBytes)
-		}
-	})
-
-	t.Run("malformed artifactMaxUploadBytes falls back without dropping other fields", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			Data: map[string]string{
-				"artifactBucket":         "valid-bucket",
-				"artifactMaxUploadBytes": "not-a-number",
-			},
-		}
-		resolved := ResolveConfig(configMap, Config{})
-		if resolved.ArtifactBucket != "valid-bucket" {
-			t.Errorf("ArtifactBucket = %q, want valid-bucket", resolved.ArtifactBucket)
-		}
-		if resolved.ArtifactMaxUploadBytes != gcs.DefaultMaxUploadBytes {
-			t.Errorf("ArtifactMaxUploadBytes = %d, want default %d", resolved.ArtifactMaxUploadBytes, gcs.DefaultMaxUploadBytes)
 		}
 	})
 }
