@@ -22,6 +22,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -45,6 +46,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -56,12 +58,33 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func resolveWithFlags(t *testing.T, configMap *corev1.ConfigMap, arguments ...string) (ClusterConfig, error) {
+	t.Helper()
+	flagSet := flag.NewFlagSet("controller-test", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	return Parse(flagSet, arguments, configMap, options.WithoutEnv())
+}
+
+func mustFlagSet(t *testing.T, arguments ...string) *flag.FlagSet {
+	t.Helper()
+	flagSet := flag.NewFlagSet("controller-test", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	var boundOptions Options
+	if err := BindFlags(flagSet, &boundOptions); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	if err := flagSet.Parse(arguments); err != nil {
+		t.Fatalf("flagSet.Parse(%v) failed: %v", arguments, err)
+	}
+	return flagSet
+}
+
 func TestResolveConfig_Precedence(t *testing.T) {
 	builtInDefaults := DefaultClusterConfig()
 
 	// 1. All defaults: nil ConfigMap, no explicit flags
 	t.Run("nil ConfigMap uses defaults", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -76,7 +99,7 @@ func TestResolveConfig_Precedence(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 			Data:       map[string]string{},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -98,7 +121,7 @@ func TestResolveConfig_Precedence(t *testing.T) {
 				"taskGracePeriod":   "1m",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -132,15 +155,10 @@ func TestResolveConfig_Precedence(t *testing.T) {
 			},
 		}
 		// Explicitly pass flags with values identical to built-in defaults:
-		flags := RawFlags{
-			MaxParallelTasks:  DefaultMaxParallelTasks,  // 4
-			DiscoveryDeadline: DefaultDiscoveryDeadline, // 10m
-			Explicit: map[string]bool{
-				"max-parallel-tasks": true,
-				"discovery-deadline": true,
-			},
-		}
-		cfg, err := ResolveConfig(cm, flags)
+		cfg, err := resolveWithFlags(t, cm,
+			fmt.Sprintf("--max-parallel-tasks=%d", DefaultMaxParallelTasks),
+			fmt.Sprintf("--discovery-deadline=%s", DefaultDiscoveryDeadline),
+		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -164,21 +182,13 @@ func TestResolveConfig_Precedence(t *testing.T) {
 				"taskGracePeriod":   "1m",
 			},
 		}
-		flags := RawFlags{
-			ArtifactBucket:    "gs://flag-bucket",
-			DiscoveryDeadline: 5 * time.Minute,
-			ExecutionDeadline: 15 * time.Minute,
-			MaxParallelTasks:  2,
-			TaskGracePeriod:   10 * time.Second,
-			Explicit: map[string]bool{
-				"artifact-bucket":    true,
-				"discovery-deadline": true,
-				"execution-deadline": true,
-				"max-parallel-tasks": true,
-				"task-grace-period":  true,
-			},
-		}
-		cfg, err := ResolveConfig(cm, flags)
+		cfg, err := resolveWithFlags(t, cm,
+			"--artifact-bucket=gs://flag-bucket",
+			"--discovery-deadline=5m",
+			"--execution-deadline=15m",
+			"--max-parallel-tasks=2",
+			"--task-grace-period=10s",
+		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -207,13 +217,7 @@ func TestResolveConfig_Precedence(t *testing.T) {
 				"artifactBucket": "gs://cluster-bucket",
 			},
 		}
-		flags := RawFlags{
-			ArtifactBucket: "",
-			Explicit: map[string]bool{
-				"artifact-bucket": true,
-			},
-		}
-		cfg, err := ResolveConfig(cm, flags)
+		cfg, err := resolveWithFlags(t, cm, "--artifact-bucket=")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -231,13 +235,7 @@ func TestResolveConfig_Precedence(t *testing.T) {
 				"maxParallelTasks": "12",
 			},
 		}
-		flags := RawFlags{
-			DiscoveryDeadline: 7 * time.Minute,
-			Explicit: map[string]bool{
-				"discovery-deadline": true,
-			},
-		}
-		cfg, err := ResolveConfig(cm, flags)
+		cfg, err := resolveWithFlags(t, cm, "--discovery-deadline=7m")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -273,7 +271,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 			name:        "invalid discoveryDeadline duration format",
 			key:         "discoveryDeadline",
 			value:       "not-a-duration",
-			errContains: "invalid discoveryDeadline",
+			errContains: "discoveryDeadline",
 		},
 		{
 			name:        "negative discoveryDeadline",
@@ -291,7 +289,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 			name:        "invalid executionDeadline duration format",
 			key:         "executionDeadline",
 			value:       "bad-time",
-			errContains: "invalid executionDeadline",
+			errContains: "executionDeadline",
 		},
 		{
 			name:        "negative executionDeadline",
@@ -303,7 +301,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 			name:        "invalid maxParallelTasks non-numeric",
 			key:         "maxParallelTasks",
 			value:       "four",
-			errContains: "invalid maxParallelTasks",
+			errContains: "maxParallelTasks",
 		},
 		{
 			name:        "zero maxParallelTasks",
@@ -321,7 +319,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 			name:        "invalid pollProgressInterval duration format",
 			key:         "pollProgressInterval",
 			value:       "not-a-duration",
-			errContains: "invalid pollProgressInterval",
+			errContains: "pollProgressInterval",
 		},
 		{
 			name:        "sub-second pollProgressInterval",
@@ -363,7 +361,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 			name:        "invalid taskGracePeriod duration format",
 			key:         "taskGracePeriod",
 			value:       "xyz",
-			errContains: "invalid taskGracePeriod",
+			errContains: "taskGracePeriod",
 		},
 		{
 			name:        "zero taskGracePeriod",
@@ -381,7 +379,7 @@ func TestResolveConfig_MalformedValue(t *testing.T) {
 					tc.key: tc.value,
 				},
 			}
-			_, err := ResolveConfig(cm, RawFlags{})
+			_, err := Resolve(cm, options.WithoutEnv())
 			if err == nil {
 				t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.value)
 			}
@@ -406,21 +404,21 @@ func TestResolveConfig_ModelSecretIgnored(t *testing.T) {
 	}
 
 	t.Run("ignored in standard resolution", func(t *testing.T) {
-		_, err := ResolveConfig(cm, RawFlags{})
+		_, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error resolving config with modelSecret: %v", err)
 		}
 	})
 
 	t.Run("tolerated under strict config mode", func(t *testing.T) {
-		_, err := ResolveConfig(cm, RawFlags{StrictConfig: true})
+		_, err := resolveWithFlags(t, cm, "--strict-config")
 		if err != nil {
 			t.Fatalf("unexpected error under strict-config with legacy modelSecret: %v", err)
 		}
 	})
 }
 
-func TestLoadAndResolveClusterConfig_MissingConfigMap(t *testing.T) {
+func TestLoadAndResolve_MissingConfigMap(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed to add corev1 to scheme: %v", err)
@@ -429,13 +427,13 @@ func TestLoadAndResolveClusterConfig_MissingConfigMap(t *testing.T) {
 	// Empty client - no ConfigMap exists
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 
-	cfg, err := LoadAndResolveClusterConfig(
+	cfg, err := LoadAndResolve(
 		t.Context(),
 		fakeClient,
 		"eval-runner",
 		DefaultConfigMapName,
-		RawFlags{},
 		logr.Discard(),
+		options.WithoutEnv(),
 	)
 	if err != nil {
 		t.Fatalf("missing ConfigMap should not produce error: %v", err)
@@ -447,7 +445,7 @@ func TestLoadAndResolveClusterConfig_MissingConfigMap(t *testing.T) {
 	}
 }
 
-func TestLoadAndResolveClusterConfig_PresentConfigMap(t *testing.T) {
+func TestLoadAndResolve_PresentConfigMap(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed to add corev1 to scheme: %v", err)
@@ -466,13 +464,13 @@ func TestLoadAndResolveClusterConfig_PresentConfigMap(t *testing.T) {
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cm).Build()
 
-	cfg, err := LoadAndResolveClusterConfig(
+	cfg, err := LoadAndResolve(
 		t.Context(),
 		fakeClient,
 		"eval-runner",
 		DefaultConfigMapName,
-		RawFlags{},
 		logr.Discard(),
+		options.WithoutEnv(),
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -514,122 +512,89 @@ func TestLoadClusterConfig_ReaderError(t *testing.T) {
 	}
 }
 
-func TestFlagsFromFlagSet(t *testing.T) {
-	fs := flag.NewFlagSet("test", flag.ContinueOnError)
-	bucket := fs.String("artifact-bucket", "", "artifact bucket")
-	dir := fs.String("artifact-dir", "", "artifact dir")
-	cacheDirectory := fs.String("artifact-cache-directory", configkeys.DefaultArtifactCacheDirectory, "artifact cache directory")
-	discovery := fs.Duration("discovery-deadline", 10*time.Minute, "discovery deadline")
-	execution := fs.Duration("execution-deadline", 30*time.Minute, "execution deadline")
-	parallel := fs.Int("max-parallel-tasks", 4, "max parallel tasks")
-	sandboxd := fs.String("sandboxd-image", "", "sandboxd image")
-	grace := fs.Duration("task-grace-period", 30*time.Second, "task grace period")
-	githubToken := fs.String("github-token-secret", "github-token", "github token secret")
-	githubApp := fs.String("github-app-secret", "", "github app secret")
-	uiURL := fs.String("ui-base-url", "", "ui base url")
-	strictConfig := fs.Bool("strict-config", false, "strict config")
-	uploadBytes := fs.Int64("artifact-max-upload-bytes", 10*1024*1024, "artifact max upload bytes")
-	inconclusivePolicy := fs.String("inconclusive-policy", DefaultInconclusivePolicy, "inconclusive policy")
-	compTTL := fs.Duration("comparison-ttl", 0, "comparison ttl")
-	commandUsers := fs.String("command-users", "", "command users")
-	pollInterval := fs.Duration("poll-progress-interval", 10*time.Second, "poll progress interval")
-	affinityMode := fs.String("affinity-mode", configkeys.AffinityModeOrder, "affinity mode")
-	sandboxEgressHosts := fs.String("sandbox-egress-hosts", "", "sandbox egress hosts")
-	gcpProjectParentFolderID := fs.String("gcp-project-parent-folder-id", "", "gcp project parent folder id")
-	gcpProjectBillingAccountID := fs.String("gcp-project-billing-account-id", "", "gcp project billing account id")
-	gcpProjectPool := fs.String("gcp-project-pool", "", "gcp project pool")
-	gcpProjectTaskRoles := fs.String("gcp-project-task-roles", strings.Join(DefaultGCPProjectTaskRoles, ","), "gcp project task roles")
-	servicePortalAddress := fs.String("service-portal-controller-address", "", "service portal controller address")
-	servicePortalCA := fs.String("service-portal-controller-ca-file", "", "service portal controller ca file")
-	servicePortalToken := fs.String("service-portal-token-file", "", "service portal token file")
+func TestBindFlags_FlagSetResolution(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyGitHubAppSecret:   "cm-app-secret",
+			ConfigMapKeyDiscoveryDeadline: "22m",
+		},
+	}
 
-	// Parse with only artifact-bucket, max-parallel-tasks, ui-base-url, strict-config, artifact-max-upload-bytes, inconclusive-policy, comparison-ttl set
-	err := fs.Parse([]string{"--artifact-bucket=gs://custom", "--max-parallel-tasks=10", "--sandboxd-image=my-sandboxd:tag", "--github-token-secret=my-gh-secret", "--ui-base-url=https://eval.example.com", "--strict-config", "--artifact-max-upload-bytes=5242880", "--inconclusive-policy=failure", "--comparison-ttl=24h", "--poll-progress-interval=2s", "--sandbox-egress-hosts=github.com,*.googleapis.com", "--gcp-project-parent-folder-id=123456789012", "--gcp-project-billing-account-id=012345-6789AB-CDEF01", "--gcp-project-pool=proj-a,proj-b", "--gcp-project-task-roles=roles/viewer,roles/storage.admin", "--service-portal-controller-address=127.0.0.1:8443"})
+	cfg, err := resolveWithFlags(t, cm,
+		"--artifact-bucket=gs://custom",
+		"--max-parallel-tasks=10",
+		"--sandboxd-image=my-sandboxd:tag",
+		"--github-token-secret=my-gh-secret",
+		"--ui-base-url=https://eval.example.com",
+		"--strict-config",
+		"--artifact-max-upload-bytes=5242880",
+		"--inconclusive-policy=failure",
+		"--comparison-ttl=24h",
+		"--poll-progress-interval=2s",
+		"--sandbox-egress-hosts=github.com,*.googleapis.com",
+		"--gcp-project-parent-folder-id=123456789012",
+		"--gcp-project-billing-account-id=012345-6789AB-CDEF01",
+		"--gcp-project-pool=proj-a,proj-b",
+		"--gcp-project-task-roles=roles/viewer,roles/storage.admin",
+		"--service-portal-controller-address=127.0.0.1:8443",
+		"--service-portal-controller-ca-file=/etc/portal/ca.crt",
+		"--service-portal-token-file=/etc/portal/token",
+	)
 	if err != nil {
-		t.Fatalf("failed to parse flags: %v", err)
+		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
-
-	rawFlags := FlagsFromFlagSet(fs, *bucket, *dir, *cacheDirectory, *sandboxd, *githubToken, *githubApp, *uiURL, *discovery, *execution, *grace, *parallel, *strictConfig, *uploadBytes, *inconclusivePolicy, *compTTL, *commandUsers, *pollInterval, *affinityMode, *sandboxEgressHosts, *gcpProjectParentFolderID, *gcpProjectBillingAccountID, *gcpProjectPool, *gcpProjectTaskRoles, *servicePortalAddress, *servicePortalCA, *servicePortalToken)
-	if !rawFlags.IsExplicit("artifact-bucket") {
-		t.Errorf("expected artifact-bucket to be explicit")
+	if cfg.ArtifactBucket != "gs://custom" {
+		t.Errorf("ArtifactBucket = %q, want gs://custom", cfg.ArtifactBucket)
 	}
-	if !rawFlags.IsExplicit("sandbox-egress-hosts") {
-		t.Errorf("expected sandbox-egress-hosts to be explicit")
+	if cfg.MaxParallelTasks != 10 {
+		t.Errorf("MaxParallelTasks = %d, want 10", cfg.MaxParallelTasks)
 	}
-	if !rawFlags.IsExplicit("gcp-project-parent-folder-id") {
-		t.Errorf("expected gcp-project-parent-folder-id to be explicit")
+	if cfg.SandboxdImage != "my-sandboxd:tag" {
+		t.Errorf("SandboxdImage = %q, want my-sandboxd:tag", cfg.SandboxdImage)
 	}
-	if rawFlags.GCPProjectParentFolderID != "123456789012" {
-		t.Errorf("expected GCPProjectParentFolderID %q, got %q", "123456789012", rawFlags.GCPProjectParentFolderID)
+	if cfg.GitHub.TokenSecret != "my-gh-secret" {
+		t.Errorf("GitHub.TokenSecret = %q, want my-gh-secret", cfg.GitHub.TokenSecret)
 	}
-	if !rawFlags.IsExplicit("gcp-project-billing-account-id") {
-		t.Errorf("expected gcp-project-billing-account-id to be explicit")
+	if cfg.GitHub.UIBaseURL != "https://eval.example.com" {
+		t.Errorf("GitHub.UIBaseURL = %q, want https://eval.example.com", cfg.GitHub.UIBaseURL)
 	}
-	if rawFlags.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
-		t.Errorf("expected GCPProjectBillingAccountID %q, got %q", "012345-6789AB-CDEF01", rawFlags.GCPProjectBillingAccountID)
+	if cfg.ArtifactMaxUploadBytes != 5242880 {
+		t.Errorf("ArtifactMaxUploadBytes = %d, want 5242880", cfg.ArtifactMaxUploadBytes)
 	}
-	if !rawFlags.IsExplicit("gcp-project-pool") {
-		t.Errorf("expected gcp-project-pool to be explicit")
+	if cfg.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
+		t.Errorf("GitHub.InconclusivePolicy = %q, want failure", cfg.GitHub.InconclusivePolicy)
 	}
-	if rawFlags.GCPProjectPool != "proj-a,proj-b" {
-		t.Errorf("expected GCPProjectPool %q, got %q", "proj-a,proj-b", rawFlags.GCPProjectPool)
+	if cfg.ComparisonTTL != 24*time.Hour {
+		t.Errorf("ComparisonTTL = %v, want 24h", cfg.ComparisonTTL)
 	}
-	if !rawFlags.IsExplicit("gcp-project-task-roles") {
-		t.Errorf("expected gcp-project-task-roles to be explicit")
+	if cfg.PollProgressInterval != 2*time.Second {
+		t.Errorf("PollProgressInterval = %v, want 2s", cfg.PollProgressInterval)
 	}
-	if rawFlags.GCPProjectTaskRoles != "roles/viewer,roles/storage.admin" {
-		t.Errorf("expected GCPProjectTaskRoles %q, got %q", "roles/viewer,roles/storage.admin", rawFlags.GCPProjectTaskRoles)
+	if !reflect.DeepEqual(cfg.SandboxEgressHosts, []string{"github.com", "*.googleapis.com"}) {
+		t.Errorf("SandboxEgressHosts = %v, want [github.com *.googleapis.com]", cfg.SandboxEgressHosts)
 	}
-	if !rawFlags.IsExplicit("service-portal-controller-address") {
-		t.Errorf("expected service-portal-controller-address to be explicit")
+	if cfg.GCPProjectParentFolderID != "123456789012" {
+		t.Errorf("GCPProjectParentFolderID = %q, want 123456789012", cfg.GCPProjectParentFolderID)
 	}
-	if rawFlags.IsExplicit("service-portal-controller-ca-file") {
-		t.Errorf("expected service-portal-controller-ca-file to NOT be explicit")
+	if cfg.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
+		t.Errorf("GCPProjectBillingAccountID = %q, want 012345-6789AB-CDEF01", cfg.GCPProjectBillingAccountID)
 	}
-	if !rawFlags.IsExplicit("inconclusive-policy") {
-		t.Errorf("expected inconclusive-policy to be explicit")
+	if !reflect.DeepEqual(cfg.GCPProjectPool, []string{"proj-a", "proj-b"}) {
+		t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", cfg.GCPProjectPool)
 	}
-	if !rawFlags.IsExplicit("max-parallel-tasks") {
-		t.Errorf("expected max-parallel-tasks to be explicit")
+	if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, []string{"roles/viewer", "roles/storage.admin"}) {
+		t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/storage.admin]", cfg.GCPProjectTaskRoles)
 	}
-	if !rawFlags.IsExplicit("sandboxd-image") {
-		t.Errorf("expected sandboxd-image to be explicit")
+	if cfg.ServicePortal.ControllerAddress != "127.0.0.1:8443" {
+		t.Errorf("ServicePortal.ControllerAddress = %q, want 127.0.0.1:8443", cfg.ServicePortal.ControllerAddress)
 	}
-	if !rawFlags.IsExplicit("github-token-secret") {
-		t.Errorf("expected github-token-secret to be explicit")
+	// Unset flags inherit ConfigMap values rather than overwriting with defaults.
+	if cfg.GitHub.AppSecret != "cm-app-secret" {
+		t.Errorf("GitHub.AppSecret = %q, want cm-app-secret", cfg.GitHub.AppSecret)
 	}
-	if !rawFlags.IsExplicit("ui-base-url") {
-		t.Errorf("expected ui-base-url to be explicit")
-	}
-	if !rawFlags.IsExplicit("strict-config") {
-		t.Errorf("expected strict-config to be explicit")
-	}
-	if !rawFlags.StrictConfig {
-		t.Errorf("expected StrictConfig to be true")
-	}
-	if !rawFlags.IsExplicit("artifact-max-upload-bytes") {
-		t.Errorf("expected artifact-max-upload-bytes to be explicit")
-	}
-	if rawFlags.ArtifactMaxUploadBytes != 5242880 {
-		t.Errorf("expected ArtifactMaxUploadBytes 5242880, got %d", rawFlags.ArtifactMaxUploadBytes)
-	}
-	if !rawFlags.IsExplicit("comparison-ttl") {
-		t.Errorf("expected comparison-ttl to be explicit")
-	}
-	if rawFlags.ComparisonTTL != 24*time.Hour {
-		t.Errorf("expected ComparisonTTL 24h, got %v", rawFlags.ComparisonTTL)
-	}
-	if !rawFlags.IsExplicit("poll-progress-interval") {
-		t.Errorf("expected poll-progress-interval to be explicit")
-	}
-	if rawFlags.PollProgressInterval != 2*time.Second {
-		t.Errorf("expected PollProgressInterval 2s, got %v", rawFlags.PollProgressInterval)
-	}
-	if rawFlags.IsExplicit("github-app-secret") {
-		t.Errorf("expected github-app-secret NOT to be explicit")
-	}
-	if rawFlags.IsExplicit("discovery-deadline") {
-		t.Errorf("expected discovery-deadline NOT to be explicit")
+	if cfg.DiscoveryDeadline != 22*time.Minute {
+		t.Errorf("DiscoveryDeadline = %v, want 22m", cfg.DiscoveryDeadline)
 	}
 }
 
@@ -650,7 +615,7 @@ func TestResolveConfig_UIBaseURL(t *testing.T) {
 			ConfigMapKeyUIBaseURL: "https://eval.example.com/",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -659,11 +624,7 @@ func TestResolveConfig_UIBaseURL(t *testing.T) {
 	}
 
 	// 3. Flag override takes precedence
-	flags := RawFlags{
-		UIBaseURL: "https://override.example.com",
-		Explicit:  map[string]bool{"ui-base-url": true},
-	}
-	cfgWithFlag, err := ResolveConfig(cm, flags)
+	cfgWithFlag, err := resolveWithFlags(t, cm, "--ui-base-url=https://override.example.com")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -681,7 +642,7 @@ func TestResolveConfig_UIBaseURL(t *testing.T) {
 			ConfigMapKeyUIBaseURL: "ftp://eval.example.com",
 		},
 	}
-	_, err = ResolveConfig(invalidCM, RawFlags{})
+	_, err = Resolve(invalidCM, options.WithoutEnv())
 	if err == nil {
 		t.Fatalf("expected error for non-http(s) UIBaseURL, got nil")
 	}
@@ -704,7 +665,7 @@ func TestResolveConfig_InconclusivePolicy(t *testing.T) {
 			ConfigMapKeyInconclusivePolicy: "failure",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -722,7 +683,7 @@ func TestResolveConfig_InconclusivePolicy(t *testing.T) {
 			ConfigMapKeyInconclusivePolicy: "FAILURE",
 		},
 	}
-	cfgUpper, err := ResolveConfig(cmUpper, RawFlags{})
+	cfgUpper, err := Resolve(cmUpper, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -731,11 +692,7 @@ func TestResolveConfig_InconclusivePolicy(t *testing.T) {
 	}
 
 	// 4. Explicit flag override takes precedence over ConfigMap
-	flags := RawFlags{
-		InconclusivePolicy: "neutral",
-		Explicit:           map[string]bool{"inconclusive-policy": true},
-	}
-	cfgWithFlag, err := ResolveConfig(cm, flags)
+	cfgWithFlag, err := resolveWithFlags(t, cm, "--inconclusive-policy=neutral")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -753,7 +710,7 @@ func TestResolveConfig_InconclusivePolicy(t *testing.T) {
 			ConfigMapKeyInconclusivePolicy: "   ",
 		},
 	}
-	cfgEmpty, err := ResolveConfig(cmEmpty, RawFlags{})
+	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -771,25 +728,21 @@ func TestResolveConfig_InconclusivePolicy(t *testing.T) {
 			ConfigMapKeyInconclusivePolicy: "unknown",
 		},
 	}
-	_, err = ResolveConfig(cmInvalid, RawFlags{})
+	_, err = Resolve(cmInvalid, options.WithoutEnv())
 	if err == nil {
 		t.Fatalf("expected error for unknown inconclusivePolicy in ConfigMap, got nil")
 	}
-	expectedSubstr := "invalid inconclusivePolicy \"unknown\" in ConfigMap eval-runner/eval-runner-config: must be \"neutral\" or \"failure\""
+	expectedSubstr := "invalid inconclusivePolicy \"unknown\": must be \"neutral\" or \"failure\""
 	if !strings.Contains(err.Error(), expectedSubstr) {
 		t.Errorf("expected error containing %q, got %q", expectedSubstr, err.Error())
 	}
 
 	// 7. Unknown value in explicit flag rejected with clear error
-	invalidFlags := RawFlags{
-		InconclusivePolicy: "invalid",
-		Explicit:           map[string]bool{"inconclusive-policy": true},
-	}
-	_, err = ResolveConfig(nil, invalidFlags)
+	_, err = resolveWithFlags(t, nil, "--inconclusive-policy=invalid")
 	if err == nil {
 		t.Fatalf("expected error for unknown inconclusivePolicy flag, got nil")
 	}
-	expectedFlagSubstr := "invalid --inconclusive-policy \"invalid\": must be \"neutral\" or \"failure\""
+	expectedFlagSubstr := "invalid inconclusivePolicy \"invalid\": must be \"neutral\" or \"failure\""
 	if !strings.Contains(err.Error(), expectedFlagSubstr) {
 		t.Errorf("expected error containing %q, got %q", expectedFlagSubstr, err.Error())
 	}
@@ -814,7 +767,7 @@ func TestResolveConfig_GCPWorkloadIdentityProvider(t *testing.T) {
 			ConfigMapKeyGCPWorkloadIdentityProvider: "  " + provider + "  ",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -840,7 +793,7 @@ func TestResolveConfig_GitHubAppSecret(t *testing.T) {
 			ConfigMapKeyGitHubAppSecret: "custom-app-secret",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -849,11 +802,7 @@ func TestResolveConfig_GitHubAppSecret(t *testing.T) {
 	}
 
 	// 3. Explicit flag override takes precedence
-	flags := RawFlags{
-		GitHubAppSecret: "flag-app-secret",
-		Explicit:        map[string]bool{"github-app-secret": true},
-	}
-	cfgWithFlag, err := ResolveConfig(cm, flags)
+	cfgWithFlag, err := resolveWithFlags(t, cm, "--github-app-secret=flag-app-secret")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -879,7 +828,7 @@ func TestResolveConfig_GitHubTokenSecret(t *testing.T) {
 			ConfigMapKeyGitHubTokenSecret: "custom-token-secret",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -888,11 +837,7 @@ func TestResolveConfig_GitHubTokenSecret(t *testing.T) {
 	}
 
 	// 3. Explicit flag override takes precedence over ConfigMap
-	flags := RawFlags{
-		GitHubTokenSecret: "flag-token-secret",
-		Explicit:          map[string]bool{"github-token-secret": true},
-	}
-	cfgWithFlag, err := ResolveConfig(cm, flags)
+	cfgWithFlag, err := resolveWithFlags(t, cm, "--github-token-secret=flag-token-secret")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -910,7 +855,7 @@ func TestResolveConfig_GitHubTokenSecret(t *testing.T) {
 			ConfigMapKeyGitHubTokenSecret: "INVALID_SECRET_NAME!",
 		},
 	}
-	_, err = ResolveConfig(invalidCM, RawFlags{})
+	_, err = Resolve(invalidCM, options.WithoutEnv())
 	if err == nil {
 		t.Fatalf("expected error for invalid secret name, got nil")
 	}
@@ -933,24 +878,18 @@ func TestResolveConfig_SandboxdImage(t *testing.T) {
 			ConfigMapKeySandboxdImage: "gcr.io/test/sandboxd:cm-tag",
 		},
 	}
-	flags := RawFlags{
-		Explicit: map[string]bool{},
-	}
-	cfg, err := ResolveConfig(cm, flags)
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("Resolve failed: %v", err)
 	}
 	if cfg.SandboxdImage != "gcr.io/test/sandboxd:cm-tag" {
 		t.Errorf("expected SandboxdImage gcr.io/test/sandboxd:cm-tag, got %q", cfg.SandboxdImage)
 	}
 
 	// Flag override takes precedence
-	flags.SandboxdImage = "gcr.io/test/sandboxd:flag-tag"
-	flags.Explicit["sandboxd-image"] = true
-
-	cfgOverride, err := ResolveConfig(cm, flags)
+	cfgOverride, err := resolveWithFlags(t, cm, "--sandboxd-image=gcr.io/test/sandboxd:flag-tag")
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
 	if cfgOverride.SandboxdImage != "gcr.io/test/sandboxd:flag-tag" {
 		t.Errorf("expected SandboxdImage gcr.io/test/sandboxd:flag-tag, got %q", cfgOverride.SandboxdImage)
@@ -966,7 +905,7 @@ func TestResolveConfig_SandboxdImage(t *testing.T) {
 			ConfigMapKeySandboxdImage: "none",
 		},
 	}
-	_, err = ResolveConfig(cmNone, RawFlags{})
+	_, err = Resolve(cmNone, options.WithoutEnv())
 	if err == nil {
 		t.Fatal("expected error for sandboxdImage: none, got nil")
 	}
@@ -984,7 +923,7 @@ func TestResolveConfig_SandboxdImage(t *testing.T) {
 			ConfigMapKeySandboxdImage: "NONE",
 		},
 	}
-	_, err = ResolveConfig(cmNoneUpper, RawFlags{})
+	_, err = Resolve(cmNoneUpper, options.WithoutEnv())
 	if err == nil {
 		t.Fatal("expected error for sandboxdImage: NONE, got nil")
 	}
@@ -993,18 +932,12 @@ func TestResolveConfig_SandboxdImage(t *testing.T) {
 	}
 
 	// Explicit flag with "none" is rejected with clear error
-	flagsNone := RawFlags{
-		SandboxdImage: "none",
-		Explicit: map[string]bool{
-			"sandboxd-image": true,
-		},
-	}
-	_, err = ResolveConfig(nil, flagsNone)
+	_, err = resolveWithFlags(t, nil, "--sandboxd-image=none")
 	if err == nil {
 		t.Fatal("expected error for --sandboxd-image=none, got nil")
 	}
-	if !strings.Contains(err.Error(), "sandboxd-image cannot be disabled") {
-		t.Errorf("expected error message to mention sandboxd-image cannot be disabled, got %v", err)
+	if !strings.Contains(err.Error(), "sandboxdImage cannot be disabled") {
+		t.Errorf("expected error message to mention sandboxdImage cannot be disabled, got %v", err)
 	}
 }
 
@@ -1019,25 +952,18 @@ func TestResolveConfig_ArtifactDir(t *testing.T) {
 		},
 	}
 
-	flags := RawFlags{
-		Explicit: map[string]bool{},
-	}
-
-	cfg, err := ResolveConfig(cm, flags)
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("Resolve failed: %v", err)
 	}
 	if cfg.ArtifactDir != "/tmp/artifacts" {
 		t.Errorf("expected ArtifactDir /tmp/artifacts, got %q", cfg.ArtifactDir)
 	}
 
 	// Flag override takes precedence
-	flags.ArtifactDir = "/custom/dir"
-	flags.Explicit["artifact-dir"] = true
-
-	cfgOverride, err := ResolveConfig(cm, flags)
+	cfgOverride, err := resolveWithFlags(t, cm, "--artifact-dir=/custom/dir")
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
 	if cfgOverride.ArtifactDir != "/custom/dir" {
 		t.Errorf("expected ArtifactDir /custom/dir, got %q", cfgOverride.ArtifactDir)
@@ -1137,8 +1063,8 @@ func TestResolveConfig_StrictMode(t *testing.T) {
 		},
 	}
 
-	// When strict-config is disabled (default), unknown keys are ignored by ResolveConfig
-	cfg, err := ResolveConfig(cm, RawFlags{StrictConfig: false})
+	// When strict-config is disabled (default), unknown keys are ignored by Resolve
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error when strict-config is false: %v", err)
 	}
@@ -1146,8 +1072,8 @@ func TestResolveConfig_StrictMode(t *testing.T) {
 		t.Errorf("expected ArtifactBucket gs://valid-bucket, got %q", cfg.ArtifactBucket)
 	}
 
-	// When strict-config is enabled, ResolveConfig fails fast with descriptive error
-	_, err = ResolveConfig(cm, RawFlags{StrictConfig: true})
+	// When strict-config is enabled, Resolve fails fast with descriptive error
+	_, err = resolveWithFlags(t, cm, "--strict-config")
 	if err == nil {
 		t.Fatal("expected error when strict-config is true, got nil")
 	}
@@ -1158,7 +1084,7 @@ func TestResolveConfig_StrictMode(t *testing.T) {
 		t.Errorf("expected error mentioning artifactBuckets, got %q", err.Error())
 	}
 
-	// When strict-config is enabled but all keys are valid, ResolveConfig succeeds
+	// When strict-config is enabled but all keys are valid, Resolve succeeds
 	cmValid := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "eval-runner",
@@ -1168,7 +1094,7 @@ func TestResolveConfig_StrictMode(t *testing.T) {
 			"artifactBucket": "gs://valid-bucket",
 		},
 	}
-	cfgValid, err := ResolveConfig(cmValid, RawFlags{StrictConfig: true})
+	cfgValid, err := resolveWithFlags(t, cmValid, "--strict-config")
 	if err != nil {
 		t.Fatalf("unexpected error when strict-config is true with valid keys: %v", err)
 	}
@@ -1177,7 +1103,7 @@ func TestResolveConfig_StrictMode(t *testing.T) {
 	}
 }
 
-func TestLoadAndResolveClusterConfig_UnknownKeyWarning(t *testing.T) {
+func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("failed to add corev1 to scheme: %v", err)
@@ -1198,13 +1124,13 @@ func TestLoadAndResolveClusterConfig_UnknownKeyWarning(t *testing.T) {
 	sink := &testLogSink{}
 	logger := logr.New(sink)
 
-	cfg, err := LoadAndResolveClusterConfig(
+	cfg, err := LoadAndResolve(
 		t.Context(),
 		fakeClient,
 		"eval-runner",
 		DefaultConfigMapName,
-		RawFlags{},
 		logger,
+		options.WithoutEnv(),
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1231,13 +1157,14 @@ func TestLoadAndResolveClusterConfig_UnknownKeyWarning(t *testing.T) {
 	// Verify fail-fast when StrictConfig is enabled
 	sinkStrict := &testLogSink{}
 	loggerStrict := logr.New(sinkStrict)
-	_, err = LoadAndResolveClusterConfig(
+	_, err = LoadAndResolve(
 		t.Context(),
 		fakeClient,
 		"eval-runner",
 		DefaultConfigMapName,
-		RawFlags{StrictConfig: true},
 		loggerStrict,
+		options.WithFlagSet(mustFlagSet(t, "--strict-config")),
+		options.WithoutEnv(),
 	)
 	if err == nil {
 		t.Fatal("expected error under strict config, got nil")
@@ -1259,13 +1186,13 @@ func TestLoadAndResolveClusterConfig_UnknownKeyWarning(t *testing.T) {
 	fakeClientKnown := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cmKnown).Build()
 	sinkKnown := &testLogSink{}
 	loggerKnown := logr.New(sinkKnown)
-	_, err = LoadAndResolveClusterConfig(
+	_, err = LoadAndResolve(
 		t.Context(),
 		fakeClientKnown,
 		"eval-runner",
 		DefaultConfigMapName,
-		RawFlags{},
 		loggerKnown,
+		options.WithoutEnv(),
 	)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1302,7 +1229,7 @@ func TestResolveConfig_EmptyValueSemantics(t *testing.T) {
 			},
 		}
 
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1325,7 +1252,7 @@ func TestResolveConfig_EmptyValueSemantics(t *testing.T) {
 			},
 		}
 
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1354,7 +1281,7 @@ func TestResolveConfig_EmptyValueSemantics(t *testing.T) {
 			},
 		}
 
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1387,14 +1314,7 @@ func TestResolveConfig_EmptyValueSemantics(t *testing.T) {
 				ConfigMapKeyGitHubTokenSecret: "custom-token-secret",
 			},
 		}
-		flags := RawFlags{
-			GitHubTokenSecret: "None",
-			Explicit: map[string]bool{
-				"github-token-secret": true,
-			},
-		}
-
-		cfg, err := ResolveConfig(cm, flags)
+		cfg, err := resolveWithFlags(t, cm, "--github-token-secret=None")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1421,22 +1341,18 @@ func TestResolveConfig_ArtifactMaxUploadBytes(t *testing.T) {
 			ConfigMapKeyArtifactMaxUploadBytes: "5242880",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("Resolve failed: %v", err)
 	}
 	if cfg.ArtifactMaxUploadBytes != 5242880 {
 		t.Errorf("expected ArtifactMaxUploadBytes 5242880, got %d", cfg.ArtifactMaxUploadBytes)
 	}
 
 	// 3. Flag override with artifact-max-upload-bytes
-	flags := RawFlags{
-		ArtifactMaxUploadBytes: 1048576,
-		Explicit:               map[string]bool{"artifact-max-upload-bytes": true},
-	}
-	cfgFlag, err := ResolveConfig(cm, flags)
+	cfgFlag, err := resolveWithFlags(t, cm, "--artifact-max-upload-bytes=1048576")
 	if err != nil {
-		t.Fatalf("ResolveConfig failed: %v", err)
+		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
 	if cfgFlag.ArtifactMaxUploadBytes != 1048576 {
 		t.Errorf("expected ArtifactMaxUploadBytes 1048576, got %d", cfgFlag.ArtifactMaxUploadBytes)
@@ -1452,14 +1368,14 @@ func TestResolveConfig_ArtifactMaxUploadBytes(t *testing.T) {
 			ConfigMapKeyArtifactMaxUploadBytes: "-10",
 		},
 	}
-	if _, err := ResolveConfig(invalidCM, RawFlags{}); err == nil {
+	if _, err := Resolve(invalidCM, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for negative artifactMaxUploadBytes, got nil")
 	}
 }
 
 func TestResolveConfig_ComparisonTTL(t *testing.T) {
 	// 1. Default when unset is 0 (disabled)
-	cfg, err := ResolveConfig(nil, RawFlags{})
+	cfg, err := Resolve(nil, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1477,7 +1393,7 @@ func TestResolveConfig_ComparisonTTL(t *testing.T) {
 			ConfigMapKeyComparisonTTL: "24h",
 		},
 	}
-	cfg, err = ResolveConfig(cm, RawFlags{})
+	cfg, err = Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1496,7 +1412,7 @@ func TestResolveConfig_ComparisonTTL(t *testing.T) {
 				ConfigMapKeyComparisonTTL: val,
 			},
 		}
-		cfg, err = ResolveConfig(cmDisabled, RawFlags{})
+		cfg, err = Resolve(cmDisabled, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error for %q: %v", val, err)
 		}
@@ -1515,7 +1431,7 @@ func TestResolveConfig_ComparisonTTL(t *testing.T) {
 			ConfigMapKeyComparisonTTL: "not-a-duration",
 		},
 	}
-	if _, err := ResolveConfig(cmInvalid, RawFlags{}); err == nil {
+	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid duration string, got nil")
 	}
 
@@ -1529,18 +1445,12 @@ func TestResolveConfig_ComparisonTTL(t *testing.T) {
 			ConfigMapKeyComparisonTTL: "-1h",
 		},
 	}
-	if _, err := ResolveConfig(cmNegative, RawFlags{}); err == nil {
+	if _, err := Resolve(cmNegative, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for negative duration, got nil")
 	}
 
 	// 6. Explicit flag overrides ConfigMap
-	flags := RawFlags{
-		ComparisonTTL: 48 * time.Hour,
-		Explicit: map[string]bool{
-			"comparison-ttl": true,
-		},
-	}
-	cfg, err = ResolveConfig(cm, flags)
+	cfg, err = resolveWithFlags(t, cm, "--comparison-ttl=48h")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1549,13 +1459,7 @@ func TestResolveConfig_ComparisonTTL(t *testing.T) {
 	}
 
 	// 7. Explicit negative flag returns error
-	flagsNeg := RawFlags{
-		ComparisonTTL: -1 * time.Minute,
-		Explicit: map[string]bool{
-			"comparison-ttl": true,
-		},
-	}
-	if _, err := ResolveConfig(nil, flagsNeg); err == nil {
+	if _, err := resolveWithFlags(t, nil, "--comparison-ttl=-1m"); err == nil {
 		t.Errorf("expected error for negative flag --comparison-ttl, got nil")
 	}
 }
@@ -1738,7 +1642,7 @@ func TestKnownConfigMapKeys_AllConstantsRegistered(t *testing.T) {
 func TestResolveConfig_ModelPrices(t *testing.T) {
 	t.Run("defaults present when key is absent", func(t *testing.T) {
 		// When cm is nil
-		cfgNil, err := ResolveConfig(nil, RawFlags{})
+		cfgNil, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error with nil ConfigMap: %v", err)
 		}
@@ -1763,7 +1667,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 			Data:       map[string]string{},
 		}
-		cfgEmpty, err := ResolveConfig(cmEmpty, RawFlags{})
+		cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error with empty ConfigMap: %v", err)
 		}
@@ -1779,7 +1683,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `{"google/gemini-3.5-flash-lite":{"inputPer1M":0.20,"outputPer1M":0.80},"mockllm/model":{"inputPer1M":1.0,"outputPer1M":2.0},"custom/model":{"inputPer1M":5.0,"outputPer1M":10.0}}`,
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1832,7 +1736,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `{"prefix:google/gemini-2.5-":{"inputPer1M":0.25,"outputPer1M":1.50},"prefix:openrouter/":{"inputPer1M":2.00,"outputPer1M":4.00},"openrouter/special":{"inputPer1M":1.00,"outputPer1M":2.00}}`,
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1875,7 +1779,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `{"prefix:":{"inputPer1M":0.15,"outputPer1M":0.60}}`,
 			},
 		}
-		_, err := ResolveConfig(cm, RawFlags{})
+		_, err := Resolve(cm, options.WithoutEnv())
 		if err == nil {
 			t.Fatalf("expected error for empty prefix:, got nil")
 		}
@@ -1888,7 +1792,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `not-valid-json`,
 			},
 		}
-		_, err := ResolveConfig(cm, RawFlags{})
+		_, err := Resolve(cm, options.WithoutEnv())
 		if err == nil {
 			t.Fatalf("expected error for malformed json, got nil")
 		}
@@ -1901,7 +1805,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `{"model":{"inputPer1M":-0.5,"outputPer1M":1.0}}`,
 			},
 		}
-		_, err := ResolveConfig(cm, RawFlags{})
+		_, err := Resolve(cm, options.WithoutEnv())
 		if err == nil {
 			t.Fatalf("expected error for negative price, got nil")
 		}
@@ -1914,7 +1818,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: `{"model":{"inputPerM":0.15,"outputPer1M":0.60}}`,
 			},
 		}
-		_, err := ResolveConfig(cm, RawFlags{})
+		_, err := Resolve(cm, options.WithoutEnv())
 		if err == nil {
 			t.Fatalf("expected error for unknown field in modelPrices, got nil")
 		}
@@ -1927,7 +1831,7 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 				ConfigMapKeyModelPrices: "none",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1951,7 +1855,7 @@ func TestResolveConfig_CommandUsers(t *testing.T) {
 		},
 	}
 
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error resolving config: %v", err)
 	}
@@ -1975,13 +1879,7 @@ func TestResolveConfig_CommandUsers(t *testing.T) {
 	}
 
 	// Explicit flag overrides ConfigMap
-	flags := RawFlags{
-		CommandUsers: "david, emily",
-		Explicit: map[string]bool{
-			"command-users": true,
-		},
-	}
-	cfgFlags, err := ResolveConfig(cm, flags)
+	cfgFlags, err := resolveWithFlags(t, cm, "--command-users=david, emily")
 	if err != nil {
 		t.Fatalf("unexpected error resolving config with flags: %v", err)
 	}
@@ -1993,7 +1891,7 @@ func TestResolveConfig_CommandUsers(t *testing.T) {
 
 func TestResolveConfig_PollProgressInterval(t *testing.T) {
 	// 1. Default when unset is DefaultPollProgressInterval (10s)
-	cfg, err := ResolveConfig(nil, RawFlags{})
+	cfg, err := Resolve(nil, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2011,7 +1909,7 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 			ConfigMapKeyPollProgressInterval: "2s",
 		},
 	}
-	cfg, err = ResolveConfig(cm, RawFlags{})
+	cfg, err = Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2030,7 +1928,7 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 				ConfigMapKeyPollProgressInterval: val,
 			},
 		}
-		if _, err := ResolveConfig(cmSubSec, RawFlags{}); err == nil {
+		if _, err := Resolve(cmSubSec, options.WithoutEnv()); err == nil {
 			t.Errorf("expected error for sub-second pollProgressInterval %q, got nil", val)
 		}
 	}
@@ -2045,18 +1943,12 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 			ConfigMapKeyPollProgressInterval: "not-a-duration",
 		},
 	}
-	if _, err := ResolveConfig(cmInvalid, RawFlags{}); err == nil {
+	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid duration string, got nil")
 	}
 
 	// 5. Flag overrides ConfigMap
-	flags := RawFlags{
-		PollProgressInterval: 5 * time.Second,
-		Explicit: map[string]bool{
-			"poll-progress-interval": true,
-		},
-	}
-	cfgFlags, err := ResolveConfig(cm, flags)
+	cfgFlags, err := resolveWithFlags(t, cm, "--poll-progress-interval=5s")
 	if err != nil {
 		t.Fatalf("unexpected error resolving config with flags: %v", err)
 	}
@@ -2065,13 +1957,7 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 	}
 
 	// 6. Minimum 1s validation on flag
-	invalidFlag := RawFlags{
-		PollProgressInterval: 500 * time.Millisecond,
-		Explicit: map[string]bool{
-			"poll-progress-interval": true,
-		},
-	}
-	if _, err := ResolveConfig(cm, invalidFlag); err == nil {
+	if _, err := resolveWithFlags(t, cm, "--poll-progress-interval=500ms"); err == nil {
 		t.Errorf("expected error for sub-second flag --poll-progress-interval, got nil")
 	}
 
@@ -2085,7 +1971,7 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 			ConfigMapKeyPollProgressInterval: "   ",
 		},
 	}
-	cfgEmpty, err := ResolveConfig(cmEmpty, RawFlags{})
+	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error for empty string: %v", err)
 	}
@@ -2096,7 +1982,7 @@ func TestResolveConfig_PollProgressInterval(t *testing.T) {
 
 func TestResolveConfig_AffinityMode(t *testing.T) {
 	// 1. Built-in default is "order"
-	cfgDef, err := ResolveConfig(nil, RawFlags{})
+	cfgDef, err := Resolve(nil, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error for nil ConfigMap: %v", err)
 	}
@@ -2109,7 +1995,7 @@ func TestResolveConfig_AffinityMode(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeyAffinityMode: "order"},
 	}
-	cfgOrder, err := ResolveConfig(cmOrder, RawFlags{})
+	cfgOrder, err := Resolve(cmOrder, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2122,7 +2008,7 @@ func TestResolveConfig_AffinityMode(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeyAffinityMode: "  Prune  "},
 	}
-	cfgPrune, err := ResolveConfig(cmPrune, RawFlags{})
+	cfgPrune, err := Resolve(cmPrune, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2135,18 +2021,12 @@ func TestResolveConfig_AffinityMode(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeyAffinityMode: "bogus"},
 	}
-	if _, err := ResolveConfig(cmInvalid, RawFlags{}); err == nil {
+	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid affinityMode, got nil")
 	}
 
 	// 5. Flag override
-	flagsOverride := RawFlags{
-		AffinityMode: configkeys.AffinityModePrune,
-		Explicit: map[string]bool{
-			"affinity-mode": true,
-		},
-	}
-	cfgFlag, err := ResolveConfig(cmOrder, flagsOverride)
+	cfgFlag, err := resolveWithFlags(t, cmOrder, "--affinity-mode="+configkeys.AffinityModePrune)
 	if err != nil {
 		t.Fatalf("unexpected error with flag override: %v", err)
 	}
@@ -2155,20 +2035,14 @@ func TestResolveConfig_AffinityMode(t *testing.T) {
 	}
 
 	// 6. Invalid flag returns error
-	flagsBad := RawFlags{
-		AffinityMode: "invalid-mode",
-		Explicit: map[string]bool{
-			"affinity-mode": true,
-		},
-	}
-	if _, err := ResolveConfig(nil, flagsBad); err == nil {
+	if _, err := resolveWithFlags(t, nil, "--affinity-mode=invalid-mode"); err == nil {
 		t.Errorf("expected error for invalid --affinity-mode flag, got nil")
 	}
 }
 
 func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 	// 1. Built-in default when nil or key omitted
-	cfgDef, err := ResolveConfig(nil, RawFlags{})
+	cfgDef, err := Resolve(nil, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error for nil ConfigMap: %v", err)
 	}
@@ -2181,7 +2055,7 @@ func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "github.com, *.googleapis.com, api.openai.com, github.com"},
 	}
-	cfgHosts, err := ResolveConfig(cmHosts, RawFlags{})
+	cfgHosts, err := Resolve(cmHosts, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2195,7 +2069,7 @@ func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "  None  "},
 	}
-	cfgNone, err := ResolveConfig(cmNone, RawFlags{})
+	cfgNone, err := Resolve(cmNone, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error for none sentinel: %v", err)
 	}
@@ -2208,7 +2082,7 @@ func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "   "},
 	}
-	cfgEmpty, err := ResolveConfig(cmEmpty, RawFlags{})
+	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error for empty string: %v", err)
 	}
@@ -2217,13 +2091,7 @@ func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 	}
 
 	// 5. Flag override
-	flagsOverride := RawFlags{
-		SandboxEgressHosts: "api.anthropic.com, *.openai.com",
-		Explicit: map[string]bool{
-			"sandbox-egress-hosts": true,
-		},
-	}
-	cfgFlag, err := ResolveConfig(cmHosts, flagsOverride)
+	cfgFlag, err := resolveWithFlags(t, cmHosts, "--sandbox-egress-hosts=api.anthropic.com, *.openai.com")
 	if err != nil {
 		t.Fatalf("unexpected error with flag override: %v", err)
 	}
@@ -2233,13 +2101,7 @@ func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
 	}
 
 	// 6. Flag override with "none"
-	flagsNone := RawFlags{
-		SandboxEgressHosts: "none",
-		Explicit: map[string]bool{
-			"sandbox-egress-hosts": true,
-		},
-	}
-	cfgFlagNone, err := ResolveConfig(cmHosts, flagsNone)
+	cfgFlagNone, err := resolveWithFlags(t, cmHosts, "--sandbox-egress-hosts=none")
 	if err != nil {
 		t.Fatalf("unexpected error with flag override none: %v", err)
 	}
@@ -2327,8 +2189,8 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 		return sink, nil
 	}
 
-	rawFlags := RawFlags{}
-	initialCfg, err := ResolveConfig(initialCM, rawFlags)
+	resolveOpts := []options.ResolveOption{options.WithoutEnv()}
+	initialCfg, err := Resolve(initialCM, resolveOpts...)
 	if err != nil {
 		t.Fatalf("failed to resolve initial config: %v", err)
 	}
@@ -2349,7 +2211,7 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 	}
 
 	reloader := NewConfigReloader(ConfigReloaderOptions{
-		RawFlags:       rawFlags,
+		ResolveOptions: resolveOpts,
 		Logger:         logr.Discard(),
 		SinkFactory:    mockFactory,
 		ReloadableSink: reloadableSink,
@@ -2512,8 +2374,8 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 		return &trackingTestSink{bucket: config.ArtifactBucket, dir: config.ArtifactDir}, nil
 	}
 
-	rawFlags := RawFlags{}
-	initialCfg, err := ResolveConfig(initialCM, rawFlags)
+	resolveOpts := []options.ResolveOption{options.WithoutEnv()}
+	initialCfg, err := Resolve(initialCM, resolveOpts...)
 	if err != nil {
 		t.Fatalf("failed to resolve initial config: %v", err)
 	}
@@ -2526,7 +2388,7 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 	defer reloadableSink.Close()
 
 	reloader := NewConfigReloader(ConfigReloaderOptions{
-		RawFlags:       rawFlags,
+		ResolveOptions: resolveOpts,
 		Logger:         logr.Discard(),
 		SinkFactory:    mockFactory,
 		ReloadableSink: reloadableSink,
@@ -2592,8 +2454,8 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 		return true, w, err
 	})
 
-	rawFlags := RawFlags{}
-	initialCfg, err := ResolveConfig(initialCM, rawFlags)
+	resolveOpts := []options.ResolveOption{options.WithoutEnv()}
+	initialCfg, err := Resolve(initialCM, resolveOpts...)
 	if err != nil {
 		t.Fatalf("failed to resolve initial config: %v", err)
 	}
@@ -2606,7 +2468,7 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 	}
 
 	reloader := NewConfigReloader(ConfigReloaderOptions{
-		RawFlags:       rawFlags,
+		ResolveOptions: resolveOpts,
 		Logger:         logr.Discard(),
 		RunReconciler:  runReconciler,
 		CompReconciler: compReconciler,
@@ -2747,7 +2609,7 @@ func TestResolveConfig_Repositories_InvalidEntryRejected(t *testing.T) {
 		},
 	}
 
-	_, err := ResolveConfig(cm, RawFlags{})
+	_, err := Resolve(cm, options.WithoutEnv())
 	if err == nil {
 		t.Fatalf("expected ResolveConfig to reject invalid repository nonsense, got nil")
 	}
@@ -2875,7 +2737,7 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 
 func TestResolveConfig_CadenceIntervalsAndRateLimitFloor(t *testing.T) {
 	// 1. Defaults
-	defCfg, err := ResolveConfig(&corev1.ConfigMap{}, RawFlags{})
+	defCfg, err := Resolve(&corev1.ConfigMap{}, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("ResolveConfig default failed: %v", err)
 	}
@@ -2901,7 +2763,7 @@ func TestResolveConfig_CadenceIntervalsAndRateLimitFloor(t *testing.T) {
 			configkeys.ConfigMapKeyRateLimitFloorPercent: "20",
 		},
 	}
-	cfg, err := ResolveConfig(cm, RawFlags{})
+	cfg, err := Resolve(cm, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("ResolveConfig with custom intervals failed: %v", err)
 	}
@@ -2921,7 +2783,7 @@ func TestResolveConfig_CadenceIntervalsAndRateLimitFloor(t *testing.T) {
 			configkeys.ConfigMapKeyLsRemoteInterval: "not-a-duration",
 		},
 	}
-	if _, err := ResolveConfig(badCM, RawFlags{}); err == nil {
+	if _, err := Resolve(badCM, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid lsRemoteInterval, got nil")
 	}
 
@@ -2930,7 +2792,7 @@ func TestResolveConfig_CadenceIntervalsAndRateLimitFloor(t *testing.T) {
 			configkeys.ConfigMapKeyRateLimitFloorPercent: "not-an-int",
 		},
 	}
-	if _, err := ResolveConfig(badFloorCM, RawFlags{}); err == nil {
+	if _, err := Resolve(badFloorCM, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid rateLimitFloorPercent, got nil")
 	}
 }
@@ -3006,7 +2868,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 		Data:       map[string]string{},
 	}
-	cfg, err := ResolveConfig(emptyCM, RawFlags{})
+	cfg, err := Resolve(emptyCM, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -3029,7 +2891,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 			configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "32",
 		},
 	}
-	cfg, err = ResolveConfig(customCM, RawFlags{})
+	cfg, err = Resolve(customCM, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -3050,7 +2912,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 			configkeys.ConfigMapKeyHeadTopUpInterval: "none",
 		},
 	}
-	cfg, err = ResolveConfig(disabledCM, RawFlags{})
+	cfg, err = Resolve(disabledCM, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -3065,7 +2927,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 			configkeys.ConfigMapKeyDefaultMaxSamplesPerTask: "128",
 		},
 	}
-	cfg, err = ResolveConfig(inheritCM, RawFlags{})
+	cfg, err = Resolve(inheritCM, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -3114,7 +2976,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 				Data:       tc.data,
 			}
-			_, err := ResolveConfig(cm, RawFlags{})
+			_, err := Resolve(cm, options.WithoutEnv())
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -3124,7 +2986,7 @@ func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
 
 func TestResolveConfig_ServicePortal(t *testing.T) {
 	t.Run("empty address leaves service portal off", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3140,7 +3002,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
 			},
 		}
-		if _, err := ResolveConfig(cm, RawFlags{}); err == nil {
+		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
 			t.Fatal("expected error for address without CA file, got nil")
 		}
 	})
@@ -3153,7 +3015,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
 			},
 		}
-		if _, err := ResolveConfig(cm, RawFlags{}); err == nil {
+		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
 			t.Fatal("expected error for address without token file, got nil")
 		}
 	})
@@ -3166,7 +3028,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
 			},
 		}
-		if _, err := ResolveConfig(cm, RawFlags{}); err == nil {
+		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
 			t.Fatal("expected error for address without CA file, got nil")
 		}
 	})
@@ -3180,7 +3042,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3197,7 +3059,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 	})
 
 	t.Run("default allowed hosts and http hosts match defaults", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3217,7 +3079,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts: "deb.debian.org, archive.ubuntu.com",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3239,7 +3101,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts: "none",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3258,7 +3120,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalModelBaseURL: "http://model-standin.eval-runner-sandbox.svc.cluster.local",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3278,7 +3140,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalModelBaseURL: "none",
 			},
 		}
-		cfg, err := ResolveConfig(cm, RawFlags{})
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3288,7 +3150,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 	})
 
 	t.Run("goproxy service portal defaults to disabled and default namespace", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3319,7 +3181,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 						configkeys.ConfigMapKeyGoProxyServicePortalEnabled: testCase.value,
 					},
 				}
-				cfg, err := ResolveConfig(configMap, RawFlags{})
+				cfg, err := Resolve(configMap, options.WithoutEnv())
 				if err != nil {
 					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
 				}
@@ -3337,7 +3199,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyGoProxyServicePortalEnabled: "not-a-bool",
 			},
 		}
-		_, err := ResolveConfig(configMap, RawFlags{})
+		_, err := Resolve(configMap, options.WithoutEnv())
 		if err == nil {
 			t.Fatal("expected error for invalid goproxyServicePortalEnabled, got nil")
 		}
@@ -3353,7 +3215,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalsNamespace: "  custom-service-portals  ",
 			},
 		}
-		cfg, err := ResolveConfig(customConfigMap, RawFlags{})
+		cfg, err := Resolve(customConfigMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3367,7 +3229,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalsNamespace: "   ",
 			},
 		}
-		cfgDefault, err := ResolveConfig(whitespaceConfigMap, RawFlags{})
+		cfgDefault, err := Resolve(whitespaceConfigMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3383,7 +3245,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalsNamespace: "INVALID_NAMESPACE!",
 			},
 		}
-		_, err := ResolveConfig(configMap, RawFlags{})
+		_, err := Resolve(configMap, options.WithoutEnv())
 		if err == nil {
 			t.Fatal("expected error for invalid servicePortalsNamespace, got nil")
 		}
@@ -3393,7 +3255,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 	})
 
 	t.Run("registry service portal defaults to disabled", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3445,7 +3307,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 						configkeys.ConfigMapKeyRegistryServicePortalEnabled: testCase.value,
 					},
 				}
-				cfg, err := ResolveConfig(configMap, RawFlags{})
+				cfg, err := Resolve(configMap, options.WithoutEnv())
 				if err != nil {
 					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
 				}
@@ -3467,7 +3329,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyServicePortalsNamespace:      "custom-service-portals",
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{})
+		cfg, err := Resolve(configMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3484,7 +3346,7 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 				configkeys.ConfigMapKeyRegistryServicePortalEnabled: "not-a-bool",
 			},
 		}
-		_, err := ResolveConfig(configMap, RawFlags{})
+		_, err := Resolve(configMap, options.WithoutEnv())
 		if err == nil {
 			t.Fatal("expected error for invalid registryServicePortalEnabled, got nil")
 		}
@@ -3558,15 +3420,16 @@ func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
 	t.Setenv("STORAGE_EMULATOR_HOST", strings.TrimPrefix(emulator.URL, "http://"))
 
 	ctx := t.Context()
-	rawFlags := RawFlags{
-		ArtifactCacheDirectory: "/tmp/custom-artifact-cache",
+	resolveOpts := []options.ResolveOption{
+		options.WithFlagSet(mustFlagSet(t, "--artifact-cache-directory=/tmp/custom-artifact-cache")),
+		options.WithoutEnv(),
 	}
 	initialCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 	}
-	initialConfig, err := ResolveConfig(initialCM, rawFlags)
+	initialConfig, err := Resolve(initialCM, resolveOpts...)
 	if err != nil {
-		t.Fatalf("ResolveConfig: %v", err)
+		t.Fatalf("Resolve: %v", err)
 	}
 
 	initialSink, err := sinkconfig.NewArtifactSink(ctx, initialConfig.ArtifactConfig())
@@ -3581,7 +3444,7 @@ func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
 	}()
 
 	reloader := NewConfigReloader(ConfigReloaderOptions{
-		RawFlags:       rawFlags,
+		ResolveOptions: resolveOpts,
 		Logger:         logr.Discard(),
 		ReloadableSink: reloadableSink,
 		InitialConfig:  &initialConfig,
@@ -3609,7 +3472,7 @@ func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
 
 func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 	t.Run("defaults are empty", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3626,7 +3489,7 @@ func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 				ConfigMapKeyGCPProjectBillingAccountID: " 012345-6789AB-CDEF01 ",
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{StrictConfig: true})
+		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3646,7 +3509,7 @@ func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 				ConfigMapKeyGCPProjectBillingAccountID: ConfigSentinelDisabled,
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{})
+		cfg, err := Resolve(configMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3663,15 +3526,10 @@ func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 				ConfigMapKeyGCPProjectBillingAccountID: "cm-billing-id",
 			},
 		}
-		flags := RawFlags{
-			GCPProjectParentFolderID:   " flag-folder-id ",
-			GCPProjectBillingAccountID: " flag-billing-id ",
-			Explicit: map[string]bool{
-				"gcp-project-parent-folder-id":   true,
-				"gcp-project-billing-account-id": true,
-			},
-		}
-		cfg, err := ResolveConfig(configMap, flags)
+		cfg, err := resolveWithFlags(t, configMap,
+			"--gcp-project-parent-folder-id= flag-folder-id ",
+			"--gcp-project-billing-account-id= flag-billing-id ",
+		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3692,15 +3550,10 @@ func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 			},
 		}
 		for _, value := range []string{"", "   ", ConfigSentinelDisabled} {
-			flags := RawFlags{
-				GCPProjectParentFolderID:   value,
-				GCPProjectBillingAccountID: value,
-				Explicit: map[string]bool{
-					"gcp-project-parent-folder-id":   true,
-					"gcp-project-billing-account-id": true,
-				},
-			}
-			cfg, err := ResolveConfig(configMap, flags)
+			cfg, err := resolveWithFlags(t, configMap,
+				"--gcp-project-parent-folder-id="+value,
+				"--gcp-project-billing-account-id="+value,
+			)
 			if err != nil {
 				t.Fatalf("unexpected error for flag value %q: %v", value, err)
 			}
@@ -3713,7 +3566,7 @@ func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
 
 func TestResolveConfig_GCPProjectPool(t *testing.T) {
 	t.Run("default is empty", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3729,7 +3582,7 @@ func TestResolveConfig_GCPProjectPool(t *testing.T) {
 				ConfigMapKeyGCPProjectPool: " proj-a , proj-b,proj-a, , proj-c ",
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{StrictConfig: true})
+		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3746,7 +3599,7 @@ func TestResolveConfig_GCPProjectPool(t *testing.T) {
 				ConfigMapKeyGCPProjectPool: ConfigSentinelDisabled,
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{})
+		cfg, err := Resolve(configMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3762,11 +3615,7 @@ func TestResolveConfig_GCPProjectPool(t *testing.T) {
 				ConfigMapKeyGCPProjectPool: "cm-proj-1,cm-proj-2",
 			},
 		}
-		flags := RawFlags{
-			GCPProjectPool: " flag-proj-1 , flag-proj-2 , flag-proj-1 ",
-			Explicit:       map[string]bool{"gcp-project-pool": true},
-		}
-		cfg, err := ResolveConfig(configMap, flags)
+		cfg, err := resolveWithFlags(t, configMap, "--gcp-project-pool= flag-proj-1 , flag-proj-2 , flag-proj-1 ")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3776,11 +3625,7 @@ func TestResolveConfig_GCPProjectPool(t *testing.T) {
 		}
 
 		for _, clearValue := range []string{"", "   ", ConfigSentinelDisabled} {
-			clearFlags := RawFlags{
-				GCPProjectPool: clearValue,
-				Explicit:       map[string]bool{"gcp-project-pool": true},
-			}
-			clearedCfg, err := ResolveConfig(configMap, clearFlags)
+			clearedCfg, err := resolveWithFlags(t, configMap, "--gcp-project-pool="+clearValue)
 			if err != nil {
 				t.Fatalf("unexpected error for flag value %q: %v", clearValue, err)
 			}
@@ -3793,7 +3638,7 @@ func TestResolveConfig_GCPProjectPool(t *testing.T) {
 
 func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 	t.Run("default is roles/editor", func(t *testing.T) {
-		cfg, err := ResolveConfig(nil, RawFlags{})
+		cfg, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3810,7 +3655,7 @@ func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 				ConfigMapKeyGCPProjectTaskRoles: " roles/viewer , roles/storage.admin,roles/viewer, , roles/compute.admin ",
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{StrictConfig: true})
+		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3827,7 +3672,7 @@ func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 				ConfigMapKeyGCPProjectTaskRoles: ConfigSentinelDisabled,
 			},
 		}
-		cfg, err := ResolveConfig(configMap, RawFlags{})
+		cfg, err := Resolve(configMap, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3843,11 +3688,7 @@ func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 				ConfigMapKeyGCPProjectTaskRoles: "roles/viewer",
 			},
 		}
-		flags := RawFlags{
-			GCPProjectTaskRoles: " roles/container.admin , roles/iam.serviceAccountUser , roles/container.admin ",
-			Explicit:            map[string]bool{"gcp-project-task-roles": true},
-		}
-		cfg, err := ResolveConfig(configMap, flags)
+		cfg, err := resolveWithFlags(t, configMap, "--gcp-project-task-roles= roles/container.admin , roles/iam.serviceAccountUser , roles/container.admin ")
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -3857,11 +3698,7 @@ func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 		}
 
 		for _, clearValue := range []string{"", "   ", ConfigSentinelDisabled} {
-			clearFlags := RawFlags{
-				GCPProjectTaskRoles: clearValue,
-				Explicit:            map[string]bool{"gcp-project-task-roles": true},
-			}
-			clearedCfg, err := ResolveConfig(configMap, clearFlags)
+			clearedCfg, err := resolveWithFlags(t, configMap, "--gcp-project-task-roles="+clearValue)
 			if err != nil {
 				t.Fatalf("unexpected error for flag value %q: %v", clearValue, err)
 			}
@@ -3870,4 +3707,603 @@ func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
 			}
 		}
 	})
+}
+
+func mapEnvLookup(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		value, found := values[key]
+		return value, found
+	}
+}
+
+func TestOptions_InitDefaults(t *testing.T) {
+	var controllerOptions Options
+	if err := options.InitDefaults(&controllerOptions); err != nil {
+		t.Fatalf("options.InitDefaults(Options) failed: %v", err)
+	}
+
+	var clusterConfig ClusterConfig
+	if err := options.InitDefaults(&clusterConfig); err != nil {
+		t.Fatalf("options.InitDefaults(ClusterConfig) failed: %v", err)
+	}
+
+	var servicePortalOptions ServicePortalOptions
+	if err := options.InitDefaults(&servicePortalOptions); err != nil {
+		t.Fatalf("options.InitDefaults(ServicePortalOptions) failed: %v", err)
+	}
+
+	defaultConfig := DefaultClusterConfig()
+	if !reflect.DeepEqual(clusterConfig, defaultConfig) {
+		t.Errorf("options.InitDefaults(ClusterConfig) = %+v, want %+v", clusterConfig, defaultConfig)
+	}
+
+	resolvedFromOptions := controllerOptions.ToClusterConfig()
+	if !reflect.DeepEqual(resolvedFromOptions, defaultConfig) {
+		t.Errorf("Options.InitDefaults().ToClusterConfig() = %+v, want %+v", resolvedFromOptions, defaultConfig)
+	}
+
+	if !reflect.DeepEqual(servicePortalOptions, defaultConfig.ServicePortal) {
+		t.Errorf("options.InitDefaults(ServicePortalOptions) = %+v, want %+v", servicePortalOptions, defaultConfig.ServicePortal)
+	}
+
+	if clusterConfig.ArtifactCacheDirectory != configkeys.DefaultArtifactCacheDirectory {
+		t.Errorf("ArtifactCacheDirectory = %q, want %q", clusterConfig.ArtifactCacheDirectory, configkeys.DefaultArtifactCacheDirectory)
+	}
+	if clusterConfig.ArtifactMaxUploadBytes != gcs.DefaultMaxUploadBytes {
+		t.Errorf("ArtifactMaxUploadBytes = %d, want %d", clusterConfig.ArtifactMaxUploadBytes, gcs.DefaultMaxUploadBytes)
+	}
+}
+
+func TestOptions_NormalizeAndValidate(t *testing.T) {
+	t.Run("normalizes embedded sinkconfig and controller sentinels", func(t *testing.T) {
+		var controllerOptions Options
+		if err := options.InitDefaults(&controllerOptions); err != nil {
+			t.Fatalf("options.InitDefaults failed: %v", err)
+		}
+		controllerOptions.ArtifactBucket = "  NONE  "
+		controllerOptions.ArtifactDir = " none "
+		controllerOptions.UIBaseURL = "  https://ui.example.com/// "
+		controllerOptions.InconclusivePolicy = "  FAILURE  "
+		controllerOptions.AffinityMode = "  PRUNE  "
+		controllerOptions.DefaultCohort = "   "
+		controllerOptions.ServicePortalsNamespace = "   "
+
+		if err := controllerOptions.NormalizeAndValidate(); err != nil {
+			t.Fatalf("NormalizeAndValidate failed: %v", err)
+		}
+		if controllerOptions.ArtifactBucket != "" {
+			t.Errorf("ArtifactBucket = %q, want empty", controllerOptions.ArtifactBucket)
+		}
+		if controllerOptions.ArtifactDir != "" {
+			t.Errorf("ArtifactDir = %q, want empty", controllerOptions.ArtifactDir)
+		}
+		if controllerOptions.UIBaseURL != "https://ui.example.com" {
+			t.Errorf("UIBaseURL = %q, want https://ui.example.com", controllerOptions.UIBaseURL)
+		}
+		if controllerOptions.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
+			t.Errorf("InconclusivePolicy = %q, want failure", controllerOptions.InconclusivePolicy)
+		}
+		if controllerOptions.AffinityMode != configkeys.AffinityModePrune {
+			t.Errorf("AffinityMode = %q, want prune", controllerOptions.AffinityMode)
+		}
+		if controllerOptions.DefaultCohort != DefaultCohort {
+			t.Errorf("DefaultCohort = %q, want %q", controllerOptions.DefaultCohort, DefaultCohort)
+		}
+		if controllerOptions.ServicePortalsNamespace != DefaultServicePortalsNamespace {
+			t.Errorf("ServicePortalsNamespace = %q, want %q", controllerOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+		}
+	})
+
+	t.Run("propagates embedded sinkconfig validation errors", func(t *testing.T) {
+		var controllerOptions Options
+		if err := options.InitDefaults(&controllerOptions); err != nil {
+			t.Fatalf("options.InitDefaults failed: %v", err)
+		}
+		controllerOptions.ArtifactMaxUploadBytes = 0
+
+		err := controllerOptions.NormalizeAndValidate()
+		if err == nil {
+			t.Fatal("expected error for ArtifactMaxUploadBytes=0, got nil")
+		}
+		if !strings.Contains(err.Error(), "artifactMaxUploadBytes") {
+			t.Errorf("expected error mentioning artifactMaxUploadBytes, got %q", err.Error())
+		}
+	})
+}
+
+func TestOptions_DeterministicBindings(t *testing.T) {
+	const (
+		bucket           = "gs://eval-artifacts-bucket"
+		artifactDir      = "/var/lib/eval-artifacts"
+		cacheDirectory   = "/var/cache/eval-artifacts"
+		wiProvider       = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/g"
+		sandboxdImage    = "gcr.io/example/sandboxd:v9"
+		uiBaseURL        = "https://ui.eval-runner.example.com"
+		portalController = "service-portal.example.com:8443"
+		portalCAFile     = "/etc/portal/ca.crt"
+		portalTokenFile  = "/var/run/secrets/portal/token"
+		portalModelURL   = "https://model-gateway.example.com/v1"
+	)
+
+	assertResolved := func(t *testing.T, resolved ClusterConfig) {
+		t.Helper()
+		if resolved.ArtifactBucket != bucket {
+			t.Errorf("ArtifactBucket = %q, want %q", resolved.ArtifactBucket, bucket)
+		}
+		if resolved.ArtifactDir != artifactDir {
+			t.Errorf("ArtifactDir = %q, want %q", resolved.ArtifactDir, artifactDir)
+		}
+		if resolved.ArtifactCacheDirectory != cacheDirectory {
+			t.Errorf("ArtifactCacheDirectory = %q, want %q", resolved.ArtifactCacheDirectory, cacheDirectory)
+		}
+		if resolved.GCPWorkloadIdentityProvider != wiProvider {
+			t.Errorf("GCPWorkloadIdentityProvider = %q, want %q", resolved.GCPWorkloadIdentityProvider, wiProvider)
+		}
+		if resolved.ArtifactMaxUploadBytes != 2048 {
+			t.Errorf("ArtifactMaxUploadBytes = %d, want 2048", resolved.ArtifactMaxUploadBytes)
+		}
+		if resolved.DiscoveryDeadline != 12*time.Minute {
+			t.Errorf("DiscoveryDeadline = %v, want 12m", resolved.DiscoveryDeadline)
+		}
+		if resolved.ExecutionDeadline != 45*time.Minute {
+			t.Errorf("ExecutionDeadline = %v, want 45m", resolved.ExecutionDeadline)
+		}
+		if resolved.TaskGracePeriod != 90*time.Second {
+			t.Errorf("TaskGracePeriod = %v, want 90s", resolved.TaskGracePeriod)
+		}
+		if resolved.PollProgressInterval != 5*time.Second {
+			t.Errorf("PollProgressInterval = %v, want 5s", resolved.PollProgressInterval)
+		}
+		if resolved.MaxParallelTasks != 9 {
+			t.Errorf("MaxParallelTasks = %d, want 9", resolved.MaxParallelTasks)
+		}
+		if resolved.GitHub.TokenSecret != "custom-github-token" {
+			t.Errorf("GitHub.TokenSecret = %q, want custom-github-token", resolved.GitHub.TokenSecret)
+		}
+		if resolved.GitHub.AppSecret != "custom-github-app" {
+			t.Errorf("GitHub.AppSecret = %q, want custom-github-app", resolved.GitHub.AppSecret)
+		}
+		if resolved.GitHub.UIBaseURL != uiBaseURL {
+			t.Errorf("GitHub.UIBaseURL = %q, want %q", resolved.GitHub.UIBaseURL, uiBaseURL)
+		}
+		if resolved.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
+			t.Errorf("GitHub.InconclusivePolicy = %q, want failure", resolved.GitHub.InconclusivePolicy)
+		}
+		if !reflect.DeepEqual(resolved.GitHub.CommandUsers, []string{"alice", "bob"}) {
+			t.Errorf("GitHub.CommandUsers = %v, want [alice bob]", resolved.GitHub.CommandUsers)
+		}
+		if resolved.GitHub.RateLimitFloorPercent != 25 {
+			t.Errorf("GitHub.RateLimitFloorPercent = %d, want 25", resolved.GitHub.RateLimitFloorPercent)
+		}
+		if resolved.SandboxdImage != sandboxdImage {
+			t.Errorf("SandboxdImage = %q, want %q", resolved.SandboxdImage, sandboxdImage)
+		}
+		if resolved.ComparisonTTL != 48*time.Hour {
+			t.Errorf("ComparisonTTL = %v, want 48h", resolved.ComparisonTTL)
+		}
+		if resolved.AffinityMode != configkeys.AffinityModePrune {
+			t.Errorf("AffinityMode = %q, want prune", resolved.AffinityMode)
+		}
+		if !reflect.DeepEqual(resolved.SandboxEgressHosts, []string{"api.example.com", "pkg.example.org"}) {
+			t.Errorf("SandboxEgressHosts = %v, want [api.example.com pkg.example.org]", resolved.SandboxEgressHosts)
+		}
+		if resolved.Model.DefaultModel != "gemini-2.5-pro" {
+			t.Errorf("Model.DefaultModel = %q, want gemini-2.5-pro", resolved.Model.DefaultModel)
+		}
+		if resolved.DefaultCohort != "nightly" {
+			t.Errorf("DefaultCohort = %q, want nightly", resolved.DefaultCohort)
+		}
+		if resolved.DefaultBatchSize != 16 {
+			t.Errorf("DefaultBatchSize = %d, want 16", resolved.DefaultBatchSize)
+		}
+		if resolved.DefaultMaxSamplesPerTask != 128 {
+			t.Errorf("DefaultMaxSamplesPerTask = %d, want 128", resolved.DefaultMaxSamplesPerTask)
+		}
+		if resolved.DefaultBudgetUSD == nil || *resolved.DefaultBudgetUSD != 12.5 {
+			t.Errorf("DefaultBudgetUSD = %v, want 12.5", resolved.DefaultBudgetUSD)
+		}
+		if resolved.HeadTopUpInterval != 2*time.Hour {
+			t.Errorf("HeadTopUpInterval = %v, want 2h", resolved.HeadTopUpInterval)
+		}
+		if resolved.HeadTargetCIHalfWidth != 0.08 {
+			t.Errorf("HeadTargetCIHalfWidth = %v, want 0.08", resolved.HeadTargetCIHalfWidth)
+		}
+		if resolved.HeadMaxSamplesPerTask != 96 {
+			t.Errorf("HeadMaxSamplesPerTask = %d, want 96", resolved.HeadMaxSamplesPerTask)
+		}
+		if resolved.LsRemoteInterval != 30*time.Second {
+			t.Errorf("LsRemoteInterval = %v, want 30s", resolved.LsRemoteInterval)
+		}
+		if resolved.FullReconcileInterval != 90*time.Minute {
+			t.Errorf("FullReconcileInterval = %v, want 90m", resolved.FullReconcileInterval)
+		}
+		if resolved.GCPProjectParentFolderID != "1234567890" {
+			t.Errorf("GCPProjectParentFolderID = %q, want 1234567890", resolved.GCPProjectParentFolderID)
+		}
+		if resolved.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
+			t.Errorf("GCPProjectBillingAccountID = %q, want 012345-6789AB-CDEF01", resolved.GCPProjectBillingAccountID)
+		}
+		if !reflect.DeepEqual(resolved.GCPProjectPool, []string{"proj-a", "proj-b"}) {
+			t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", resolved.GCPProjectPool)
+		}
+		if !reflect.DeepEqual(resolved.GCPProjectTaskRoles, []string{"roles/viewer", "roles/logging.logWriter"}) {
+			t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/logging.logWriter]", resolved.GCPProjectTaskRoles)
+		}
+		if resolved.ServicePortal.ControllerAddress != portalController {
+			t.Errorf("ServicePortal.ControllerAddress = %q, want %q", resolved.ServicePortal.ControllerAddress, portalController)
+		}
+		if resolved.ServicePortal.CAFile != portalCAFile {
+			t.Errorf("ServicePortal.CAFile = %q, want %q", resolved.ServicePortal.CAFile, portalCAFile)
+		}
+		if resolved.ServicePortal.TokenFile != portalTokenFile {
+			t.Errorf("ServicePortal.TokenFile = %q, want %q", resolved.ServicePortal.TokenFile, portalTokenFile)
+		}
+		if !reflect.DeepEqual(resolved.ServicePortal.AllowedHosts, []string{"github.com", "*.googleapis.com"}) {
+			t.Errorf("ServicePortal.AllowedHosts = %v, want [github.com *.googleapis.com]", resolved.ServicePortal.AllowedHosts)
+		}
+		if !reflect.DeepEqual(resolved.ServicePortal.AllowedHTTPHosts, []string{"deb.debian.org"}) {
+			t.Errorf("ServicePortal.AllowedHTTPHosts = %v, want [deb.debian.org]", resolved.ServicePortal.AllowedHTTPHosts)
+		}
+		if resolved.ServicePortal.ModelBaseURL != portalModelURL {
+			t.Errorf("ServicePortal.ModelBaseURL = %q, want %q", resolved.ServicePortal.ModelBaseURL, portalModelURL)
+		}
+		if !resolved.ServicePortal.GoProxyServicePortalEnabled {
+			t.Errorf("ServicePortal.GoProxyServicePortalEnabled = false, want true")
+		}
+		if !resolved.ServicePortal.RegistryServicePortalEnabled {
+			t.Errorf("ServicePortal.RegistryServicePortalEnabled = false, want true")
+		}
+		if resolved.ServicePortal.ServicePortalsNamespace != "custom-portals" {
+			t.Errorf("ServicePortal.ServicePortalsNamespace = %q, want custom-portals", resolved.ServicePortal.ServicePortalsNamespace)
+		}
+	}
+
+	t.Run("CLI flags", func(t *testing.T) {
+		flagSet := flag.NewFlagSet("controller-flags", flag.ContinueOnError)
+		flagSet.SetOutput(io.Discard)
+		arguments := []string{
+			"--artifact-bucket=" + bucket,
+			"--artifact-dir=" + artifactDir,
+			"--artifact-cache-directory=" + cacheDirectory,
+			"--gcp-workload-identity-provider=" + wiProvider,
+			"--artifact-max-upload-bytes=2048",
+			"--discovery-deadline=12m",
+			"--execution-deadline=45m",
+			"--task-grace-period=90s",
+			"--poll-progress-interval=5s",
+			"--max-parallel-tasks=9",
+			"--github-token-secret=custom-github-token",
+			"--github-app-secret=custom-github-app",
+			"--ui-base-url=" + uiBaseURL + "/",
+			"--inconclusive-policy=FAILURE",
+			"--command-users=alice, bob",
+			"--rate-limit-floor-percent=25",
+			"--sandboxd-image=" + sandboxdImage,
+			"--comparison-ttl=48h",
+			"--affinity-mode=PRUNE",
+			"--sandbox-egress-hosts=api.example.com, pkg.example.org",
+			"--default-model=gemini-2.5-pro",
+			"--default-cohort=nightly",
+			"--default-batch-size=16",
+			"--default-max-samples-per-task=128",
+			"--default-budget-usd=12.5",
+			"--head-top-up-interval=2h",
+			"--head-target-ci-half-width=0.08",
+			"--head-max-samples-per-task=96",
+			"--ls-remote-interval=30s",
+			"--full-reconcile-interval=90m",
+			"--gcp-project-parent-folder-id=1234567890",
+			"--gcp-project-billing-account-id=012345-6789AB-CDEF01",
+			"--gcp-project-pool=proj-a,proj-b",
+			"--gcp-project-task-roles=roles/viewer,roles/logging.logWriter",
+			"--service-portal-controller-address=" + portalController,
+			"--service-portal-controller-ca-file=" + portalCAFile,
+			"--service-portal-token-file=" + portalTokenFile,
+			"--service-portal-allowed-hosts=github.com,*.googleapis.com",
+			"--service-portal-allowed-http-hosts=deb.debian.org",
+			"--service-portal-model-base-url=" + portalModelURL,
+			"--goproxy-service-portal-enabled=true",
+			"--registry-service-portal-enabled=true",
+			"--service-portals-namespace=custom-portals",
+		}
+		resolved, err := Parse(flagSet, arguments, nil, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		assertResolved(t, resolved)
+	})
+
+	t.Run("EVALRUNNER environment variables", func(t *testing.T) {
+		environment := map[string]string{
+			"EVALRUNNER_ARTIFACT_BUCKET":                   bucket,
+			"EVALRUNNER_ARTIFACT_DIR":                      artifactDir,
+			"EVALRUNNER_ARTIFACT_CACHE_DIRECTORY":          cacheDirectory,
+			"EVALRUNNER_GCP_WORKLOAD_IDENTITY_PROVIDER":    wiProvider,
+			"EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES":         "2048",
+			"EVALRUNNER_DISCOVERY_DEADLINE":                "12m",
+			"EVALRUNNER_EXECUTION_DEADLINE":                "45m",
+			"EVALRUNNER_TASK_GRACE_PERIOD":                 "90s",
+			"EVALRUNNER_POLL_PROGRESS_INTERVAL":            "5s",
+			"EVALRUNNER_MAX_PARALLEL_TASKS":                "9",
+			"EVALRUNNER_GITHUB_TOKEN_SECRET":               "custom-github-token",
+			"EVALRUNNER_GITHUB_APP_SECRET":                 "custom-github-app",
+			"EVALRUNNER_UI_BASE_URL":                       uiBaseURL + "/",
+			"EVALRUNNER_INCONCLUSIVE_POLICY":               "failure",
+			"EVALRUNNER_COMMAND_USERS":                     "alice,bob",
+			"EVALRUNNER_RATE_LIMIT_FLOOR_PERCENT":          "25",
+			"EVALRUNNER_SANDBOXD_IMAGE":                    sandboxdImage,
+			"EVALRUNNER_COMPARISON_TTL":                    "48h",
+			"EVALRUNNER_AFFINITY_MODE":                     "prune",
+			"EVALRUNNER_SANDBOX_EGRESS_HOSTS":              "api.example.com,pkg.example.org",
+			"EVALRUNNER_DEFAULT_MODEL":                     "gemini-2.5-pro",
+			"EVALRUNNER_DEFAULT_COHORT":                    "nightly",
+			"EVALRUNNER_DEFAULT_BATCH_SIZE":                "16",
+			"EVALRUNNER_DEFAULT_MAX_SAMPLES_PER_TASK":      "128",
+			"EVALRUNNER_DEFAULT_BUDGET_USD":                "12.5",
+			"EVALRUNNER_HEAD_TOP_UP_INTERVAL":              "2h",
+			"EVALRUNNER_HEAD_TARGET_CI_HALF_WIDTH":         "0.08",
+			"EVALRUNNER_HEAD_MAX_SAMPLES_PER_TASK":         "96",
+			"EVALRUNNER_LS_REMOTE_INTERVAL":                "30s",
+			"EVALRUNNER_FULL_RECONCILE_INTERVAL":           "90m",
+			"EVALRUNNER_GCP_PROJECT_PARENT_FOLDER_ID":      "1234567890",
+			"EVALRUNNER_GCP_PROJECT_BILLING_ACCOUNT_ID":    "012345-6789AB-CDEF01",
+			"EVALRUNNER_GCP_PROJECT_POOL":                  "proj-a,proj-b",
+			"EVALRUNNER_GCP_PROJECT_TASK_ROLES":            "roles/viewer,roles/logging.logWriter",
+			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_ADDRESS": portalController,
+			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_CA_FILE": portalCAFile,
+			"EVALRUNNER_SERVICE_PORTAL_TOKEN_FILE":         portalTokenFile,
+			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HOSTS":      "github.com,*.googleapis.com",
+			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HTTP_HOSTS": "deb.debian.org",
+			"EVALRUNNER_SERVICE_PORTAL_MODEL_BASE_URL":     portalModelURL,
+			"EVALRUNNER_GOPROXY_SERVICE_PORTAL_ENABLED":    "true",
+			"EVALRUNNER_REGISTRY_SERVICE_PORTAL_ENABLED":   "true",
+			"EVALRUNNER_SERVICE_PORTALS_NAMESPACE":         "custom-portals",
+		}
+		resolved, err := Resolve(nil, options.WithLookupEnv(mapEnvLookup(environment)))
+		if err != nil {
+			t.Fatalf("Resolve from env failed: %v", err)
+		}
+		assertResolved(t, resolved)
+	})
+
+	t.Run("ConfigMap keys", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data: map[string]string{
+				ConfigMapKeyArtifactBucket:                   bucket,
+				ConfigMapKeyArtifactDir:                      artifactDir,
+				"artifactCacheDirectory":                     cacheDirectory,
+				ConfigMapKeyGCPWorkloadIdentityProvider:      wiProvider,
+				ConfigMapKeyArtifactMaxUploadBytes:           "2048",
+				ConfigMapKeyDiscoveryDeadline:                "12m",
+				ConfigMapKeyExecutionDeadline:                "45m",
+				ConfigMapKeyTaskGracePeriod:                  "90s",
+				ConfigMapKeyPollProgressInterval:             "5s",
+				ConfigMapKeyMaxParallelTasks:                 "9",
+				ConfigMapKeyGitHubTokenSecret:                "custom-github-token",
+				ConfigMapKeyGitHubAppSecret:                  "custom-github-app",
+				ConfigMapKeyUIBaseURL:                        uiBaseURL + "/",
+				ConfigMapKeyInconclusivePolicy:               "failure",
+				ConfigMapKeyCommandUsers:                     "alice, bob",
+				configkeys.ConfigMapKeyRateLimitFloorPercent: "25",
+				ConfigMapKeySandboxdImage:                    sandboxdImage,
+				ConfigMapKeyComparisonTTL:                    "48h",
+				ConfigMapKeyAffinityMode:                     "prune",
+				ConfigMapKeySandboxEgressHosts:               "api.example.com, pkg.example.org",
+				configkeys.ConfigMapKeyDefaultModel:          "gemini-2.5-pro",
+				configkeys.ConfigMapKeyDefaultCohort:         "nightly",
+				ConfigMapKeyDefaultBatchSize:                 "16",
+				ConfigMapKeyDefaultMaxSamplesPerTask:         "128",
+				configkeys.ConfigMapKeyDefaultBudgetUSD:      "12.5",
+				configkeys.ConfigMapKeyHeadTopUpInterval:     "2h",
+				configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "0.08",
+				configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "96",
+				configkeys.ConfigMapKeyLsRemoteInterval:      "30s",
+				configkeys.ConfigMapKeyFullReconcileInterval: "90m",
+				ConfigMapKeyGCPProjectParentFolderID:         "1234567890",
+				ConfigMapKeyGCPProjectBillingAccountID:       "012345-6789AB-CDEF01",
+				ConfigMapKeyGCPProjectPool:                   "proj-a, proj-b",
+				ConfigMapKeyGCPProjectTaskRoles:              "roles/viewer, roles/logging.logWriter",
+				ConfigMapKeyServicePortalControllerAddress:   portalController,
+				ConfigMapKeyServicePortalControllerCAFile:    portalCAFile,
+				ConfigMapKeyServicePortalTokenFile:           portalTokenFile,
+				ConfigMapKeyServicePortalAllowedHosts:        "github.com, *.googleapis.com",
+				ConfigMapKeyServicePortalAllowedHTTPHosts:    "deb.debian.org",
+				ConfigMapKeyServicePortalModelBaseURL:        portalModelURL,
+				ConfigMapKeyGoProxyServicePortalEnabled:      "true",
+				ConfigMapKeyRegistryServicePortalEnabled:     "true",
+				ConfigMapKeyServicePortalsNamespace:          "custom-portals",
+			},
+		}
+		resolved, err := Resolve(configMap, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve from ConfigMap failed: %v", err)
+		}
+		assertResolved(t, resolved)
+	})
+}
+
+func TestOptions_FourLayerPrecedence(t *testing.T) {
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyArtifactBucket:    "gs://configmap-bucket",
+			ConfigMapKeyDiscoveryDeadline: "15m",
+			ConfigMapKeyExecutionDeadline: "40m",
+			ConfigMapKeyMaxParallelTasks:  "12",
+		},
+	}
+	environment := map[string]string{
+		"EVALRUNNER_ARTIFACT_BUCKET":    "gs://env-bucket",
+		"EVALRUNNER_DISCOVERY_DEADLINE": "20m",
+		"EVALRUNNER_MAX_PARALLEL_TASKS": "8",
+	}
+
+	flagSet := flag.NewFlagSet("precedence", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	resolved, err := Parse(
+		flagSet,
+		[]string{
+			"--artifact-bucket=gs://flag-bucket",
+			"--max-parallel-tasks=4", // explicitly set to built-in default; must still win over env and ConfigMap
+		},
+		configMap,
+		options.WithLookupEnv(mapEnvLookup(environment)),
+	)
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	// Layer 1: explicit CLI flags beat env, ConfigMap, and defaults.
+	if resolved.ArtifactBucket != "gs://flag-bucket" {
+		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolved.ArtifactBucket)
+	}
+	if resolved.MaxParallelTasks != DefaultMaxParallelTasks {
+		t.Errorf("MaxParallelTasks = %d, want %d (explicit CLI default overrides env/ConfigMap)", resolved.MaxParallelTasks, DefaultMaxParallelTasks)
+	}
+	// Layer 2: env var beats ConfigMap and defaults.
+	if resolved.DiscoveryDeadline != 20*time.Minute {
+		t.Errorf("DiscoveryDeadline = %v, want 20m (env overrides ConfigMap)", resolved.DiscoveryDeadline)
+	}
+	// Layer 3: ConfigMap beats InitDefaults().
+	if resolved.ExecutionDeadline != 40*time.Minute {
+		t.Errorf("ExecutionDeadline = %v, want 40m (ConfigMap overrides default)", resolved.ExecutionDeadline)
+	}
+	// Layer 4: unset fields stay at InitDefaults().
+	if resolved.TaskGracePeriod != DefaultTaskGracePeriod {
+		t.Errorf("TaskGracePeriod = %v, want %v (built-in default)", resolved.TaskGracePeriod, DefaultTaskGracePeriod)
+	}
+}
+
+func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T) {
+	ctx := t.Context()
+
+	flagSet := flag.NewFlagSet("reloader", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+	var boundOptions Options
+	if err := BindFlags(flagSet, &boundOptions); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	// Pin discovery-deadline via explicit CLI flag so reloads cannot override it.
+	if err := flagSet.Parse([]string{"--discovery-deadline=7m"}); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+
+	environment := map[string]string{
+		"EVALRUNNER_POLL_PROGRESS_INTERVAL": "15s",
+	}
+	resolveOpts := []options.ResolveOption{
+		options.WithFlagSet(flagSet),
+		options.WithLookupEnv(mapEnvLookup(environment)),
+	}
+
+	initialConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyDiscoveryDeadline:    "25m", // overridden by CLI flag
+			ConfigMapKeyPollProgressInterval: "30s", // overridden by env var
+			ConfigMapKeyMaxParallelTasks:     "10",
+			ConfigMapKeyArtifactDir:          t.TempDir(),
+			ConfigMapKeyModelPrices:          `{"custom-model":{"inputPer1M":1.25,"outputPer1M":2.5}}`,
+			ConfigMapKeyRepositories:         "- name: github.com/org/repo\n  branches: [main]\n",
+		},
+	}
+
+	initialConfig, err := Resolve(initialConfigMap, resolveOpts...)
+	if err != nil {
+		t.Fatalf("initial Resolve failed: %v", err)
+	}
+
+	runReconciler := &RunReconciler{Config: initialConfig}
+	compReconciler := &ComparisonReconciler{
+		GitHub:        initialConfig.GitHub,
+		Model:         initialConfig.Model,
+		ComparisonTTL: initialConfig.ComparisonTTL,
+		AffinityMode:  initialConfig.AffinityMode,
+	}
+	reloadableSink := artifacts.NewReloadableSink(artifacts.NewInMemorySink())
+	defer func() { _ = reloadableSink.Close() }()
+
+	reloader := NewConfigReloader(ConfigReloaderOptions{
+		ResolveOptions: resolveOpts,
+		Logger:         logr.Discard(),
+		ReloadableSink: reloadableSink,
+		RunReconciler:  runReconciler,
+		CompReconciler: compReconciler,
+		InitialConfig:  &initialConfig,
+	})
+
+	// 1. Update ConfigMap: change maxParallelTasks, remove modelPrices, disable artifactDir via "none".
+	updatedConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyMaxParallelTasks: "6",
+			ConfigMapKeyArtifactDir:      ConfigSentinelDisabled,
+			ConfigMapKeyComparisonTTL:    "12h",
+		},
+	}
+	if err := reloader.ReloadWait(ctx, updatedConfigMap); err != nil {
+		t.Fatalf("ReloadWait (valid update) failed: %v", err)
+	}
+
+	runConfig := runReconciler.Config
+	if runConfig.DiscoveryDeadline != 7*time.Minute {
+		t.Errorf("DiscoveryDeadline = %v, want 7m (explicit CLI flag preserved)", runConfig.DiscoveryDeadline)
+	}
+	if runConfig.PollProgressInterval != 15*time.Second {
+		t.Errorf("PollProgressInterval = %v, want 15s (env var preserved)", runConfig.PollProgressInterval)
+	}
+	if runConfig.MaxParallelTasks != 6 {
+		t.Errorf("MaxParallelTasks = %d, want 6", runConfig.MaxParallelTasks)
+	}
+	if runConfig.ArtifactDir != "" {
+		t.Errorf("ArtifactDir = %q, want empty after 'none' sentinel", runConfig.ArtifactDir)
+	}
+	if runConfig.ComparisonTTL != 12*time.Hour {
+		t.Errorf("ComparisonTTL = %v, want 12h", runConfig.ComparisonTTL)
+	}
+	if compReconciler.ComparisonTTL != 12*time.Hour {
+		t.Errorf("ComparisonReconciler.ComparisonTTL = %v, want 12h", compReconciler.ComparisonTTL)
+	}
+	if _, hasCustomModel := runConfig.Model.Prices["custom-model"]; hasCustomModel {
+		t.Errorf("removed modelPrices key did not revert to defaults")
+	}
+	if len(runConfig.Repositories) != 0 {
+		t.Errorf("removed repositories key did not revert to empty, got %v", runConfig.Repositories)
+	}
+
+	// 2. Malformed ConfigMap update: must return error and leave active state untouched.
+	malformedConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyMaxParallelTasks: "not-a-number",
+			ConfigMapKeyComparisonTTL:    "24h",
+		},
+	}
+	if err := reloader.ReloadWait(ctx, malformedConfigMap); err == nil {
+		t.Fatalf("expected error on malformed ConfigMap update, got nil")
+	}
+	afterMalformed := runReconciler.Config
+	if afterMalformed.MaxParallelTasks != 6 || afterMalformed.ComparisonTTL != 12*time.Hour {
+		t.Errorf("malformed update corrupted active config: MaxParallelTasks=%d ComparisonTTL=%v",
+			afterMalformed.MaxParallelTasks, afterMalformed.ComparisonTTL)
+	}
+
+	// 3. ConfigMap deletion (nil): ConfigMap-only keys revert to defaults while CLI flag and env var stay active.
+	if err := reloader.ReloadWait(ctx, nil); err != nil {
+		t.Fatalf("ReloadWait (ConfigMap deletion) failed: %v", err)
+	}
+	afterDelete := runReconciler.Config
+	if afterDelete.MaxParallelTasks != DefaultMaxParallelTasks {
+		t.Errorf("after deletion MaxParallelTasks = %d, want default %d", afterDelete.MaxParallelTasks, DefaultMaxParallelTasks)
+	}
+	if afterDelete.ComparisonTTL != 0 {
+		t.Errorf("after deletion ComparisonTTL = %v, want default 0", afterDelete.ComparisonTTL)
+	}
+	if afterDelete.DiscoveryDeadline != 7*time.Minute {
+		t.Errorf("after deletion DiscoveryDeadline = %v, want 7m (CLI flag preserved)", afterDelete.DiscoveryDeadline)
+	}
+	if afterDelete.PollProgressInterval != 15*time.Second {
+		t.Errorf("after deletion PollProgressInterval = %v, want 15s (env var preserved)", afterDelete.PollProgressInterval)
+	}
 }

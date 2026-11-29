@@ -23,7 +23,9 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/pkg/controller"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -227,12 +230,11 @@ func TestRetryStartup_ConfigLoadRetryThenSuccess(t *testing.T) {
 	var clusterConfig controller.ClusterConfig
 	err := retryStartup(t.Context(), testBackoff, logger, "load cluster configuration", func(attemptCtx context.Context) error {
 		var loadErr error
-		clusterConfig, loadErr = controller.LoadAndResolveClusterConfig(
+		clusterConfig, loadErr = controller.LoadAndResolve(
 			attemptCtx,
 			reader,
 			"eval-runner",
 			controller.DefaultConfigMapName,
-			controller.RawFlags{},
 			logger,
 		)
 		return loadErr
@@ -496,5 +498,86 @@ func TestNewServicePortalClient_InvalidOptions(t *testing.T) {
 	}
 	if closeServicePortalClient != nil {
 		t.Errorf("closeServicePortalClient = non-nil, want nil on error")
+	}
+}
+
+func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
+	flagSet := flag.NewFlagSet("eval-runner", flag.ContinueOnError)
+	flagSet.SetOutput(io.Discard)
+
+	var boundStartup startupOptions
+	var boundControllerOptions controller.Options
+	if err := bindRunnerFlags(flagSet, &boundStartup, &boundControllerOptions); err != nil {
+		t.Fatalf("bindRunnerFlags failed: %v", err)
+	}
+
+	arguments := []string{
+		"--namespace=flag-namespace",
+		"--leader-elect=false",
+		"--artifact-bucket=gs://flag-bucket",
+		"--max-parallel-tasks=6",
+	}
+	if err := flagSet.Parse(arguments); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+
+	environment := map[string]string{
+		"EVALRUNNER_NAMESPACE":          "env-namespace",
+		"EVALRUNNER_SANDBOX_NAMESPACE":  "env-sandbox",
+		"EVALRUNNER_ARTIFACT_BUCKET":    "gs://env-bucket",
+		"EVALRUNNER_DISCOVERY_DEADLINE": "18m",
+	}
+	lookupEnv := func(key string) (string, bool) {
+		value, found := environment[key]
+		return value, found
+	}
+
+	resolvedStartup, err := resolveStartupOptions(
+		options.WithFlagSet(flagSet),
+		options.WithLookupEnv(lookupEnv),
+	)
+	if err != nil {
+		t.Fatalf("resolveStartupOptions failed: %v", err)
+	}
+	if resolvedStartup.Namespace != "flag-namespace" {
+		t.Errorf("Namespace = %q, want flag-namespace", resolvedStartup.Namespace)
+	}
+	if resolvedStartup.SandboxNamespace != "env-sandbox" {
+		t.Errorf("SandboxNamespace = %q, want env-sandbox", resolvedStartup.SandboxNamespace)
+	}
+	if resolvedStartup.LeaderElect {
+		t.Errorf("LeaderElect = true, want false")
+	}
+	if resolvedStartup.HealthProbeBindAddress != ":8081" {
+		t.Errorf("HealthProbeBindAddress = %q, want :8081", resolvedStartup.HealthProbeBindAddress)
+	}
+
+	configMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "flag-namespace", Name: controller.DefaultConfigMapName},
+		Data: map[string]string{
+			controller.ConfigMapKeyArtifactBucket:    "gs://configmap-bucket",
+			controller.ConfigMapKeyDiscoveryDeadline: "14m",
+			controller.ConfigMapKeyExecutionDeadline: "42m",
+		},
+	}
+	resolvedCluster, err := controller.Resolve(
+		configMap,
+		options.WithFlagSet(flagSet),
+		options.WithLookupEnv(lookupEnv),
+	)
+	if err != nil {
+		t.Fatalf("controller.Resolve failed: %v", err)
+	}
+	if resolvedCluster.ArtifactBucket != "gs://flag-bucket" {
+		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolvedCluster.ArtifactBucket)
+	}
+	if resolvedCluster.MaxParallelTasks != 6 {
+		t.Errorf("MaxParallelTasks = %d, want 6", resolvedCluster.MaxParallelTasks)
+	}
+	if resolvedCluster.DiscoveryDeadline != 18*time.Minute {
+		t.Errorf("DiscoveryDeadline = %v, want 18m", resolvedCluster.DiscoveryDeadline)
+	}
+	if resolvedCluster.ExecutionDeadline != 42*time.Minute {
+		t.Errorf("ExecutionDeadline = %v, want 42m", resolvedCluster.ExecutionDeadline)
 	}
 }

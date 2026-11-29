@@ -26,7 +26,6 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
-	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/controller"
@@ -38,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/version"
@@ -100,87 +100,95 @@ func checkSandboxCRD(discoveryClient discoveryk8s.DiscoveryInterface) error {
 	return fmt.Errorf("resource kind Sandbox not found in agents.x-k8s.io/v1beta1")
 }
 
-func main() {
-	var evalRunnerNamespace string
-	var sandboxNamespace string
-	var probeAddr string
-	var discoveryDeadline time.Duration
-	var executionDeadline time.Duration
-	var taskGracePeriod time.Duration
-	var maxStdoutBytes int64
-	var maxStderrBytes int64
-	var maxDiscoveryAttempts int
-	var maxParallelTasks int
-	var sampleRunnerImage string
-	var sandboxdImage string
-	var artifactBucket string
-	var artifactDir string
-	var artifactCacheDirectory string
-	var artifactMaxUploadBytes int64
-	var gitHubTokenSecret string
-	var gitHubAppSecret string
-	var uiBaseURL string
-	var inconclusivePolicy string
-	var strictConfig bool
-	var comparisonTTL time.Duration
-	var commandUsers string
-	var pollProgressInterval time.Duration
-	var affinityMode string
-	var sandboxEgressHosts string
-	var gcpProjectParentFolderID string
-	var gcpProjectBillingAccountID string
-	var gcpProjectPool string
-	var gcpProjectTaskRoles string
-	var servicePortalControllerAddress string
-	var servicePortalCAFile string
-	var servicePortalTokenFile string
-	var showVersion bool
+type startupOptions struct {
+	Namespace              string `desc:"Namespace in which the controller operates"`
+	SandboxNamespace       string `desc:"Namespace in which sandboxes are spawned"`
+	HealthProbeBindAddress string `desc:"The address the probe endpoint binds to."`
+	MaxStdoutBytes         int64  `desc:"Maximum stdout bytes buffered from discovery execution"`
+	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
+	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
+	SampleRunnerImage      string `desc:"Container image used for sample execution sandboxes (derived from controller pod image if unset)"`
+	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
+	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
+}
 
-	flag.StringVar(&evalRunnerNamespace, "namespace", discovery.DefaultControllerNamespace, "Namespace in which the controller operates")
-	flag.StringVar(&sandboxNamespace, "sandbox-namespace", discovery.DefaultSandboxNamespace, "Namespace in which sandboxes are spawned")
-	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
-	flag.DurationVar(&discoveryDeadline, "discovery-deadline", controller.DefaultDiscoveryDeadline, "Overall deadline for discovery to complete")
-	flag.DurationVar(&executionDeadline, "execution-deadline", controller.DefaultExecutionDeadline, "Overall deadline for sample execution to complete")
-	flag.DurationVar(&taskGracePeriod, "task-grace-period", controller.DefaultTaskGracePeriod, "Grace period before failing a Running task whose sandbox is missing")
-	flag.DurationVar(&pollProgressInterval, "poll-progress-interval", controller.DefaultPollProgressInterval, "Interval between task progress polling attempts (minimum 1s)")
-	flag.Int64Var(&maxStdoutBytes, "max-stdout-bytes", discovery.MaxStdoutBytes, "Maximum stdout bytes buffered from discovery execution")
-	flag.Int64Var(&maxStderrBytes, "max-stderr-bytes", discovery.MaxStderrBytes, "Maximum stderr bytes buffered from discovery execution")
-	flag.IntVar(&maxDiscoveryAttempts, "max-discovery-attempts", controller.DefaultMaxDiscoveryAttempts, "Maximum number of git clone retry attempts on failure")
-	flag.IntVar(&maxParallelTasks, "max-parallel-tasks", controller.DefaultMaxParallelTasks, "Maximum number of task sandboxes to run concurrently")
-	flag.StringVar(&gitHubTokenSecret, "github-token-secret", controller.DefaultGitHubTokenSecret, "Name of Secret in controller namespace containing GitHub token")
-	flag.StringVar(&gitHubAppSecret, "github-app-secret", "", "Name of Secret in controller namespace containing GitHub App credentials")
-	flag.StringVar(&uiBaseURL, "ui-base-url", "", "Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)")
-	flag.StringVar(&inconclusivePolicy, "inconclusive-policy", controller.DefaultInconclusivePolicy, "Check-run conclusion policy for inconclusive verdicts: neutral (default) or failure")
-	flag.StringVar(&commandUsers, "command-users", "", "Comma-separated allow-list of GitHub usernames permitted to execute comment commands without checking GitHub permissions")
-	flag.StringVar(&sampleRunnerImage, "sample-runner-image", "", "Container image used for sample execution sandboxes (derived from controller pod image if unset)")
-	flag.StringVar(&sandboxdImage, "sandboxd-image", "", "Container image used for sandboxd init container (defaults to pinned SandboxdImage if unset)")
-	flag.StringVar(&artifactBucket, "artifact-bucket", "", "GCS bucket URI or name for storing evaluation artifacts (e.g. gs://my-bucket)")
-	flag.StringVar(&artifactDir, "artifact-dir", "", "Local filesystem directory for storing evaluation artifacts")
-	flag.StringVar(&artifactCacheDirectory, "artifact-cache-directory", configkeys.DefaultArtifactCacheDirectory, "Directory for local artifact files")
-	flag.BoolVar(&strictConfig, "strict-config", false, "Fail startup if eval-runner-config contains unrecognised keys")
-	flag.Int64Var(&artifactMaxUploadBytes, "artifact-max-upload-bytes", gcs.DefaultMaxUploadBytes, "Maximum size in bytes of an uploaded artifact before it is refused")
-	flag.DurationVar(&comparisonTTL, "comparison-ttl", 0, "TTL duration for retaining Completed Comparisons (default 0 = disabled)")
-	flag.StringVar(&affinityMode, "affinity-mode", configkeys.AffinityModeOrder, "Changed-file task affinity mode (\"order\" or \"prune\")")
+var _ options.Defaulter = (*startupOptions)(nil)
+
+func (runnerStartup *startupOptions) InitDefaults() {
+	runnerStartup.Namespace = discovery.DefaultControllerNamespace
+	runnerStartup.SandboxNamespace = discovery.DefaultSandboxNamespace
+	runnerStartup.HealthProbeBindAddress = ":8081"
+	runnerStartup.MaxStdoutBytes = discovery.MaxStdoutBytes
+	runnerStartup.MaxStderrBytes = discovery.MaxStderrBytes
+	runnerStartup.MaxDiscoveryAttempts = controller.DefaultMaxDiscoveryAttempts
+	runnerStartup.SampleRunnerImage = ""
+	runnerStartup.LeaderElect = true
+	runnerStartup.ForgeDB = "/tmp/forge.db"
+}
+
+func (runnerStartup *startupOptions) NormalizeAndValidate() error {
+	if strings.TrimSpace(runnerStartup.Namespace) == "" {
+		runnerStartup.Namespace = discovery.DefaultControllerNamespace
+	} else {
+		runnerStartup.Namespace = strings.TrimSpace(runnerStartup.Namespace)
+	}
+	if strings.TrimSpace(runnerStartup.SandboxNamespace) == "" {
+		runnerStartup.SandboxNamespace = discovery.DefaultSandboxNamespace
+	} else {
+		runnerStartup.SandboxNamespace = strings.TrimSpace(runnerStartup.SandboxNamespace)
+	}
+	if strings.TrimSpace(runnerStartup.HealthProbeBindAddress) == "" {
+		runnerStartup.HealthProbeBindAddress = ":8081"
+	} else {
+		runnerStartup.HealthProbeBindAddress = strings.TrimSpace(runnerStartup.HealthProbeBindAddress)
+	}
+	if strings.TrimSpace(runnerStartup.ForgeDB) == "" {
+		runnerStartup.ForgeDB = "/tmp/forge.db"
+	} else {
+		runnerStartup.ForgeDB = strings.TrimSpace(runnerStartup.ForgeDB)
+	}
+	runnerStartup.SampleRunnerImage = strings.TrimSpace(runnerStartup.SampleRunnerImage)
+	return nil
+}
+
+func bindRunnerFlags(flagSet *flag.FlagSet, startup *startupOptions, controllerOptions *controller.Options) error {
+	if err := options.InitDefaults(startup); err != nil {
+		return err
+	}
+	if err := options.BindFlags(flagSet, startup); err != nil {
+		return err
+	}
+	return controller.BindFlags(flagSet, controllerOptions)
+}
+
+func resolveStartupOptions(resolveOptions ...options.ResolveOption) (startupOptions, error) {
+	var resolved startupOptions
+	if err := options.Resolve(&resolved, resolveOptions...); err != nil {
+		return startupOptions{}, err
+	}
+	if err := resolved.NormalizeAndValidate(); err != nil {
+		return startupOptions{}, err
+	}
+	return resolved, nil
+}
+
+func main() {
+	var boundStartup startupOptions
+	var boundControllerOptions controller.Options
+	if err := bindRunnerFlags(flag.CommandLine, &boundStartup, &boundControllerOptions); err != nil {
+		fmt.Fprintf(os.Stderr, "unable to bind flags: %v\n", err)
+		os.Exit(1)
+	}
+
 	var probeTCP string
 	flag.StringVar(&probeTCP, "probe-tcp", "", "Internal e2e diagnostic probe TCP connection to host:port and exit 0 on success, 1 on error")
-	var leaderElect bool
-	flag.BoolVar(&leaderElect, "leader-elect", true, "Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active.")
-	flag.StringVar(&sandboxEgressHosts, "sandbox-egress-hosts", "", "Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress")
-	flag.StringVar(&gcpProjectParentFolderID, "gcp-project-parent-folder-id", "", "GCP parent folder ID under which per-task ephemeral projects are created")
-	flag.StringVar(&gcpProjectBillingAccountID, "gcp-project-billing-account-id", "", "GCP billing account ID linked to per-task ephemeral projects")
-	flag.StringVar(&gcpProjectPool, "gcp-project-pool", "", "Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks")
-	flag.StringVar(&gcpProjectTaskRoles, "gcp-project-task-roles", strings.Join(controller.DefaultGCPProjectTaskRoles, ","), "Comma-separated project-level IAM roles granted to per-project task service accounts")
-	flag.StringVar(&servicePortalControllerAddress, "service-portal-controller-address", "", "Address of the Service Portal Controller (host:port)")
-	flag.StringVar(&servicePortalCAFile, "service-portal-controller-ca-file", "", "Path to CA certificate file for verifying Service Portal Controller TLS certificate")
-	flag.StringVar(&servicePortalTokenFile, "service-portal-token-file", "", "Path to projected service account token file for authenticating with Service Portal Controller")
-	var forgeDBPath string
-	flag.StringVar(&forgeDBPath, "forge-db", "/tmp/forge.db", "Filesystem path to local bbolt database for forge state")
+	var showVersion bool
 	flag.BoolVar(&showVersion, "version", false, "Print version information and exit")
 
-	opts := zap.Options{
+	zapOptions := zap.Options{
 		Development: true,
 	}
-	opts.BindFlags(flag.CommandLine)
+	zapOptions.BindFlags(flag.CommandLine)
 	flag.Parse()
 
 	if probeTCP != "" {
@@ -201,38 +209,24 @@ func main() {
 		os.Exit(0)
 	}
 
-	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&zapOptions)))
 	setupLog.Info("starting eval-runner controller", "version", version.String())
 
-	rawFlags := controller.FlagsFromFlagSet(
-		flag.CommandLine,
-		artifactBucket,
-		artifactDir,
-		artifactCacheDirectory,
-		sandboxdImage,
-		gitHubTokenSecret,
-		gitHubAppSecret,
-		uiBaseURL,
-		discoveryDeadline,
-		executionDeadline,
-		taskGracePeriod,
-		maxParallelTasks,
-		strictConfig,
-		artifactMaxUploadBytes,
-		inconclusivePolicy,
-		comparisonTTL,
-		commandUsers,
-		pollProgressInterval,
-		affinityMode,
-		sandboxEgressHosts,
-		gcpProjectParentFolderID,
-		gcpProjectBillingAccountID,
-		gcpProjectPool,
-		gcpProjectTaskRoles,
-		servicePortalControllerAddress,
-		servicePortalCAFile,
-		servicePortalTokenFile,
-	)
+	resolvedStartup, err := resolveStartupOptions(options.WithFlagSet(flag.CommandLine))
+	if err != nil {
+		setupLog.Error(err, "invalid startup options")
+		os.Exit(1)
+	}
+
+	evalRunnerNamespace := resolvedStartup.Namespace
+	sandboxNamespace := resolvedStartup.SandboxNamespace
+	probeAddr := resolvedStartup.HealthProbeBindAddress
+	maxStdoutBytes := resolvedStartup.MaxStdoutBytes
+	maxStderrBytes := resolvedStartup.MaxStderrBytes
+	maxDiscoveryAttempts := resolvedStartup.MaxDiscoveryAttempts
+	sampleRunnerImage := resolvedStartup.SampleRunnerImage
+	leaderElect := resolvedStartup.LeaderElect
+	forgeDBPath := resolvedStartup.ForgeDB
 
 	cfg := ctrl.GetConfigOrDie()
 
@@ -337,13 +331,13 @@ func main() {
 	cfgCtx, cfgCancel := context.WithTimeout(context.Background(), defaultStartupRetryTimeout)
 	err = retryStartup(cfgCtx, defaultStartupBackoff, setupLog, "load cluster configuration", func(attemptCtx context.Context) error {
 		var loadErr error
-		clusterConfig, loadErr = controller.LoadAndResolveClusterConfig(
+		clusterConfig, loadErr = controller.LoadAndResolve(
 			attemptCtx,
 			mgr.GetAPIReader(),
 			evalRunnerNamespace,
 			controller.DefaultConfigMapName,
-			rawFlags,
 			setupLog,
+			options.WithFlagSet(flag.CommandLine),
 		)
 		return loadErr
 	})
@@ -615,7 +609,7 @@ func main() {
 	}
 
 	reloader := controller.NewConfigReloader(controller.ConfigReloaderOptions{
-		RawFlags:       rawFlags,
+		ResolveOptions: []options.ResolveOption{options.WithFlagSet(flag.CommandLine)},
 		Logger:         setupLog,
 		ReloadableSink: reloadableSink,
 		RunReconciler:  reconciler,
