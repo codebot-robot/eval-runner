@@ -30,6 +30,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -607,7 +608,9 @@ func TestCaptureTaskExtraArtifacts_BoundsAndUnsafeFilenames(t *testing.T) {
 		sink := artifacts.NewInMemorySink()
 		reconciler := &RunReconciler{
 			ArtifactSink: sink,
-			Config:       ClusterConfig{ArtifactMaxUploadBytes: 100},
+			Config: ClusterConfig{
+				Config: sinkconfig.Config{ArtifactMaxUploadBytes: 100},
+			},
 		}
 
 		captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-sink-cap", fakeClient)

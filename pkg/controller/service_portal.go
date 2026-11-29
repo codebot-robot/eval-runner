@@ -23,7 +23,9 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -130,6 +132,21 @@ type ServicePortalOptions struct {
 	// ServicePortalsNamespace is the Kubernetes namespace where ecosystem caching service portals run.
 	// Defaults to DefaultServicePortalsNamespace when empty.
 	ServicePortalsNamespace string
+}
+
+var _ options.Defaulter = (*ServicePortalOptions)(nil)
+
+// InitDefaults populates built-in default values for service portal options.
+func (servicePortalOptions *ServicePortalOptions) InitDefaults() {
+	servicePortalOptions.ControllerAddress = ""
+	servicePortalOptions.CAFile = ""
+	servicePortalOptions.TokenFile = ""
+	servicePortalOptions.AllowedHosts = append([]string(nil), DefaultServicePortalAllowedHosts...)
+	servicePortalOptions.AllowedHTTPHosts = append([]string(nil), DefaultServicePortalAllowedHTTPHosts...)
+	servicePortalOptions.ModelBaseURL = ""
+	servicePortalOptions.GoProxyServicePortalEnabled = false
+	servicePortalOptions.RegistryServicePortalEnabled = false
+	servicePortalOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
 }
 
 // EffectiveServicePortalsNamespace returns the normalized Kubernetes namespace where
@@ -325,7 +342,7 @@ func (options ServicePortalOptions) Validate() error {
 	}
 	if trimmedNamespace := strings.TrimSpace(options.ServicePortalsNamespace); trimmedNamespace != "" {
 		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
-			return fmt.Errorf("invalid service portals namespace %q: %s", options.ServicePortalsNamespace, strings.Join(errs, ", "))
+			return fmt.Errorf("invalid %s %q: %s", configkeys.ConfigMapKeyServicePortalsNamespace, options.ServicePortalsNamespace, strings.Join(errs, ", "))
 		}
 	}
 	return nil
