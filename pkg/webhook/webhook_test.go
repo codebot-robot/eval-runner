@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -241,9 +242,6 @@ func TestRepositoryAllowList(t *testing.T) {
 }
 
 func TestConfigPrecedence(t *testing.T) {
-	limit10 := 10
-	limit20 := 20
-
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "eval-runner-config",
@@ -258,7 +256,7 @@ func TestConfigPrecedence(t *testing.T) {
 	}
 
 	// 1. ConfigMap applied
-	cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+	cfg, err := Resolve(cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -276,22 +274,15 @@ func TestConfigPrecedence(t *testing.T) {
 	}
 
 	// 2. Explicit flag overrides ConfigMap
-	flags := RawWebhookFlags{
-		DefaultModel: "mockllm/model",
-		DefaultLimit: &limit20,
-		Explicit: map[string]bool{
-			"default-model": true,
-			"default-limit": true,
-		},
-	}
-	cfgWithFlags, err := ResolveWebhookConfig(cm, flags, nil)
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfgWithFlags, err := Parse(flagSet, []string{"--default-model=mockllm/model", "--default-limit=20"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cfgWithFlags.DefaultModel != "mockllm/model" {
 		t.Errorf("expected explicit flag to override DefaultModel, got %q", cfgWithFlags.DefaultModel)
 	}
-	if cfgWithFlags.DefaultLimit == nil || *cfgWithFlags.DefaultLimit != limit20 {
+	if cfgWithFlags.DefaultLimit == nil || *cfgWithFlags.DefaultLimit != 20 {
 		t.Errorf("expected explicit flag to override DefaultLimit, got %v", cfgWithFlags.DefaultLimit)
 	}
 
@@ -302,14 +293,13 @@ func TestConfigPrecedence(t *testing.T) {
 			ConfigMapKeyDefaultLimit: "not-a-number",
 		},
 	}
-	_, err = ResolveWebhookConfig(badCM, RawWebhookFlags{}, nil)
+	_, err = Resolve(badCM)
 	if err == nil {
 		t.Errorf("expected error for malformed defaultLimit")
 	}
-	_ = limit10
 }
 
-func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
+func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 	defaults := DefaultConfig()
 
 	t.Run("empty string in ConfigMap retains default model", func(t *testing.T) {
@@ -324,7 +314,7 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultLimit:        "",
 			},
 		}
-		cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+		cfg, err := Resolve(cm)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -351,7 +341,7 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultLimit:        "  ",
 			},
 		}
-		cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+		cfg, err := Resolve(cm)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -373,7 +363,7 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultModel: "none",
 			},
 		}
-		cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+		cfg, err := Resolve(cm)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -391,7 +381,7 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultModel: "NONE",
 			},
 		}
-		cfgUpper, err := ResolveWebhookConfig(cmUpper, RawWebhookFlags{}, nil)
+		cfgUpper, err := Resolve(cmUpper)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -410,13 +400,8 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultModel: "custom-model",
 			},
 		}
-		flags := RawWebhookFlags{
-			DefaultModel: "",
-			Explicit: map[string]bool{
-				"default-model": true,
-			},
-		}
-		cfg, err := ResolveWebhookConfig(cm, flags, nil)
+		flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+		cfg, err := Parse(flagSet, []string{"--default-model="}, cm)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -435,13 +420,8 @@ func TestResolveWebhookConfig_EmptyAndSentinelSemantics(t *testing.T) {
 				ConfigMapKeyDefaultModel: "custom-model",
 			},
 		}
-		flags := RawWebhookFlags{
-			DefaultModel: "none",
-			Explicit: map[string]bool{
-				"default-model": true,
-			},
-		}
-		cfg, err := ResolveWebhookConfig(cm, flags, nil)
+		flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+		cfg, err := Parse(flagSet, []string{"--default-model=none"}, cm)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1488,7 +1468,7 @@ func TestHandler_FailClosedEmptyAllowList(t *testing.T) {
 	}
 }
 
-func TestResolveWebhookConfig_AdaptiveSamplingAndKeys(t *testing.T) {
+func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "eval-runner-config",
@@ -1501,7 +1481,7 @@ func TestResolveWebhookConfig_AdaptiveSamplingAndKeys(t *testing.T) {
 		},
 	}
 
-	cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+	cfg, err := Resolve(cm)
 	if err != nil {
 		t.Fatalf("unexpected error resolving config: %v", err)
 	}
@@ -1521,7 +1501,7 @@ func TestResolveWebhookConfig_AdaptiveSamplingAndKeys(t *testing.T) {
 			ConfigMapKeyDefaultBatchSize: "-5",
 		},
 	}
-	if _, err := ResolveWebhookConfig(badCM, RawWebhookFlags{}, nil); err == nil {
+	if _, err := Resolve(badCM); err == nil {
 		t.Errorf("expected error for negative defaultBatchSize")
 	}
 
@@ -1531,22 +1511,13 @@ func TestResolveWebhookConfig_AdaptiveSamplingAndKeys(t *testing.T) {
 			ConfigMapKeyDefaultMaxSamplesPerTask: "not-int",
 		},
 	}
-	if _, err := ResolveWebhookConfig(badCM2, RawWebhookFlags{}, nil); err == nil {
+	if _, err := Resolve(badCM2); err == nil {
 		t.Errorf("expected error for non-integer defaultMaxSamplesPerTask")
 	}
 
 	// Explicit flags override
-	bs := 32
-	ms := 128
-	flags := RawWebhookFlags{
-		DefaultBatchSize:         &bs,
-		DefaultMaxSamplesPerTask: &ms,
-		Explicit: map[string]bool{
-			"default-batch-size":           true,
-			"default-max-samples-per-task": true,
-		},
-	}
-	cfgFlags, err := ResolveWebhookConfig(cm, flags, nil)
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfgFlags, err := Parse(flagSet, []string{"--default-batch-size=32", "--default-max-samples-per-task=128"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1558,14 +1529,14 @@ func TestResolveWebhookConfig_AdaptiveSamplingAndKeys(t *testing.T) {
 	}
 }
 
-func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
+func TestResolve_DefaultBudgetUSD(t *testing.T) {
 	// 1. ConfigMap parses defaultBudgetUSD
 	cm := &corev1.ConfigMap{
 		Data: map[string]string{
 			ConfigMapKeyDefaultBudgetUSD: "0.50",
 		},
 	}
-	cfg, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+	cfg, err := Resolve(cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1579,7 +1550,7 @@ func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
 			ConfigMapKeyDefaultBudgetUSD: "none",
 		},
 	}
-	cfgDisabled, err := ResolveWebhookConfig(cmDisabled, RawWebhookFlags{}, nil)
+	cfgDisabled, err := Resolve(cmDisabled)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1592,7 +1563,7 @@ func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
 			ConfigMapKeyDefaultBudgetUSD: "0",
 		},
 	}
-	cfgZero, err := ResolveWebhookConfig(cmZero, RawWebhookFlags{}, nil)
+	cfgZero, err := Resolve(cmZero)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1606,7 +1577,7 @@ func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
 			ConfigMapKeyDefaultBudgetUSD: "-1.0",
 		},
 	}
-	if _, err := ResolveWebhookConfig(cmNeg, RawWebhookFlags{}, nil); err == nil {
+	if _, err := Resolve(cmNeg); err == nil {
 		t.Errorf("expected error for negative defaultBudgetUSD")
 	}
 
@@ -1616,19 +1587,13 @@ func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
 			ConfigMapKeyDefaultBudgetUSD: "not-a-number",
 		},
 	}
-	if _, err := ResolveWebhookConfig(cmBad, RawWebhookFlags{}, nil); err == nil {
+	if _, err := Resolve(cmBad); err == nil {
 		t.Errorf("expected error for non-numeric defaultBudgetUSD")
 	}
 
 	// 5. Explicit flag overrides ConfigMap
-	bFlag := 1.25
-	flags := RawWebhookFlags{
-		DefaultBudgetUSD: &bFlag,
-		Explicit: map[string]bool{
-			"default-budget-usd": true,
-		},
-	}
-	cfgFlag, err := ResolveWebhookConfig(cm, flags, nil)
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfgFlag, err := Parse(flagSet, []string{"--default-budget-usd=1.25"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1636,14 +1601,8 @@ func TestResolveWebhookConfig_DefaultBudgetUSD(t *testing.T) {
 		t.Errorf("expected explicit flag to override defaultBudgetUSD, got %v", cfgFlag.DefaultBudgetUSD)
 	}
 
-	zeroFlag := 0.0
-	flagsZero := RawWebhookFlags{
-		DefaultBudgetUSD: &zeroFlag,
-		Explicit: map[string]bool{
-			"default-budget-usd": true,
-		},
-	}
-	cfgZeroFlag, err := ResolveWebhookConfig(cm, flagsZero, nil)
+	flagSetZero := flag.NewFlagSet("test-zero", flag.ContinueOnError)
+	cfgZeroFlag, err := Parse(flagSetZero, []string{"--default-budget-usd=0"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1767,9 +1726,9 @@ func TestIsHostAllowed(t *testing.T) {
 	}
 }
 
-func TestResolveWebhookConfig_AllowedCloneHosts(t *testing.T) {
+func TestResolve_AllowedCloneHosts(t *testing.T) {
 	// 1. Default when unset
-	cfgDef, err := ResolveWebhookConfig(nil, RawWebhookFlags{}, nil)
+	cfgDef, err := Resolve(nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1783,7 +1742,7 @@ func TestResolveWebhookConfig_AllowedCloneHosts(t *testing.T) {
 			ConfigMapKeyAllowedCloneHosts: "github.com, git-server.eval-runner-sandbox.svc",
 		},
 	}
-	cfgCM, err := ResolveWebhookConfig(cm, RawWebhookFlags{}, nil)
+	cfgCM, err := Resolve(cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1798,7 +1757,7 @@ func TestResolveWebhookConfig_AllowedCloneHosts(t *testing.T) {
 			ConfigMapKeyAllowedCloneHosts: "",
 		},
 	}
-	cfgEmpty, err := ResolveWebhookConfig(cmEmpty, RawWebhookFlags{}, nil)
+	cfgEmpty, err := Resolve(cmEmpty)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1807,13 +1766,8 @@ func TestResolveWebhookConfig_AllowedCloneHosts(t *testing.T) {
 	}
 
 	// 4. Explicit flag overrides ConfigMap
-	flags := RawWebhookFlags{
-		AllowedCloneHosts: "git.mycorp.internal, github.com",
-		Explicit: map[string]bool{
-			"allowed-clone-hosts": true,
-		},
-	}
-	cfgFlag, err := ResolveWebhookConfig(cm, flags, nil)
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	cfgFlag, err := Parse(flagSet, []string{"--allowed-clone-hosts=git.mycorp.internal, github.com"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1823,13 +1777,8 @@ func TestResolveWebhookConfig_AllowedCloneHosts(t *testing.T) {
 	}
 
 	// 5. Explicit empty flag defaults to github.com even when ConfigMap is set
-	flagsEmpty := RawWebhookFlags{
-		AllowedCloneHosts: "",
-		Explicit: map[string]bool{
-			"allowed-clone-hosts": true,
-		},
-	}
-	cfgFlagEmpty, err := ResolveWebhookConfig(cm, flagsEmpty, nil)
+	flagSetEmpty := flag.NewFlagSet("test-empty", flag.ContinueOnError)
+	cfgFlagEmpty, err := Parse(flagSetEmpty, []string{"--allowed-clone-hosts="}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

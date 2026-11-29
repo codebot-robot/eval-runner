@@ -683,7 +683,7 @@ func TestResolve_AtomicLiveReloadSemantics(t *testing.T) {
 	}
 }
 
-func TestResolveWebhookConfig_EnvPrecedence(t *testing.T) {
+func TestParse_OSEnvPrecedence(t *testing.T) {
 	t.Setenv("EVALRUNNER_DEFAULT_MODEL", "env-model")
 	t.Setenv("EVALRUNNER_DEFAULT_BATCH_SIZE", "24")
 
@@ -694,17 +694,11 @@ func TestResolveWebhookConfig_EnvPrecedence(t *testing.T) {
 			configkeys.ConfigMapKeyDefaultBatchSize: "12",
 		},
 	}
-	batchSize := 32
-	flags := RawWebhookFlags{
-		DefaultBatchSize: &batchSize,
-		Explicit: map[string]bool{
-			"default-batch-size": true,
-		},
-	}
 
-	resolved, err := ResolveWebhookConfig(configMap, flags, nil)
+	flagSet := flag.NewFlagSet("os-env-precedence", flag.ContinueOnError)
+	resolved, err := Parse(flagSet, []string{"--default-batch-size=32"}, configMap)
 	if err != nil {
-		t.Fatalf("ResolveWebhookConfig failed: %v", err)
+		t.Fatalf("Parse failed: %v", err)
 	}
 	if resolved.DefaultModel != "env-model" {
 		t.Errorf("DefaultModel = %q, want env-model", resolved.DefaultModel)
