@@ -187,12 +187,7 @@ func main() {
 	} else {
 		go func() {
 			if watchErr := sinkconfig.WatchConfigMap(ctx, kubeClient, namespace, sinkconfig.DefaultConfigMapName, func(updatedConfigMap *corev1.ConfigMap) {
-				updatedArtifactConfig, resolveErr := sinkconfig.Resolve(updatedConfigMap, options.WithFlagSet(flag.CommandLine))
-				if resolveErr != nil {
-					log.Printf("warning: error resolving artifact configuration from configmap: %v", resolveErr)
-					return
-				}
-				if reloadErr := server.ReloadArtifactConfig(ctx, updatedArtifactConfig, nil); reloadErr != nil {
+				if reloadErr := server.ReloadConfigMap(ctx, updatedConfigMap, nil, options.WithFlagSet(flag.CommandLine)); reloadErr != nil {
 					log.Printf("warning: error reloading configmap: %v", reloadErr)
 				}
 			}); watchErr != nil && !errors.Is(watchErr, context.Canceled) {

@@ -25,9 +25,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"log"
-	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -79,13 +76,18 @@ func (config *Config) InitDefaults() {
 	config.ArtifactMaxUploadBytes = gcs.DefaultMaxUploadBytes
 }
 
-// Normalize trims whitespace on string fields and clears ArtifactBucket and
-// ArtifactDir when set to the "none" disabled sentinel (case-insensitive).
-func (config *Config) Normalize() {
+// NormalizeAndValidate trims whitespace on string fields, clears ArtifactBucket
+// and ArtifactDir when set to the "none" disabled sentinel (case-insensitive),
+// and validates the resulting configuration.
+func (config *Config) NormalizeAndValidate() error {
 	config.ArtifactBucket = normalizeDisableableString(config.ArtifactBucket)
 	config.ArtifactDir = normalizeDisableableString(config.ArtifactDir)
 	config.ArtifactCacheDirectory = strings.TrimSpace(config.ArtifactCacheDirectory)
 	config.GCPWorkloadIdentityProvider = strings.TrimSpace(config.GCPWorkloadIdentityProvider)
+	if config.ArtifactMaxUploadBytes <= 0 {
+		return fmt.Errorf("artifactMaxUploadBytes must be a positive integer, got %d", config.ArtifactMaxUploadBytes)
+	}
+	return nil
 }
 
 func normalizeDisableableString(value string) string {
@@ -146,9 +148,8 @@ func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOptio
 	if err := options.Resolve(&resolved, combinedOptions...); err != nil {
 		return Config{}, err
 	}
-	resolved.Normalize()
-	if resolved.ArtifactMaxUploadBytes <= 0 {
-		return Config{}, fmt.Errorf("artifactMaxUploadBytes must be a positive integer, got %d", resolved.ArtifactMaxUploadBytes)
+	if err := resolved.NormalizeAndValidate(); err != nil {
+		return Config{}, err
 	}
 	return resolved, nil
 }
@@ -156,88 +157,6 @@ func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOptio
 // NewArtifactSink constructs an ArtifactSink using the settings in c.
 func (c Config) NewArtifactSink(ctx context.Context) (artifacts.ArtifactSink, error) {
 	return NewArtifactSink(ctx, c)
-}
-
-// ResolveConfig resolves artifact storage configuration from a ConfigMap, environment
-// variables, and flag struct overrides.
-// Precedence: explicit non-zero flags > environment variables > ConfigMap > built-in default.
-//
-// Prefer Resolve with options.WithFlagSet when a parsed flag.FlagSet is available so
-// explicit CLI flags (including flags matching defaults) and validation errors are tracked.
-func ResolveConfig(cm *corev1.ConfigMap, flags Config) Config {
-	var data map[string]string
-	if cm != nil {
-		data = cm.Data
-	}
-
-	var resolved Config
-	if err := options.Resolve(&resolved, options.WithMap(data)); err != nil {
-		// Fall back to resolving valid fields if an unparseable numeric field
-		// was supplied, preserving compatibility for error-free callers.
-		sanitizedData := sanitizeConfigMapData(data)
-		if fallbackErr := options.Resolve(
-			&resolved,
-			options.WithMap(sanitizedData),
-			options.WithLookupEnv(sanitizedEnvLookup),
-		); fallbackErr != nil {
-			log.Printf("warning: unable to resolve artifact config: %v", fallbackErr)
-			resolved.InitDefaults()
-		}
-	}
-
-	applyFlagOverrides(&resolved, flags)
-	resolved.Normalize()
-	if resolved.ArtifactMaxUploadBytes <= 0 {
-		resolved.ArtifactMaxUploadBytes = gcs.DefaultMaxUploadBytes
-	}
-	return resolved
-}
-
-func sanitizeConfigMapData(data map[string]string) map[string]string {
-	if len(data) == 0 {
-		return nil
-	}
-	sanitizedData := make(map[string]string, len(data))
-	for key, value := range data {
-		if key == "artifactMaxUploadBytes" {
-			if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64); parseErr != nil || parsed <= 0 {
-				continue
-			}
-		}
-		sanitizedData[key] = value
-	}
-	return sanitizedData
-}
-
-func sanitizedEnvLookup(key string) (string, bool) {
-	value, found := os.LookupEnv(key)
-	if !found {
-		return "", false
-	}
-	if key == options.DefaultEnvPrefix+"ARTIFACT_MAX_UPLOAD_BYTES" {
-		if parsed, parseErr := strconv.ParseInt(strings.TrimSpace(value), 10, 64); parseErr != nil || parsed <= 0 {
-			return "", false
-		}
-	}
-	return value, true
-}
-
-func applyFlagOverrides(target *Config, flags Config) {
-	if bucket := strings.TrimSpace(flags.ArtifactBucket); bucket != "" {
-		target.ArtifactBucket = bucket
-	}
-	if directory := strings.TrimSpace(flags.ArtifactDir); directory != "" {
-		target.ArtifactDir = directory
-	}
-	if cacheDirectory := strings.TrimSpace(flags.ArtifactCacheDirectory); cacheDirectory != "" {
-		target.ArtifactCacheDirectory = cacheDirectory
-	}
-	if provider := strings.TrimSpace(flags.GCPWorkloadIdentityProvider); provider != "" {
-		target.GCPWorkloadIdentityProvider = provider
-	}
-	if flags.ArtifactMaxUploadBytes > 0 {
-		target.ArtifactMaxUploadBytes = flags.ArtifactMaxUploadBytes
-	}
 }
 
 // LoadConfigMap retrieves the cluster ConfigMap using reader.
@@ -272,11 +191,15 @@ func LoadConfigMap(ctx context.Context, reader client.Reader, namespace, name st
 // If dir is non-empty, a LocalDirSink is returned.
 // If neither is configured, nil is returned without error.
 func NewArtifactSink(ctx context.Context, config Config) (artifacts.ArtifactSink, error) {
-	config.Normalize()
+	if config.ArtifactMaxUploadBytes == 0 {
+		config.ArtifactMaxUploadBytes = gcs.DefaultMaxUploadBytes
+	}
+	if err := config.NormalizeAndValidate(); err != nil {
+		return nil, err
+	}
 	if config.ArtifactBucket != "" {
-		var gcsOptions []gcs.Option
-		if config.ArtifactMaxUploadBytes > 0 {
-			gcsOptions = append(gcsOptions, gcs.WithMaxUploadBytes(config.ArtifactMaxUploadBytes))
+		gcsOptions := []gcs.Option{
+			gcs.WithMaxUploadBytes(config.ArtifactMaxUploadBytes),
 		}
 		if config.GCPWorkloadIdentityProvider != "" {
 			gcsOptions = append(gcsOptions, gcs.WithWorkloadIdentityProvider(config.GCPWorkloadIdentityProvider))
