@@ -3925,6 +3925,7 @@ func applyTaskExecutionResult(
 	task.Message = result.message
 	task.LogPath = result.logPath
 	task.LogHash = result.logHash
+	task.Artifacts = result.artifacts
 	task.Tokens = result.tokens
 	task.Latency = result.latency
 	task.CostUSD = result.costUSD
@@ -4177,6 +4178,7 @@ type taskExecutionResult struct {
 	message         string
 	logPath         string
 	logHash         string
+	artifacts       []v1alpha1.TaskArtifact
 	sampleRange     *v1alpha1.SampleRange
 	timeoutSeconds  int
 	resources       *v1alpha1.TaskResources
@@ -4349,6 +4351,11 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 	defer func() {
 		if closeErr := sbClient.Close(); closeErr != nil {
 			logger.Error(closeErr, "failed to close sandbox client")
+		}
+	}()
+	defer func() {
+		if (res.phase == v1alpha1.TaskPhaseCompleted || res.phase == v1alpha1.TaskPhaseFailed) && len(res.artifacts) == 0 {
+			res.artifacts = r.captureTaskExtraArtifacts(ctx, run, taskID, sbClient)
 		}
 	}()
 
@@ -5286,7 +5293,9 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 			taskTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
 		}
 		if task.StartedAt != nil && !r.now().Before(task.StartedAt.Time.Add(taskTimeout)) {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: "step task command failed: sandbox did not report completion"})
+			timedOutResult := taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: "step task command failed: sandbox did not report completion"}
+			timedOutResult.artifacts = r.captureTaskExtraArtifactsFromSandbox(ctx, run, task.ID, sandbox, pod)
+			return finishResult(timedOutResult)
 		}
 	}
 
@@ -5345,13 +5354,16 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		if pollStatus.ExitCode != 0 {
 			execResult := &sandboxclient.ExecuteResult{ExitCode: pollStatus.ExitCode, Stdout: pollStatus.Stdout, Stderr: pollStatus.Stderr}
 			failedResult, _ := r.handleStepExecutionFailure(ctx, run.Name, "task command", false, execResult, nil, task.ID, effectiveRange)
+			failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
 			return finishResult(failedResult)
 		}
 		startTime := r.now()
 		if task.StartedAt != nil {
 			startTime = task.StartedAt.Time
 		}
-		return finishResult(r.finalizeSandboxTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentPhaseOutcome{}, nil))
+		result := r.finalizeSandboxTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentPhaseOutcome{}, nil)
+		result.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		return finishResult(result)
 	case sandboxclient.AsyncTaskNotFound:
 		return infraFailure(fmt.Sprintf("async task %q not found in sandbox", task.ExecutionID))
 	default:

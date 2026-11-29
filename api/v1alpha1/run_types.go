@@ -269,6 +269,23 @@ type TaskStatus struct {
 	// GCPProject records the leased GCP project ID currently assigned to this task while running.
 	// +optional
 	GCPProject string `json:"gcpProject,omitempty"`
+
+	// Artifacts records extra diagnostic logs and artifacts captured from /workspace/out/logs/ for this task.
+	// +optional
+	Artifacts []TaskArtifact `json:"artifacts,omitempty"`
+}
+
+// TaskArtifact records an extra diagnostic log or artifact captured for a task.
+type TaskArtifact struct {
+	// Name is the safe relative filename captured from /workspace/out/logs/ (for example, litellm.log).
+	Name string `json:"name"`
+
+	// Path is the artifact store URI or path returned when storing this file.
+	Path string `json:"path"`
+
+	// SizeBytes is the size of the stored file in bytes.
+	// +optional
+	SizeBytes int64 `json:"sizeBytes,omitempty"`
 }
 
 // TaskResources describes compute resource requirements and limits for a task container.

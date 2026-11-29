@@ -373,6 +373,31 @@ spec:
                   description: TaskStatus records the execution status and scores
                     for a single eval task.
                   properties:
+                    artifacts:
+                      description: Artifacts records extra diagnostic logs and artifacts
+                        captured from /workspace/out/logs/ for this task.
+                      items:
+                        description: TaskArtifact records an extra diagnostic log
+                          or artifact captured for a task.
+                        properties:
+                          name:
+                            description: Name is the safe relative filename captured
+                              from /workspace/out/logs/ (for example, litellm.log).
+                            type: string
+                          path:
+                            description: Path is the artifact store URI or path returned
+                              when storing this file.
+                            type: string
+                          sizeBytes:
+                            description: SizeBytes is the size of the stored file
+                              in bytes.
+                            format: int64
+                            type: integer
+                        required:
+                        - name
+                        - path
+                        type: object
+                      type: array
                     cohort:
                       description: Cohort is the cohort identifier of the task (defaults
                         to "default").

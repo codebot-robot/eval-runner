@@ -4990,7 +4990,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		var executedCommands [][]string
 		fakeClient := &sandboxclient.FakeClient{
 			ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-				if len(cfg.Command) > 0 && cfg.Command[0] == "mkdir" {
+				if (len(cfg.Command) > 0 && cfg.Command[0] == "mkdir") || isListTaskLogFilesCommand(cfg.Command) {
 					return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 				}
 				executedCommands = append(executedCommands, cfg.Command)
@@ -5110,7 +5110,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		var executedCommands [][]string
 		fakeClient := &sandboxclient.FakeClient{
 			ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-				if len(cfg.Command) > 0 && cfg.Command[0] == "mkdir" {
+				if (len(cfg.Command) > 0 && cfg.Command[0] == "mkdir") || isListTaskLogFilesCommand(cfg.Command) {
 					return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 				}
 				executedCommands = append(executedCommands, cfg.Command)
