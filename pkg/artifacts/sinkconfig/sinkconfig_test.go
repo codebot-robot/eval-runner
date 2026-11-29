@@ -17,6 +17,7 @@ package sinkconfig
 import (
 	"context"
 	"errors"
+	"flag"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -562,4 +564,498 @@ func TestProbeArtifactSink(t *testing.T) {
 			t.Fatalf("expected %v from reloadable, got %v", expectedErr, err)
 		}
 	})
+}
+
+func mapLookup(values map[string]string) func(string) (string, bool) {
+	return func(key string) (string, bool) {
+		value, found := values[key]
+		return value, found
+	}
+}
+
+func TestConfig_InitDefaults(t *testing.T) {
+	var config Config
+	if err := options.InitDefaults(&config); err != nil {
+		t.Fatalf("options.InitDefaults failed: %v", err)
+	}
+
+	want := Config{
+		ArtifactCacheDirectory: configkeys.DefaultArtifactCacheDirectory,
+		ArtifactMaxUploadBytes: gcs.DefaultMaxUploadBytes,
+	}
+	if config != want {
+		t.Errorf("InitDefaults mismatch: got %+v, want %+v", config, want)
+	}
+}
+
+func TestOptionsBindingAllFormats(t *testing.T) {
+	const (
+		bucket         = "gs://eval-artifacts-bucket"
+		directory      = "/var/lib/eval-artifacts"
+		cacheDirectory = "/var/cache/eval-artifacts"
+		provider       = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/pool/providers/provider"
+		maxUploadBytes = int64(20 * 1024 * 1024)
+	)
+
+	want := Config{
+		ArtifactBucket:              bucket,
+		ArtifactDir:                 directory,
+		ArtifactCacheDirectory:      cacheDirectory,
+		GCPWorkloadIdentityProvider: provider,
+		ArtifactMaxUploadBytes:      maxUploadBytes,
+	}
+
+	t.Run("CLI flags", func(t *testing.T) {
+		flagSet := flag.NewFlagSet("sinkconfig-flags", flag.ContinueOnError)
+		var boundConfig Config
+		if err := BindFlags(flagSet, &boundConfig); err != nil {
+			t.Fatalf("BindFlags failed: %v", err)
+		}
+
+		expectedFlags := []string{
+			"artifact-bucket",
+			"artifact-dir",
+			"artifact-cache-directory",
+			"gcp-workload-identity-provider",
+			"artifact-max-upload-bytes",
+		}
+		for _, flagName := range expectedFlags {
+			if flagSet.Lookup(flagName) == nil {
+				t.Errorf("expected flag --%s to be registered", flagName)
+			}
+		}
+		if defaultCache := flagSet.Lookup("artifact-cache-directory").DefValue; defaultCache != configkeys.DefaultArtifactCacheDirectory {
+			t.Errorf("default --artifact-cache-directory = %q, want %q", defaultCache, configkeys.DefaultArtifactCacheDirectory)
+		}
+
+		arguments := []string{
+			"--artifact-bucket=" + bucket,
+			"--artifact-dir=" + directory,
+			"--artifact-cache-directory=" + cacheDirectory,
+			"--gcp-workload-identity-provider=" + provider,
+			"--artifact-max-upload-bytes=20971520",
+		}
+		if err := flagSet.Parse(arguments); err != nil {
+			t.Fatalf("flagSet.Parse failed: %v", err)
+		}
+
+		resolved, err := Resolve(nil, options.WithFlagSet(flagSet), options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved != want {
+			t.Errorf("resolved from flags = %+v, want %+v", resolved, want)
+		}
+	})
+
+	t.Run("environment variables", func(t *testing.T) {
+		envValues := map[string]string{
+			"EVALRUNNER_ARTIFACT_BUCKET":                bucket,
+			"EVALRUNNER_ARTIFACT_DIR":                   directory,
+			"EVALRUNNER_ARTIFACT_CACHE_DIRECTORY":       cacheDirectory,
+			"EVALRUNNER_GCP_WORKLOAD_IDENTITY_PROVIDER": provider,
+			"EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES":      "20971520",
+		}
+		resolved, err := Resolve(nil, options.WithLookupEnv(mapLookup(envValues)))
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved != want {
+			t.Errorf("resolved from env = %+v, want %+v", resolved, want)
+		}
+	})
+
+	t.Run("ConfigMap keys", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket":              bucket,
+				"artifactDir":                 directory,
+				"artifactCacheDirectory":      cacheDirectory,
+				"gcpWorkloadIdentityProvider": provider,
+				"artifactMaxUploadBytes":      "20971520",
+				"unrelatedControllerKey":      "ignored-value",
+			},
+		}
+		resolved, err := Resolve(configMap, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved != want {
+			t.Errorf("resolved from ConfigMap = %+v, want %+v", resolved, want)
+		}
+	})
+}
+
+func TestResolve_Precedence(t *testing.T) {
+	configMap := &corev1.ConfigMap{
+		Data: map[string]string{
+			"artifactBucket":              "configmap-bucket",
+			"artifactDir":                 "/configmap/dir",
+			"artifactCacheDirectory":      "/configmap/cache",
+			"gcpWorkloadIdentityProvider": "configmap-provider",
+			"artifactMaxUploadBytes":      "4194304",
+		},
+	}
+
+	envValues := map[string]string{
+		"EVALRUNNER_ARTIFACT_BUCKET":           "env-bucket",
+		"EVALRUNNER_ARTIFACT_CACHE_DIRECTORY":  "/env/cache",
+		"EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES": "8388608",
+	}
+
+	// Explicit flags override env and ConfigMap, even when the explicit flag matches the built-in default.
+	arguments := []string{
+		"--artifact-bucket=flag-bucket",
+		"--artifact-cache-directory=" + configkeys.DefaultArtifactCacheDirectory,
+	}
+
+	flagSet := flag.NewFlagSet("precedence", flag.ContinueOnError)
+	resolved, err := Parse(flagSet, arguments, configMap, options.WithLookupEnv(mapLookup(envValues)))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	want := Config{
+		ArtifactBucket:              "flag-bucket",
+		ArtifactDir:                 "/configmap/dir",
+		ArtifactCacheDirectory:      configkeys.DefaultArtifactCacheDirectory,
+		GCPWorkloadIdentityProvider: "configmap-provider",
+		ArtifactMaxUploadBytes:      8388608,
+	}
+	if resolved != want {
+		t.Errorf("precedence mismatch:\n got: %+v\nwant: %+v", resolved, want)
+	}
+}
+
+func TestResolve_DisabledSentinel(t *testing.T) {
+	t.Run("ConfigMap none disables bucket and dir", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket": "  NoNe  ",
+				"artifactDir":    "none",
+			},
+		}
+		resolved, err := Resolve(configMap, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved.ArtifactBucket != "" {
+			t.Errorf("ArtifactBucket = %q, want empty", resolved.ArtifactBucket)
+		}
+		if resolved.ArtifactDir != "" {
+			t.Errorf("ArtifactDir = %q, want empty", resolved.ArtifactDir)
+		}
+	})
+
+	t.Run("env none overrides ConfigMap value", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket": "configmap-bucket",
+				"artifactDir":    "/configmap/dir",
+			},
+		}
+		envValues := map[string]string{
+			"EVALRUNNER_ARTIFACT_BUCKET": "NONE",
+			"EVALRUNNER_ARTIFACT_DIR":    "none",
+		}
+		resolved, err := Resolve(configMap, options.WithLookupEnv(mapLookup(envValues)))
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if resolved.ArtifactBucket != "" || resolved.ArtifactDir != "" {
+			t.Errorf("expected env sentinel to clear bucket and dir, got %+v", resolved)
+		}
+	})
+
+	t.Run("flag none overrides env and ConfigMap", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket": "configmap-bucket",
+				"artifactDir":    "none",
+			},
+		}
+		envValues := map[string]string{
+			"EVALRUNNER_ARTIFACT_BUCKET": "env-bucket",
+		}
+		flagSet := flag.NewFlagSet("sentinel", flag.ContinueOnError)
+		resolved, err := Parse(
+			flagSet,
+			[]string{"--artifact-bucket=none", "--artifact-dir=/explicit/dir"},
+			configMap,
+			options.WithLookupEnv(mapLookup(envValues)),
+		)
+		if err != nil {
+			t.Fatalf("Parse failed: %v", err)
+		}
+		if resolved.ArtifactBucket != "" {
+			t.Errorf("ArtifactBucket = %q, want empty", resolved.ArtifactBucket)
+		}
+		if resolved.ArtifactDir != "/explicit/dir" {
+			t.Errorf("ArtifactDir = %q, want /explicit/dir", resolved.ArtifactDir)
+		}
+	})
+}
+
+func TestResolve_ValidationErrors(t *testing.T) {
+	t.Run("non-numeric artifactMaxUploadBytes in ConfigMap", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactMaxUploadBytes": "not-a-number",
+			},
+		}
+		if _, err := Resolve(configMap, options.WithoutEnv()); err == nil {
+			t.Fatal("expected error for non-numeric artifactMaxUploadBytes, got nil")
+		}
+	})
+
+	t.Run("non-positive artifactMaxUploadBytes in ConfigMap", func(t *testing.T) {
+		for _, value := range []string{"0", "-10"} {
+			configMap := &corev1.ConfigMap{
+				Data: map[string]string{
+					"artifactMaxUploadBytes": value,
+				},
+			}
+			if _, err := Resolve(configMap, options.WithoutEnv()); err == nil {
+				t.Errorf("expected error for artifactMaxUploadBytes=%q, got nil", value)
+			}
+		}
+	})
+
+	t.Run("invalid artifactMaxUploadBytes in env", func(t *testing.T) {
+		envValues := map[string]string{
+			"EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES": "-1",
+		}
+		if _, err := Resolve(nil, options.WithLookupEnv(mapLookup(envValues))); err == nil {
+			t.Fatal("expected error for negative env artifactMaxUploadBytes, got nil")
+		}
+	})
+
+	t.Run("invalid artifactMaxUploadBytes in flag", func(t *testing.T) {
+		flagSet := flag.NewFlagSet("bad-max", flag.ContinueOnError)
+		if _, err := Parse(flagSet, []string{"--artifact-max-upload-bytes=0"}, nil, options.WithoutEnv()); err == nil {
+			t.Fatal("expected error for zero flag artifactMaxUploadBytes, got nil")
+		}
+	})
+}
+
+func TestResolveConfig_EnvAndFallback(t *testing.T) {
+	t.Run("precedence flag > env > ConfigMap > default", func(t *testing.T) {
+		t.Setenv("EVALRUNNER_ARTIFACT_BUCKET", "env-bucket")
+		t.Setenv("EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES", "2097152")
+
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket":         "cm-bucket",
+				"artifactDir":            "/cm/dir",
+				"artifactCacheDirectory": "/cm/cache",
+				"artifactMaxUploadBytes": "1048576",
+			},
+		}
+		resolved := ResolveConfig(configMap, Config{ArtifactDir: "/flag/dir"})
+		if resolved.ArtifactBucket != "env-bucket" {
+			t.Errorf("ArtifactBucket = %q, want env-bucket", resolved.ArtifactBucket)
+		}
+		if resolved.ArtifactDir != "/flag/dir" {
+			t.Errorf("ArtifactDir = %q, want /flag/dir", resolved.ArtifactDir)
+		}
+		if resolved.ArtifactCacheDirectory != "/cm/cache" {
+			t.Errorf("ArtifactCacheDirectory = %q, want /cm/cache", resolved.ArtifactCacheDirectory)
+		}
+		if resolved.ArtifactMaxUploadBytes != 2097152 {
+			t.Errorf("ArtifactMaxUploadBytes = %d, want 2097152", resolved.ArtifactMaxUploadBytes)
+		}
+	})
+
+	t.Run("malformed artifactMaxUploadBytes falls back without dropping other fields", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			Data: map[string]string{
+				"artifactBucket":         "valid-bucket",
+				"artifactMaxUploadBytes": "not-a-number",
+			},
+		}
+		resolved := ResolveConfig(configMap, Config{})
+		if resolved.ArtifactBucket != "valid-bucket" {
+			t.Errorf("ArtifactBucket = %q, want valid-bucket", resolved.ArtifactBucket)
+		}
+		if resolved.ArtifactMaxUploadBytes != gcs.DefaultMaxUploadBytes {
+			t.Errorf("ArtifactMaxUploadBytes = %d, want default %d", resolved.ArtifactMaxUploadBytes, gcs.DefaultMaxUploadBytes)
+		}
+	})
+}
+
+func TestWatchConfigMap_LiveReloadWithOptions(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	// Bind and parse an explicit CLI flag override that must survive every ConfigMap reload.
+	flagSet := flag.NewFlagSet("live-reload", flag.ContinueOnError)
+	var flagConfig Config
+	if err := BindFlags(flagSet, &flagConfig); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	if err := flagSet.Parse([]string{"--artifact-cache-directory=/flag/cache"}); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+
+	envValues := map[string]string{
+		"EVALRUNNER_GCP_WORKLOAD_IDENTITY_PROVIDER": "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/env",
+	}
+
+	initialConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       DefaultNamespace,
+			Name:            DefaultConfigMapName,
+			ResourceVersion: "1",
+		},
+		Data: map[string]string{
+			"artifactBucket":              "gs://initial-bucket",
+			"artifactDir":                 "/initial/dir",
+			"artifactCacheDirectory":      "/configmap/cache",
+			"gcpWorkloadIdentityProvider": "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/cm",
+			"artifactMaxUploadBytes":      "4194304",
+		},
+	}
+
+	clientset := k8sfake.NewSimpleClientset(initialConfigMap)
+	watchReady := make(chan struct{})
+	var watchOnce sync.Once
+	clientset.PrependWatchReactor("configmaps", func(action k8stesting.Action) (bool, watch.Interface, error) {
+		watcher, err := clientset.Tracker().Watch(action.GetResource(), action.GetNamespace())
+		watchOnce.Do(func() { close(watchReady) })
+		return true, watcher, err
+	})
+
+	type reloadResult struct {
+		config Config
+		err    error
+	}
+
+	var mu sync.Mutex
+	var activeConfig Config
+	results := make(chan reloadResult, 10)
+
+	go func() {
+		_ = WatchConfigMap(ctx, clientset, DefaultNamespace, DefaultConfigMapName, func(updatedConfigMap *corev1.ConfigMap) {
+			resolved, err := Resolve(
+				updatedConfigMap,
+				options.WithFlagSet(flagSet),
+				options.WithLookupEnv(mapLookup(envValues)),
+			)
+			mu.Lock()
+			if err == nil {
+				activeConfig = resolved
+			}
+			current := activeConfig
+			mu.Unlock()
+			results <- reloadResult{config: current, err: err}
+		})
+	}()
+
+	waitForResult := func(step string) reloadResult {
+		t.Helper()
+		select {
+		case result := <-results:
+			return result
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for reload result during %s", step)
+			return reloadResult{}
+		}
+	}
+
+	// 1. Initial load: ConfigMap values applied, env provider wins over ConfigMap, explicit flag cache dir wins.
+	first := waitForResult("initial load")
+	if first.err != nil {
+		t.Fatalf("initial reload error: %v", first.err)
+	}
+	wantFirst := Config{
+		ArtifactBucket:              "gs://initial-bucket",
+		ArtifactDir:                 "/initial/dir",
+		ArtifactCacheDirectory:      "/flag/cache",
+		GCPWorkloadIdentityProvider: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/env",
+		ArtifactMaxUploadBytes:      4194304,
+	}
+	if first.config != wantFirst {
+		t.Fatalf("initial activeConfig = %+v, want %+v", first.config, wantFirst)
+	}
+
+	select {
+	case <-watchReady:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watch registration")
+	}
+
+	// 2. Update ConfigMap: change bucket, disable dir via "none", remove artifactMaxUploadBytes so it reverts to default.
+	updatedConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       DefaultNamespace,
+			Name:            DefaultConfigMapName,
+			ResourceVersion: "2",
+		},
+		Data: map[string]string{
+			"artifactBucket": "gs://reloaded-bucket",
+			"artifactDir":    "none",
+		},
+	}
+	if _, err := clientset.CoreV1().ConfigMaps(DefaultNamespace).Update(ctx, updatedConfigMap, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("failed to update configmap: %v", err)
+	}
+
+	second := waitForResult("valid update")
+	if second.err != nil {
+		t.Fatalf("second reload error: %v", second.err)
+	}
+	wantSecond := Config{
+		ArtifactBucket:              "gs://reloaded-bucket",
+		ArtifactDir:                 "",
+		ArtifactCacheDirectory:      "/flag/cache",
+		GCPWorkloadIdentityProvider: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/env",
+		ArtifactMaxUploadBytes:      gcs.DefaultMaxUploadBytes,
+	}
+	if second.config != wantSecond {
+		t.Fatalf("updated activeConfig = %+v, want %+v", second.config, wantSecond)
+	}
+
+	// 3. Malformed update: fails atomically and leaves activeConfig unchanged.
+	malformedConfigMap := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:       DefaultNamespace,
+			Name:            DefaultConfigMapName,
+			ResourceVersion: "3",
+		},
+		Data: map[string]string{
+			"artifactBucket":         "gs://should-not-apply",
+			"artifactMaxUploadBytes": "invalid",
+		},
+	}
+	if _, err := clientset.CoreV1().ConfigMaps(DefaultNamespace).Update(ctx, malformedConfigMap, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("failed to update malformed configmap: %v", err)
+	}
+
+	third := waitForResult("malformed update")
+	if third.err == nil {
+		t.Fatal("expected error for malformed ConfigMap update, got nil")
+	}
+	if third.config != wantSecond {
+		t.Fatalf("activeConfig mutated on malformed update: got %+v, want %+v", third.config, wantSecond)
+	}
+
+	// 4. Delete ConfigMap: ConfigMap-only keys revert to defaults while env and explicit flag stay preserved.
+	if err := clientset.CoreV1().ConfigMaps(DefaultNamespace).Delete(ctx, DefaultConfigMapName, metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("failed to delete configmap: %v", err)
+	}
+
+	fourth := waitForResult("delete")
+	if fourth.err != nil {
+		t.Fatalf("delete reload error: %v", fourth.err)
+	}
+	wantFourth := Config{
+		ArtifactBucket:              "",
+		ArtifactDir:                 "",
+		ArtifactCacheDirectory:      "/flag/cache",
+		GCPWorkloadIdentityProvider: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/env",
+		ArtifactMaxUploadBytes:      gcs.DefaultMaxUploadBytes,
+	}
+	if fourth.config != wantFourth {
+		t.Fatalf("post-delete activeConfig = %+v, want %+v", fourth.config, wantFourth)
+	}
 }
