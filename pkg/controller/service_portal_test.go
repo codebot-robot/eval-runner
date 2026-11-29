@@ -448,6 +448,453 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 	})
 }
 
+func assertPassthroughRuleExcludesHostnames(t *testing.T, policy *portalsv1.EgressPolicy, protocol portalsv1.Protocol, excludedHostnames []string) {
+	t.Helper()
+	excludedSet := make(map[string]struct{}, len(excludedHostnames))
+	for _, hostname := range excludedHostnames {
+		excludedSet[strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")] = struct{}{}
+	}
+	for _, rule := range policy.GetRules() {
+		if protocol == portalsv1.ProtocolHTTP && rule.GetHttp() != nil && rule.GetHttp().GetEffects() == nil {
+			for _, hostname := range rule.GetHttp().GetHostnames() {
+				normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+				if _, forbidden := excludedSet[normalized]; forbidden {
+					t.Errorf("passthrough HTTP rule unexpectedly contains cached hostname %q", hostname)
+				}
+			}
+		}
+		if protocol == portalsv1.ProtocolHTTPS && rule.GetHttps() != nil && rule.GetHttps().GetEffects() == nil {
+			for _, hostname := range rule.GetHttps().GetHostnames() {
+				normalized := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
+				if _, forbidden := excludedSet[normalized]; forbidden {
+					t.Errorf("passthrough HTTPS rule unexpectedly contains cached hostname %q", hostname)
+				}
+			}
+		}
+	}
+}
+
+func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
+	const defaultHTTPCacheBackendURL = "http://httpcache-service-portal.eval-runner-service-portals.svc:8080"
+
+	expectedHTTPSHostnames := []string{
+		"deb.debian.org",
+		"security.debian.org",
+		"archive.ubuntu.com",
+		"security.ubuntu.com",
+		"dl.k8s.io",
+		"get.helm.sh",
+		"astral.sh",
+		"pypi.org",
+		"files.pythonhosted.org",
+	}
+	expectedHTTPHostnames := []string{
+		"deb.debian.org",
+		"security.debian.org",
+		"archive.ubuntu.com",
+		"security.ubuntu.com",
+	}
+	httpsOnlyHostnames := []string{
+		"dl.k8s.io",
+		"get.helm.sh",
+		"astral.sh",
+		"pypi.org",
+		"files.pythonhosted.org",
+	}
+
+	t.Run("disabled produces no extra httpcache rules", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                  DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
+			HTTPCacheServicePortalEnabled: false,
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+		if len(policy.GetRules()) != 2 {
+			t.Fatalf("got %d rules, want 2 passthrough rules when disabled", len(policy.GetRules()))
+		}
+		for _, hostname := range []string{"deb.debian.org", "pypi.org", "github.com"} {
+			matchedHTTPS := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+			if matchedHTTPS == nil || matchedHTTPS.GetHttps() == nil {
+				t.Fatalf("expected passthrough HTTPS rule for %s, got %v", hostname, matchedHTTPS)
+			}
+			if matchedHTTPS.GetHttps().GetEffects() != nil {
+				t.Fatalf("expected no effects for HTTPS %s when disabled, got %+v", hostname, matchedHTTPS.GetHttps().GetEffects())
+			}
+		}
+		for _, hostname := range expectedHTTPHostnames {
+			matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, hostname, 80)
+			if matchedHTTP == nil || matchedHTTP.GetHttp() == nil {
+				t.Fatalf("expected passthrough HTTP rule for %s, got %v", hostname, matchedHTTP)
+			}
+			if matchedHTTP.GetHttp().GetEffects() != nil {
+				t.Fatalf("expected no effects for HTTP %s when disabled, got %+v", hostname, matchedHTTP.GetHttp().GetEffects())
+			}
+		}
+		for _, hostname := range []string{"dl.k8s.io", "get.helm.sh"} {
+			if matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443); matched != nil {
+				t.Fatalf("expected %s not to match when disabled and absent from AllowedHosts, got %v", hostname, matched)
+			}
+		}
+	})
+
+	t.Run("enabled routes HTTPS and APT HTTP hostnames and leaves github.com passthrough", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                  DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
+			HTTPCacheServicePortalEnabled: true,
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+
+		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
+		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTP, expectedHTTPHostnames)
+
+		for _, hostname := range expectedHTTPSHostnames {
+			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+			if matched == nil || matched.GetHttps() == nil {
+				t.Fatalf("expected HTTPS rule matching %s, got %v", hostname, matched)
+			}
+			if gotBackendURL := matched.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != defaultHTTPCacheBackendURL {
+				t.Fatalf("HTTPS %s BackendUrl = %q, want %q", hostname, gotBackendURL, defaultHTTPCacheBackendURL)
+			}
+		}
+
+		for _, hostname := range expectedHTTPHostnames {
+			matched := policy.Match(portalsv1.ProtocolHTTP, hostname, 80)
+			if matched == nil || matched.GetHttp() == nil {
+				t.Fatalf("expected HTTP rule matching %s, got %v", hostname, matched)
+			}
+			if gotBackendURL := matched.GetHttp().GetEffects().GetBackendUrl(); gotBackendURL != defaultHTTPCacheBackendURL {
+				t.Fatalf("HTTP %s BackendUrl = %q, want %q", hostname, gotBackendURL, defaultHTTPCacheBackendURL)
+			}
+		}
+
+		for _, hostname := range httpsOnlyHostnames {
+			if matched := policy.Match(portalsv1.ProtocolHTTP, hostname, 80); matched != nil {
+				t.Fatalf("expected plain HTTP %s:80 not to match, got %v", hostname, matched)
+			}
+		}
+
+		githubRule := policy.Match(portalsv1.ProtocolHTTPS, "github.com", 443)
+		if githubRule == nil || githubRule.GetHttps() == nil {
+			t.Fatalf("expected HTTPS rule matching github.com, got %v", githubRule)
+		}
+		if gotBackendURL := githubRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != "" {
+			t.Fatalf("expected github.com not to route through httpcache, got BackendUrl %q", gotBackendURL)
+		}
+		if matchedHTTPGitHub := policy.Match(portalsv1.ProtocolHTTP, "github.com", 80); matchedHTTPGitHub != nil {
+			t.Fatalf("expected plain HTTP github.com:80 not to match, got %v", matchedHTTPGitHub)
+		}
+	})
+
+	t.Run("enabled deduplicates normalized hostnames from AllowedHosts and AllowedHTTPHosts", func(t *testing.T) {
+		testCases := []struct {
+			name             string
+			allowedHosts     []string
+			allowedHTTPHosts []string
+		}{
+			{
+				name:             "uppercase with trailing dots",
+				allowedHosts:     []string{"github.com", "DEB.DEBIAN.ORG.", "PYPI.ORG.", "DL.K8S.IO."},
+				allowedHTTPHosts: []string{"ARCHIVE.UBUNTU.COM.", "ports.ubuntu.com"},
+			},
+			{
+				name:             "only cached hostnames in allow lists",
+				allowedHosts:     append([]string(nil), expectedHTTPSHostnames...),
+				allowedHTTPHosts: append([]string(nil), expectedHTTPHostnames...),
+			},
+			{
+				name:             "empty allow lists",
+				allowedHosts:     nil,
+				allowedHTTPHosts: nil,
+			},
+		}
+
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				options := ServicePortalOptions{
+					AllowedHosts:                  testCase.allowedHosts,
+					AllowedHTTPHosts:              testCase.allowedHTTPHosts,
+					HTTPCacheServicePortalEnabled: true,
+				}
+				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				if err := policy.Validate(); err != nil {
+					t.Fatalf("policy failed validation: %v", err)
+				}
+				assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
+				assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTP, expectedHTTPHostnames)
+
+				for _, hostname := range expectedHTTPSHostnames {
+					matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+					if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != defaultHTTPCacheBackendURL {
+						t.Fatalf("HTTPS %s: expected BackendUrl %q, got %v", hostname, defaultHTTPCacheBackendURL, matched)
+					}
+				}
+				for _, hostname := range expectedHTTPHostnames {
+					matched := policy.Match(portalsv1.ProtocolHTTP, hostname, 80)
+					if matched == nil || matched.GetHttp().GetEffects().GetBackendUrl() != defaultHTTPCacheBackendURL {
+						t.Fatalf("HTTP %s: expected BackendUrl %q, got %v", hostname, defaultHTTPCacheBackendURL, matched)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("enabled respects custom ServicePortalsNamespace", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                  DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
+			HTTPCacheServicePortalEnabled: true,
+			ServicePortalsNamespace:       "custom-service-portals",
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+
+		wantBackendURL := "http://httpcache-service-portal.custom-service-portals.svc:8080"
+		httpsRule := policy.Match(portalsv1.ProtocolHTTPS, "dl.k8s.io", 443)
+		if httpsRule == nil || httpsRule.GetHttps().GetEffects().GetBackendUrl() != wantBackendURL {
+			t.Fatalf("HTTPS dl.k8s.io: expected BackendUrl %q, got %v", wantBackendURL, httpsRule)
+		}
+		httpRule := policy.Match(portalsv1.ProtocolHTTP, "deb.debian.org", 80)
+		if httpRule == nil || httpRule.GetHttp().GetEffects().GetBackendUrl() != wantBackendURL {
+			t.Fatalf("HTTP deb.debian.org: expected BackendUrl %q, got %v", wantBackendURL, httpRule)
+		}
+	})
+}
+
+func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
+	const defaultOCICacheBackendURL = "http://ocicache-service-portal.eval-runner-service-portals.svc:8080"
+
+	expectedHTTPSHostnames := []string{
+		"ghcr.io",
+		"registry-1.docker.io",
+		"registry.k8s.io",
+		"gcr.io",
+		"quay.io",
+	}
+
+	t.Run("disabled produces no extra ocicache rules", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                 []string{"github.com", "ghcr.io"},
+			OCICacheServicePortalEnabled: false,
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+		if len(policy.GetRules()) != 1 {
+			t.Fatalf("got %d rules, want 1 passthrough rule when disabled", len(policy.GetRules()))
+		}
+		ghcrRule := policy.Match(portalsv1.ProtocolHTTPS, "ghcr.io", 443)
+		if ghcrRule == nil || ghcrRule.GetHttps().GetEffects() != nil {
+			t.Fatalf("expected plain passthrough rule for ghcr.io when disabled, got %v", ghcrRule)
+		}
+		if matched := policy.Match(portalsv1.ProtocolHTTPS, "registry.k8s.io", 443); matched != nil {
+			t.Fatalf("expected registry.k8s.io not to match when disabled and absent from AllowedHosts, got %v", matched)
+		}
+	})
+
+	t.Run("enabled routes OCI registry HTTPS hostnames to ocicache backend", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                 DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
+			OCICacheServicePortalEnabled: true,
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+
+		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
+
+		for _, hostname := range expectedHTTPSHostnames {
+			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+			if matched == nil || matched.GetHttps() == nil {
+				t.Fatalf("expected HTTPS rule matching %s, got %v", hostname, matched)
+			}
+			if gotBackendURL := matched.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != defaultOCICacheBackendURL {
+				t.Fatalf("HTTPS %s BackendUrl = %q, want %q", hostname, gotBackendURL, defaultOCICacheBackendURL)
+			}
+			if matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, hostname, 80); matchedHTTP != nil {
+				t.Fatalf("expected plain HTTP %s:80 not to match, got %v", hostname, matchedHTTP)
+			}
+		}
+
+		githubRule := policy.Match(portalsv1.ProtocolHTTPS, "github.com", 443)
+		if githubRule == nil || githubRule.GetHttps().GetEffects().GetBackendUrl() != "" {
+			t.Fatalf("expected github.com passthrough without BackendUrl, got %v", githubRule)
+		}
+	})
+
+	t.Run("enabled deduplicates normalized hostnames from AllowedHosts", func(t *testing.T) {
+		testCases := []struct {
+			name         string
+			allowedHosts []string
+		}{
+			{
+				name:         "uppercase with trailing dots",
+				allowedHosts: []string{"github.com", "GHCR.IO.", "REGISTRY-1.DOCKER.IO.", "quay.io"},
+			},
+			{
+				name:         "only OCI hostnames in AllowedHosts",
+				allowedHosts: append([]string(nil), expectedHTTPSHostnames...),
+			},
+			{
+				name:         "empty AllowedHosts",
+				allowedHosts: nil,
+			},
+		}
+
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				options := ServicePortalOptions{
+					AllowedHosts:                 testCase.allowedHosts,
+					OCICacheServicePortalEnabled: true,
+				}
+				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				if err := policy.Validate(); err != nil {
+					t.Fatalf("policy failed validation: %v", err)
+				}
+				assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
+				for _, hostname := range expectedHTTPSHostnames {
+					matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+					if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != defaultOCICacheBackendURL {
+						t.Fatalf("HTTPS %s: expected BackendUrl %q, got %v", hostname, defaultOCICacheBackendURL, matched)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("enabled respects custom ServicePortalsNamespace", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:                 []string{"github.com", "ghcr.io"},
+			OCICacheServicePortalEnabled: true,
+			ServicePortalsNamespace:      "custom-service-portals",
+		}
+		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy failed validation: %v", err)
+		}
+
+		wantBackendURL := "http://ocicache-service-portal.custom-service-portals.svc:8080"
+		for _, hostname := range expectedHTTPSHostnames {
+			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+			if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != wantBackendURL {
+				t.Fatalf("HTTPS %s: expected BackendUrl %q, got %v", hostname, wantBackendURL, matched)
+			}
+		}
+	})
+}
+
+func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *testing.T) {
+	const customNamespace = "custom-service-portals"
+	const registryHost = "registry-service-portal.custom-service-portals.svc"
+
+	credential, ok, err := ModelCredentialForModel("google/gemini-2.5-flash", "")
+	if err != nil || !ok {
+		t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
+	}
+
+	options := ServicePortalOptions{
+		AllowedHosts: append(
+			[]string{
+				"proxy.golang.org",
+				registryHost,
+				"dl.k8s.io",
+				"ghcr.io",
+				"registry.k8s.io",
+			},
+			DefaultServicePortalAllowedHosts...,
+		),
+		AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
+		GoProxyServicePortalEnabled:   true,
+		RegistryServicePortalEnabled:  true,
+		HTTPCacheServicePortalEnabled: true,
+		OCICacheServicePortalEnabled:  true,
+		ServicePortalsNamespace:       customNamespace,
+	}
+
+	policy := BuildServicePortalEgressPolicyWithCredentials(options, &credential, true)
+	if err := policy.Validate(); err != nil {
+		t.Fatalf("policy failed validation: %v", err)
+	}
+
+	allCachedHTTPSHostnames := []string{
+		"proxy.golang.org",
+		registryHost,
+		"deb.debian.org",
+		"security.debian.org",
+		"archive.ubuntu.com",
+		"security.ubuntu.com",
+		"dl.k8s.io",
+		"get.helm.sh",
+		"astral.sh",
+		"pypi.org",
+		"files.pythonhosted.org",
+		"ghcr.io",
+		"registry-1.docker.io",
+		"registry.k8s.io",
+		"gcr.io",
+		"quay.io",
+	}
+	allCachedHTTPHostnames := []string{
+		"deb.debian.org",
+		"security.debian.org",
+		"archive.ubuntu.com",
+		"security.ubuntu.com",
+	}
+	assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, allCachedHTTPSHostnames)
+	assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTP, allCachedHTTPHostnames)
+
+	wantGoProxyBackend := "http://goproxy-service-portal.custom-service-portals.svc:8080"
+	wantRegistryBackend := "http://registry-service-portal.custom-service-portals.svc:5000"
+	wantHTTPCacheBackend := "http://httpcache-service-portal.custom-service-portals.svc:8080"
+	wantOCICacheBackend := "http://ocicache-service-portal.custom-service-portals.svc:8080"
+
+	if got := policy.Match(portalsv1.ProtocolHTTPS, "proxy.golang.org", 443).GetHttps().GetEffects().GetBackendUrl(); got != wantGoProxyBackend {
+		t.Errorf("proxy.golang.org BackendUrl = %q, want %q", got, wantGoProxyBackend)
+	}
+	if got := policy.Match(portalsv1.ProtocolHTTPS, registryHost, 443).GetHttps().GetEffects().GetBackendUrl(); got != wantRegistryBackend {
+		t.Errorf("%s BackendUrl = %q, want %q", registryHost, got, wantRegistryBackend)
+	}
+	for _, hostname := range []string{"deb.debian.org", "security.debian.org", "archive.ubuntu.com", "security.ubuntu.com", "dl.k8s.io", "get.helm.sh", "astral.sh", "pypi.org", "files.pythonhosted.org"} {
+		if got := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443).GetHttps().GetEffects().GetBackendUrl(); got != wantHTTPCacheBackend {
+			t.Errorf("HTTPS %s BackendUrl = %q, want %q", hostname, got, wantHTTPCacheBackend)
+		}
+	}
+	for _, hostname := range allCachedHTTPHostnames {
+		if got := policy.Match(portalsv1.ProtocolHTTP, hostname, 80).GetHttp().GetEffects().GetBackendUrl(); got != wantHTTPCacheBackend {
+			t.Errorf("HTTP %s BackendUrl = %q, want %q", hostname, got, wantHTTPCacheBackend)
+		}
+	}
+	for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io"} {
+		if got := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443).GetHttps().GetEffects().GetBackendUrl(); got != wantOCICacheBackend {
+			t.Errorf("HTTPS %s BackendUrl = %q, want %q", hostname, got, wantOCICacheBackend)
+		}
+	}
+
+	githubRule := policy.Match(portalsv1.ProtocolHTTPS, "github.com", 443)
+	if githubRule == nil || githubRule.GetHttps().GetEffects().GetBackendUrl() != "" {
+		t.Errorf("expected github.com passthrough without BackendUrl, got %v", githubRule)
+	}
+	modelRule := policy.Match(portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443)
+	if modelRule == nil || len(modelRule.GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
+		t.Errorf("expected model credential rule, got %v", modelRule)
+	}
+	gcpRule := policy.Match(portalsv1.ProtocolHTTPS, "storage.googleapis.com", 443)
+	if gcpRule == nil || len(gcpRule.GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
+		t.Errorf("expected GCP credential rule, got %v", gcpRule)
+	}
+}
+
 func TestModelCredentialForModel(t *testing.T) {
 	testCases := []struct {
 		name         string

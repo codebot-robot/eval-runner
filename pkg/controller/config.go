@@ -103,6 +103,8 @@ const (
 	ConfigMapKeyServicePortalModelBaseURL      = configkeys.ConfigMapKeyServicePortalModelBaseURL
 	ConfigMapKeyGoProxyServicePortalEnabled    = configkeys.ConfigMapKeyGoProxyServicePortalEnabled
 	ConfigMapKeyRegistryServicePortalEnabled   = configkeys.ConfigMapKeyRegistryServicePortalEnabled
+	ConfigMapKeyHTTPCacheServicePortalEnabled  = configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled
+	ConfigMapKeyOCICacheServicePortalEnabled   = configkeys.ConfigMapKeyOCICacheServicePortalEnabled
 	ConfigMapKeyServicePortalsNamespace        = configkeys.ConfigMapKeyServicePortalsNamespace
 )
 
@@ -149,6 +151,8 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyServicePortalModelBaseURL:      {},
 	ConfigMapKeyGoProxyServicePortalEnabled:    {},
 	ConfigMapKeyRegistryServicePortalEnabled:   {},
+	ConfigMapKeyHTTPCacheServicePortalEnabled:  {},
+	ConfigMapKeyOCICacheServicePortalEnabled:   {},
 	ConfigMapKeyServicePortalsNamespace:        {},
 
 	// Webhook keys (shared ConfigMap)
@@ -480,6 +484,8 @@ type Options struct {
 	ServicePortalModelBaseURL      string   `desc:"Optional custom model API base URL routed through the service portal"`
 	GoproxyServicePortalEnabled    bool     `desc:"Enable forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal"`
 	RegistryServicePortalEnabled   bool     `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
+	HTTPCacheServicePortalEnabled  bool     `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
+	OCICacheServicePortalEnabled   bool     `desc:"Enable forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal"`
 	ServicePortalsNamespace        string   `desc:"Namespace where ecosystem caching service portals run"`
 
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
@@ -536,6 +542,8 @@ func (controllerOptions *Options) InitDefaults() {
 	controllerOptions.ServicePortalModelBaseURL = defaultServicePortal.ModelBaseURL
 	controllerOptions.GoproxyServicePortalEnabled = defaultServicePortal.GoProxyServicePortalEnabled
 	controllerOptions.RegistryServicePortalEnabled = defaultServicePortal.RegistryServicePortalEnabled
+	controllerOptions.HTTPCacheServicePortalEnabled = defaultServicePortal.HTTPCacheServicePortalEnabled
+	controllerOptions.OCICacheServicePortalEnabled = defaultServicePortal.OCICacheServicePortalEnabled
 	controllerOptions.ServicePortalsNamespace = defaultServicePortal.ServicePortalsNamespace
 
 	controllerOptions.StrictConfig = false
@@ -653,15 +661,17 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 
 func (controllerOptions Options) servicePortalOptions() ServicePortalOptions {
 	return ServicePortalOptions{
-		ControllerAddress:            controllerOptions.ServicePortalControllerAddress,
-		CAFile:                       controllerOptions.ServicePortalControllerCAFile,
-		TokenFile:                    controllerOptions.ServicePortalTokenFile,
-		AllowedHosts:                 cloneStringSlice(controllerOptions.ServicePortalAllowedHosts),
-		AllowedHTTPHosts:             cloneStringSlice(controllerOptions.ServicePortalAllowedHTTPHosts),
-		ModelBaseURL:                 controllerOptions.ServicePortalModelBaseURL,
-		GoProxyServicePortalEnabled:  controllerOptions.GoproxyServicePortalEnabled,
-		RegistryServicePortalEnabled: controllerOptions.RegistryServicePortalEnabled,
-		ServicePortalsNamespace:      controllerOptions.ServicePortalsNamespace,
+		ControllerAddress:             controllerOptions.ServicePortalControllerAddress,
+		CAFile:                        controllerOptions.ServicePortalControllerCAFile,
+		TokenFile:                     controllerOptions.ServicePortalTokenFile,
+		AllowedHosts:                  cloneStringSlice(controllerOptions.ServicePortalAllowedHosts),
+		AllowedHTTPHosts:              cloneStringSlice(controllerOptions.ServicePortalAllowedHTTPHosts),
+		ModelBaseURL:                  controllerOptions.ServicePortalModelBaseURL,
+		GoProxyServicePortalEnabled:   controllerOptions.GoproxyServicePortalEnabled,
+		RegistryServicePortalEnabled:  controllerOptions.RegistryServicePortalEnabled,
+		HTTPCacheServicePortalEnabled: controllerOptions.HTTPCacheServicePortalEnabled,
+		OCICacheServicePortalEnabled:  controllerOptions.OCICacheServicePortalEnabled,
+		ServicePortalsNamespace:       controllerOptions.ServicePortalsNamespace,
 	}
 }
 
@@ -1041,6 +1051,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoProxyServicePortalEnabled,
 		"registryServicePortalEnabled", resolved.ServicePortal.RegistryServicePortalEnabled,
+		"httpCacheServicePortalEnabled", resolved.ServicePortal.HTTPCacheServicePortalEnabled,
+		"ociCacheServicePortalEnabled", resolved.ServicePortal.OCICacheServicePortalEnabled,
 		"servicePortalsNamespace", resolved.ServicePortal.ServicePortalsNamespace,
 		"headTopUpInterval", resolved.HeadTopUpInterval,
 		"headTargetCIHalfWidth", resolved.HeadTargetCIHalfWidth,

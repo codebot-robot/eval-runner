@@ -95,6 +95,10 @@ const (
 	ConfigMapKeyGoProxyServicePortalEnabled = "goproxyServicePortalEnabled"
 	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for task sandboxes.
 	ConfigMapKeyRegistryServicePortalEnabled = "registryServicePortalEnabled"
+	// ConfigMapKeyHTTPCacheServicePortalEnabled is the ConfigMap key enabling forwarding package and tool download traffic to the in-cluster HTTP cache service portal.
+	ConfigMapKeyHTTPCacheServicePortalEnabled = "httpCacheServicePortalEnabled"
+	// ConfigMapKeyOCICacheServicePortalEnabled is the ConfigMap key enabling forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal.
+	ConfigMapKeyOCICacheServicePortalEnabled = "ociCacheServicePortalEnabled"
 	// ConfigMapKeyServicePortalsNamespace is the ConfigMap key for the namespace where ecosystem caching service portals run.
 	ConfigMapKeyServicePortalsNamespace = "servicePortalsNamespace"
 

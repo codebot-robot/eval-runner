@@ -1028,6 +1028,8 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    "64",
 			ConfigMapKeyGoProxyServicePortalEnabled:         "true",
 			ConfigMapKeyRegistryServicePortalEnabled:        "true",
+			ConfigMapKeyHTTPCacheServicePortalEnabled:       "true",
+			ConfigMapKeyOCICacheServicePortalEnabled:        "true",
 			ConfigMapKeyServicePortalsNamespace:             "eval-runner-service-portals",
 		},
 	}
@@ -3352,6 +3354,160 @@ func TestResolveConfig_ServicePortal(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyRegistryServicePortalEnabled) {
 			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyRegistryServicePortalEnabled, err.Error())
+		}
+	})
+
+	t.Run("httpCacheServicePortalEnabled and ociCacheServicePortalEnabled default to false", func(t *testing.T) {
+		cfg, err := Resolve(nil, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.ServicePortal.HTTPCacheServicePortalEnabled {
+			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = true, want false")
+		}
+		if cfg.ServicePortal.OCICacheServicePortalEnabled {
+			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = true, want false")
+		}
+	})
+
+	t.Run("httpCacheServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
+		testCases := []struct {
+			name  string
+			value string
+			want  bool
+		}{
+			{name: "true", value: "true", want: true},
+			{name: "true with whitespace", value: " true ", want: true},
+			{name: "false", value: "false", want: false},
+			{name: "whitespace retains default false", value: "   ", want: false},
+		}
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				configMap := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+					Data: map[string]string{
+						configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: testCase.value,
+					},
+				}
+				cfg, err := resolveWithFlags(t, configMap, "--strict-config")
+				if err != nil {
+					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
+				}
+				if cfg.ServicePortal.HTTPCacheServicePortalEnabled != testCase.want {
+					t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = %v, want %v", cfg.ServicePortal.HTTPCacheServicePortalEnabled, testCase.want)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid httpCacheServicePortalEnabled returns error", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: "not-a-bool",
+			},
+		}
+		_, err := Resolve(configMap, options.WithoutEnv())
+		if err == nil {
+			t.Fatal("expected error for invalid httpCacheServicePortalEnabled, got nil")
+		}
+		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled) {
+			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled, err.Error())
+		}
+	})
+
+	t.Run("ociCacheServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
+		testCases := []struct {
+			name  string
+			value string
+			want  bool
+		}{
+			{name: "true", value: "true", want: true},
+			{name: "true with whitespace", value: " true ", want: true},
+			{name: "false", value: "false", want: false},
+			{name: "whitespace retains default false", value: "   ", want: false},
+		}
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				configMap := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+					Data: map[string]string{
+						configkeys.ConfigMapKeyOCICacheServicePortalEnabled: testCase.value,
+					},
+				}
+				cfg, err := resolveWithFlags(t, configMap, "--strict-config")
+				if err != nil {
+					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
+				}
+				if cfg.ServicePortal.OCICacheServicePortalEnabled != testCase.want {
+					t.Errorf("ServicePortal.OCICacheServicePortalEnabled = %v, want %v", cfg.ServicePortal.OCICacheServicePortalEnabled, testCase.want)
+				}
+			})
+		}
+	})
+
+	t.Run("invalid ociCacheServicePortalEnabled returns error", func(t *testing.T) {
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyOCICacheServicePortalEnabled: "not-a-bool",
+			},
+		}
+		_, err := Resolve(configMap, options.WithoutEnv())
+		if err == nil {
+			t.Fatal("expected error for invalid ociCacheServicePortalEnabled, got nil")
+		}
+		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyOCICacheServicePortalEnabled) {
+			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyOCICacheServicePortalEnabled, err.Error())
+		}
+	})
+
+	t.Run("httpCache and ociCache support CLI flags, env vars, and precedence", func(t *testing.T) {
+		envOnlyConfig, err := Resolve(
+			nil,
+			options.WithLookupEnv(mapEnvLookup(map[string]string{
+				"EVALRUNNER_HTTP_CACHE_SERVICE_PORTAL_ENABLED": "true",
+				"EVALRUNNER_OCI_CACHE_SERVICE_PORTAL_ENABLED":  "true",
+			})),
+		)
+		if err != nil {
+			t.Fatalf("Resolve with env vars failed: %v", err)
+		}
+		if !envOnlyConfig.ServicePortal.HTTPCacheServicePortalEnabled {
+			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = false, want true from env var")
+		}
+		if !envOnlyConfig.ServicePortal.OCICacheServicePortalEnabled {
+			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = false, want true from env var")
+		}
+
+		// Precedence: CLI flag > env var > ConfigMap > default.
+		configMap := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: "false",
+				configkeys.ConfigMapKeyOCICacheServicePortalEnabled:  "true",
+			},
+		}
+		flagSet := mustFlagSet(t,
+			"--http-cache-service-portal-enabled=true",
+			"--oci-cache-service-portal-enabled=false",
+		)
+		resolvedConfig, err := Resolve(
+			configMap,
+			options.WithFlagSet(flagSet),
+			options.WithLookupEnv(mapEnvLookup(map[string]string{
+				"EVALRUNNER_HTTP_CACHE_SERVICE_PORTAL_ENABLED": "false",
+				"EVALRUNNER_OCI_CACHE_SERVICE_PORTAL_ENABLED":  "true",
+			})),
+		)
+		if err != nil {
+			t.Fatalf("Resolve with flags, env vars, and ConfigMap failed: %v", err)
+		}
+		if !resolvedConfig.ServicePortal.HTTPCacheServicePortalEnabled {
+			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = false, want true (CLI flag overrides env var and ConfigMap)")
+		}
+		if resolvedConfig.ServicePortal.OCICacheServicePortalEnabled {
+			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = true, want false (CLI flag overrides env var and ConfigMap)")
 		}
 	})
 }
