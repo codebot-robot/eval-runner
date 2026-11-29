@@ -245,11 +245,11 @@ func (c *sandboxdClient) isProcessAlive(ctx context.Context, processID int) (boo
 }
 
 func (c *sandboxdClient) readCompletedTaskStatus(ctx context.Context, executionID string, exitCode int) (*AsyncTaskStatus, error) {
-	stdout, err := c.readTruncatedOutput(ctx, asyncTaskReadPath(executionID, "stdout"), c.effectiveStdoutLimit())
+	stdout, err := c.readOutputTail(ctx, asyncTaskReadPath(executionID, "stdout"), c.effectiveStdoutLimit())
 	if err != nil {
 		return nil, fmt.Errorf("failed to read stdout for async task %q: %w", executionID, err)
 	}
-	stderr, err := c.readTruncatedOutput(ctx, asyncTaskReadPath(executionID, "stderr"), c.effectiveStderrLimit())
+	stderr, err := c.readOutputTail(ctx, asyncTaskReadPath(executionID, "stderr"), c.effectiveStderrLimit())
 	if err != nil {
 		return nil, fmt.Errorf("failed to read stderr for async task %q: %w", executionID, err)
 	}
@@ -261,8 +261,8 @@ func (c *sandboxdClient) readCompletedTaskStatus(ctx context.Context, executionI
 	}, nil
 }
 
-func (c *sandboxdClient) readTruncatedOutput(ctx context.Context, filePath string, limit int64) (string, error) {
-	data, err := c.readFile(ctx, filePath, limit, true)
+func (c *sandboxdClient) readOutputTail(ctx context.Context, filePath string, limit int64) (string, error) {
+	data, err := c.readFileTail(ctx, filePath, limit)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil

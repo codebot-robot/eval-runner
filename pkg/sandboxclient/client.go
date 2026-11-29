@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -393,29 +394,34 @@ func (c *sandboxdClient) ReadFile(ctx context.Context, path string) ([]byte, err
 	if limit <= 0 {
 		limit = DefaultReadFileLimit
 	}
-	return c.readFile(ctx, path, limit, false)
+	return c.readFile(ctx, path, limit)
 }
 
-func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit int64, truncate bool) (_ []byte, retErr error) {
-	cleanPath := strings.TrimPrefix(filePath, "/")
-	reqURL := fmt.Sprintf("%s/v1/files/%s", c.restBaseURL, cleanPath)
+const (
+	maxHTTPErrorBodyBytes = 4096
+	tailReadChunkSize     = 32 * 1024
+)
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+func (c *sandboxdClient) readFileWithReader(ctx context.Context, filePath string, readBody func(io.Reader) ([]byte, error)) (_ []byte, returnErr error) {
+	cleanPath := strings.TrimPrefix(filePath, "/")
+	requestURL := fmt.Sprintf("%s/v1/files/%s", c.restBaseURL, cleanPath)
+
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
 	if c.authToken != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.authToken)
+		httpRequest.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
-	resp, err := c.httpClient.Do(httpReq)
+	resp, err := c.httpClient.Do(httpRequest)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute HTTP GET for %s: %w", filePath, err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
-			if retErr == nil {
-				retErr = fmt.Errorf("close response body: %w", closeErr)
+			if returnErr == nil {
+				returnErr = fmt.Errorf("close response body: %w", closeErr)
 			}
 		}
 	}()
@@ -424,27 +430,150 @@ func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit in
 		return nil, fmt.Errorf("file %q not found (HTTP 404): %w", filePath, os.ErrNotExist)
 	}
 
-	limitedReader := io.LimitReader(resp.Body, limit+1)
-	body, err := io.ReadAll(limitedReader)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, err)
-	}
-
 	if resp.StatusCode != http.StatusOK {
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes))
+		if readErr != nil {
+			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, readErr)
+		}
 		return nil, fmt.Errorf("HTTP GET %s failed with status %d: %s", filePath, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	if int64(len(body)) > limit {
-		if truncate {
-			return body[:limit], nil
+	return readBody(resp.Body)
+}
+
+func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit int64) ([]byte, error) {
+	return c.readFileWithReader(ctx, filePath, func(bodyReader io.Reader) ([]byte, error) {
+		limitedReader := io.LimitReader(bodyReader, limit+1)
+		body, err := io.ReadAll(limitedReader)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, err)
 		}
-		return nil, &discovery.LimitError{
-			Stream: "file",
-			Limit:  limit,
+		if int64(len(body)) > limit {
+			return nil, &discovery.LimitError{
+				Stream: "file",
+				Limit:  limit,
+			}
 		}
+		return body, nil
+	})
+}
+
+func (c *sandboxdClient) readFileTail(ctx context.Context, filePath string, limit int64) ([]byte, error) {
+	return c.readFileWithReader(ctx, filePath, func(bodyReader io.Reader) ([]byte, error) {
+		body, err := readTail(bodyReader, limit)
+		if err != nil {
+			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, err)
+		}
+		return body, nil
+	})
+}
+
+func readTail(reader io.Reader, limit int64) ([]byte, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if limit > int64(math.MaxInt) {
+		return nil, fmt.Errorf("tail limit %d exceeds maximum supported size", limit)
 	}
 
-	return body, nil
+	buffer := newTailBuffer(int(limit))
+	chunk := make([]byte, tailReadChunkSize)
+	for {
+		bytesRead, err := reader.Read(chunk)
+		if bytesRead > 0 {
+			buffer.write(chunk[:bytesRead])
+		}
+		if err == io.EOF {
+			return buffer.bytes(), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+type tailBuffer struct {
+	capacity    int
+	data        []byte
+	writeOffset int
+	wrapped     bool
+}
+
+func newTailBuffer(capacity int) *tailBuffer {
+	return &tailBuffer{capacity: capacity}
+}
+
+func (b *tailBuffer) write(chunk []byte) {
+	if b.capacity <= 0 || len(chunk) == 0 {
+		return
+	}
+
+	if len(chunk) >= b.capacity {
+		if cap(b.data) < b.capacity {
+			b.data = make([]byte, b.capacity)
+		} else {
+			b.data = b.data[:b.capacity]
+		}
+		copy(b.data, chunk[len(chunk)-b.capacity:])
+		b.writeOffset = 0
+		b.wrapped = true
+		return
+	}
+
+	if !b.wrapped {
+		if len(b.data)+len(chunk) <= b.capacity {
+			b.appendBeforeWrap(chunk)
+			if len(b.data) == b.capacity {
+				b.writeOffset = 0
+				b.wrapped = true
+			}
+			return
+		}
+		existingLength := len(b.data)
+		if cap(b.data) < b.capacity {
+			full := make([]byte, b.capacity)
+			copy(full, b.data)
+			b.data = full
+		} else {
+			b.data = b.data[:b.capacity]
+		}
+		b.writeOffset = existingLength
+		b.wrapped = true
+	}
+
+	firstPart := copy(b.data[b.writeOffset:], chunk)
+	if firstPart < len(chunk) {
+		b.writeOffset = copy(b.data, chunk[firstPart:])
+	} else {
+		b.writeOffset = (b.writeOffset + firstPart) % b.capacity
+	}
+}
+
+func (b *tailBuffer) appendBeforeWrap(chunk []byte) {
+	needed := len(b.data) + len(chunk)
+	if needed > cap(b.data) {
+		newCapacity := cap(b.data) * 2
+		if newCapacity < needed {
+			newCapacity = needed
+		}
+		if newCapacity > b.capacity {
+			newCapacity = b.capacity
+		}
+		grown := make([]byte, len(b.data), newCapacity)
+		copy(grown, b.data)
+		b.data = grown
+	}
+	b.data = append(b.data, chunk...)
+}
+
+func (b *tailBuffer) bytes() []byte {
+	if !b.wrapped || b.writeOffset == 0 {
+		return b.data
+	}
+	result := make([]byte, b.capacity)
+	firstPart := copy(result, b.data[b.writeOffset:])
+	copy(result[firstPart:], b.data[:b.writeOffset])
+	return result
 }
 
 func (c *sandboxdClient) Close() error {
