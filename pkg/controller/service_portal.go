@@ -669,23 +669,9 @@ func (r *RunReconciler) prepareServicePortalBinding(
 	manifestTask := findManifestTask(manifest, taskID)
 	needsGCPAccessToken := manifestTask != nil && taskRequiresGCPProject(*manifestTask)
 
-	var activeModelCredential *ServicePortalModelCredential
-	var secrets map[string][]byte
-	credential, hasCredential, err := ModelCredentialForModel(run.Spec.Model, options.ModelBaseURL)
+	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
 	if err != nil {
-		return nil, nil, nil, err
-	}
-	if hasCredential {
-		secretValue, found, err := r.readControllerModelCredential(ctx, credential)
-		if err != nil {
-			return nil, nil, &credential, err
-		}
-		if found {
-			activeModelCredential = &credential
-			secrets = map[string][]byte{
-				credential.CredentialName: secretValue,
-			}
-		}
+		return nil, nil, activeModelCredential, err
 	}
 
 	if needsGCPAccessToken {
@@ -705,6 +691,43 @@ func (r *RunReconciler) prepareServicePortalBinding(
 
 	policy := BuildServicePortalEgressPolicyWithCredentials(options, activeModelCredential, needsGCPAccessToken)
 	return policy, secrets, activeModelCredential, nil
+}
+
+func (r *RunReconciler) prepareServicePortalBindingForTaskSet(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	options ServicePortalOptions,
+) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
+	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
+	if err != nil {
+		return nil, nil, activeModelCredential, err
+	}
+	policy := BuildServicePortalEgressPolicyWithCredentials(options, activeModelCredential, false)
+	return policy, secrets, activeModelCredential, nil
+}
+
+func (r *RunReconciler) resolveServicePortalModelCredential(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	options ServicePortalOptions,
+) (*ServicePortalModelCredential, map[string][]byte, error) {
+	credential, hasCredential, err := ModelCredentialForModel(run.Spec.Model, options.ModelBaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !hasCredential {
+		return nil, nil, nil
+	}
+	secretValue, found, err := r.readControllerModelCredential(ctx, credential)
+	if err != nil {
+		return &credential, nil, err
+	}
+	if !found {
+		return nil, nil, nil
+	}
+	return &credential, map[string][]byte{
+		credential.CredentialName: secretValue,
+	}, nil
 }
 
 func (r *RunReconciler) servicePortalPolicy() *portalsv1.EgressPolicy {

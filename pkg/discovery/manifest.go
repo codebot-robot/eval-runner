@@ -436,6 +436,11 @@ func PrebuildResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceL
 	return sandboxResourceLimits(prebuild.Resources)
 }
 
+// TaskSetResourceLimits returns a taskSet's effective sandbox container limits as a corev1.ResourceList.
+func TaskSetResourceLimits(taskSet v1alpha1.ManifestTaskSet) corev1.ResourceList {
+	return sandboxResourceLimits(taskSet.Resources)
+}
+
 func sandboxResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultTaskCPULimit),
@@ -472,6 +477,12 @@ func KindClusterResourceLimits(task v1alpha1.ManifestTask) corev1.ResourceList {
 // for a prebuild declaring a kind-cluster resource as a corev1.ResourceList.
 func PrebuildKindClusterResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceList {
 	return kindClusterResourceLimits(prebuild.Resources)
+}
+
+// TaskSetKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
+// for a taskSet declaring a kind-cluster resource as a corev1.ResourceList.
+func TaskSetKindClusterResourceLimits(taskSet v1alpha1.ManifestTaskSet) corev1.ResourceList {
+	return kindClusterResourceLimits(taskSet.Resources)
 }
 
 func kindClusterResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {

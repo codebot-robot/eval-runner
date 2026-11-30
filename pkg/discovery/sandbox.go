@@ -86,6 +86,9 @@ const (
 	// RolePrebuild is the role value for manifest prebuild sandboxes.
 	RolePrebuild = "prebuild"
 
+	// RoleTaskSet is the role value for reusable warm taskSet sandboxes.
+	RoleTaskSet = "taskset"
+
 	// DefaultSampleRunnerImage is the default image used for sample sandboxes.
 	DefaultSampleRunnerImage = "sample-runner:latest"
 
@@ -94,6 +97,12 @@ const (
 
 	// AnnotationPrebuildName tracks the manifest prebuild name on a prebuild sandbox.
 	AnnotationPrebuildName = "evalrunner.gke-labs.dev/prebuild-name"
+
+	// AnnotationTaskSetName tracks the manifest taskSet name on a warm taskSet sandbox.
+	AnnotationTaskSetName = "evalrunner.gke-labs.dev/task-set-name"
+
+	// AnnotationTaskSetSandboxID tracks the pool sandbox identifier on a warm taskSet sandbox.
+	AnnotationTaskSetSandboxID = "evalrunner.gke-labs.dev/task-set-sandbox-id"
 
 	// AnnotationControllerInstance tracks the controller instance that created the sandbox.
 	AnnotationControllerInstance = "evalrunner.gke-labs.dev/controller-instance"
@@ -281,6 +290,20 @@ func PrebuildSandboxNameForRun(runName, prebuildName string) string {
 	return namedResourceForRun("prebuild-", runName, prebuildName, prebuildName)
 }
 
+// TaskSetAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's warm taskSet sandbox auth Secret (DNS-1123 label, max 63 characters).
+func TaskSetAuthSecretNameForRun(runName, taskSetName, sandboxID string) string {
+	identifier := taskSetName + "-" + sandboxID
+	return namedResourceForRun("taskset-auth-", runName, identifier, runName+"/"+taskSetName+"/"+sandboxID)
+}
+
+// TaskSetSandboxNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's warm taskSet sandbox (DNS-1123 label, max 63 characters).
+func TaskSetSandboxNameForRun(runName, taskSetName, sandboxID string) string {
+	identifier := taskSetName + "-" + sandboxID
+	return namedResourceForRun("taskset-", runName, identifier, taskSetName+"/"+sandboxID)
+}
+
 func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
 	sanitized := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -347,6 +370,16 @@ func BuildPrebuildSandbox(run *v1alpha1.Run, prebuildName string, cfg TaskSandbo
 	}
 	cfg.SandboxTask = true
 	return buildWorkloadSandbox(run, PrebuildSandboxNameForRun(run.Name, prebuildName), RolePrebuild, annotations, cfg)
+}
+
+// BuildTaskSetSandbox constructs the Sandbox CR for a reusable warm taskSet sandbox for a Run.
+func BuildTaskSetSandbox(run *v1alpha1.Run, taskSetName, sandboxID string, cfg TaskSandboxConfig) *sandboxv1beta1.Sandbox {
+	annotations := map[string]string{
+		AnnotationTaskSetName:      taskSetName,
+		AnnotationTaskSetSandboxID: sandboxID,
+	}
+	cfg.SandboxTask = true
+	return buildWorkloadSandbox(run, TaskSetSandboxNameForRun(run.Name, taskSetName, sandboxID), RoleTaskSet, annotations, cfg)
 }
 
 func buildWorkloadSandbox(

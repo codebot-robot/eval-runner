@@ -287,6 +287,11 @@ type RunReconciler struct {
 	// InstanceID uniquely identifies this controller process/instance.
 	InstanceID string
 
+	// MaxTaskSetSetupFailures is the maximum number of consecutive warm sandbox boot/setup
+	// failures allowed per taskSet before failing remaining pending tasks in that set.
+	// Defaults to DefaultMaxTaskSetSetupFailures (3) if <= 0.
+	MaxTaskSetSetupFailures int
+
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
@@ -311,6 +316,9 @@ type RunReconciler struct {
 
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
+
+	taskSetPoolsMu sync.Mutex
+	taskSetPools   map[types.NamespacedName]*runTaskSetPools
 
 	branchReportMu    sync.Mutex
 	branchReportLocks map[string]*sync.Mutex
@@ -2117,6 +2125,8 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		runNamespace = discovery.DefaultControllerNamespace
 	}
 
+	r.clearTaskSetPools(types.NamespacedName{Namespace: runNamespace, Name: runName})
+
 	discoverySBKey := types.NamespacedName{
 		Namespace: r.sandboxNamespace(),
 		Name:      discovery.SandboxNameForRun(runName),
@@ -2140,6 +2150,11 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		prebuildName := sb.Annotations[discovery.AnnotationPrebuildName]
 		if prebuildName != "" {
 			r.cleanupPrebuildAuthToken(ctx, runNamespace, runName, prebuildName, sbKey)
+		}
+		taskSetName := sb.Annotations[discovery.AnnotationTaskSetName]
+		taskSetSandboxID := sb.Annotations[discovery.AnnotationTaskSetSandboxID]
+		if taskSetName != "" && taskSetSandboxID != "" {
+			r.cleanupTaskSetAuthToken(ctx, runNamespace, runName, taskSetName, taskSetSandboxID, sbKey)
 		}
 		if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
 			logger.Error(err, "failed to delete sandbox for run", "sandbox", sb.Name, "run", runName)
@@ -2645,6 +2660,23 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		return ctrl.Result{}, err
 	}
 
+	taskSetPlan := buildTaskSetPlan(manifest)
+	taskSetResult, err := r.reconcileExistingTaskSetPools(ctx, req, run, taskSetPlan)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if taskSetResult.deadlineExceeded {
+		r.cleanupExecutionDeadlineExceeded(ctx, run)
+		if !taskSetResult.hasStatusUpdates {
+			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				r.markDeadlineCutOff(status, generation, nil)
+			}); updateErr != nil {
+				return ctrl.Result{}, updateErr
+			}
+		}
+		return ctrl.Result{}, nil
+	}
+
 	// List current task sandboxes in sandbox namespace
 	var sandboxList sandboxv1beta1.SandboxList
 	if err := r.List(ctx, &sandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
@@ -2677,63 +2709,85 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	// Count active running tasks
-	runningCount := 0
-	for _, t := range run.Status.Tasks {
-		if t.Phase == v1alpha1.TaskPhaseRunning {
-			runningCount++
+	// Count active running standalone tasks (pooled taskSet tasks are accounted for by activeWarmSandboxCount).
+	runningStandaloneCount := 0
+	standaloneTasks := run.Status.Tasks
+	if taskSetPlan.hasPooledTasks() {
+		standaloneTasks = make([]v1alpha1.TaskStatus, 0, len(run.Status.Tasks))
+		for _, t := range run.Status.Tasks {
+			if taskSetPlan.isPooledTask(t.ID) {
+				continue
+			}
+			standaloneTasks = append(standaloneTasks, t)
+			if t.Phase == v1alpha1.TaskPhaseRunning {
+				runningStandaloneCount++
+			}
+		}
+	} else {
+		for _, t := range run.Status.Tasks {
+			if t.Phase == v1alpha1.TaskPhaseRunning {
+				runningStandaloneCount++
+			}
 		}
 	}
 
-	// Start pending tasks up to MaxParallelTasks: observe, decide, apply.
-	availableSlots := r.maxParallelTasks() - runningCount
+	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks.
+	availableSlots := r.maxParallelTasks() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
-		pendingObservations, err := r.observePendingTasks(ctx, run, sandboxesByTask)
-		if err != nil {
-			return ctrl.Result{}, err
+		standaloneSlots, taskSetBoots := r.planSlotAllocations(run, req, taskSetPlan, availableSlots)
+		if len(taskSetBoots) > 0 {
+			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, taskSetBoots, &taskSetResult); bootErr != nil {
+				return ctrl.Result{}, bootErr
+			}
 		}
-		pendingDecisions := decidePendingTasks(
-			run.Status.Tasks,
-			pendingObservations,
-			availableSlots,
-			r.InstanceID,
-			taskPrebuildByID(manifest),
-			prebuildPhaseByName(run.Status.Prebuilds),
-		)
-
-		var startOutcomes map[string]pendingTaskStartOutcome
-		waitingForOldTaskSandbox := false
-		waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, pendingDecisions, sandboxesByTask)
-		waitingForOldSandbox = waitingForOldSandbox || waitingForOldTaskSandbox
-		if len(startOutcomes) > 0 {
-			statusNow := metav1.NewTime(r.now())
-			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-				applyPendingTaskStartOutcomes(status, startOutcomes, statusNow)
-			})
-			r.releaseInFlightGCPProjectLeases(startOutcomes)
+		if standaloneSlots > 0 {
+			pendingObservations, err := r.observePendingTasks(ctx, run, standaloneTasks, sandboxesByTask)
 			if err != nil {
-				for taskID, outcome := range startOutcomes {
-					if outcome.createdGCPProject {
-						r.cleanupTaskGCPProject(ctx, run.Name, taskID, outcome.gcpProject)
-					}
-				}
 				return ctrl.Result{}, err
 			}
-			applyPendingTaskStartOutcomes(&run.Status, startOutcomes, statusNow)
-			if !hasStartedPendingTask(startOutcomes) {
-				return ctrl.Result{Requeue: true}, nil
+			pendingDecisions := decidePendingTasks(
+				standaloneTasks,
+				pendingObservations,
+				standaloneSlots,
+				r.InstanceID,
+				taskPrebuildByID(manifest),
+				prebuildPhaseByName(run.Status.Prebuilds),
+			)
+
+			var startOutcomes map[string]pendingTaskStartOutcome
+			waitingForOldTaskSandbox := false
+			waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, pendingDecisions, sandboxesByTask)
+			waitingForOldSandbox = waitingForOldSandbox || waitingForOldTaskSandbox
+			if len(startOutcomes) > 0 {
+				statusNow := metav1.NewTime(r.now())
+				err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+					applyPendingTaskStartOutcomes(status, startOutcomes, statusNow)
+				})
+				r.releaseInFlightGCPProjectLeases(startOutcomes)
+				if err != nil {
+					for taskID, outcome := range startOutcomes {
+						if outcome.createdGCPProject {
+							r.cleanupTaskGCPProject(ctx, run.Name, taskID, outcome.gcpProject)
+						}
+					}
+					return ctrl.Result{}, err
+				}
+				applyPendingTaskStartOutcomes(&run.Status, startOutcomes, statusNow)
+				if !hasStartedPendingTask(startOutcomes) {
+					return ctrl.Result{Requeue: true}, nil
+				}
 			}
 		}
 	}
 
-	// Check running tasks for ready pods: observe, decide, apply.
+	// Check running standalone tasks for ready pods: observe, decide, apply.
 	now := r.now()
 	gracePeriod := r.taskGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 	observations := make(map[string]runningTaskObservation)
 	for _, task := range run.Status.Tasks {
-		if task.Phase != v1alpha1.TaskPhaseRunning {
+		if task.Phase != v1alpha1.TaskPhaseRunning || taskSetPlan.isPooledTask(task.ID) {
 			continue
 		}
 		observation, err := r.observeRunningTask(ctx, run, task, sandboxesByTask, now, gracePeriod)
@@ -2833,18 +2887,21 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	if len(readyTasks) == 0 && len(asyncTaskResults) == 0 {
-		if hasStatusUpdates || prebuildResult.hasStatusUpdates {
+		if hasStatusUpdates || prebuildResult.hasStatusUpdates || taskSetResult.hasStatusUpdates || taskSetResult.stateChanged {
 			return ctrl.Result{Requeue: true}, nil
 		}
 		if waitingForOldSandbox {
 			return ctrl.Result{RequeueAfter: 500 * time.Millisecond}, nil
 		}
-		combinedWaitingInGracePeriod := waitingInGracePeriod || prebuildResult.waitingInGracePeriod
-		combinedWaitingForPod := waitingForPod || prebuildResult.waitingForPod
-		combinedPollingAsync := pollingAsync || prebuildResult.pollingAsync
+		combinedWaitingInGracePeriod := waitingInGracePeriod || prebuildResult.waitingInGracePeriod || taskSetResult.waitingInGracePeriod
+		combinedWaitingForPod := waitingForPod || prebuildResult.waitingForPod || taskSetResult.waitingForPod
+		combinedPollingAsync := pollingAsync || prebuildResult.pollingAsync || taskSetResult.pollingAsync
 		combinedMinGraceRemaining := minGraceRemaining
 		if prebuildResult.minGraceRemaining > 0 && (combinedMinGraceRemaining == 0 || prebuildResult.minGraceRemaining < combinedMinGraceRemaining) {
 			combinedMinGraceRemaining = prebuildResult.minGraceRemaining
+		}
+		if taskSetResult.minGraceRemaining > 0 && (combinedMinGraceRemaining == 0 || taskSetResult.minGraceRemaining < combinedMinGraceRemaining) {
+			combinedMinGraceRemaining = taskSetResult.minGraceRemaining
 		}
 		if combinedPollingAsync && !combinedWaitingInGracePeriod && !combinedWaitingForPod {
 			return ctrl.Result{RequeueAfter: r.pollProgressInterval()}, nil
@@ -2918,10 +2975,11 @@ type pendingTaskStartOutcome struct {
 func (r *RunReconciler) observePendingTasks(
 	ctx context.Context,
 	run *v1alpha1.Run,
+	tasks []v1alpha1.TaskStatus,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) (map[string]pendingTaskObservation, error) {
 	observations := make(map[string]pendingTaskObservation)
-	for _, task := range run.Status.Tasks {
+	for _, task := range tasks {
 		if task.Phase != v1alpha1.TaskPhasePending {
 			continue
 		}
