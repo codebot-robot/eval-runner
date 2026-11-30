@@ -366,6 +366,95 @@ spec:
                 - tasksTotal
                 - totalSamples
                 type: object
+              taskSetPools:
+                description: TaskSetPools records the warm sandbox pool state for
+                  manifest taskSets in this Run.
+                items:
+                  description: TaskSetPoolStatus records the persisted warm sandbox
+                    pool state for a single manifest taskSet.
+                  properties:
+                    consecutiveSetupFailures:
+                      description: ConsecutiveSetupFailures is the number of consecutive
+                        warm sandbox boot/setup failures for this taskSet.
+                      format: int32
+                      type: integer
+                    lastSetupFailureMessage:
+                      description: LastSetupFailureMessage is the error message from
+                        the most recent setup failure.
+                      type: string
+                    name:
+                      description: Name is the taskSet name from Manifest.TaskSets.
+                      type: string
+                    nextSandboxSequence:
+                      description: NextSandboxSequence is the monotonically increasing
+                        sequence number used to assign SandboxID values.
+                      format: int32
+                      type: integer
+                    sandboxes:
+                      description: Sandboxes lists the currently tracked warm sandboxes
+                        in this pool.
+                      items:
+                        description: TaskSetSandboxStatus records the persisted state
+                          of a single warm sandbox in a taskSet pool.
+                        properties:
+                          createdAt:
+                            description: CreatedAt is the timestamp when this warm
+                              sandbox was created.
+                            format: date-time
+                            type: string
+                          currentTaskID:
+                            description: CurrentTaskID is the ID of the task currently
+                              executing in this sandbox when State is Busy.
+                            type: string
+                          executionID:
+                            description: ExecutionID is the identifier of the in-flight
+                              async command (setup, task, or reset) running in this
+                              sandbox.
+                            type: string
+                          lastErrorMessage:
+                            description: LastErrorMessage is the most recent error
+                              encountered by this warm sandbox.
+                            type: string
+                          resetCount:
+                            description: ResetCount is the number of reset commands
+                              initiated on this warm sandbox.
+                            format: int32
+                            type: integer
+                          sandboxID:
+                            description: SandboxID is the per-pool identifier for
+                              this warm sandbox (e.g. "1", "2").
+                            type: string
+                          sandboxName:
+                            description: SandboxName is the Kubernetes Sandbox resource
+                              name for this warm sandbox.
+                            type: string
+                          state:
+                            description: State is the current lifecycle state of this
+                              warm sandbox.
+                            enum:
+                            - Booting
+                            - SettingUp
+                            - Idle
+                            - Busy
+                            - Resetting
+                            - Unhealthy
+                            - Deleting
+                            type: string
+                          stepStartedAt:
+                            description: StepStartedAt is the timestamp when the current
+                              setup, task, or reset step began.
+                            format: date-time
+                            type: string
+                        required:
+                        - sandboxID
+                        - sandboxName
+                        - state
+                        type: object
+                      type: array
+                  required:
+                  - name
+                  type: object
+                type: array
               tasks:
                 description: Tasks records the status and results for each executed
                   eval task.
