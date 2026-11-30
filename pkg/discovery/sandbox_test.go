@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1990,5 +1991,122 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 	}
 	if secretName := PrebuildAuthSecretNameForRun(longRunName, longPrebuildName); len(secretName) > 63 {
 		t.Errorf("long PrebuildAuthSecretNameForRun exceeds 63 chars: len=%d (%q)", len(secretName), secretName)
+	}
+}
+
+func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-kind-bootstrap-run",
+			Namespace: "eval-runner",
+		},
+	}
+	digest := AuthTokenDigest("token-kind-bootstrap")
+
+	testCases := []struct {
+		name                   string
+		kindCluster            bool
+		servicePortalIntercept bool
+		wantBootstrap          bool
+	}{
+		{
+			name:                   "kind-cluster with service portal intercept mounts bootstrap assets and env vars",
+			kindCluster:            true,
+			servicePortalIntercept: true,
+			wantBootstrap:          true,
+		},
+		{
+			name:                   "kind-cluster without service portal intercept omits bootstrap assets and env vars",
+			kindCluster:            true,
+			servicePortalIntercept: false,
+			wantBootstrap:          false,
+		},
+		{
+			name:                   "non-kind sandbox with service portal intercept omits bootstrap assets and env vars",
+			kindCluster:            false,
+			servicePortalIntercept: true,
+			wantBootstrap:          false,
+		},
+		{
+			name:                   "non-kind sandbox without service portal intercept omits bootstrap assets and env vars",
+			kindCluster:            false,
+			servicePortalIntercept: false,
+			wantBootstrap:          false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sandbox := BuildTaskSandbox(run, "kind-bootstrap-task", TaskSandboxConfig{
+				Namespace:              "eval-runner-sandbox",
+				Image:                  "kube-agents-eval:v1",
+				AuthTokenDigest:        digest,
+				SandboxTask:            true,
+				KindCluster:            testCase.kindCluster,
+				ServicePortalIntercept: testCase.servicePortalIntercept,
+			})
+
+			podSpec := sandbox.Spec.PodTemplate.Spec
+			taskContainer := podSpec.Containers[0]
+
+			environmentVariables := make(map[string]string, len(taskContainer.Env))
+			for _, environmentVariable := range taskContainer.Env {
+				environmentVariables[environmentVariable.Name] = environmentVariable.Value
+			}
+
+			var bootstrapMount *corev1.VolumeMount
+			for index := range taskContainer.VolumeMounts {
+				if taskContainer.VolumeMounts[index].Name == kindbootstrap.VolumeName {
+					bootstrapMount = &taskContainer.VolumeMounts[index]
+				}
+			}
+
+			var bootstrapVolume *corev1.Volume
+			for index := range podSpec.Volumes {
+				if podSpec.Volumes[index].Name == kindbootstrap.VolumeName {
+					bootstrapVolume = &podSpec.Volumes[index]
+				}
+			}
+
+			if testCase.wantBootstrap {
+				for _, wantVariable := range kindbootstrap.EnvironmentVariables() {
+					if got := environmentVariables[wantVariable.Name]; got != wantVariable.Value {
+						t.Errorf("task env %s = %q, want %q", wantVariable.Name, got, wantVariable.Value)
+					}
+				}
+				if bootstrapMount == nil {
+					t.Fatalf("expected volumeMount %q to be present", kindbootstrap.VolumeName)
+				}
+				if bootstrapMount.MountPath != kindbootstrap.MountPath || !bootstrapMount.ReadOnly {
+					t.Errorf("bootstrap volumeMount = %+v, want MountPath=%q ReadOnly=true", *bootstrapMount, kindbootstrap.MountPath)
+				}
+				if bootstrapVolume == nil || bootstrapVolume.ConfigMap == nil {
+					t.Fatalf("expected ConfigMap volume %q to be present", kindbootstrap.VolumeName)
+				}
+				if bootstrapVolume.ConfigMap.Name != kindbootstrap.ConfigMapName {
+					t.Errorf("bootstrap ConfigMap volume Name = %q, want %q", bootstrapVolume.ConfigMap.Name, kindbootstrap.ConfigMapName)
+				}
+				if len(podSpec.Containers) != 2 {
+					t.Fatalf("expected dind sidecar container, got %d containers", len(podSpec.Containers))
+				}
+				for _, sidecarMount := range podSpec.Containers[1].VolumeMounts {
+					if sidecarMount.Name == kindbootstrap.VolumeName {
+						t.Errorf("did not expect bootstrap mount on dind sidecar container")
+					}
+				}
+			} else {
+				for _, unexpectedVariable := range kindbootstrap.EnvironmentVariables() {
+					if _, exists := environmentVariables[unexpectedVariable.Name]; exists {
+						t.Errorf("expected task env %s to be absent", unexpectedVariable.Name)
+					}
+				}
+				if bootstrapMount != nil {
+					t.Errorf("expected bootstrap volumeMount to be absent, got %+v", *bootstrapMount)
+				}
+				if bootstrapVolume != nil {
+					t.Errorf("expected bootstrap ConfigMap volume to be absent, got %+v", *bootstrapVolume)
+				}
+			}
+		})
 	}
 }

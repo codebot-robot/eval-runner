@@ -39,6 +39,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -3147,6 +3148,14 @@ func (r *RunReconciler) startPendingTask(
 		return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure server cert secret: %v", err)}
 	}
 
+	if manifestTask != nil && isSandboxTask(*manifestTask) && taskRequiresKindCluster(*manifestTask) && r.ServicePortalClient != nil {
+		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
+			cleanupCreatedProject()
+			logger.Error(err, "Failed to ensure kind bootstrap configmap", "task", taskID)
+			return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure kind bootstrap configmap: %v", err)}
+		}
+	}
+
 	desiredSandbox := r.buildPendingTaskSandbox(run, task, manifestTask, sandboxName, token)
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		cleanupCreatedProject()
@@ -3170,6 +3179,10 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 	return outcome
+}
+
+func (r *RunReconciler) ensureKindBootstrapConfigMap(ctx context.Context) error {
+	return kindbootstrap.EnsureConfigMap(ctx, r.Client, r.sandboxNamespace())
 }
 
 func (r *RunReconciler) buildPendingTaskSandbox(

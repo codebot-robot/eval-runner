@@ -592,6 +592,20 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		return
 	}
 
+	if prebuildRequiresKindCluster(manifestPrebuild) && r.ServicePortalClient != nil {
+		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
+			logger.Error(err, "Failed to ensure kind bootstrap configmap")
+			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
+			updates[prebuildStatus.Name] = prebuildUpdate{
+				phase:       v1alpha1.PrebuildPhaseFailed,
+				finishedAt:  &statusNow,
+				setFinished: true,
+				message:     truncateMessage(fmt.Sprintf("failed to ensure kind bootstrap configmap: %v", err), maxMessageBytes),
+			}
+			return
+		}
+	}
+
 	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken)
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		logger.Error(err, "Failed to create prebuild sandbox", "sandbox", desiredSandbox.Name)

@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -659,6 +660,9 @@ fi
 			Name:  "DOCKER_HOST",
 			Value: DockerInDockerHost,
 		})
+		if cfg.ServicePortalIntercept {
+			taskEnvironmentVariables = append(taskEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+		}
 	}
 	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
 	if imageRegistry != "" {
@@ -806,6 +810,47 @@ fi
 	if cfg.KindCluster {
 		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
+		}
+		if cfg.ServicePortalIntercept {
+			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
+				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+				corev1.VolumeMount{
+					Name:      kindbootstrap.VolumeName,
+					MountPath: kindbootstrap.MountPath,
+					ReadOnly:  true,
+				},
+			)
+			sandbox.Spec.PodTemplate.Spec.Volumes = append(
+				sandbox.Spec.PodTemplate.Spec.Volumes,
+				corev1.Volume{
+					Name: kindbootstrap.VolumeName,
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: kindbootstrap.ConfigMapName,
+							},
+							DefaultMode: ptr.To(int32(0444)),
+							Items: []corev1.KeyToPath{
+								{
+									Key:  kindbootstrap.KindConfigKey,
+									Path: kindbootstrap.KindConfigKey,
+									Mode: ptr.To(int32(0444)),
+								},
+								{
+									Key:  kindbootstrap.ServicePortalCAPolicyKey,
+									Path: kindbootstrap.ServicePortalCAPolicyKey,
+									Mode: ptr.To(int32(0444)),
+								},
+								{
+									Key:  kindbootstrap.TrustServicePortalScriptKey,
+									Path: kindbootstrap.TrustServicePortalScriptKey,
+									Mode: ptr.To(int32(0555)),
+								},
+							},
+						},
+					},
+				},
+			)
 		}
 		sandbox.Spec.PodTemplate.Spec.Containers = append(
 			sandbox.Spec.PodTemplate.Spec.Containers,
