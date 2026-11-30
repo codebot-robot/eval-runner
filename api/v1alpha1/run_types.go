@@ -487,6 +487,72 @@ type ManifestTask struct {
 	// that prepares shared artifacts before this task runs.
 	// +optional
 	Prebuild string `json:"prebuild,omitempty"`
+
+	// TaskSet is the optional name of the ManifestTaskSet this task belongs to.
+	// Populated automatically during normalization for tasks nested under a taskSet.
+	// +optional
+	TaskSet string `json:"taskSet,omitempty"`
+}
+
+// ManifestTaskSet groups tasks that share a common sandbox environment and optional
+// one-time setupCommand / per-task resetCommand.
+type ManifestTaskSet struct {
+	// Name is the unique identifier for this task set (DNS-1123 label).
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// Image is the default container image for tasks in this set.
+	// +optional
+	Image string `json:"image,omitempty"`
+
+	// Workdir is the default working directory for tasks in this set.
+	// +optional
+	Workdir string `json:"workdir,omitempty"`
+
+	// Resources specifies the default declarative resource requirements for the task set's sandbox.
+	// +optional
+	Resources []ManifestResource `json:"resources,omitempty"`
+
+	// Images specifies default manifest images required by tasks in this set.
+	// +optional
+	Images []string `json:"images,omitempty"`
+
+	// Paths specifies default repository-relative path globs for tasks in this set.
+	// +optional
+	Paths []string `json:"paths,omitempty"`
+
+	// Cohort is the default cohort identifier for tasks in this set.
+	// +optional
+	Cohort string `json:"cohort,omitempty"`
+
+	// Prebuild is the default prebuild name (key in Manifest.Prebuilds) for tasks in this set.
+	// +optional
+	Prebuild string `json:"prebuild,omitempty"`
+
+	// SetupCommand is the optional command argv run once per sandbox before executing tasks in this set.
+	// +optional
+	SetupCommand []string `json:"setupCommand,omitempty"`
+
+	// SetupTimeoutSeconds is the optional maximum duration in seconds SetupCommand may run.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=7200
+	// +optional
+	SetupTimeoutSeconds *int `json:"setupTimeoutSeconds,omitempty"`
+
+	// ResetCommand is the optional command argv run between tasks in a reused sandbox to clean or verify state.
+	// +optional
+	ResetCommand []string `json:"resetCommand,omitempty"`
+
+	// ResetTimeoutSeconds is the optional maximum duration in seconds ResetCommand may run.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=7200
+	// +optional
+	ResetTimeoutSeconds *int `json:"resetTimeoutSeconds,omitempty"`
+
+	// Tasks lists the eval tasks belonging to this task set.
+	// Cleared after normalization flattens them into Manifest.Tasks.
+	// +optional
+	Tasks []ManifestTask `json:"tasks,omitempty"`
 }
 
 // ManifestPrebuild describes an optional named prebuild script declared in .evals/list
@@ -569,6 +635,11 @@ type Manifest struct {
 
 	// Tasks lists all discovered eval tasks.
 	Tasks []ManifestTask `json:"tasks"`
+
+	// TaskSets lists optional groups of eval tasks sharing a sandbox environment
+	// and optional setup/reset commands.
+	// +optional
+	TaskSets []ManifestTaskSet `json:"taskSets,omitempty"`
 }
 
 // RunDiscoveryStatus records pointers, counts, and checksum from eval discovery.

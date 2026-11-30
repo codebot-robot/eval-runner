@@ -65,22 +65,81 @@ const (
 	DiscoveryCommand = "mkdir -p /workspace/out && ./.evals/list > /workspace/out/manifest.json"
 )
 
-// ParseManifest unmarshals raw JSON bytes into a Manifest.
+// ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any taskSets.
 func ParseManifest(data []byte) (*v1alpha1.Manifest, error) {
-	var m v1alpha1.Manifest
-	if err := json.Unmarshal(data, &m); err != nil {
+	var manifest v1alpha1.Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
 		return nil, fmt.Errorf("failed to parse manifest JSON: %w", err)
 	}
-	return &m, nil
+	NormalizeManifest(&manifest)
+	return &manifest, nil
+}
+
+// NormalizeManifest applies taskSet defaults to nested tasks and flattens them into
+// manifest.Tasks, clearing each taskSet's nested Tasks slice so repeated calls and
+// JSON round-trips are idempotent. Nested tasks that explicitly specify a conflicting
+// TaskSet name are left un-flattened so ValidateManifest can report the mismatch.
+func NormalizeManifest(manifest *v1alpha1.Manifest) {
+	if manifest == nil || len(manifest.TaskSets) == 0 {
+		return
+	}
+
+	for i := range manifest.TaskSets {
+		taskSet := &manifest.TaskSets[i]
+		if len(taskSet.Tasks) == 0 {
+			continue
+		}
+
+		var remainingTasks []v1alpha1.ManifestTask
+		for _, nestedTask := range taskSet.Tasks {
+			if nestedTask.TaskSet != "" && nestedTask.TaskSet != taskSet.Name {
+				remainingTasks = append(remainingTasks, nestedTask)
+				continue
+			}
+			applyTaskSetDefaults(&nestedTask, *taskSet)
+			manifest.Tasks = append(manifest.Tasks, nestedTask)
+		}
+		taskSet.Tasks = remainingTasks
+	}
+}
+
+func applyTaskSetDefaults(task *v1alpha1.ManifestTask, taskSet v1alpha1.ManifestTaskSet) {
+	if task.Image == "" {
+		task.Image = taskSet.Image
+	}
+	if task.Workdir == "" {
+		task.Workdir = taskSet.Workdir
+	}
+	if task.Cohort == "" {
+		task.Cohort = taskSet.Cohort
+	}
+	if task.Prebuild == "" {
+		task.Prebuild = taskSet.Prebuild
+	}
+	if len(task.Resources) == 0 && len(taskSet.Resources) > 0 {
+		copiedResources := make([]v1alpha1.ManifestResource, len(taskSet.Resources))
+		for i := range taskSet.Resources {
+			taskSet.Resources[i].DeepCopyInto(&copiedResources[i])
+		}
+		task.Resources = copiedResources
+	}
+	if len(task.Images) == 0 && len(taskSet.Images) > 0 {
+		task.Images = slices.Clone(taskSet.Images)
+	}
+	if len(task.Paths) == 0 && len(taskSet.Paths) > 0 {
+		task.Paths = slices.Clone(taskSet.Paths)
+	}
+	task.TaskSet = taskSet.Name
 }
 
 // ValidateManifest validates the discovered manifest:
 // - Manifest must not be nil
 // - Prebuilds (if present) must have valid DNS-1123 label names, non-blank image, non-empty command, timeoutSeconds >= 0, valid paths, and valid resources
-// - tasks must not be empty
-// - tasks must not exceed MaxTasks
+// - TaskSets (if present) must have unique valid DNS-1123 label names, at least one task, valid prebuild/resources/workdir/paths/cohort, valid setup/reset commands and timeouts, and no conflicting nested taskSet names
+// - tasks (across top-level tasks and taskSets) must not be empty and must not exceed MaxTasks
 // - Each task must have a non-empty, unique ID
 // - Each task must have a non-empty Spec that does not start with '-'
+// - Each task's TaskSet (if set) must reference an existing taskSet in Manifest.TaskSets
 // - Each task's Workdir (if set) must be relative and not contain '..'
 // - Each task specifying command requires a non-blank image
 // - Each task specifying sandbox resource requires a non-blank image
@@ -95,7 +154,17 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		return err
 	}
 
+	seenTaskSets, err := validateManifestTaskSets(m.TaskSets, m.Prebuilds)
+	if err != nil {
+		return err
+	}
+
+	NormalizeManifest(m)
+
 	if len(m.Tasks) == 0 {
+		if len(m.TaskSets) > 0 {
+			return fmt.Errorf("taskSet %q contains no tasks", m.TaskSets[0].Name)
+		}
 		return fmt.Errorf("manifest contains no tasks")
 	}
 
@@ -104,6 +173,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 	}
 
 	seenIDs := make(map[string]struct{}, len(m.Tasks))
+	taskCountBySet := make(map[string]int, len(m.TaskSets))
 	for i, task := range m.Tasks {
 		id := strings.TrimSpace(task.ID)
 		if id == "" {
@@ -122,6 +192,13 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			return fmt.Errorf("task %q has invalid spec %q: must not start with '-'", id, task.Spec)
 		}
 
+		if task.TaskSet != "" {
+			if _, exists := seenTaskSets[task.TaskSet]; !exists {
+				return fmt.Errorf("task %q references undefined taskSet %q", id, task.TaskSet)
+			}
+			taskCountBySet[task.TaskSet]++
+		}
+
 		if len(task.Command) > 0 && strings.TrimSpace(task.Image) == "" {
 			return fmt.Errorf("task %q specifies command without image: command requires a non-blank image", id)
 		}
@@ -135,11 +212,8 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			}
 		}
 
-		if task.Workdir != "" {
-			cleanWorkdir := filepath.Clean(task.Workdir)
-			if filepath.IsAbs(task.Workdir) || strings.HasPrefix(cleanWorkdir, "..") || cleanWorkdir == ".." || strings.Contains(task.Workdir, "..") {
-				return fmt.Errorf("task %q has invalid workdir %q: must be relative and not contain '..'", id, task.Workdir)
-			}
+		if err := validateWorkdir(fmt.Sprintf("task %q", id), task.Workdir); err != nil {
+			return err
 		}
 
 		if err := validatePathPatterns(fmt.Sprintf("task %q", id), task.Paths); err != nil {
@@ -154,16 +228,104 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 
 		if task.Cohort == "" {
 			m.Tasks[i].Cohort = v1alpha1.DefaultCohort
-		} else {
-			if len(task.Cohort) > MaxCohortLength {
-				return fmt.Errorf("task %q cohort %q exceeds maximum length (%d)", id, task.Cohort, MaxCohortLength)
-			}
-			if !validCohortRegex.MatchString(task.Cohort) {
-				return fmt.Errorf("task %q has invalid cohort %q: must be label-safe (alphanumeric, '-', '_', or '.', starting and ending with alphanumeric)", id, task.Cohort)
-			}
+		} else if err := validateCohort(fmt.Sprintf("task %q", id), task.Cohort); err != nil {
+			return err
 		}
 	}
 
+	for _, taskSet := range m.TaskSets {
+		if taskCountBySet[taskSet.Name] == 0 {
+			return fmt.Errorf("taskSet %q contains no tasks", taskSet.Name)
+		}
+	}
+
+	return nil
+}
+
+func validateManifestTaskSets(taskSets []v1alpha1.ManifestTaskSet, prebuilds map[string]v1alpha1.ManifestPrebuild) (map[string]struct{}, error) {
+	seenTaskSets := make(map[string]struct{}, len(taskSets))
+	for i, taskSet := range taskSets {
+		if validationErrors := validation.IsDNS1123Label(taskSet.Name); len(validationErrors) > 0 {
+			return nil, fmt.Errorf("taskSet at index %d has invalid name %q: %s", i, taskSet.Name, strings.Join(validationErrors, "; "))
+		}
+		if _, exists := seenTaskSets[taskSet.Name]; exists {
+			return nil, fmt.Errorf("duplicate taskSet name %q at index %d", taskSet.Name, i)
+		}
+		seenTaskSets[taskSet.Name] = struct{}{}
+
+		subject := fmt.Sprintf("taskSet %q", taskSet.Name)
+		if err := validateWorkdir(subject, taskSet.Workdir); err != nil {
+			return nil, err
+		}
+		if err := validatePathPatterns(subject, taskSet.Paths); err != nil {
+			return nil, err
+		}
+		if taskSet.Cohort != "" {
+			if err := validateCohort(subject, taskSet.Cohort); err != nil {
+				return nil, err
+			}
+		}
+		if taskSet.Prebuild != "" {
+			if _, exists := prebuilds[taskSet.Prebuild]; !exists {
+				return nil, fmt.Errorf("taskSet %q references undefined prebuild %q", taskSet.Name, taskSet.Prebuild)
+			}
+		}
+		if err := ValidateTaskSetResources(taskSet); err != nil {
+			return nil, err
+		}
+		if len(taskSet.SetupCommand) > 0 {
+			if strings.TrimSpace(taskSet.SetupCommand[0]) == "" {
+				return nil, fmt.Errorf("taskSet %q has invalid setupCommand: executable must be non-blank", taskSet.Name)
+			}
+			if strings.TrimSpace(taskSet.Image) == "" {
+				return nil, fmt.Errorf("taskSet %q specifies setupCommand without image: setupCommand requires a non-blank image", taskSet.Name)
+			}
+		}
+		if taskSet.SetupTimeoutSeconds != nil {
+			if *taskSet.SetupTimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *taskSet.SetupTimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
+				return nil, fmt.Errorf("taskSet %q has invalid setupTimeoutSeconds %d: must be between %d and %d", taskSet.Name, *taskSet.SetupTimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+			}
+		}
+		if len(taskSet.ResetCommand) > 0 {
+			if strings.TrimSpace(taskSet.ResetCommand[0]) == "" {
+				return nil, fmt.Errorf("taskSet %q has invalid resetCommand: executable must be non-blank", taskSet.Name)
+			}
+			if strings.TrimSpace(taskSet.Image) == "" {
+				return nil, fmt.Errorf("taskSet %q specifies resetCommand without image: resetCommand requires a non-blank image", taskSet.Name)
+			}
+		}
+		if taskSet.ResetTimeoutSeconds != nil {
+			if *taskSet.ResetTimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *taskSet.ResetTimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
+				return nil, fmt.Errorf("taskSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", taskSet.Name, *taskSet.ResetTimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+			}
+		}
+		for _, nestedTask := range taskSet.Tasks {
+			if nestedTask.TaskSet != "" && nestedTask.TaskSet != taskSet.Name {
+				return nil, fmt.Errorf("task %q in taskSet %q has mismatched taskSet %q", nestedTask.ID, taskSet.Name, nestedTask.TaskSet)
+			}
+		}
+	}
+	return seenTaskSets, nil
+}
+
+func validateWorkdir(subject string, workdir string) error {
+	if workdir == "" {
+		return nil
+	}
+	cleanWorkdir := filepath.Clean(workdir)
+	if filepath.IsAbs(workdir) || strings.HasPrefix(cleanWorkdir, "..") || cleanWorkdir == ".." || strings.Contains(workdir, "..") {
+		return fmt.Errorf("%s has invalid workdir %q: must be relative and not contain '..'", subject, workdir)
+	}
+	return nil
+}
+
+func validateCohort(subject string, cohort string) error {
+	if len(cohort) > MaxCohortLength {
+		return fmt.Errorf("%s cohort %q exceeds maximum length (%d)", subject, cohort, MaxCohortLength)
+	}
+	if !validCohortRegex.MatchString(cohort) {
+		return fmt.Errorf("%s has invalid cohort %q: must be label-safe (alphanumeric, '-', '_', or '.', starting and ending with alphanumeric)", subject, cohort)
+	}
 	return nil
 }
 
@@ -224,6 +386,12 @@ func ValidateTaskResources(task v1alpha1.ManifestTask) error {
 // using the same resource validation rules as ValidateTaskResources.
 func ValidatePrebuildResources(prebuildName string, prebuild v1alpha1.ManifestPrebuild) error {
 	return validateManifestResources(fmt.Sprintf("prebuild %q", prebuildName), prebuild.Resources)
+}
+
+// ValidateTaskSetResources validates declarative resource requirements for a task set
+// using the same resource validation rules as ValidateTaskResources.
+func ValidateTaskSetResources(taskSet v1alpha1.ManifestTaskSet) error {
+	return validateManifestResources(fmt.Sprintf("taskSet %q", taskSet.Name), taskSet.Resources)
 }
 
 func validateManifestResources(subject string, resources []v1alpha1.ManifestResource) error {
