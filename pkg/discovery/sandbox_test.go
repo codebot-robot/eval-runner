@@ -1994,6 +1994,114 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 	}
 }
 
+func TestBuildTaskSetSandbox(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "my-taskset-run",
+			Namespace: "eval-runner",
+			UID:       "uid-taskset-1",
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/example/repo.git",
+				Commit: "abcdef1234567890",
+			},
+		},
+	}
+
+	taskSet := v1alpha1.ManifestTaskSet{
+		Name:  "kind-suite",
+		Image: "suite-runner:v2",
+		Resources: []v1alpha1.ManifestResource{
+			{
+				Type: v1alpha1.ResourceTypeSandbox,
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("2"),
+					corev1.ResourceMemory: resource.MustParse("4Gi"),
+				},
+			},
+			{
+				Type: v1alpha1.ResourceTypeKindCluster,
+				Limits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("6"),
+					corev1.ResourceMemory: resource.MustParse("12Gi"),
+				},
+			},
+		},
+	}
+
+	sandbox := BuildTaskSetSandbox(run, taskSet.Name, "1", TaskSandboxConfig{
+		Namespace:              "eval-runner-sandbox",
+		ControllerInstance:     "controller-1",
+		Image:                  taskSet.Image,
+		AuthTokenDigest:        AuthTokenDigest("secret-token"),
+		CloneRepo:              true,
+		KindCluster:            true,
+		KindClusterLimits:      TaskSetKindClusterResourceLimits(taskSet),
+		Limits:                 TaskSetResourceLimits(taskSet),
+		ServicePortalIntercept: true,
+		ImageRegistry:          "registry.service-portal.local",
+	})
+
+	if sandbox.Name != TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1") {
+		t.Errorf("sandbox.Name = %q, want %q", sandbox.Name, TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1"))
+	}
+	if len(sandbox.Name) > 63 {
+		t.Errorf("sandbox.Name exceeds 63 chars: %q", sandbox.Name)
+	}
+	if sandbox.Labels[LabelRole] != RoleTaskSet {
+		t.Errorf("LabelRole = %q, want %q", sandbox.Labels[LabelRole], RoleTaskSet)
+	}
+	if sandbox.Labels[LabelServicePortalIntercept] != "true" {
+		t.Errorf("LabelServicePortalIntercept = %q, want true", sandbox.Labels[LabelServicePortalIntercept])
+	}
+	if sandbox.Annotations[AnnotationTaskSetName] != "kind-suite" {
+		t.Errorf("AnnotationTaskSetName = %q, want kind-suite", sandbox.Annotations[AnnotationTaskSetName])
+	}
+	if sandbox.Annotations[AnnotationTaskSetSandboxID] != "1" {
+		t.Errorf("AnnotationTaskSetSandboxID = %q, want 1", sandbox.Annotations[AnnotationTaskSetSandboxID])
+	}
+	if sandbox.Annotations[AnnotationControllerInstance] != "controller-1" {
+		t.Errorf("AnnotationControllerInstance = %q, want controller-1", sandbox.Annotations[AnnotationControllerInstance])
+	}
+
+	podSpec := sandbox.Spec.PodTemplate.Spec
+	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != DockerInDockerContainerName {
+		t.Fatalf("expected agent and dind containers, got %d containers", len(podSpec.Containers))
+	}
+	if podSpec.Containers[0].Image != "suite-runner:v2" {
+		t.Errorf("agent image = %q, want suite-runner:v2", podSpec.Containers[0].Image)
+	}
+	if gotCPU := podSpec.Containers[0].Resources.Limits[corev1.ResourceCPU]; gotCPU.String() != "2" {
+		t.Errorf("agent CPU limit = %q, want 2", gotCPU.String())
+	}
+	if gotDindCPU := podSpec.Containers[1].Resources.Limits[corev1.ResourceCPU]; gotDindCPU.String() != "6" {
+		t.Errorf("dind CPU limit = %q, want 6", gotDindCPU.String())
+	}
+	foundRegistryEnv := false
+	for _, envVar := range podSpec.Containers[0].Env {
+		if envVar.Name == EvalImageRegistryEnvironmentVariable && envVar.Value == "registry.service-portal.local" {
+			foundRegistryEnv = true
+		}
+	}
+	if !foundRegistryEnv {
+		t.Errorf("expected %s=registry.service-portal.local in container env", EvalImageRegistryEnvironmentVariable)
+	}
+
+	if TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1") == TaskSetSandboxNameForRun(run.Name, taskSet.Name, "2") {
+		t.Errorf("expected distinct sandbox names for different sandboxIDs")
+	}
+
+	longRunName := strings.Repeat("a", 55)
+	longTaskSetName := strings.Repeat("b", 55)
+	if name := TaskSetSandboxNameForRun(longRunName, longTaskSetName, "42"); len(name) > 63 {
+		t.Errorf("long TaskSetSandboxNameForRun exceeds 63 chars: len=%d (%q)", len(name), name)
+	}
+	if secretName := TaskSetAuthSecretNameForRun(longRunName, longTaskSetName, "42"); len(secretName) > 63 {
+		t.Errorf("long TaskSetAuthSecretNameForRun exceeds 63 chars: len=%d (%q)", len(secretName), secretName)
+	}
+}
+
 func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
