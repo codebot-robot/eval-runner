@@ -288,6 +288,7 @@ mutatingadmissionpolicybindings                             admissionregistratio
 
 			dockerLogPath := filepath.Join(runDir, "docker.log")
 			kindLogPath := filepath.Join(runDir, "kind.log")
+			kubectlLogPath := filepath.Join(runDir, "kubectl.log")
 			appliedManifestPath := filepath.Join(runDir, "applied.yaml")
 
 			fakeKind := fmt.Sprintf(`#!/bin/sh
@@ -311,14 +312,15 @@ echo "$*" >> %s
 				t.Fatalf("write api resources fixture: %v", err)
 			}
 			fakeKubectl := fmt.Sprintf(`#!/bin/sh
-if [ "$1" = "api-resources" ]; then
+echo "$*" >> %s
+if [ "$1" = "--context" ] && [ "$3" = "api-resources" ]; then
   cat %s
-elif [ "$1" = "apply" ]; then
+elif [ "$1" = "--context" ] && [ "$3" = "apply" ]; then
   cat > %s
 else
   exit 1
 fi
-`, apiResourcesFile, appliedManifestPath)
+`, kubectlLogPath, apiResourcesFile, appliedManifestPath)
 			if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
 				t.Fatalf("write fake kubectl: %v", err)
 			}
@@ -361,6 +363,18 @@ fi
 				}
 			}
 
+			kubectlLogBytes, err := os.ReadFile(kubectlLogPath)
+			if err != nil {
+				t.Fatalf("read kubectl log: %v", err)
+			}
+			kubectlLines := strings.Split(strings.TrimSpace(string(kubectlLogBytes)), "\n")
+			wantContext := "kind-" + testCase.expectedCluster
+			wantAPIResourcesCall := "--context " + wantContext + " api-resources --api-group=admissionregistration.k8s.io --no-headers"
+			wantApplyCall := "--context " + wantContext + " apply -f -"
+			if len(kubectlLines) != 2 || kubectlLines[0] != wantAPIResourcesCall || kubectlLines[1] != wantApplyCall {
+				t.Errorf("kubectl invocations = %q, want [%q %q]", kubectlLines, wantAPIResourcesCall, wantApplyCall)
+			}
+
 			appliedBytes, err := os.ReadFile(appliedManifestPath)
 			if err != nil {
 				t.Fatalf("read applied manifest: %v", err)
@@ -372,6 +386,138 @@ fi
 			}
 		})
 	}
+
+	t.Run("retries kubectl api-resources after containerd restart blip", func(t *testing.T) {
+		runDir := t.TempDir()
+		binDir := filepath.Join(runDir, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir bin: %v", err)
+		}
+
+		caCertificatePath := filepath.Join(runDir, "tls.crt")
+		if err := os.WriteFile(caCertificatePath, []byte("FAKE-CA-CERT"), 0o644); err != nil {
+			t.Fatalf("write CA cert: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "kind"), []byte("#!/bin/sh\necho blip-cluster-control-plane\n"), 0o755); err != nil {
+			t.Fatalf("write fake kind: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("write fake docker: %v", err)
+		}
+
+		attemptFile := filepath.Join(runDir, "attempts.txt")
+		kubectlLogPath := filepath.Join(runDir, "kubectl.log")
+		appliedManifestPath := filepath.Join(runDir, "applied.yaml")
+		fakeKubectl := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %s
+if [ "$1" = "--context" ] && [ "$3" = "api-resources" ]; then
+  count=0
+  if [ -f %s ]; then
+    count="$(cat %s)"
+  fi
+  count=$((count + 1))
+  echo "$count" > %s
+  if [ "$count" -lt 3 ]; then
+    echo "The connection to the server 127.0.0.1:6443 was refused" >&2
+    exit 1
+  fi
+  echo 'mutatingadmissionpolicies admissionregistration.k8s.io/v1beta1 false MutatingAdmissionPolicy'
+elif [ "$1" = "--context" ] && [ "$3" = "apply" ]; then
+  cat > %s
+else
+  exit 1
+fi
+`, kubectlLogPath, attemptFile, attemptFile, attemptFile, appliedManifestPath)
+		if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
+			t.Fatalf("write fake kubectl: %v", err)
+		}
+
+		command := exec.Command("sh", scriptPath, "blip-cluster")
+		command.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"EVAL_SERVICE_PORTAL_CA_CERT=" + caCertificatePath,
+			"EVAL_KIND_CA_POLICY=" + policyPath,
+			"EVAL_KIND_RETRY_DELAY_SECONDS=0",
+		}
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected script to succeed after transient kubectl failures, got %v: %s", err, output)
+		}
+
+		kubectlLogBytes, err := os.ReadFile(kubectlLogPath)
+		if err != nil {
+			t.Fatalf("read kubectl log: %v", err)
+		}
+		kubectlLines := strings.Split(strings.TrimSpace(string(kubectlLogBytes)), "\n")
+		if len(kubectlLines) != 4 {
+			t.Fatalf("expected 4 kubectl calls (3 api-resources + 1 apply), got %d: %q", len(kubectlLines), kubectlLines)
+		}
+		wantApplyCall := "--context kind-blip-cluster apply -f -"
+		if kubectlLines[3] != wantApplyCall {
+			t.Errorf("final kubectl call = %q, want %q", kubectlLines[3], wantApplyCall)
+		}
+
+		appliedBytes, err := os.ReadFile(appliedManifestPath)
+		if err != nil {
+			t.Fatalf("read applied manifest: %v", err)
+		}
+		if count := strings.Count(string(appliedBytes), "apiVersion: admissionregistration.k8s.io/v1beta1"); count != 2 {
+			t.Errorf("applied manifest missing rewritten v1beta1 apiVersion: %s", string(appliedBytes))
+		}
+	})
+
+	t.Run("fails cleanly after exhausting kubectl api-resources retries", func(t *testing.T) {
+		runDir := t.TempDir()
+		binDir := filepath.Join(runDir, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir bin: %v", err)
+		}
+
+		caCertificatePath := filepath.Join(runDir, "tls.crt")
+		if err := os.WriteFile(caCertificatePath, []byte("FAKE-CA-CERT"), 0o644); err != nil {
+			t.Fatalf("write CA cert: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "kind"), []byte("#!/bin/sh\necho kind-control-plane\n"), 0o755); err != nil {
+			t.Fatalf("write fake kind: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "docker"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatalf("write fake docker: %v", err)
+		}
+
+		kubectlLogPath := filepath.Join(runDir, "kubectl.log")
+		fakeKubectl := fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %s
+echo "connection refused" >&2
+exit 1
+`, kubectlLogPath)
+		if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
+			t.Fatalf("write fake kubectl: %v", err)
+		}
+
+		command := exec.Command("sh", scriptPath)
+		command.Env = []string{
+			"PATH=" + binDir + ":/usr/bin:/bin",
+			"EVAL_SERVICE_PORTAL_CA_CERT=" + caCertificatePath,
+			"EVAL_KIND_CA_POLICY=" + policyPath,
+			"EVAL_KIND_RETRY_DELAY_SECONDS=0",
+		}
+		output, err := command.CombinedOutput()
+		if err == nil {
+			t.Fatalf("expected error after exhausting retries, got exit 0: %s", output)
+		}
+		if !strings.Contains(string(output), "after 15 attempts") {
+			t.Errorf("expected retry exhaustion message, got: %s", output)
+		}
+
+		kubectlLogBytes, err := os.ReadFile(kubectlLogPath)
+		if err != nil {
+			t.Fatalf("read kubectl log: %v", err)
+		}
+		kubectlLines := strings.Split(strings.TrimSpace(string(kubectlLogBytes)), "\n")
+		if len(kubectlLines) != 15 {
+			t.Errorf("expected 15 kubectl api-resources attempts, got %d", len(kubectlLines))
+		}
+	})
 
 	t.Run("fails cleanly when MutatingAdmissionPolicy API is not served", func(t *testing.T) {
 		runDir := t.TempDir()
@@ -397,7 +543,7 @@ exit 0
 			t.Fatalf("write fake docker: %v", err)
 		}
 		fakeKubectl := `#!/bin/sh
-if [ "$1" = "api-resources" ]; then
+if [ "$1" = "--context" ] && [ "$3" = "api-resources" ]; then
   echo 'mutatingwebhookconfigurations admissionregistration.k8s.io/v1 false MutatingWebhookConfiguration'
 fi
 `

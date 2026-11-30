@@ -229,7 +229,22 @@ for node in $nodes; do
   docker exec "$node" sh -c "chmod 0644 /usr/local/share/ca-certificates/service-portal.crt && update-ca-certificates && systemctl restart containerd"
 done
 
-api_resources="$(kubectl api-resources --api-group=admissionregistration.k8s.io --no-headers)"
+kubectl_context="kind-${cluster_name}"
+retry_delay_seconds="${EVAL_KIND_RETRY_DELAY_SECONDS:-2}"
+api_resources=""
+attempt=1
+while [ "$attempt" -le 15 ]; do
+  if api_resources="$(kubectl --context "$kubectl_context" api-resources --api-group=admissionregistration.k8s.io --no-headers)"; then
+    break
+  fi
+  if [ "$attempt" -eq 15 ]; then
+    echo "failed to query admissionregistration.k8s.io API resources on context '$kubectl_context' after 15 attempts" >&2
+    exit 1
+  fi
+  attempt=$((attempt + 1))
+  sleep "$retry_delay_seconds"
+done
+
 policy_api_version=""
 while IFS= read -r line; do
   case "$line" in
@@ -257,7 +272,7 @@ if [ -z "$policy_api_version" ]; then
   exit 1
 fi
 
-sed "s|admissionregistration.k8s.io/v1alpha1|${policy_api_version}|g" "$policy_file" | kubectl apply -f -
+sed "s|admissionregistration.k8s.io/v1alpha1|${policy_api_version}|g" "$policy_file" | kubectl --context "$kubectl_context" apply -f -
 `
 
 // KindConfigYAML returns the kind.x-k8s.io/v1alpha4 Cluster configuration
