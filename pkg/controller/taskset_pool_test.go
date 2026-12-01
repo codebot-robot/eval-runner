@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -32,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -2580,4 +2582,348 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
 		}
 	})
+}
+
+func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
+	t.Run("persists Booting sandboxes in Run.Status.TaskSetPools before creating Sandbox CRs", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "write-ahead-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "write-ahead-set",
+				},
+				{
+					ID:        "task-2",
+					Spec:      "eval.py@2",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-2"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "write-ahead-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-write-ahead", Namespace: "eval-runner", UID: "uid-write-ahead"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		}
+		runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+		var createdSandboxNames []string
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.CreateOption) error {
+					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet {
+						var persistedRun v1alpha1.Run
+						if err := underlyingClient.Get(ctx, runKey, &persistedRun); err != nil {
+							t.Fatalf("get persisted run before sandbox create: %v", err)
+						}
+						if len(persistedRun.Status.TaskSetPools) != 1 || len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 2 {
+							t.Errorf("expected both Booting sandboxes persisted in Run.Status.TaskSetPools before creating %q, got %+v",
+								sandbox.Name, persistedRun.Status.TaskSetPools)
+						}
+						found := false
+						for _, poolStatus := range persistedRun.Status.TaskSetPools {
+							for _, sandboxStatus := range poolStatus.Sandboxes {
+								if sandboxStatus.SandboxName == sandbox.Name && sandboxStatus.State == v1alpha1.TaskSetSandboxStateBooting {
+									found = true
+								}
+							}
+						}
+						if !found {
+							t.Errorf("sandbox %q not persisted as Booting in Run.Status.TaskSetPools before Create", sandbox.Name)
+						}
+						createdSandboxNames = append(createdSandboxNames, sandbox.Name)
+					}
+					return underlyingClient.Create(ctx, object, options...)
+				},
+			}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-write-ahead",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    &sandboxclient.FakeClient{},
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 2},
+		}
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if len(createdSandboxNames) != 2 {
+			t.Fatalf("created %d taskSet sandboxes, want 2", len(createdSandboxNames))
+		}
+	})
+
+	t.Run("rolls back reserved sandboxes and records setup failure when Sandbox creation fails", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "rollback-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "rollback-set",
+				},
+				{
+					ID:        "task-2",
+					Spec:      "eval.py@2",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-2"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "rollback-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-rollback", Namespace: "eval-runner", UID: "uid-rollback"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		}
+		runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+		createAttempts := 0
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.CreateOption) error {
+					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet {
+						createAttempts++
+						var persistedRun v1alpha1.Run
+						if err := underlyingClient.Get(ctx, runKey, &persistedRun); err != nil {
+							t.Fatalf("get persisted run before failed sandbox create: %v", err)
+						}
+						if len(persistedRun.Status.TaskSetPools) != 1 || len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 2 {
+							t.Errorf("expected 2 reserved sandboxes persisted before create failure, got %+v", persistedRun.Status.TaskSetPools)
+						}
+						return errors.New("injected sandbox create error")
+					}
+					return underlyingClient.Create(ctx, object, options...)
+				},
+			}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-rollback",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    &sandboxclient.FakeClient{},
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 2},
+		}
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		if createAttempts != 1 {
+			t.Errorf("sandbox create attempts = %d, want 1 (stop creating remaining sandboxes for failed taskSet)", createAttempts)
+		}
+		if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
+			t.Errorf("expected 0 RoleTaskSet sandboxes in cluster, got %d", len(remaining))
+		}
+
+		var updatedRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), runKey, &updatedRun); err != nil {
+			t.Fatalf("get updated run: %v", err)
+		}
+		if len(updatedRun.Status.TaskSetPools) != 1 {
+			t.Fatalf("expected 1 taskSetPool status entry, got %+v", updatedRun.Status.TaskSetPools)
+		}
+		poolStatus := updatedRun.Status.TaskSetPools[0]
+		if len(poolStatus.Sandboxes) != 0 {
+			t.Errorf("expected failed reserved sandboxes rolled back from pool, got %+v", poolStatus.Sandboxes)
+		}
+		if poolStatus.ConsecutiveSetupFailures != 1 {
+			t.Errorf("ConsecutiveSetupFailures = %d, want 1", poolStatus.ConsecutiveSetupFailures)
+		}
+		if !strings.Contains(poolStatus.LastSetupFailureMessage, "failed to create taskSet sandbox") {
+			t.Errorf("LastSetupFailureMessage = %q, want substring %q", poolStatus.LastSetupFailureMessage, "failed to create taskSet sandbox")
+		}
+
+		for _, sandboxID := range []string{"1", "2"} {
+			var authSecret corev1.Secret
+			err := kubeClient.Get(t.Context(), types.NamespacedName{
+				Namespace: run.Namespace,
+				Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "rollback-set", sandboxID),
+			}, &authSecret)
+			if err == nil {
+				t.Errorf("expected reserved auth secret for sandbox %s cleaned up on rollback", sandboxID)
+			}
+		}
+	})
+}
+
+func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{
+			"build-stack": {
+				Image:   "builder:v1",
+				Command: []string{"./build.sh"},
+			},
+		},
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "grace-set",
+				Image:        "suite-runner:v1",
+				Prebuild:     "build-stack",
+				Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				SetupCommand: []string{"./setup.sh"},
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "task-1",
+				Spec:      "eval.py@1",
+				Image:     "suite-runner:v1",
+				Prebuild:  "build-stack",
+				Command:   []string{"./run.sh", "task-1"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "grace-set",
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-orphan-grace", Namespace: "eval-runner", UID: "uid-orphan-grace"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Prebuilds: []v1alpha1.PrebuildStatus{
+				{Name: "build-stack", Phase: v1alpha1.PrebuildPhaseRunning},
+			},
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			},
+		},
+	}
+
+	prebuildSandbox := discovery.BuildPrebuildSandbox(run, "build-stack", discovery.TaskSandboxConfig{
+		Namespace:          "eval-runner-sandbox",
+		ControllerInstance: "controller-instance-1",
+		Image:              "builder:v1",
+		AuthTokenDigest:    discovery.AuthTokenDigest("prebuild-token"),
+		ServerCertSecret:   "sb-tls-prebuild",
+		CAConfigMap:        "sandbox-ca",
+	})
+
+	// Untracked RoleTaskSet sandbox created 10 seconds ago (within the 30s taskGracePeriod).
+	untrackedSandbox := discovery.BuildTaskSetSandbox(run, "grace-set", "7", discovery.TaskSandboxConfig{
+		Namespace:          "eval-runner-sandbox",
+		ControllerInstance: "controller-instance-1",
+		Image:              "suite-runner:v1",
+		AuthTokenDigest:    discovery.AuthTokenDigest("orphan-token"),
+		ServerCertSecret:   "sb-tls-orphan",
+		CAConfigMap:        "sandbox-ca",
+	})
+	untrackedSandbox.CreationTimestamp = metav1.NewTime(now.Add(-10 * time.Second))
+
+	orphanAuthSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "grace-set", "7"),
+			Namespace: run.Namespace,
+		},
+		Data: map[string][]byte{"token": []byte("orphan-token")},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(run, prebuildSandbox, untrackedSandbox, orphanAuthSecret).
+		WithStatusSubresource(run).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-instance-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    &sandboxclient.FakeClient{},
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config:           ClusterConfig{MaxParallelTasks: 1, TaskGracePeriod: 30 * time.Second},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Turn 1: sandbox age is 10s (< 30s grace period) -> must NOT be deleted.
+	turn1Result, err := reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if !turn1Result.Requeue && turn1Result.RequeueAfter <= 0 {
+		t.Errorf("turn 1: expected requeue while waiting for untracked sandbox grace period, got %+v", turn1Result)
+	}
+	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 1 || remaining[0].Name != untrackedSandbox.Name {
+		t.Fatalf("turn 1: expected untracked sandbox preserved within grace period, got %+v", remaining)
+	}
+
+	// Turn 2: advance 15s (age = 25s < 30s) -> still must NOT be deleted.
+	now = now.Add(15 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 1 || remaining[0].Name != untrackedSandbox.Name {
+		t.Fatalf("turn 2: expected untracked sandbox still preserved at 25s age, got %+v", remaining)
+	}
+
+	// Turn 3: advance 5s (age = 30s >= 30s) -> genuine orphan MUST be deleted and auth secret cleaned up.
+	now = now.Add(5 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
+		t.Fatalf("turn 3: expected untracked orphan deleted after grace period, got %+v", remaining)
+	}
+
+	var remainingSecrets corev1.SecretList
+	if err := kubeClient.List(t.Context(), &remainingSecrets, client.InNamespace(run.Namespace)); err != nil {
+		t.Fatalf("list secrets: %v", err)
+	}
+	if len(remainingSecrets.Items) != 0 {
+		t.Errorf("turn 3: expected orphan auth secret deleted, got %d secrets", len(remainingSecrets.Items))
+	}
 }
