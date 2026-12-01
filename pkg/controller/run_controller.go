@@ -79,14 +79,6 @@ const (
 	// DefaultDiscoveryDeadline is the default overall deadline for discovery to complete.
 	DefaultDiscoveryDeadline = 10 * time.Minute
 
-	// maxReadYourWritesWait caps how long Reconcile waits for the informer cache to
-	// observe a ResourceVersion written by this controller before proceeding anyway.
-	maxReadYourWritesWait = 5 * time.Second
-
-	// readYourWritesRequeueDelay is the short requeue delay while waiting for the
-	// informer cache to catch up to a recently written Run ResourceVersion.
-	readYourWritesRequeueDelay = 50 * time.Millisecond
-
 	// DefaultDiscoveryStepTimeout is the maximum duration for a single discovery Execute call.
 	DefaultDiscoveryStepTimeout = 60 * time.Second
 
@@ -328,18 +320,10 @@ type RunReconciler struct {
 	branchReportMu    sync.Mutex
 	branchReportLocks map[string]*sync.Mutex
 
-	minRunResourceVersionsMu sync.Mutex
-	minRunResourceVersions   map[types.NamespacedName]minResourceVersionEntry
-
 	mu     sync.RWMutex
 	tokens map[string]string // key: namespace/sandboxName -> bearer token
 
 	cfgMu sync.RWMutex
-}
-
-type minResourceVersionEntry struct {
-	resourceVersion string
-	recordedAt      time.Time
 }
 
 // NewProcessInstanceID generates a unique identifier for the current controller process instance.
@@ -1152,7 +1136,6 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	var run v1alpha1.Run
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.clearMinRunResourceVersion(req.NamespacedName)
 			// Run was deleted. Clean up any leftover sandbox matching this Run.
 			if err := r.deleteSandboxIfMatching(ctx, sandboxKey, req.Namespace, req.Name); err != nil {
 				return ctrl.Result{}, err
@@ -1162,17 +1145,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 
-	if waiting, expectedResourceVersion := r.shouldWaitForRunCacheCatchUp(req.NamespacedName, run.ResourceVersion); waiting {
-		logger.V(1).Info("Waiting for Run informer cache to catch up to written ResourceVersion",
-			"cachedResourceVersion", run.ResourceVersion,
-			"expectedResourceVersion", expectedResourceVersion)
-		return ctrl.Result{RequeueAfter: readYourWritesRequeueDelay}, nil
-	}
-
 	// Deletion lifecycle: Run is marked for deletion. Clean up all sandboxes and remove finalizer.
 	if !run.DeletionTimestamp.IsZero() {
 		r.clearDiscoveryTracker(req.NamespacedName)
-		r.clearMinRunResourceVersion(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if controllerutil.ContainsFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox) {
 			logger.Info("Run is being deleted; cleaning up sandboxes", "run", run.Name)
@@ -1196,7 +1171,6 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		(run.Status.Phase == v1alpha1.RunPhaseDiscovered && run.Spec.Model == "")
 
 	if isTerminal {
-		r.clearMinRunResourceVersion(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
@@ -5618,80 +5592,15 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 	return nil
 }
 
-func (r *RunReconciler) recordMinRunResourceVersion(key types.NamespacedName, resourceVersion string) {
-	if resourceVersion == "" {
-		return
-	}
-	r.minRunResourceVersionsMu.Lock()
-	defer r.minRunResourceVersionsMu.Unlock()
-	if r.minRunResourceVersions == nil {
-		r.minRunResourceVersions = make(map[types.NamespacedName]minResourceVersionEntry)
-	}
-	if existing, ok := r.minRunResourceVersions[key]; ok {
-		existingNumeric, existingErr := strconv.ParseUint(existing.resourceVersion, 10, 64)
-		incomingNumeric, incomingErr := strconv.ParseUint(resourceVersion, 10, 64)
-		if existingErr == nil && incomingErr == nil && incomingNumeric <= existingNumeric {
-			return
-		}
-	}
-	r.minRunResourceVersions[key] = minResourceVersionEntry{
-		resourceVersion: resourceVersion,
-		recordedAt:      r.now(),
-	}
-}
-
-func (r *RunReconciler) clearMinRunResourceVersion(key types.NamespacedName) {
-	r.minRunResourceVersionsMu.Lock()
-	defer r.minRunResourceVersionsMu.Unlock()
-	delete(r.minRunResourceVersions, key)
-}
-
-func resourceVersionAtLeast(cachedResourceVersion string, minimumResourceVersion string) bool {
-	cachedNumeric, cachedErr := strconv.ParseUint(cachedResourceVersion, 10, 64)
-	minimumNumeric, minimumErr := strconv.ParseUint(minimumResourceVersion, 10, 64)
-	if cachedErr == nil && minimumErr == nil {
-		return cachedNumeric >= minimumNumeric
-	}
-	return cachedResourceVersion == minimumResourceVersion
-}
-
-func (r *RunReconciler) shouldWaitForRunCacheCatchUp(key types.NamespacedName, cachedResourceVersion string) (bool, string) {
-	r.minRunResourceVersionsMu.Lock()
-	defer r.minRunResourceVersionsMu.Unlock()
-	entry, ok := r.minRunResourceVersions[key]
-	if !ok {
-		return false, ""
-	}
-	if resourceVersionAtLeast(cachedResourceVersion, entry.resourceVersion) {
-		delete(r.minRunResourceVersions, key)
-		return false, ""
-	}
-	if r.now().Sub(entry.recordedAt) >= maxReadYourWritesWait {
-		delete(r.minRunResourceVersions, key)
-		return false, ""
-	}
-	return true, entry.resourceVersion
-}
-
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
-	var updatedResourceVersion string
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
 		if err := r.Get(ctx, key, &latest); err != nil {
 			return err
 		}
 		mutate(&latest.Status, latest.Generation)
-		if err := r.Status().Update(ctx, &latest); err != nil {
-			return err
-		}
-		updatedResourceVersion = latest.ResourceVersion
-		return nil
+		return r.Status().Update(ctx, &latest)
 	})
-	if err != nil {
-		return err
-	}
-	r.recordMinRunResourceVersion(key, updatedResourceVersion)
-	return nil
 }
 
 func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, message string) (ctrl.Result, error) {
