@@ -393,6 +393,20 @@ func (pool *taskSetPool) bootingOrSettingUpCount() int {
 	return count
 }
 
+func (pool *taskSetPool) hasLiveSandbox() bool {
+	for _, sandbox := range pool.sandboxes {
+		switch sandbox.state {
+		case v1alpha1.TaskSetSandboxStateBooting,
+			v1alpha1.TaskSetSandboxStateSettingUp,
+			v1alpha1.TaskSetSandboxStateIdle,
+			v1alpha1.TaskSetSandboxStateBusy,
+			v1alpha1.TaskSetSandboxStateResetting:
+			return true
+		}
+	}
+	return false
+}
+
 func (pool *taskSetPool) sortedSandboxIDs() []string {
 	ids := make([]string, 0, len(pool.sandboxes))
 	for sandboxID := range pool.sandboxes {
@@ -1776,7 +1790,7 @@ func (r *RunReconciler) failExhaustedTaskSets(
 
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		pool := runPools.pools[taskSetName]
-		if int(pool.consecutiveSetupFailures) < maxSetupFailures {
+		if int(pool.consecutiveSetupFailures) < maxSetupFailures || pool.hasLiveSandbox() {
 			continue
 		}
 		failureMessage := fmt.Sprintf("taskSet %q setup failed after %d attempts", taskSetName, pool.consecutiveSetupFailures)
@@ -1794,12 +1808,9 @@ func (r *RunReconciler) failExhaustedTaskSets(
 			}
 		}
 
-		// Drain any non-busy sandboxes in this exhausted pool.
+		// Drain any remaining unhealthy or deleting sandboxes in this exhausted pool.
 		for _, sandboxID := range pool.sortedSandboxIDs() {
 			warm := pool.sandboxes[sandboxID]
-			if warm.state == v1alpha1.TaskSetSandboxStateBusy {
-				continue
-			}
 			var kubernetesSandbox *sandboxv1beta1.Sandbox
 			if listed, ok := sandboxesByName[warm.sandboxName]; ok {
 				copied := listed
