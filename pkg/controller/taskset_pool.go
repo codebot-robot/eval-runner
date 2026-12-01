@@ -833,6 +833,11 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 		_, isTracked := trackedNames[sandbox.Name]
 		if !isTracked {
 			taskSetName := sandbox.Annotations[discovery.AnnotationTaskSetName]
+			// Even though bootTaskSetSandboxes persists Booting entries into Run.Status.TaskSetPools
+			// before creating the Sandbox CR, Run and Sandbox have separate informer caches. The Sandbox
+			// informer can observe a newly created sandbox before the Run informer catches up to the
+			// status write, so defer orphan deletion during gracePeriod to avoid deleting a live sandbox
+			// against a stale cached Run.
 			if !sandbox.CreationTimestamp.IsZero() {
 				sandboxAge := now.Sub(sandbox.CreationTimestamp.Time)
 				if sandboxAge < gracePeriod {
