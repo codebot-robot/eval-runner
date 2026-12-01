@@ -5595,7 +5595,7 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
-		if err := r.Get(ctx, key, &latest); err != nil {
+		if err := r.uncachedReader().Get(ctx, key, &latest); err != nil {
 			return err
 		}
 		mutate(&latest.Status, latest.Generation)

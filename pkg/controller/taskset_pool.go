@@ -787,6 +787,16 @@ func warmSandboxPodFailureReason(sandbox *sandboxv1beta1.Sandbox, pod *corev1.Po
 	return ""
 }
 
+func collectTrackedTaskSetSandboxNames(runPools *runTaskSetPools) map[string]struct{} {
+	trackedNames := make(map[string]struct{})
+	for _, pool := range runPools.pools {
+		for _, warm := range pool.sandboxes {
+			trackedNames[warm.sandboxName] = struct{}{}
+		}
+	}
+	return trackedNames
+}
+
 func (r *RunReconciler) reconcileExistingTaskSetPools(
 	ctx context.Context,
 	req ctrl.Request,
@@ -803,7 +813,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 
 	// 1. List existing RoleTaskSet sandboxes in the sandbox namespace.
 	// Adopt tracked sandboxes from run.Status.TaskSetPools regardless of AnnotationControllerInstance
-	// so warm sandboxes survive controller restarts; delete only untracked orphaned sandboxes.
+	// so warm sandboxes survive controller restarts; delete only genuinely untracked orphaned sandboxes.
 	var taskSetSandboxList sandboxv1beta1.SandboxList
 	if err := r.List(ctx, &taskSetSandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
 		discovery.LabelRunName:      run.Name,
@@ -813,20 +823,60 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 		return result, err
 	}
 
-	trackedNames := make(map[string]struct{})
-	for _, pool := range runPools.pools {
-		for _, warm := range pool.sandboxes {
-			trackedNames[warm.sandboxName] = struct{}{}
+	trackedNames := collectTrackedTaskSetSandboxNames(runPools)
+	hasUntrackedSandbox := false
+	for i := range taskSetSandboxList.Items {
+		if _, isTracked := trackedNames[taskSetSandboxList.Items[i].Name]; !isTracked {
+			hasUntrackedSandbox = true
+			break
 		}
 	}
 
+	if hasUntrackedSandbox {
+		var freshRun v1alpha1.Run
+		if err := r.uncachedReader().Get(ctx, req.NamespacedName, &freshRun); err != nil {
+			if apierrors.IsNotFound(err) {
+				return result, nil
+			}
+			return result, err
+		}
+		if !freshRun.DeletionTimestamp.IsZero() || freshRun.Status.Phase != v1alpha1.RunPhaseRunning {
+			freshRun.DeepCopyInto(run)
+			result.stateChanged = true
+			return result, nil
+		}
+		if freshRun.ResourceVersion != run.ResourceVersion || !equality.Semantic.DeepEqual(freshRun.Status, run.Status) {
+			freshRun.DeepCopyInto(run)
+			runPools = taskSetPoolsFromStatus(run.Status.TaskSetPools)
+			trackedNames = collectTrackedTaskSetSandboxNames(runPools)
+		}
+	}
+
+	now := r.now()
+	gracePeriod := r.taskGracePeriod()
 	sandboxesByName := make(map[string]sandboxv1beta1.Sandbox, len(taskSetSandboxList.Items))
 	for i := range taskSetSandboxList.Items {
 		sandbox := taskSetSandboxList.Items[i]
 		_, isTracked := trackedNames[sandbox.Name]
 		if !isTracked {
-			sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
 			taskSetName := sandbox.Annotations[discovery.AnnotationTaskSetName]
+			if !sandbox.CreationTimestamp.IsZero() {
+				sandboxAge := now.Sub(sandbox.CreationTimestamp.Time)
+				if sandboxAge < gracePeriod {
+					remaining := gracePeriod - sandboxAge
+					if remaining > gracePeriod {
+						remaining = gracePeriod
+					}
+					result.waitingInGracePeriod = true
+					if result.minGraceRemaining == 0 || remaining < result.minGraceRemaining {
+						result.minGraceRemaining = remaining
+					}
+					logger.V(1).Info("Untracked taskSet sandbox within grace period; deferring orphan cleanup",
+						"sandbox", sandbox.Name, "taskSet", taskSetName, "age", sandboxAge, "gracePeriod", gracePeriod)
+					continue
+				}
+			}
+			sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
 			sandboxID := sandbox.Annotations[discovery.AnnotationTaskSetSandboxID]
 			if err := r.Delete(ctx, &sandbox); err != nil && !apierrors.IsNotFound(err) {
 				logger.Error(err, "Failed to delete orphaned taskSet sandbox", "sandbox", sandbox.Name)
@@ -891,8 +941,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 		tasksByID[task.ID] = task
 	}
 
-	now := r.now()
-	gracePeriod := r.taskGracePeriod()
+	now = r.now()
 	maxMessageBytes := r.maxMessageBytes()
 
 	busyTaskDecisions := make(map[string]runningTaskDecision)
@@ -2112,6 +2161,16 @@ func (r *RunReconciler) planSlotAllocations(
 	return standaloneSlots, taskSetBoots
 }
 
+type pendingTaskSetSandboxBoot struct {
+	taskSetName    string
+	taskSet        v1alpha1.ManifestTaskSet
+	pool           *taskSetPool
+	sandboxID      string
+	sandboxName    string
+	sandboxKey     types.NamespacedName
+	desiredSandbox *sandboxv1beta1.Sandbox
+}
+
 func (r *RunReconciler) bootTaskSetSandboxes(
 	ctx context.Context,
 	req ctrl.Request,
@@ -2133,6 +2192,8 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 		taskSetNames = append(taskSetNames, taskSetName)
 	}
 	slices.Sort(taskSetNames)
+
+	var pendingBoots []pendingTaskSetSandboxBoot
 
 	for _, taskSetName := range taskSetNames {
 		count := bootsByTaskSet[taskSetName]
@@ -2176,15 +2237,6 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 			}
 
 			desiredSandbox := r.buildTaskSetSandbox(run, taskSet, sandboxID, sandboxName, authToken)
-			if createErr := r.Create(ctx, desiredSandbox); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
-				logger.Error(createErr, "Failed to create warm taskSet sandbox", "taskSet", taskSetName, "sandbox", sandboxName)
-				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
-				pool.consecutiveSetupFailures++
-				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to create taskSet sandbox: %v", createErr), maxMessageBytes)
-				result.stateChanged = true
-				break
-			}
-
 			createdAt := metav1.NewTime(r.now())
 			pool.sandboxes[sandboxID] = &warmSandbox{
 				sandboxID:   sandboxID,
@@ -2192,8 +2244,49 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				state:       v1alpha1.TaskSetSandboxStateBooting,
 				createdAt:   &createdAt,
 			}
+			pendingBoots = append(pendingBoots, pendingTaskSetSandboxBoot{
+				taskSetName:    taskSetName,
+				taskSet:        taskSet,
+				pool:           pool,
+				sandboxID:      sandboxID,
+				sandboxName:    sandboxName,
+				sandboxKey:     sandboxKey,
+				desiredSandbox: desiredSandbox,
+			})
+		}
+	}
+
+	// Write-ahead persist reserved Booting sandbox entries before creating Sandbox CRs so
+	// watch-triggered reconciles cannot observe a newly-created RoleTaskSet Sandbox before it is tracked.
+	if len(pendingBoots) > 0 {
+		if err := r.persistTaskSetPoolsStatus(ctx, req.NamespacedName, run, runPools); err != nil {
+			for _, boot := range pendingBoots {
+				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+			}
+			return err
+		}
+
+		failedTaskSets := make(map[string]bool)
+		for _, boot := range pendingBoots {
+			if failedTaskSets[boot.taskSetName] {
+				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+				delete(boot.pool.sandboxes, boot.sandboxID)
+				continue
+			}
+
+			if createErr := r.Create(ctx, boot.desiredSandbox); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+				logger.Error(createErr, "Failed to create warm taskSet sandbox", "taskSet", boot.taskSetName, "sandbox", boot.sandboxName)
+				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+				delete(boot.pool.sandboxes, boot.sandboxID)
+				boot.pool.consecutiveSetupFailures++
+				boot.pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to create taskSet sandbox: %v", createErr), maxMessageBytes)
+				result.stateChanged = true
+				failedTaskSets[boot.taskSetName] = true
+				continue
+			}
+
 			result.waitingForPod = true
-			logger.Info("Created warm taskSet sandbox", "taskSet", taskSetName, "sandbox", sandboxName, "image", taskSet.Image)
+			logger.Info("Created warm taskSet sandbox", "taskSet", boot.taskSetName, "sandbox", boot.sandboxName, "image", boot.taskSet.Image)
 		}
 	}
 
