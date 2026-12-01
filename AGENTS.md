@@ -1,5 +1,10 @@
 # Agent Guidelines
 
+## Terminology
+
+- Use the canonical domain nouns defined in [docs/terminology.md](docs/terminology.md) across Go identifiers, Kubernetes API fields, UI copy, documentation, and error messages.
+- Do not introduce synonyms for established concepts (for example, use `trajectory` not `playbook`, `service portal` not `proxy`, and `task`/`run` not `job`).
+
 ## Code style
 
 ### Naming
