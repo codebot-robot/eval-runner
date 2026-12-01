@@ -317,9 +317,6 @@ type RunReconciler struct {
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
 
-	taskSetPoolsMu sync.Mutex
-	taskSetPools   map[types.NamespacedName]*runTaskSetPools
-
 	branchReportMu    sync.Mutex
 	branchReportLocks map[string]*sync.Mutex
 
@@ -1178,6 +1175,13 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
 		}
+		if hasActiveTaskSetPoolSandboxes(run.Status.TaskSetPools) {
+			if err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				clearTaskSetPoolSandboxes(status)
+			}); err != nil {
+				logger.Error(err, "failed to clear taskSet pool sandboxes for terminal run", "run", run.Name)
+			}
+		}
 		if err := r.deleteAllGCPProjectsForRun(ctx, &run); err != nil {
 			logger.Error(err, "failed to delete leftover gcp projects for terminal run", "run", run.Name)
 		}
@@ -1229,6 +1233,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 					status.Phase = v1alpha1.RunPhasePending
 					status.DiscoveryDeadline = nil
 					status.Discovery = nil
+					status.TaskSetPools = nil
 					status.Tasks = nil
 					status.Summary = nil
 					status.Message = "Manifest missing; re-discovering"
@@ -2125,8 +2130,6 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		runNamespace = discovery.DefaultControllerNamespace
 	}
 
-	r.clearTaskSetPools(types.NamespacedName{Namespace: runNamespace, Name: runName})
-
 	discoverySBKey := types.NamespacedName{
 		Namespace: r.sandboxNamespace(),
 		Name:      discovery.SandboxNameForRun(runName),
@@ -2543,6 +2546,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			logger.Info("Tasks finished with at least one completed; marking Run as Completed", "run", run.Name, "completed", completedCount)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
+				clearTaskSetPoolSandboxes(status)
 				if status.Artifacts == "" {
 					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 						status.Artifacts = prefix
@@ -2557,6 +2561,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			logger.Info("All tasks skipped; marking Run as Completed", "run", run.Name, "message", msg)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
+				clearTaskSetPoolSandboxes(status)
 				status.Message = msg
 				if status.Artifacts == "" {
 					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
@@ -2571,6 +2576,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		logger.Info("All tasks failed; marking Run as Failed", "run", run.Name, "message", msg)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseFailed
+			clearTaskSetPoolSandboxes(status)
 			status.Message = msg
 			status.Summary = ComputeRunSummary(status.Tasks)
 		})
@@ -2601,6 +2607,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				status.DiscoveryDeadline = nil
 				status.Discovery = nil
 				status.Prebuilds = nil
+				status.TaskSetPools = nil
 				status.Tasks = nil
 				status.Summary = nil
 				status.Message = "Manifest missing; re-discovering"
@@ -2735,7 +2742,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	availableSlots := r.maxParallelTasks() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
-		standaloneSlots, taskSetBoots := r.planSlotAllocations(run, req, taskSetPlan, availableSlots)
+		standaloneSlots, taskSetBoots := r.planSlotAllocations(run, taskSetPlan, availableSlots)
 		if len(taskSetBoots) > 0 {
 			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, taskSetBoots, &taskSetResult); bootErr != nil {
 				return ctrl.Result{}, bootErr
@@ -4219,6 +4226,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 
 	status.Phase = v1alpha1.RunPhaseFailed
 	status.Message = message
+	clearTaskSetPoolSandboxes(status)
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type:               "Completed",
 		Status:             metav1.ConditionFalse,
@@ -5603,6 +5611,7 @@ func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox 
 	err := r.updateRunStatus(ctx, key, func(status *v1alpha1.RunStatus, gen int64) {
 		status.Phase = v1alpha1.RunPhaseFailed
 		status.Message = boundedMessage
+		clearTaskSetPoolSandboxes(status)
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type:               v1alpha1.ConditionTypeDiscovered,
 			Status:             metav1.ConditionFalse,

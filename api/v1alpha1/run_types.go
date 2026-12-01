@@ -110,6 +110,95 @@ type PrebuildStatus struct {
 	ExecutionID string `json:"executionID,omitempty"`
 }
 
+// TaskSetSandboxState defines the lifecycle state of a warm sandbox in a taskSet pool.
+// +kubebuilder:validation:Enum=Booting;SettingUp;Idle;Busy;Resetting;Unhealthy;Deleting
+type TaskSetSandboxState string
+
+const (
+	// TaskSetSandboxStateBooting means the warm sandbox has been created and is waiting for its pod to become ready.
+	TaskSetSandboxStateBooting TaskSetSandboxState = "Booting"
+
+	// TaskSetSandboxStateSettingUp means the taskSet setupCommand is running inside the warm sandbox.
+	TaskSetSandboxStateSettingUp TaskSetSandboxState = "SettingUp"
+
+	// TaskSetSandboxStateIdle means the warm sandbox is ready to accept the next pending task in the taskSet.
+	TaskSetSandboxStateIdle TaskSetSandboxState = "Idle"
+
+	// TaskSetSandboxStateBusy means the warm sandbox is actively executing a task.
+	TaskSetSandboxStateBusy TaskSetSandboxState = "Busy"
+
+	// TaskSetSandboxStateResetting means the taskSet resetCommand is running between tasks in the warm sandbox.
+	TaskSetSandboxStateResetting TaskSetSandboxState = "Resetting"
+
+	// TaskSetSandboxStateUnhealthy means the warm sandbox encountered a fatal error and is awaiting teardown.
+	TaskSetSandboxStateUnhealthy TaskSetSandboxState = "Unhealthy"
+
+	// TaskSetSandboxStateDeleting means the warm sandbox is being torn down.
+	TaskSetSandboxStateDeleting TaskSetSandboxState = "Deleting"
+)
+
+// TaskSetSandboxStatus records the persisted state of a single warm sandbox in a taskSet pool.
+type TaskSetSandboxStatus struct {
+	// SandboxID is the per-pool identifier for this warm sandbox (e.g. "1", "2").
+	// +kubebuilder:validation:Required
+	SandboxID string `json:"sandboxID"`
+
+	// SandboxName is the Kubernetes Sandbox resource name for this warm sandbox.
+	// +kubebuilder:validation:Required
+	SandboxName string `json:"sandboxName"`
+
+	// State is the current lifecycle state of this warm sandbox.
+	// +kubebuilder:validation:Required
+	State TaskSetSandboxState `json:"state"`
+
+	// CreatedAt is the timestamp when this warm sandbox was created.
+	// +optional
+	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
+
+	// CurrentTaskID is the ID of the task currently executing in this sandbox when State is Busy.
+	// +optional
+	CurrentTaskID string `json:"currentTaskID,omitempty"`
+
+	// ExecutionID is the identifier of the in-flight async command (setup, task, or reset) running in this sandbox.
+	// +optional
+	ExecutionID string `json:"executionID,omitempty"`
+
+	// StepStartedAt is the timestamp when the current setup, task, or reset step began.
+	// +optional
+	StepStartedAt *metav1.Time `json:"stepStartedAt,omitempty"`
+
+	// ResetCount is the number of reset commands initiated on this warm sandbox.
+	// +optional
+	ResetCount int32 `json:"resetCount,omitempty"`
+
+	// LastErrorMessage is the most recent error encountered by this warm sandbox.
+	// +optional
+	LastErrorMessage string `json:"lastErrorMessage,omitempty"`
+}
+
+// TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest taskSet.
+type TaskSetPoolStatus struct {
+	// Name is the taskSet name from Manifest.TaskSets.
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// NextSandboxSequence is the monotonically increasing sequence number used to assign SandboxID values.
+	// +optional
+	NextSandboxSequence int32 `json:"nextSandboxSequence,omitempty"`
+
+	// ConsecutiveSetupFailures is the number of consecutive warm sandbox boot/setup failures for this taskSet.
+	// +optional
+	ConsecutiveSetupFailures int32 `json:"consecutiveSetupFailures,omitempty"`
+
+	// LastSetupFailureMessage is the error message from the most recent setup failure.
+	// +optional
+	LastSetupFailureMessage string `json:"lastSetupFailureMessage,omitempty"`
+
+	// Sandboxes lists the currently tracked warm sandboxes in this pool.
+	// +optional
+	Sandboxes []TaskSetSandboxStatus `json:"sandboxes,omitempty"`
+}
+
 // CostSource represents the provenance of model prices used to compute costUSD.
 // +kubebuilder:validation:Enum=configmap;default
 type CostSource string
@@ -736,6 +825,10 @@ type RunStatus struct {
 	// Prebuilds records the execution status of named manifest prebuilds required by this Run.
 	// +optional
 	Prebuilds []PrebuildStatus `json:"prebuilds,omitempty"`
+
+	// TaskSetPools records the warm sandbox pool state for manifest taskSets in this Run.
+	// +optional
+	TaskSetPools []TaskSetPoolStatus `json:"taskSetPools,omitempty"`
 
 	// Tasks records the status and results for each executed eval task.
 	// +optional

@@ -432,6 +432,16 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 		t.Errorf("expected 0 remaining warm sandboxes after setup failure exhaustion, got %d", len(remaining))
 	}
+	if len(finalRun.Status.TaskSetPools) != 1 {
+		t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", finalRun.Status.TaskSetPools)
+	}
+	poolStatus := finalRun.Status.TaskSetPools[0]
+	if poolStatus.ConsecutiveSetupFailures != 2 || poolStatus.NextSandboxSequence != 2 || len(poolStatus.Sandboxes) != 0 {
+		t.Errorf("unexpected TaskSetPoolStatus after setup exhaustion: %+v", poolStatus)
+	}
+	if !strings.Contains(poolStatus.LastSetupFailureMessage, "kind cluster bootstrap exploded") {
+		t.Errorf("LastSetupFailureMessage = %q, want setup failure stderr", poolStatus.LastSetupFailureMessage)
+	}
 }
 
 func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
@@ -896,6 +906,12 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		}
 		if updated.Status.Phase != v1alpha1.RunPhaseFailed {
 			t.Errorf("Run phase = %s, want Failed", updated.Status.Phase)
+		}
+		if len(updated.Status.TaskSetPools) != 1 {
+			t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", updated.Status.TaskSetPools)
+		}
+		if len(updated.Status.TaskSetPools[0].Sandboxes) != 0 {
+			t.Errorf("expected TaskSetPools[0].Sandboxes cleared on execution deadline, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
 		}
 	})
 
@@ -1761,4 +1777,807 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 	if taskPodByID["task-timeout"] != "10.0.9.1" || taskPodByID["task-next"] != "10.0.9.2" {
 		t.Errorf("expected task-next to run on fresh sandbox 10.0.9.2, got %v", taskPodByID)
 	}
+}
+
+func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:                "lifecycle-set",
+				Image:               "suite-runner:v1",
+				Resources:           []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				SetupCommand:        []string{"./setup.sh"},
+				SetupTimeoutSeconds: ptr.To(120),
+				ResetCommand:        []string{"./reset.sh"},
+				ResetTimeoutSeconds: ptr.To(60),
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "task-1",
+				Spec:      "eval.py@1",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "task-1"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "lifecycle-set",
+			},
+			{
+				ID:        "task-2",
+				Spec:      "eval.py@2",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "task-2"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "lifecycle-set",
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-status-lifecycle", Namespace: "eval-runner", UID: "uid-status-lifecycle"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	var setupExecutionID string
+	var task1ExecutionID string
+	var resetExecutionID string
+	var task2ExecutionID string
+
+	podClient := &sandboxclient.FakeClient{
+		ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+			if filePath == "/out/results.json" {
+				return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+			}
+			return nil, fmt.Errorf("not found: %s", filePath)
+		},
+	}
+	podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+		switch {
+		case slices.Equal(cfg.Command, []string{"./setup.sh"}):
+			setupExecutionID = executionID
+		case slices.Equal(cfg.Command, []string{"./reset.sh"}):
+			resetExecutionID = executionID
+		case slices.Equal(cfg.Command, []string{"./run.sh", "task-1"}):
+			task1ExecutionID = executionID
+		case slices.Equal(cfg.Command, []string{"./run.sh", "task-2"}):
+			task2ExecutionID = executionID
+		}
+		// Keep every async step Running until the test explicitly completes it.
+		podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
+			State: sandboxclient.AsyncTaskRunning,
+		})
+		return nil
+	}
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    podClient,
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	getRun := func(t *testing.T) v1alpha1.Run {
+		t.Helper()
+		var current v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &current); err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		return current
+	}
+
+	// Turn 1: boots sandbox 1 -> persisted as Booting in Run.Status.TaskSetPools.
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	current := getRun(t)
+	if len(current.Status.TaskSetPools) != 1 {
+		t.Fatalf("turn 1: TaskSetPools = %+v, want 1 pool", current.Status.TaskSetPools)
+	}
+	pool := current.Status.TaskSetPools[0]
+	if pool.Name != "lifecycle-set" || pool.NextSandboxSequence != 1 || len(pool.Sandboxes) != 1 {
+		t.Fatalf("turn 1: unexpected pool status %+v", pool)
+	}
+	sandboxStatus := pool.Sandboxes[0]
+	if sandboxStatus.SandboxID != "1" || sandboxStatus.State != v1alpha1.TaskSetSandboxStateBooting || sandboxStatus.CreatedAt == nil {
+		t.Fatalf("turn 1: unexpected sandbox status %+v", sandboxStatus)
+	}
+
+	// Make pod ready and advance clock.
+	createReadySandboxPodWithNode(t, kubeClient, sandboxStatus.SandboxName, "pod-lifecycle-1", "node-1", "10.0.10.1")
+	now = now.Add(5 * time.Second)
+
+	// Turn 2: starts setupCommand -> persisted as SettingUp with executionID and stepStartedAt.
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	current = getRun(t)
+	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateSettingUp || sandboxStatus.ExecutionID != setupExecutionID || sandboxStatus.StepStartedAt == nil {
+		t.Fatalf("turn 2: expected SettingUp with executionID=%q and stepStartedAt, got %+v", setupExecutionID, sandboxStatus)
+	}
+
+	// Complete setupCommand -> Turn 3 transitions SettingUp -> Idle -> Busy(task-1).
+	podClient.SetAsyncTaskStatus(setupExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	now = now.Add(5 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 3: %v", err)
+	}
+	current = getRun(t)
+	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateBusy || sandboxStatus.CurrentTaskID != "task-1" || sandboxStatus.ExecutionID != task1ExecutionID || sandboxStatus.StepStartedAt == nil {
+		t.Fatalf("turn 3: expected Busy(task-1, exec=%q), got %+v", task1ExecutionID, sandboxStatus)
+	}
+
+	// Complete task-1 -> Turn 4 transitions Busy -> Resetting with ResetCount=1.
+	podClient.SetAsyncTaskStatus(task1ExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	now = now.Add(5 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 4: %v", err)
+	}
+	current = getRun(t)
+	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateResetting || sandboxStatus.CurrentTaskID != "" || sandboxStatus.ExecutionID != resetExecutionID || sandboxStatus.ResetCount != 1 || sandboxStatus.StepStartedAt == nil {
+		t.Fatalf("turn 4: expected Resetting(exec=%q, resetCount=1), got %+v", resetExecutionID, sandboxStatus)
+	}
+
+	// Complete resetCommand -> Turn 5 transitions Resetting -> Idle -> Busy(task-2).
+	podClient.SetAsyncTaskStatus(resetExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	now = now.Add(5 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 5: %v", err)
+	}
+	current = getRun(t)
+	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateBusy || sandboxStatus.CurrentTaskID != "task-2" || sandboxStatus.ExecutionID != task2ExecutionID || sandboxStatus.ResetCount != 1 {
+		t.Fatalf("turn 5: expected Busy(task-2, exec=%q, resetCount=1), got %+v", task2ExecutionID, sandboxStatus)
+	}
+
+	// Complete task-2 -> Turn 6 drains warm sandbox; Turn 7 marks Run Completed.
+	podClient.SetAsyncTaskStatus(task2ExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	now = now.Add(5 * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 6: %v", err)
+	}
+	current = getRun(t)
+	if len(current.Status.TaskSetPools) != 1 || len(current.Status.TaskSetPools[0].Sandboxes) != 0 || current.Status.TaskSetPools[0].NextSandboxSequence != 1 {
+		t.Fatalf("turn 6: expected drained pool with nextSandboxSequence=1 and 0 sandboxes, got %+v", current.Status.TaskSetPools)
+	}
+
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 7: %v", err)
+	}
+	current = getRun(t)
+	if current.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("turn 7: Run phase = %s, want Completed", current.Status.Phase)
+	}
+	if len(current.Status.TaskSetPools[0].Sandboxes) != 0 {
+		t.Errorf("expected 0 sandboxes in completed Run.Status.TaskSetPools, got %+v", current.Status.TaskSetPools[0].Sandboxes)
+	}
+}
+
+func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing.T) {
+	t.Run("resumes in-flight SettingUp warm sandbox without deleting or re-running setupCommand", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "restart-setup-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+					ResetCommand: []string{"./reset.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-setup-set",
+				},
+				{
+					ID:        "task-2",
+					Spec:      "eval.py@2",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-2"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-setup-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-restart-setup", Namespace: "eval-runner", UID: "uid-restart-setup"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		}
+
+		var setupRuns int
+		var setupExecutionID string
+		podClient := &sandboxclient.FakeClient{
+			ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+				if filePath == "/out/results.json" {
+					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+				}
+				return nil, fmt.Errorf("not found: %s", filePath)
+			},
+		}
+		podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			if slices.Equal(cfg.Command, []string{"./setup.sh"}) {
+				setupRuns++
+				setupExecutionID = executionID
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
+				return nil
+			}
+			podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			return nil
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		firstReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-1",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+		// Controller 1 boots sandbox 1 and starts setupCommand.
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("controller 1 turn 1: %v", err)
+		}
+		originalSandbox := listTaskSetSandboxes(t, kubeClient)[0]
+		createReadySandboxPodWithNode(t, kubeClient, originalSandbox.Name, "pod-restart-setup", "node-1", "10.0.11.1")
+
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("controller 1 turn 2: %v", err)
+		}
+		if setupRuns != 1 || setupExecutionID == "" {
+			t.Fatalf("expected setupCommand started once, got setupRuns=%d executionID=%q", setupRuns, setupExecutionID)
+		}
+
+		// Simulate controller restart with a brand-new RunReconciler (different InstanceID, empty in-memory state).
+		restartedReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-2",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		// Poll while setup is still Running -> original sandbox must NOT be deleted.
+		now = now.Add(2 * time.Second)
+		if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("restarted controller turn 1: %v", err)
+		}
+		sandboxesAfterRestart := listTaskSetSandboxes(t, kubeClient)
+		if len(sandboxesAfterRestart) != 1 || sandboxesAfterRestart[0].Name != originalSandbox.Name {
+			t.Fatalf("expected original sandbox %q preserved across restart, got %+v", originalSandbox.Name, sandboxesAfterRestart)
+		}
+
+		// Complete setupCommand and drive to Run completion on the restarted controller.
+		podClient.SetAsyncTaskStatus(setupExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+		for turn := 2; turn <= 12; turn++ {
+			now = now.Add(2 * time.Second)
+			if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("restarted controller turn %d: %v", turn, err)
+			}
+			var updated v1alpha1.Run
+			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+				t.Fatalf("get run: %v", err)
+			}
+			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
+				break
+			}
+		}
+
+		var finalRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
+			t.Fatalf("get final run: %v", err)
+		}
+		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+		}
+		if setupRuns != 1 {
+			t.Errorf("setupCommand ran %d times across restart, want 1", setupRuns)
+		}
+		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1 (no replacement sandbox created)", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		}
+	})
+
+	t.Run("resumes Idle warm sandbox and rebinds service portal policy without re-running setupCommand", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+		createdAt := metav1.NewTime(now.Add(-30 * time.Second))
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "restart-idle-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-idle-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-restart-idle", Namespace: "eval-runner", UID: "uid-restart-idle"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseRunning,
+				Tasks: []v1alpha1.TaskStatus{
+					{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+				},
+			},
+		}
+
+		existingSandbox := discovery.BuildTaskSetSandbox(run, "restart-idle-set", "1", discovery.TaskSandboxConfig{
+			Namespace:              "eval-runner-sandbox",
+			ControllerInstance:     "controller-instance-1",
+			Image:                  "suite-runner:v1",
+			AuthTokenDigest:        discovery.AuthTokenDigest("persisted-token"),
+			ServerCertSecret:       "sb-tls-idle",
+			CAConfigMap:            "sandbox-ca",
+			ServicePortalIntercept: true,
+		})
+		run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
+			{
+				Name:                "restart-idle-set",
+				NextSandboxSequence: 1,
+				Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+					{
+						SandboxID:   "1",
+						SandboxName: existingSandbox.Name,
+						State:       v1alpha1.TaskSetSandboxStateIdle,
+						CreatedAt:   &createdAt,
+					},
+				},
+			},
+		}
+
+		authSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "restart-idle-set", "1"),
+				Namespace: run.Namespace,
+			},
+			Data: map[string][]byte{"token": []byte("persisted-token")},
+		}
+
+		var setupRuns int
+		var taskRuns int
+		podClient := &sandboxclient.FakeClient{
+			ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+				if filePath == "/out/results.json" {
+					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+				}
+				return nil, fmt.Errorf("not found: %s", filePath)
+			},
+		}
+		podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			if slices.Equal(cfg.Command, []string{"./setup.sh"}) {
+				setupRuns++
+			}
+			if slices.Equal(cfg.Command, []string{"./run.sh", "task-1"}) {
+				taskRuns++
+			}
+			podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			return nil
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, existingSandbox, authSecret).WithStatusSubresource(run).Build()
+		createReadySandboxPodWithNode(t, kubeClient, existingSandbox.Name, "pod-restart-idle-uid", "node-1", "10.0.11.2")
+
+		servicePortalClient := &fakeServicePortalClient{}
+		restartedReconciler := &RunReconciler{
+			Client:              kubeClient,
+			Scheme:              scheme,
+			InstanceID:          "controller-instance-2",
+			ControllerNamespace: "eval-runner",
+			SandboxNamespace:    "eval-runner-sandbox",
+			SandboxClient:       podClient,
+			ServicePortalClient: servicePortalClient,
+			ArtifactSink:        artifacts.NewInMemorySink(),
+			Now:                 func() time.Time { return now },
+			Config: ClusterConfig{
+				MaxParallelTasks:     1,
+				PollProgressInterval: 2 * time.Second,
+			},
+		}
+		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+		for turn := 1; turn <= 8; turn++ {
+			if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("turn %d: %v", turn, err)
+			}
+			var updated v1alpha1.Run
+			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+				t.Fatalf("get run: %v", err)
+			}
+			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
+				break
+			}
+		}
+
+		var finalRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
+			t.Fatalf("get final run: %v", err)
+		}
+		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+		}
+		if setupRuns != 0 {
+			t.Errorf("setupCommand ran %d times on already-Idle sandbox, want 0", setupRuns)
+		}
+		if taskRuns != 1 {
+			t.Errorf("task-1 ran %d times, want 1", taskRuns)
+		}
+		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		}
+		if len(servicePortalClient.binds) != 1 || servicePortalClient.binds[0].podUID != "pod-restart-idle-uid" {
+			t.Errorf("expected service portal policy re-bound once for pod-restart-idle-uid, got %+v", servicePortalClient.binds)
+		}
+		if restartedReconciler.isServicePortalPodBound(types.UID("pod-restart-idle-uid")) {
+			t.Errorf("expected pod-restart-idle-uid unmarked after warm sandbox teardown")
+		}
+	})
+
+	t.Run("resumes in-flight Busy warm sandbox without restarting task or re-running setupCommand", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "restart-busy-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+					ResetCommand: []string{"./reset.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-busy-set",
+				},
+				{
+					ID:        "task-2",
+					Spec:      "eval.py@2",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-2"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-busy-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-restart-busy", Namespace: "eval-runner", UID: "uid-restart-busy"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		}
+
+		var setupRuns int
+		var resetRuns int
+		var task1ExecutionID string
+		var task1Starts int
+		var task2Starts int
+
+		podClient := &sandboxclient.FakeClient{
+			ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+				if filePath == "/out/results.json" {
+					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+				}
+				return nil, fmt.Errorf("not found: %s", filePath)
+			},
+		}
+		podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			switch {
+			case slices.Equal(cfg.Command, []string{"./setup.sh"}):
+				setupRuns++
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			case slices.Equal(cfg.Command, []string{"./reset.sh"}):
+				resetRuns++
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			case slices.Equal(cfg.Command, []string{"./run.sh", "task-1"}):
+				task1Starts++
+				task1ExecutionID = executionID
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
+			case slices.Equal(cfg.Command, []string{"./run.sh", "task-2"}):
+				task2Starts++
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			}
+			return nil
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		firstReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-1",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+		// Turn 1: boot sandbox 1.
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("controller 1 turn 1: %v", err)
+		}
+		originalSandbox := listTaskSetSandboxes(t, kubeClient)[0]
+		createReadySandboxPodWithNode(t, kubeClient, originalSandbox.Name, "pod-restart-busy", "node-1", "10.0.11.3")
+
+		// Turn 2: start setupCommand; Turn 3: complete setupCommand and start task-1 (Running).
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("controller 1 turn 2: %v", err)
+		}
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("controller 1 turn 3: %v", err)
+		}
+		if task1ExecutionID == "" || task1Starts != 1 {
+			t.Fatalf("expected task-1 started once, got starts=%d executionID=%q", task1Starts, task1ExecutionID)
+		}
+
+		// Simulate controller restart mid-task with a brand-new RunReconciler instance.
+		restartedReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-2",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		// Poll while task-1 is still Running: sandbox must survive and task-1 must stay Running without restart.
+		now = now.Add(2 * time.Second)
+		if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("restarted controller turn 1: %v", err)
+		}
+		var midRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
+			t.Fatalf("get mid run: %v", err)
+		}
+		if midRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || midRun.Status.Tasks[0].Restarts != 0 {
+			t.Fatalf("expected task-1 still Running with Restarts=0 across restart, got %+v", midRun.Status.Tasks[0])
+		}
+		sandboxesAfterRestart := listTaskSetSandboxes(t, kubeClient)
+		if len(sandboxesAfterRestart) != 1 || sandboxesAfterRestart[0].Name != originalSandbox.Name {
+			t.Fatalf("expected original sandbox %q preserved while Busy, got %+v", originalSandbox.Name, sandboxesAfterRestart)
+		}
+
+		// Complete task-1 and drive to Run completion on the restarted controller.
+		podClient.SetAsyncTaskStatus(task1ExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+		for turn := 2; turn <= 12; turn++ {
+			now = now.Add(2 * time.Second)
+			if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("restarted controller turn %d: %v", turn, err)
+			}
+			var updated v1alpha1.Run
+			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+				t.Fatalf("get run: %v", err)
+			}
+			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
+				break
+			}
+		}
+
+		var finalRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
+			t.Fatalf("get final run: %v", err)
+		}
+		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+		}
+		if setupRuns != 1 || resetRuns != 1 || task1Starts != 1 || task2Starts != 1 {
+			t.Errorf("unexpected execution counts: setup=%d reset=%d task1=%d task2=%d (want 1 each)", setupRuns, resetRuns, task1Starts, task2Starts)
+		}
+		if finalRun.Status.Tasks[0].Restarts != 0 {
+			t.Errorf("task-1 Restarts = %d, want 0", finalRun.Status.Tasks[0].Restarts)
+		}
+		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		}
+	})
+
+	t.Run("resumes in-flight Resetting warm sandbox and preserves ResetCount", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:         "restart-reset-set",
+					Image:        "suite-runner:v1",
+					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					SetupCommand: []string{"./setup.sh"},
+					ResetCommand: []string{"./reset.sh"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{
+					ID:        "task-1",
+					Spec:      "eval.py@1",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-1"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-reset-set",
+				},
+				{
+					ID:        "task-2",
+					Spec:      "eval.py@2",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-2"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-reset-set",
+				},
+				{
+					ID:        "task-3",
+					Spec:      "eval.py@3",
+					Image:     "suite-runner:v1",
+					Command:   []string{"./run.sh", "task-3"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					TaskSet:   "restart-reset-set",
+				},
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-restart-reset", Namespace: "eval-runner", UID: "uid-restart-reset"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+		}
+
+		var setupRuns int
+		var resetExecutionIDs []string
+		podClient := &sandboxclient.FakeClient{
+			ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+				if filePath == "/out/results.json" {
+					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+				}
+				return nil, fmt.Errorf("not found: %s", filePath)
+			},
+		}
+		podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			switch {
+			case slices.Equal(cfg.Command, []string{"./setup.sh"}):
+				setupRuns++
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			case slices.Equal(cfg.Command, []string{"./reset.sh"}):
+				resetExecutionIDs = append(resetExecutionIDs, executionID)
+				if len(resetExecutionIDs) == 1 {
+					podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
+				} else {
+					podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+				}
+			default:
+				podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+			}
+			return nil
+		}
+
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		firstReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-1",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+		// Boot sandbox 1 -> setup -> task-1 -> enter Resetting (reset-1 Running).
+		if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 1: %v", err)
+		}
+		originalSandbox := listTaskSetSandboxes(t, kubeClient)[0]
+		createReadySandboxPodWithNode(t, kubeClient, originalSandbox.Name, "pod-restart-reset", "node-1", "10.0.11.4")
+
+		for turn := 2; turn <= 4; turn++ {
+			if _, err := firstReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("turn %d: %v", turn, err)
+			}
+		}
+		if len(resetExecutionIDs) != 1 {
+			t.Fatalf("expected first reset started before restart, got %v", resetExecutionIDs)
+		}
+
+		// Restart controller mid-reset with a brand-new RunReconciler instance.
+		restartedReconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-instance-2",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    podClient,
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		}
+		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		// Complete first reset and drive remaining tasks (task-2, reset-2, task-3) to completion.
+		podClient.SetAsyncTaskStatus(resetExecutionIDs[0], sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+		for turn := 1; turn <= 12; turn++ {
+			now = now.Add(2 * time.Second)
+			if _, err := restartedReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("restarted turn %d: %v", turn, err)
+			}
+			var updated v1alpha1.Run
+			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+				t.Fatalf("get run: %v", err)
+			}
+			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
+				break
+			}
+		}
+
+		var finalRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
+			t.Fatalf("get final run: %v", err)
+		}
+		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+		}
+		if setupRuns != 1 {
+			t.Errorf("setupCommand ran %d times across restart, want 1", setupRuns)
+		}
+		wantResets := []string{originalSandbox.Name + "-reset-1", originalSandbox.Name + "-reset-2"}
+		if !slices.Equal(resetExecutionIDs, wantResets) {
+			t.Errorf("resetExecutionIDs = %v, want %v", resetExecutionIDs, wantResets)
+		}
+		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		}
+	})
 }
