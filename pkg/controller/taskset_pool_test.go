@@ -2795,16 +2795,15 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 	})
 }
 
-func TestTaskSetPool_StaleCachedRunDoesNotDeleteLiveWarmSandbox(t *testing.T) {
-	t.Run("adopts tracked Booting warm sandbox via uncached Run read instead of deleting as orphan", func(t *testing.T) {
+func TestTaskSetPool_ReadYourWritesResourceVersionFence(t *testing.T) {
+	t.Run("requeues without deleting live warm sandbox until cached Run reaches written ResourceVersion", func(t *testing.T) {
 		scheme := setupScheme(t)
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-		createdAt := metav1.NewTime(now.Add(-2 * time.Minute))
 
 		manifest := &v1alpha1.Manifest{
 			TaskSets: []v1alpha1.ManifestTaskSet{
 				{
-					Name:         "stale-cache-set",
+					Name:         "fence-set",
 					Image:        "suite-runner:v1",
 					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 					SetupCommand: []string{"./setup.sh"},
@@ -2817,18 +2816,17 @@ func TestTaskSetPool_StaleCachedRunDoesNotDeleteLiveWarmSandbox(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "stale-cache-set",
+					TaskSet:   "fence-set",
 				},
 			},
 		}
 
-		staleRun := &v1alpha1.Run{
+		initialRun := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:            "run-stale-booting",
-				Namespace:       "eval-runner",
-				UID:             "uid-stale-booting",
-				ResourceVersion: "1",
-				Finalizers:      []string{v1alpha1.FinalizerDiscoverySandbox},
+				Name:       "run-rv-fence",
+				Namespace:  "eval-runner",
+				UID:        "uid-rv-fence",
+				Finalizers: []string{v1alpha1.FinalizerDiscoverySandbox},
 			},
 			Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
@@ -2838,56 +2836,28 @@ func TestTaskSetPool_StaleCachedRunDoesNotDeleteLiveWarmSandbox(t *testing.T) {
 				},
 			},
 		}
+		runKey := types.NamespacedName{Namespace: initialRun.Namespace, Name: initialRun.Name}
 
-		liveSandbox := discovery.BuildTaskSetSandbox(staleRun, "stale-cache-set", "1", discovery.TaskSandboxConfig{
-			Namespace:          "eval-runner-sandbox",
-			ControllerInstance: "controller-instance-1",
-			Image:              "suite-runner:v1",
-			AuthTokenDigest:    discovery.AuthTokenDigest("live-token"),
-			ServerCertSecret:   "sb-tls-live",
-			CAConfigMap:        "sandbox-ca",
-		})
-		// Age past taskGracePeriod so only the uncached Run re-read protects it from deletion.
-		liveSandbox.CreationTimestamp = createdAt
-
-		liveRun := staleRun.DeepCopy()
-		liveRun.ResourceVersion = "2"
-		liveRun.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
-			{
-				Name:                "stale-cache-set",
-				NextSandboxSequence: 1,
-				Sandboxes: []v1alpha1.TaskSetSandboxStatus{
-					{
-						SandboxID:   "1",
-						SandboxName: liveSandbox.Name,
-						State:       v1alpha1.TaskSetSandboxStateBooting,
-						CreatedAt:   &createdAt,
-					},
-				},
-			},
-		}
-
-		authSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSetAuthSecretNameForRun(liveRun.Name, "stale-cache-set", "1"),
-				Namespace: liveRun.Namespace,
-			},
-			Data: map[string][]byte{"token": []byte("live-token")},
-		}
-
-		apiServerClient := fake.NewClientBuilder().
+		backingClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(liveRun, liveSandbox, authSecret).
-			WithStatusSubresource(liveRun).
+			WithObjects(initialRun).
+			WithStatusSubresource(initialRun).
 			Build()
-		createReadySandboxPodWithNode(t, apiServerClient, liveSandbox.Name, "pod-stale-booting", "node-1", "10.0.12.1")
 
-		// Cached client returns the stale Run (without TaskSetPools) on Get, while List sees liveSandbox.
-		cachedClient := interceptor.NewClient(apiServerClient, interceptor.Funcs{
+		// Capture the pre-boot snapshot with its initial ResourceVersion (before TaskSetPools is written).
+		var staleRun v1alpha1.Run
+		if err := backingClient.Get(t.Context(), runKey, &staleRun); err != nil {
+			t.Fatalf("get initial run: %v", err)
+		}
+
+		serveStaleRun := false
+		cachedClient := interceptor.NewClient(backingClient, interceptor.Funcs{
 			Get: func(ctx context.Context, underlyingClient client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
-				if targetRun, ok := object.(*v1alpha1.Run); ok && key.Name == liveRun.Name && key.Namespace == liveRun.Namespace {
-					staleRun.DeepCopyInto(targetRun)
-					return nil
+				if serveStaleRun {
+					if targetRun, ok := object.(*v1alpha1.Run); ok && key == runKey {
+						staleRun.DeepCopyInto(targetRun)
+						return nil
+					}
 				}
 				return underlyingClient.Get(ctx, key, object, options...)
 			},
@@ -2905,53 +2875,102 @@ func TestTaskSetPool_StaleCachedRunDoesNotDeleteLiveWarmSandbox(t *testing.T) {
 
 		reconciler := &RunReconciler{
 			Client:           cachedClient,
-			APIReader:        apiServerClient,
 			Scheme:           scheme,
-			InstanceID:       "controller-instance-1",
+			InstanceID:       "controller-rv-fence",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelTasks: 1, TaskGracePeriod: 30 * time.Second},
 		}
-		reconciler.SetCachedManifest(liveRun.Namespace, liveRun.Name, manifest)
-		runKey := types.NamespacedName{Namespace: liveRun.Namespace, Name: liveRun.Name}
+		reconciler.SetCachedManifest(initialRun.Namespace, initialRun.Name, manifest)
 
+		// Turn 1: write-ahead persist Booting sandbox into Run.Status.TaskSetPools (recording written RV)
+		// and create the RoleTaskSet Sandbox CR.
 		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
-			t.Fatalf("reconcile with stale cached Run: %v", err)
+			t.Fatalf("turn 1: %v", err)
+		}
+		sandboxes := listTaskSetSandboxes(t, backingClient)
+		if len(sandboxes) != 1 {
+			t.Fatalf("turn 1: expected 1 taskSet sandbox, got %d", len(sandboxes))
+		}
+		liveSandbox := sandboxes[0]
+		// Age CreationTimestamp past taskGracePeriod so only the RV fence protects it from deletion.
+		liveSandbox.CreationTimestamp = metav1.NewTime(now.Add(-2 * time.Minute))
+		if err := backingClient.Update(t.Context(), &liveSandbox); err != nil {
+			t.Fatalf("age sandbox creation timestamp: %v", err)
+		}
+		createReadySandboxPodWithNode(t, backingClient, liveSandbox.Name, "pod-rv-fence", "node-1", "10.0.12.1")
+
+		// Turn 2: simulate stale informer cache returning pre-boot staleRun while Sandbox CR is visible.
+		serveStaleRun = true
+		now = now.Add(100 * time.Millisecond)
+		staleResult, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey})
+		if err != nil {
+			t.Fatalf("turn 2 (stale cache): %v", err)
+		}
+		if staleResult.RequeueAfter != readYourWritesRequeueDelay {
+			t.Errorf("turn 2: RequeueAfter = %v, want %v", staleResult.RequeueAfter, readYourWritesRequeueDelay)
+		}
+		if remaining := listTaskSetSandboxes(t, backingClient); len(remaining) != 1 || remaining[0].Name != liveSandbox.Name {
+			t.Fatalf("turn 2: expected live sandbox %q preserved while behind RV fence, got %+v", liveSandbox.Name, remaining)
+		}
+		if setupStarts != 0 {
+			t.Errorf("turn 2: expected no reconciliation side effects while behind RV fence, got setupStarts=%d", setupStarts)
 		}
 
-		remainingSandboxes := listTaskSetSandboxes(t, apiServerClient)
-		if len(remainingSandboxes) != 1 || remainingSandboxes[0].Name != liveSandbox.Name {
-			t.Fatalf("expected live sandbox %q preserved despite stale Run cache, got %+v", liveSandbox.Name, remainingSandboxes)
+		// Turn 3: cache catches up (>= written RV) -> fence clears and reconcile proceeds normally.
+		serveStaleRun = false
+		now = now.Add(100 * time.Millisecond)
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
+			t.Fatalf("turn 3 (caught up): %v", err)
+		}
+		if remaining := listTaskSetSandboxes(t, backingClient); len(remaining) != 1 || remaining[0].Name != liveSandbox.Name {
+			t.Fatalf("turn 3: expected live sandbox %q preserved after cache catch-up, got %+v", liveSandbox.Name, remaining)
 		}
 		if setupStarts != 1 {
-			t.Errorf("setupStarts = %d, want 1 (adopted Booting sandbox should start setupCommand)", setupStarts)
+			t.Errorf("turn 3: setupStarts = %d, want 1", setupStarts)
 		}
 
 		var persistedRun v1alpha1.Run
-		if err := apiServerClient.Get(t.Context(), runKey, &persistedRun); err != nil {
+		if err := backingClient.Get(t.Context(), runKey, &persistedRun); err != nil {
 			t.Fatalf("get persisted run: %v", err)
 		}
 		if len(persistedRun.Status.TaskSetPools) != 1 || persistedRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-			t.Fatalf("expected NextSandboxSequence=1 without replacement churn, got %+v", persistedRun.Status.TaskSetPools)
+			t.Fatalf("turn 3: expected NextSandboxSequence=1 without replacement churn, got %+v", persistedRun.Status.TaskSetPools)
 		}
 		if len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 1 || persistedRun.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateSettingUp {
-			t.Errorf("expected adopted sandbox transitioned to SettingUp, got %+v", persistedRun.Status.TaskSetPools[0].Sandboxes)
+			t.Errorf("turn 3: expected sandbox transitioned to SettingUp, got %+v", persistedRun.Status.TaskSetPools[0].Sandboxes)
+		}
+
+		// Verify a subsequent reconcile with no new writes clears the fence entry once cache observes the latest RV.
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
+			t.Fatalf("turn 4: %v", err)
+		}
+		reconciler.minRunResourceVersionsMu.Lock()
+		_, stillFenced := reconciler.minRunResourceVersions[runKey]
+		reconciler.minRunResourceVersionsMu.Unlock()
+		if stillFenced {
+			t.Errorf("expected minRunResourceVersions entry cleared once cache caught up")
 		}
 	})
 
-	t.Run("preserves Busy warm sandbox and Running task when cached Run is stale", func(t *testing.T) {
+	t.Run("clears fence and proceeds after maxReadYourWritesWait if cache never catches up", func(t *testing.T) {
 		scheme := setupScheme(t)
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-		createdAt := metav1.NewTime(now.Add(-2 * time.Minute))
-		startedAt := metav1.NewTime(now.Add(-20 * time.Second))
 
 		manifest := &v1alpha1.Manifest{
+			Prebuilds: map[string]v1alpha1.ManifestPrebuild{
+				"build-stack": {
+					Image:   "builder:v1",
+					Command: []string{"./build.sh"},
+				},
+			},
 			TaskSets: []v1alpha1.ManifestTaskSet{
 				{
-					Name:         "stale-busy-set",
+					Name:         "fence-cap-set",
 					Image:        "suite-runner:v1",
+					Prebuild:     "build-stack",
 					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 					SetupCommand: []string{"./setup.sh"},
 				},
@@ -2961,124 +2980,134 @@ func TestTaskSetPool_StaleCachedRunDoesNotDeleteLiveWarmSandbox(t *testing.T) {
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
+					Prebuild:  "build-stack",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "stale-busy-set",
+					TaskSet:   "fence-cap-set",
 				},
 			},
 		}
 
-		staleRun := &v1alpha1.Run{
+		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:            "run-stale-busy",
+				Name:            "run-rv-cap",
 				Namespace:       "eval-runner",
-				UID:             "uid-stale-busy",
+				UID:             "uid-rv-cap",
 				ResourceVersion: "1",
 				Finalizers:      []string{v1alpha1.FinalizerDiscoverySandbox},
 			},
 			Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
+				Prebuilds: []v1alpha1.PrebuildStatus{
+					{Name: "build-stack", Phase: v1alpha1.PrebuildPhaseRunning},
+				},
 				Tasks: []v1alpha1.TaskStatus{
 					{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
 				},
 			},
 		}
+		runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 
-		liveSandbox := discovery.BuildTaskSetSandbox(staleRun, "stale-busy-set", "1", discovery.TaskSandboxConfig{
+		prebuildSandbox := discovery.BuildPrebuildSandbox(run, "build-stack", discovery.TaskSandboxConfig{
 			Namespace:          "eval-runner-sandbox",
-			ControllerInstance: "controller-instance-1",
-			Image:              "suite-runner:v1",
-			AuthTokenDigest:    discovery.AuthTokenDigest("busy-token"),
-			ServerCertSecret:   "sb-tls-busy",
+			ControllerInstance: "controller-rv-cap",
+			Image:              "builder:v1",
+			AuthTokenDigest:    discovery.AuthTokenDigest("prebuild-token"),
+			ServerCertSecret:   "sb-tls-prebuild-cap",
 			CAConfigMap:        "sandbox-ca",
 		})
-		liveSandbox.CreationTimestamp = createdAt
 
-		liveRun := staleRun.DeepCopy()
-		liveRun.ResourceVersion = "2"
-		liveRun.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
-		liveRun.Status.Tasks[0].StartedAt = &startedAt
-		liveRun.Status.Tasks[0].ExecutionID = "exec-stale-busy-1"
-		liveRun.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
-			{
-				Name:                "stale-busy-set",
-				NextSandboxSequence: 1,
-				Sandboxes: []v1alpha1.TaskSetSandboxStatus{
-					{
-						SandboxID:     "1",
-						SandboxName:   liveSandbox.Name,
-						State:         v1alpha1.TaskSetSandboxStateBusy,
-						CurrentTaskID: "task-1",
-						ExecutionID:   "exec-stale-busy-1",
-						CreatedAt:     &createdAt,
-						StepStartedAt: &startedAt,
-					},
-				},
-			},
-		}
-
-		authSecret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSetAuthSecretNameForRun(liveRun.Name, "stale-busy-set", "1"),
-				Namespace: liveRun.Namespace,
-			},
-			Data: map[string][]byte{"token": []byte("busy-token")},
-		}
-
-		apiServerClient := fake.NewClientBuilder().
+		kubeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(liveRun, liveSandbox, authSecret).
-			WithStatusSubresource(liveRun).
+			WithObjects(run, prebuildSandbox).
+			WithStatusSubresource(run).
 			Build()
-		createReadySandboxPodWithNode(t, apiServerClient, liveSandbox.Name, "pod-stale-busy", "node-1", "10.0.12.2")
-
-		cachedClient := interceptor.NewClient(apiServerClient, interceptor.Funcs{
-			Get: func(ctx context.Context, underlyingClient client.WithWatch, key client.ObjectKey, object client.Object, options ...client.GetOption) error {
-				if targetRun, ok := object.(*v1alpha1.Run); ok && key.Name == liveRun.Name && key.Namespace == liveRun.Namespace {
-					staleRun.DeepCopyInto(targetRun)
-					return nil
-				}
-				return underlyingClient.Get(ctx, key, object, options...)
-			},
-		})
-
-		podClient := &sandboxclient.FakeClient{}
-		podClient.SetAsyncTaskStatus("exec-stale-busy-1", sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
 
 		reconciler := &RunReconciler{
-			Client:           cachedClient,
-			APIReader:        apiServerClient,
+			Client:           kubeClient,
 			Scheme:           scheme,
-			InstanceID:       "controller-instance-1",
+			InstanceID:       "controller-rv-cap",
 			SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient:    podClient,
+			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelTasks: 1, TaskGracePeriod: 30 * time.Second},
 		}
-		reconciler.SetCachedManifest(liveRun.Namespace, liveRun.Name, manifest)
-		runKey := types.NamespacedName{Namespace: liveRun.Namespace, Name: liveRun.Name}
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
-		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey}); err != nil {
-			t.Fatalf("reconcile with stale cached Run: %v", err)
+		// Record a written ResourceVersion ahead of the cached Run's RV ("1").
+		reconciler.recordMinRunResourceVersion(runKey, "5")
+
+		// Before maxReadYourWritesWait elapses: Reconcile waits and keeps the fence.
+		now = now.Add(maxReadYourWritesWait - time.Second)
+		waitingResult, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey})
+		if err != nil {
+			t.Fatalf("reconcile before cap: %v", err)
+		}
+		if waitingResult.RequeueAfter != readYourWritesRequeueDelay {
+			t.Errorf("before cap: RequeueAfter = %v, want %v", waitingResult.RequeueAfter, readYourWritesRequeueDelay)
 		}
 
-		remainingSandboxes := listTaskSetSandboxes(t, apiServerClient)
-		if len(remainingSandboxes) != 1 || remainingSandboxes[0].Name != liveSandbox.Name {
-			t.Fatalf("expected Busy sandbox %q preserved despite stale Run cache, got %+v", liveSandbox.Name, remainingSandboxes)
+		// Once maxReadYourWritesWait elapses: Reconcile clears the fence and proceeds.
+		now = now.Add(time.Second)
+		afterCapResult, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: runKey})
+		if err != nil {
+			t.Fatalf("reconcile after cap: %v", err)
+		}
+		if afterCapResult.RequeueAfter == readYourWritesRequeueDelay {
+			t.Errorf("after cap: expected Reconcile to proceed past RV fence, got RequeueAfter=%v", afterCapResult.RequeueAfter)
+		}
+		reconciler.minRunResourceVersionsMu.Lock()
+		_, stillFenced := reconciler.minRunResourceVersions[runKey]
+		reconciler.minRunResourceVersionsMu.Unlock()
+		if stillFenced {
+			t.Errorf("after cap: expected minRunResourceVersions entry cleared")
+		}
+	})
+
+	t.Run("enforces monotonic numeric updates, opaque ResourceVersion equality, and NotFound cleanup", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			SandboxNamespace: "eval-runner-sandbox",
+			Now:              func() time.Time { return now },
 		}
 
-		var persistedRun v1alpha1.Run
-		if err := apiServerClient.Get(t.Context(), runKey, &persistedRun); err != nil {
-			t.Fatalf("get persisted run: %v", err)
+		numericKey := types.NamespacedName{Namespace: "eval-runner", Name: "run-numeric"}
+		reconciler.recordMinRunResourceVersion(numericKey, "10")
+		reconciler.recordMinRunResourceVersion(numericKey, "8") // must not regress below 10
+
+		if waiting, expected := reconciler.shouldWaitForRunCacheCatchUp(numericKey, "9"); !waiting || expected != "10" {
+			t.Errorf("cached RV 9 vs min 10: got waiting=%v expected=%q, want waiting=true expected=\"10\"", waiting, expected)
 		}
-		if persistedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || persistedRun.Status.Tasks[0].Restarts != 0 {
-			t.Errorf("expected task-1 still Running with Restarts=0, got %+v", persistedRun.Status.Tasks[0])
+		if waiting, _ := reconciler.shouldWaitForRunCacheCatchUp(numericKey, "11"); waiting {
+			t.Errorf("cached RV 11 vs min 10: expected waiting=false")
 		}
-		if len(persistedRun.Status.TaskSetPools) != 1 || len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 1 ||
-			persistedRun.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
-			t.Errorf("expected Busy warm sandbox preserved, got %+v", persistedRun.Status.TaskSetPools)
+
+		opaqueKey := types.NamespacedName{Namespace: "eval-runner", Name: "run-opaque"}
+		reconciler.recordMinRunResourceVersion(opaqueKey, "rv-beta")
+		if waiting, expected := reconciler.shouldWaitForRunCacheCatchUp(opaqueKey, "rv-alpha"); !waiting || expected != "rv-beta" {
+			t.Errorf("opaque RV mismatch: got waiting=%v expected=%q, want waiting=true expected=\"rv-beta\"", waiting, expected)
+		}
+		if waiting, _ := reconciler.shouldWaitForRunCacheCatchUp(opaqueKey, "rv-beta"); waiting {
+			t.Errorf("opaque RV exact match: expected waiting=false")
+		}
+
+		missingKey := types.NamespacedName{Namespace: "eval-runner", Name: "run-deleted"}
+		reconciler.recordMinRunResourceVersion(missingKey, "42")
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: missingKey}); err != nil {
+			t.Fatalf("reconcile missing run: %v", err)
+		}
+		reconciler.minRunResourceVersionsMu.Lock()
+		_, stillFenced := reconciler.minRunResourceVersions[missingKey]
+		reconciler.minRunResourceVersionsMu.Unlock()
+		if stillFenced {
+			t.Errorf("expected minRunResourceVersions entry cleared on NotFound")
 		}
 	})
 }

@@ -824,33 +824,6 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	trackedNames := collectTrackedTaskSetSandboxNames(runPools)
-	hasUntrackedSandbox := false
-	for i := range taskSetSandboxList.Items {
-		if _, isTracked := trackedNames[taskSetSandboxList.Items[i].Name]; !isTracked {
-			hasUntrackedSandbox = true
-			break
-		}
-	}
-
-	if hasUntrackedSandbox {
-		var freshRun v1alpha1.Run
-		if err := r.uncachedReader().Get(ctx, req.NamespacedName, &freshRun); err != nil {
-			if apierrors.IsNotFound(err) {
-				return result, nil
-			}
-			return result, err
-		}
-		if !freshRun.DeletionTimestamp.IsZero() || freshRun.Status.Phase != v1alpha1.RunPhaseRunning {
-			freshRun.DeepCopyInto(run)
-			result.stateChanged = true
-			return result, nil
-		}
-		if freshRun.ResourceVersion != run.ResourceVersion || !equality.Semantic.DeepEqual(freshRun.Status, run.Status) {
-			freshRun.DeepCopyInto(run)
-			runPools = taskSetPoolsFromStatus(run.Status.TaskSetPools)
-			trackedNames = collectTrackedTaskSetSandboxNames(runPools)
-		}
-	}
 
 	now := r.now()
 	gracePeriod := r.taskGracePeriod()
