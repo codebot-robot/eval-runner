@@ -42,6 +42,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/readwrites"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	"github.com/gke-labs/eval-runner/pkg/version"
@@ -292,6 +293,12 @@ type RunReconciler struct {
 	// Defaults to DefaultMaxTaskSetSetupFailures (3) if <= 0.
 	MaxTaskSetSetupFailures int
 
+	// ReadWrites guards against reconciling stale cached Run objects after writes.
+	// If nil, a default tracker using r.now is lazily initialized.
+	ReadWrites *readwrites.Tracker
+
+	readWritesMutex sync.Mutex
+
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
@@ -369,6 +376,17 @@ func (r *RunReconciler) pki() *pki.Manager {
 		r.PKIManager = pki.NewManager(r.Client, r.controllerNamespace(), r.sandboxNamespace())
 	}
 	return r.PKIManager
+}
+
+func (r *RunReconciler) readWriteTracker() *readwrites.Tracker {
+	r.readWritesMutex.Lock()
+	defer r.readWritesMutex.Unlock()
+	if r.ReadWrites == nil {
+		r.ReadWrites = readwrites.NewTracker(readwrites.Options{
+			Now: r.now,
+		})
+	}
+	return r.ReadWrites
 }
 
 func (r *RunReconciler) getAuthToken(key string) (string, bool) {
@@ -1136,6 +1154,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	var run v1alpha1.Run
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.readWriteTracker().Forget(req.NamespacedName)
 			// Run was deleted. Clean up any leftover sandbox matching this Run.
 			if err := r.deleteSandboxIfMatching(ctx, sandboxKey, req.Namespace, req.Name); err != nil {
 				return ctrl.Result{}, err
@@ -1147,6 +1166,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	// Deletion lifecycle: Run is marked for deletion. Clean up all sandboxes and remove finalizer.
 	if !run.DeletionTimestamp.IsZero() {
+		r.readWriteTracker().Forget(req.NamespacedName)
 		r.clearDiscoveryTracker(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if controllerutil.ContainsFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox) {
@@ -1163,6 +1183,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			}
 		}
 		return ctrl.Result{}, nil
+	}
+
+	if requeueAfter, wait := r.readWriteTracker().Check(req.NamespacedName, run.ResourceVersion); wait {
+		logger.V(1).Info("Cached Run lags behind last written ResourceVersion; requeuing",
+			"run", run.Name, "cachedResourceVersion", run.ResourceVersion, "requeueAfter", requeueAfter)
+		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 
 	// Terminal states: already finished, do nothing (clean up any leftover sandboxes).
@@ -1207,6 +1233,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		if err := r.Update(ctx, &run); err != nil {
 			return ctrl.Result{}, err
 		}
+		r.readWriteTracker().Record(req.NamespacedName, run.ResourceVersion)
 	}
 
 	// Fail fast if artifact storage is configured but unavailable.
@@ -5599,7 +5626,11 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 			return err
 		}
 		mutate(&latest.Status, latest.Generation)
-		return r.Status().Update(ctx, &latest)
+		if err := r.Status().Update(ctx, &latest); err != nil {
+			return err
+		}
+		r.readWriteTracker().Record(key, latest.ResourceVersion)
+		return nil
 	})
 }
 
