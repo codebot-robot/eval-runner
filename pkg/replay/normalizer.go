@@ -323,10 +323,10 @@ func (bindings *Bindings) Lookup(placeholder string) (string, bool) {
 
 // Values returns a copy of the placeholder-to-original binding map.
 func (bindings *Bindings) Values() map[string]string {
-	result := make(map[string]string, len(bindings.placeholderToOriginal))
 	if bindings == nil {
-		return result
+		return map[string]string{}
 	}
+	result := make(map[string]string, len(bindings.placeholderToOriginal))
 	for placeholder, original := range bindings.placeholderToOriginal {
 		result[placeholder] = original
 	}

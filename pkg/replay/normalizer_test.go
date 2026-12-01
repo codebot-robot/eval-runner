@@ -534,3 +534,18 @@ func TestNewNormalizerRejectsInvalidRules(t *testing.T) {
 		})
 	}
 }
+
+func TestNilBindingsReceiver(t *testing.T) {
+	var bindings *Bindings
+
+	if got := bindings.Len(); got != 0 {
+		t.Fatalf("expected Len()=0 for nil Bindings, got %d", got)
+	}
+	if value, ok := bindings.Lookup("{{REPLAY:uuid:1}}"); ok || value != "" {
+		t.Fatalf("expected Lookup()=(\"\", false) for nil Bindings, got (%q, %v)", value, ok)
+	}
+	values := bindings.Values()
+	if values == nil || len(values) != 0 {
+		t.Fatalf("expected non-nil empty map from Values() for nil Bindings, got %#v", values)
+	}
+}
