@@ -1,0 +1,299 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: sessions.evalrunner.gke-labs.dev
+spec:
+  group: evalrunner.gke-labs.dev
+  names:
+    kind: Session
+    listKind: SessionList
+    plural: sessions
+    shortNames:
+    - sess
+    singular: session
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.runName
+      name: Run
+      type: string
+    - jsonPath: .spec.taskID
+      name: Task
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.outcome
+      name: Outcome
+      type: string
+    - jsonPath: .status.turns
+      name: Turns
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Session is the Schema for the sessions API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SessionSpec defines the immutable desired inputs for running
+              a controller-hosted agent Session.
+            properties:
+              commandTimeoutSeconds:
+                description: CommandTimeoutSeconds limits the duration in seconds
+                  for each individual tool command (0 uses agent.DefaultCommandTimeout).
+                minimum: 0
+                type: integer
+              deadline:
+                description: Deadline is the absolute time by which the session must
+                  stop.
+                format: date-time
+                type: string
+              env:
+                additionalProperties:
+                  type: string
+                description: Env specifies additional environment variables passed
+                  to agent tool commands in the sandbox.
+                type: object
+              instruction:
+                description: Instruction is the initial user prompt assigned to the
+                  agent session.
+                type: string
+              maxOutputBytes:
+                description: MaxOutputBytes limits the byte budget for each tool command
+                  output before truncation (0 uses agent.DefaultMaxOutputBytes).
+                minimum: 0
+                type: integer
+              maxSteps:
+                description: MaxSteps limits the maximum number of model turns for
+                  this session (0 uses agent.DefaultMaxSteps).
+                minimum: 0
+                type: integer
+              model:
+                description: Model is the LLM model identifier used for this session
+                  (for example, google/gemini-2.5-flash or mockllm/model).
+                type: string
+              runName:
+                description: RunName is the name of the owning Run resource in the
+                  same namespace, if any.
+                type: string
+              sandbox:
+                description: Sandbox identifies the target Sandbox where agent tool
+                  commands are executed.
+                properties:
+                  authSecretName:
+                    description: AuthSecretName is the name of the Secret in the Session's
+                      namespace holding the sandboxd auth token.
+                    type: string
+                  name:
+                    description: Name is the name of the target Sandbox resource.
+                    type: string
+                  namespace:
+                    description: |-
+                      Namespace is the namespace containing the target Sandbox resource.
+                      If empty, defaults to the controller's configured sandbox namespace.
+                    type: string
+                required:
+                - name
+                type: object
+              systemPrompt:
+                description: SystemPrompt is the optional system instruction provided
+                  to the model on every turn.
+                type: string
+              taskAttempt:
+                description: TaskAttempt is the zero-based task restart attempt index
+                  for this Session.
+                minimum: 0
+                type: integer
+              taskID:
+                description: TaskID is the manifest task identifier within the owning
+                  Run, if any.
+                type: string
+              workingDir:
+                description: WorkingDir is the working directory inside the sandbox
+                  for agent tool commands.
+                type: string
+            required:
+            - instruction
+            - model
+            - sandbox
+            type: object
+          status:
+            description: SessionStatus defines the observed progress, resource usage,
+              and terminal outcome of a Session.
+            properties:
+              conditions:
+                description: Conditions track high-level readiness and state transitions
+                  of the session.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              durationMilliseconds:
+                description: DurationMilliseconds is the total elapsed wall-clock
+                  duration of the session in milliseconds.
+                format: int64
+                type: integer
+              finishedAt:
+                description: FinishedAt is the time when the session reached a terminal
+                  phase.
+                format: date-time
+                type: string
+              message:
+                description: Message provides human-readable details about the current
+                  phase, error, or terminal outcome.
+                type: string
+              messageCount:
+                description: MessageCount is the total number of SessionMessage objects
+                  recorded for this session.
+                type: integer
+              modelDurationMilliseconds:
+                description: ModelDurationMilliseconds is the cumulative wall-clock
+                  time spent waiting on model generation calls.
+                format: int64
+                type: integer
+              observedAt:
+                description: ObservedAt is the time when the session controller last
+                  updated status for this session.
+                format: date-time
+                type: string
+              outcome:
+                description: Outcome classifies why the session reached a terminal
+                  phase.
+                type: string
+              phase:
+                description: Phase is the current lifecycle phase of the session.
+                type: string
+              startedAt:
+                description: StartedAt is the time when the session began executing.
+                format: date-time
+                type: string
+              tokens:
+                description: Tokens records cumulative token usage across all model
+                  turns in this session.
+                properties:
+                  cacheRead:
+                    description: CacheRead is the number of cached input tokens read.
+                    type: integer
+                  cacheWrite:
+                    description: CacheWrite is the number of tokens written to the
+                      cache.
+                    type: integer
+                  input:
+                    description: Input is the number of input/prompt tokens consumed.
+                    type: integer
+                  output:
+                    description: Output is the number of output/completion tokens
+                      consumed.
+                    type: integer
+                  reasoning:
+                    description: Reasoning is the number of reasoning/thinking tokens
+                      consumed.
+                    type: integer
+                  total:
+                    description: Total is the total number of tokens consumed (input
+                      + output).
+                    type: integer
+                type: object
+              toolDurationMilliseconds:
+                description: ToolDurationMilliseconds is the cumulative wall-clock
+                  time spent executing sandbox tool commands.
+                format: int64
+                type: integer
+              turns:
+                description: Turns is the number of assistant model turns completed
+                  by this session so far.
+                type: integer
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

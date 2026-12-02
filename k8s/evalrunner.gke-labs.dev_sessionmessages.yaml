@@ -1,0 +1,227 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: sessionmessages.evalrunner.gke-labs.dev
+spec:
+  group: evalrunner.gke-labs.dev
+  names:
+    kind: SessionMessage
+    listKind: SessionMessageList
+    plural: sessionmessages
+    shortNames:
+    - smsg
+    singular: sessionmessage
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.sessionName
+      name: Session
+      type: string
+    - jsonPath: .spec.sequence
+      name: Seq
+      type: integer
+    - jsonPath: .spec.turn
+      name: Turn
+      type: integer
+    - jsonPath: .spec.role
+      name: Role
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          SessionMessage is the Schema for the sessionmessages API.
+          Each SessionMessage represents an immutable conversation entry owned by a Session.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: SessionMessageSpec defines the immutable conversation entry
+              recorded for a Session.
+            properties:
+              role:
+                description: Role identifies whether this message is from the user,
+                  assistant, or tool executor.
+                enum:
+                - user
+                - assistant
+                - tool
+                type: string
+              runName:
+                description: RunName is the name of the Run owning the parent Session,
+                  if any.
+                type: string
+              sequence:
+                description: Sequence is the zero-based monotonically increasing index
+                  of this message within the Session.
+                minimum: 0
+                type: integer
+              sessionName:
+                description: SessionName is the name of the parent Session resource
+                  in the same namespace.
+                type: string
+              text:
+                description: Text holds the natural-language content of a user or
+                  assistant message.
+                type: string
+              toolCalls:
+                description: ToolCalls holds the ordered shell commands requested
+                  by an assistant message.
+                items:
+                  description: SessionToolCall represents a bash command execution
+                    requested by the model in an assistant message.
+                  properties:
+                    command:
+                      description: Command is the shell command requested by the model.
+                      type: string
+                    id:
+                      description: ID is the provider-assigned identifier correlating
+                        this call with its tool result.
+                      type: string
+                    opaque:
+                      description: Opaque preserves provider-specific metadata (such
+                        as thought signatures) required when replaying history to
+                        the model.
+                      type: string
+                  required:
+                  - command
+                  type: object
+                type: array
+              toolResults:
+                description: ToolResults holds the ordered command outputs produced
+                  for a tool message.
+                items:
+                  description: SessionToolResult represents the outcome of executing
+                    one tool call in the target sandbox.
+                  properties:
+                    command:
+                      description: Command is the shell command that was executed.
+                      type: string
+                    durationMilliseconds:
+                      description: DurationMilliseconds is the wall-clock duration
+                        of the command execution in milliseconds.
+                      format: int64
+                      type: integer
+                    exitCode:
+                      description: ExitCode is the process exit status returned by
+                        the sandbox command.
+                      type: integer
+                    id:
+                      description: ID correlates this result with the corresponding
+                        SessionToolCall.ID.
+                      type: string
+                    output:
+                      description: Output is the combined stdout/stderr output (truncated
+                        to MaxOutputBytes if necessary).
+                      type: string
+                  required:
+                  - exitCode
+                  type: object
+                type: array
+              turn:
+                description: Turn is the one-based agent loop turn number associated
+                  with this message (0 for the initial user prompt).
+                minimum: 0
+                type: integer
+            required:
+            - role
+            - sequence
+            - sessionName
+            type: object
+          status:
+            description: SessionMessageStatus records the observed processing state
+              and metrics for a SessionMessage.
+            properties:
+              finishedAt:
+                description: FinishedAt is the time when processing of this message
+                  finished.
+                format: date-time
+                type: string
+              message:
+                description: Message provides human-readable status or error details
+                  for this message.
+                type: string
+              modelDurationMilliseconds:
+                description: ModelDurationMilliseconds is the wall-clock latency of
+                  the model generation call that produced an assistant message.
+                format: int64
+                type: integer
+              phase:
+                description: Phase is the current lifecycle phase of this message.
+                type: string
+              startedAt:
+                description: StartedAt is the time when processing of this message
+                  started.
+                format: date-time
+                type: string
+              tokens:
+                description: Tokens records token usage for the model call that produced
+                  an assistant message.
+                properties:
+                  cacheRead:
+                    description: CacheRead is the number of cached input tokens read.
+                    type: integer
+                  cacheWrite:
+                    description: CacheWrite is the number of tokens written to the
+                      cache.
+                    type: integer
+                  input:
+                    description: Input is the number of input/prompt tokens consumed.
+                    type: integer
+                  output:
+                    description: Output is the number of output/completion tokens
+                      consumed.
+                    type: integer
+                  reasoning:
+                    description: Reasoning is the number of reasoning/thinking tokens
+                      consumed.
+                    type: integer
+                  total:
+                    description: Total is the total number of tokens consumed (input
+                      + output).
+                    type: integer
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -627,6 +627,10 @@ spec:
                       description: SamplesPlanned is the expected total number of
                         samples to be evaluated for this task.
                       type: integer
+                    sessionName:
+                      description: SessionName is the name of the Session resource
+                        running the controller-hosted agent loop for this task.
+                      type: string
                     startedAt:
                       description: StartedAt is the time when the task transitioned
                         to Running.
