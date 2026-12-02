@@ -300,6 +300,67 @@ spec:
                   - name
                   type: object
                 type: array
+              replay:
+                description: Replay records trajectory recording or replay execution
+                  metrics and artifact location for this Run.
+                properties:
+                  firstMissReason:
+                    description: FirstMissReason describes why the first replay lookup
+                      missed (for example "not_found" or "unbound_placeholder").
+                    type: string
+                  firstMissSummary:
+                    description: FirstMissSummary is a bounded summary of the first
+                      replay miss and its closest recorded request.
+                    type: string
+                  hits:
+                    description: Hits is the number of model requests served from
+                      recorded trajectories.
+                    format: int64
+                    type: integer
+                  liveInputTokens:
+                    description: LiveInputTokens is the input tokens served by the
+                      live model.
+                    format: int64
+                    type: integer
+                  liveOutputTokens:
+                    description: LiveOutputTokens is the output tokens served by the
+                      live model.
+                    format: int64
+                    type: integer
+                  misses:
+                    description: Misses is the number of model requests that missed
+                      the replay store and fell through to the live model.
+                    format: int64
+                    type: integer
+                  mode:
+                    description: Mode is the effective replay mode used for this Run
+                      ("record" or "replay").
+                    type: string
+                  recorded:
+                    description: Recorded is the number of valid model responses recorded
+                      in record mode.
+                    format: int64
+                    type: integer
+                  recordingPath:
+                    description: RecordingPath is the artifact store URI or path where
+                      a live baseline Run persisted its recorded trajectories.
+                    type: string
+                  replayInputTokens:
+                    description: ReplayInputTokens is the input tokens served from
+                      recorded trajectories.
+                    format: int64
+                    type: integer
+                  replayOutputTokens:
+                    description: ReplayOutputTokens is the output tokens served from
+                      recorded trajectories.
+                    format: int64
+                    type: integer
+                  totalRequests:
+                    description: TotalRequests is the total number of model requests
+                      observed for this Run.
+                    format: int64
+                    type: integer
+                type: object
               reporting:
                 description: Reporting records the status of GitHub check run reporting.
                 properties:
