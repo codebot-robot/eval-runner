@@ -187,6 +187,7 @@ status:
 | `restarts` | `int` | Number of times the task was restarted after being interrupted (e.g. by a controller restart or infrastructure retry). |
 | `failureAttempts` | `int` | Number of task execution attempts that failed due to infrastructure issues (bounded by `maxTaskAttempts`). Controller restarts do not count toward this limit. |
 | `restartReason` | `string` | Reason for the last task restart (e.g. controller restart, pod failure, missing sandbox). |
+| `sessionName` | `string` | Name of the `Session` resource in the same namespace running the controller-hosted agent loop for an agent task. |
 
 ### TaskLatency
 
@@ -585,5 +586,202 @@ Comparison retention is governed by the existing `comparisonTTL` setting (in the
 NAME          VERDICT     P(IMP)   TASKS   BASELINE             CANDIDATE             COMPLETED   AGE
 pr-418-eval   IMPROVED    0.98     2/2     run-main-a81d0c4     run-pr-418-3f9c2e1    1m          2m
 ```
+
+---
+
+# API Reference: Session (v1alpha1)
+
+**Group**: `evalrunner.gke-labs.dev`  
+**Version**: `v1alpha1`  
+**Kind**: `Session`  
+**Short Name**: `sess`  
+**Scope**: Namespaced (sessions reside in the `eval-runner` namespace)
+
+## Overview
+
+A `Session` declaratively represents a controller-hosted agent loop bound to a target `Sandbox`. For manifest tasks declaring an `agent` block, `RunReconciler` runs any optional `prepareCommand`, reads `instructionPath`, and creates an owned `Session` resource instead of driving the LLM/tool loop inline. `SessionReconciler` advances the `Session` turn by turn, persists each conversation entry as an immutable `SessionMessage`, updates cumulative token and latency usage in `Session.status`, and records a terminal phase and outcome. `RunReconciler` watches owned `Session` objects, reconstructs the agent record (`agent.json`) and enriched `/out/results.json` upon completion, and executes the task's verify command.
+
+## Example
+
+```yaml
+apiVersion: evalrunner.gke-labs.dev/v1alpha1
+kind: Session
+metadata:
+  name: session-tb-run-hello-a0-1a2b3c4d
+  namespace: eval-runner
+  labels:
+    evalrunner.gke-labs.dev/run-name: tb-run
+  annotations:
+    evalrunner.gke-labs.dev/task-id: terminal-bench/hello-world
+spec:
+  runName: tb-run
+  taskID: terminal-bench/hello-world
+  taskAttempt: 0
+  model: google/gemini-2.5-flash
+  instruction: "Create /app/hello.txt containing 'Hello, world!'."
+  sandbox:
+    name: task-tb-run-terminal-bench-hello-world-a1b2c3d4
+    namespace: eval-runner-sandbox
+    authSecretName: task-auth-tb-run-terminal-bench-hello-world-e5f6a7b8
+  workingDir: repo
+  maxSteps: 50
+  deadline: "2026-12-02T12:15:00Z"
+status:
+  phase: Succeeded
+  outcome: Completed
+  turns: 2
+  messageCount: 4
+  tokens:
+    input: 250
+    output: 50
+    total: 300
+  modelDurationMilliseconds: 1420
+  toolDurationMilliseconds: 85
+  durationMilliseconds: 1510
+  startedAt: "2026-12-02T12:00:00Z"
+  finishedAt: "2026-12-02T12:00:02Z"
+  observedAt: "2026-12-02T12:00:02Z"
+```
+
+## Specification (`spec`)
+
+| Field | Type | Description |
+|---|---|---|
+| `runName` | `string` | Optional name of the owning `Run` resource in the same namespace. |
+| `taskID` | `string` | Optional manifest task identifier within the owning `Run`. |
+| `taskAttempt` | `int` | Optional zero-based task restart attempt index ($\ge 0$). |
+| `model` | `string` | LLM model identifier used for this session (e.g., `google/gemini-2.5-flash`, `mockllm/model`). **Required.** |
+| `systemPrompt` | `string` | Optional system instruction passed to the model on every turn. |
+| `instruction` | `string` | Initial user prompt assigned to the agent session. **Required.** |
+| `sandbox` | `SessionSandboxReference` | Target `Sandbox` reference backing tool command execution. **Required.** |
+| `sandbox.name` | `string` | Name of the target `Sandbox` resource. **Required.** |
+| `sandbox.namespace` | `string` | Namespace containing the target `Sandbox` (defaults to the controller's sandbox namespace). |
+| `sandbox.authSecretName` | `string` | Optional `Secret` name in the `Session`'s namespace holding the sandboxd bearer token. |
+| `workingDir` | `string` | Optional working directory inside the sandbox for agent tool commands. |
+| `env` | `map[string]string` | Optional environment variables passed to agent tool commands in the sandbox. |
+| `maxSteps` | `int` | Optional maximum number of assistant model turns (`0` uses `agent.DefaultMaxSteps`). |
+| `maxOutputBytes` | `int` | Optional byte limit per tool command output before truncation (`0` uses `agent.DefaultMaxOutputBytes`). |
+| `commandTimeoutSeconds` | `int` | Optional per-command timeout in seconds (`0` uses `agent.DefaultCommandTimeout`). |
+| `deadline` | `*metav1.Time` | Optional absolute deadline by which the session must stop. |
+
+## Status (`status`)
+
+| Field | Type | Description |
+|---|---|---|
+| `phase` | `SessionPhase` | Lifecycle phase: `Pending`, `Running`, `Succeeded`, `Failed`, or `Canceled`. |
+| `outcome` | `SessionOutcome` | Terminal classification: `Completed`, `MaxSteps`, `DeadlineExceeded`, `ModelError`, `Canceled`, or `Failed`. |
+| `message` | `string` | Human-readable details about the current phase, error, or terminal outcome. |
+| `conditions` | `[]metav1.Condition` | Standard Kubernetes status conditions tracking session state transitions. |
+| `turns` | `int` | Number of assistant model turns completed so far. |
+| `messageCount` | `int` | Total number of `SessionMessage` objects recorded for this session. |
+| `tokens` | `*TaskTokens` | Cumulative token usage (`input`, `output`, `total`) across all assistant turns. |
+| `modelDurationMilliseconds` | `int64` | Cumulative wall-clock time spent waiting on model generation calls (ms). |
+| `toolDurationMilliseconds` | `int64` | Cumulative wall-clock time spent executing sandbox tool commands (ms). |
+| `durationMilliseconds` | `int64` | Total elapsed wall-clock duration of the session (ms). |
+| `startedAt` | `*metav1.Time` | Timestamp when the session began executing. |
+| `finishedAt` | `*metav1.Time` | Timestamp when the session reached a terminal phase. |
+| `observedAt` | `*metav1.Time` | Timestamp when the session controller last updated status. |
+
+## Labels and Ownership
+
+- `Session` objects created by `RunReconciler` carry a controller `OwnerReference` pointing to the owning `Run`, so deleting a `Run` automatically garbage-collects its `Session`s and (transitively) all `SessionMessage`s.
+- Standard label: `evalrunner.gke-labs.dev/run-name: <runName>` (when `spec.runName` is set).
+- Standard annotation: `evalrunner.gke-labs.dev/task-id: <taskID>` (when created for a manifest task).
+
+## Printer Columns
+
+`kubectl get sessions` (`kubectl get sess`) displays:
+
+```text
+NAME                               RUN      TASK                         PHASE       OUTCOME     TURNS   AGE
+session-tb-run-hello-a0-1a2b3c4d   tb-run   terminal-bench/hello-world   Succeeded   Completed   2       35s
+```
+
+---
+
+# API Reference: SessionMessage (v1alpha1)
+
+**Group**: `evalrunner.gke-labs.dev`  
+**Version**: `v1alpha1`  
+**Kind**: `SessionMessage`  
+**Short Name**: `smsg`  
+**Scope**: Namespaced (resides in the same namespace as its parent `Session`)
+
+## Overview
+
+A `SessionMessage` represents one immutable conversation entry belonging to a `Session`: the initial `user` instruction (`sequence: 0, turn: 0`), each model-generated `assistant` turn (optional text and/or shell `toolCalls`), and each `tool` response batch (`toolResults` returned by the sandbox). Persisting every turn as an individual `SessionMessage` enables live inspection via `kubectl get sessionmessages -l evalrunner.gke-labs.dev/session=<session>` and idempotent resume after controller restarts without duplicating completed turns.
+
+## Example
+
+```yaml
+apiVersion: evalrunner.gke-labs.dev/v1alpha1
+kind: SessionMessage
+metadata:
+  name: session-tb-run-hello-a0-1a2b3c4d-0001
+  namespace: eval-runner
+  labels:
+    evalrunner.gke-labs.dev/session: session-tb-run-hello-a0-1a2b3c4d
+    evalrunner.gke-labs.dev/run-name: tb-run
+spec:
+  sessionName: session-tb-run-hello-a0-1a2b3c4d
+  runName: tb-run
+  sequence: 1
+  turn: 1
+  role: assistant
+  toolCalls:
+    - id: call-1
+      command: "printf 'Hello, world!\n' > /app/hello.txt"
+status:
+  phase: Completed
+  modelDurationMilliseconds: 710
+  tokens:
+    input: 100
+    output: 20
+    total: 120
+  startedAt: "2026-12-02T12:00:00Z"
+  finishedAt: "2026-12-02T12:00:01Z"
+```
+
+## Specification (`spec`)
+
+| Field | Type | Description |
+|---|---|---|
+| `sessionName` | `string` | Name of the parent `Session` resource in the same namespace. **Required.** |
+| `runName` | `string` | Optional name of the `Run` owning the parent `Session`. |
+| `sequence` | `int` | Zero-based monotonically increasing index of this message within the `Session` ($\ge 0$). **Required.** |
+| `turn` | `int` | One-based agent turn number (`0` for the initial user instruction). |
+| `role` | `SessionMessageRole` | Sender role: `user`, `assistant`, or `tool`. **Required.** |
+| `text` | `string` | Natural-language content for `user` or `assistant` messages. |
+| `toolCalls` | `[]SessionToolCall` | Ordered shell commands requested by an `assistant` message (`id`, `command`, optional provider `opaque` metadata). |
+| `toolResults` | `[]SessionToolResult` | Ordered command outputs produced for a `tool` message (`id`, `command`, `output`, `exitCode`, `durationMilliseconds`). |
+
+## Status (`status`)
+
+| Field | Type | Description |
+|---|---|---|
+| `phase` | `SessionMessagePhase` | Processing phase: `Pending`, `Running`, `Completed`, or `Failed`. |
+| `message` | `string` | Optional human-readable status or error detail. |
+| `modelDurationMilliseconds` | `int64` | Wall-clock latency of the model generation call that produced an `assistant` message (ms). |
+| `tokens` | `*TaskTokens` | Token usage (`input`, `output`, `total`) for the model call that produced an `assistant` message. |
+| `startedAt` | `*metav1.Time` | Timestamp when processing of this message started. |
+| `finishedAt` | `*metav1.Time` | Timestamp when processing of this message finished. |
+
+## Labels and Ownership
+
+- Each `SessionMessage` carries a controller `OwnerReference` pointing to its parent `Session`.
+- Standard labels: `evalrunner.gke-labs.dev/session: <sessionName>` and (when associated with a Run) `evalrunner.gke-labs.dev/run-name: <runName>`.
+
+## Printer Columns
+
+`kubectl get sessionmessages` (`kubectl get smsg`) displays:
+
+```text
+NAME                                    SESSION                            SEQ   TURN   ROLE        PHASE       AGE
+session-tb-run-hello-a0-1a2b3c4d-0000   session-tb-run-hello-a0-1a2b3c4d   0     0      user        Completed   35s
+session-tb-run-hello-a0-1a2b3c4d-0001   session-tb-run-hello-a0-1a2b3c4d   1     1      assistant   Completed   34s
+session-tb-run-hello-a0-1a2b3c4d-0002   session-tb-run-hello-a0-1a2b3c4d   2     1      tool        Completed   34s
+session-tb-run-hello-a0-1a2b3c4d-0003   session-tb-run-hello-a0-1a2b3c4d   3     2      assistant   Completed   33s
+```
+
 
 
