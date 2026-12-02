@@ -416,6 +416,17 @@ func TestFinalizeRunReplay_ReportsMetricsAndLiveComparisonWithoutRecording(t *te
 	if len(status.LiveComparison.LiveRuns) != 1 || status.LiveComparison.LiveRuns[0] != baseRun.Name {
 		t.Fatalf("expected LiveRuns=[%s], got %v", baseRun.Name, status.LiveComparison.LiveRuns)
 	}
+	if status.LiveComparison.DeltaCI == nil || status.LiveComparison.DeltaCI.Lower >= 0 {
+		t.Fatalf("expected DeltaCI with negative lower bound, got %+v", status.LiveComparison.DeltaCI)
+	}
+
+	// Re-invoking finalizeRunReplay before cleanupRunReplay (e.g. after a transient Status().Update retry)
+	// must preserve the accumulated replay metrics instead of zeroing them out.
+	retryStatus := reconciler.finalizeRunReplay(ctx, replayRun, v1alpha1.RunPhaseCompleted)
+	if retryStatus == nil || retryStatus.Hits != 1 || retryStatus.Misses != 1 || retryStatus.ReplayInputTokens != 120 {
+		t.Fatalf("expected retry finalizeRunReplay to preserve metrics before cleanup, got %+v", retryStatus)
+	}
+	reconciler.cleanupRunReplay(replayRun)
 }
 
 func TestComparisonReconciler_ExcludesReplayRunsFromBaselinePairingAndDecide(t *testing.T) {

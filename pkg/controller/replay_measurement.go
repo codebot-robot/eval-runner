@@ -331,11 +331,9 @@ func ComputeReplayLiveComparison(replayRun *v1alpha1.Run, replayPhase v1alpha1.R
 	replayRate := replayEst.Point
 	liveRate := liveEst.Point
 	deltaVal := deltaEst.Delta
-	deltaCI := &v1alpha1.ConfidenceInterval{
-		Lower:      deltaEst.CI.Lower,
-		Upper:      deltaEst.CI.Upper,
-		Confidence: deltaEst.Confidence,
-		Method:     deltaEst.Method,
+	deltaCI := &v1alpha1.DeltaConfidenceInterval{
+		Lower: deltaEst.CI.Lower,
+		Upper: deltaEst.CI.Upper,
 	}
 
 	var verdict string

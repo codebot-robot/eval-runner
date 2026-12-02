@@ -2606,6 +2606,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					status.Replay = replayStatus
 				}
 			})
+			if err == nil {
+				r.cleanupRunReplay(run)
+			}
 			return ctrl.Result{}, err
 		}
 		if skippedCount == len(run.Status.Tasks) {
@@ -2625,6 +2628,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					status.Replay = replayStatus
 				}
 			})
+			if err == nil {
+				r.cleanupRunReplay(run)
+			}
 			return ctrl.Result{}, err
 		}
 		msg := fmt.Sprintf("all %d tasks failed", len(run.Status.Tasks))
@@ -2638,6 +2644,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				status.Replay = replayStatus
 			}
 		})
+		if err == nil {
+			r.cleanupRunReplay(run)
+		}
 		return ctrl.Result{}, err
 	}
 

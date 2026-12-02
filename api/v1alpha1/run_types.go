@@ -944,7 +944,7 @@ type RunReplayLiveComparison struct {
 
 	// DeltaCI is the 95% confidence interval on Delta (Newcombe hybrid Wilson).
 	// +optional
-	DeltaCI *ConfidenceInterval `json:"deltaCI,omitempty"`
+	DeltaCI *DeltaConfidenceInterval `json:"deltaCI,omitempty"`
 
 	// Message provides human-readable detail explaining the live comparison verdict.
 	// +optional

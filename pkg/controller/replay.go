@@ -768,7 +768,7 @@ func (r *RunReconciler) finalizeRunReplay(ctx context.Context, run *v1alpha1.Run
 	}
 
 	replayStatus := manager.BuildRunReplayStatus(run, recordingPath)
-	manager.CleanupRun(run)
+	manager.portal.UnregisterRunSessions(run.Name)
 	if IsReplayRun(run) {
 		if replayStatus == nil {
 			replayStatus = &v1alpha1.RunReplayStatus{Mode: string(replay.ModeReplay)}
