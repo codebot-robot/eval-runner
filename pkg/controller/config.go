@@ -37,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -68,44 +69,46 @@ const (
 	ConfigSentinelDisabled = configkeys.ConfigSentinelDisabled
 
 	// ConfigMap keys for eval-runner-config (re-exported from pkg/configkeys).
-	ConfigMapKeyArtifactBucket                 = configkeys.ConfigMapKeyArtifactBucket
-	ConfigMapKeyArtifactDir                    = configkeys.ConfigMapKeyArtifactDir
-	ConfigMapKeyArtifactMaxUploadBytes         = configkeys.ConfigMapKeyArtifactMaxUploadBytes
-	ConfigMapKeyDiscoveryDeadline              = configkeys.ConfigMapKeyDiscoveryDeadline
-	ConfigMapKeyExecutionDeadline              = configkeys.ConfigMapKeyExecutionDeadline
-	ConfigMapKeyMaxParallelTasks               = configkeys.ConfigMapKeyMaxParallelTasks
-	ConfigMapKeyModelSecret                    = configkeys.ConfigMapKeyModelSecret
-	ConfigMapKeySandboxdImage                  = configkeys.ConfigMapKeySandboxdImage
-	ConfigMapKeyTaskGracePeriod                = configkeys.ConfigMapKeyTaskGracePeriod
-	ConfigMapKeyPollProgressInterval           = configkeys.ConfigMapKeyPollProgressInterval
-	ConfigMapKeyGitHubTokenSecret              = configkeys.ConfigMapKeyGitHubTokenSecret
-	ConfigMapKeyGitHubAppSecret                = configkeys.ConfigMapKeyGitHubAppSecret
-	ConfigMapKeyUIBaseURL                      = configkeys.ConfigMapKeyUIBaseURL
-	ConfigMapKeyInconclusivePolicy             = configkeys.ConfigMapKeyInconclusivePolicy
-	ConfigMapKeyComparisonTTL                  = configkeys.ConfigMapKeyComparisonTTL
-	ConfigMapKeyGCPWorkloadIdentityProvider    = configkeys.ConfigMapKeyGCPWorkloadIdentityProvider
-	ConfigMapKeyModelPrices                    = configkeys.ConfigMapKeyModelPrices
-	ConfigMapKeyCommandUsers                   = configkeys.ConfigMapKeyCommandUsers
-	ConfigMapKeyAffinityMode                   = configkeys.ConfigMapKeyAffinityMode
-	ConfigMapKeySandboxEgressHosts             = configkeys.ConfigMapKeySandboxEgressHosts
-	ConfigMapKeyRepositories                   = configkeys.ConfigMapKeyRepositories
-	ConfigMapKeyDefaultBatchSize               = configkeys.ConfigMapKeyDefaultBatchSize
-	ConfigMapKeyDefaultMaxSamplesPerTask       = configkeys.ConfigMapKeyDefaultMaxSamplesPerTask
-	ConfigMapKeyGCPProjectParentFolderID       = configkeys.ConfigMapKeyGCPProjectParentFolderID
-	ConfigMapKeyGCPProjectBillingAccountID     = configkeys.ConfigMapKeyGCPProjectBillingAccountID
-	ConfigMapKeyGCPProjectPool                 = configkeys.ConfigMapKeyGCPProjectPool
-	ConfigMapKeyGCPProjectTaskRoles            = configkeys.ConfigMapKeyGCPProjectTaskRoles
-	ConfigMapKeyServicePortalControllerAddress = configkeys.ConfigMapKeyServicePortalControllerAddress
-	ConfigMapKeyServicePortalControllerCAFile  = configkeys.ConfigMapKeyServicePortalControllerCAFile
-	ConfigMapKeyServicePortalTokenFile         = configkeys.ConfigMapKeyServicePortalTokenFile
-	ConfigMapKeyServicePortalAllowedHosts      = configkeys.ConfigMapKeyServicePortalAllowedHosts
-	ConfigMapKeyServicePortalAllowedHTTPHosts  = configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts
-	ConfigMapKeyServicePortalModelBaseURL      = configkeys.ConfigMapKeyServicePortalModelBaseURL
-	ConfigMapKeyGoProxyServicePortalEnabled    = configkeys.ConfigMapKeyGoProxyServicePortalEnabled
-	ConfigMapKeyRegistryServicePortalEnabled   = configkeys.ConfigMapKeyRegistryServicePortalEnabled
-	ConfigMapKeyHTTPCacheServicePortalEnabled  = configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled
-	ConfigMapKeyOCICacheServicePortalEnabled   = configkeys.ConfigMapKeyOCICacheServicePortalEnabled
-	ConfigMapKeyServicePortalsNamespace        = configkeys.ConfigMapKeyServicePortalsNamespace
+	ConfigMapKeyArtifactBucket                    = configkeys.ConfigMapKeyArtifactBucket
+	ConfigMapKeyArtifactDir                       = configkeys.ConfigMapKeyArtifactDir
+	ConfigMapKeyArtifactMaxUploadBytes            = configkeys.ConfigMapKeyArtifactMaxUploadBytes
+	ConfigMapKeyDiscoveryDeadline                 = configkeys.ConfigMapKeyDiscoveryDeadline
+	ConfigMapKeyExecutionDeadline                 = configkeys.ConfigMapKeyExecutionDeadline
+	ConfigMapKeyMaxParallelTasks                  = configkeys.ConfigMapKeyMaxParallelTasks
+	ConfigMapKeyModelSecret                       = configkeys.ConfigMapKeyModelSecret
+	ConfigMapKeySandboxdImage                     = configkeys.ConfigMapKeySandboxdImage
+	ConfigMapKeyTaskGracePeriod                   = configkeys.ConfigMapKeyTaskGracePeriod
+	ConfigMapKeyPollProgressInterval              = configkeys.ConfigMapKeyPollProgressInterval
+	ConfigMapKeyGitHubTokenSecret                 = configkeys.ConfigMapKeyGitHubTokenSecret
+	ConfigMapKeyGitHubAppSecret                   = configkeys.ConfigMapKeyGitHubAppSecret
+	ConfigMapKeyUIBaseURL                         = configkeys.ConfigMapKeyUIBaseURL
+	ConfigMapKeyInconclusivePolicy                = configkeys.ConfigMapKeyInconclusivePolicy
+	ConfigMapKeyComparisonTTL                     = configkeys.ConfigMapKeyComparisonTTL
+	ConfigMapKeyGCPWorkloadIdentityProvider       = configkeys.ConfigMapKeyGCPWorkloadIdentityProvider
+	ConfigMapKeyModelPrices                       = configkeys.ConfigMapKeyModelPrices
+	ConfigMapKeyModelCacheMode                    = configkeys.ConfigMapKeyModelCacheMode
+	ConfigMapKeyCommandUsers                      = configkeys.ConfigMapKeyCommandUsers
+	ConfigMapKeyAffinityMode                      = configkeys.ConfigMapKeyAffinityMode
+	ConfigMapKeySandboxEgressHosts                = configkeys.ConfigMapKeySandboxEgressHosts
+	ConfigMapKeyRepositories                      = configkeys.ConfigMapKeyRepositories
+	ConfigMapKeyDefaultBatchSize                  = configkeys.ConfigMapKeyDefaultBatchSize
+	ConfigMapKeyDefaultMaxSamplesPerTask          = configkeys.ConfigMapKeyDefaultMaxSamplesPerTask
+	ConfigMapKeyGCPProjectParentFolderID          = configkeys.ConfigMapKeyGCPProjectParentFolderID
+	ConfigMapKeyGCPProjectBillingAccountID        = configkeys.ConfigMapKeyGCPProjectBillingAccountID
+	ConfigMapKeyGCPProjectPool                    = configkeys.ConfigMapKeyGCPProjectPool
+	ConfigMapKeyGCPProjectTaskRoles               = configkeys.ConfigMapKeyGCPProjectTaskRoles
+	ConfigMapKeyServicePortalControllerAddress    = configkeys.ConfigMapKeyServicePortalControllerAddress
+	ConfigMapKeyServicePortalControllerCAFile     = configkeys.ConfigMapKeyServicePortalControllerCAFile
+	ConfigMapKeyServicePortalTokenFile            = configkeys.ConfigMapKeyServicePortalTokenFile
+	ConfigMapKeyServicePortalAllowedHosts         = configkeys.ConfigMapKeyServicePortalAllowedHosts
+	ConfigMapKeyServicePortalAllowedHTTPHosts     = configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts
+	ConfigMapKeyServicePortalModelBaseURL         = configkeys.ConfigMapKeyServicePortalModelBaseURL
+	ConfigMapKeyServicePortalModelCacheBackendURL = configkeys.ConfigMapKeyServicePortalModelCacheBackendURL
+	ConfigMapKeyGoProxyServicePortalEnabled       = configkeys.ConfigMapKeyGoProxyServicePortalEnabled
+	ConfigMapKeyRegistryServicePortalEnabled      = configkeys.ConfigMapKeyRegistryServicePortalEnabled
+	ConfigMapKeyHTTPCacheServicePortalEnabled     = configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled
+	ConfigMapKeyOCICacheServicePortalEnabled      = configkeys.ConfigMapKeyOCICacheServicePortalEnabled
+	ConfigMapKeyServicePortalsNamespace           = configkeys.ConfigMapKeyServicePortalsNamespace
 )
 
 // DefaultGCPProjectTaskRoles is the default set of project-level IAM roles granted
@@ -118,42 +121,44 @@ var DefaultGCPProjectTaskRoles = []string{
 // across all eval-runner components (controller, webhook, UI).
 var KnownConfigMapKeys = map[string]struct{}{
 	// Controller keys
-	ConfigMapKeyArtifactBucket:                 {},
-	ConfigMapKeyArtifactDir:                    {},
-	ConfigMapKeyArtifactMaxUploadBytes:         {},
-	ConfigMapKeyDiscoveryDeadline:              {},
-	ConfigMapKeyExecutionDeadline:              {},
-	ConfigMapKeyMaxParallelTasks:               {},
-	ConfigMapKeyModelSecret:                    {},
-	ConfigMapKeySandboxdImage:                  {},
-	ConfigMapKeyTaskGracePeriod:                {},
-	ConfigMapKeyPollProgressInterval:           {},
-	ConfigMapKeyGitHubTokenSecret:              {},
-	ConfigMapKeyGitHubAppSecret:                {},
-	ConfigMapKeyUIBaseURL:                      {},
-	ConfigMapKeyInconclusivePolicy:             {},
-	ConfigMapKeyComparisonTTL:                  {},
-	ConfigMapKeyGCPWorkloadIdentityProvider:    {},
-	ConfigMapKeyModelPrices:                    {},
-	ConfigMapKeyCommandUsers:                   {},
-	ConfigMapKeyAffinityMode:                   {},
-	ConfigMapKeySandboxEgressHosts:             {},
-	ConfigMapKeyRepositories:                   {},
-	ConfigMapKeyGCPProjectParentFolderID:       {},
-	ConfigMapKeyGCPProjectBillingAccountID:     {},
-	ConfigMapKeyGCPProjectPool:                 {},
-	ConfigMapKeyGCPProjectTaskRoles:            {},
-	ConfigMapKeyServicePortalControllerAddress: {},
-	ConfigMapKeyServicePortalControllerCAFile:  {},
-	ConfigMapKeyServicePortalTokenFile:         {},
-	ConfigMapKeyServicePortalAllowedHosts:      {},
-	ConfigMapKeyServicePortalAllowedHTTPHosts:  {},
-	ConfigMapKeyServicePortalModelBaseURL:      {},
-	ConfigMapKeyGoProxyServicePortalEnabled:    {},
-	ConfigMapKeyRegistryServicePortalEnabled:   {},
-	ConfigMapKeyHTTPCacheServicePortalEnabled:  {},
-	ConfigMapKeyOCICacheServicePortalEnabled:   {},
-	ConfigMapKeyServicePortalsNamespace:        {},
+	ConfigMapKeyArtifactBucket:                    {},
+	ConfigMapKeyArtifactDir:                       {},
+	ConfigMapKeyArtifactMaxUploadBytes:            {},
+	ConfigMapKeyDiscoveryDeadline:                 {},
+	ConfigMapKeyExecutionDeadline:                 {},
+	ConfigMapKeyMaxParallelTasks:                  {},
+	ConfigMapKeyModelSecret:                       {},
+	ConfigMapKeySandboxdImage:                     {},
+	ConfigMapKeyTaskGracePeriod:                   {},
+	ConfigMapKeyPollProgressInterval:              {},
+	ConfigMapKeyGitHubTokenSecret:                 {},
+	ConfigMapKeyGitHubAppSecret:                   {},
+	ConfigMapKeyUIBaseURL:                         {},
+	ConfigMapKeyInconclusivePolicy:                {},
+	ConfigMapKeyComparisonTTL:                     {},
+	ConfigMapKeyGCPWorkloadIdentityProvider:       {},
+	ConfigMapKeyModelPrices:                       {},
+	ConfigMapKeyModelCacheMode:                    {},
+	ConfigMapKeyCommandUsers:                      {},
+	ConfigMapKeyAffinityMode:                      {},
+	ConfigMapKeySandboxEgressHosts:                {},
+	ConfigMapKeyRepositories:                      {},
+	ConfigMapKeyGCPProjectParentFolderID:          {},
+	ConfigMapKeyGCPProjectBillingAccountID:        {},
+	ConfigMapKeyGCPProjectPool:                    {},
+	ConfigMapKeyGCPProjectTaskRoles:               {},
+	ConfigMapKeyServicePortalControllerAddress:    {},
+	ConfigMapKeyServicePortalControllerCAFile:     {},
+	ConfigMapKeyServicePortalTokenFile:            {},
+	ConfigMapKeyServicePortalAllowedHosts:         {},
+	ConfigMapKeyServicePortalAllowedHTTPHosts:     {},
+	ConfigMapKeyServicePortalModelBaseURL:         {},
+	ConfigMapKeyServicePortalModelCacheBackendURL: {},
+	ConfigMapKeyGoProxyServicePortalEnabled:       {},
+	ConfigMapKeyRegistryServicePortalEnabled:      {},
+	ConfigMapKeyHTTPCacheServicePortalEnabled:     {},
+	ConfigMapKeyOCICacheServicePortalEnabled:      {},
+	ConfigMapKeyServicePortalsNamespace:           {},
 
 	// Webhook keys (shared ConfigMap)
 	configkeys.ConfigMapKeyGitHubWebhookSecret:      {},
@@ -283,6 +288,7 @@ type ClusterConfig struct {
 	GCPProjectBillingAccountID string
 	GCPProjectPool             []string
 	GCPProjectTaskRoles        []string
+	ModelCacheMode             modelcache.Mode
 	ServicePortal              ServicePortalOptions
 }
 
@@ -316,6 +322,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.GCPProjectBillingAccountID = ""
 	clusterConfig.GCPProjectPool = nil
 	clusterConfig.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
+	clusterConfig.ModelCacheMode = modelcache.ModeOff
 	clusterConfig.ServicePortal.InitDefaults()
 }
 
@@ -475,18 +482,20 @@ type Options struct {
 	GCPProjectBillingAccountID string              `desc:"GCP billing account ID linked to per-task ephemeral projects"`
 	GCPProjectPool             []string            `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks"`
 	GCPProjectTaskRoles        []string            `desc:"Comma-separated project-level IAM roles granted to per-project task service accounts"`
+	ModelCacheMode             string              `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
 
-	ServicePortalControllerAddress string   `desc:"Address of the Service Portal Controller (host:port)"`
-	ServicePortalControllerCAFile  string   `desc:"Path to CA certificate file for verifying Service Portal Controller TLS certificate"`
-	ServicePortalTokenFile         string   `desc:"Path to projected service account token file for authenticating with Service Portal Controller"`
-	ServicePortalAllowedHosts      []string `desc:"Comma-separated allowed HTTPS egress hostnames for the service portal"`
-	ServicePortalAllowedHTTPHosts  []string `desc:"Comma-separated allowed cleartext HTTP egress hostnames for the service portal"`
-	ServicePortalModelBaseURL      string   `desc:"Optional custom model API base URL routed through the service portal"`
-	GoproxyServicePortalEnabled    bool     `desc:"Enable forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal"`
-	RegistryServicePortalEnabled   bool     `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
-	HTTPCacheServicePortalEnabled  bool     `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
-	OCICacheServicePortalEnabled   bool     `desc:"Enable forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal"`
-	ServicePortalsNamespace        string   `desc:"Namespace where ecosystem caching service portals run"`
+	ServicePortalControllerAddress    string   `desc:"Address of the Service Portal Controller (host:port)"`
+	ServicePortalControllerCAFile     string   `desc:"Path to CA certificate file for verifying Service Portal Controller TLS certificate"`
+	ServicePortalTokenFile            string   `desc:"Path to projected service account token file for authenticating with Service Portal Controller"`
+	ServicePortalAllowedHosts         []string `desc:"Comma-separated allowed HTTPS egress hostnames for the service portal"`
+	ServicePortalAllowedHTTPHosts     []string `desc:"Comma-separated allowed cleartext HTTP egress hostnames for the service portal"`
+	ServicePortalModelBaseURL         string   `desc:"Optional custom model API base URL routed through the service portal"`
+	ServicePortalModelCacheBackendURL string   `desc:"Optional model cache HTTP reverse-proxy backend URL routed via service-portals BackendUrl"`
+	GoproxyServicePortalEnabled       bool     `desc:"Enable forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal"`
+	RegistryServicePortalEnabled      bool     `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
+	HTTPCacheServicePortalEnabled     bool     `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
+	OCICacheServicePortalEnabled      bool     `desc:"Enable forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal"`
+	ServicePortalsNamespace           string   `desc:"Namespace where ecosystem caching service portals run"`
 
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
 }
@@ -533,6 +542,7 @@ func (controllerOptions *Options) InitDefaults() {
 	controllerOptions.GCPProjectBillingAccountID = ""
 	controllerOptions.GCPProjectPool = nil
 	controllerOptions.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
+	controllerOptions.ModelCacheMode = string(modelcache.ModeOff)
 
 	controllerOptions.ServicePortalControllerAddress = defaultServicePortal.ControllerAddress
 	controllerOptions.ServicePortalControllerCAFile = defaultServicePortal.CAFile
@@ -540,6 +550,7 @@ func (controllerOptions *Options) InitDefaults() {
 	controllerOptions.ServicePortalAllowedHosts = defaultServicePortal.AllowedHosts
 	controllerOptions.ServicePortalAllowedHTTPHosts = defaultServicePortal.AllowedHTTPHosts
 	controllerOptions.ServicePortalModelBaseURL = defaultServicePortal.ModelBaseURL
+	controllerOptions.ServicePortalModelCacheBackendURL = defaultServicePortal.ModelCacheBackendURL
 	controllerOptions.GoproxyServicePortalEnabled = defaultServicePortal.GoProxyServicePortalEnabled
 	controllerOptions.RegistryServicePortalEnabled = defaultServicePortal.RegistryServicePortalEnabled
 	controllerOptions.HTTPCacheServicePortalEnabled = defaultServicePortal.HTTPCacheServicePortalEnabled
@@ -578,7 +589,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.ServicePortalAllowedHosts = normalizeHostList(controllerOptions.ServicePortalAllowedHosts)
 	controllerOptions.ServicePortalAllowedHTTPHosts = normalizeHostList(controllerOptions.ServicePortalAllowedHTTPHosts)
 	controllerOptions.ServicePortalModelBaseURL = normalizeServicePortalString(controllerOptions.ServicePortalModelBaseURL)
+	controllerOptions.ServicePortalModelCacheBackendURL = normalizeServicePortalString(controllerOptions.ServicePortalModelCacheBackendURL)
 	controllerOptions.ServicePortalsNamespace = normalizeRequiredString(controllerOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+
+	parsedModelCacheMode, err := modelcache.ParseMode(controllerOptions.ModelCacheMode)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", ConfigMapKeyModelCacheMode, err)
+	}
+	controllerOptions.ModelCacheMode = string(parsedModelCacheMode)
 
 	if controllerOptions.ArtifactBucket != "" {
 		if err := gcs.ValidateBucket(controllerOptions.ArtifactBucket); err != nil {
@@ -667,6 +685,7 @@ func (controllerOptions Options) servicePortalOptions() ServicePortalOptions {
 		AllowedHosts:                  cloneStringSlice(controllerOptions.ServicePortalAllowedHosts),
 		AllowedHTTPHosts:              cloneStringSlice(controllerOptions.ServicePortalAllowedHTTPHosts),
 		ModelBaseURL:                  controllerOptions.ServicePortalModelBaseURL,
+		ModelCacheBackendURL:          controllerOptions.ServicePortalModelCacheBackendURL,
 		GoProxyServicePortalEnabled:   controllerOptions.GoproxyServicePortalEnabled,
 		RegistryServicePortalEnabled:  controllerOptions.RegistryServicePortalEnabled,
 		HTTPCacheServicePortalEnabled: controllerOptions.HTTPCacheServicePortalEnabled,
@@ -725,6 +744,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 		GCPProjectBillingAccountID: controllerOptions.GCPProjectBillingAccountID,
 		GCPProjectPool:             cloneStringSlice(controllerOptions.GCPProjectPool),
 		GCPProjectTaskRoles:        cloneStringSlice(controllerOptions.GCPProjectTaskRoles),
+		ModelCacheMode:             modelcache.Mode(controllerOptions.ModelCacheMode),
 		ServicePortal:              controllerOptions.servicePortalOptions(),
 	}
 }
@@ -1048,7 +1068,9 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"gcpProjectBillingAccountID", resolved.GCPProjectBillingAccountID,
 		"gcpProjectPool", strings.Join(resolved.GCPProjectPool, ","),
 		"gcpProjectTaskRoles", strings.Join(resolved.GCPProjectTaskRoles, ","),
+		"modelCacheMode", resolved.ModelCacheMode,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
+		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoProxyServicePortalEnabled,
 		"registryServicePortalEnabled", resolved.ServicePortal.RegistryServicePortalEnabled,
 		"httpCacheServicePortalEnabled", resolved.ServicePortal.HTTPCacheServicePortalEnabled,
@@ -1063,35 +1085,39 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 // ConfigReloaderOptions configures a ConfigReloader for runtime cluster configuration updates.
 type ConfigReloaderOptions struct {
 	// ResolveOptions are passed to Resolve on each ConfigMap reload (e.g. options.WithFlagSet).
-	ResolveOptions []options.ResolveOption
-	Logger         logr.Logger
-	SinkFactory    sinkconfig.SinkFactory
-	ReloadableSink *artifacts.ReloadableSink
-	RunReconciler  *RunReconciler
-	CompReconciler *ComparisonReconciler
-	Syncer         *syncer.Syncer
-	Consumer       *consumer.Consumer
-	TopUpRunner    *HeadTopUpRunner
-	InitialConfig  *ClusterConfig
-	FQDNSyncFunc   func(ctx context.Context, hosts []string) error
-	GitHubClient   *github.HTTPClient
+	ResolveOptions           []options.ResolveOption
+	Logger                   logr.Logger
+	SinkFactory              sinkconfig.SinkFactory
+	ReloadableSink           *artifacts.ReloadableSink
+	RunReconciler            *RunReconciler
+	SessionMessageReconciler *SessionMessageReconciler
+	ModelCacheHTTPHandler    *modelcache.HTTPHandler
+	CompReconciler           *ComparisonReconciler
+	Syncer                   *syncer.Syncer
+	Consumer                 *consumer.Consumer
+	TopUpRunner              *HeadTopUpRunner
+	InitialConfig            *ClusterConfig
+	FQDNSyncFunc             func(ctx context.Context, hosts []string) error
+	GitHubClient             *github.HTTPClient
 }
 
 // ConfigReloader dynamically applies eval-runner-config updates at runtime.
 type ConfigReloader struct {
-	mu             sync.Mutex
-	resolveOptions []options.ResolveOption
-	logger         logr.Logger
-	sinkFactory    sinkconfig.SinkFactory
-	reloadableSink *artifacts.ReloadableSink
-	runReconciler  *RunReconciler
-	compReconciler *ComparisonReconciler
-	syncer         *syncer.Syncer
-	consumer       *consumer.Consumer
-	topUpRunner    *HeadTopUpRunner
-	fqdnSyncFunc   func(ctx context.Context, hosts []string) error
-	gitHubClient   *github.HTTPClient
-	lastConfig     *ClusterConfig
+	mu                       sync.Mutex
+	resolveOptions           []options.ResolveOption
+	logger                   logr.Logger
+	sinkFactory              sinkconfig.SinkFactory
+	reloadableSink           *artifacts.ReloadableSink
+	runReconciler            *RunReconciler
+	sessionMessageReconciler *SessionMessageReconciler
+	modelCacheHTTPHandler    *modelcache.HTTPHandler
+	compReconciler           *ComparisonReconciler
+	syncer                   *syncer.Syncer
+	consumer                 *consumer.Consumer
+	topUpRunner              *HeadTopUpRunner
+	fqdnSyncFunc             func(ctx context.Context, hosts []string) error
+	gitHubClient             *github.HTTPClient
+	lastConfig               *ClusterConfig
 }
 
 // NewConfigReloader constructs a new ConfigReloader.
@@ -1105,17 +1131,19 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 		resolveOptions = append([]options.ResolveOption(nil), opts.ResolveOptions...)
 	}
 	r := &ConfigReloader{
-		resolveOptions: resolveOptions,
-		logger:         opts.Logger,
-		sinkFactory:    sf,
-		reloadableSink: opts.ReloadableSink,
-		runReconciler:  opts.RunReconciler,
-		compReconciler: opts.CompReconciler,
-		syncer:         opts.Syncer,
-		consumer:       opts.Consumer,
-		topUpRunner:    opts.TopUpRunner,
-		fqdnSyncFunc:   opts.FQDNSyncFunc,
-		gitHubClient:   opts.GitHubClient,
+		resolveOptions:           resolveOptions,
+		logger:                   opts.Logger,
+		sinkFactory:              sf,
+		reloadableSink:           opts.ReloadableSink,
+		runReconciler:            opts.RunReconciler,
+		sessionMessageReconciler: opts.SessionMessageReconciler,
+		modelCacheHTTPHandler:    opts.ModelCacheHTTPHandler,
+		compReconciler:           opts.CompReconciler,
+		syncer:                   opts.Syncer,
+		consumer:                 opts.Consumer,
+		topUpRunner:              opts.TopUpRunner,
+		fqdnSyncFunc:             opts.FQDNSyncFunc,
+		gitHubClient:             opts.GitHubClient,
 	}
 	if opts.InitialConfig != nil {
 		copied := *opts.InitialConfig
@@ -1195,6 +1223,12 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 
 	if r.runReconciler != nil {
 		r.runReconciler.UpdateConfig(resolved)
+	}
+	if r.sessionMessageReconciler != nil {
+		r.sessionMessageReconciler.UpdateModelCacheMode(resolved.ModelCacheMode)
+	}
+	if r.modelCacheHTTPHandler != nil {
+		r.modelCacheHTTPHandler.SetMode(resolved.ModelCacheMode)
 	}
 	if r.compReconciler != nil {
 		r.compReconciler.UpdateConfig(resolved)

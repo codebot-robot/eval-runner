@@ -36,6 +36,7 @@ type InMemorySink struct {
 
 var _ ArtifactSink = (*InMemorySink)(nil)
 var _ PrebuildMarkerStorer = (*InMemorySink)(nil)
+var _ ModelCacheStore = (*InMemorySink)(nil)
 
 // NewInMemorySink creates a new InMemorySink.
 func NewInMemorySink() *InMemorySink {
@@ -331,4 +332,41 @@ func (s *InMemorySink) GetMetadata(path string) (map[string]string, bool) {
 		copyMap[k] = v
 	}
 	return copyMap, true
+}
+
+// LoadModelCache implements ModelCacheStore for InMemorySink, reading model-cache/<key>.
+func (s *InMemorySink) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
+	if err := ValidateModelCacheKey(key); err != nil {
+		return nil, false, err
+	}
+	objectKey := "model-cache/" + key
+	s.mu.RLock()
+	data, ok := s.objects[objectKey]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, false, nil
+	}
+	copied := make([]byte, len(data))
+	copy(copied, data)
+	return copied, true, nil
+}
+
+// StoreModelCache implements ModelCacheStore for InMemorySink, writing model-cache/<key>.
+func (s *InMemorySink) StoreModelCache(ctx context.Context, key string, data []byte) error {
+	if err := ValidateModelCacheKey(key); err != nil {
+		return err
+	}
+	limit := s.maxBytes
+	if limit <= 0 {
+		limit = DefaultMaxLoadBytes
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), limit)
+	}
+	copied := make([]byte, len(data))
+	copy(copied, data)
+	s.mu.Lock()
+	s.objects["model-cache/"+key] = copied
+	s.mu.Unlock()
+	return nil
 }

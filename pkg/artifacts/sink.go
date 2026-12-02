@@ -102,6 +102,72 @@ type LocalDirSink struct {
 
 var _ ArtifactSink = (*LocalDirSink)(nil)
 var _ PrebuildMarkerStorer = (*LocalDirSink)(nil)
+var _ ModelCacheStore = (*LocalDirSink)(nil)
+
+func (s *LocalDirSink) resolveModelCachePath(key string) (string, error) {
+	if strings.TrimSpace(s.BaseDir) == "" {
+		return "", fmt.Errorf("base directory must not be empty")
+	}
+	if err := ValidateModelCacheKey(key); err != nil {
+		return "", err
+	}
+	targetPath := filepath.Join(s.BaseDir, "model-cache", filepath.FromSlash(key))
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(filepath.Clean(s.BaseDir), cleanTarget)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+		return "", fmt.Errorf("model cache path %q escapes base directory %q", targetPath, s.BaseDir)
+	}
+	return cleanTarget, nil
+}
+
+// LoadModelCache implements ModelCacheStore for LocalDirSink, reading model-cache/<key>.
+func (s *LocalDirSink) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
+	cleanTarget, err := s.resolveModelCachePath(key)
+	if err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(cleanTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return nil, false, fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+	return data, true, nil
+}
+
+// StoreModelCache implements ModelCacheStore for LocalDirSink, writing model-cache/<key>.
+func (s *LocalDirSink) StoreModelCache(ctx context.Context, key string, data []byte) error {
+	cleanTarget, err := s.resolveModelCachePath(key)
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+	targetDir := filepath.Dir(cleanTarget)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return err
+	}
+	tempFile, err := os.CreateTemp(targetDir, ".modelcache-*")
+	if err != nil {
+		return err
+	}
+	tempName := tempFile.Name()
+	if _, err := tempFile.Write(data); err != nil {
+		return errors.Join(err, tempFile.Close(), os.Remove(tempName))
+	}
+	if err := tempFile.Close(); err != nil {
+		return errors.Join(err, os.Remove(tempName))
+	}
+	if err := os.Rename(tempName, cleanTarget); err != nil {
+		return errors.Join(err, os.Remove(tempName))
+	}
+	return nil
+}
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for LocalDirSink, writing
 // runs/<commit>/prebuilds/<prebuildName>/done.json.

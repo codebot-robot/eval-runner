@@ -76,6 +76,8 @@ const (
 	ConfigMapKeyComparisonTTL = "comparisonTTL"
 	// ConfigMapKeyModelPrices is the ConfigMap key for model pricing table (JSON map model -> {inputPer1M, outputPer1M} in USD).
 	ConfigMapKeyModelPrices = "modelPrices"
+	// ConfigMapKeyModelCacheMode is the ConfigMap key for the content-addressed LLM response cache mode ("off", "record", or "replay").
+	ConfigMapKeyModelCacheMode = "modelCacheMode"
 
 	// Service Portal keys (Service Portal Controller)
 
@@ -91,6 +93,8 @@ const (
 	ConfigMapKeyServicePortalAllowedHTTPHosts = "servicePortalAllowedHTTPHosts"
 	// ConfigMapKeyServicePortalModelBaseURL is the ConfigMap key for an optional custom model API base URL routed through the service portal.
 	ConfigMapKeyServicePortalModelBaseURL = "servicePortalModelBaseURL"
+	// ConfigMapKeyServicePortalModelCacheBackendURL is the ConfigMap key for an optional model cache HTTP reverse-proxy backend URL routed via service-portals BackendUrl.
+	ConfigMapKeyServicePortalModelCacheBackendURL = "servicePortalModelCacheBackendURL"
 	// ConfigMapKeyGoProxyServicePortalEnabled is the ConfigMap key enabling forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	ConfigMapKeyGoProxyServicePortalEnabled = "goproxyServicePortalEnabled"
 	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for task sandboxes.

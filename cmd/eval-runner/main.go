@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -110,6 +112,7 @@ type startupOptions struct {
 	SampleRunnerImage      string `desc:"Container image used for sample execution sandboxes (derived from controller pod image if unset)"`
 	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
 	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
+	ModelCacheBindAddress  string `desc:"Optional HTTP listen address for the model cache reverse proxy (empty = disabled)"`
 }
 
 var _ options.Defaulter = (*startupOptions)(nil)
@@ -124,6 +127,7 @@ func (runnerStartup *startupOptions) InitDefaults() {
 	runnerStartup.SampleRunnerImage = ""
 	runnerStartup.LeaderElect = true
 	runnerStartup.ForgeDB = "/tmp/forge.db"
+	runnerStartup.ModelCacheBindAddress = ""
 }
 
 func (runnerStartup *startupOptions) NormalizeAndValidate() error {
@@ -148,6 +152,7 @@ func (runnerStartup *startupOptions) NormalizeAndValidate() error {
 		runnerStartup.ForgeDB = strings.TrimSpace(runnerStartup.ForgeDB)
 	}
 	runnerStartup.SampleRunnerImage = strings.TrimSpace(runnerStartup.SampleRunnerImage)
+	runnerStartup.ModelCacheBindAddress = strings.TrimSpace(runnerStartup.ModelCacheBindAddress)
 	return nil
 }
 
@@ -448,6 +453,8 @@ func main() {
 		os.Exit(1)
 	}
 
+	modelCacheStore := modelcache.NewArtifactSinkStore(reloadableSink)
+
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:              mgr.GetClient(),
 		APIReader:           mgr.GetAPIReader(),
@@ -457,11 +464,52 @@ func main() {
 		SandboxNamespace:    sandboxNamespace,
 		PKIManager:          pkiManager,
 		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
+		ModelCacheMode:      clusterConfig.ModelCacheMode,
+		ModelCacheStore:     modelCacheStore,
 		MaxMessageBytes:     discovery.MaxMessageBytes,
 	}
 	if err = sessionMessageReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SessionMessage")
 		os.Exit(1)
+	}
+
+	var modelCacheHTTPHandler *modelcache.HTTPHandler
+	if resolvedStartup.ModelCacheBindAddress != "" {
+		modelCacheHTTPHandler = modelcache.NewHTTPHandler(modelcache.HTTPOptions{
+			Mode:   clusterConfig.ModelCacheMode,
+			Store:  modelCacheStore,
+			Logger: setupLog.WithName("model-cache"),
+		})
+		modelCacheServer := &http.Server{
+			Addr:              resolvedStartup.ModelCacheBindAddress,
+			Handler:           modelCacheHTTPHandler,
+			ReadHeaderTimeout: 30 * time.Second,
+		}
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			errCh := make(chan error, 1)
+			go func() {
+				setupLog.Info("starting model cache HTTP proxy", "addr", modelCacheServer.Addr, "mode", modelCacheHTTPHandler.Mode())
+				if serveErr := modelCacheServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+					errCh <- serveErr
+					return
+				}
+				errCh <- nil
+			}()
+			select {
+			case serveErr := <-errCh:
+				return serveErr
+			case <-ctx.Done():
+				shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if shutdownErr := modelCacheServer.Shutdown(shutdownCtx); shutdownErr != nil {
+					setupLog.Error(shutdownErr, "error shutting down model cache HTTP proxy")
+				}
+				return <-errCh
+			}
+		})); err != nil {
+			setupLog.Error(err, "unable to add model cache HTTP server runnable")
+			os.Exit(1)
+		}
 	}
 
 	// Precedence: App installation token > plain token > unauthenticated;
@@ -645,17 +693,19 @@ func main() {
 	}
 
 	reloader := controller.NewConfigReloader(controller.ConfigReloaderOptions{
-		ResolveOptions: []options.ResolveOption{options.WithFlagSet(flag.CommandLine)},
-		Logger:         setupLog,
-		ReloadableSink: reloadableSink,
-		RunReconciler:  reconciler,
-		CompReconciler: comparisonReconciler,
-		Syncer:         forgeSyncer,
-		Consumer:       forgeConsumer,
-		TopUpRunner:    topUpRunner,
-		InitialConfig:  &clusterConfig,
-		FQDNSyncFunc:   egressController.SyncHosts,
-		GitHubClient:   ghClient,
+		ResolveOptions:           []options.ResolveOption{options.WithFlagSet(flag.CommandLine)},
+		Logger:                   setupLog,
+		ReloadableSink:           reloadableSink,
+		RunReconciler:            reconciler,
+		SessionMessageReconciler: sessionMessageReconciler,
+		ModelCacheHTTPHandler:    modelCacheHTTPHandler,
+		CompReconciler:           comparisonReconciler,
+		Syncer:                   forgeSyncer,
+		Consumer:                 forgeConsumer,
+		TopUpRunner:              topUpRunner,
+		InitialConfig:            &clusterConfig,
+		FQDNSyncFunc:             egressController.SyncHosts,
+		GitHubClient:             ghClient,
 	})
 
 	if err := mgr.Add(egressController); err != nil {

@@ -39,7 +39,9 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/replay"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 )
 
@@ -102,6 +104,14 @@ type SessionMessageReconciler struct {
 	AgentModel agent.Model
 	// NewAgentModel constructs the agent model for a Session from its spec.model.
 	NewAgentModel func(session *v1alpha1.Session) (agent.Model, error)
+
+	// ModelCacheMode enables optional content-addressed LLM response caching ("off", "record", "replay").
+	ModelCacheMode modelcache.Mode
+	// ModelCacheStore backs the model cache when ModelCacheMode is "record" or "replay".
+	ModelCacheStore modelcache.Store
+	// ModelCacheNormalizer optionally overrides the default replay normalizer used by the model cache.
+	ModelCacheNormalizer *replay.Normalizer
+	modelCacheMu         sync.RWMutex
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
@@ -216,14 +226,47 @@ func (r *SessionMessageReconciler) pki() *pki.Manager {
 	return r.PKIManager
 }
 
+// UpdateModelCacheMode updates the active model cache mode safely at runtime.
+func (r *SessionMessageReconciler) UpdateModelCacheMode(mode modelcache.Mode) {
+	r.modelCacheMu.Lock()
+	r.ModelCacheMode = mode
+	r.modelCacheMu.Unlock()
+}
+
+func (r *SessionMessageReconciler) modelCacheMode() modelcache.Mode {
+	r.modelCacheMu.RLock()
+	defer r.modelCacheMu.RUnlock()
+	return r.ModelCacheMode
+}
+
 func (r *SessionMessageReconciler) agentModelForSession(session *v1alpha1.Session) (agent.Model, error) {
+	var baseModel agent.Model
 	if r.AgentModel != nil {
-		return r.AgentModel, nil
+		baseModel = r.AgentModel
+	} else {
+		if r.NewAgentModel == nil {
+			return nil, errors.New("agent model constructor is not configured")
+		}
+		var err error
+		baseModel, err = r.NewAgentModel(session)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if r.NewAgentModel == nil {
-		return nil, errors.New("agent model constructor is not configured")
+	mode := r.modelCacheMode()
+	if mode == "" || mode == modelcache.ModeOff || r.ModelCacheStore == nil {
+		return baseModel, nil
 	}
-	return r.NewAgentModel(session)
+	modelName := ""
+	if session != nil {
+		modelName = session.Spec.Model
+	}
+	return modelcache.WrapModel(baseModel, modelcache.ModelOptions{
+		Mode:       mode,
+		Model:      modelName,
+		Store:      r.ModelCacheStore,
+		Normalizer: r.ModelCacheNormalizer,
+	}), nil
 }
 
 func (r *SessionMessageReconciler) isSessionDeadlineExceeded(session *v1alpha1.Session) bool {

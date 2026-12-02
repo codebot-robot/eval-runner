@@ -55,24 +55,34 @@ func ValidateSafeComponent(name, val string) error {
 // '/' is permitted as a namespace separator, but no leading/trailing slashes, empty segments,
 // '.', '..', backslashes, null bytes, or control characters are allowed.
 func ValidateTaskID(taskID string) error {
-	if strings.TrimSpace(taskID) == "" {
-		return fmt.Errorf("taskID must not be empty")
+	return validateSlashSeparatedPath("taskID", taskID)
+}
+
+// ValidateModelCacheKey validates a relative content-addressed model cache key
+// (for example "<model>/<sha256>.json"), disallowing traversal, backslashes,
+// control characters, leading/trailing slashes, or empty/dot segments.
+func ValidateModelCacheKey(key string) error {
+	return validateSlashSeparatedPath("model cache key", key)
+}
+
+func validateSlashSeparatedPath(label, value string) error {
+	if strings.TrimSpace(value) == "" {
+		return fmt.Errorf("%s must not be empty", label)
 	}
-	if strings.Contains(taskID, "\\") || strings.Contains(taskID, "..") || strings.ContainsRune(taskID, 0) {
-		return fmt.Errorf("taskID %q contains invalid characters or traversal elements", taskID)
+	if strings.Contains(value, "\\") || strings.Contains(value, "..") || strings.ContainsRune(value, 0) {
+		return fmt.Errorf("%s %q contains invalid characters or traversal elements", label, value)
 	}
-	for _, r := range taskID {
+	for _, r := range value {
 		if r < 0x20 || r == 0x7f {
-			return fmt.Errorf("taskID %q contains invalid control characters", taskID)
+			return fmt.Errorf("%s %q contains invalid control characters", label, value)
 		}
 	}
-	if strings.HasPrefix(taskID, "/") || strings.HasSuffix(taskID, "/") {
-		return fmt.Errorf("taskID %q must not start or end with a slash", taskID)
+	if strings.HasPrefix(value, "/") || strings.HasSuffix(value, "/") {
+		return fmt.Errorf("%s %q must not start or end with a slash", label, value)
 	}
-	parts := strings.Split(taskID, "/")
-	for _, p := range parts {
-		if p == "" || p == "." || p == ".." {
-			return fmt.Errorf("taskID %q contains empty or invalid path segment %q", taskID, p)
+	for _, segment := range strings.Split(value, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return fmt.Errorf("%s %q contains empty or invalid path segment %q", label, value, segment)
 		}
 	}
 	return nil

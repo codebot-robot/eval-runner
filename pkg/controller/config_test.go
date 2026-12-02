@@ -46,6 +46,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -4461,5 +4462,67 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	}
 	if afterDelete.PollProgressInterval != 15*time.Second {
 		t.Errorf("after deletion PollProgressInterval = %v, want 15s (env var preserved)", afterDelete.PollProgressInterval)
+	}
+}
+
+func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
+	ctx := t.Context()
+
+	defaults, err := Resolve(nil)
+	if err != nil {
+		t.Fatalf("Resolve(nil) failed: %v", err)
+	}
+	if defaults.ModelCacheMode != modelcache.ModeOff {
+		t.Fatalf("default ModelCacheMode = %q, want %q", defaults.ModelCacheMode, modelcache.ModeOff)
+	}
+	if defaults.ServicePortal.ModelCacheBackendURL != "" {
+		t.Fatalf("default ServicePortal.ModelCacheBackendURL = %q, want empty", defaults.ServicePortal.ModelCacheBackendURL)
+	}
+
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyModelCacheMode:                    "record",
+			ConfigMapKeyServicePortalModelCacheBackendURL: "http://model-cache.eval-runner.svc:8090",
+		},
+	}
+	resolved, err := Resolve(cm)
+	if err != nil {
+		t.Fatalf("Resolve(record) failed: %v", err)
+	}
+	if resolved.ModelCacheMode != modelcache.ModeRecord {
+		t.Errorf("ModelCacheMode = %q, want %q", resolved.ModelCacheMode, modelcache.ModeRecord)
+	}
+	if resolved.ServicePortal.ModelCacheBackendURL != "http://model-cache.eval-runner.svc:8090" {
+		t.Errorf("ModelCacheBackendURL = %q, want http://model-cache.eval-runner.svc:8090", resolved.ServicePortal.ModelCacheBackendURL)
+	}
+
+	if _, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeyModelCacheMode: "bogus"},
+	}); err == nil {
+		t.Fatalf("expected error for invalid modelCacheMode")
+	}
+
+	sessionMessageReconciler := &SessionMessageReconciler{ModelCacheMode: modelcache.ModeOff}
+	httpHandler := modelcache.NewHTTPHandler(modelcache.HTTPOptions{Mode: modelcache.ModeOff})
+	reloader := NewConfigReloader(ConfigReloaderOptions{
+		Logger:                   logr.Discard(),
+		SessionMessageReconciler: sessionMessageReconciler,
+		ModelCacheHTTPHandler:    httpHandler,
+		InitialConfig:            &defaults,
+	})
+
+	if err := reloader.ReloadWait(ctx, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeyModelCacheMode: "replay"},
+	}); err != nil {
+		t.Fatalf("ReloadWait failed: %v", err)
+	}
+	if sessionMessageReconciler.modelCacheMode() != modelcache.ModeReplay {
+		t.Errorf("SessionMessageReconciler mode = %q, want replay", sessionMessageReconciler.modelCacheMode())
+	}
+	if httpHandler.Mode() != modelcache.ModeReplay {
+		t.Errorf("HTTPHandler mode = %q, want replay", httpHandler.Mode())
 	}
 }

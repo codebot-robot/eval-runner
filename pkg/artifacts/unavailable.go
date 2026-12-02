@@ -31,6 +31,7 @@ type UnavailableSink struct {
 var _ ArtifactSink = (*UnavailableSink)(nil)
 var _ AccessChecker = (*UnavailableSink)(nil)
 var _ PrebuildMarkerStorer = (*UnavailableSink)(nil)
+var _ ModelCacheStore = (*UnavailableSink)(nil)
 
 // NewUnavailableSink creates a new UnavailableSink for the given bucket and underlying error.
 func NewUnavailableSink(bucket string, err error) *UnavailableSink {
@@ -63,6 +64,16 @@ func (s *UnavailableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, f
 // StorePrebuildMarker implements PrebuildMarkerStorer, failing immediately with the unavailability error.
 func (s *UnavailableSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
 	return "", fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
+}
+
+// LoadModelCache implements ModelCacheStore, failing immediately with the unavailability error.
+func (s *UnavailableSink) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
+	return nil, false, fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
+}
+
+// StoreModelCache implements ModelCacheStore, failing immediately with the unavailability error.
+func (s *UnavailableSink) StoreModelCache(ctx context.Context, key string, data []byte) error {
+	return fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
 }
 
 // StoreComparison implements ArtifactSink, failing immediately with the unavailability error.
