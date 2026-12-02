@@ -919,7 +919,7 @@ func (in *RunReplayLiveComparison) DeepCopyInto(out *RunReplayLiveComparison) {
 	}
 	if in.DeltaCI != nil {
 		in, out := &in.DeltaCI, &out.DeltaCI
-		*out = new(ConfidenceInterval)
+		*out = new(DeltaConfidenceInterval)
 		**out = **in
 	}
 }

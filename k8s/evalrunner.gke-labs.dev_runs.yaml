@@ -333,30 +333,18 @@ spec:
                         description: DeltaCI is the 95% confidence interval on Delta
                           (Newcombe hybrid Wilson).
                         properties:
-                          confidence:
-                            description: Confidence is the confidence level (e.g.
-                              0.95 for 95% confidence).
-                            maximum: 1
-                            minimum: 0
-                            type: number
                           lower:
                             description: Lower is the lower confidence bound.
                             maximum: 1
-                            minimum: 0
+                            minimum: -1
                             type: number
-                          method:
-                            description: Method is the estimation method used (e.g.
-                              "wilson", "t").
-                            type: string
                           upper:
                             description: Upper is the upper confidence bound.
                             maximum: 1
-                            minimum: 0
+                            minimum: -1
                             type: number
                         required:
-                        - confidence
                         - lower
-                        - method
                         - upper
                         type: object
                       liveRuns:
