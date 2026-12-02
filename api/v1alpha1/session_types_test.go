@@ -42,6 +42,25 @@ func TestSessionPhaseIsTerminal(t *testing.T) {
 	}
 }
 
+func TestSessionMessagePhaseIsTerminal(t *testing.T) {
+	testCases := []struct {
+		phase    SessionMessagePhase
+		terminal bool
+	}{
+		{phase: "", terminal: false},
+		{phase: SessionMessagePhasePending, terminal: false},
+		{phase: SessionMessagePhaseRunning, terminal: false},
+		{phase: SessionMessagePhaseCompleted, terminal: true},
+		{phase: SessionMessagePhaseFailed, terminal: true},
+	}
+
+	for _, testCase := range testCases {
+		if got := testCase.phase.IsTerminal(); got != testCase.terminal {
+			t.Errorf("SessionMessagePhase(%q).IsTerminal() = %v, want %v", testCase.phase, got, testCase.terminal)
+		}
+	}
+}
+
 func TestSessionSpecLabels(t *testing.T) {
 	spec := SessionSpec{RunName: "run-123"}
 	want := map[string]string{LabelSessionRun: "run-123"}
@@ -106,12 +125,13 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 			Sequence:    1,
 			Turn:        1,
 			Role:        SessionMessageRoleAssistant,
-			ToolCalls:   []SessionToolCall{{ID: "1", Command: "echo hi"}},
-			ToolResults: []SessionToolResult{{ID: "1", Output: "hi", ExitCode: 0}},
 		},
 		Status: SessionMessageStatus{
-			Phase:  SessionMessagePhaseRunning,
-			Tokens: &TaskTokens{Input: 10, Output: 5, Total: 15},
+			Phase:       SessionMessagePhaseRunning,
+			Text:        "assistant response",
+			ToolCalls:   []SessionToolCall{{ID: "1", Command: "echo hi"}},
+			ToolResults: []SessionToolResult{{ID: "1", Output: "hi", ExitCode: 0}},
+			Tokens:      &TaskTokens{Input: 10, Output: 5, Total: 15},
 			ActiveToolExecution: &SessionToolExecution{
 				CallIndex:   0,
 				ExecutionID: "session-1-0002-t00",
@@ -121,13 +141,17 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 	}
 
 	copiedMessage := message.DeepCopy()
-	copiedMessage.Spec.ToolCalls[0].Command = "mutated"
+	copiedMessage.Status.ToolCalls[0].Command = "mutated"
+	copiedMessage.Status.ToolResults[0].Output = "mutated"
 	copiedMessage.Status.Tokens.Output = 42
 	copiedMessage.Status.ActiveToolExecution.ExecutionID = "mutated-exec"
 	later := metav1.NewMicroTime(now.Add(time.Minute))
 	*copiedMessage.Status.ActiveToolExecution.StartedAt = later
-	if message.Spec.ToolCalls[0].Command != "echo hi" {
-		t.Errorf("DeepCopy mutated original ToolCalls")
+	if message.Status.ToolCalls[0].Command != "echo hi" {
+		t.Errorf("DeepCopy mutated original Status.ToolCalls")
+	}
+	if message.Status.ToolResults[0].Output != "hi" {
+		t.Errorf("DeepCopy mutated original Status.ToolResults")
 	}
 	if message.Status.Tokens.Output != 5 {
 		t.Errorf("DeepCopy mutated original Status.Tokens")
