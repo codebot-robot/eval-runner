@@ -791,24 +791,27 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		_ = kubeClient.List(t.Context(), &sandboxList, client.InNamespace("eval-runner-sandbox"))
 		createScheduledReadySandboxPod(t, kubeClient, sandboxList.Items[0].Name, "pod-uid-redact", "10.244.1.22")
 
-		// Exhaust failure attempts so failure message lands on Run.Status.
+		_, err := reconciler.Reconcile(t.Context(), req)
+		if err == nil {
+			t.Fatalf("expected reconcile error on transient service portal bind failure")
+		}
+		if strings.Contains(err.Error(), realAccessToken) {
+			t.Fatalf("real GCP token leaked into reconcile error: %q", err.Error())
+		}
+		if !strings.Contains(err.Error(), "[REDACTED]") {
+			t.Fatalf("expected [REDACTED] in reconcile error, got: %q", err.Error())
+		}
+
 		var run v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &run)
-		run.Status.Tasks[0].FailureAttempts = maxTaskAttempts - 1
-		_ = kubeClient.Status().Update(t.Context(), &run)
-
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 2 error: %v", err)
+		if run.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
+			t.Fatalf("expected task to stay Running for reconciler retry, got %+v", run.Status.Tasks[0])
 		}
-		_ = kubeClient.Get(t.Context(), req.NamespacedName, &run)
-		if run.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-			t.Fatalf("expected Failed phase, got %+v", run.Status.Tasks[0])
+		if run.Status.Tasks[0].FailureAttempts != 0 {
+			t.Fatalf("expected FailureAttempts=0 on transient bind error, got %d", run.Status.Tasks[0].FailureAttempts)
 		}
-		if strings.Contains(run.Status.Tasks[0].Message, realAccessToken) {
-			t.Fatalf("real GCP token leaked into task message: %q", run.Status.Tasks[0].Message)
-		}
-		if !strings.Contains(run.Status.Tasks[0].Message, "[REDACTED]") {
-			t.Fatalf("expected [REDACTED] in task message, got: %q", run.Status.Tasks[0].Message)
+		if run.Status.Tasks[0].ServicePortalBoundPodUID != "" {
+			t.Fatalf("expected empty ServicePortalBoundPodUID on bind error, got %q", run.Status.Tasks[0].ServicePortalBoundPodUID)
 		}
 	})
 }

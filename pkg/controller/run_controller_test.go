@@ -13726,7 +13726,6 @@ func TestDecideRunningTask(t *testing.T) {
 		wantRestartReason   string
 		wantCountsAsFailure bool
 		wantGraceRemaining  time.Duration
-		wantUnmark          bool
 	}{
 		{
 			name:               "missing sandbox within grace period from task StartedAt",
@@ -13799,7 +13798,22 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction: runningTaskActionWait,
 		},
 		{
-			name: "scheduled unbound pod requests service portal bind",
+			name: "scheduled unbound pod without pod IP waits before service portal bind",
+			task: v1alpha1.TaskStatus{ID: "task-1"},
+			observation: runningTaskObservation{
+				sandbox: cleanSandbox,
+				pod: &corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"},
+					Spec:       corev1.PodSpec{NodeName: "node-1"},
+					Status:     corev1.PodStatus{Phase: corev1.PodPending},
+				},
+				podUsable:            true,
+				servicePortalEnabled: true,
+			},
+			wantAction: runningTaskActionWait,
+		},
+		{
+			name: "scheduled unbound pod with pod IP requests service portal bind",
 			task: v1alpha1.TaskStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:              cleanSandbox,
@@ -13810,7 +13824,7 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction: runningTaskActionBindServicePortal,
 		},
 		{
-			name: "failed pod retries and unmarks service portal binding",
+			name: "failed pod retries",
 			task: v1alpha1.TaskStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
@@ -13820,10 +13834,9 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction:          runningTaskActionRestart,
 			wantRestartReason:   "task pod failed",
 			wantCountsAsFailure: true,
-			wantUnmark:          true,
 		},
 		{
-			name: "failed pod fails after max attempts and unmarks service portal binding",
+			name: "failed pod fails after max attempts",
 			task: v1alpha1.TaskStatus{ID: "task-1", FailureAttempts: 2},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
@@ -13833,10 +13846,9 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction:          runningTaskActionFail,
 			wantMessage:         "failed after 3 attempts: task pod failed",
 			wantCountsAsFailure: true,
-			wantUnmark:          true,
 		},
 		{
-			name: "succeeded pod retries and unmarks service portal binding",
+			name: "succeeded pod retries",
 			task: v1alpha1.TaskStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
@@ -13846,7 +13858,6 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction:          runningTaskActionRestart,
 			wantRestartReason:   "task pod succeeded unexpectedly before execution",
 			wantCountsAsFailure: true,
-			wantUnmark:          true,
 		},
 		{
 			name: "init container failure stays terminal even on failed pod",
@@ -13871,7 +13882,6 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction:          runningTaskActionFail,
 			wantMessage:         "clone failed",
 			wantCountsAsFailure: false,
-			wantUnmark:          true,
 		},
 		{
 			name: "finished sandbox retries",
@@ -13946,9 +13956,6 @@ func TestDecideRunningTask(t *testing.T) {
 			}
 			if decision.graceRemaining != testCase.wantGraceRemaining {
 				t.Errorf("graceRemaining = %v, want %v", decision.graceRemaining, testCase.wantGraceRemaining)
-			}
-			if decision.unmarkServicePortalPod != testCase.wantUnmark {
-				t.Errorf("unmarkServicePortalPod = %v, want %v", decision.unmarkServicePortalPod, testCase.wantUnmark)
 			}
 		})
 	}

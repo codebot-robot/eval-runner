@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -47,24 +48,34 @@ type prebuildReconcileResult struct {
 	waitingForPod        bool
 	pollingAsync         bool
 	minGraceRemaining    time.Duration
+	err                  error
 }
 
 type prebuildUpdate struct {
-	phase         v1alpha1.PrebuildPhase
-	startedAt     *metav1.Time
-	finishedAt    *metav1.Time
-	message       string
-	executionID   string
-	setStarted    bool
-	setFinished   bool
-	setExecution  bool
-	clearFinished bool
+	phase                       v1alpha1.PrebuildPhase
+	startedAt                   *metav1.Time
+	finishedAt                  *metav1.Time
+	message                     string
+	executionID                 string
+	servicePortalBoundPodUID    string
+	setStarted                  bool
+	setFinished                 bool
+	setExecution                bool
+	setServicePortalBoundPodUID bool
+	clearFinished               bool
 }
 
 type prebuildCleanupTarget struct {
 	prebuildName string
 	sandbox      *sandboxv1beta1.Sandbox
-	podUID       types.UID
+}
+
+type prebuildChildOutcome struct {
+	prebuildName  string
+	update        *prebuildUpdate
+	cleanupTarget *prebuildCleanupTarget
+	result        prebuildReconcileResult
+	reconcileErr  error
 }
 
 func initializePrebuilds(tasks []v1alpha1.TaskStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
@@ -452,18 +463,57 @@ func (r *RunReconciler) reconcilePrebuilds(
 	gracePeriod := r.taskGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 
-	updates := make(map[string]prebuildUpdate)
-	var cleanupTargets []prebuildCleanupTarget
-
-	for _, prebuildStatus := range run.Status.Prebuilds {
+	outcomes := make([]prebuildChildOutcome, len(run.Status.Prebuilds))
+	var waitGroup sync.WaitGroup
+	for i, prebuildStatus := range run.Status.Prebuilds {
 		switch prebuildStatus.Phase {
 		case v1alpha1.PrebuildPhasePending:
-			r.reconcilePendingPrebuild(ctx, run, manifest, prebuildStatus, sandboxesByPrebuild, statusNow, maxMessageBytes, updates, &result)
+			waitGroup.Add(1)
+			go func(index int, status v1alpha1.PrebuildStatus) {
+				defer waitGroup.Done()
+				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes)
+			}(i, prebuildStatus)
 		case v1alpha1.PrebuildPhaseRunning:
-			cleanupTarget := r.reconcileRunningPrebuild(ctx, run, manifest, prebuildStatus, sandboxesByPrebuild, now, statusNow, gracePeriod, maxMessageBytes, updates, &result)
-			if cleanupTarget != nil {
-				cleanupTargets = append(cleanupTargets, *cleanupTarget)
+			waitGroup.Add(1)
+			go func(index int, status v1alpha1.PrebuildStatus) {
+				defer waitGroup.Done()
+				outcomes[index] = r.reconcileRunningPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, now, statusNow, gracePeriod, maxMessageBytes)
+			}(i, prebuildStatus)
+		}
+	}
+	waitGroup.Wait()
+
+	updates := make(map[string]prebuildUpdate)
+	var cleanupTargets []prebuildCleanupTarget
+	var reconcileErrs []error
+	hasPhaseOrExecutionUpdate := false
+	for _, outcome := range outcomes {
+		if outcome.update != nil {
+			updates[outcome.prebuildName] = *outcome.update
+			if outcome.update.phase != "" {
+				hasPhaseOrExecutionUpdate = true
 			}
+		}
+		if outcome.cleanupTarget != nil {
+			cleanupTargets = append(cleanupTargets, *outcome.cleanupTarget)
+		}
+		if outcome.result.waitingForOldSandbox {
+			result.waitingForOldSandbox = true
+		}
+		if outcome.result.waitingInGracePeriod {
+			result.waitingInGracePeriod = true
+			if outcome.result.minGraceRemaining > 0 && (result.minGraceRemaining == 0 || outcome.result.minGraceRemaining < result.minGraceRemaining) {
+				result.minGraceRemaining = outcome.result.minGraceRemaining
+			}
+		}
+		if outcome.result.waitingForPod {
+			result.waitingForPod = true
+		}
+		if outcome.result.pollingAsync {
+			result.pollingAsync = true
+		}
+		if outcome.reconcileErr != nil {
+			reconcileErrs = append(reconcileErrs, outcome.reconcileErr)
 		}
 	}
 
@@ -472,7 +522,9 @@ func (r *RunReconciler) reconcilePrebuilds(
 	failedDependentTasks := collectFailedDependentTasks(run.Status.Tasks, effectivePrebuilds, manifest, maxMessageBytes)
 
 	if len(updates) > 0 || len(failedDependentTasks) > 0 {
-		result.hasStatusUpdates = true
+		if hasPhaseOrExecutionUpdate || len(failedDependentTasks) > 0 {
+			result.hasStatusUpdates = true
+		}
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 			applyPrebuildStatusUpdates(status, updates, failedDependentTasks, statusNow)
 		})
@@ -490,6 +542,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 		logger.Info("Failed tasks dependent on failed prebuilds", "failedTasks", len(failedDependentTasks))
 	}
 
+	result.err = errors.Join(reconcileErrs...)
 	return result, nil
 }
 
@@ -501,10 +554,13 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 	sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
 	statusNow metav1.Time,
 	maxMessageBytes int,
-	updates map[string]prebuildUpdate,
-	result *prebuildReconcileResult,
-) {
+) prebuildChildOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
+	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
+	setUpdate := func(update prebuildUpdate) prebuildChildOutcome {
+		outcome.update = &update
+		return outcome
+	}
 
 	// 1. Check per-commit cache marker in the artifact store before launching a sandbox.
 	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
@@ -512,97 +568,94 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
 	} else if cached {
 		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit)
-		updates[prebuildStatus.Name] = prebuildUpdate{
-			phase:        v1alpha1.PrebuildPhaseCompleted,
-			finishedAt:   &statusNow,
-			setFinished:  true,
-			message:      "cached (completion marker found)",
-			executionID:  "",
-			setExecution: true,
-		}
-		return
+		return setUpdate(prebuildUpdate{
+			phase:                       v1alpha1.PrebuildPhaseCompleted,
+			finishedAt:                  &statusNow,
+			setFinished:                 true,
+			message:                     "cached (completion marker found)",
+			executionID:                 "",
+			setExecution:                true,
+			servicePortalBoundPodUID:    "",
+			setServicePortalBoundPodUID: true,
+		})
 	}
 
 	// 2. Check for an existing sandbox or terminating pod with the same name.
 	sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, prebuildStatus.Name)
 	if existingSandbox, exists := sandboxesByPrebuild[prebuildStatus.Name]; exists {
 		if !existingSandbox.DeletionTimestamp.IsZero() || existingSandbox.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
+			sandboxCopy := existingSandbox
 			r.cleanupPrebuildSandbox(ctx, run.Namespace, run.Name, prebuildCleanupTarget{
 				prebuildName: prebuildStatus.Name,
-				sandbox:      &existingSandbox,
+				sandbox:      &sandboxCopy,
 			})
-			result.waitingForOldSandbox = true
-			return
+			outcome.result.waitingForOldSandbox = true
+			return outcome
 		}
 	} else {
 		var existingPod corev1.Pod
 		podKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 		if err := r.Get(ctx, podKey, &existingPod); err == nil {
-			result.waitingForOldSandbox = true
-			return
+			outcome.result.waitingForOldSandbox = true
+			return outcome
 		} else if !apierrors.IsNotFound(err) {
 			logger.Error(err, "Failed to check existing prebuild pod")
-			result.waitingForOldSandbox = true
-			return
+			outcome.result.waitingForOldSandbox = true
+			return outcome
 		}
 	}
 
 	// 3. Look up manifest prebuild definition and launch prebuild sandbox.
 	manifestPrebuild, exists := manifest.Prebuilds[prebuildStatus.Name]
 	if !exists {
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		return setUpdate(prebuildUpdate{
 			phase:       v1alpha1.PrebuildPhaseFailed,
 			finishedAt:  &statusNow,
 			setFinished: true,
 			message:     truncateMessage(fmt.Sprintf("prebuild %q not found in manifest", prebuildStatus.Name), maxMessageBytes),
-		}
-		return
+		})
 	}
 	if err := validatePrebuildExecutionSpec(prebuildStatus.Name, manifestPrebuild); err != nil {
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		return setUpdate(prebuildUpdate{
 			phase:       v1alpha1.PrebuildPhaseFailed,
 			finishedAt:  &statusNow,
 			setFinished: true,
 			message:     truncateMessage(err.Error(), maxMessageBytes),
-		}
-		return
+		})
 	}
 
 	sandboxKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 	authToken, err := r.ensurePrebuildAuthToken(ctx, run, prebuildStatus.Name, sandboxKey)
 	if err != nil {
 		logger.Error(err, "Failed to ensure prebuild auth token")
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		return setUpdate(prebuildUpdate{
 			phase:       v1alpha1.PrebuildPhaseFailed,
 			finishedAt:  &statusNow,
 			setFinished: true,
 			message:     truncateMessage(fmt.Sprintf("failed to ensure prebuild auth token: %v", err), maxMessageBytes),
-		}
-		return
+		})
 	}
 	if _, err := r.pki().EnsureServerCertSecret(ctx, sandboxName, r.executionDeadline()+time.Hour); err != nil {
 		logger.Error(err, "Failed to ensure prebuild TLS server certificate")
 		r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		return setUpdate(prebuildUpdate{
 			phase:       v1alpha1.PrebuildPhaseFailed,
 			finishedAt:  &statusNow,
 			setFinished: true,
 			message:     truncateMessage(fmt.Sprintf("failed to ensure prebuild TLS server cert: %v", err), maxMessageBytes),
-		}
-		return
+		})
 	}
 
 	if prebuildRequiresKindCluster(manifestPrebuild) && r.ServicePortalClient != nil {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			logger.Error(err, "Failed to ensure kind bootstrap configmap")
 			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
-			updates[prebuildStatus.Name] = prebuildUpdate{
+			return setUpdate(prebuildUpdate{
 				phase:       v1alpha1.PrebuildPhaseFailed,
 				finishedAt:  &statusNow,
 				setFinished: true,
 				message:     truncateMessage(fmt.Sprintf("failed to ensure kind bootstrap configmap: %v", err), maxMessageBytes),
-			}
-			return
+			})
 		}
 	}
 
@@ -610,25 +663,26 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		logger.Error(err, "Failed to create prebuild sandbox", "sandbox", desiredSandbox.Name)
 		r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		return setUpdate(prebuildUpdate{
 			phase:       v1alpha1.PrebuildPhaseFailed,
 			finishedAt:  &statusNow,
 			setFinished: true,
 			message:     truncateMessage(fmt.Sprintf("failed to create prebuild sandbox: %v", err), maxMessageBytes),
-		}
-		return
+		})
 	}
 
 	logger.Info("Created prebuild sandbox", "sandbox", desiredSandbox.Name, "image", manifestPrebuild.Image)
-	updates[prebuildStatus.Name] = prebuildUpdate{
-		phase:         v1alpha1.PrebuildPhaseRunning,
-		startedAt:     &statusNow,
-		setStarted:    true,
-		clearFinished: true,
-		message:       "",
-		executionID:   "",
-		setExecution:  true,
-	}
+	return setUpdate(prebuildUpdate{
+		phase:                       v1alpha1.PrebuildPhaseRunning,
+		startedAt:                   &statusNow,
+		setStarted:                  true,
+		clearFinished:               true,
+		message:                     "",
+		executionID:                 "",
+		setExecution:                true,
+		servicePortalBoundPodUID:    "",
+		setServicePortalBoundPodUID: true,
+	})
 }
 
 func (r *RunReconciler) reconcileRunningPrebuild(
@@ -641,31 +695,39 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 	statusNow metav1.Time,
 	gracePeriod time.Duration,
 	maxMessageBytes int,
-	updates map[string]prebuildUpdate,
-	result *prebuildReconcileResult,
-) *prebuildCleanupTarget {
+) prebuildChildOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
+	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
+	var newlyBoundPodUID string
 
-	failPrebuild := func(message string, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod) *prebuildCleanupTarget {
-		updates[prebuildStatus.Name] = prebuildUpdate{
-			phase:        v1alpha1.PrebuildPhaseFailed,
-			finishedAt:   &statusNow,
-			setFinished:  true,
-			message:      truncateMessage(message, maxMessageBytes),
-			executionID:  "",
-			setExecution: true,
+	withBoundUpdate := func() prebuildChildOutcome {
+		if newlyBoundPodUID != "" {
+			outcome.update = &prebuildUpdate{
+				servicePortalBoundPodUID:    newlyBoundPodUID,
+				setServicePortalBoundPodUID: true,
+			}
 		}
-		if sandbox == nil && pod == nil {
-			return nil
+		return outcome
+	}
+
+	failPrebuild := func(message string, sandbox *sandboxv1beta1.Sandbox) prebuildChildOutcome {
+		outcome.update = &prebuildUpdate{
+			phase:                       v1alpha1.PrebuildPhaseFailed,
+			finishedAt:                  &statusNow,
+			setFinished:                 true,
+			message:                     truncateMessage(message, maxMessageBytes),
+			executionID:                 "",
+			setExecution:                true,
+			servicePortalBoundPodUID:    "",
+			setServicePortalBoundPodUID: true,
 		}
-		target := &prebuildCleanupTarget{
-			prebuildName: prebuildStatus.Name,
-			sandbox:      sandbox,
+		if sandbox != nil {
+			outcome.cleanupTarget = &prebuildCleanupTarget{
+				prebuildName: prebuildStatus.Name,
+				sandbox:      sandbox,
+			}
 		}
-		if pod != nil {
-			target.podUID = pod.UID
-		}
-		return target
+		return outcome
 	}
 
 	// 1. Observe sandbox.
@@ -682,37 +744,38 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 			sandboxPointer = &fetched
 		} else if !apierrors.IsNotFound(err) {
 			logger.Error(err, "Failed to get prebuild sandbox")
-			result.waitingForPod = true
-			return nil
+			outcome.result.waitingForPod = true
+			return outcome
 		}
 	}
 
 	if sandboxPointer == nil {
 		if prebuildStatus.StartedAt != nil && now.Sub(prebuildStatus.StartedAt.Time) < gracePeriod {
 			remaining := gracePeriod - now.Sub(prebuildStatus.StartedAt.Time)
-			result.waitingInGracePeriod = true
-			if result.minGraceRemaining == 0 || remaining < result.minGraceRemaining {
-				result.minGraceRemaining = remaining
-			}
-			return nil
+			outcome.result.waitingInGracePeriod = true
+			outcome.result.minGraceRemaining = remaining
+			return outcome
 		}
-		return failPrebuild("prebuild sandbox missing while in Running phase", nil, nil)
+		return failPrebuild("prebuild sandbox missing while in Running phase", nil)
 	}
 
 	// If the sandbox was created by a different controller instance and has not started async execution,
 	// reset to Pending so we cleanly recreate it (and re-check cache marker).
 	if prebuildStatus.ExecutionID == "" && sandboxPointer.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
-		updates[prebuildStatus.Name] = prebuildUpdate{
-			phase:         v1alpha1.PrebuildPhasePending,
-			clearFinished: true,
-			message:       "",
-			executionID:   "",
-			setExecution:  true,
+		outcome.update = &prebuildUpdate{
+			phase:                       v1alpha1.PrebuildPhasePending,
+			clearFinished:               true,
+			message:                     "",
+			executionID:                 "",
+			setExecution:                true,
+			servicePortalBoundPodUID:    "",
+			setServicePortalBoundPodUID: true,
 		}
-		return &prebuildCleanupTarget{
+		outcome.cleanupTarget = &prebuildCleanupTarget{
 			prebuildName: prebuildStatus.Name,
 			sandbox:      sandboxPointer,
 		}
+		return outcome
 	}
 
 	// 2. Observe backing pod.
@@ -726,68 +789,69 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		if !apierrors.IsNotFound(err) {
 			logger.Error(err, "Failed to get prebuild pod", "pod", podName)
 		}
-		result.waitingForPod = true
-		return nil
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if !isUsableSandboxPod(&pod, sandboxPointer.UID) {
-		result.waitingForPod = true
-		return nil
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
-	// 3. Bind service portal egress policy before waiting on pod readiness.
-	if r.ServicePortalClient != nil && !r.isServicePortalPodBound(pod.UID) {
-		if pod.Spec.NodeName == "" {
-			result.waitingForPod = true
-			return nil
-		}
-		bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicy(), nil, nil)
-		bindCancel()
-		if bindErr != nil {
-			logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod", "podUID", pod.UID)
-			return failPrebuild(fmt.Sprintf("failed to bind service portal policy: %v", bindErr), sandboxPointer, &pod)
-		}
-		r.markServicePortalPodBound(pod.UID)
-	}
-
-	// 4. Detect pod or sandbox failure conditions.
+	// 3. Detect pod or sandbox failure conditions before binding or waiting on PodIP.
 	if initFailure := taskPodInitFailureMessage(&pod); initFailure != "" {
-		return failPrebuild(initFailure, sandboxPointer, &pod)
+		return failPrebuild(initFailure, sandboxPointer)
 	}
 	if pod.Status.Phase == corev1.PodFailed {
-		return failPrebuild(taskPodFailureMessage(&pod), sandboxPointer, &pod)
+		return failPrebuild(taskPodFailureMessage(&pod), sandboxPointer)
 	}
 	if pod.Status.Phase == corev1.PodSucceeded {
-		return failPrebuild("prebuild pod succeeded unexpectedly before command execution", sandboxPointer, &pod)
+		return failPrebuild("prebuild pod succeeded unexpectedly before command execution", sandboxPointer)
 	}
 	finishedCondition := meta.FindStatusCondition(sandboxPointer.Status.Conditions, string(sandboxv1beta1.SandboxConditionFinished))
 	if finishedCondition != nil && finishedCondition.Status == metav1.ConditionTrue {
-		return failPrebuild(fmt.Sprintf("prebuild sandbox finished unexpectedly: %s", finishedCondition.Message), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("prebuild sandbox finished unexpectedly: %s", finishedCondition.Message), sandboxPointer)
+	}
+
+	// 4. Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
+	if r.ServicePortalClient != nil && !isServicePortalPodBound(prebuildStatus.ServicePortalBoundPodUID, &pod) {
+		if !isPodReadyForServicePortalBind(&pod) {
+			outcome.result.waitingForPod = true
+			return outcome
+		}
+		bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
+		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicy(), nil, nil)
+		bindCancel()
+		if bindErr != nil {
+			logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod; will retry", "podUID", pod.UID)
+			outcome.reconcileErr = fmt.Errorf("prebuild %q: %w", prebuildStatus.Name, bindErr)
+			return outcome
+		}
+		newlyBoundPodUID = string(pod.UID)
 	}
 
 	// 5. Wait until pod or sandbox is ready with a PodIP.
 	sandboxReady := meta.IsStatusConditionTrue(sandboxPointer.Status.Conditions, string(sandboxv1beta1.SandboxConditionReady))
 	if (!sandboxReady && !isPodReady(&pod)) || pod.Status.PodIP == "" {
-		result.waitingForPod = true
-		return nil
+		outcome.result.waitingForPod = true
+		return withBoundUpdate()
 	}
 
 	manifestPrebuild, exists := manifest.Prebuilds[prebuildStatus.Name]
 	if !exists {
-		return failPrebuild(fmt.Sprintf("prebuild %q not found in manifest", prebuildStatus.Name), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("prebuild %q not found in manifest", prebuildStatus.Name), sandboxPointer)
 	}
 
 	// 6. Execute / poll async prebuild command.
 	prebuildTimeout := r.effectivePrebuildTimeout(manifestPrebuild)
 	if prebuildStatus.ExecutionID != "" && prebuildStatus.StartedAt != nil && !now.Before(prebuildStatus.StartedAt.Time.Add(prebuildTimeout)) {
-		return failPrebuild(fmt.Sprintf("step prebuild %q failed: sandbox did not report completion within %s", prebuildStatus.Name, formatTaskDuration(prebuildTimeout)), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("step prebuild %q failed: sandbox did not report completion within %s", prebuildStatus.Name, formatTaskDuration(prebuildTimeout)), sandboxPointer)
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	sandboxClient, err := r.newPrebuildSandboxClient(clientContext, run, prebuildStatus.Name, sandboxPointer, &pod)
 	clientCancel()
 	if err != nil {
-		return failPrebuild(fmt.Sprintf("failed to connect to prebuild sandbox: %v", err), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("failed to connect to prebuild sandbox: %v", err), sandboxPointer)
 	}
 	defer func() {
 		if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -808,30 +872,35 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
-			return failPrebuild(fmt.Sprintf("failed to start prebuild %q: %v", prebuildStatus.Name, startErr), sandboxPointer, &pod)
+			return failPrebuild(fmt.Sprintf("failed to start prebuild %q: %v", prebuildStatus.Name, startErr), sandboxPointer)
 		}
 		logger.Info("Started async prebuild command", "executionID", executionID, "command", manifestPrebuild.Command)
-		updates[prebuildStatus.Name] = prebuildUpdate{
+		update := prebuildUpdate{
 			phase:        v1alpha1.PrebuildPhaseRunning,
 			executionID:  executionID,
 			setExecution: true,
 		}
-		return nil
+		if newlyBoundPodUID != "" {
+			update.servicePortalBoundPodUID = newlyBoundPodUID
+			update.setServicePortalBoundPodUID = true
+		}
+		outcome.update = &update
+		return outcome
 	}
 
 	pollContext, pollCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	pollStatus, pollErr := sandboxClient.PollAsync(pollContext, prebuildStatus.ExecutionID)
 	pollCancel()
 	if pollErr != nil {
-		return failPrebuild(fmt.Sprintf("failed to poll prebuild %q: %v", prebuildStatus.Name, pollErr), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("failed to poll prebuild %q: %v", prebuildStatus.Name, pollErr), sandboxPointer)
 	}
 
 	switch pollStatus.State {
 	case sandboxclient.AsyncTaskRunning:
-		result.pollingAsync = true
-		return nil
+		outcome.result.pollingAsync = true
+		return withBoundUpdate()
 	case sandboxclient.AsyncTaskNotFound:
-		return failPrebuild(fmt.Sprintf("async prebuild %q execution %q not found in sandbox", prebuildStatus.Name, prebuildStatus.ExecutionID), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("async prebuild %q execution %q not found in sandbox", prebuildStatus.Name, prebuildStatus.ExecutionID), sandboxPointer)
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
 			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
@@ -839,7 +908,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 			if stderrTail != "" {
 				failureMessage = fmt.Sprintf("%s: %s", failureMessage, stderrTail)
 			}
-			return failPrebuild(failureMessage, sandboxPointer, &pod)
+			return failPrebuild(failureMessage, sandboxPointer)
 		}
 
 		// Prebuild exited 0: persist completion marker to artifact store and mark Completed.
@@ -847,29 +916,28 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 			logger.Error(markerErr, "Failed to store prebuild completion marker in artifact store", "commit", run.Spec.Repo.Commit)
 		}
 		logger.Info("Prebuild completed successfully", "commit", run.Spec.Repo.Commit)
-		updates[prebuildStatus.Name] = prebuildUpdate{
-			phase:        v1alpha1.PrebuildPhaseCompleted,
-			finishedAt:   &statusNow,
-			setFinished:  true,
-			message:      "",
-			executionID:  "",
-			setExecution: true,
+		outcome.update = &prebuildUpdate{
+			phase:                       v1alpha1.PrebuildPhaseCompleted,
+			finishedAt:                  &statusNow,
+			setFinished:                 true,
+			message:                     "",
+			executionID:                 "",
+			setExecution:                true,
+			servicePortalBoundPodUID:    "",
+			setServicePortalBoundPodUID: true,
 		}
-		return &prebuildCleanupTarget{
+		outcome.cleanupTarget = &prebuildCleanupTarget{
 			prebuildName: prebuildStatus.Name,
 			sandbox:      sandboxPointer,
-			podUID:       pod.UID,
 		}
+		return outcome
 	default:
-		return failPrebuild(fmt.Sprintf("unexpected async prebuild state %q for %q", pollStatus.State, prebuildStatus.ExecutionID), sandboxPointer, &pod)
+		return failPrebuild(fmt.Sprintf("unexpected async prebuild state %q for %q", pollStatus.State, prebuildStatus.ExecutionID), sandboxPointer)
 	}
 }
 
 func (r *RunReconciler) cleanupPrebuildSandbox(ctx context.Context, runNamespace, runName string, target prebuildCleanupTarget) {
 	logger := log.FromContext(ctx).WithValues("run", runName, "prebuild", target.prebuildName)
-	if target.podUID != "" {
-		r.unmarkServicePortalPodBound(target.podUID)
-	}
 	if target.sandbox == nil {
 		return
 	}
@@ -893,8 +961,10 @@ func applyPrebuildUpdatesInPlace(prebuilds []v1alpha1.PrebuildStatus, updates ma
 		if !hasUpdate {
 			continue
 		}
-		prebuilds[i].Phase = update.phase
-		prebuilds[i].Message = update.message
+		if update.phase != "" {
+			prebuilds[i].Phase = update.phase
+			prebuilds[i].Message = update.message
+		}
 		if update.setStarted {
 			prebuilds[i].StartedAt = update.startedAt
 		}
@@ -905,6 +975,9 @@ func applyPrebuildUpdatesInPlace(prebuilds []v1alpha1.PrebuildStatus, updates ma
 		}
 		if update.setExecution {
 			prebuilds[i].ExecutionID = update.executionID
+		}
+		if update.setServicePortalBoundPodUID {
+			prebuilds[i].ServicePortalBoundPodUID = update.servicePortalBoundPodUID
 		}
 	}
 }

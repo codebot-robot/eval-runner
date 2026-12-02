@@ -1166,9 +1166,6 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 	if len(servicePortalClient.binds) == 1 && string(servicePortalClient.binds[0].secrets["openai-api-key"]) != "test-openai-secret" {
 		t.Errorf("expected model credential secret bound to warm sandbox, got %v", servicePortalClient.binds[0].secrets)
 	}
-	if reconciler.isServicePortalPodBound(types.UID("pod-portal-uid")) {
-		t.Errorf("expected pod-portal-uid unmarked after warm sandbox teardown")
-	}
 }
 
 func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testing.T) {
@@ -2255,9 +2252,6 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		}
 		if len(servicePortalClient.binds) != 1 || servicePortalClient.binds[0].podUID != "pod-restart-idle-uid" {
 			t.Errorf("expected service portal policy re-bound once for pod-restart-idle-uid, got %+v", servicePortalClient.binds)
-		}
-		if restartedReconciler.isServicePortalPodBound(types.UID("pod-restart-idle-uid")) {
-			t.Errorf("expected pod-restart-idle-uid unmarked after warm sandbox teardown")
 		}
 	})
 
