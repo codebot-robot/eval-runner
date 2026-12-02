@@ -40,7 +40,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
-	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/readwrites"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -2864,6 +2863,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			} else if isInspectEvalTask(manifestTask) {
 				handledAsync = true
 				asyncDecision, asyncResult = r.reconcileAsyncInspectTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
+			} else if isAgentSandboxTask(manifestTask) {
+				handledAsync = true
+				asyncDecision, asyncResult = r.reconcileAgentSessionTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
 			}
 			if handledAsync {
 				if asyncResult != nil {
@@ -2903,6 +2905,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		case runningTaskActionRecordExecution:
 			hasStatusUpdates = true
 			needsImmediateRequeue = true
+		case runningTaskActionRecordSession:
+			hasStatusUpdates = true
+			pollingAsync = true
 		case runningTaskActionUpdateProgress:
 			hasStatusUpdates = true
 			pollingAsync = true
@@ -3391,6 +3396,7 @@ const (
 	runningTaskActionBindServicePortal runningTaskAction = "bind-service-portal"
 	runningTaskActionExecute           runningTaskAction = "execute"
 	runningTaskActionRecordExecution   runningTaskAction = "record-execution"
+	runningTaskActionRecordSession     runningTaskAction = "record-session"
 	runningTaskActionUpdateProgress    runningTaskAction = "update-progress"
 	runningTaskActionRestart           runningTaskAction = "restart"
 	runningTaskActionRescue            runningTaskAction = "rescue"
@@ -3411,6 +3417,7 @@ type runningTaskObservation struct {
 type runningTaskDecision struct {
 	action                 runningTaskAction
 	executionID            string
+	sessionName            string
 	samplesDone            int
 	samplesPlanned         int
 	lastProgressAt         *metav1.Time
@@ -3444,6 +3451,7 @@ func isOldTaskSandbox(sandbox *sandboxv1beta1.Sandbox, controllerInstance string
 func (decision runningTaskDecision) updatesStatus() bool {
 	return decision.cleansUpSandbox() ||
 		decision.action == runningTaskActionRecordExecution ||
+		decision.action == runningTaskActionRecordSession ||
 		decision.action == runningTaskActionUpdateProgress
 }
 
@@ -3496,7 +3504,7 @@ func (r *RunReconciler) observeRunningTask(
 	}
 
 	observation.sandbox = sandbox
-	if task.ExecutionID == "" && sandbox.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
+	if task.ExecutionID == "" && task.SessionName == "" && sandbox.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
 		observation.sandboxDirty = true
 		rescued, probeErr := r.probeTaskRescue(ctx, run, task)
 		if probeErr != nil {
@@ -3757,6 +3765,8 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 	switch decision.action {
 	case runningTaskActionRecordExecution:
 		task.ExecutionID = decision.executionID
+	case runningTaskActionRecordSession:
+		task.SessionName = decision.sessionName
 	case runningTaskActionUpdateProgress:
 		if decision.samplesDone > task.SamplesDone {
 			task.SamplesDone = decision.samplesDone
@@ -3788,6 +3798,7 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 		task.Message = ""
 		task.StartedAt = nil
 		task.ExecutionID = ""
+		task.SessionName = ""
 		task.SamplesDone = 0
 		task.LastProgressAt = nil
 		task.GCPProject = ""
@@ -4114,6 +4125,7 @@ func computeRunTotalCost(tasks []v1alpha1.TaskStatus) (float64, bool) {
 func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, run *v1alpha1.Run) {
 	logger := log.FromContext(ctx)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
+	r.cancelSessionsForRun(ctx, run)
 	if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 		logger.Error(err, "failed to delete sandboxes on execution deadline", "run", run.Name)
 	}
@@ -4121,6 +4133,36 @@ func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, ru
 		logger.Error(err, "failed to delete gcp projects on execution deadline", "run", run.Name)
 	}
 	logger.Info("Execution deadline exceeded", "run", run.Name)
+}
+
+func (r *RunReconciler) cancelSessionsForRun(ctx context.Context, run *v1alpha1.Run) {
+	logger := log.FromContext(ctx)
+	var sessionList v1alpha1.SessionList
+	if err := r.uncachedReader().List(ctx, &sessionList,
+		client.InNamespace(run.Namespace),
+		client.MatchingLabels{v1alpha1.LabelSessionRun: run.Name},
+	); err != nil {
+		logger.Error(err, "failed to list sessions on execution deadline", "run", run.Name)
+		return
+	}
+	now := metav1.NewTime(r.now())
+	for i := range sessionList.Items {
+		session := &sessionList.Items[i]
+		if session.Status.Phase.IsTerminal() {
+			continue
+		}
+		if session.Status.StartedAt == nil {
+			session.Status.StartedAt = &now
+		}
+		session.Status.Phase = v1alpha1.SessionPhaseCanceled
+		session.Status.Outcome = v1alpha1.SessionOutcomeCanceled
+		session.Status.Message = "cut off by Run execution deadline"
+		session.Status.FinishedAt = &now
+		session.Status.ObservedAt = &now
+		if err := r.Status().Update(ctx, session); err != nil && !apierrors.IsNotFound(err) {
+			logger.Error(err, "failed to cancel session on execution deadline", "run", run.Name, "session", session.Name)
+		}
+	}
 }
 
 func (r *RunReconciler) cleanupExecutedTaskSandboxes(
@@ -4788,19 +4830,7 @@ func DefaultAgentModelConstructor(geminiAPIKey string) func(run *v1alpha1.Run) (
 		if run == nil {
 			return nil, errors.New("run is required")
 		}
-		if isMockModel(run.Spec.Model) {
-			return agent.NewScriptedModel(), nil
-		}
-		if !gemini.IsGeminiModel(run.Spec.Model) {
-			return nil, fmt.Errorf("unsupported model %q for agent task: only Gemini models are supported", run.Spec.Model)
-		}
-		if geminiAPIKey == "" {
-			return nil, errors.New("controller has no model credential")
-		}
-		return gemini.New(gemini.Options{
-			Model:  run.Spec.Model,
-			APIKey: geminiAPIKey,
-		})
+		return newAgentModelForName(run.Spec.Model, geminiAPIKey)
 	}
 }
 
@@ -4821,17 +4851,18 @@ type agentPhaseOutcome struct {
 	result            *agent.Result
 }
 
-func (r *RunReconciler) executeAgentPhase(
+func (r *RunReconciler) prepareAgentSessionInstruction(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	taskID string,
-	sbClient sandboxclient.Client,
+	sandboxClient sandboxclient.Client,
 	targetTask v1alpha1.ManifestTask,
 	cwd string,
+	taskEnv map[string]string,
 	effectiveTimeoutSeconds int,
 	effectiveResources *v1alpha1.TaskResources,
-	effRange *v1alpha1.SampleRange,
-) (agentPhaseOutcome, *taskExecutionResult) {
+	effectiveRange *v1alpha1.SampleRange,
+) (string, *taskExecutionResult) {
 	fail := func(message string) *taskExecutionResult {
 		return &taskExecutionResult{
 			taskID:         taskID,
@@ -4839,91 +4870,46 @@ func (r *RunReconciler) executeAgentPhase(
 			message:        message,
 			timeoutSeconds: effectiveTimeoutSeconds,
 			resources:      effectiveResources,
-			sampleRange:    effRange,
+			sampleRange:    effectiveRange,
 		}
 	}
 
-	agentModel, err := r.agentModelForRun(run)
-	if err != nil {
-		return agentPhaseOutcome{}, fail(err.Error())
-	}
-
-	taskEnv := gcpProjectTaskEnv(taskGCPProject(run, taskID))
 	if len(targetTask.Agent.PrepareCommand) > 0 {
 		prepareTimeout := r.executionStepTimeout()
 		if targetTask.TimeoutSeconds != nil && *targetTask.TimeoutSeconds > 0 {
 			prepareTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
 		}
 		prepareContext, prepareCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, prepareTimeout)
-		prepareResult, prepareError := executeSandboxWithTimeout(prepareContext, sbClient, sandboxclient.ProcessConfig{
+		prepareResult, prepareError := executeSandboxWithTimeout(prepareContext, sandboxClient, sandboxclient.ProcessConfig{
 			Command: targetTask.Agent.PrepareCommand,
 			Cwd:     cwd,
 			Env:     taskEnv,
 		})
 		prepareCancel()
-		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "agent prepare command", isStepTimeout(prepareContext, prepareError), prepareResult, prepareError, taskID, effRange); failed {
+		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "agent prepare command", isStepTimeout(prepareContext, prepareError), prepareResult, prepareError, taskID, effectiveRange); failed {
 			failedResult.timeoutSeconds = effectiveTimeoutSeconds
 			failedResult.resources = effectiveResources
-			return agentPhaseOutcome{}, &failedResult
+			return "", &failedResult
 		}
 	}
 
 	cleanedPath := path.Clean(targetTask.Agent.InstructionPath)
 	if !strings.HasPrefix(cleanedPath, "/workspace/") && cleanedPath != "/workspace" {
-		return agentPhaseOutcome{}, fail(fmt.Sprintf("instructionPath %q must be an absolute path inside /workspace", targetTask.Agent.InstructionPath))
+		return "", fail(fmt.Sprintf("instructionPath %q must be an absolute path inside /workspace", targetTask.Agent.InstructionPath))
 	}
 	cleanPath := strings.TrimPrefix(cleanedPath, "/workspace")
 	readInstructionContext, readInstructionCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	instructionBytes, readInstructionError := readFileWithTimeout(readInstructionContext, sbClient, cleanPath)
+	instructionBytes, readInstructionError := readFileWithTimeout(readInstructionContext, sandboxClient, cleanPath)
 	readInstructionCancel()
-	if failedResult, failed := r.handleStepReadFailure(ctx, run.Name, "agent instruction file", readInstructionContext, readInstructionError, taskID, effRange); failed {
+	if failedResult, failed := r.handleStepReadFailure(ctx, run.Name, "agent instruction file", readInstructionContext, readInstructionError, taskID, effectiveRange); failed {
 		failedResult.timeoutSeconds = effectiveTimeoutSeconds
 		failedResult.resources = effectiveResources
-		return agentPhaseOutcome{}, &failedResult
+		return "", &failedResult
 	}
 	if len(instructionBytes) > MaxInstructionBytes {
-		return agentPhaseOutcome{}, fail(fmt.Sprintf("agent instruction file %s exceeds %d bytes (%d bytes)", targetTask.Agent.InstructionPath, MaxInstructionBytes, len(instructionBytes)))
+		return "", fail(fmt.Sprintf("agent instruction file %s exceeds %d bytes (%d bytes)", targetTask.Agent.InstructionPath, MaxInstructionBytes, len(instructionBytes)))
 	}
-
-	instruction := string(instructionBytes)
-	agentTimeout := r.executionStepTimeout()
-	if targetTask.Agent.TimeoutSeconds != nil && *targetTask.Agent.TimeoutSeconds > 0 {
-		agentTimeout = time.Duration(*targetTask.Agent.TimeoutSeconds) * time.Second
-	}
-	agentContext, agentCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, agentTimeout)
-	executor := &sandboxAgentExecutor{client: sbClient, cwd: cwd, env: taskEnv}
-	agentStartTime := r.now()
-	agentResult, agentError := agent.Run(agentContext, agentModel, executor, agent.Options{
-		Instruction: instruction,
-	})
-	agentDuration := r.now().Sub(agentStartTime)
-	if agentDuration < 0 {
-		agentDuration = 0
-	}
-	agentCancel()
-
-	outcome := agentPhaseOutcome{
-		instruction: instruction,
-		duration:    agentDuration,
-		result:      agentResult,
-	}
-
-	if agentResult == nil || agentResult.StopReason == agent.StopReasonModelError {
-		errorMessage := "model error"
-		if agentError != nil {
-			errorMessage = agentError.Error()
-		}
-		failedResult := fail(fmt.Sprintf("agent model error: %s", truncateMessage(errorMessage, r.maxMessageBytes())))
-		return outcome, failedResult
-	}
-
-	switch agentResult.StopReason {
-	case agent.StopReasonMaxSteps:
-		outcome.loopEndingMessage = "agent loop stopped: step bound reached"
-	case agent.StopReasonContextDone:
-		outcome.loopEndingMessage = "agent loop stopped: timeout"
-	}
-	return outcome, nil
+	return string(instructionBytes), nil
 }
 
 func enrichResultsWithAgent(resultsBytes []byte, instruction string, agentDuration time.Duration, agentResult *agent.Result) ([]byte, error) {
@@ -5106,20 +5092,6 @@ func (r *RunReconciler) executeSandboxTask(
 		cwd = "/workspace"
 	}
 
-	if targetTask.Agent != nil {
-		effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(targetTask, run.Status.ExecutionDeadline)
-		var failedResult *taskExecutionResult
-		agentOutcome, failedResult = r.executeAgentPhase(ctx, run, taskID, sbClient, targetTask, cwd, effectiveTimeoutSeconds, effectiveResources, effRange)
-		if agentOutcome.result != nil {
-			r.storeAgentArtifact(ctx, logger, run, taskID, agentOutcome.result)
-		}
-		tokensAndCost = r.computeAgentTokensAndCost(run.Spec.Model, agentOutcome.result)
-		if failedResult != nil {
-			applyTokensAndCost(failedResult, tokensAndCost)
-			return *failedResult
-		}
-	}
-
 	taskCommandTimeout := r.executionStepTimeout()
 	if targetTask.TimeoutSeconds != nil {
 		taskCommandTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
@@ -5142,6 +5114,279 @@ func (r *RunReconciler) executeSandboxTask(
 	}
 
 	return r.finalizeSandboxTaskResult(ctx, run, taskID, sbClient, effRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentOutcome, tokensAndCost)
+}
+
+func isAgentSandboxTask(task *v1alpha1.ManifestTask) bool {
+	return task != nil && isSandboxTask(*task) && task.Agent != nil
+}
+
+func (r *RunReconciler) reconcileAgentSessionTask(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	task v1alpha1.TaskStatus,
+	targetTask v1alpha1.ManifestTask,
+	sandbox *sandboxv1beta1.Sandbox,
+	pod *corev1.Pod,
+	maxMessageBytes int,
+) (*runningTaskDecision, *taskExecutionResult) {
+	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	effectiveRange := EffectiveSampleRange(run.Spec)
+	cohort := targetTask.Cohort
+	if cohort == "" {
+		cohort = v1alpha1.DefaultCohort
+	}
+	effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(targetTask, run.Status.ExecutionDeadline)
+	var effectiveResources *v1alpha1.TaskResources
+
+	finishResult := func(result taskExecutionResult) (*runningTaskDecision, *taskExecutionResult) {
+		result.taskID, result.cohort = task.ID, cohort
+		if result.timeoutSeconds == 0 {
+			result.timeoutSeconds = effectiveTimeoutSeconds
+		}
+		if result.resources == nil {
+			result.resources = effectiveResources
+		}
+		if result.sampleRange == nil {
+			result.sampleRange = effectiveRange
+		}
+		if result.finishedAt == nil {
+			finishedAt := metav1.NewTime(r.now())
+			result.finishedAt = &finishedAt
+		}
+		if result.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			result.cutOff = true
+		}
+		r.unmarkServicePortalPodBound(pod.UID)
+		return nil, &result
+	}
+	infraFailure := func(reason string) (*runningTaskDecision, *taskExecutionResult) {
+		decision := decideInfrastructureFailure(task, reason, sandbox, pod, true, maxMessageBytes)
+		return &decision, nil
+	}
+	handleRPCError := func(reason string, rpcError error) (*runningTaskDecision, *taskExecutionResult) {
+		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+		}
+		if status.Code(rpcError) == codes.Unauthenticated {
+			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("step task command failed: unauthenticated: %v", rpcError)})
+		}
+		logger.Error(rpcError, reason)
+		return infraFailure(fmt.Sprintf("%s: %v", reason, rpcError))
+	}
+
+	if err := validateTaskTimeoutSeconds(targetTask); err != nil {
+		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+	}
+	if err := discovery.ValidateTaskResources(targetTask); err != nil {
+		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+	}
+	if err := discovery.ValidateTaskAgent(targetTask); err != nil {
+		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+	}
+	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(targetTask)}
+
+	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+	}
+
+	cwd := "repo"
+	if run.Spec.Repo.URL == "" {
+		cwd = "/workspace"
+	}
+	taskEnv := gcpProjectTaskEnv(taskGCPProject(run, task.ID))
+
+	sessionName := task.SessionName
+	var session v1alpha1.Session
+	sessionExists := false
+	if sessionName == "" {
+		sessionName = discovery.TaskSessionNameForRun(run.Name, task.ID, task.Restarts)
+	}
+	sessionKey := types.NamespacedName{Namespace: run.Namespace, Name: sessionName}
+	if err := r.uncachedReader().Get(ctx, sessionKey, &session); err == nil {
+		sessionExists = true
+	} else if !apierrors.IsNotFound(err) {
+		logger.Error(err, "failed to get agent session", "session", sessionName)
+		return nil, nil
+	} else if task.SessionName != "" {
+		return infraFailure(fmt.Sprintf("agent session %q not found", task.SessionName))
+	}
+
+	if !sessionExists {
+		if r.AgentModel != nil || r.NewAgentModel != nil {
+			if _, modelErr := r.agentModelForRun(run); modelErr != nil {
+				return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: modelErr.Error()})
+			}
+		}
+
+		clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		sandboxClient, clientErr := r.newTaskSandboxClient(clientContext, run, task.ID, sandbox, pod)
+		clientCancel()
+		if clientErr != nil {
+			return handleRPCError("failed to connect to task sandbox", clientErr)
+		}
+		defer func() {
+			if closeErr := sandboxClient.Close(); closeErr != nil {
+				logger.Error(closeErr, "failed to close sandbox client")
+			}
+		}()
+
+		mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", "/workspace/out"}}); mkdirErr != nil {
+			logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+		}
+		mkdirCancel()
+
+		instruction, failedResult := r.prepareAgentSessionInstruction(ctx, run, task.ID, sandboxClient, targetTask, cwd, taskEnv, effectiveTimeoutSeconds, effectiveResources, effectiveRange)
+		if failedResult != nil {
+			return finishResult(*failedResult)
+		}
+
+		agentTimeout := r.executionStepTimeout()
+		if targetTask.Agent.TimeoutSeconds != nil && *targetTask.Agent.TimeoutSeconds > 0 {
+			agentTimeout = time.Duration(*targetTask.Agent.TimeoutSeconds) * time.Second
+		}
+		deadlineTime := r.now().Add(agentTimeout)
+		if run.Status.ExecutionDeadline != nil && run.Status.ExecutionDeadline.Time.Before(deadlineTime) {
+			deadlineTime = run.Status.ExecutionDeadline.Time
+		}
+		sessionDeadline := metav1.NewTime(deadlineTime)
+
+		sessionSpec := v1alpha1.SessionSpec{
+			RunName:     run.Name,
+			TaskID:      task.ID,
+			TaskAttempt: task.Restarts,
+			Model:       run.Spec.Model,
+			Instruction: instruction,
+			Sandbox: v1alpha1.SessionSandboxReference{
+				Name:           sandbox.Name,
+				Namespace:      sandbox.Namespace,
+				AuthSecretName: discovery.TaskAuthSecretNameForRun(run.Name, task.ID),
+			},
+			WorkingDir: cwd,
+			Env:        taskEnv,
+			Deadline:   &sessionDeadline,
+		}
+		newSession := &v1alpha1.Session{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      sessionName,
+				Namespace: run.Namespace,
+				Labels:    sessionSpec.Labels(),
+				Annotations: map[string]string{
+					discovery.AnnotationTaskID: task.ID,
+				},
+			},
+			Spec: sessionSpec,
+		}
+		if r.Scheme != nil {
+			if err := controllerutil.SetControllerReference(run, newSession, r.Scheme); err != nil {
+				return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("failed to set owner reference on agent session: %v", err)})
+			}
+		}
+		if createErr := r.Create(ctx, newSession); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+			logger.Error(createErr, "failed to create agent session", "session", sessionName)
+			return nil, nil
+		}
+		return &runningTaskDecision{action: runningTaskActionRecordSession, sessionName: sessionName}, nil
+	}
+
+	if !session.Status.Phase.IsTerminal() {
+		if task.SessionName == "" {
+			return &runningTaskDecision{action: runningTaskActionRecordSession, sessionName: session.Name}, nil
+		}
+		return nil, nil
+	}
+
+	var messageList v1alpha1.SessionMessageList
+	if err := r.uncachedReader().List(ctx, &messageList,
+		client.InNamespace(session.Namespace),
+		client.MatchingLabels{v1alpha1.LabelSession: session.Name},
+	); err != nil {
+		logger.Error(err, "failed to list session messages", "session", session.Name)
+		return nil, nil
+	}
+
+	agentOutcome := buildAgentOutcomeFromSession(&session, messageList.Items)
+	if agentOutcome.result != nil {
+		r.storeAgentArtifact(ctx, logger, run, task.ID, agentOutcome.result)
+	}
+	tokensAndCost := r.computeAgentTokensAndCost(run.Spec.Model, agentOutcome.result)
+
+	if session.Status.Outcome == v1alpha1.SessionOutcomeModelError ||
+		session.Status.Outcome == v1alpha1.SessionOutcomeFailed ||
+		(session.Status.Phase == v1alpha1.SessionPhaseFailed && session.Status.Outcome == "") {
+		errorMessage := session.Status.Message
+		if errorMessage == "" {
+			errorMessage = "model error"
+		}
+		failureText := fmt.Sprintf("agent session failed: %s", truncateMessage(errorMessage, r.maxMessageBytes()))
+		if session.Status.Outcome == v1alpha1.SessionOutcomeModelError || session.Status.Outcome == "" {
+			failureText = fmt.Sprintf("agent model error: %s", truncateMessage(errorMessage, r.maxMessageBytes()))
+		}
+		failedResult := taskExecutionResult{
+			phase:   v1alpha1.TaskPhaseFailed,
+			message: failureText,
+		}
+		applyTokensAndCost(&failedResult, tokensAndCost)
+		return finishResult(failedResult)
+	}
+
+	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	sandboxClient, clientErr := r.newTaskSandboxClient(clientContext, run, task.ID, sandbox, pod)
+	clientCancel()
+	if clientErr != nil {
+		return handleRPCError("failed to connect to task sandbox for verify", clientErr)
+	}
+	defer func() {
+		if closeErr := sandboxClient.Close(); closeErr != nil {
+			logger.Error(closeErr, "failed to close sandbox client")
+		}
+	}()
+
+	appendLoopMessage := func(result *taskExecutionResult) {
+		if agentOutcome.loopEndingMessage == "" {
+			return
+		}
+		if result.message == "" {
+			result.message = agentOutcome.loopEndingMessage
+		} else {
+			result.message = fmt.Sprintf("%s; %s", agentOutcome.loopEndingMessage, result.message)
+		}
+	}
+
+	taskCommandTimeout := r.executionStepTimeout()
+	if targetTask.TimeoutSeconds != nil {
+		taskCommandTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
+	}
+	logger.Info("Starting agent task verify command", "command", targetTask.Command, "cwd", cwd, "timeoutSeconds", effectiveTimeoutSeconds)
+
+	commandContext, commandCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, taskCommandTimeout)
+	commandResult, commandErr := executeSandboxWithTimeout(commandContext, sandboxClient, sandboxclient.ProcessConfig{
+		Command: targetTask.Command,
+		Cwd:     cwd,
+		Env:     taskEnv,
+	})
+	commandCancel()
+	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "task command", isStepTimeout(commandContext, commandErr), commandResult, commandErr, task.ID, effectiveRange); failed {
+		failedResult.timeoutSeconds = effectiveTimeoutSeconds
+		failedResult.resources = effectiveResources
+		applyTokensAndCost(&failedResult, tokensAndCost)
+		appendLoopMessage(&failedResult)
+		if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		}
+		return finishResult(failedResult)
+	}
+
+	startTime := r.now()
+	if task.StartedAt != nil {
+		startTime = task.StartedAt.Time
+	}
+	completedResult := r.finalizeSandboxTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentOutcome, tokensAndCost)
+	appendLoopMessage(&completedResult)
+	if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		completedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+	}
+	return finishResult(completedResult)
 }
 
 func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1alpha1.Run, taskID string, sbClient sandboxclient.Client, effRange *v1alpha1.SampleRange, startTime time.Time, effectiveTimeoutSeconds int, effectiveResources *v1alpha1.TaskResources, agentOutcome agentPhaseOutcome, tokensAndCost *taskTokensAndCost) taskExecutionResult {
@@ -6217,6 +6462,7 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles}).
 		For(&v1alpha1.Run{}).
+		Owns(&v1alpha1.Session{}).
 		Watches(
 			&sandboxv1beta1.Sandbox{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {

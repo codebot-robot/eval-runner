@@ -47,7 +47,13 @@ One execution of one dataset input item within a `Task`, producing a score (bina
 ### Trajectory
 The complete execution record of a `Sample` — prompts, model responses, tool calls and outputs, errors, token counts, latency, and scores — persisted in Inspect log format (or enriched `/out/results.json` for agent tasks) in the `ArtifactSink` and displayed in the web UI.
 
-Use `Trajectory` rather than "playbook", "session", or "trace" as the primary domain noun. ("Transcript" may refer specifically to the rendered turn-by-turn message list inside a trajectory.)
+Use `Trajectory` rather than "playbook", "trace", or an informal "session" when referring to a persisted sample execution record. ("Transcript" may refer specifically to the rendered turn-by-turn message list inside a trajectory, whereas `Session` refers specifically to the Kubernetes custom resource for a controller-hosted agent loop.)
+
+### Session
+A Kubernetes custom resource (`Session` in `evalrunner.gke-labs.dev/v1alpha1`) representing a single controller-hosted agent loop executing against a target `Sandbox`. For manifest `Task`s declaring an `agent` configuration, `RunReconciler` creates an owned `Session` (referenced by `Run.status.tasks[].sessionName`), and `SessionReconciler` drives the model and tool-execution loop while tracking lifecycle phase, terminal outcome, turn count, token usage, and latency in `Session.status`.
+
+### SessionMessage
+An immutable Kubernetes custom resource (`SessionMessage` in `evalrunner.gke-labs.dev/v1alpha1`) owned by a `Session` that records one ordered conversation entry (`user` prompt, `assistant` model response and tool calls, or `tool` command outputs) together with its sequence index, turn number, processing status, latency, and token counts.
 
 ---
 
@@ -98,7 +104,8 @@ A non-gating, explicitly marked evaluation lane that runs `Replay` on extra `bas
 
 | Avoid | Use instead |
 |---|---|
-| playbook, session, trace | **Trajectory** |
+| playbook, trace, session *(for a persisted sample record)* | **Trajectory** (reserve **Session** for the `Session` CRD) |
+| agent loop state, turn log *(for controller-hosted agent CRs)* | **Session** / **SessionMessage** |
 | proxy, egress proxy, gateway | **Service Portal** |
 | job, pipeline, build | **Run** (for the execution CR) or **Task** (for a single eval in a manifest) |
 | eval *(when naming a specific unit)* | **Task** or **Run** |

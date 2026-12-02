@@ -355,6 +355,10 @@ type TaskStatus struct {
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
 
+	// SessionName is the name of the Session resource running the controller-hosted agent loop for this task.
+	// +optional
+	SessionName string `json:"sessionName,omitempty"`
+
 	// GCPProject records the leased GCP project ID currently assigned to this task while running.
 	// +optional
 	GCPProject string `json:"gcpProject,omitempty"`

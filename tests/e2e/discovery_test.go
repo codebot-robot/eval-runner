@@ -616,6 +616,29 @@ spec:
 			if solveTask.MeanScore == nil || *solveTask.MeanScore != 1.0 {
 				t.Errorf("Expected meanScore 1.0 for solve task, got %v", solveTask.MeanScore)
 			}
+			if solveTask.SessionName == "" {
+				t.Errorf("Expected solve task SessionName to be populated")
+			} else {
+				sessionJSON := harness.runCmd("kubectl", "get", "session", solveTask.SessionName, "-n", "eval-runner", "-o", "json")
+				var session v1alpha1.Session
+				if err := json.Unmarshal([]byte(sessionJSON), &session); err != nil {
+					t.Fatalf("failed to unmarshal Session %s: %v", solveTask.SessionName, err)
+				}
+				if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
+					t.Errorf("Expected Session %s Succeeded/Completed, got %s/%s (msg=%q)", solveTask.SessionName, session.Status.Phase, session.Status.Outcome, session.Status.Message)
+				}
+				if session.Status.Turns == 0 || session.Status.MessageCount == 0 {
+					t.Errorf("Expected Session %s to record turns and messages, got turns=%d messageCount=%d", solveTask.SessionName, session.Status.Turns, session.Status.MessageCount)
+				}
+				messagesJSON := harness.runCmd("kubectl", "get", "sessionmessages", "-n", "eval-runner", "-l", fmt.Sprintf("%s=%s", v1alpha1.LabelSession, solveTask.SessionName), "-o", "json")
+				var messageList v1alpha1.SessionMessageList
+				if err := json.Unmarshal([]byte(messagesJSON), &messageList); err != nil {
+					t.Fatalf("failed to unmarshal SessionMessages for %s: %v", solveTask.SessionName, err)
+				}
+				if len(messageList.Items) < 3 {
+					t.Errorf("Expected at least 3 SessionMessages (user, assistant, tool/assistant) for %s, got %d", solveTask.SessionName, len(messageList.Items))
+				}
+			}
 
 			noopTask, ok := taskByID["terminal-bench/regex-log-noop"]
 			if !ok {

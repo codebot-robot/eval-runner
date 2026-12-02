@@ -31,6 +31,8 @@ rules:
   - evalrunner.gke-labs.dev
   resources:
   - runs
+  - sessions
+  - sessionmessages
   verbs:
   - get
   - list
@@ -44,6 +46,8 @@ rules:
   resources:
   - runs/status
   - comparisons/status
+  - sessions/status
+  - sessionmessages/status
   verbs:
   - get
   - list

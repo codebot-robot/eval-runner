@@ -210,7 +210,7 @@ func Run(ctx context.Context, model Model, executor Executor, options Options) (
 				result.StopReason = StopReasonContextDone
 				return result, contextErr
 			}
-			toolResults = append(toolResults, formatToolResult(toolCall, executeResult, executeErr, time.Since(commandStart), maxOutputBytes))
+			toolResults = append(toolResults, FormatToolResult(toolCall, executeResult, executeErr, time.Since(commandStart), maxOutputBytes))
 		}
 
 		appendStep()
@@ -225,7 +225,8 @@ func Run(ctx context.Context, model Model, executor Executor, options Options) (
 	}
 }
 
-func formatToolResult(toolCall ToolCall, executeResult ExecuteResult, executeErr error, duration time.Duration, maxOutputBytes int) ToolResult {
+// FormatToolResult combines stdout/stderr, normalizes exit code on execution error, and truncates output to maxOutputBytes.
+func FormatToolResult(toolCall ToolCall, executeResult ExecuteResult, executeErr error, duration time.Duration, maxOutputBytes int) ToolResult {
 	output, exitCode := executeResult.Stdout, executeResult.ExitCode
 	if executeResult.Stderr != "" {
 		if output != "" && !strings.HasSuffix(output, "\n") {
