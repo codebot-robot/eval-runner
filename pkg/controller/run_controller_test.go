@@ -5021,6 +5021,9 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			AgentModel: agent.NewScriptedModel(),
 		}
 		sessionReconciler := &SessionReconciler{
+			Client: cl, Scheme: scheme,
+		}
+		messageReconciler := &SessionMessageReconciler{
 			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient: fakeClient,
 			AgentModel:    agent.NewScriptedModel(),
@@ -5076,8 +5079,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("expected task-valid-agent SessionName to be recorded")
 		}
 
-		// Drive SessionReconciler to completion
-		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
+		// Drive SessionReconciler and SessionMessageReconciler to completion
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, run.Namespace, sessionName, 20)
 		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
 			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
 		}
@@ -5181,6 +5184,9 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 		sessionReconciler := &SessionReconciler{
+			Client: cl, Scheme: scheme,
+		}
+		messageReconciler := &SessionMessageReconciler{
 			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient: fakeClient,
 			NewAgentModel: func(session *v1alpha1.Session) (agent.Model, error) {
@@ -5223,8 +5229,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("expected SessionName to be recorded on task status")
 		}
 
-		// Drive SessionReconciler through Gemini turns
-		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
+		// Drive SessionReconciler and SessionMessageReconciler through Gemini turns
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, run.Namespace, sessionName, 20)
 		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
 			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
 		}
@@ -5450,11 +5456,15 @@ func TestExecuteAgentPhase(t *testing.T) {
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(session, &v1alpha1.SessionMessage{}).Build()
 		sessionReconciler := &SessionReconciler{
+			Client: kubeClient,
+			Scheme: scheme,
+		}
+		messageReconciler := &SessionMessageReconciler{
 			Client:     kubeClient,
 			Scheme:     scheme,
 			AgentModel: &timingOutModel{},
 		}
-		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 5)
+		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, session.Namespace, session.Name, 10)
 		if terminal.Status.Outcome != v1alpha1.SessionOutcomeDeadlineExceeded {
 			t.Fatalf("expected DeadlineExceeded outcome, got %s", terminal.Status.Outcome)
 		}
@@ -5492,16 +5502,22 @@ func TestExecuteAgentPhase(t *testing.T) {
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(session, &v1alpha1.SessionMessage{}).Build()
+		nowFn := func() time.Time {
+			return currentTime
+		}
 		sessionReconciler := &SessionReconciler{
+			Client: kubeClient,
+			Scheme: scheme,
+			Now:    nowFn,
+		}
+		messageReconciler := &SessionMessageReconciler{
 			Client:        kubeClient,
 			Scheme:        scheme,
 			SandboxClient: fakeClient,
 			AgentModel:    agentModel,
-			Now: func() time.Time {
-				return currentTime
-			},
+			Now:           nowFn,
 		}
-		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 20)
+		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, session.Namespace, session.Name, 20)
 		var messageList v1alpha1.SessionMessageList
 		if err := kubeClient.List(ctx, &messageList, client.InNamespace(session.Namespace), client.MatchingLabels{v1alpha1.LabelSession: session.Name}); err != nil {
 			t.Fatalf("list session messages: %v", err)
@@ -10461,6 +10477,9 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 		AgentModel:    scriptedModel,
 	}
 	sessionReconciler := &SessionReconciler{
+		Client: cl, Scheme: scheme,
+	}
+	messageReconciler := &SessionMessageReconciler{
 		Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient: fakeClient,
 		AgentModel:    scriptedModel,
@@ -10501,8 +10520,8 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 		t.Fatalf("expected SessionName to be recorded")
 	}
 
-	// Drive SessionReconciler to completion
-	reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 40)
+	// Drive SessionReconciler and SessionMessageReconciler to completion
+	reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, run.Namespace, sessionName, 40)
 
 	// Turn 3: RunReconciler stores agent.json (oversized, refused), runs verify command, writes results.json
 	res, err := reconciler.Reconcile(t.Context(), req)

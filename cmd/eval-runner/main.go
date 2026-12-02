@@ -439,6 +439,16 @@ func main() {
 	}
 
 	sessionReconciler := &controller.SessionReconciler{
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+	}
+	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Session")
+		os.Exit(1)
+	}
+
+	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:              mgr.GetClient(),
 		APIReader:           mgr.GetAPIReader(),
 		Scheme:              mgr.GetScheme(),
@@ -449,8 +459,8 @@ func main() {
 		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
 		MaxMessageBytes:     discovery.MaxMessageBytes,
 	}
-	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "Session")
+	if err = sessionMessageReconciler.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "SessionMessage")
 		os.Exit(1)
 	}
 
