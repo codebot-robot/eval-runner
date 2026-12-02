@@ -14996,6 +14996,9 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
 			t.Fatalf("reconcile %d failed: %v", attempt+3, err)
 		}
+		if err := reconciler.waitForBackgroundTasks(t.Context(), request.NamespacedName); err != nil {
+			t.Fatalf("waitForBackgroundTasks %d failed: %v", attempt+3, err)
+		}
 		var currentRun v1alpha1.Run
 		if err := fakeKubeClient.Get(t.Context(), request.NamespacedName, &currentRun); err != nil {
 			t.Fatalf("failed to get Run: %v", err)
