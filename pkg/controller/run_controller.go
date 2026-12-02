@@ -857,27 +857,6 @@ func readFileWithTimeout(ctx context.Context, client sandboxclient.Client, path 
 	}
 }
 
-type sandboxAgentExecutor struct {
-	client sandboxclient.Client
-	cwd    string
-	env    map[string]string
-}
-
-func (executor *sandboxAgentExecutor) Execute(ctx context.Context, command string) (agent.ExecuteResult, error) {
-	result, err := executeSandboxWithTimeout(ctx, executor.client, sandboxclient.ProcessConfig{
-		Command: []string{"bash", "-c", command},
-		Cwd:     executor.cwd,
-		Env:     executor.env,
-	})
-	if err != nil {
-		if result != nil {
-			return agent.ExecuteResult{ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}, err
-		}
-		return agent.ExecuteResult{ExitCode: 1}, err
-	}
-	return agent.ExecuteResult{ExitCode: result.ExitCode, Stdout: result.Stdout, Stderr: result.Stderr}, nil
-}
-
 func (r *RunReconciler) taskGracePeriod() time.Duration {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()

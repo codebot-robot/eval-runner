@@ -709,7 +709,7 @@ session-tb-run-hello-a0-1a2b3c4d   tb-run   terminal-bench/hello-world   Succeed
 
 ## Overview
 
-A `SessionMessage` represents one immutable conversation entry belonging to a `Session`: the initial `user` instruction (`sequence: 0, turn: 0`), each model-generated `assistant` turn (optional text and/or shell `toolCalls`), and each `tool` response batch (`toolResults` returned by the sandbox). Persisting every turn as an individual `SessionMessage` enables live inspection via `kubectl get sessionmessages -l evalrunner.gke-labs.dev/session=<session>` and idempotent resume after controller restarts without duplicating completed turns.
+A `SessionMessage` represents one conversation entry belonging to a `Session`: the initial `user` instruction (`sequence: 0, turn: 0`), each model-generated `assistant` turn (optional text and/or shell `toolCalls`), and each `tool` response batch (`toolResults` returned by the sandbox). Each `assistant` and `tool` message advances asynchronously through `Pending`, `Running`, and `Completed` (or `Failed`) without holding controller reconcile workers during model requests or sandbox tool commands; once `status.phase` reaches `Completed`, the entry is immutable. Persisting every turn and any active async tool execution (`status.activeToolExecution`) enables live inspection via `kubectl get sessionmessages -l evalrunner.gke-labs.dev/session=<session>` and idempotent resume after controller restarts without duplicating completed turns or tool commands.
 
 ## Example
 
@@ -763,6 +763,7 @@ status:
 | `message` | `string` | Optional human-readable status or error detail. |
 | `modelDurationMilliseconds` | `int64` | Wall-clock latency of the model generation call that produced an `assistant` message (ms). |
 | `tokens` | `*TaskTokens` | Token usage (`input`, `output`, `total`) for the model call that produced an `assistant` message. |
+| `activeToolExecution` | `*SessionToolExecution` | Tracks the currently running async sandbox command (`callIndex`, `executionID`, `startedAt`) for a `tool` message; cleared once all tool calls finish. |
 | `startedAt` | `*metav1.Time` | Timestamp when processing of this message started. |
 | `finishedAt` | `*metav1.Time` | Timestamp when processing of this message finished. |
 

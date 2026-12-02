@@ -86,7 +86,23 @@ type SessionToolResult struct {
 	DurationMilliseconds int64 `json:"durationMilliseconds,omitempty"`
 }
 
-// SessionMessageSpec defines the immutable conversation entry recorded for a Session.
+// SessionToolExecution tracks an in-flight asynchronous sandbox command for a tool SessionMessage.
+type SessionToolExecution struct {
+	// CallIndex is the zero-based index into the preceding assistant message's spec.toolCalls currently executing.
+	// +kubebuilder:validation:Minimum=0
+	CallIndex int `json:"callIndex"`
+
+	// ExecutionID is the deterministic sandboxd async execution identifier passed to StartAsync/PollAsync.
+	// +kubebuilder:validation:Required
+	ExecutionID string `json:"executionID"`
+
+	// StartedAt is the time when this tool command was started via StartAsync.
+	// +optional
+	StartedAt *metav1.MicroTime `json:"startedAt,omitempty"`
+}
+
+// SessionMessageSpec defines the conversation entry recorded for a Session.
+// Once status.phase reaches Completed, the conversation entry is immutable.
 type SessionMessageSpec struct {
 	// SessionName is the name of the parent Session resource in the same namespace.
 	// +kubebuilder:validation:Required
@@ -152,6 +168,11 @@ type SessionMessageStatus struct {
 	// +optional
 	Tokens *TaskTokens `json:"tokens,omitempty"`
 
+	// ActiveToolExecution records the currently running asynchronous sandbox command for a tool message.
+	// Cleared once all tool calls in the message have finished.
+	// +optional
+	ActiveToolExecution *SessionToolExecution `json:"activeToolExecution,omitempty"`
+
 	// StartedAt is the time when processing of this message started.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
@@ -172,7 +193,7 @@ type SessionMessageStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // SessionMessage is the Schema for the sessionmessages API.
-// Each SessionMessage represents an immutable conversation entry owned by a Session.
+// Each SessionMessage represents a conversation entry owned by a Session.
 type SessionMessage struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
