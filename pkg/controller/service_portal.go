@@ -128,6 +128,10 @@ type ServicePortalOptions struct {
 	// and targets the service portal credential replacement rule at that endpoint.
 	ModelBaseURL string
 
+	// ModelCacheBackendURL optionally sets Effects.BackendUrl on the model credential rule
+	// so matching LLM API traffic is forwarded (with injected credentials) through a modelcache HTTPHandler.
+	ModelCacheBackendURL string
+
 	// GoProxyServicePortalEnabled forwards proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	GoProxyServicePortalEnabled bool
 
@@ -155,6 +159,7 @@ func (servicePortalOptions *ServicePortalOptions) InitDefaults() {
 	servicePortalOptions.AllowedHosts = append([]string(nil), DefaultServicePortalAllowedHosts...)
 	servicePortalOptions.AllowedHTTPHosts = append([]string(nil), DefaultServicePortalAllowedHTTPHosts...)
 	servicePortalOptions.ModelBaseURL = ""
+	servicePortalOptions.ModelCacheBackendURL = ""
 	servicePortalOptions.GoProxyServicePortalEnabled = false
 	servicePortalOptions.RegistryServicePortalEnabled = false
 	servicePortalOptions.HTTPCacheServicePortalEnabled = false
@@ -398,6 +403,11 @@ func (options ServicePortalOptions) Validate() error {
 			return err
 		}
 	}
+	if strings.TrimSpace(options.ModelCacheBackendURL) != "" {
+		if _, _, _, err := parseServicePortalModelBaseURL(options.ModelCacheBackendURL); err != nil {
+			return fmt.Errorf("invalid %s: %w", configkeys.ConfigMapKeyServicePortalModelCacheBackendURL, err)
+		}
+	}
 	if trimmedNamespace := strings.TrimSpace(options.ServicePortalsNamespace); trimmedNamespace != "" {
 		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
 			return fmt.Errorf("invalid %s %q: %s", configkeys.ConfigMapKeyServicePortalsNamespace, options.ServicePortalsNamespace, strings.Join(errs, ", "))
@@ -513,6 +523,7 @@ func BuildServicePortalEgressPolicyWithCredentials(
 		}
 
 		effects := &portalsv1.HttpRuleEffects{
+			BackendUrl: strings.TrimSpace(options.ModelCacheBackendURL),
 			ReplaceHeaders: []*portalsv1.CredentialHeader{
 				{
 					Header:        modelCredential.Header,

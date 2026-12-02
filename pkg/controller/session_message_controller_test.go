@@ -38,6 +38,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 )
 
@@ -1406,5 +1407,67 @@ func TestSessionMessageReconciler_SessionDeadlineCancelsInFlightModelCall(t *tes
 	}
 	if updatedSession.Status.Phase != v1alpha1.SessionPhaseFailed || updatedSession.Status.Outcome != v1alpha1.SessionOutcomeDeadlineExceeded {
 		t.Fatalf("expected Session Failed/DeadlineExceeded, got %s/%s", updatedSession.Status.Phase, updatedSession.Status.Outcome)
+	}
+}
+
+func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
+	ctx := t.Context()
+	store := modelcache.NewMemoryStore()
+	var upstreamCalls atomic.Int32
+	baseModel := funcModel(func(_ context.Context, _ agent.Request) (*agent.Response, error) {
+		upstreamCalls.Add(1)
+		return &agent.Response{Text: "answer for 550e8400-e29b-41d4-a716-446655440000"}, nil
+	})
+	session := &v1alpha1.Session{
+		Spec: v1alpha1.SessionSpec{Model: "google/gemini-2.5-flash"},
+	}
+
+	reconciler := &SessionMessageReconciler{
+		AgentModel:      baseModel,
+		ModelCacheStore: store,
+		ModelCacheMode:  modelcache.ModeOff,
+	}
+
+	// Off mode: does not write to cache.
+	offModel, err := reconciler.agentModelForSession(session)
+	if err != nil {
+		t.Fatalf("agentModelForSession(off): %v", err)
+	}
+	if _, err := offModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
+		t.Fatalf("off Generate: %v", err)
+	}
+	if store.Len() != 0 || upstreamCalls.Load() != 1 {
+		t.Fatalf("off mode: store=%d calls=%d, want 0/1", store.Len(), upstreamCalls.Load())
+	}
+
+	// Record mode: calls upstream and populates cache.
+	reconciler.UpdateModelCacheMode(modelcache.ModeRecord)
+	recordModel, err := reconciler.agentModelForSession(session)
+	if err != nil {
+		t.Fatalf("agentModelForSession(record): %v", err)
+	}
+	if _, err := recordModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
+		t.Fatalf("record Generate: %v", err)
+	}
+	if store.Len() != 1 || upstreamCalls.Load() != 2 {
+		t.Fatalf("record mode: store=%d calls=%d, want 1/2", store.Len(), upstreamCalls.Load())
+	}
+
+	// Replay mode with fresh UUID: cache hit with restored UUID and no upstream call.
+	reconciler.UpdateModelCacheMode(modelcache.ModeReplay)
+	replayModel, err := reconciler.agentModelForSession(session)
+	if err != nil {
+		t.Fatalf("agentModelForSession(replay): %v", err)
+	}
+	freshUUID := "11111111-2222-3333-4444-555555555555"
+	resp, err := replayModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod " + freshUUID}}})
+	if err != nil {
+		t.Fatalf("replay Generate: %v", err)
+	}
+	if resp.Text != "answer for "+freshUUID {
+		t.Errorf("replay response text = %q, want %q", resp.Text, "answer for "+freshUUID)
+	}
+	if upstreamCalls.Load() != 2 {
+		t.Errorf("upstreamCalls after replay hit = %d, want 2", upstreamCalls.Load())
 	}
 }

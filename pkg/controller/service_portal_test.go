@@ -1444,3 +1444,37 @@ func TestRedactSecrets(t *testing.T) {
 		t.Fatalf("expected [REDACTED] placeholder, got %q", got)
 	}
 }
+
+func TestBuildServicePortalEgressPolicy_ModelCacheBackendURL(t *testing.T) {
+	credential, ok, err := ModelCredentialForModel("google/gemini-2.5-flash", "")
+	if err != nil || !ok {
+		t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
+	}
+	options := ServicePortalOptions{
+		AllowedHosts:         DefaultServicePortalAllowedHosts,
+		AllowedHTTPHosts:     DefaultServicePortalAllowedHTTPHosts,
+		ModelCacheBackendURL: "http://model-cache.eval-runner.svc:8090",
+	}
+	if err := options.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+	policy := BuildServicePortalEgressPolicyWithCredential(options, &credential)
+	if err := policy.Validate(); err != nil {
+		t.Fatalf("policy.Validate failed: %v", err)
+	}
+	matched := policy.Match(portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443)
+	if matched == nil {
+		t.Fatalf("expected policy match for generativelanguage.googleapis.com")
+	}
+	if got := matched.GetHttps().GetEffects().GetBackendUrl(); got != options.ModelCacheBackendURL {
+		t.Errorf("BackendUrl = %q, want %q", got, options.ModelCacheBackendURL)
+	}
+	if len(matched.GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
+		t.Errorf("expected ReplaceHeaders alongside BackendUrl, got %v", matched.GetHttps().GetEffects().GetReplaceHeaders())
+	}
+
+	invalidOptions := ServicePortalOptions{ModelCacheBackendURL: "ftp://invalid.example"}
+	if err := invalidOptions.Validate(); err == nil {
+		t.Errorf("expected validation error for non-http(s) ModelCacheBackendURL")
+	}
+}
