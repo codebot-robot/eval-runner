@@ -54,7 +54,7 @@ spec:
       openAPIV3Schema:
         description: |-
           SessionMessage is the Schema for the sessionmessages API.
-          Each SessionMessage represents an immutable conversation entry owned by a Session.
+          Each SessionMessage represents a conversation entry owned by a Session.
         properties:
           apiVersion:
             description: |-
@@ -74,8 +74,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: SessionMessageSpec defines the immutable conversation entry
-              recorded for a Session.
+            description: |-
+              SessionMessageSpec defines the conversation entry recorded for a Session.
+              Once status.phase reaches Completed, the conversation entry is immutable.
             properties:
               role:
                 description: Role identifies whether this message is from the user,
@@ -170,6 +171,29 @@ spec:
             description: SessionMessageStatus records the observed processing state
               and metrics for a SessionMessage.
             properties:
+              activeToolExecution:
+                description: |-
+                  ActiveToolExecution records the currently running asynchronous sandbox command for a tool message.
+                  Cleared once all tool calls in the message have finished.
+                properties:
+                  callIndex:
+                    description: CallIndex is the zero-based index into the preceding
+                      assistant message's spec.toolCalls currently executing.
+                    minimum: 0
+                    type: integer
+                  executionID:
+                    description: ExecutionID is the deterministic sandboxd async execution
+                      identifier passed to StartAsync/PollAsync.
+                    type: string
+                  startedAt:
+                    description: StartedAt is the time when this tool command was
+                      started via StartAsync.
+                    format: date-time
+                    type: string
+                required:
+                - callIndex
+                - executionID
+                type: object
               finishedAt:
                 description: FinishedAt is the time when processing of this message
                   finished.
