@@ -71,6 +71,11 @@ func TestExactNormalizerMatchesOnlyExactRequests(t *testing.T) {
 }
 
 func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
+	defaultRules := DefaultRules()
+	if len(defaultRules) != 2 || defaultRules[0].Name != RuleNameUUID || defaultRules[1].Name != RuleNameLongHexID {
+		t.Fatalf("expected DefaultRules to contain only [%s, %s], got %+v", RuleNameUUID, RuleNameLongHexID, defaultRules)
+	}
+
 	normalizer, err := DefaultNormalizer()
 	if err != nil {
 		t.Fatalf("DefaultNormalizer() failed: %v", err)
@@ -78,7 +83,7 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 
 	runOneRequest := Request{
 		Model:        "google/gemini-2.5-flash",
-		SystemPrompt: "Cluster run started at 2026-12-01T15:04:05.123456Z",
+		SystemPrompt: "You are debugging a Kubernetes cluster.",
 		Messages: []Message{
 			{
 				Role: "user",
@@ -95,7 +100,7 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 				ToolResults: []ToolResult{
 					{
 						ID:       "call_1",
-						Output:   "status=CrashLoopBackOff restarts=3 version=v1.31.2 date=2026-12-01 short=a1b2c3d ts=2026-12-01 15:04:06+00:00",
+						Output:   "status=CrashLoopBackOff restarts=3 version=v1.31.2 date=2026-12-01 short=a1b2c3d lastTransitionTime=2026-12-01T15:04:06Z",
 						ExitCode: 0,
 					},
 				},
@@ -105,7 +110,7 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 
 	runTwoRequest := Request{
 		Model:        "google/gemini-2.5-flash",
-		SystemPrompt: "Cluster run started at 2026-12-02T09:15:30Z",
+		SystemPrompt: "You are debugging a Kubernetes cluster.",
 		Messages: []Message{
 			{
 				Role: "user",
@@ -122,7 +127,7 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 				ToolResults: []ToolResult{
 					{
 						ID:       "call_1",
-						Output:   "status=CrashLoopBackOff restarts=3 version=v1.31.2 date=2026-12-01 short=a1b2c3d ts=2026-12-02 09:15:35-07:00",
+						Output:   "status=CrashLoopBackOff restarts=3 version=v1.31.2 date=2026-12-01 short=a1b2c3d lastTransitionTime=2026-12-01T15:04:06Z",
 						ExitCode: 0,
 					},
 				},
@@ -140,18 +145,22 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 	}
 
 	if keyOne != keyTwo {
-		t.Fatalf("expected identical keys across runs with only UUID/timestamp/long-hex changes:\nkey1=%s\nkey2=%s\nnorm1=%+v\nnorm2=%+v", keyOne, keyTwo, normalizedOne, normalizedTwo)
+		t.Fatalf("expected identical keys across runs with only UUID/long-hex changes:\nkey1=%s\nkey2=%s\nnorm1=%+v\nnorm2=%+v", keyOne, keyTwo, normalizedOne, normalizedTwo)
 	}
 
-	// Verify agent-reasoned values were NOT normalized.
+	// Verify agent-reasoned values (including ISO-8601 timestamps) were NOT normalized.
 	toolOutput := normalizedOne.Messages[2].ToolResults[0].Output
-	for _, literal := range []string{"status=CrashLoopBackOff", "restarts=3", "version=v1.31.2", "date=2026-12-01", "short=a1b2c3d"} {
+	for _, literal := range []string{
+		"status=CrashLoopBackOff",
+		"restarts=3",
+		"version=v1.31.2",
+		"date=2026-12-01",
+		"short=a1b2c3d",
+		"lastTransitionTime=2026-12-01T15:04:06Z",
+	} {
 		if !strings.Contains(toolOutput, literal) {
 			t.Errorf("expected literal %q to remain unnormalized in %q", literal, toolOutput)
 		}
-	}
-	if !strings.Contains(toolOutput, "{{REPLAY:iso8601_timestamp:2}}") {
-		t.Errorf("expected second timestamp placeholder in %q", toolOutput)
 	}
 
 	// Verify repeated UUID reused {{REPLAY:uuid:1}}.
@@ -165,6 +174,62 @@ func TestDefaultNormalizerBuiltinRulesAndSafety(t *testing.T) {
 	}
 	if got, ok := bindingsTwo.Lookup("{{REPLAY:uuid:1}}"); !ok || got != "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" {
 		t.Errorf("unexpected bindingsTwo uuid:1 = (%q, %v)", got, ok)
+	}
+}
+
+func TestDefaultNormalizerPreservesISO8601TimestampsUnlessOptedIn(t *testing.T) {
+	defaultNormalizer, err := DefaultNormalizer()
+	if err != nil {
+		t.Fatalf("DefaultNormalizer() failed: %v", err)
+	}
+
+	expiredCertRequest := Request{
+		Model: "google/gemini-2.5-flash",
+		Messages: []Message{
+			{Role: "user", Text: "Cert notAfter=2025-01-01T00:00:00Z lastTransitionTime=2025-01-01T00:05:00+00:00"},
+		},
+	}
+	validCertRequest := Request{
+		Model: "google/gemini-2.5-flash",
+		Messages: []Message{
+			{Role: "user", Text: "Cert notAfter=2027-06-15T12:00:00Z lastTransitionTime=2026-12-01T10:00:00+00:00"},
+		},
+	}
+
+	normalizedExpired, expiredKey, _, err := defaultNormalizer.NormalizeRequest(expiredCertRequest)
+	if err != nil {
+		t.Fatalf("NormalizeRequest(expired) failed: %v", err)
+	}
+	_, validKey, _, err := defaultNormalizer.NormalizeRequest(validCertRequest)
+	if err != nil {
+		t.Fatalf("NormalizeRequest(valid) failed: %v", err)
+	}
+	if expiredKey == validKey {
+		t.Fatalf("expected DefaultNormalizer to distinguish requests with different ISO-8601 timestamps")
+	}
+	if normalizedExpired.Messages[0].Text != expiredCertRequest.Messages[0].Text {
+		t.Fatalf("expected ISO-8601 timestamps to stay literal under DefaultNormalizer, got %q", normalizedExpired.Messages[0].Text)
+	}
+
+	// Suites that explicitly want timestamp normalization can opt in via custom rules.
+	optInNormalizer, err := DefaultNormalizer(Rule{
+		Name:                          "iso8601_timestamp",
+		Pattern:                       `\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)`,
+		RequireAlphanumericBoundaries: true,
+	})
+	if err != nil {
+		t.Fatalf("DefaultNormalizer(optIn) failed: %v", err)
+	}
+	_, optInKeyOne, _, err := optInNormalizer.NormalizeRequest(expiredCertRequest)
+	if err != nil {
+		t.Fatalf("optIn NormalizeRequest(1) failed: %v", err)
+	}
+	_, optInKeyTwo, _, err := optInNormalizer.NormalizeRequest(validCertRequest)
+	if err != nil {
+		t.Fatalf("optIn NormalizeRequest(2) failed: %v", err)
+	}
+	if optInKeyOne != optInKeyTwo {
+		t.Fatalf("expected opt-in custom timestamp rule to produce matching keys, got %s vs %s", optInKeyOne, optInKeyTwo)
 	}
 }
 

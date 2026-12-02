@@ -33,9 +33,6 @@ const (
 	// RuleNameUUID is the built-in rule name for RFC 4122 UUID identifiers.
 	RuleNameUUID = "uuid"
 
-	// RuleNameISO8601Timestamp is the built-in rule name for full ISO-8601 timestamps.
-	RuleNameISO8601Timestamp = "iso8601_timestamp"
-
 	// RuleNameLongHexID is the built-in rule name for long (>= 32 char) random hex IDs.
 	RuleNameLongHexID = "hex_id"
 )
@@ -75,9 +72,10 @@ type compiledRule struct {
 }
 
 // DefaultRules returns the small, conservative built-in rule set that normalizes
-// only identifiers safe to rename everywhere: UUIDs, ISO-8601 timestamps, and
-// long (>= 32 char) hexadecimal identifiers. It never normalizes bare dates,
-// counts, status codes, or version numbers an agent may reason about.
+// only identifiers safe to rename everywhere: UUIDs and long (>= 32 char)
+// hexadecimal identifiers. It intentionally does not normalize timestamps, bare
+// dates, counts, status codes, or version numbers an agent may reason about;
+// suites that need timestamp normalization can opt in explicitly via custom rules.
 func DefaultRules() []Rule {
 	return []Rule{
 		{
@@ -85,12 +83,6 @@ func DefaultRules() []Rule {
 			Pattern:                       `(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`,
 			RequireAlphanumericBoundaries: true,
 			Description:                   "UUID identifiers (8-4-4-4-12 hex)",
-		},
-		{
-			Name:                          RuleNameISO8601Timestamp,
-			Pattern:                       `\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?:[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?| (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):?[0-5]\d))`,
-			RequireAlphanumericBoundaries: true,
-			Description:                   "ISO-8601 date-time timestamps",
 		},
 		{
 			Name:                          RuleNameLongHexID,
