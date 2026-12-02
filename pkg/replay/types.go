@@ -287,16 +287,33 @@ type LookupResult struct {
 	Miss *MissDiagnostic
 }
 
-// AnswerEntry stores one distinct normalized model response and its accumulated weight.
-type AnswerEntry struct {
-	ResponseHash    string    `json:"responseHash"`
-	Response        Response  `json:"response"`
+// AnswerSource records the contribution of a single source Run to an AnswerEntry.
+// Retaining per-Run provenance enables removing a bad baseline Run's answers,
+// restricting serving to trusted Runs, and making recording imports idempotent.
+type AnswerSource struct {
+	RunID           string    `json:"runId,omitempty"`
+	SampleIDs       []string  `json:"sampleIds,omitempty"`
+	TaskIDs         []string  `json:"taskIds,omitempty"`
 	Weight          int64     `json:"weight"`
 	Count           int64     `json:"count"`
 	PassCount       int64     `json:"passCount,omitempty"`
 	FailCount       int64     `json:"failCount,omitempty"`
 	FirstRecordedAt time.Time `json:"firstRecordedAt,omitempty"`
 	LastRecordedAt  time.Time `json:"lastRecordedAt,omitempty"`
+}
+
+// AnswerEntry stores one distinct normalized model response, its accumulated
+// weight and counts, and per-Run provenance sources.
+type AnswerEntry struct {
+	ResponseHash    string         `json:"responseHash"`
+	Response        Response       `json:"response"`
+	Weight          int64          `json:"weight"`
+	Count           int64          `json:"count"`
+	PassCount       int64          `json:"passCount,omitempty"`
+	FailCount       int64          `json:"failCount,omitempty"`
+	FirstRecordedAt time.Time      `json:"firstRecordedAt,omitempty"`
+	LastRecordedAt  time.Time      `json:"lastRecordedAt,omitempty"`
+	Sources         []AnswerSource `json:"sources,omitempty"`
 }
 
 // KeyEntry stores a normalized request and all valid recorded answers for its key.
@@ -312,6 +329,7 @@ type KeyEntry struct {
 type Recording struct {
 	SchemaVersion     int        `json:"schemaVersion"`
 	NormalizerVersion string     `json:"normalizerVersion"`
+	RunIDs            []string   `json:"runIds,omitempty"`
 	Rules             []Rule     `json:"rules,omitempty"`
 	Entries           []KeyEntry `json:"entries"`
 }

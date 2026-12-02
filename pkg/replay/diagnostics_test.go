@@ -15,16 +15,19 @@
 package replay
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
 
 func TestMissDiagnosticsEmptyStore(t *testing.T) {
 	store := NewStore(ExactNormalizer())
-	result, err := store.Lookup(Request{
+	request := Request{
 		Model:    "google/gemini-2.5-flash",
 		Messages: []Message{{Role: "user", Text: "hello"}},
-	}, LookupContext{RunID: "pr-1", SampleID: "s-1"})
+	}
+
+	result, err := store.Lookup(request, LookupContext{RunID: "pr-1", SampleID: "s-1"}, WithClosestMissDiagnosis())
 	if err != nil {
 		t.Fatalf("Lookup failed: %v", err)
 	}
@@ -37,9 +40,17 @@ func TestMissDiagnosticsEmptyStore(t *testing.T) {
 	if result.Miss.ClosestMatch != nil {
 		t.Fatalf("expected nil ClosestMatch on empty store, got %+v", result.Miss.ClosestMatch)
 	}
+
+	diagnosed, err := store.DiagnoseMiss(request)
+	if err != nil {
+		t.Fatalf("DiagnoseMiss failed: %v", err)
+	}
+	if diagnosed != nil {
+		t.Fatalf("expected nil DiagnoseMiss on empty store, got %+v", diagnosed)
+	}
 }
 
-func TestMissDiagnosticsSelectsClosestRecordedRequestAndReportsDiff(t *testing.T) {
+func TestMissDiagnosticsLazyByDefaultAndOptIn(t *testing.T) {
 	normalizer, err := DefaultNormalizer()
 	if err != nil {
 		t.Fatalf("DefaultNormalizer failed: %v", err)
@@ -77,16 +88,32 @@ func TestMissDiagnosticsSelectsClosestRecordedRequestAndReportsDiff(t *testing.T
 	missedRequest := closeRecordedRequest
 	missedRequest.SystemPrompt = "Today is 2026-12-02. You are debugging Kubernetes workloads."
 
-	lookupResult, err := store.Lookup(missedRequest, LookupContext{RunID: "pr-1", SampleID: "s-1"})
+	// Default Lookup does not perform O(store) closest-miss diagnosis.
+	defaultResult, err := store.Lookup(missedRequest, LookupContext{RunID: "pr-1", SampleID: "s-1"})
 	if err != nil {
-		t.Fatalf("Lookup failed: %v", err)
+		t.Fatalf("default Lookup failed: %v", err)
+	}
+	if defaultResult.Hit {
+		t.Fatalf("expected miss when bare calendar date changed")
+	}
+	if defaultResult.Miss == nil || defaultResult.Miss.Reason != MissReasonNotFound {
+		t.Fatalf("expected MissReasonNotFound, got %+v", defaultResult.Miss)
+	}
+	if defaultResult.Miss.ClosestMatch != nil {
+		t.Fatalf("expected default Lookup to skip closest-miss diagnosis, got %+v", defaultResult.Miss.ClosestMatch)
+	}
+
+	// Opt-in Lookup populates ClosestMatch.
+	lookupResult, err := store.Lookup(missedRequest, LookupContext{RunID: "pr-1", SampleID: "s-1"}, WithClosestMissDiagnosis())
+	if err != nil {
+		t.Fatalf("opt-in Lookup failed: %v", err)
 	}
 	if lookupResult.Hit {
 		t.Fatalf("expected miss when bare calendar date changed")
 	}
 	closest := lookupResult.Miss.ClosestMatch
 	if closest == nil {
-		t.Fatalf("expected ClosestMatch on miss")
+		t.Fatalf("expected ClosestMatch when WithClosestMissDiagnosis is passed")
 	}
 	if closest.Key != closeRecord.Key {
 		t.Fatalf("expected closest key %s (not unrelated %s), got %s", closeRecord.Key, unrelatedRecord.Key, closest.Key)
@@ -105,6 +132,15 @@ func TestMissDiagnosticsSelectsClosestRecordedRequestAndReportsDiff(t *testing.T
 	}
 	if !strings.Contains(closest.Summary, "systemPrompt") {
 		t.Fatalf("expected summary to mention systemPrompt, got %q", closest.Summary)
+	}
+
+	// Explicit DiagnoseMiss matches the opt-in Lookup diagnostic.
+	diagnosed, err := store.DiagnoseMiss(missedRequest)
+	if err != nil {
+		t.Fatalf("DiagnoseMiss failed: %v", err)
+	}
+	if !reflect.DeepEqual(diagnosed, closest) {
+		t.Fatalf("expected DiagnoseMiss to match WithClosestMissDiagnosis:\ngot:  %+v\nwant: %+v", diagnosed, closest)
 	}
 }
 
@@ -132,9 +168,17 @@ func TestMissDiagnosticsReportsNormalizerVersionMismatch(t *testing.T) {
 		t.Fatalf("v2 Import failed: %v", err)
 	}
 
-	result, err := v2Store.Lookup(request, LookupContext{RunID: "pr-1", SampleID: "s-1"})
+	defaultResult, err := v2Store.Lookup(request, LookupContext{RunID: "pr-1", SampleID: "s-1"})
 	if err != nil {
-		t.Fatalf("v2 Lookup failed: %v", err)
+		t.Fatalf("v2 default Lookup failed: %v", err)
+	}
+	if defaultResult.Hit || defaultResult.Miss == nil || defaultResult.Miss.ClosestMatch != nil {
+		t.Fatalf("expected miss without eager closest-miss diagnosis, got %+v", defaultResult)
+	}
+
+	result, err := v2Store.Lookup(request, LookupContext{RunID: "pr-1", SampleID: "s-1"}, WithClosestMissDiagnosis())
+	if err != nil {
+		t.Fatalf("v2 opt-in Lookup failed: %v", err)
 	}
 	if result.Hit {
 		t.Fatalf("expected miss when normalizer version changed")
@@ -147,5 +191,54 @@ func TestMissDiagnosticsReportsNormalizerVersionMismatch(t *testing.T) {
 	}
 	if result.Miss.ClosestMatch.Similarity != 1.0 {
 		t.Fatalf("expected similarity 1.0 when only normalizerVersion differs, got %.3f", result.Miss.ClosestMatch.Similarity)
+	}
+
+	diagnosed, err := v2Store.DiagnoseMiss(request)
+	if err != nil {
+		t.Fatalf("v2 DiagnoseMiss failed: %v", err)
+	}
+	if diagnosed == nil || diagnosed.FirstDifferencePath != "normalizerVersion" || diagnosed.Similarity != 1.0 {
+		t.Fatalf("unexpected DiagnoseMiss result for normalizer version mismatch: %+v", diagnosed)
+	}
+}
+
+func TestMissDiagnosticsRespectsAllowedRuns(t *testing.T) {
+	store := NewStore(ExactNormalizer())
+
+	trustedRequest := Request{
+		Model:    "google/gemini-2.5-flash",
+		Messages: []Message{{Role: "user", Text: "check service alpha"}},
+	}
+	untrustedRequest := Request{
+		Model:    "google/gemini-2.5-flash",
+		Messages: []Message{{Role: "user", Text: "check service beta-v1"}},
+	}
+	missedRequest := Request{
+		Model:    "google/gemini-2.5-flash",
+		Messages: []Message{{Role: "user", Text: "check service beta-v2"}},
+	}
+
+	trustedRecord, err := store.Record(trustedRequest, Response{StatusCode: 200, Text: "alpha"}, RecordMetadata{RunID: "base-trusted"})
+	if err != nil {
+		t.Fatalf("Record(trusted) failed: %v", err)
+	}
+	if _, err := store.Record(untrustedRequest, Response{StatusCode: 200, Text: "beta"}, RecordMetadata{RunID: "base-untrusted"}); err != nil {
+		t.Fatalf("Record(untrusted) failed: %v", err)
+	}
+
+	diagnosed, err := store.DiagnoseMiss(missedRequest, WithAllowedRuns("base-trusted"))
+	if err != nil {
+		t.Fatalf("DiagnoseMiss(trusted) failed: %v", err)
+	}
+	if diagnosed == nil || diagnosed.Key != trustedRecord.Key {
+		t.Fatalf("expected closest match to be restricted to trusted key %s, got %+v", trustedRecord.Key, diagnosed)
+	}
+
+	diagnosedNone, err := store.DiagnoseMiss(missedRequest, WithAllowedRuns("base-missing"))
+	if err != nil {
+		t.Fatalf("DiagnoseMiss(missing) failed: %v", err)
+	}
+	if diagnosedNone != nil {
+		t.Fatalf("expected nil closest match when no allowed runs match, got %+v", diagnosedNone)
 	}
 }
