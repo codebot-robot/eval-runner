@@ -304,6 +304,10 @@ spec:
                 description: Replay records trajectory recording or replay execution
                   metrics and artifact location for this Run.
                 properties:
+                  arm:
+                    description: Arm identifies which non-gating replay arm scheduled
+                      this Run (for example "base-topup" or "pr-sample").
+                    type: string
                   firstMissReason:
                     description: FirstMissReason describes why the first replay lookup
                       missed (for example "not_found" or "unbound_placeholder").
@@ -317,6 +321,76 @@ spec:
                       recorded trajectories.
                     format: int64
                     type: integer
+                  liveComparison:
+                    description: LiveComparison records how this replay Run's verdict
+                      compares next to the live Runs of the same commit.
+                    properties:
+                      delta:
+                        description: Delta is the difference between ReplaySuccessRate
+                          and LiveSuccessRate (replay - live).
+                        type: number
+                      deltaCI:
+                        description: DeltaCI is the 95% confidence interval on Delta
+                          (Newcombe hybrid Wilson).
+                        properties:
+                          confidence:
+                            description: Confidence is the confidence level (e.g.
+                              0.95 for 95% confidence).
+                            maximum: 1
+                            minimum: 0
+                            type: number
+                          lower:
+                            description: Lower is the lower confidence bound.
+                            maximum: 1
+                            minimum: 0
+                            type: number
+                          method:
+                            description: Method is the estimation method used (e.g.
+                              "wilson", "t").
+                            type: string
+                          upper:
+                            description: Upper is the upper confidence bound.
+                            maximum: 1
+                            minimum: 0
+                            type: number
+                        required:
+                        - confidence
+                        - lower
+                        - method
+                        - upper
+                        type: object
+                      liveRuns:
+                        description: LiveRuns lists the names of completed live Runs
+                          on the same commit used for comparison.
+                        items:
+                          type: string
+                        type: array
+                      liveSamples:
+                        description: LiveSamples is the total samples across overlapping
+                          completed tasks in live Runs of the same commit.
+                        type: integer
+                      liveSuccessRate:
+                        description: LiveSuccessRate is the pooled success rate across
+                          overlapping completed tasks in live Runs of the same commit.
+                        type: number
+                      message:
+                        description: Message provides human-readable detail explaining
+                          the live comparison verdict.
+                        type: string
+                      replaySamples:
+                        description: ReplaySamples is the total samples across overlapping
+                          completed tasks in this replay Run.
+                        type: integer
+                      replaySuccessRate:
+                        description: ReplaySuccessRate is the pooled success rate
+                          across overlapping completed tasks in this replay Run.
+                        type: number
+                      verdict:
+                        description: |-
+                          Verdict summarizes how the replay Run's outcome compared against live Runs on the same commit
+                          ("MATCH", "DIVERGED", "INCONCLUSIVE", or "NO_LIVE_RUNS").
+                        type: string
+                    type: object
                   liveInputTokens:
                     description: LiveInputTokens is the input tokens served by the
                       live model.
