@@ -322,3 +322,9 @@ type PrebuildCompletionMarker struct {
 type PrebuildMarkerStorer interface {
 	StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error)
 }
+
+// TrajectoryRecordingStorer is implemented by sinks that support persisting per-Run
+// recorded model trajectories at runs/<commit>/trajectories/<runName>.json.
+type TrajectoryRecordingStorer interface {
+	StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error)
+}

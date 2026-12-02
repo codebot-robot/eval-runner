@@ -36,6 +36,7 @@ type InMemorySink struct {
 
 var _ ArtifactSink = (*InMemorySink)(nil)
 var _ PrebuildMarkerStorer = (*InMemorySink)(nil)
+var _ TrajectoryRecordingStorer = (*InMemorySink)(nil)
 
 // NewInMemorySink creates a new InMemorySink.
 func NewInMemorySink() *InMemorySink {
@@ -166,6 +167,41 @@ func (s *InMemorySink) StorePrebuildMarker(ctx context.Context, commit, prebuild
 	s.metadata[objectKey] = map[string]string{
 		"commit":       commit,
 		"prebuildName": prebuildName,
+	}
+
+	return uri, nil
+}
+
+// StoreTrajectoryRecording implements TrajectoryRecordingStorer for InMemorySink, writing
+// runs/<commit>/trajectories/<runName>.json.
+func (s *InMemorySink) StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error) {
+	if err := ValidateSafeComponent("commit", commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("runName", runName); err != nil {
+		return "", err
+	}
+
+	limit := s.maxBytes
+	if limit <= 0 {
+		limit = DefaultMaxLoadBytes
+	}
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("trajectory recording size %d exceeds maximum allowed size of %d bytes", len(data), limit)
+	}
+
+	objectKey := fmt.Sprintf("runs/%s/trajectories/%s.json", commit, runName)
+	uri := fmt.Sprintf("mem://%s", objectKey)
+
+	copied := make([]byte, len(data))
+	copy(copied, data)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.objects[objectKey] = copied
+	s.metadata[objectKey] = map[string]string{
+		"commit":  commit,
+		"runName": runName,
 	}
 
 	return uri, nil

@@ -54,6 +54,7 @@ func NewReloadableSink(initial ArtifactSink) *ReloadableSink {
 }
 
 var _ PrebuildMarkerStorer = (*ReloadableSink)(nil)
+var _ TrajectoryRecordingStorer = (*ReloadableSink)(nil)
 
 // SetOnCloseError registers a callback invoked if closing a retired sink returns an error.
 func (s *ReloadableSink) SetOnCloseError(fn func(error)) {
@@ -203,6 +204,28 @@ func (s *ReloadableSink) StorePrebuildMarker(ctx context.Context, commit, prebui
 		return storer.StorePrebuildMarker(ctx, commit, prebuildName, data)
 	}
 	return "", fmt.Errorf("artifact sink %T does not support storing prebuild markers", ts.sink)
+}
+
+// StoreTrajectoryRecording implements TrajectoryRecordingStorer for ReloadableSink.
+func (s *ReloadableSink) StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return "", ErrSinkClosed
+	}
+	ts := s.currentTracked
+	if ts == nil || ts.sink == nil {
+		s.mu.RUnlock()
+		return "", ErrNoSinkConfigured
+	}
+	ts.wg.Add(1)
+	s.mu.RUnlock()
+	defer ts.wg.Done()
+
+	if storer, ok := ts.sink.(TrajectoryRecordingStorer); ok {
+		return storer.StoreTrajectoryRecording(ctx, commit, runName, data)
+	}
+	return "", fmt.Errorf("artifact sink %T does not support storing trajectory recordings", ts.sink)
 }
 
 // StoreComparison persists comparison summary data using the current active sink.

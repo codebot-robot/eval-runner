@@ -598,6 +598,37 @@ func (s *GCSSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName 
 	return fmt.Sprintf("gs://%s/%s", s.bucket, markerObject), nil
 }
 
+// StoreTrajectoryRecording implements artifacts.TrajectoryRecordingStorer for GCSSink, persisting
+// runs/<commit>/trajectories/<runName>.json.
+func (s *GCSSink) StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error) {
+	if err := artifacts.ValidateSafeComponent("commit", commit); err != nil {
+		return "", err
+	}
+	if err := artifacts.ValidateSafeComponent("runName", runName); err != nil {
+		return "", err
+	}
+	if s.bucket == "" {
+		return "", fmt.Errorf("bucket name is empty")
+	}
+
+	capLimit := s.effectiveCapBytes()
+	if int64(len(data)) > capLimit {
+		return "", fmt.Errorf("trajectory recording size %d exceeds maximum upload size of %d bytes", len(data), capLimit)
+	}
+
+	recordingObject := fmt.Sprintf("runs/%s/trajectories/%s.json", commit, runName)
+	metadata := map[string]string{
+		"commit":  commit,
+		"runName": runName,
+	}
+
+	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, recordingObject, "application/json", "", metadata, data); err != nil {
+		return "", fmt.Errorf("store trajectory recording to gs://%s/%s: %w", s.bucket, recordingObject, err)
+	}
+
+	return fmt.Sprintf("gs://%s/%s", s.bucket, recordingObject), nil
+}
+
 // StoreArtifact writes the inspect log and summary.json to GCS and returns the stored location and content hash.
 func (s *GCSSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
 	stored, err := s.storeObject(ctx, meta, filename, data)

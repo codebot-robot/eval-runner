@@ -44,6 +44,7 @@ type NoopSink struct{}
 
 var _ ArtifactSink = (*NoopSink)(nil)
 var _ PrebuildMarkerStorer = (*NoopSink)(nil)
+var _ TrajectoryRecordingStorer = (*NoopSink)(nil)
 
 // StoreArtifact implements ArtifactSink for NoopSink.
 func (s *NoopSink) StoreArtifact(ctx context.Context, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
@@ -57,6 +58,11 @@ func (s *NoopSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for NoopSink.
 func (s *NoopSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
+	return "", nil
+}
+
+// StoreTrajectoryRecording implements TrajectoryRecordingStorer for NoopSink.
+func (s *NoopSink) StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error) {
 	return "", nil
 }
 
@@ -102,6 +108,39 @@ type LocalDirSink struct {
 
 var _ ArtifactSink = (*LocalDirSink)(nil)
 var _ PrebuildMarkerStorer = (*LocalDirSink)(nil)
+var _ TrajectoryRecordingStorer = (*LocalDirSink)(nil)
+
+// StoreTrajectoryRecording implements TrajectoryRecordingStorer for LocalDirSink, writing
+// runs/<commit>/trajectories/<runName>.json.
+func (s *LocalDirSink) StoreTrajectoryRecording(ctx context.Context, commit, runName string, data []byte) (string, error) {
+	if strings.TrimSpace(s.BaseDir) == "" {
+		return "", fmt.Errorf("base directory must not be empty")
+	}
+	if err := ValidateSafeComponent("commit", commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("runName", runName); err != nil {
+		return "", err
+	}
+
+	targetDir := filepath.Join(s.BaseDir, "runs", commit, "trajectories")
+	targetPath := filepath.Join(targetDir, runName+".json")
+
+	cleanBase := filepath.Clean(s.BaseDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
+	}
+
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(targetPath, data, 0644); err != nil {
+		return "", err
+	}
+	return targetPath, nil
+}
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for LocalDirSink, writing
 // runs/<commit>/prebuilds/<prebuildName>/done.json.
