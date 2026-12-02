@@ -486,7 +486,7 @@ func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 	_ = kubeClient.List(t.Context(), &sandboxList, client.InNamespace("eval-runner-sandbox"))
 	createReadySandboxPod(t, kubeClient, sandboxList.Items[0].Name, "10.244.2.12")
 
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+	if _, err := reconcileBackgroundExecution(t, reconciler, req); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
 

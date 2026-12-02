@@ -74,6 +74,17 @@ func setupScheme(t *testing.T) *runtime.Scheme {
 	return s
 }
 
+func reconcileBackgroundExecution(t *testing.T, reconciler *RunReconciler, req ctrl.Request) (ctrl.Result, error) {
+	t.Helper()
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := reconciler.waitForBackgroundTasks(t.Context(), req.NamespacedName); err != nil {
+		return ctrl.Result{}, err
+	}
+	return reconciler.Reconcile(t.Context(), req)
+}
+
 func TestReconcilePendingToDiscovering(t *testing.T) {
 	scheme := setupScheme(t)
 
@@ -5055,7 +5066,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		// Turn 2: execute valid task - runs prepareCommand, agent loop in sandbox, then verify command
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		if _, err := reconcileBackgroundExecution(t, reconciler, req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
 		}
 
@@ -5168,7 +5179,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		// Turn 2: execute agent task with Gemini client
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		if _, err := reconcileBackgroundExecution(t, reconciler, req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
 		}
 
@@ -5808,7 +5819,7 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 	}
 
 	// Turn 2: execute tasks
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -6048,7 +6059,7 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 	}
 
 	// Turn 2: Executes task in sandbox and records scores
-	res, err = reconciler.Reconcile(t.Context(), req)
+	res, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -6196,7 +6207,7 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 	}
 
 	// Turn 2: Run both tasks
-	_, err := reconciler.Reconcile(t.Context(), req)
+	_, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile error: %v", err)
 	}
@@ -6336,7 +6347,7 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 	}
 
 	// Turn 2: Run both tasks (both will fail)
-	_, err := reconciler.Reconcile(t.Context(), req)
+	_, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile error: %v", err)
 	}
@@ -6843,7 +6854,7 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 	}
 
 	// Turn 2: Reconcile executes task, which fails promptly with provider authentication error
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -7247,7 +7258,7 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 	}
 
 	// Turn 2: Executes task, writes Completed status, and deletes sandbox
-	res, err = reconciler.Reconcile(t.Context(), req)
+	res, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -8452,7 +8463,7 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 	}
 
 	// Reconcile Turn 3: Executes task
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 3 error: %v", err)
 	}
@@ -8566,7 +8577,7 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 	}
 
 	// Turn 2: Cache List returns 0 sandboxes, but APIReader finds it and executes
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -8889,7 +8900,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	}
 
 	// Turn 2: Executes task and writes artifacts to GCS
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -9136,7 +9147,7 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 	}
 
 	// Turn 2: Executes task and writes artifacts to GCS
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -9304,7 +9315,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	}
 
 	// Turn 2: Executes task and writes artifacts to GCS
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -9520,7 +9531,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 	}
 
 	// Turn 2: Executes task and writes artifacts to GCS
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -9670,7 +9681,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		}
 
 		// Turn 2: Executes task and writes artifacts
-		res, err := reconciler.Reconcile(t.Context(), req)
+		res, err := reconcileBackgroundExecution(t, reconciler, req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
@@ -9826,7 +9837,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		}
 
 		// Turn 2: Executes task and writes artifacts
-		_, err = reconciler.Reconcile(t.Context(), req)
+		_, err = reconcileBackgroundExecution(t, reconciler, req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
@@ -9961,7 +9972,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		}
 
 		// Turn 2
-		_, err = reconciler.Reconcile(t.Context(), req)
+		_, err = reconcileBackgroundExecution(t, reconciler, req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
@@ -10112,7 +10123,7 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 	}
 
 	// Turn 2: Executes task and writes artifacts to GCS
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -10235,7 +10246,7 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	}
 
 	// Turn 2: executes agent loop (oversized agent.json refused) then verify command, writes results.json
-	res, err := reconciler.Reconcile(t.Context(), req)
+	res, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
@@ -10374,7 +10385,7 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: Executes task, storage fails
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
@@ -10498,7 +10509,7 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: execute task
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -10655,7 +10666,7 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: execute task
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -10793,7 +10804,7 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: execute task
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -10904,7 +10915,7 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: execute task fails
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -11043,7 +11054,7 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: execute task
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -12114,15 +12125,14 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2 in background: Reconcile will block in inspect eval
-	reconcileDone := make(chan struct{})
-	go func() {
-		defer close(reconcileDone)
-		_, err = reconciler.Reconcile(t.Context(), req)
-		if err != nil {
-			t.Errorf("Turn 2 error: %v", err)
-		}
-	}()
+	// Turn 2: Reconcile dispatches inspect eval to background and returns immediately without blocking
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 2 error: %v", err)
+	}
+	if res.RequeueAfter == 0 {
+		t.Errorf("expected Turn 2 to return RequeueAfter while background inspect eval runs")
+	}
 
 	// Wait until inspect eval begins
 	<-evalExecuting
@@ -12143,9 +12153,14 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		t.Errorf("expected samplesPlanned to be 5, got %d", midRun.Status.Tasks[0].SamplesPlanned)
 	}
 
-	// Let inspect eval finish
+	// Let inspect eval finish, wait for background execution, then reconcile final result
 	close(continueEval)
-	<-reconcileDone
+	if err := reconciler.waitForBackgroundTasks(t.Context(), req.NamespacedName); err != nil {
+		t.Fatalf("waitForBackgroundTasks error: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
+	}
 
 	// Check final run status after execution
 	var completedRun v1alpha1.Run
@@ -12264,7 +12279,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "test-run-fail-preserves"}}
-	_, err := reconciler.Reconcile(t.Context(), req)
+	_, err := reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Reconcile error: %v", err)
 	}
@@ -12921,7 +12936,7 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 	_ = cl.Create(t.Context(), pod)
 
 	// Turn 2: executes task; git clone hangs until step deadline (50ms)
-	_, err = reconciler.Reconcile(t.Context(), req)
+	_, err = reconcileBackgroundExecution(t, reconciler, req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
@@ -13351,7 +13366,7 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 
 	// Turn 2: Executes task; StoreArtifact hangs until timeout (50ms)
 	start := time.Now()
-	_, err := reconciler.Reconcile(t.Context(), req)
+	_, err := reconcileBackgroundExecution(t, reconciler, req)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
@@ -14670,7 +14685,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			t.Fatalf("failed to create task pod: %v", err)
 		}
 
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		if _, err := reconcileBackgroundExecution(t, reconciler, req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
 		}
 

@@ -61,10 +61,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
@@ -323,6 +325,11 @@ type RunReconciler struct {
 
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
+
+	backgroundTasksMu sync.Mutex
+	backgroundTasks   map[backgroundTaskKey]*backgroundTaskExecution
+	backgroundEvents  chan event.GenericEvent
+	backgroundBaseCtx context.Context
 
 	branchReportMu    sync.Mutex
 	branchReportLocks map[string]*sync.Mutex
@@ -1155,6 +1162,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.readWriteTracker().Forget(req.NamespacedName)
+			r.cancelBackgroundTasksForRun(req.NamespacedName)
 			// Run was deleted. Clean up any leftover sandbox matching this Run.
 			if err := r.deleteSandboxIfMatching(ctx, sandboxKey, req.Namespace, req.Name); err != nil {
 				return ctrl.Result{}, err
@@ -1167,6 +1175,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	// Deletion lifecycle: Run is marked for deletion. Clean up all sandboxes and remove finalizer.
 	if !run.DeletionTimestamp.IsZero() {
 		r.readWriteTracker().Forget(req.NamespacedName)
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.clearDiscoveryTracker(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if controllerutil.ContainsFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox) {
@@ -1197,6 +1206,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		(run.Status.Phase == v1alpha1.RunPhaseDiscovered && run.Spec.Model == "")
 
 	if isTerminal {
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
@@ -2535,6 +2545,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	// 1. Check execution deadline
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.cleanupExecutionDeadlineExceeded(ctx, run)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 			r.markDeadlineCutOff(status, generation, nil)
@@ -2562,6 +2573,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 	if allFinished {
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete sandboxes on run completion", "run", run.Name)
@@ -2624,6 +2636,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 		if errors.Is(manifestErr, ErrNeedsRediscovery) {
 			logger.Info("Manifest missing or non-durable sink; resetting to Pending to re-discover", "run", run.Name, "error", manifestErr)
+			r.cancelBackgroundTasksForRun(req.NamespacedName)
 			r.evictCachedManifest(run.Namespace + "/" + run.Name)
 			if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 				logger.Error(err, "failed to delete sandboxes on rediscovery reset", "run", run.Name)
@@ -2700,6 +2713,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		return ctrl.Result{}, err
 	}
 	if taskSetResult.deadlineExceeded {
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.cleanupExecutionDeadlineExceeded(ctx, run)
 		if !taskSetResult.hasStatusUpdates {
 			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
@@ -2732,6 +2746,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	// Clean up lingering sandboxes for tasks already in a terminal phase (e.g. from a crash before sandbox deletion)
 	for _, t := range run.Status.Tasks {
 		if t.Phase == v1alpha1.TaskPhaseCompleted || t.Phase == v1alpha1.TaskPhaseFailed || t.Phase == v1alpha1.TaskPhaseSkipped {
+			r.cancelBackgroundTask(backgroundTaskKey{run: req.NamespacedName, taskID: t.ID})
 			if sb, ok := sandboxesByTask[t.ID]; ok {
 				sbKey := types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}
 				if err := r.Delete(ctx, &sb); err != nil && !apierrors.IsNotFound(err) {
@@ -2844,8 +2859,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		decisions[task.ID] = decision
 	}
 
-	var readyTasks []readyTaskItem
 	var asyncTaskResults map[string]taskExecutionResult
+	var completedBackgroundExecutions map[backgroundTaskKey]*backgroundTaskExecution
 	hasStatusUpdates, waitingInGracePeriod, waitingForPod, pollingAsync := false, false, false, false
 	var minGraceRemaining time.Duration
 	for _, task := range run.Status.Tasks {
@@ -2853,6 +2868,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		if !ok {
 			continue
 		}
+		backgroundKey := backgroundTaskKey{run: req.NamespacedName, taskID: task.ID}
 		if decision.action == runningTaskActionExecute {
 			if manifestTask := findManifestTask(manifest, task.ID); isCommandOnlySandboxTask(manifestTask) {
 				asyncDecision, asyncResult := r.reconcileAsyncSandboxTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
@@ -2871,7 +2887,37 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				}
 				decision = *asyncDecision
 				decisions[task.ID] = decision
+			} else {
+				execution, backgroundResult, completed := r.reconcileBackgroundTask(ctx, req.NamespacedName, run, task, decision.sandbox, decision.pod)
+				if completed {
+					if asyncTaskResults == nil {
+						asyncTaskResults = make(map[string]taskExecutionResult)
+					}
+					if completedBackgroundExecutions == nil {
+						completedBackgroundExecutions = make(map[backgroundTaskKey]*backgroundTaskExecution)
+					}
+					asyncTaskResults[task.ID] = backgroundResult
+					completedBackgroundExecutions[backgroundKey] = execution
+					delete(decisions, task.ID)
+					continue
+				}
+				pollingAsync = true
+				delete(decisions, task.ID)
+				continue
 			}
+		} else if execution, backgroundResult, completed := r.completedBackgroundTaskIfSucceeded(backgroundKey, task.Restarts); completed {
+			if asyncTaskResults == nil {
+				asyncTaskResults = make(map[string]taskExecutionResult)
+			}
+			if completedBackgroundExecutions == nil {
+				completedBackgroundExecutions = make(map[backgroundTaskKey]*backgroundTaskExecution)
+			}
+			asyncTaskResults[task.ID] = backgroundResult
+			completedBackgroundExecutions[backgroundKey] = execution
+			delete(decisions, task.ID)
+			continue
+		} else if decision.cleansUpSandbox() {
+			r.cancelBackgroundTask(backgroundKey)
 		}
 		switch decision.action {
 		case runningTaskActionWait:
@@ -2884,12 +2930,6 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			} else {
 				waitingForPod = true
 			}
-		case runningTaskActionExecute:
-			readyTasks = append(readyTasks, readyTaskItem{
-				task:    task,
-				sandbox: *decision.sandbox,
-				pod:     *decision.pod,
-			})
 		case runningTaskActionRecordExecution:
 			hasStatusUpdates = true
 		case runningTaskActionRescue:
@@ -2920,7 +2960,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		r.cleanupDecidedTaskSandboxes(ctx, run, decisions, sandboxesByTask, gcpProjectsByTask)
 	}
 
-	if len(readyTasks) == 0 && len(asyncTaskResults) == 0 {
+	if len(asyncTaskResults) == 0 {
 		if hasStatusUpdates || prebuildResult.hasStatusUpdates || taskSetResult.hasStatusUpdates || taskSetResult.stateChanged {
 			return ctrl.Result{Requeue: true}, nil
 		}
@@ -2950,22 +2990,20 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
 
-	// Execute ready tasks, decide outcomes, and apply status updates before cleanup.
+	// Decide outcomes and apply status updates before cleanup.
 	taskResults := asyncTaskResults
-	if len(readyTasks) > 0 {
-		syncResults := r.executeReadyTasks(ctx, run, readyTasks)
-		for taskID, result := range taskResults {
-			syncResults[taskID] = result
-		}
-		taskResults = syncResults
-	}
 	executionDecisions := decideExecutionResults(run.Status.Tasks, taskResults)
 	deadlineExceeded := r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline)
 
 	if err := r.applyExecutionResultStatus(ctx, req.NamespacedName, run.Spec, executionDecisions, taskResults, deadlineExceeded); err != nil {
 		return ctrl.Result{}, err
 	}
+	for key, execution := range completedBackgroundExecutions {
+		r.unmarkServicePortalPodBound(execution.podUID)
+		r.deleteBackgroundTask(key, execution)
+	}
 	if deadlineExceeded {
+		r.cancelBackgroundTasksForRun(req.NamespacedName)
 		r.cleanupExecutionDeadlineExceeded(ctx, run)
 		return ctrl.Result{}, nil
 	}
@@ -3889,12 +3927,6 @@ func deleteTaskSandboxErrorMessage(action runningTaskAction) string {
 	}
 }
 
-type readyTaskItem struct {
-	task    v1alpha1.TaskStatus
-	sandbox sandboxv1beta1.Sandbox
-	pod     corev1.Pod
-}
-
 type executionResultAction string
 
 const (
@@ -3904,34 +3936,6 @@ const (
 type executionResultDecision struct {
 	action executionResultAction
 	result taskExecutionResult
-}
-
-func (r *RunReconciler) executeReadyTasks(
-	ctx context.Context,
-	run *v1alpha1.Run,
-	readyTasks []readyTaskItem,
-) map[string]taskExecutionResult {
-	resultsChannel := make(chan taskExecutionResult, len(readyTasks))
-	var waitGroup sync.WaitGroup
-
-	for _, item := range readyTasks {
-		waitGroup.Add(1)
-		go func(task v1alpha1.TaskStatus, sandbox sandboxv1beta1.Sandbox, pod corev1.Pod) {
-			defer waitGroup.Done()
-			defer r.unmarkServicePortalPodBound(pod.UID)
-			result := r.executeTask(ctx, run, task.ID, &sandbox, &pod)
-			resultsChannel <- result
-		}(item.task, item.sandbox, item.pod)
-	}
-
-	waitGroup.Wait()
-	close(resultsChannel)
-
-	taskResults := make(map[string]taskExecutionResult, len(readyTasks))
-	for result := range resultsChannel {
-		taskResults[result.taskID] = result
-	}
-	return taskResults
 }
 
 func decideExecutionResults(
@@ -5636,6 +5640,7 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 
 func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, message string) (ctrl.Result, error) {
 	key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+	r.cancelBackgroundTasksForRun(key)
 	r.clearDiscoveryTracker(key)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
 	boundedMessage := truncateMessage(message, r.maxMessageBytes())
@@ -6108,6 +6113,17 @@ func (r *RunReconciler) StartDiscoveryWatchdog(ctx context.Context) error {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	backgroundCtx, backgroundCancel := context.WithCancel(context.Background())
+	r.setBackgroundBaseContext(backgroundCtx)
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		backgroundCancel()
+		r.cancelAllBackgroundTasks()
+		return nil
+	})); err != nil {
+		backgroundCancel()
+		return fmt.Errorf("failed to add background task lifecycle runnable: %w", err)
+	}
 	if err := mgr.Add(manager.RunnableFunc(r.StartDiscoveryWatchdog)); err != nil {
 		return fmt.Errorf("failed to add discovery watchdog runnable: %w", err)
 	}
@@ -6119,6 +6135,9 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 4}).
 		For(&v1alpha1.Run{}).
+		WatchesRawSource(
+			source.Channel(r.backgroundEventChannel(), &handler.EnqueueRequestForObject{}),
+		).
 		Watches(
 			&sandboxv1beta1.Sandbox{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
