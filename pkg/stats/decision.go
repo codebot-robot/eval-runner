@@ -39,6 +39,14 @@ const MinPairsToDecide = 8
 // 2. Cap or budget reached -> inconclusive.
 // 3. Otherwise -> continue, with suggested next batch size and estimated samples to resolve.
 func Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent, budget float64) Decision {
+	if est.ContainsReplayed {
+		return Decision{
+			Label:  TaskLabelInconclusive,
+			Stop:   true,
+			Reason: "replayed samples are non-gating and excluded from statistical decisions",
+		}
+	}
+
 	if margin < 0 {
 		margin = DefaultEquivalenceMargin
 	}

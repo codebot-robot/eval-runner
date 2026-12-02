@@ -16,11 +16,28 @@ package pooling
 
 import (
 	"math"
+	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 )
+
+// IsReplayRun reports whether run is marked as a non-gating trajectory replay Run.
+// Marked replay Runs are strictly excluded from head pooling and baseline aggregation.
+func IsReplayRun(run *v1alpha1.Run) bool {
+	if run == nil {
+		return false
+	}
+	if configkeys.IsReplayLabels(run.Labels) {
+		return true
+	}
+	if run.Status.Replay != nil && strings.EqualFold(strings.TrimSpace(run.Status.Replay.Mode), "replay") {
+		return true
+	}
+	return false
+}
 
 // RunCommitSHA returns the git commit SHA for a Run, checking Spec.Repo.Commit first
 // and falling back to the LabelHeadSHA label.
@@ -89,7 +106,7 @@ func PoolCommitRuns(runs []*v1alpha1.Run, commitSHA string) *CommitObservationPo
 	}
 
 	for _, run := range runs {
-		if run == nil {
+		if run == nil || IsReplayRun(run) {
 			continue
 		}
 		if commitSHA != "" {

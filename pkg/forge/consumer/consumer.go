@@ -26,6 +26,7 @@ import (
 	"unicode"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -545,7 +546,21 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 	return nil
 }
 
-// FindCompletedBaselineRun checks the baseline cache for a completed Run matching commit, url, model, and repo.
+func isReplayRun(run *v1alpha1.Run) bool {
+	if run == nil {
+		return false
+	}
+	if configkeys.IsReplayLabels(run.Labels) {
+		return true
+	}
+	if run.Status.Replay != nil && strings.EqualFold(strings.TrimSpace(run.Status.Replay.Mode), "replay") {
+		return true
+	}
+	return false
+}
+
+// FindCompletedBaselineRun checks the baseline cache for a completed live Run matching commit, url, model, and repo.
+// Marked replay Runs are strictly excluded from baseline pairing.
 func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, commit, expectedURL, model string, repo string, isMultiRepo bool) (string, error) {
 	if c.client == nil || commit == "" {
 		return "", nil
@@ -555,7 +570,8 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 	var directRun v1alpha1.Run
 	err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &directRun)
 	if err == nil {
-		if directRun.Status.Phase == v1alpha1.RunPhaseCompleted &&
+		if !isReplayRun(&directRun) &&
+			directRun.Status.Phase == v1alpha1.RunPhaseCompleted &&
 			directRun.Spec.Model == model &&
 			strings.EqualFold(directRun.Spec.Repo.Commit, commit) &&
 			directRun.Spec.Repo.URL == expectedURL {
@@ -570,7 +586,11 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 		return "", err
 	}
 
-	for _, r := range runList.Items {
+	for i := range runList.Items {
+		r := &runList.Items[i]
+		if isReplayRun(r) {
+			continue
+		}
 		if r.Status.Phase == v1alpha1.RunPhaseCompleted &&
 			r.Spec.Model == model &&
 			strings.EqualFold(r.Spec.Repo.Commit, commit) &&

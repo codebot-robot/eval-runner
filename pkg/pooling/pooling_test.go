@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -376,5 +377,99 @@ func TestPoolCommitRuns_CompletedZeroSuccesses(t *testing.T) {
 	}
 	if cPool.OverallEstimate == nil || cPool.OverallEstimate.Point != 0.0 {
 		t.Errorf("expected overall estimate point 0.0, got %+v", cPool.OverallEstimate)
+	}
+}
+
+func TestPoolCommitRuns_ExcludesReplayRuns(t *testing.T) {
+	liveRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-abc1234",
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/head-sha": "abc1234",
+				"evalrunner.gke-labs.dev/branch":   "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{Commit: "abc1234"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 6},
+			},
+		},
+	}
+
+	replayLabeled := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-abc1234-replay-1",
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/head-sha": "abc1234",
+				"evalrunner.gke-labs.dev/branch":   "main",
+				configkeys.LabelReplay:             configkeys.LabelReplayValueTrue,
+				configkeys.LabelReplayArm:          configkeys.ReplayArmBaseTopUp,
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{Commit: "abc1234"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 0},
+			},
+		},
+	}
+
+	replayStatusOnly := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-abc1234-replay-status",
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/head-sha": "abc1234",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{Commit: "abc1234"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase:  v1alpha1.RunPhaseCompleted,
+			Replay: &v1alpha1.RunReplayStatus{Mode: "replay"},
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 0},
+			},
+		},
+	}
+
+	obsPool := PoolCommitRuns([]*v1alpha1.Run{liveRun, replayLabeled, replayStatusOnly}, "abc1234")
+	if obsPool.TotalSamples != 8 || obsPool.TotalSuccesses != 6 {
+		t.Fatalf("expected replay runs excluded from PoolCommitRuns (want 6/8), got %d/%d",
+			obsPool.TotalSuccesses, obsPool.TotalSamples)
+	}
+	if len(obsPool.TaskCounts["task1"]) != 1 {
+		t.Fatalf("expected 1 live observation in TaskCounts, got %d", len(obsPool.TaskCounts["task1"]))
+	}
+
+	commitPool := PoolRunsForCommit([]*v1alpha1.Run{liveRun, replayLabeled, replayStatusOnly})
+	if len(commitPool.Runs) != 1 || commitPool.Runs[0].Name != "base-abc1234" {
+		t.Fatalf("expected only liveRun in CommitPool.Runs, got %d runs", len(commitPool.Runs))
+	}
+	if commitPool.OverallEstimate == nil || commitPool.OverallEstimate.N != 8 || math.Abs(commitPool.OverallEstimate.Point-0.75) > 1e-9 {
+		t.Fatalf("unexpected CommitPool.OverallEstimate with replay runs present: %+v", commitPool.OverallEstimate)
+	}
+
+	// Only replay runs -> empty pool
+	onlyReplayPool := PoolRunsForCommit([]*v1alpha1.Run{replayLabeled, replayStatusOnly})
+	if len(onlyReplayPool.Runs) != 0 || onlyReplayPool.OverallEstimate != nil {
+		t.Fatalf("expected empty pool for replay-only input, got %+v", onlyReplayPool)
+	}
+
+	// ComputeSeriesLastMove ignores replay runs on a newer commit
+	replayNewerCommit := replayLabeled.DeepCopy()
+	replayNewerCommit.Name = "base-def5678-replay-1"
+	replayNewerCommit.Spec.Repo.Commit = "def5678"
+	replayNewerCommit.Labels["evalrunner.gke-labs.dev/head-sha"] = "def5678"
+	delta, _, _, _ := ComputeSeriesLastMove([]*v1alpha1.Run{liveRun, replayNewerCommit})
+	if delta != nil {
+		t.Fatalf("expected nil lastMove when second commit only has a replay Run, got %+v", delta)
 	}
 }

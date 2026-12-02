@@ -159,7 +159,7 @@ func ComputeSeriesLastMove(runs []*v1alpha1.Run) (*stats.DeltaEstimate, string, 
 	}
 	commitMap := make(map[string]*commitGroup)
 	for _, r := range runs {
-		if r == nil {
+		if r == nil || IsReplayRun(r) {
 			continue
 		}
 		sha := RunCommitSHA(r)

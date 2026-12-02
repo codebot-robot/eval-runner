@@ -230,3 +230,54 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 		})
 	}
 }
+
+func TestDecide_ExcludesReplayedEstimates(t *testing.T) {
+	// Even with an overwhelming positive delta and plenty of pairs, an estimate
+	// containing replayed samples must NEVER yield improved/regressed/unchanged/continue.
+	cand := make([]SampleScore, 16)
+	base := make([]SampleScore, 16)
+	for i := range cand {
+		id := string(rune('a' + i))
+		cand[i] = SampleScore{ID: id, Score: 1.0, Replayed: true}
+		base[i] = SampleScore{ID: id, Score: 0.0}
+	}
+
+	est := ComparePaired(cand, base, 0.95)
+	if !est.ContainsReplayed {
+		t.Fatalf("expected ComparePaired to set ContainsReplayed=true when candidate samples are replayed")
+	}
+
+	dec := Decide(est, 0.05, 16, 64, 0.5, 10.0)
+	if dec.Label != TaskLabelInconclusive || !dec.Stop {
+		t.Fatalf("expected replayed estimate to be rejected as non-gating inconclusive stop, got label=%q stop=%v reason=%q",
+			dec.Label, dec.Stop, dec.Reason)
+	}
+
+	// Same check when baseline samples are marked replayed (e.g. regression signal).
+	candLive := make([]SampleScore, 16)
+	baseReplay := make([]SampleScore, 16)
+	for i := range candLive {
+		id := string(rune('a' + i))
+		candLive[i] = SampleScore{ID: id, Score: 0.0}
+		baseReplay[i] = SampleScore{ID: id, Score: 1.0, Replayed: true}
+	}
+	estBaseReplay := ComparePaired(candLive, baseReplay, 0.95)
+	if !estBaseReplay.ContainsReplayed {
+		t.Fatalf("expected ComparePaired to set ContainsReplayed=true when baseline samples are replayed")
+	}
+	decBaseReplay := Decide(estBaseReplay, 0.05, 16, 64, 0.5, 10.0)
+	if decBaseReplay.Label != TaskLabelInconclusive || !decBaseReplay.Stop {
+		t.Fatalf("expected baseline-replayed estimate to be rejected as inconclusive stop, got %+v", decBaseReplay)
+	}
+
+	// FilterLiveSamples strips replayed samples while keeping live samples intact.
+	mixed := []SampleScore{
+		{ID: "1", Score: 1.0, Replayed: false},
+		{ID: "2", Score: 0.0, Replayed: true},
+		{ID: "3", Score: 1.0, Replayed: false},
+	}
+	liveOnly := FilterLiveSamples(mixed)
+	if len(liveOnly) != 2 || liveOnly[0].ID != "1" || liveOnly[1].ID != "3" {
+		t.Fatalf("unexpected FilterLiveSamples output: %+v", liveOnly)
+	}
+}

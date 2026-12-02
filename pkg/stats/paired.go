@@ -34,6 +34,20 @@ const (
 	tieEpsilon = 1e-9
 )
 
+// FilterLiveSamples returns a slice containing only non-replayed samples.
+func FilterLiveSamples(samples []SampleScore) []SampleScore {
+	if len(samples) == 0 {
+		return nil
+	}
+	live := make([]SampleScore, 0, len(samples))
+	for _, s := range samples {
+		if !s.Replayed {
+			live = append(live, s)
+		}
+	}
+	return live
+}
+
 // ComparePaired performs a paired comparison between candidate (PR) scores and baseline scores
 // on matching sample IDs. Unpaired samples are tracked and reported as dropped.
 func ComparePaired(candidate, baseline []SampleScore, confidence float64) PairedEstimate {
@@ -46,10 +60,22 @@ func ComparePairedWithSeed(candidate, baseline []SampleScore, confidence float64
 		confidence = DefaultConfidence
 	}
 
+	type queuedSample struct {
+		score    float64
+		replayed bool
+	}
+
 	// Index baseline samples by sample ID using a queue for potential duplicates.
-	baseQueue := make(map[string][]float64)
+	baseQueue := make(map[string][]queuedSample)
+	containsReplayed := false
 	for _, b := range baseline {
-		baseQueue[b.ID] = append(baseQueue[b.ID], b.Score)
+		if b.Replayed {
+			containsReplayed = true
+		}
+		baseQueue[b.ID] = append(baseQueue[b.ID], queuedSample{
+			score:    b.Score,
+			replayed: b.Replayed,
+		})
 	}
 
 	var diffs []float64
@@ -58,13 +84,19 @@ func ComparePairedWithSeed(candidate, baseline []SampleScore, confidence float64
 	droppedCandidate := 0
 
 	for _, c := range candidate {
+		if c.Replayed {
+			containsReplayed = true
+		}
 		scores, ok := baseQueue[c.ID]
 		if ok && len(scores) > 0 {
-			baseScore := scores[0]
+			baseSample := scores[0]
 			baseQueue[c.ID] = scores[1:]
+			if c.Replayed || baseSample.replayed {
+				containsReplayed = true
+			}
 			candScores = append(candScores, c.Score)
-			baseScores = append(baseScores, baseScore)
-			diffs = append(diffs, c.Score-baseScore)
+			baseScores = append(baseScores, baseSample.score)
+			diffs = append(diffs, c.Score-baseSample.score)
 		} else {
 			droppedCandidate++
 		}
@@ -93,6 +125,7 @@ func ComparePairedWithSeed(candidate, baseline []SampleScore, confidence float64
 			Ties:               0,
 			DroppedCandidate:   droppedCandidate,
 			DroppedBaseline:    droppedBaseline,
+			ContainsReplayed:   containsReplayed,
 		}
 	}
 
@@ -135,6 +168,7 @@ func ComparePairedWithSeed(candidate, baseline []SampleScore, confidence float64
 		Ties:               ties,
 		DroppedCandidate:   droppedCandidate,
 		DroppedBaseline:    droppedBaseline,
+		ContainsReplayed:   containsReplayed,
 	}
 }
 

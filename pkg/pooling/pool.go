@@ -56,9 +56,18 @@ type CommitPool struct {
 	ObservationCount int
 }
 
-// PoolRunsForCommit combines task results across all Runs (seed and top-up) for a single commit,
-// building on top of PoolCommitRuns and ExtractTaskCounts.
+// PoolRunsForCommit combines task results across all live Runs (seed and top-up) for a single commit,
+// building on top of PoolCommitRuns and ExtractTaskCounts. Marked replay Runs are strictly excluded.
 func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
+	liveRuns := make([]*v1alpha1.Run, 0, len(runs))
+	for _, r := range runs {
+		if r == nil || IsReplayRun(r) {
+			continue
+		}
+		liveRuns = append(liveRuns, r)
+	}
+	runs = liveRuns
+
 	pool := &CommitPool{
 		Runs: runs,
 	}

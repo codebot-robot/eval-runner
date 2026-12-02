@@ -40,8 +40,9 @@ type DeltaEstimate struct {
 
 // SampleScore represents an evaluation score for a single sample.
 type SampleScore struct {
-	ID    string  `json:"id"`
-	Score float64 `json:"score"`
+	ID       string  `json:"id"`
+	Score    float64 `json:"score"`
+	Replayed bool    `json:"replayed,omitempty"`
 }
 
 // PairedSampleScore records paired scores for a single sample ID.
@@ -109,6 +110,10 @@ type PairedEstimate struct {
 
 	// DroppedBaseline is the number of baseline samples dropped due to lack of a matching candidate.
 	DroppedBaseline int `json:"dropped_baseline"`
+
+	// ContainsReplayed indicates that at least one sample in the paired comparison came from a
+	// trajectory replay Run. Non-gating replay estimates are excluded from gating decisions in Decide.
+	ContainsReplayed bool `json:"contains_replayed,omitempty"`
 }
 
 // TaskLabel categorizes the status or outcome of an individual eval task.

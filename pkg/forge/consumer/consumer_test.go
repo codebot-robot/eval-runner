@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -1057,5 +1058,82 @@ func TestConsumer_CloseRetain_OrphanDelete_ReopenOpen(t *testing.T) {
 	}
 	if comp77.Labels[LabelPRState] != StateOpen {
 		t.Errorf("expected comparison pr-state=%s after reopen, got %q", StateOpen, comp77.Labels[LabelPRState])
+	}
+}
+
+func TestFindCompletedBaselineRun_ExcludesReplayRuns(t *testing.T) {
+	const (
+		ns     = "eval-runner"
+		repo   = "gke-labs/eval-runner"
+		url    = "https://github.com/gke-labs/eval-runner.git"
+		commit = "abcdef1234567890"
+		model  = "google/gemini-2.5-flash"
+	)
+
+	// Direct-name run marked as replay must be skipped, and list-fallback replay run must also be skipped.
+	directReplay := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      BaselineRunName(repo, commit, false),
+			Namespace: ns,
+			Labels: map[string]string{
+				LabelHeadSHA:           commit,
+				configkeys.LabelReplay: configkeys.LabelReplayValueTrue,
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: url, Commit: commit},
+			Model: model,
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted},
+	}
+	listReplay := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-abcdef1-replay-1",
+			Namespace: ns,
+			Labels: map[string]string{
+				LabelHeadSHA:           commit,
+				configkeys.LabelReplay: configkeys.LabelReplayValueTrue,
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: url, Commit: commit},
+			Model: model,
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted},
+	}
+
+	clOnlyReplay := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(directReplay, listReplay).Build()
+	cOnlyReplay := New(clOnlyReplay, Config{Namespace: ns, DefaultModel: model})
+	found, err := cOnlyReplay.FindCompletedBaselineRun(t.Context(), ns, commit, url, model, repo, false)
+	if err != nil {
+		t.Fatalf("FindCompletedBaselineRun returned error: %v", err)
+	}
+	if found != "" {
+		t.Fatalf("expected no baseline reused when only replay Runs exist, got %q", found)
+	}
+
+	// When a live baseline Run exists alongside replay Runs, only the live Run is returned.
+	liveBaseline := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-abcdef1-live",
+			Namespace: ns,
+			Labels: map[string]string{
+				LabelHeadSHA: commit,
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: url, Commit: commit},
+			Model: model,
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted},
+	}
+	clMixed := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(directReplay, listReplay, liveBaseline).Build()
+	cMixed := New(clMixed, Config{Namespace: ns, DefaultModel: model})
+	found, err = cMixed.FindCompletedBaselineRun(t.Context(), ns, commit, url, model, repo, false)
+	if err != nil {
+		t.Fatalf("FindCompletedBaselineRun returned error: %v", err)
+	}
+	if found != "base-abcdef1-live" {
+		t.Fatalf("expected live baseline %q to be reused, got %q", "base-abcdef1-live", found)
 	}
 }
