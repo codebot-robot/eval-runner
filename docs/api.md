@@ -599,7 +599,7 @@ pr-418-eval   IMPROVED    0.98     2/2     run-main-a81d0c4     run-pr-418-3f9c2
 
 ## Overview
 
-A `Session` declaratively represents a controller-hosted agent loop bound to a target `Sandbox`. For manifest tasks declaring an `agent` block, `RunReconciler` runs any optional `prepareCommand`, reads `instructionPath`, and creates an owned `Session` resource instead of driving the LLM/tool loop inline. `SessionReconciler` advances the `Session` turn by turn, persists each conversation entry as an immutable `SessionMessage`, updates cumulative token and latency usage in `Session.status`, and records a terminal phase and outcome. `RunReconciler` watches owned `Session` objects, reconstructs the agent record (`agent.json`) and enriched `/out/results.json` upon completion, and executes the task's verify command.
+A `Session` declaratively represents a controller-hosted agent loop bound to a target `Sandbox`. For manifest tasks declaring an `agent` block, `RunReconciler` runs any optional `prepareCommand`, reads `instructionPath`, and creates an owned `Session` resource instead of driving the LLM/tool loop inline. `SessionReconciler` advances the `Session` state machine by creating immutable `SessionMessage` objects in sequence, updating cumulative token and latency usage in `Session.status`, and recording a terminal phase and outcome; `SessionMessageReconciler` executes each `SessionMessage` (`user`, `assistant`, and `tool`) and writes outputs to `SessionMessage.status`. `RunReconciler` watches owned `Session` objects, reconstructs the agent record (`agent.json`) and enriched `/out/results.json` upon completion, and executes the task's verify command.
 
 ## Example
 
@@ -709,7 +709,7 @@ session-tb-run-hello-a0-1a2b3c4d   tb-run   terminal-bench/hello-world   Succeed
 
 ## Overview
 
-A `SessionMessage` represents one conversation entry belonging to a `Session`: the initial `user` instruction (`sequence: 0, turn: 0`), each model-generated `assistant` turn (optional text and/or shell `toolCalls`), and each `tool` response batch (`toolResults` returned by the sandbox). Each `assistant` and `tool` message advances asynchronously through `Pending`, `Running`, and `Completed` (or `Failed`) without holding controller reconcile workers during model requests or sandbox tool commands; once `status.phase` reaches `Completed`, the entry is immutable. Persisting every turn and any active async tool execution (`status.activeToolExecution`) enables live inspection via `kubectl get sessionmessages -l evalrunner.gke-labs.dev/session=<session>` and idempotent resume after controller restarts without duplicating completed turns or tool commands.
+A `SessionMessage` represents one conversation entry belonging to a `Session`: the initial `user` instruction (`sequence: 0, turn: 0`), each model-generated `assistant` turn (optional `status.text` and/or shell `status.toolCalls`), and each `tool` response batch (`status.toolResults` returned by the sandbox). `SessionMessage.spec` holds only immutable inputs written at creation time, while `SessionMessageReconciler` drives each message through `Pending`, `Running`, and `Completed` (or `Failed`) and atomically persists controller-produced outputs in `SessionMessage.status`. Persisting every turn and any active async tool execution (`status.activeToolExecution`) enables live inspection via `kubectl get sessionmessages -l evalrunner.gke-labs.dev/session=<session>` and idempotent resume after controller restarts without duplicating completed turns or tool commands.
 
 ## Example
 
@@ -728,11 +728,11 @@ spec:
   sequence: 1
   turn: 1
   role: assistant
+status:
+  phase: Completed
   toolCalls:
     - id: call-1
       command: "printf 'Hello, world!\n' > /app/hello.txt"
-status:
-  phase: Completed
   modelDurationMilliseconds: 710
   tokens:
     input: 100
@@ -751,9 +751,7 @@ status:
 | `sequence` | `int` | Zero-based monotonically increasing index of this message within the `Session` ($\ge 0$). **Required.** |
 | `turn` | `int` | One-based agent turn number (`0` for the initial user instruction). |
 | `role` | `SessionMessageRole` | Sender role: `user`, `assistant`, or `tool`. **Required.** |
-| `text` | `string` | Natural-language content for `user` or `assistant` messages. |
-| `toolCalls` | `[]SessionToolCall` | Ordered shell commands requested by an `assistant` message (`id`, `command`, optional provider `opaque` metadata). |
-| `toolResults` | `[]SessionToolResult` | Ordered command outputs produced for a `tool` message (`id`, `command`, `output`, `exitCode`, `durationMilliseconds`). |
+| `text` | `string` | Natural-language prompt content for a `user` message. |
 
 ## Status (`status`)
 
@@ -761,6 +759,9 @@ status:
 |---|---|---|
 | `phase` | `SessionMessagePhase` | Processing phase: `Pending`, `Running`, `Completed`, or `Failed`. |
 | `message` | `string` | Optional human-readable status or error detail. |
+| `text` | `string` | Natural-language content generated by the model for an `assistant` message. |
+| `toolCalls` | `[]SessionToolCall` | Ordered shell commands requested by an `assistant` message (`id`, `command`, optional provider `opaque` metadata). |
+| `toolResults` | `[]SessionToolResult` | Ordered command outputs produced for a `tool` message (`id`, `command`, `output`, `exitCode`, `durationMilliseconds`). |
 | `modelDurationMilliseconds` | `int64` | Wall-clock latency of the model generation call that produced an `assistant` message (ms). |
 | `tokens` | `*TaskTokens` | Token usage (`input`, `output`, `total`) for the model call that produced an `assistant` message. |
 | `activeToolExecution` | `*SessionToolExecution` | Tracks the currently running async sandbox command (`callIndex`, `executionID`, `startedAt`) for a `tool` message; cleared once all tool calls finish. |
