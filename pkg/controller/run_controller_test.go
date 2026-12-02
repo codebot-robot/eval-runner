@@ -5760,6 +5760,9 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -5807,10 +5810,16 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 		_ = cl.Create(t.Context(), pod)
 	}
 
-	// Turn 2: execute tasks
+	// Turn 2: start async inspect eval tasks
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async inspect eval completion
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -5993,6 +6002,9 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -6047,19 +6059,28 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task in sandbox and records scores
+	// Turn 2: Starts async inspect eval in sandbox and records ExecutionID
 	res, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 	if !res.Requeue {
-		t.Errorf("Expected Requeue to check completion")
+		t.Errorf("Expected Requeue after starting async inspect eval")
 	}
 
-	// Turn 3: All tasks are completed, Run marked Completed
+	// Turn 3: Polls async completion, harvests results, and deletes sandbox
 	res, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+	if !res.Requeue {
+		t.Errorf("Expected Requeue to check completion")
+	}
+
+	// Turn 4: All tasks are completed, Run marked Completed
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -6140,16 +6161,16 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-			if len(cfg.Command) > 0 && cfg.Command[0] == "inspect" {
-				if strings.Contains(cfg.Command[2], "fail") {
-					return &sandboxclient.ExecuteResult{ExitCode: 1, Stderr: "syntax error in task-fail"}, nil
-				}
-				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
-			}
 			if len(cfg.Command) > 0 && cfg.Command[0] == "ls" {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "log.json\n"}, nil
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			if strings.Contains(executionID, "task-fail") {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 1, Stderr: "syntax error in task-fail"}, nil
+			}
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(okLog), nil
@@ -6195,16 +6216,22 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 		_ = cl.Create(t.Context(), pod)
 	}
 
-	// Turn 2: Run both tasks
+	// Turn 2: Start both async tasks
 	_, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile error: %v", err)
+		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 
-	// Turn 3: Finish Run
+	// Turn 3: Poll completion for both tasks
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile error: %v", err)
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+
+	// Turn 4: Finish Run
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -6274,22 +6301,22 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 	}
 
 	executor := &sandboxclient.FakeClient{
-		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-			if len(cfg.Command) > 0 && cfg.Command[0] == "inspect" {
-				if strings.Contains(cfg.Command[2], "task1") {
-					return &sandboxclient.ExecuteResult{
-						ExitCode: 1,
-						Stderr:   "ERROR: Google API requires optional dependencies. Install with:\npip install google-genai",
-					}, nil
-				}
-				if strings.Contains(cfg.Command[2], "task2") {
-					return &sandboxclient.ExecuteResult{
-						ExitCode: 2,
-						Stderr:   "SyntaxError: invalid syntax",
-					}, nil
-				}
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			if strings.Contains(executionID, "task-1") {
+				return &sandboxclient.AsyncTaskStatus{
+					State:    sandboxclient.AsyncTaskCompleted,
+					ExitCode: 1,
+					Stderr:   "ERROR: Google API requires optional dependencies. Install with:\npip install google-genai",
+				}, nil
 			}
-			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			if strings.Contains(executionID, "task-2") {
+				return &sandboxclient.AsyncTaskStatus{
+					State:    sandboxclient.AsyncTaskCompleted,
+					ExitCode: 2,
+					Stderr:   "SyntaxError: invalid syntax",
+				}, nil
+			}
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
 		},
 	}
 
@@ -6335,16 +6362,22 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 		_ = cl.Create(t.Context(), pod)
 	}
 
-	// Turn 2: Run both tasks (both will fail)
+	// Turn 2: Start both async tasks
 	_, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile error: %v", err)
+		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 
-	// Turn 3: Finish Run
+	// Turn 3: Poll both tasks (both fail)
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile error: %v", err)
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+
+	// Turn 4: Finish Run
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -6772,8 +6805,13 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 
 	authErrorStderr := "google.genai.errors.ClientError: 400 API_KEY_INVALID: API key not valid. Please pass a valid API key."
 	fakeClient := &sandboxclient.FakeClient{
-		InspectExit:   1,
-		InspectStderr: authErrorStderr,
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{
+				State:    sandboxclient.AsyncTaskCompleted,
+				ExitCode: 1,
+				Stderr:   authErrorStderr,
+			}, nil
+		},
 	}
 
 	testClient := fake.NewClientBuilder().
@@ -6842,10 +6880,15 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 		t.Fatalf("Create pod error: %v", err)
 	}
 
-	// Turn 2: Reconcile executes task, which fails promptly with provider authentication error
+	// Turn 2: Start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+	// Turn 3: Poll async completion, which fails promptly with provider authentication error
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 	elapsed := time.Since(startTime)
 
@@ -7188,6 +7231,9 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	baseClient := fake.NewClientBuilder().
@@ -7246,10 +7292,19 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task, writes Completed status, and deletes sandbox
+	// Turn 2: Starts async inspect eval and persists ExecutionID
 	res, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
+	}
+	if !res.Requeue {
+		t.Errorf("Expected Requeue after starting async task")
+	}
+
+	// Turn 3: Polls completion, writes Completed status, and deletes sandbox
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
 	}
 	if !res.Requeue {
 		t.Errorf("Expected Requeue after executing task")
@@ -8395,6 +8450,9 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 	inspectLog := `{"version":2,"status":"success","eval":{"task":"task-recover"},"samples":[{"id":1,"scores":{"choice":{"value":1.0}}}]}`
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	reconciler := &RunReconciler{
@@ -8451,16 +8509,22 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Reconcile Turn 3: Executes task
+	// Reconcile Turn 3: Starts async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 3 error: %v", err)
 	}
 
-	// Turn 4: Completes Run
+	// Turn 4: Polls async completion
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 4 error: %v", err)
+	}
+
+	// Turn 5: Completes Run
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 5 error: %v", err)
 	}
 
 	var finalRun v1alpha1.Run
@@ -8526,6 +8590,9 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 	inspectLog := `{"version":2,"status":"success","eval":{"task":"task-direct"},"samples":[{"id":1,"scores":{"choice":{"value":1.0}}}]}`
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	reconciler := &RunReconciler{
@@ -8565,13 +8632,22 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Cache List returns 0 sandboxes, but APIReader finds it and executes
+	// Turn 2: Cache List returns 0 sandboxes, but APIReader finds it and starts async inspect eval
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
 	}
 	if !res.Requeue {
-		t.Errorf("Expected Requeue after executing task via APIReader")
+		t.Errorf("Expected Requeue after starting async task via APIReader")
+	}
+
+	// Turn 3: Cache List still returns 0 sandboxes, APIReader finds it and polls completion
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
+	}
+	if !res.Requeue {
+		t.Errorf("Expected Requeue after completing task via APIReader")
 	}
 
 	var updatedRun v1alpha1.Run
@@ -8833,6 +8909,9 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(inspectLog), nil
 		},
@@ -8888,19 +8967,28 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task and writes artifacts to GCS
+	// Turn 2: Starts async inspect eval
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 	if !res.Requeue {
+		t.Errorf("Expected Requeue after starting async task")
+	}
+
+	// Turn 3: Polls completion and writes artifacts to GCS
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 3: Run marked Completed
+	// Turn 4: Run marked Completed
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile turn 3 error: %v", err)
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -9071,6 +9159,9 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(inspectLog), nil
 		},
@@ -9135,10 +9226,16 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task and writes artifacts to GCS
+	// Turn 2: Starts async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
+	}
+
+	// Turn 3: Polls completion and writes artifacts to GCS
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
 	}
 
 	summaryObj, exists := fakeGCSClient.GetObject("test-bucket", "runs/fedcba654321/continuous/partial_credit/summary.json")
@@ -9248,6 +9345,9 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return fixtureData, nil
 		},
@@ -9303,19 +9403,28 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task and writes artifacts to GCS
+	// Turn 2: Starts async inspect eval
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 	if !res.Requeue {
+		t.Errorf("Expected Requeue after starting async task")
+	}
+
+	// Turn 3: Polls completion and writes artifacts to GCS
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 3: Run marked Completed
+	// Turn 4: Run marked Completed
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile turn 3 error: %v", err)
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -9464,6 +9573,9 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(sampleLogJSON), nil
 		},
@@ -9519,19 +9631,28 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task and writes artifacts to GCS
+	// Turn 2: Starts async inspect eval
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 	if !res.Requeue {
+		t.Errorf("Expected Requeue after starting async task")
+	}
+
+	// Turn 3: Polls completion and writes artifacts to GCS
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 3: Run marked Completed
+	// Turn 4: Run marked Completed
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile turn 3 error: %v", err)
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -9608,6 +9729,9 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 				}
 				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 				return fixtureData, nil
 			},
@@ -9669,19 +9793,28 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to create pod: %v", err)
 		}
 
-		// Turn 2: Executes task and writes artifacts
+		// Turn 2: Starts async inspect eval
 		res, err := reconciler.Reconcile(t.Context(), req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
 		if !res.Requeue {
+			t.Errorf("Expected Requeue after starting async task")
+		}
+
+		// Turn 3: Polls completion and writes artifacts
+		res, err = reconciler.Reconcile(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Reconcile turn 3 error: %v", err)
+		}
+		if !res.Requeue {
 			t.Errorf("Expected Requeue to check completion")
 		}
 
-		// Turn 3: Run completed
+		// Turn 4: Run completed
 		_, err = reconciler.Reconcile(t.Context(), req)
 		if err != nil {
-			t.Fatalf("Reconcile turn 3 error: %v", err)
+			t.Fatalf("Reconcile turn 4 error: %v", err)
 		}
 
 		var updatedRun v1alpha1.Run
@@ -9770,6 +9903,9 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 				}
 				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 				return fixtureData, nil
 			},
@@ -9825,16 +9961,22 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to create pod: %v", err)
 		}
 
-		// Turn 2: Executes task and writes artifacts
+		// Turn 2: Starts async inspect eval
 		_, err = reconciler.Reconcile(t.Context(), req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
 
-		// Turn 3: Run completed
+		// Turn 3: Polls completion and writes artifacts
 		_, err = reconciler.Reconcile(t.Context(), req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 3 error: %v", err)
+		}
+
+		// Turn 4: Run completed
+		_, err = reconciler.Reconcile(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Reconcile turn 4 error: %v", err)
 		}
 
 		var updatedRun v1alpha1.Run
@@ -9899,6 +10041,9 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 				}
 				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 				return fixtureData, nil
 			},
@@ -9960,16 +10105,22 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to create pod: %v", err)
 		}
 
-		// Turn 2
+		// Turn 2: StartAsync
 		_, err = reconciler.Reconcile(t.Context(), req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 2 error: %v", err)
 		}
 
-		// Turn 3
+		// Turn 3: PollAsync completed
 		_, err = reconciler.Reconcile(t.Context(), req)
 		if err != nil {
 			t.Fatalf("Reconcile turn 3 error: %v", err)
+		}
+
+		// Turn 4: Run completed
+		_, err = reconciler.Reconcile(t.Context(), req)
+		if err != nil {
+			t.Fatalf("Reconcile turn 4 error: %v", err)
 		}
 
 		var updatedRun v1alpha1.Run
@@ -10052,6 +10203,9 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(inspectLog), nil
 		},
@@ -10111,19 +10265,28 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2: Executes task and writes artifacts to GCS
+	// Turn 2: Starts async inspect eval
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
 	}
 	if !res.Requeue {
+		t.Errorf("Expected Requeue after starting async task")
+	}
+
+	// Turn 3: Polls completion and attempts to write artifacts to GCS
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
+	}
+	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 3: Run marked Completed
+	// Turn 4: Run marked Failed
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("Reconcile turn 3 error: %v", err)
+		t.Fatalf("Reconcile turn 4 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10320,6 +10483,9 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(inspectLog), nil
 		},
@@ -10373,10 +10539,16 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: Executes task, storage fails
+	// Turn 2: Starts async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Reconcile turn 2 error: %v", err)
+	}
+
+	// Turn 3: Polls completion, storage fails
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Reconcile turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10454,6 +10626,9 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10497,10 +10672,16 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: execute task
+	// Turn 2: start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async completion
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10611,6 +10792,9 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10654,10 +10838,16 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: execute task
+	// Turn 2: start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async completion
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10749,6 +10939,9 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10792,10 +10985,16 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: execute task
+	// Turn 2: start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async completion
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10859,7 +11058,9 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	}
 
 	executor := &sandboxclient.FakeClient{
-		InspectExit: 1, // fails inspect eval step with exit code 1
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 1}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10903,10 +11104,16 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: execute task fails
+	// Turn 2: start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async completion (fails with exit code 1)
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -10999,6 +11206,9 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 
 	executor := &sandboxclient.FakeClient{
 		InspectLog: []byte(inspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	cl := fake.NewClientBuilder().
@@ -11042,10 +11252,16 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: execute task
+	// Turn 2: start async inspect eval
 	_, err = reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: poll async completion
+	_, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
@@ -11537,7 +11753,9 @@ func TestReconcileInvalidRunSpecFails(t *testing.T) {
 }
 
 func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
-	scheme := setupScheme(t)
+	startTime := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	startedAt := metav1.NewTime(startTime)
+	currentTime := startTime
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -11554,39 +11772,15 @@ func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
 				{
 					ID:             "task-1",
 					Phase:          v1alpha1.TaskPhaseRunning,
+					StartedAt:      &startedAt,
 					SamplesPlanned: 10,
 				},
 			},
 		},
 	}
 
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(run).
-		WithStatusSubresource(&v1alpha1.Run{}).
-		Build()
-
-	startTime := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
-	var currentTime = startTime
-	var timeMu sync.Mutex
-
-	nowFn := func() time.Time {
-		timeMu.Lock()
-		defer timeMu.Unlock()
-		return currentTime
-	}
-
-	advanceTime := func(d time.Duration) {
-		timeMu.Lock()
-		currentTime = currentTime.Add(d)
-		timeMu.Unlock()
-	}
-
 	var currentLog []byte
-	var logMu sync.Mutex
 	setLog := func(samples int) {
-		logMu.Lock()
-		defer logMu.Unlock()
 		var sampleItems []string
 		for i := 1; i <= samples; i++ {
 			sampleItems = append(sampleItems, fmt.Sprintf(`{"id": %d}`, i))
@@ -11610,89 +11804,68 @@ func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			logMu.Lock()
-			defer logMu.Unlock()
 			return currentLog, nil
 		},
 	}
 
 	r := &RunReconciler{
-		Client:                   cl,
-		Scheme:                   scheme,
-		Now:                      nowFn,
+		Now:                      func() time.Time { return currentTime },
 		Config:                   ClusterConfig{PollProgressInterval: 10 * time.Millisecond},
 		MinProgressWriteInterval: 10 * time.Second,
 	}
 
-	stopCh := make(chan struct{})
-	pollerDone := make(chan struct{})
+	pollOnce := func() {
+		decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil)
+		if decision != nil {
+			applyRunningTaskDecision(&run.Status.Tasks[0], *decision, metav1.NewTime(currentTime))
+		}
+	}
 
-	go func() {
-		defer close(pollerDone)
-		r.pollTaskProgress(t.Context(), fc, run, "task-1", nil, 10*time.Millisecond, startTime, stopCh)
-	}()
-
-	// 1. Initial snapshot with 0 samples: wait 50ms, verify no write without change
-	time.Sleep(50 * time.Millisecond)
-	var r1 v1alpha1.Run
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 0 {
-		t.Errorf("expected 0 samplesDone initially, got %d", r1.Status.Tasks[0].SamplesDone)
+	// 1. Initial snapshot with 0 samples: verify no write without change
+	pollOnce()
+	if run.Status.Tasks[0].SamplesDone != 0 {
+		t.Errorf("expected 0 samplesDone initially, got %d", run.Status.Tasks[0].SamplesDone)
 	}
 
 	// 2. Set snapshot to 2 samples, but advance time only 5 seconds (less than 10s write limit)
-	advanceTime(5 * time.Second)
+	currentTime = currentTime.Add(5 * time.Second)
 	setLog(2)
-	time.Sleep(50 * time.Millisecond)
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 0 {
-		t.Errorf("expected at most one write per 10s: should NOT write after only 5s, got %d", r1.Status.Tasks[0].SamplesDone)
+	pollOnce()
+	if run.Status.Tasks[0].SamplesDone != 0 {
+		t.Errorf("expected at most one write per 10s: should NOT write after only 5s, got %d", run.Status.Tasks[0].SamplesDone)
 	}
 
 	// 3. Now advance time by another 5 seconds (total 10s since start): write should happen!
-	advanceTime(5 * time.Second)
-	time.Sleep(50 * time.Millisecond)
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 2 {
-		t.Fatalf("expected 2 samplesDone after 10s, got %d", r1.Status.Tasks[0].SamplesDone)
+	currentTime = currentTime.Add(5 * time.Second)
+	pollOnce()
+	if run.Status.Tasks[0].SamplesDone != 2 {
+		t.Fatalf("expected 2 samplesDone after 10s, got %d", run.Status.Tasks[0].SamplesDone)
 	}
-	if r1.Status.Tasks[0].LastProgressAt == nil {
+	if run.Status.Tasks[0].LastProgressAt == nil {
 		t.Fatalf("expected lastProgressAt to be set")
 	}
 
 	// 4. Leave snapshot at 2 samples, advance time by 15s. No write without change!
-	advanceTime(15 * time.Second)
-	firstProgressTime := r1.Status.Tasks[0].LastProgressAt
-	time.Sleep(50 * time.Millisecond)
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if !r1.Status.Tasks[0].LastProgressAt.Equal(firstProgressTime) {
+	currentTime = currentTime.Add(15 * time.Second)
+	firstProgressTime := run.Status.Tasks[0].LastProgressAt.DeepCopy()
+	pollOnce()
+	if !run.Status.Tasks[0].LastProgressAt.Equal(firstProgressTime) {
 		t.Errorf("expected no write without change, but lastProgressAt was updated")
 	}
 
 	// 5. Test monotonicity: snapshot drops to 1 sample (e.g. truncated / rewritten). Poller must ignore it!
-	advanceTime(15 * time.Second)
+	currentTime = currentTime.Add(15 * time.Second)
 	setLog(1)
-	time.Sleep(50 * time.Millisecond)
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 2 {
-		t.Errorf("expected monotonicity preserved (still 2), got %d", r1.Status.Tasks[0].SamplesDone)
+	pollOnce()
+	if run.Status.Tasks[0].SamplesDone != 2 {
+		t.Errorf("expected monotonicity preserved (still 2), got %d", run.Status.Tasks[0].SamplesDone)
 	}
 
 	// 6. Set snapshot to 5 samples. Total time advanced > 10s: write should happen!
 	setLog(5)
-	time.Sleep(50 * time.Millisecond)
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 5 {
-		t.Fatalf("expected 5 samplesDone, got %d", r1.Status.Tasks[0].SamplesDone)
-	}
-
-	// 7. Verify poller exits when stopCh closed
-	close(stopCh)
-	select {
-	case <-pollerDone:
-		// Exited cleanly!
-	case <-time.After(2 * time.Second):
-		t.Fatal("poller failed to exit after stopCh closed")
+	pollOnce()
+	if run.Status.Tasks[0].SamplesDone != 5 {
+		t.Fatalf("expected 5 samplesDone, got %d", run.Status.Tasks[0].SamplesDone)
 	}
 }
 
@@ -11729,7 +11902,9 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 	}
 
 	// Now verify in actual poller execution that the write floor follows PollProgressInterval (2s)
-	scheme := setupScheme(t)
+	startTime := time.Date(2026, 10, 19, 10, 0, 0, 0, time.UTC)
+	startedAt := metav1.NewTime(startTime)
+	currentTime := startTime
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -11745,6 +11920,7 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 				{
 					ID:             "task-1",
 					Phase:          v1alpha1.TaskPhaseRunning,
+					StartedAt:      &startedAt,
 					SamplesDone:    0,
 					SamplesPlanned: 10,
 				},
@@ -11752,33 +11928,8 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 		},
 	}
 
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(run).
-		WithStatusSubresource(run).
-		Build()
-
-	startTime := time.Date(2026, 10, 19, 10, 0, 0, 0, time.UTC)
-	var currentTime = startTime
-	var timeMu sync.Mutex
-
-	nowFn := func() time.Time {
-		timeMu.Lock()
-		defer timeMu.Unlock()
-		return currentTime
-	}
-
-	advanceTime := func(d time.Duration) {
-		timeMu.Lock()
-		currentTime = currentTime.Add(d)
-		timeMu.Unlock()
-	}
-
 	var currentLog []byte
-	var logMu sync.Mutex
 	setLog := func(samples int) {
-		logMu.Lock()
-		defer logMu.Unlock()
 		var sampleItems []string
 		for i := 1; i <= samples; i++ {
 			sampleItems = append(sampleItems, fmt.Sprintf(`{"id": %d}`, i))
@@ -11800,8 +11951,6 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			logMu.Lock()
-			defer logMu.Unlock()
 			return currentLog, nil
 		},
 	}
@@ -11809,48 +11958,34 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 	// PollProgressInterval is 2s, MinProgressWriteInterval is 0 (unspecified).
 	// Write floor should follow PollProgressInterval (2s).
 	r := &RunReconciler{
-		Client: cl,
-		Scheme: scheme,
-		Now:    nowFn,
+		Now: func() time.Time { return currentTime },
 		Config: ClusterConfig{
 			PollProgressInterval: 2 * time.Second,
 		},
 	}
 
-	stopCh := make(chan struct{})
-	pollerDone := make(chan struct{})
-
-	go func() {
-		defer close(pollerDone)
-		r.pollTaskProgress(t.Context(), fc, run, "task-1", nil, 10*time.Millisecond, startTime, stopCh)
-	}()
-
 	// 1. Advance virtual time by 1s (less than 2s write floor), update log to 1 sample:
-	advanceTime(1 * time.Second)
+	currentTime = currentTime.Add(1 * time.Second)
 	setLog(1)
-	time.Sleep(50 * time.Millisecond)
-
-	var r1 v1alpha1.Run
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 0 {
-		t.Errorf("expected 0 samplesDone after only 1s (less than 2s write floor), got %d", r1.Status.Tasks[0].SamplesDone)
+	if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+		t.Errorf("expected nil decision after only 1s (less than 2s write floor), got %+v", decision)
 	}
 
 	// 2. Advance virtual time by another 1.5s (total 2.5s >= 2s): write should happen!
-	advanceTime(1500 * time.Millisecond)
-	time.Sleep(50 * time.Millisecond)
-
-	_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &r1)
-	if r1.Status.Tasks[0].SamplesDone != 1 {
-		t.Fatalf("expected 1 samplesDone after 2.5s, got %d", r1.Status.Tasks[0].SamplesDone)
+	currentTime = currentTime.Add(1500 * time.Millisecond)
+	decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil)
+	if decision == nil || decision.action != runningTaskActionUpdateProgress {
+		t.Fatalf("expected update-progress decision after 2.5s, got %+v", decision)
 	}
-
-	close(stopCh)
-	<-pollerDone
+	applyRunningTaskDecision(&run.Status.Tasks[0], *decision, metav1.NewTime(currentTime))
+	if run.Status.Tasks[0].SamplesDone != 1 {
+		t.Fatalf("expected 1 samplesDone after 2.5s, got %d", run.Status.Tasks[0].SamplesDone)
+	}
 }
 
 func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
-	scheme := setupScheme(t)
+	startTime := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	startedAt := metav1.NewTime(startTime)
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -11866,6 +12001,7 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 				{
 					ID:             "task-1",
 					Phase:          v1alpha1.TaskPhaseRunning,
+					StartedAt:      &startedAt,
 					SamplesDone:    3,
 					SamplesPlanned: 10,
 				},
@@ -11873,19 +12009,8 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 		},
 	}
 
-	cl := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(run).
-		WithStatusSubresource(&v1alpha1.Run{}).
-		Build()
-
-	startTime := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
-
 	t.Run("404_And_ParseError_KeepLastValue", func(t *testing.T) {
-		stopCh := make(chan struct{})
-		pollerDone := make(chan struct{})
 		callCount := 0
-
 		fc := &sandboxclient.FakeClient{
 			ExecFn: func(call int, ctx context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "log.json\n"}, nil
@@ -11900,34 +12025,24 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 		}
 
 		r := &RunReconciler{
-			Client: cl,
-			Scheme: scheme,
-			Now:    func() time.Time { return startTime.Add(20 * time.Second) },
+			Now: func() time.Time { return startTime.Add(20 * time.Second) },
 			Config: ClusterConfig{
 				PollProgressInterval: 10 * time.Millisecond,
 			},
 		}
 
-		go func() {
-			defer close(pollerDone)
-			r.pollTaskProgress(t.Context(), fc, run, "task-1", nil, 10*time.Millisecond, startTime, stopCh)
-		}()
-
-		time.Sleep(50 * time.Millisecond)
-		close(stopCh)
-		<-pollerDone
-
-		var updated v1alpha1.Run
-		_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &updated)
-		if updated.Status.Tasks[0].SamplesDone != 3 {
-			t.Errorf("expected samplesDone to stay at 3, got %d", updated.Status.Tasks[0].SamplesDone)
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+			t.Errorf("expected nil decision on 404, got %+v", decision)
+		}
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+			t.Errorf("expected nil decision on parse error, got %+v", decision)
+		}
+		if run.Status.Tasks[0].SamplesDone != 3 {
+			t.Errorf("expected samplesDone to stay at 3, got %d", run.Status.Tasks[0].SamplesDone)
 		}
 	})
 
-	t.Run("LimitError_StopsPolling", func(t *testing.T) {
-		stopCh := make(chan struct{})
-		pollerDone := make(chan struct{})
-
+	t.Run("LimitError_SkipsUpdate", func(t *testing.T) {
 		fc := &sandboxclient.FakeClient{
 			ExecFn: func(call int, ctx context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "log.json\n"}, nil
@@ -11941,31 +12056,17 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 		}
 
 		r := &RunReconciler{
-			Client: cl,
-			Scheme: scheme,
-			Now:    func() time.Time { return startTime.Add(20 * time.Second) },
+			Now: func() time.Time { return startTime.Add(20 * time.Second) },
 			Config: ClusterConfig{
 				PollProgressInterval: 10 * time.Millisecond,
 			},
 		}
 
-		go func() {
-			defer close(pollerDone)
-			r.pollTaskProgress(t.Context(), fc, run, "task-1", nil, 10*time.Millisecond, startTime, stopCh)
-		}()
-
-		select {
-		case <-pollerDone:
-			// Successfully stopped polling upon encountering LimitError!
-		case <-time.After(1 * time.Second):
-			close(stopCh)
-			t.Fatal("expected poller to exit on LimitError, but it kept running")
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+			t.Errorf("expected nil decision on LimitError, got %+v", decision)
 		}
-
-		var updated v1alpha1.Run
-		_ = cl.Get(t.Context(), client.ObjectKeyFromObject(run), &updated)
-		if updated.Status.Tasks[0].SamplesDone != 3 {
-			t.Errorf("expected samplesDone to keep last value 3, got %d", updated.Status.Tasks[0].SamplesDone)
+		if run.Status.Tasks[0].SamplesDone != 3 {
+			t.Errorf("expected samplesDone to keep last value 3, got %d", run.Status.Tasks[0].SamplesDone)
 		}
 	})
 }
@@ -12045,28 +12146,25 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		]
 	}`
 
-	evalExecuting := make(chan struct{})
-	continueEval := make(chan struct{})
-
+	completed := false
 	executor := &sandboxclient.FakeClient{
 		ExecFn: func(call int, ctx context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-			if len(config.Command) > 0 && config.Command[0] == "inspect" {
-				close(evalExecuting)
-				<-continueEval
-				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
-			}
 			if len(config.Command) > 0 && config.Command[0] == "ls" {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "sample_log.json\n"}, nil
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
-		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			select {
-			case <-continueEval:
-				return []byte(finalLog), nil
-			default:
-				return []byte(intermediateLog), nil
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			if !completed {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning}, nil
 			}
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
+		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
+			if completed {
+				return []byte(finalLog), nil
+			}
+			return []byte(intermediateLog), nil
 		},
 	}
 
@@ -12079,6 +12177,7 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		Config: ClusterConfig{
 			PollProgressInterval: 10 * time.Millisecond,
 		},
+		MinProgressWriteInterval: 10 * time.Second,
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -12114,26 +12213,28 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		t.Fatalf("Failed to create pod: %v", err)
 	}
 
-	// Turn 2 in background: Reconcile will block in inspect eval
-	reconcileDone := make(chan struct{})
-	go func() {
-		defer close(reconcileDone)
-		_, err = reconciler.Reconcile(t.Context(), req)
-		if err != nil {
-			t.Errorf("Turn 2 error: %v", err)
-		}
-	}()
+	// Turn 2: StartAsync returns promptly without blocking and persists ExecutionID.
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 2 error: %v", err)
+	}
+	if !res.Requeue {
+		t.Errorf("expected Requeue after starting async inspect eval, got %+v", res)
+	}
 
-	// Wait until inspect eval begins
-	<-evalExecuting
-
-	// Advance time past 10s so poller can write status
+	// Advance time past 10s so non-blocking progress poll writes status.
 	timeMu.Lock()
 	currentTime = currentTime.Add(15 * time.Second)
 	timeMu.Unlock()
 
-	// Wait for poller to perform live status update
-	time.Sleep(50 * time.Millisecond)
+	// Turn 3: PollAsync reports running; non-blocking progress poller updates SamplesDone=2 and requeues after PollProgressInterval.
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("Turn 3 error: %v", err)
+	}
+	if res.RequeueAfter != 10*time.Millisecond {
+		t.Errorf("expected RequeueAfter=10ms while inspect eval is running, got %+v", res)
+	}
 	var midRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &midRun)
 	if midRun.Status.Tasks[0].SamplesDone != 2 {
@@ -12143,9 +12244,11 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		t.Errorf("expected samplesPlanned to be 5, got %d", midRun.Status.Tasks[0].SamplesPlanned)
 	}
 
-	// Let inspect eval finish
-	close(continueEval)
-	<-reconcileDone
+	// Turn 4: PollAsync reports completed; controller harvests final log and completes task.
+	completed = true
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Turn 4 error: %v", err)
+	}
 
 	// Check final run status after execution
 	var completedRun v1alpha1.Run
@@ -12193,6 +12296,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 				{
 					ID:             "task-fail",
 					Phase:          v1alpha1.TaskPhaseRunning,
+					ExecutionID:    "exec-task-fail-0",
 					SamplesDone:    7,
 					SamplesPlanned: 10,
 					LastProgressAt: &progressTime,
@@ -12209,13 +12313,13 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 
 	executor := &sandboxclient.FakeClient{
 		ExecFn: func(call int, ctx context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-			if len(config.Command) > 0 && config.Command[0] == "inspect" {
-				return &sandboxclient.ExecuteResult{ExitCode: 1, Stderr: "inspect crashed mid-eval"}, nil
-			}
 			if len(config.Command) > 0 && config.Command[0] == "ls" {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "sample_log.json\n"}, nil
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 1, Stderr: "inspect crashed mid-eval"}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return nil, fmt.Errorf("no log")
@@ -13304,6 +13408,9 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			return []byte(`{"eval":{"dataset":{"samples":1}},"samples":[{"id":1,"score":{"value":1.0}}]}`), nil
 		},
@@ -13349,12 +13456,17 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 	}
 	_ = cl.Create(t.Context(), pod)
 
-	// Turn 2: Executes task; StoreArtifact hangs until timeout (50ms)
+	// Turn 2: Starts async inspect eval
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("Turn 2 error: %v", err)
+	}
+
+	// Turn 3: Polls completion; StoreArtifact hangs until timeout (50ms)
 	start := time.Now()
 	_, err := reconciler.Reconcile(t.Context(), req)
 	elapsed := time.Since(start)
 	if err != nil {
-		t.Fatalf("Turn 2 error: %v", err)
+		t.Fatalf("Turn 3 error: %v", err)
 	}
 	if elapsed > 3*time.Second {
 		t.Errorf("Reconcile took too long (%v), expected ~50ms", elapsed)
@@ -14674,6 +14786,10 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			t.Fatalf("turn 2 error: %v", err)
 		}
 
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 3 error: %v", err)
+		}
+
 		var updatedRun v1alpha1.Run
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("failed to get updated run: %v", err)
@@ -14687,6 +14803,9 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 	t.Run("ShallowFetchSuccessSkipsFullClone", func(t *testing.T) {
 		fakeClient := &sandboxclient.FakeClient{
 			InspectLog: validInspectLog,
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 		}
 		task := runTaskExecution(t, "test-task-shallow-success", fakeClient)
 		if task.Phase != v1alpha1.TaskPhaseCompleted {
@@ -14721,6 +14840,9 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			FetchExit:   128,
 			FetchStderr: "error: Server does not allow request for unadvertised object 0123456789abcdef0123456789abcdef01234567",
 			InspectLog:  validInspectLog,
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 		}
 		task := runTaskExecution(t, "test-task-shallow-fallback", fakeClient)
 		if task.Phase != v1alpha1.TaskPhaseCompleted {
@@ -14890,6 +15012,9 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 	}`
 	fakeSandboxClient := &sandboxclient.FakeClient{
 		InspectLog: []byte(validInspectLog),
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
 	}
 
 	reconciler := &RunReconciler{

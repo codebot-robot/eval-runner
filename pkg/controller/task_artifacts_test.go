@@ -455,10 +455,10 @@ func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 			if isListTaskLogFilesCommand(cfg.Command) {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "litellm.log\n"}, nil
 			}
-			if len(cfg.Command) > 0 && cfg.Command[0] == "inspect" {
-				return &sandboxclient.ExecuteResult{ExitCode: 1, Stderr: "inspect crashed\n"}, nil
-			}
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 1, Stderr: "inspect crashed\n"}, nil
 		},
 		ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
 			if filePath == "/out/logs/litellm.log" {
@@ -488,6 +488,9 @@ func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 3 error: %v", err)
 	}
 
 	var updatedRun v1alpha1.Run
