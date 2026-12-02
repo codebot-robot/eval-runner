@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -68,16 +69,16 @@ type taskSetPool struct {
 }
 
 type warmSandbox struct {
-	sandboxID        string
-	sandboxName      string
-	state            v1alpha1.TaskSetSandboxState
-	createdAt        *metav1.Time
-	podUID           types.UID
-	currentTaskID    string
-	executionID      string
-	stepStartedAt    *metav1.Time
-	resetCount       int32
-	lastErrorMessage string
+	sandboxID                string
+	sandboxName              string
+	state                    v1alpha1.TaskSetSandboxState
+	createdAt                *metav1.Time
+	currentTaskID            string
+	executionID              string
+	stepStartedAt            *metav1.Time
+	resetCount               int32
+	lastErrorMessage         string
+	servicePortalBoundPodUID string
 }
 
 type taskSetPlan struct {
@@ -95,6 +96,31 @@ type taskSetReconcileResult struct {
 	pollingAsync           bool
 	minGraceRemaining      time.Duration
 	deadlineExceeded       bool
+	err                    error
+}
+
+type warmSandboxAdvanceItem struct {
+	taskSetName   string
+	pool          *taskSetPool
+	warm          *warmSandbox
+	taskSet       v1alpha1.ManifestTaskSet
+	taskSetExists bool
+	shouldDrain   bool
+}
+
+type warmSandboxAdvanceOutcome struct {
+	pool                *taskSetPool
+	warm                *warmSandbox
+	removeFromPool      bool
+	setupFailureReason  string
+	resetSetupFailures  bool
+	busyTaskID          string
+	busyTaskDecision    *runningTaskDecision
+	completedTaskID     string
+	completedTaskResult *taskExecutionResult
+	completedTransition *completedWarmTaskTransition
+	result              taskSetReconcileResult
+	reconcileErr        error
 }
 
 type completedWarmTaskTransition struct {
@@ -240,15 +266,16 @@ func taskSetPoolsFromStatus(statuses []v1alpha1.TaskSetPoolStatus) *runTaskSetPo
 		}
 		for _, sandboxStatus := range poolStatus.Sandboxes {
 			pool.sandboxes[sandboxStatus.SandboxID] = &warmSandbox{
-				sandboxID:        sandboxStatus.SandboxID,
-				sandboxName:      sandboxStatus.SandboxName,
-				state:            sandboxStatus.State,
-				createdAt:        sandboxStatus.CreatedAt.DeepCopy(),
-				currentTaskID:    sandboxStatus.CurrentTaskID,
-				executionID:      sandboxStatus.ExecutionID,
-				stepStartedAt:    sandboxStatus.StepStartedAt.DeepCopy(),
-				resetCount:       sandboxStatus.ResetCount,
-				lastErrorMessage: sandboxStatus.LastErrorMessage,
+				sandboxID:                sandboxStatus.SandboxID,
+				sandboxName:              sandboxStatus.SandboxName,
+				state:                    sandboxStatus.State,
+				createdAt:                sandboxStatus.CreatedAt.DeepCopy(),
+				currentTaskID:            sandboxStatus.CurrentTaskID,
+				executionID:              sandboxStatus.ExecutionID,
+				stepStartedAt:            sandboxStatus.StepStartedAt.DeepCopy(),
+				resetCount:               sandboxStatus.ResetCount,
+				lastErrorMessage:         sandboxStatus.LastErrorMessage,
+				servicePortalBoundPodUID: sandboxStatus.ServicePortalBoundPodUID,
 			}
 		}
 		runPools.pools[poolStatus.Name] = pool
@@ -277,15 +304,16 @@ func (runPools *runTaskSetPools) toStatus() []v1alpha1.TaskSetPoolStatus {
 			for _, sandboxID := range sandboxIDs {
 				warm := pool.sandboxes[sandboxID]
 				sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
-					SandboxID:        warm.sandboxID,
-					SandboxName:      warm.sandboxName,
-					State:            warm.state,
-					CreatedAt:        warm.createdAt.DeepCopy(),
-					CurrentTaskID:    warm.currentTaskID,
-					ExecutionID:      warm.executionID,
-					StepStartedAt:    warm.stepStartedAt.DeepCopy(),
-					ResetCount:       warm.resetCount,
-					LastErrorMessage: warm.lastErrorMessage,
+					SandboxID:                warm.sandboxID,
+					SandboxName:              warm.sandboxName,
+					State:                    warm.state,
+					CreatedAt:                warm.createdAt.DeepCopy(),
+					CurrentTaskID:            warm.currentTaskID,
+					ExecutionID:              warm.executionID,
+					StepStartedAt:            warm.stepStartedAt.DeepCopy(),
+					ResetCount:               warm.resetCount,
+					LastErrorMessage:         warm.lastErrorMessage,
+					ServicePortalBoundPodUID: warm.servicePortalBoundPodUID,
 				})
 			}
 		}
@@ -597,32 +625,15 @@ func (r *RunReconciler) newTaskSetSandboxClient(
 	return sandboxClient, nil
 }
 
-func (r *RunReconciler) teardownWarmSandbox(
+func (r *RunReconciler) deleteWarmSandboxResources(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	pool *taskSetPool,
+	taskSetName string,
 	warm *warmSandbox,
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
 ) bool {
-	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", pool.taskSetName, "sandbox", warm.sandboxName)
+	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSetName, "sandbox", warm.sandboxName)
 	warm.state = v1alpha1.TaskSetSandboxStateDeleting
-	if warm.podUID == "" && r.ServicePortalClient != nil && kubernetesSandbox != nil {
-		podName := kubernetesSandbox.Name
-		if annotatedPodName := kubernetesSandbox.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; annotatedPodName != "" {
-			podName = annotatedPodName
-		}
-		var pod corev1.Pod
-		if err := r.Get(ctx, types.NamespacedName{Namespace: kubernetesSandbox.Namespace, Name: podName}, &pod); err != nil {
-			if !apierrors.IsNotFound(err) {
-				logger.V(1).Info("Failed to look up warm taskSet sandbox pod UID during teardown", "pod", podName, "error", err)
-			}
-		} else {
-			warm.podUID = pod.UID
-		}
-	}
-	if warm.podUID != "" {
-		r.unmarkServicePortalPodBound(warm.podUID)
-	}
 
 	sandboxNamespace := r.sandboxNamespace()
 	sandboxKey := types.NamespacedName{Namespace: sandboxNamespace, Name: warm.sandboxName}
@@ -642,43 +653,42 @@ func (r *RunReconciler) teardownWarmSandbox(
 		return false
 	}
 
-	r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, pool.taskSetName, warm.sandboxID, sandboxKey)
-	delete(pool.sandboxes, warm.sandboxID)
+	r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, warm.sandboxID, sandboxKey)
 	logger.Info("Deleted warm taskSet sandbox")
 	return true
 }
 
-func (r *RunReconciler) recordTaskSetSetupFailure(
+func (r *RunReconciler) teardownWarmSandbox(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
-	reason string,
-) {
-	boundedReason := truncateMessage(reason, r.maxMessageBytes())
-	pool.consecutiveSetupFailures++
-	pool.lastSetupFailureMessage = boundedReason
-	warm.lastErrorMessage = boundedReason
-	r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
+) bool {
+	if !r.deleteWarmSandboxResources(ctx, run, pool.taskSetName, warm, kubernetesSandbox) {
+		return false
+	}
+	delete(pool.sandboxes, warm.sandboxID)
+	return true
 }
 
 func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	ctx context.Context,
 	run *v1alpha1.Run,
+	warm *warmSandbox,
 	pod *corev1.Pod,
 ) (bool, error) {
-	if r.ServicePortalClient == nil || pod == nil || r.isServicePortalPodBound(pod.UID) {
+	if r.ServicePortalClient == nil || pod == nil || isServicePortalPodBound(warm.servicePortalBoundPodUID, pod) {
 		return false, nil
 	}
-	if pod.Spec.NodeName == "" {
+	if !isPodReadyForServicePortalBind(pod) {
 		return true, nil
 	}
 	r.cfgMu.RLock()
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 
-	bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
 	policy, secrets, modelCredential, prepareErr := r.prepareServicePortalBindingForTaskSet(bindContext, run, servicePortalOptions)
 	if prepareErr != nil {
 		bindCancel()
@@ -689,7 +699,7 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	if bindErr != nil {
 		return false, bindErr
 	}
-	r.markServicePortalPodBound(pod.UID)
+	warm.servicePortalBoundPodUID = string(pod.UID)
 	return false, nil
 }
 
@@ -771,7 +781,6 @@ func (r *RunReconciler) observeTaskSetSandboxAndPod(
 	if !isUsableSandboxPod(&pod, sandboxPointer.UID) {
 		return sandboxPointer, nil, nil
 	}
-	warm.podUID = pod.UID
 	return sandboxPointer, &pod, nil
 }
 
@@ -939,125 +948,67 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	busyTaskDecisions := make(map[string]runningTaskDecision)
 	completedTaskResults := make(map[string]taskExecutionResult)
 	var completedTransitions []completedWarmTaskTransition
+	var reconcileErrs []error
 
-	// 3. Advance every existing warm sandbox.
+	// 3. Advance every existing warm sandbox concurrently without early-exit.
+	var advanceItems []warmSandboxAdvanceItem
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		pool := runPools.pools[taskSetName]
 		taskSet, taskSetExists := plan.taskSetsByName[taskSetName]
-		if !taskSetExists {
-			for _, sandboxID := range pool.sortedSandboxIDs() {
-				warm := pool.sandboxes[sandboxID]
-				var kubernetesSandbox *sandboxv1beta1.Sandbox
-				if listed, exists := sandboxesByName[warm.sandboxName]; exists {
-					copied := listed
-					kubernetesSandbox = &copied
-				}
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				result.stateChanged = true
-			}
-			continue
-		}
-
+		shouldDrain := pendingReadyByTaskSet[taskSetName] == 0
 		for _, sandboxID := range pool.sortedSandboxIDs() {
 			warm, exists := pool.sandboxes[sandboxID]
 			if !exists {
 				continue
 			}
+			advanceItems = append(advanceItems, warmSandboxAdvanceItem{
+				taskSetName:   taskSetName,
+				pool:          pool,
+				warm:          warm,
+				taskSet:       taskSet,
+				taskSetExists: taskSetExists,
+				shouldDrain:   shouldDrain,
+			})
+		}
+	}
 
-			switch warm.state {
-			case v1alpha1.TaskSetSandboxStateDeleting, v1alpha1.TaskSetSandboxStateUnhealthy:
-				var kubernetesSandbox *sandboxv1beta1.Sandbox
-				if listed, ok := sandboxesByName[warm.sandboxName]; ok {
-					copied := listed
-					kubernetesSandbox = &copied
-				}
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				result.stateChanged = true
+	outcomes := make([]warmSandboxAdvanceOutcome, len(advanceItems))
+	var advanceWaitGroup sync.WaitGroup
+	for i, item := range advanceItems {
+		advanceWaitGroup.Add(1)
+		go func(index int, work warmSandboxAdvanceItem) {
+			defer advanceWaitGroup.Done()
+			outcomes[index] = r.advanceWarmSandbox(ctx, run, plan, tasksByID, sandboxesByName, now, gracePeriod, maxMessageBytes, work)
+		}(i, item)
+	}
+	advanceWaitGroup.Wait()
 
-			case v1alpha1.TaskSetSandboxStateBooting:
-				if pendingReadyByTaskSet[taskSetName] == 0 {
-					var kubernetesSandbox *sandboxv1beta1.Sandbox
-					if listed, ok := sandboxesByName[warm.sandboxName]; ok {
-						copied := listed
-						kubernetesSandbox = &copied
-					}
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-				r.reconcileBootingWarmSandbox(ctx, run, pool, warm, taskSet, sandboxesByName, now, gracePeriod, &result)
-
-			case v1alpha1.TaskSetSandboxStateSettingUp:
-				if pendingReadyByTaskSet[taskSetName] == 0 {
-					var kubernetesSandbox *sandboxv1beta1.Sandbox
-					if listed, ok := sandboxesByName[warm.sandboxName]; ok {
-						copied := listed
-						kubernetesSandbox = &copied
-					}
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-				r.reconcileSettingUpWarmSandbox(ctx, run, pool, warm, taskSet, sandboxesByName, now, &result)
-
-			case v1alpha1.TaskSetSandboxStateBusy:
-				transition := r.reconcileBusyWarmSandbox(
-					ctx,
-					run,
-					pool,
-					warm,
-					taskSet,
-					plan,
-					tasksByID,
-					sandboxesByName,
-					now,
-					maxMessageBytes,
-					busyTaskDecisions,
-					completedTaskResults,
-					&result,
-				)
-				if transition != nil {
-					completedTransitions = append(completedTransitions, *transition)
-				}
-
-			case v1alpha1.TaskSetSandboxStateResetting:
-				if pendingReadyByTaskSet[taskSetName] == 0 {
-					var kubernetesSandbox *sandboxv1beta1.Sandbox
-					if listed, ok := sandboxesByName[warm.sandboxName]; ok {
-						copied := listed
-						kubernetesSandbox = &copied
-					}
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-				r.reconcileResettingWarmSandbox(ctx, run, pool, warm, taskSet, sandboxesByName, now, &result)
-
-			case v1alpha1.TaskSetSandboxStateIdle:
-				kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
-				if observeErr != nil {
-					logger.Error(observeErr, "Failed to observe idle warm taskSet sandbox", "sandbox", warm.sandboxName)
-					result.waitingForPod = true
-					continue
-				}
-				if reason := warmSandboxPodFailureReason(kubernetesSandbox, pod); reason != "" {
-					logger.Info("Idle warm taskSet sandbox became unhealthy; deleting", "sandbox", warm.sandboxName, "reason", reason)
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-				waitingForNode, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, pod)
-				if waitingForNode {
-					result.waitingForPod = true
-					continue
-				}
-				if bindErr != nil {
-					logger.Error(bindErr, "Failed to bind service portal policy for idle taskSet sandbox; deleting", "sandbox", warm.sandboxName, "podUID", pod.UID)
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-			}
+	for _, outcome := range outcomes {
+		if outcome.setupFailureReason != "" {
+			boundedReason := truncateMessage(outcome.setupFailureReason, maxMessageBytes)
+			outcome.pool.consecutiveSetupFailures++
+			outcome.pool.lastSetupFailureMessage = boundedReason
+			outcome.warm.lastErrorMessage = boundedReason
+		}
+		if outcome.resetSetupFailures {
+			outcome.pool.consecutiveSetupFailures = 0
+			outcome.pool.lastSetupFailureMessage = ""
+		}
+		if outcome.removeFromPool {
+			delete(outcome.pool.sandboxes, outcome.warm.sandboxID)
+		}
+		if outcome.busyTaskDecision != nil {
+			busyTaskDecisions[outcome.busyTaskID] = *outcome.busyTaskDecision
+		}
+		if outcome.completedTaskResult != nil {
+			completedTaskResults[outcome.completedTaskID] = *outcome.completedTaskResult
+		}
+		if outcome.completedTransition != nil {
+			completedTransitions = append(completedTransitions, *outcome.completedTransition)
+		}
+		mergeTaskSetReconcileResult(&result, outcome.result)
+		if outcome.reconcileErr != nil {
+			reconcileErrs = append(reconcileErrs, outcome.reconcileErr)
 		}
 	}
 
@@ -1104,6 +1055,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	pendingReadyByTaskSet = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 
 	// 5. Transition sandboxes whose tasks just completed into Resetting, Idle, or Drained.
+	var resetTransitions []completedWarmTaskTransition
 	for _, transition := range completedTransitions {
 		warm := transition.sandbox
 		warm.currentTaskID = ""
@@ -1128,7 +1080,26 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 			continue
 		}
 
-		r.startWarmSandboxReset(ctx, run, transition.pool, warm, transition.taskSet, transition.kubernetesObject, transition.pod, &result)
+		resetTransitions = append(resetTransitions, transition)
+	}
+
+	if len(resetTransitions) > 0 {
+		resetOutcomes := make([]warmSandboxAdvanceOutcome, len(resetTransitions))
+		var resetWaitGroup sync.WaitGroup
+		for i, transition := range resetTransitions {
+			resetWaitGroup.Add(1)
+			go func(index int, item completedWarmTaskTransition) {
+				defer resetWaitGroup.Done()
+				resetOutcomes[index] = r.startWarmSandboxReset(ctx, run, item.pool, item.sandbox, item.taskSet, item.kubernetesObject, item.pod)
+			}(i, transition)
+		}
+		resetWaitGroup.Wait()
+		for _, outcome := range resetOutcomes {
+			if outcome.removeFromPool {
+				delete(outcome.pool.sandboxes, outcome.warm.sandboxID)
+			}
+			mergeTaskSetReconcileResult(&result, outcome.result)
+		}
 	}
 
 	// 6. Fail remaining pending tasks for any taskSet that has exhausted consecutive setup failures.
@@ -1173,7 +1144,115 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	result.activeWarmSandboxCount = runPools.activeSandboxCount()
+	result.err = errors.Join(reconcileErrs...)
 	return result, nil
+}
+
+func mergeTaskSetReconcileResult(dst *taskSetReconcileResult, src taskSetReconcileResult) {
+	if src.hasStatusUpdates {
+		dst.hasStatusUpdates = true
+	}
+	if src.stateChanged {
+		dst.stateChanged = true
+	}
+	if src.waitingInGracePeriod {
+		dst.waitingInGracePeriod = true
+		if src.minGraceRemaining > 0 && (dst.minGraceRemaining == 0 || src.minGraceRemaining < dst.minGraceRemaining) {
+			dst.minGraceRemaining = src.minGraceRemaining
+		}
+	}
+	if src.waitingForPod {
+		dst.waitingForPod = true
+	}
+	if src.pollingAsync {
+		dst.pollingAsync = true
+	}
+	if src.deadlineExceeded {
+		dst.deadlineExceeded = true
+	}
+}
+
+func (r *RunReconciler) advanceWarmSandbox(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	plan *taskSetPlan,
+	tasksByID map[string]v1alpha1.TaskStatus,
+	sandboxesByName map[string]sandboxv1beta1.Sandbox,
+	now time.Time,
+	gracePeriod time.Duration,
+	maxMessageBytes int,
+	item warmSandboxAdvanceItem,
+) warmSandboxAdvanceOutcome {
+	outcome := warmSandboxAdvanceOutcome{
+		pool: item.pool,
+		warm: item.warm,
+	}
+	teardownFromList := func() warmSandboxAdvanceOutcome {
+		var kubernetesSandbox *sandboxv1beta1.Sandbox
+		if listed, exists := sandboxesByName[item.warm.sandboxName]; exists {
+			copied := listed
+			kubernetesSandbox = &copied
+		}
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSetName, item.warm, kubernetesSandbox)
+		outcome.result.stateChanged = true
+		return outcome
+	}
+
+	if !item.taskSetExists {
+		return teardownFromList()
+	}
+
+	switch item.warm.state {
+	case v1alpha1.TaskSetSandboxStateDeleting, v1alpha1.TaskSetSandboxStateUnhealthy:
+		return teardownFromList()
+
+	case v1alpha1.TaskSetSandboxStateBooting:
+		if item.shouldDrain {
+			return teardownFromList()
+		}
+		return r.reconcileBootingWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, sandboxesByName, now, gracePeriod)
+
+	case v1alpha1.TaskSetSandboxStateSettingUp:
+		if item.shouldDrain {
+			return teardownFromList()
+		}
+		return r.reconcileSettingUpWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, sandboxesByName, now)
+
+	case v1alpha1.TaskSetSandboxStateBusy:
+		return r.reconcileBusyWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, plan, tasksByID, sandboxesByName, now, maxMessageBytes)
+
+	case v1alpha1.TaskSetSandboxStateResetting:
+		if item.shouldDrain {
+			return teardownFromList()
+		}
+		return r.reconcileResettingWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, sandboxesByName, now)
+
+	case v1alpha1.TaskSetSandboxStateIdle:
+		logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
+		kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, item.warm, sandboxesByName)
+		if observeErr != nil {
+			logger.Error(observeErr, "Failed to observe idle warm taskSet sandbox")
+			outcome.result.waitingForPod = true
+			return outcome
+		}
+		if reason := warmSandboxPodFailureReason(kubernetesSandbox, pod); reason != "" {
+			logger.Info("Idle warm taskSet sandbox became unhealthy; deleting", "reason", reason)
+			outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSet.Name, item.warm, kubernetesSandbox)
+			outcome.result.stateChanged = true
+			return outcome
+		}
+		waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, item.warm, pod)
+		if waitingForPod {
+			outcome.result.waitingForPod = true
+			return outcome
+		}
+		if bindErr != nil {
+			logger.Error(bindErr, "Failed to bind service portal policy for idle taskSet sandbox; will retry", "podUID", pod.UID)
+			outcome.reconcileErr = fmt.Errorf("taskSet %q sandbox %q: %w", item.taskSet.Name, item.warm.sandboxName, bindErr)
+			return outcome
+		}
+	}
+	return outcome
 }
 
 func (r *RunReconciler) reconcileBootingWarmSandbox(
@@ -1185,14 +1264,21 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 	gracePeriod time.Duration,
-	result *taskSetReconcileResult,
-) {
+) warmSandboxAdvanceOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
+	failSetup := func(kubernetesSandbox *sandboxv1beta1.Sandbox, reason string) warmSandboxAdvanceOutcome {
+		outcome.setupFailureReason = reason
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
+		outcome.result.stateChanged = true
+		return outcome
+	}
+
 	kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 	if observeErr != nil {
 		logger.Error(observeErr, "Failed to observe booting warm taskSet sandbox")
-		result.waitingForPod = true
-		return
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if kubernetesSandbox == nil {
 		elapsed := gracePeriod
@@ -1201,44 +1287,37 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 		}
 		if elapsed < gracePeriod {
 			remaining := gracePeriod - elapsed
-			result.waitingInGracePeriod = true
-			if result.minGraceRemaining == 0 || remaining < result.minGraceRemaining {
-				result.minGraceRemaining = remaining
-			}
-			return
+			outcome.result.waitingInGracePeriod = true
+			outcome.result.minGraceRemaining = remaining
+			return outcome
 		}
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, nil, fmt.Sprintf("taskSet %q sandbox missing while booting", taskSet.Name))
-		result.stateChanged = true
-		return
+		return failSetup(nil, fmt.Sprintf("taskSet %q sandbox missing while booting", taskSet.Name))
 	}
 	if pod == nil {
-		result.waitingForPod = true
-		return
-	}
-
-	// Bind service portal egress policy before waiting on pod readiness.
-	waitingForNode, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, pod)
-	if waitingForNode {
-		result.waitingForPod = true
-		return
-	}
-	if bindErr != nil {
-		logger.Error(bindErr, "Failed to bind service portal policy for taskSet sandbox", "podUID", pod.UID)
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, bindErr.Error())
-		result.stateChanged = true
-		return
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, failureReason)
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, failureReason)
+	}
+
+	// Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	if waitingForPod {
+		outcome.result.waitingForPod = true
+		return outcome
+	}
+	if bindErr != nil {
+		logger.Error(bindErr, "Failed to bind service portal policy for booting taskSet sandbox; will retry", "podUID", pod.UID)
+		outcome.reconcileErr = fmt.Errorf("taskSet %q sandbox %q: %w", taskSet.Name, warm.sandboxName, bindErr)
+		return outcome
 	}
 
 	sandboxReady := meta.IsStatusConditionTrue(kubernetesSandbox.Status.Conditions, string(sandboxv1beta1.SandboxConditionReady))
 	if (!sandboxReady && !isPodReady(pod)) || pod.Status.PodIP == "" {
-		result.waitingForPod = true
-		return
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
 	// Pod is Ready with a PodIP.
@@ -1246,10 +1325,9 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 		warm.state = v1alpha1.TaskSetSandboxStateIdle
 		warm.executionID = ""
 		warm.stepStartedAt = nil
-		pool.consecutiveSetupFailures = 0
-		pool.lastSetupFailureMessage = ""
-		result.stateChanged = true
-		return
+		outcome.resetSetupFailures = true
+		outcome.result.stateChanged = true
+		return outcome
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -1257,9 +1335,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	clientCancel()
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to connect to warm taskSet sandbox for setupCommand")
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("failed to connect to taskSet %q sandbox: %v", taskSet.Name, clientErr))
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, fmt.Sprintf("failed to connect to taskSet %q sandbox: %v", taskSet.Name, clientErr))
 	}
 	defer func() {
 		if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -1277,9 +1353,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
 		logger.Error(startErr, "Failed to start taskSet setupCommand", "executionID", setupExecutionID)
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("failed to start taskSet %q setupCommand: %v", taskSet.Name, startErr))
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, fmt.Sprintf("failed to start taskSet %q setupCommand: %v", taskSet.Name, startErr))
 	}
 
 	logger.Info("Started async taskSet setupCommand", "executionID", setupExecutionID, "command", taskSet.SetupCommand, "cwd", workingDirectory)
@@ -1287,7 +1361,8 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	warm.state = v1alpha1.TaskSetSandboxStateSettingUp
 	warm.executionID = setupExecutionID
 	warm.stepStartedAt = &stepStartedAt
-	result.pollingAsync = true
+	outcome.result.pollingAsync = true
+	return outcome
 }
 
 func (r *RunReconciler) reconcileSettingUpWarmSandbox(
@@ -1298,48 +1373,48 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 	taskSet v1alpha1.ManifestTaskSet,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
-	result *taskSetReconcileResult,
-) {
+) warmSandboxAdvanceOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
+	failSetup := func(kubernetesSandbox *sandboxv1beta1.Sandbox, reason string) warmSandboxAdvanceOutcome {
+		outcome.setupFailureReason = reason
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
+		outcome.result.stateChanged = true
+		return outcome
+	}
+
 	kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 	if observeErr != nil {
 		logger.Error(observeErr, "Failed to observe setting-up warm taskSet sandbox")
-		result.waitingForPod = true
-		return
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, failureReason)
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, failureReason)
 	}
-	waitingForNode, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, pod)
-	if waitingForNode {
-		result.waitingForPod = true
-		return
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	if waitingForPod {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if bindErr != nil {
-		logger.Error(bindErr, "Failed to bind service portal policy for setting-up taskSet sandbox", "podUID", pod.UID)
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, bindErr.Error())
-		result.stateChanged = true
-		return
+		logger.Error(bindErr, "Failed to bind service portal policy for setting-up taskSet sandbox; will retry", "podUID", pod.UID)
+		outcome.reconcileErr = fmt.Errorf("taskSet %q sandbox %q: %w", taskSet.Name, warm.sandboxName, bindErr)
+		return outcome
 	}
 
 	setupTimeout := r.effectiveTaskSetSetupTimeout(taskSet)
 	if warm.stepStartedAt != nil && !warm.stepStartedAt.IsZero() && !now.Before(warm.stepStartedAt.Add(setupTimeout)) {
 		failureMessage := fmt.Sprintf("taskSet %q setupCommand timed out after %s", taskSet.Name, formatTaskDuration(setupTimeout))
 		logger.Info("Warm taskSet sandbox setupCommand timed out", "timeout", setupTimeout)
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, failureMessage)
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, failureMessage)
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	sandboxClient, clientErr := r.newTaskSetSandboxClient(clientContext, run, taskSet.Name, warm.sandboxID, kubernetesSandbox, pod)
 	clientCancel()
 	if clientErr != nil {
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("failed to connect to taskSet %q sandbox during setup: %v", taskSet.Name, clientErr))
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, fmt.Sprintf("failed to connect to taskSet %q sandbox during setup: %v", taskSet.Name, clientErr))
 	}
 	defer func() {
 		if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -1351,19 +1426,15 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 	pollStatus, pollErr := sandboxClient.PollAsync(pollContext, warm.executionID)
 	pollCancel()
 	if pollErr != nil {
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("failed to poll taskSet %q setupCommand: %v", taskSet.Name, pollErr))
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, fmt.Sprintf("failed to poll taskSet %q setupCommand: %v", taskSet.Name, pollErr))
 	}
 	if pollStatus == nil {
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("empty poll status for taskSet %q setupCommand", taskSet.Name))
-		result.stateChanged = true
-		return
+		return failSetup(kubernetesSandbox, fmt.Sprintf("empty poll status for taskSet %q setupCommand", taskSet.Name))
 	}
 
 	switch pollStatus.State {
 	case sandboxclient.AsyncTaskRunning:
-		result.pollingAsync = true
+		outcome.result.pollingAsync = true
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
 			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
@@ -1372,24 +1443,20 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 				failureMessage = fmt.Sprintf("%s: %s", failureMessage, stderrTail)
 			}
 			logger.Info("Warm taskSet sandbox setupCommand failed", "exitCode", pollStatus.ExitCode)
-			r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, failureMessage)
-			result.stateChanged = true
-			return
+			return failSetup(kubernetesSandbox, failureMessage)
 		}
 		logger.Info("Warm taskSet sandbox setupCommand completed successfully")
 		warm.state = v1alpha1.TaskSetSandboxStateIdle
 		warm.executionID = ""
 		warm.stepStartedAt = nil
-		pool.consecutiveSetupFailures = 0
-		pool.lastSetupFailureMessage = ""
-		result.stateChanged = true
+		outcome.resetSetupFailures = true
+		outcome.result.stateChanged = true
 	case sandboxclient.AsyncTaskNotFound:
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("taskSet %q setupCommand execution %q not found in sandbox", taskSet.Name, warm.executionID))
-		result.stateChanged = true
+		return failSetup(kubernetesSandbox, fmt.Sprintf("taskSet %q setupCommand execution %q not found in sandbox", taskSet.Name, warm.executionID))
 	default:
-		r.recordTaskSetSetupFailure(ctx, run, pool, warm, kubernetesSandbox, fmt.Sprintf("unexpected async state %q for taskSet %q setupCommand", pollStatus.State, taskSet.Name))
-		result.stateChanged = true
+		return failSetup(kubernetesSandbox, fmt.Sprintf("unexpected async state %q for taskSet %q setupCommand", pollStatus.State, taskSet.Name))
 	}
+	return outcome
 }
 
 func (r *RunReconciler) reconcileBusyWarmSandbox(
@@ -1403,11 +1470,9 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 	maxMessageBytes int,
-	busyTaskDecisions map[string]runningTaskDecision,
-	completedTaskResults map[string]taskExecutionResult,
-	result *taskSetReconcileResult,
-) *completedWarmTaskTransition {
+) warmSandboxAdvanceOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "task", warm.currentTaskID)
+	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	task, taskExists := tasksByID[warm.currentTaskID]
 	if !taskExists || task.Phase != v1alpha1.TaskPhaseRunning {
 		kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
@@ -1415,7 +1480,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 		if observeErr != nil {
 			logger.Error(observeErr, "Failed to observe warm taskSet sandbox for non-running task; marking unhealthy")
 		}
-		return &completedWarmTaskTransition{
+		outcome.completedTransition = &completedWarmTaskTransition{
 			pool:             pool,
 			sandbox:          warm,
 			taskSet:          taskSet,
@@ -1423,57 +1488,65 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 			pod:              pod,
 			markUnhealthy:    markUnhealthy,
 		}
+		return outcome
 	}
 
 	kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 	if observeErr != nil {
 		logger.Error(observeErr, "Failed to observe busy warm taskSet sandbox")
-		result.waitingForPod = true
-		return nil
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
-	handleInfrastructureFailure := func(reason string) *completedWarmTaskTransition {
+	handleInfrastructureFailure := func(reason string) warmSandboxAdvanceOutcome {
 		logger.Info("Busy warm taskSet sandbox became unhealthy; tearing down and retrying task", "reason", reason)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		busyTaskDecisions[task.ID] = decideInfrastructureFailure(task, reason, nil, nil, false, maxMessageBytes)
-		result.stateChanged = true
-		return nil
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
+		decision := decideInfrastructureFailure(task, reason, nil, nil, maxMessageBytes)
+		outcome.busyTaskID = task.ID
+		outcome.busyTaskDecision = &decision
+		outcome.result.stateChanged = true
+		return outcome
 	}
 
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
 		return handleInfrastructureFailure(failureReason)
 	}
-	waitingForNode, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, pod)
-	if waitingForNode {
-		result.waitingForPod = true
-		return nil
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	if waitingForPod {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if bindErr != nil {
-		return handleInfrastructureFailure(bindErr.Error())
+		logger.Error(bindErr, "Failed to bind service portal policy for busy taskSet sandbox; will retry", "podUID", pod.UID)
+		outcome.reconcileErr = fmt.Errorf("taskSet %q sandbox %q: %w", taskSet.Name, warm.sandboxName, bindErr)
+		return outcome
 	}
 
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		result.deadlineExceeded = true
-		return nil
+		outcome.result.deadlineExceeded = true
+		return outcome
 	}
 
 	manifestTask, manifestExists := plan.manifestTasksByID[task.ID]
 	if !manifestExists {
 		finishedAt := metav1.NewTime(now)
-		completedTaskResults[task.ID] = taskExecutionResult{
+		taskResult := taskExecutionResult{
 			taskID:      task.ID,
 			phase:       v1alpha1.TaskPhaseFailed,
 			message:     fmt.Sprintf("task %q not found in manifest", task.ID),
 			sampleRange: EffectiveSampleRange(run.Spec),
 			finishedAt:  &finishedAt,
 		}
-		return &completedWarmTaskTransition{
+		outcome.completedTaskID = task.ID
+		outcome.completedTaskResult = &taskResult
+		outcome.completedTransition = &completedWarmTaskTransition{
 			pool:             pool,
 			sandbox:          warm,
 			taskSet:          taskSet,
 			kubernetesObject: kubernetesSandbox,
 			pod:              pod,
 		}
+		return outcome
 	}
 
 	effectiveRange := EffectiveSampleRange(run.Spec)
@@ -1487,7 +1560,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	}
 	effectiveResources := &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(manifestTask)}
 
-	recordTaskResult := func(taskResult taskExecutionResult, markUnhealthy bool) *completedWarmTaskTransition {
+	recordTaskResult := func(taskResult taskExecutionResult, markUnhealthy bool) warmSandboxAdvanceOutcome {
 		taskResult.taskID = task.ID
 		taskResult.cohort = cohort
 		if taskResult.timeoutSeconds == 0 {
@@ -1506,8 +1579,9 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 		if taskResult.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			taskResult.cutOff = true
 		}
-		completedTaskResults[task.ID] = taskResult
-		return &completedWarmTaskTransition{
+		outcome.completedTaskID = task.ID
+		outcome.completedTaskResult = &taskResult
+		outcome.completedTransition = &completedWarmTaskTransition{
 			pool:             pool,
 			sandbox:          warm,
 			taskSet:          taskSet,
@@ -1515,6 +1589,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 			pod:              pod,
 			markUnhealthy:    markUnhealthy,
 		}
+		return outcome
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -1580,8 +1655,8 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 
 	switch pollStatus.State {
 	case sandboxclient.AsyncTaskRunning:
-		result.pollingAsync = true
-		return nil
+		outcome.result.pollingAsync = true
+		return outcome
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
 			executeResult := &sandboxclient.ExecuteResult{
@@ -1625,14 +1700,18 @@ func (r *RunReconciler) startWarmSandboxReset(
 	taskSet v1alpha1.ManifestTaskSet,
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
-	result *taskSetReconcileResult,
-) {
+) warmSandboxAdvanceOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
+	teardown := func() warmSandboxAdvanceOutcome {
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
+		outcome.result.stateChanged = true
+		return outcome
+	}
+
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
 		logger.Info("Warm taskSet sandbox unhealthy before reset; deleting", "reason", failureReason)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -1640,9 +1719,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	clientCancel()
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to connect to warm taskSet sandbox for resetCommand; deleting")
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 	defer func() {
 		if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -1661,9 +1738,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
 		logger.Error(startErr, "Failed to start taskSet resetCommand; deleting sandbox", "executionID", resetExecutionID)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 
 	logger.Info("Started async taskSet resetCommand", "executionID", resetExecutionID, "command", taskSet.ResetCommand, "cwd", workingDirectory)
@@ -1671,7 +1746,8 @@ func (r *RunReconciler) startWarmSandboxReset(
 	warm.state = v1alpha1.TaskSetSandboxStateResetting
 	warm.executionID = resetExecutionID
 	warm.stepStartedAt = &stepStartedAt
-	result.pollingAsync = true
+	outcome.result.pollingAsync = true
+	return outcome
 }
 
 func (r *RunReconciler) reconcileResettingWarmSandbox(
@@ -1682,39 +1758,40 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 	taskSet v1alpha1.ManifestTaskSet,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
-	result *taskSetReconcileResult,
-) {
+) warmSandboxAdvanceOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName)
+	outcome := warmSandboxAdvanceOutcome{pool: pool, warm: warm}
 	kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 	if observeErr != nil {
 		logger.Error(observeErr, "Failed to observe resetting warm taskSet sandbox")
-		result.waitingForPod = true
-		return
+		outcome.result.waitingForPod = true
+		return outcome
 	}
+	teardown := func() warmSandboxAdvanceOutcome {
+		outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
+		outcome.result.stateChanged = true
+		return outcome
+	}
+
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
 		logger.Info("Resetting warm taskSet sandbox became unhealthy; deleting", "reason", failureReason)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
-	waitingForNode, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, pod)
-	if waitingForNode {
-		result.waitingForPod = true
-		return
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	if waitingForPod {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	if bindErr != nil {
-		logger.Error(bindErr, "Failed to bind service portal policy for resetting taskSet sandbox; deleting", "podUID", pod.UID)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		logger.Error(bindErr, "Failed to bind service portal policy for resetting taskSet sandbox; will retry", "podUID", pod.UID)
+		outcome.reconcileErr = fmt.Errorf("taskSet %q sandbox %q: %w", taskSet.Name, warm.sandboxName, bindErr)
+		return outcome
 	}
 
 	resetTimeout := r.effectiveTaskSetResetTimeout(taskSet)
 	if warm.stepStartedAt != nil && !warm.stepStartedAt.IsZero() && !now.Before(warm.stepStartedAt.Add(resetTimeout)) {
 		logger.Info("Warm taskSet sandbox resetCommand timed out; deleting sandbox", "timeout", resetTimeout)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -1722,9 +1799,7 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 	clientCancel()
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to connect to resetting warm taskSet sandbox; deleting")
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 	defer func() {
 		if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -1737,42 +1812,35 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 	pollCancel()
 	if pollErr != nil {
 		logger.Error(pollErr, "Failed to poll taskSet resetCommand; deleting sandbox")
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 	if pollStatus == nil {
 		logger.Info("Empty poll status for taskSet resetCommand; deleting sandbox")
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
-		return
+		return teardown()
 	}
 
 	switch pollStatus.State {
 	case sandboxclient.AsyncTaskRunning:
-		result.pollingAsync = true
+		outcome.result.pollingAsync = true
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
 			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
 			logger.Info("Warm taskSet sandbox resetCommand failed; tearing down for replacement", "exitCode", pollStatus.ExitCode, "stderr", stderrTail)
-			r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-			result.stateChanged = true
-			return
+			return teardown()
 		}
 		logger.Info("Warm taskSet sandbox resetCommand completed successfully")
 		warm.state = v1alpha1.TaskSetSandboxStateIdle
 		warm.executionID = ""
 		warm.stepStartedAt = nil
-		result.stateChanged = true
+		outcome.result.stateChanged = true
 	case sandboxclient.AsyncTaskNotFound:
 		logger.Info("Warm taskSet sandbox resetCommand execution not found; deleting sandbox", "executionID", warm.executionID)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
+		return teardown()
 	default:
 		logger.Info("Unexpected async state for taskSet resetCommand; deleting sandbox", "state", pollStatus.State)
-		r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-		result.stateChanged = true
+		return teardown()
 	}
+	return outcome
 }
 
 func (r *RunReconciler) failExhaustedTaskSets(
@@ -1867,16 +1935,73 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 	startUpdates := make(map[string]taskSetTaskStartUpdate)
 	claimedTasks := make(map[string]struct{})
 
+	type idleLeaseCandidate struct {
+		taskSetName       string
+		pool              *taskSetPool
+		warm              *warmSandbox
+		kubernetesSandbox *sandboxv1beta1.Sandbox
+		pod               *corev1.Pod
+		observeErr        error
+	}
+
+	var idleCandidates []idleLeaseCandidate
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		pool := runPools.pools[taskSetName]
-		var idleSandboxes []*warmSandbox
 		for _, sandboxID := range pool.sortedSandboxIDs() {
 			warm := pool.sandboxes[sandboxID]
 			if warm.state == v1alpha1.TaskSetSandboxStateIdle {
-				idleSandboxes = append(idleSandboxes, warm)
+				idleCandidates = append(idleCandidates, idleLeaseCandidate{
+					taskSetName: taskSetName,
+					pool:        pool,
+					warm:        warm,
+				})
 			}
 		}
-		if len(idleSandboxes) == 0 {
+	}
+	if len(idleCandidates) == 0 {
+		return nil
+	}
+
+	var observeWaitGroup sync.WaitGroup
+	for i := range idleCandidates {
+		observeWaitGroup.Add(1)
+		go func(index int) {
+			defer observeWaitGroup.Done()
+			candidate := &idleCandidates[index]
+			candidate.kubernetesSandbox, candidate.pod, candidate.observeErr = r.observeTaskSetSandboxAndPod(ctx, candidate.warm, sandboxesByName)
+		}(i)
+	}
+	observeWaitGroup.Wait()
+
+	idleByTaskSet := make(map[string][]idleLeaseCandidate)
+	for _, candidate := range idleCandidates {
+		idleByTaskSet[candidate.taskSetName] = append(idleByTaskSet[candidate.taskSetName], candidate)
+	}
+
+	type pendingLeaseDispatch struct {
+		taskSetName       string
+		pool              *taskSetPool
+		warm              *warmSandbox
+		kubernetesSandbox *sandboxv1beta1.Sandbox
+		pod               *corev1.Pod
+		selectedTask      v1alpha1.TaskStatus
+		manifestTask      v1alpha1.ManifestTask
+	}
+
+	type leaseDispatchOutcome struct {
+		pool           *taskSetPool
+		warm           *warmSandbox
+		taskID         string
+		removeFromPool bool
+		stateChanged   bool
+		pollingAsync   bool
+		startUpdate    *taskSetTaskStartUpdate
+	}
+
+	var dispatches []pendingLeaseDispatch
+	for _, taskSetName := range runPools.sortedPoolNames() {
+		candidates := idleByTaskSet[taskSetName]
+		if len(candidates) == 0 {
 			continue
 		}
 
@@ -1899,139 +2024,183 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 		}
 
 		taskIndex := 0
-		for _, warm := range idleSandboxes {
+		for _, candidate := range candidates {
+			if candidate.observeErr != nil {
+				logger.Error(candidate.observeErr, "Failed to observe idle warm taskSet sandbox before leasing task", "sandbox", candidate.warm.sandboxName)
+				result.waitingForPod = true
+				continue
+			}
+			if failureReason := warmSandboxPodFailureReason(candidate.kubernetesSandbox, candidate.pod); failureReason != "" {
+				logger.Info("Idle warm taskSet sandbox unhealthy before leasing task; deleting", "sandbox", candidate.warm.sandboxName, "reason", failureReason)
+				r.teardownWarmSandbox(ctx, run, candidate.pool, candidate.warm, candidate.kubernetesSandbox)
+				result.stateChanged = true
+				continue
+			}
+			if r.ServicePortalClient != nil && !isServicePortalPodBound(candidate.warm.servicePortalBoundPodUID, candidate.pod) {
+				result.waitingForPod = true
+				continue
+			}
+
 			// Skip any tasks that fail local manifest validation before leasing.
 			var selectedTask *v1alpha1.TaskStatus
 			var selectedManifestTask v1alpha1.ManifestTask
 			for taskIndex < len(pendingTasks) {
-				candidate := pendingTasks[taskIndex]
+				pendingTask := pendingTasks[taskIndex]
 				taskIndex++
-				manifestTask, exists := plan.manifestTasksByID[candidate.ID]
+				manifestTask, exists := plan.manifestTasksByID[pendingTask.ID]
 				if !exists {
-					claimedTasks[candidate.ID] = struct{}{}
-					startUpdates[candidate.ID] = taskSetTaskStartUpdate{
-						failureMessage: truncateMessage(fmt.Sprintf("task %q not found in manifest", candidate.ID), maxMessageBytes),
+					claimedTasks[pendingTask.ID] = struct{}{}
+					startUpdates[pendingTask.ID] = taskSetTaskStartUpdate{
+						failureMessage: truncateMessage(fmt.Sprintf("task %q not found in manifest", pendingTask.ID), maxMessageBytes),
 					}
 					continue
 				}
 				if err := validateTaskTimeoutSeconds(manifestTask); err != nil {
-					claimedTasks[candidate.ID] = struct{}{}
-					startUpdates[candidate.ID] = taskSetTaskStartUpdate{
+					claimedTasks[pendingTask.ID] = struct{}{}
+					startUpdates[pendingTask.ID] = taskSetTaskStartUpdate{
 						failureMessage: truncateMessage(err.Error(), maxMessageBytes),
 					}
 					continue
 				}
 				if err := discovery.ValidateTaskResources(manifestTask); err != nil {
-					claimedTasks[candidate.ID] = struct{}{}
-					startUpdates[candidate.ID] = taskSetTaskStartUpdate{
+					claimedTasks[pendingTask.ID] = struct{}{}
+					startUpdates[pendingTask.ID] = taskSetTaskStartUpdate{
 						failureMessage: truncateMessage(err.Error(), maxMessageBytes),
 					}
 					continue
 				}
-				selectedTask = &candidate
+				selectedTask = &pendingTask
 				selectedManifestTask = manifestTask
 				break
 			}
 
-			kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
 			if selectedTask == nil {
 				// No more pending tasks for this taskSet; drain this excess idle sandbox.
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
+				r.teardownWarmSandbox(ctx, run, candidate.pool, candidate.warm, candidate.kubernetesSandbox)
 				result.stateChanged = true
 				continue
 			}
-			if observeErr != nil {
-				logger.Error(observeErr, "Failed to observe idle warm taskSet sandbox before leasing task", "sandbox", warm.sandboxName, "task", selectedTask.ID)
-				taskIndex--
-				result.waitingForPod = true
-				continue
-			}
-			if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-				logger.Info("Idle warm taskSet sandbox unhealthy before leasing task; deleting", "sandbox", warm.sandboxName, "reason", failureReason)
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				taskIndex--
-				result.stateChanged = true
-				continue
-			}
-
-			clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-			sandboxClient, clientErr := r.newTaskSetSandboxClient(clientContext, run, taskSetName, warm.sandboxID, kubernetesSandbox, pod)
-			clientCancel()
-			if clientErr != nil {
-				logger.Error(clientErr, "Failed to connect to idle warm taskSet sandbox; deleting", "sandbox", warm.sandboxName, "task", selectedTask.ID)
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				taskIndex--
-				result.stateChanged = true
-				continue
-			}
-
-			// Clear /workspace/out contents before starting the task so results.json and
-			// /workspace/out/logs/ never leak from the previous task.
-			cleanContext, cleanCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-			cleanResult, cleanErr := executeSandboxWithTimeout(cleanContext, sandboxClient, sandboxclient.ProcessConfig{
-				Command: clearWorkspaceOutCommand(),
-			})
-			cleanCancel()
-			if cleanErr != nil || cleanResult == nil || cleanResult.ExitCode != 0 {
-				exitCode := 0
-				if cleanResult != nil {
-					exitCode = cleanResult.ExitCode
-				}
-				logger.Info("Failed to clean /workspace/out on warm taskSet sandbox; deleting sandbox", "sandbox", warm.sandboxName, "exitCode", exitCode, "error", cleanErr)
-				if closeErr := sandboxClient.Close(); closeErr != nil {
-					logger.V(1).Info("Failed to close taskSet sandbox client after clean failure", "error", closeErr)
-				}
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				taskIndex--
-				result.stateChanged = true
-				continue
-			}
-
-			executionID := asyncTaskExecutionID(run.Name, *selectedTask)
-			workingDirectory := taskSetCommandWorkingDirectory(run, selectedManifestTask.Workdir)
-			startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-			startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
-				Command: selectedManifestTask.Command,
-				Cwd:     workingDirectory,
-			})
-			startCancel()
-			if closeErr := sandboxClient.Close(); closeErr != nil {
-				logger.V(1).Info("Failed to close taskSet sandbox client after starting task", "error", closeErr)
-			}
-
-			if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
-				if status.Code(startErr) == codes.Unauthenticated {
-					claimedTasks[selectedTask.ID] = struct{}{}
-					startUpdates[selectedTask.ID] = taskSetTaskStartUpdate{
-						failureMessage: truncateMessage(fmt.Sprintf("step task command failed: unauthenticated: %v", startErr), maxMessageBytes),
-					}
-					r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-					result.stateChanged = true
-					continue
-				}
-				logger.Error(startErr, "Failed to start async task on warm taskSet sandbox; deleting sandbox", "sandbox", warm.sandboxName, "task", selectedTask.ID)
-				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
-				taskIndex--
-				result.stateChanged = true
-				continue
-			}
-
-			effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(selectedManifestTask, run.Status.ExecutionDeadline)
-			effectiveResources := &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(selectedManifestTask)}
-			stepStartedAt := metav1.NewTime(r.now())
-			warm.state = v1alpha1.TaskSetSandboxStateBusy
-			warm.currentTaskID = selectedTask.ID
-			warm.executionID = executionID
-			warm.stepStartedAt = &stepStartedAt
 
 			claimedTasks[selectedTask.ID] = struct{}{}
-			startUpdates[selectedTask.ID] = taskSetTaskStartUpdate{
-				executionID:    executionID,
-				timeoutSeconds: effectiveTimeoutSeconds,
-				resources:      effectiveResources,
+			dispatches = append(dispatches, pendingLeaseDispatch{
+				taskSetName:       taskSetName,
+				pool:              candidate.pool,
+				warm:              candidate.warm,
+				kubernetesSandbox: candidate.kubernetesSandbox,
+				pod:               candidate.pod,
+				selectedTask:      *selectedTask,
+				manifestTask:      selectedManifestTask,
+			})
+		}
+	}
+
+	if len(dispatches) > 0 {
+		dispatchOutcomes := make([]leaseDispatchOutcome, len(dispatches))
+		var dispatchWaitGroup sync.WaitGroup
+		for i, dispatch := range dispatches {
+			dispatchWaitGroup.Add(1)
+			go func(index int, item pendingLeaseDispatch) {
+				defer dispatchWaitGroup.Done()
+				outcome := leaseDispatchOutcome{
+					pool:   item.pool,
+					warm:   item.warm,
+					taskID: item.selectedTask.ID,
+				}
+				clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+				sandboxClient, clientErr := r.newTaskSetSandboxClient(clientContext, run, item.taskSetName, item.warm.sandboxID, item.kubernetesSandbox, item.pod)
+				clientCancel()
+				if clientErr != nil {
+					logger.Error(clientErr, "Failed to connect to idle warm taskSet sandbox; deleting", "sandbox", item.warm.sandboxName, "task", item.selectedTask.ID)
+					outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSetName, item.warm, item.kubernetesSandbox)
+					outcome.stateChanged = true
+					dispatchOutcomes[index] = outcome
+					return
+				}
+
+				// Clear /workspace/out contents before starting the task so results.json and
+				// /workspace/out/logs/ never leak from the previous task.
+				cleanContext, cleanCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+				cleanResult, cleanErr := executeSandboxWithTimeout(cleanContext, sandboxClient, sandboxclient.ProcessConfig{
+					Command: clearWorkspaceOutCommand(),
+				})
+				cleanCancel()
+				if cleanErr != nil || cleanResult == nil || cleanResult.ExitCode != 0 {
+					exitCode := 0
+					if cleanResult != nil {
+						exitCode = cleanResult.ExitCode
+					}
+					logger.Info("Failed to clean /workspace/out on warm taskSet sandbox; deleting sandbox", "sandbox", item.warm.sandboxName, "exitCode", exitCode, "error", cleanErr)
+					if closeErr := sandboxClient.Close(); closeErr != nil {
+						logger.V(1).Info("Failed to close taskSet sandbox client after clean failure", "error", closeErr)
+					}
+					outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSetName, item.warm, item.kubernetesSandbox)
+					outcome.stateChanged = true
+					dispatchOutcomes[index] = outcome
+					return
+				}
+
+				executionID := asyncTaskExecutionID(run.Name, item.selectedTask)
+				workingDirectory := taskSetCommandWorkingDirectory(run, item.manifestTask.Workdir)
+				startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
+					Command: item.manifestTask.Command,
+					Cwd:     workingDirectory,
+				})
+				startCancel()
+				if closeErr := sandboxClient.Close(); closeErr != nil {
+					logger.V(1).Info("Failed to close taskSet sandbox client after starting task", "error", closeErr)
+				}
+
+				if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
+					if status.Code(startErr) == codes.Unauthenticated {
+						outcome.startUpdate = &taskSetTaskStartUpdate{
+							failureMessage: truncateMessage(fmt.Sprintf("step task command failed: unauthenticated: %v", startErr), maxMessageBytes),
+						}
+						outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSetName, item.warm, item.kubernetesSandbox)
+						outcome.stateChanged = true
+						dispatchOutcomes[index] = outcome
+						return
+					}
+					logger.Error(startErr, "Failed to start async task on warm taskSet sandbox; deleting sandbox", "sandbox", item.warm.sandboxName, "task", item.selectedTask.ID)
+					outcome.removeFromPool = r.deleteWarmSandboxResources(ctx, run, item.taskSetName, item.warm, item.kubernetesSandbox)
+					outcome.stateChanged = true
+					dispatchOutcomes[index] = outcome
+					return
+				}
+
+				effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(item.manifestTask, run.Status.ExecutionDeadline)
+				effectiveResources := &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(item.manifestTask)}
+				stepStartedAt := metav1.NewTime(r.now())
+				item.warm.state = v1alpha1.TaskSetSandboxStateBusy
+				item.warm.currentTaskID = item.selectedTask.ID
+				item.warm.executionID = executionID
+				item.warm.stepStartedAt = &stepStartedAt
+
+				outcome.startUpdate = &taskSetTaskStartUpdate{
+					executionID:    executionID,
+					timeoutSeconds: effectiveTimeoutSeconds,
+					resources:      effectiveResources,
+				}
+				outcome.pollingAsync = true
+				logger.Info("Dispatched task to warm taskSet sandbox", "taskSet", item.taskSetName, "sandbox", item.warm.sandboxName, "task", item.selectedTask.ID, "executionID", executionID, "cwd", workingDirectory)
+				dispatchOutcomes[index] = outcome
+			}(i, dispatch)
+		}
+		dispatchWaitGroup.Wait()
+
+		for _, outcome := range dispatchOutcomes {
+			if outcome.removeFromPool {
+				delete(outcome.pool.sandboxes, outcome.warm.sandboxID)
 			}
-			result.pollingAsync = true
-			logger.Info("Dispatched task to warm taskSet sandbox", "taskSet", taskSetName, "sandbox", warm.sandboxName, "task", selectedTask.ID, "executionID", executionID, "cwd", workingDirectory)
+			if outcome.stateChanged {
+				result.stateChanged = true
+			}
+			if outcome.pollingAsync {
+				result.pollingAsync = true
+			}
+			if outcome.startUpdate != nil {
+				startUpdates[outcome.taskID] = *outcome.startUpdate
+			}
 		}
 	}
 

@@ -108,6 +108,11 @@ type PrebuildStatus struct {
 	// Cleared when the prebuild reaches a terminal phase.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
+
+	// ServicePortalBoundPodUID records the UID of the prebuild pod that has already
+	// had its service portal egress policy bound.
+	// +optional
+	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 }
 
 // TaskSetSandboxState defines the lifecycle state of a warm sandbox in a taskSet pool.
@@ -174,6 +179,11 @@ type TaskSetSandboxStatus struct {
 	// LastErrorMessage is the most recent error encountered by this warm sandbox.
 	// +optional
 	LastErrorMessage string `json:"lastErrorMessage,omitempty"`
+
+	// ServicePortalBoundPodUID records the UID of the warm sandbox pod that has already
+	// had its service portal egress policy bound.
+	// +optional
+	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 }
 
 // TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest taskSet.
@@ -358,6 +368,11 @@ type TaskStatus struct {
 	// SessionName is the name of the Session resource running the controller-hosted agent loop for this task.
 	// +optional
 	SessionName string `json:"sessionName,omitempty"`
+
+	// ServicePortalBoundPodUID records the UID of the task pod that has already
+	// had its service portal egress policy bound.
+	// +optional
+	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 
 	// GCPProject records the leased GCP project ID currently assigned to this task while running.
 	// +optional

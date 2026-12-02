@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -49,6 +50,10 @@ const (
 
 	// DefaultRegistryServicePortalPort is the backend TCP port for the in-cluster OCI registry service portal.
 	DefaultRegistryServicePortalPort int32 = 5000
+
+	// DefaultServicePortalBindTimeout is the bounded per-reconcile timeout for a single
+	// ServicePortalClient.Bind RPC so one slow pod does not stall a reconcile worker.
+	DefaultServicePortalBindTimeout = 10 * time.Second
 
 	servicePortalCredentialURIScheme = "secret://"
 
@@ -764,23 +769,20 @@ func (r *RunReconciler) bindServicePortalPolicy(
 	return nil
 }
 
-func (r *RunReconciler) isServicePortalPodBound(uid types.UID) bool {
-	r.boundPodsMu.RLock()
-	defer r.boundPodsMu.RUnlock()
-	return r.boundServicePortalPods != nil && r.boundServicePortalPods[uid]
-}
-
-func (r *RunReconciler) markServicePortalPodBound(uid types.UID) {
-	r.boundPodsMu.Lock()
-	defer r.boundPodsMu.Unlock()
-	if r.boundServicePortalPods == nil {
-		r.boundServicePortalPods = make(map[types.UID]bool)
+func (r *RunReconciler) servicePortalBindTimeout() time.Duration {
+	if r.ServicePortalBindTimeout > 0 {
+		return r.ServicePortalBindTimeout
 	}
-	r.boundServicePortalPods[uid] = true
+	return DefaultServicePortalBindTimeout
 }
 
-func (r *RunReconciler) unmarkServicePortalPodBound(uid types.UID) {
-	r.boundPodsMu.Lock()
-	defer r.boundPodsMu.Unlock()
-	delete(r.boundServicePortalPods, uid)
+// isServicePortalPodBound reports whether the given pod UID matches the CRD-persisted bound pod UID.
+func isServicePortalPodBound(boundPodUID string, pod *corev1.Pod) bool {
+	return pod != nil && pod.UID != "" && boundPodUID == string(pod.UID)
+}
+
+// isPodReadyForServicePortalBind reports whether the pod has been scheduled to a node and
+// assigned a PodIP (indicating RunPodSandbox has completed on the node).
+func isPodReadyForServicePortalBind(pod *corev1.Pod) bool {
+	return pod != nil && pod.Spec.NodeName != "" && pod.Status.PodIP != ""
 }

@@ -291,6 +291,11 @@ spec:
                       - Completed
                       - Failed
                       type: string
+                    servicePortalBoundPodUID:
+                      description: |-
+                        ServicePortalBoundPodUID records the UID of the prebuild pod that has already
+                        had its service portal egress policy bound.
+                      type: string
                     startedAt:
                       description: StartedAt is the time when the prebuild transitioned
                         to Running.
@@ -427,6 +432,11 @@ spec:
                           sandboxName:
                             description: SandboxName is the Kubernetes Sandbox resource
                               name for this warm sandbox.
+                            type: string
+                          servicePortalBoundPodUID:
+                            description: |-
+                              ServicePortalBoundPodUID records the UID of the warm sandbox pod that has already
+                              had its service portal egress policy bound.
                             type: string
                           state:
                             description: State is the current lifecycle state of this
@@ -627,6 +637,11 @@ spec:
                       description: SamplesPlanned is the expected total number of
                         samples to be evaluated for this task.
                       type: integer
+                    servicePortalBoundPodUID:
+                      description: |-
+                        ServicePortalBoundPodUID records the UID of the task pod that has already
+                        had its service portal egress policy bound.
+                      type: string
                     sessionName:
                       description: SessionName is the name of the Session resource
                         running the controller-hosted agent loop for this task.
