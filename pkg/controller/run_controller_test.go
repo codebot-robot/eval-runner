@@ -5007,11 +5007,16 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 		reconciler := &RunReconciler{
 			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient: fakeClient, ArtifactSink: artifacts.NewInMemorySink(),
 			AgentModel: agent.NewScriptedModel(),
+		}
+		sessionReconciler := &SessionReconciler{
+			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient: fakeClient,
+			AgentModel:    agent.NewScriptedModel(),
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -5054,9 +5059,25 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("failed to create pod: %v", err)
 		}
 
-		// Turn 2: execute valid task - runs prepareCommand, agent loop in sandbox, then verify command
+		// Turn 2: RunReconciler runs prepareCommand, reads instruction, and creates Session
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
+		}
+		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
+		sessionName := updatedRun.Status.Tasks[1].SessionName
+		if sessionName == "" {
+			t.Fatalf("expected task-valid-agent SessionName to be recorded")
+		}
+
+		// Drive SessionReconciler to completion
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 10)
+		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
+			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
+		}
+
+		// Turn 3: RunReconciler observes terminal Session, runs verify command, and completes task
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 3 error: %v", err)
 		}
 
 		if len(executedCommands) != 3 ||
@@ -5128,18 +5149,28 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		sink := artifacts.NewInMemorySink()
-		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
+		newGeminiModel := func(modelName string) (agent.Model, error) {
+			return gemini.New(gemini.Options{
+				BaseURL:    server.URL,
+				Model:      modelName,
+				APIKey:     "test-secret-key",
+				HTTPClient: server.Client(),
+			})
+		}
 		reconciler := &RunReconciler{
 			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient: fakeClient,
 			ArtifactSink:  sink,
 			NewAgentModel: func(r *v1alpha1.Run) (agent.Model, error) {
-				return gemini.New(gemini.Options{
-					BaseURL:    server.URL,
-					Model:      r.Spec.Model,
-					APIKey:     "test-secret-key",
-					HTTPClient: server.Client(),
-				})
+				return newGeminiModel(r.Spec.Model)
+			},
+		}
+		sessionReconciler := &SessionReconciler{
+			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient: fakeClient,
+			NewAgentModel: func(session *v1alpha1.Session) (agent.Model, error) {
+				return newGeminiModel(session.Spec.Model)
 			},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -5167,9 +5198,29 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("failed to create pod: %v", err)
 		}
 
-		// Turn 2: execute agent task with Gemini client
+		// Turn 2: create Session for agent task
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
+		}
+		var updatedRun v1alpha1.Run
+		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
+		sessionName := updatedRun.Status.Tasks[0].SessionName
+		if sessionName == "" {
+			t.Fatalf("expected SessionName to be recorded on task status")
+		}
+
+		// Drive SessionReconciler through Gemini turns
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 10)
+		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
+			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
+		}
+		if session.Status.Tokens == nil || session.Status.Tokens.Total != 300 {
+			t.Errorf("expected session tokens total 300, got %+v", session.Status.Tokens)
+		}
+
+		// Turn 3: RunReconciler observes completed Session and runs verify command
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 3 error: %v", err)
 		}
 
 		if geminiCalls != 2 {
@@ -5183,7 +5234,6 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Errorf("expected prepareCommand, agent bash command, and verify command to execute, got %v", executedCommands)
 		}
 
-		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 		if len(updatedRun.Status.Tasks) != 1 {
 			t.Fatalf("expected 1 task in status, got %d", len(updatedRun.Status.Tasks))
@@ -5353,6 +5403,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 func TestExecuteAgentPhase(t *testing.T) {
 	ctx := t.Context()
+	scheme := setupScheme(t)
 	task := v1alpha1.ManifestTask{
 		ID:      "test-task",
 		Command: []string{"verify.sh"},
@@ -5366,32 +5417,34 @@ func TestExecuteAgentPhase(t *testing.T) {
 		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
 		badTask := task
 		badTask.Agent = &v1alpha1.ManifestTaskAgent{InstructionPath: "/etc/passwd"}
-		_, failed := reconciler.executeAgentPhase(ctx, run, "task", nil, badTask, "repo", 60, nil, nil)
+		_, failed := reconciler.prepareAgentSessionInstruction(ctx, run, "task", nil, badTask, "repo", nil, 60, nil, nil)
 		if failed == nil || !strings.Contains(failed.message, "must be an absolute path inside /workspace") {
 			t.Errorf("expected failure for instruction outside workspace, got %v", failed)
 		}
 	})
 
 	t.Run("agent timeout proceeds to verify with message", func(t *testing.T) {
-		timeout := 1
-		timedOutTask := task
-		timedOutTask.Agent = &v1alpha1.ManifestTaskAgent{
-			InstructionPath: "/workspace/inst.md",
-			TimeoutSeconds:  &timeout,
-		}
-		fakeClient := &sandboxclient.FakeClient{
-			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-				return []byte("```scripted-bash\nslow\n```"), nil
+		deadline := metav1.NewTime(time.Now().Add(50 * time.Millisecond))
+		session := &v1alpha1.Session{
+			ObjectMeta: metav1.ObjectMeta{Name: "session-timeout", Namespace: "eval-runner"},
+			Spec: v1alpha1.SessionSpec{
+				Model:       "mockllm/model",
+				Instruction: "```scripted-bash\nslow\n```",
+				Sandbox:     v1alpha1.SessionSandboxReference{Name: "sb", Namespace: "eval-runner-sandbox"},
+				Deadline:    &deadline,
 			},
 		}
-		reconciler := &RunReconciler{
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(session, &v1alpha1.SessionMessage{}).Build()
+		sessionReconciler := &SessionReconciler{
+			Client:     kubeClient,
+			Scheme:     scheme,
 			AgentModel: &timingOutModel{},
 		}
-		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
-		outcome, failed := reconciler.executeAgentPhase(ctx, run, "task", fakeClient, timedOutTask, "repo", 60, nil, nil)
-		if failed != nil {
-			t.Fatalf("expected timeout to proceed to verify, got failedResult: %v", failed)
+		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 5)
+		if terminal.Status.Outcome != v1alpha1.SessionOutcomeDeadlineExceeded {
+			t.Fatalf("expected DeadlineExceeded outcome, got %s", terminal.Status.Outcome)
 		}
+		outcome := buildAgentOutcomeFromSession(&terminal, nil)
 		if outcome.loopEndingMessage != "agent loop stopped: timeout" {
 			t.Errorf("expected timeout loop message, got %q", outcome.loopEndingMessage)
 		}
@@ -5400,9 +5453,6 @@ func TestExecuteAgentPhase(t *testing.T) {
 	t.Run("captures instruction and duration using reconciler clock", func(t *testing.T) {
 		instructionText := "Solve the task.\n```scripted-bash\necho hi\n```"
 		fakeClient := &sandboxclient.FakeClient{
-			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-				return []byte(instructionText), nil
-			},
 			ExecFn: func(call int, execContext context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "hi\n"}, nil
 			},
@@ -5416,17 +5466,30 @@ func TestExecuteAgentPhase(t *testing.T) {
 				currentTime = currentTime.Add(3500 * time.Millisecond)
 			},
 		}
-		reconciler := &RunReconciler{
-			AgentModel: agentModel,
+		session := &v1alpha1.Session{
+			ObjectMeta: metav1.ObjectMeta{Name: "session-clock", Namespace: "eval-runner"},
+			Spec: v1alpha1.SessionSpec{
+				Model:       "mockllm/model",
+				Instruction: instructionText,
+				Sandbox:     v1alpha1.SessionSandboxReference{Name: "sb", Namespace: "eval-runner-sandbox"},
+			},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(session).WithStatusSubresource(session, &v1alpha1.SessionMessage{}).Build()
+		sessionReconciler := &SessionReconciler{
+			Client:        kubeClient,
+			Scheme:        scheme,
+			SandboxClient: fakeClient,
+			AgentModel:    agentModel,
 			Now: func() time.Time {
 				return currentTime
 			},
 		}
-		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
-		outcome, failed := reconciler.executeAgentPhase(ctx, run, "task", fakeClient, task, "repo", 60, nil, nil)
-		if failed != nil {
-			t.Fatalf("expected success, got failedResult: %v", failed)
+		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 10)
+		var messageList v1alpha1.SessionMessageList
+		if err := kubeClient.List(ctx, &messageList, client.InNamespace(session.Namespace), client.MatchingLabels{v1alpha1.LabelSession: session.Name}); err != nil {
+			t.Fatalf("list session messages: %v", err)
 		}
+		outcome := buildAgentOutcomeFromSession(&terminal, messageList.Items)
 		if outcome.instruction != instructionText {
 			t.Errorf("expected instruction %q, got %q", instructionText, outcome.instruction)
 		}
@@ -5462,7 +5525,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 			AgentModel: agent.NewScriptedModel(),
 		}
 		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
-		_, failed := reconciler.executeAgentPhase(ctx, run, "task", fakeClient, prepareTask, "repo", 500, nil, nil)
+		_, failed := reconciler.prepareAgentSessionInstruction(ctx, run, "task", fakeClient, prepareTask, "repo", nil, 500, nil, nil)
 		if failed == nil {
 			t.Fatalf("expected prepare timeout to fail the task, got nil")
 		}
@@ -10367,11 +10430,16 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	}
 
 	scriptedModel := agent.NewScriptedModel()
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 	reconciler := &RunReconciler{
 		Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient: fakeClient,
 		ArtifactSink:  gcsSink,
+		AgentModel:    scriptedModel,
+	}
+	sessionReconciler := &SessionReconciler{
+		Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient: fakeClient,
 		AgentModel:    scriptedModel,
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -10397,21 +10465,36 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 		t.Fatalf("failed to create pod: %v", err)
 	}
 
-	// Turn 2: executes agent loop (oversized agent.json refused) then verify command, writes results.json
+	// Turn 2: RunReconciler creates Session for agent loop
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	var updatedRun v1alpha1.Run
+	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("failed to get updated run: %v", err)
+	}
+	sessionName := updatedRun.Status.Tasks[0].SessionName
+	if sessionName == "" {
+		t.Fatalf("expected SessionName to be recorded")
+	}
+
+	// Drive SessionReconciler to completion
+	reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
+
+	// Turn 3: RunReconciler stores agent.json (oversized, refused), runs verify command, writes results.json
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
-		t.Fatalf("turn 2 error: %v", err)
+		t.Fatalf("turn 3 error: %v", err)
 	}
 	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 3: Run marked Completed
+	// Turn 4: Run marked Completed
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 3 error: %v", err)
+		t.Fatalf("turn 4 error: %v", err)
 	}
 
-	var updatedRun v1alpha1.Run
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}

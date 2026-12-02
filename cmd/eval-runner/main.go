@@ -308,6 +308,16 @@ func main() {
 					evalRunnerNamespace: {},
 				},
 			},
+			&v1alpha1.Session{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
+			&v1alpha1.SessionMessage{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
 			&sandboxv1beta1.Sandbox{}: {
 				Namespaces: map[string]cache.Config{
 					sandboxNamespace: {},
@@ -425,6 +435,22 @@ func main() {
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Run")
+		os.Exit(1)
+	}
+
+	sessionReconciler := &controller.SessionReconciler{
+		Client:              mgr.GetClient(),
+		APIReader:           mgr.GetAPIReader(),
+		Scheme:              mgr.GetScheme(),
+		ClientFactory:       clientFactory,
+		ControllerNamespace: evalRunnerNamespace,
+		SandboxNamespace:    sandboxNamespace,
+		PKIManager:          pkiManager,
+		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
+		MaxMessageBytes:     discovery.MaxMessageBytes,
+	}
+	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "Session")
 		os.Exit(1)
 	}
 

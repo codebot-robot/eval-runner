@@ -278,6 +278,15 @@ func TaskSandboxNameForRun(runName, taskID string) string {
 	return base + hashSuffix
 }
 
+// TaskSessionNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's controller-hosted agent Session (DNS-1123 label, max 63 characters).
+func TaskSessionNameForRun(runName, taskID string, attempt int) string {
+	attemptText := strconv.Itoa(attempt)
+	hashInput := runName + "/" + taskID + "/" + attemptText
+	namePart := taskID + "-a" + attemptText
+	return namedResourceForRun("session-", runName, namePart, hashInput)
+}
+
 // PrebuildAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
 // for a Run's prebuild auth Secret (DNS-1123 label, max 63 characters).
 func PrebuildAuthSecretNameForRun(runName, prebuildName string) string {

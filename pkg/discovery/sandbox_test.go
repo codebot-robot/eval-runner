@@ -343,6 +343,27 @@ func TestTaskSandboxNameForRun(t *testing.T) {
 	}
 }
 
+func TestTaskSessionNameForRun(t *testing.T) {
+	nameAttempt0 := TaskSessionNameForRun("my-run", "terminal-bench/hello-world", 0)
+	if len(nameAttempt0) > 63 {
+		t.Errorf("TaskSessionNameForRun exceeded 63 chars: %d (%s)", len(nameAttempt0), nameAttempt0)
+	}
+	if !strings.HasPrefix(nameAttempt0, "session-my-run-") {
+		t.Errorf("Expected prefix 'session-my-run-', got %s", nameAttempt0)
+	}
+	nameAttempt1 := TaskSessionNameForRun("my-run", "terminal-bench/hello-world", 1)
+	if nameAttempt0 == nameAttempt1 {
+		t.Errorf("Expected distinct session names across attempts, both got %s", nameAttempt0)
+	}
+
+	longRun := strings.Repeat("a", 50)
+	longTask := strings.Repeat("b", 50)
+	longName := TaskSessionNameForRun(longRun, longTask, 0)
+	if len(longName) > 63 {
+		t.Errorf("TaskSessionNameForRun for long names exceeded 63 chars: %d (%s)", len(longName), longName)
+	}
+}
+
 func TestBuildTaskSandbox_NoModelSecretInjected(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
