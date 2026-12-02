@@ -322,3 +322,11 @@ type PrebuildCompletionMarker struct {
 type PrebuildMarkerStorer interface {
 	StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error)
 }
+
+// ModelCacheStore is an optional interface implemented by ArtifactSink backends
+// that support reading and writing content-addressed model cache entries under
+// the model-cache/ object prefix.
+type ModelCacheStore interface {
+	LoadModelCache(ctx context.Context, key string) ([]byte, bool, error)
+	StoreModelCache(ctx context.Context, key string, data []byte) error
+}

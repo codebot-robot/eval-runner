@@ -1220,3 +1220,38 @@ func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
 		t.Errorf("loaded = %q, want %q", string(loaded), string(marker))
 	}
 }
+
+func TestGCSSink_ModelCacheStore(t *testing.T) {
+	ctx := t.Context()
+	fakeClient := fakes.NewFakeStorageClient()
+	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient))
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+
+	var _ artifacts.ModelCacheStore = sink
+
+	key := "gemini-2.5-flash/deadbeef.json"
+	if _, found, err := sink.LoadModelCache(ctx, key); err != nil || found {
+		t.Fatalf("LoadModelCache miss = (%v, %v), want (false, nil)", found, err)
+	}
+
+	payload := []byte(`{"statusCode":200,"text":"cached"}`)
+	if err := sink.StoreModelCache(ctx, key, payload); err != nil {
+		t.Fatalf("StoreModelCache failed: %v", err)
+	}
+
+	got, found, err := sink.LoadModelCache(ctx, key)
+	if err != nil || !found {
+		t.Fatalf("LoadModelCache hit = (%v, %v), want (true, nil)", found, err)
+	}
+	if string(got) != string(payload) {
+		t.Errorf("LoadModelCache payload = %q, want %q", string(got), string(payload))
+	}
+	if _, ok := fakeClient.Objects["eval-bucket/model-cache/"+key]; !ok {
+		t.Errorf("expected object at eval-bucket/model-cache/%s", key)
+	}
+	if err := sink.StoreModelCache(ctx, "../escape.json", payload); err == nil {
+		t.Errorf("expected error for invalid traversal key")
+	}
+}
