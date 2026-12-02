@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -104,6 +105,7 @@ type startupOptions struct {
 	Namespace              string `desc:"Namespace in which the controller operates"`
 	SandboxNamespace       string `desc:"Namespace in which sandboxes are spawned"`
 	HealthProbeBindAddress string `desc:"The address the probe endpoint binds to."`
+	ReplayBindAddress      string `desc:"The address the model replay service portal backend binds to (set to 'none' to disable)."`
 	MaxStdoutBytes         int64  `desc:"Maximum stdout bytes buffered from discovery execution"`
 	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
 	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
@@ -118,6 +120,7 @@ func (runnerStartup *startupOptions) InitDefaults() {
 	runnerStartup.Namespace = discovery.DefaultControllerNamespace
 	runnerStartup.SandboxNamespace = discovery.DefaultSandboxNamespace
 	runnerStartup.HealthProbeBindAddress = ":8081"
+	runnerStartup.ReplayBindAddress = ":8085"
 	runnerStartup.MaxStdoutBytes = discovery.MaxStdoutBytes
 	runnerStartup.MaxStderrBytes = discovery.MaxStderrBytes
 	runnerStartup.MaxDiscoveryAttempts = controller.DefaultMaxDiscoveryAttempts
@@ -141,6 +144,15 @@ func (runnerStartup *startupOptions) NormalizeAndValidate() error {
 		runnerStartup.HealthProbeBindAddress = ":8081"
 	} else {
 		runnerStartup.HealthProbeBindAddress = strings.TrimSpace(runnerStartup.HealthProbeBindAddress)
+	}
+	trimmedReplayAddr := strings.TrimSpace(runnerStartup.ReplayBindAddress)
+	switch strings.ToLower(trimmedReplayAddr) {
+	case "", ":8085":
+		runnerStartup.ReplayBindAddress = ":8085"
+	case "none", "disabled":
+		runnerStartup.ReplayBindAddress = ""
+	default:
+		runnerStartup.ReplayBindAddress = trimmedReplayAddr
 	}
 	if strings.TrimSpace(runnerStartup.ForgeDB) == "" {
 		runnerStartup.ForgeDB = "/tmp/forge.db"
@@ -414,6 +426,8 @@ func main() {
 		}
 	}()
 
+	replayManager := controller.NewReplayManager(controller.ReplayManagerOptions{})
+
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
@@ -431,6 +445,7 @@ func main() {
 		ControllerVersion:    version.String(),
 		ServicePortalClient:  servicePortalClient,
 		InstanceID:           controller.NewProcessInstanceID(),
+		ReplayManager:        replayManager,
 	}
 
 	if err = reconciler.SetupWithManager(mgr); err != nil {
@@ -447,6 +462,8 @@ func main() {
 		SandboxNamespace:    sandboxNamespace,
 		PKIManager:          pkiManager,
 		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
+		ArtifactSink:        reloadableSink,
+		ReplayManager:       replayManager,
 		MaxMessageBytes:     discovery.MaxMessageBytes,
 	}
 	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
@@ -666,6 +683,44 @@ func main() {
 	})); err != nil {
 		setupLog.Error(err, "unable to add configmap watch runnable")
 		os.Exit(1)
+	}
+
+	if resolvedStartup.ReplayBindAddress != "" {
+		replayServer := &http.Server{
+			Addr:              resolvedStartup.ReplayBindAddress,
+			Handler:           reconciler.ModelReplayHandler(),
+			ReadHeaderTimeout: 30 * time.Second,
+		}
+		if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+			listener, listenErr := net.Listen("tcp", resolvedStartup.ReplayBindAddress)
+			if listenErr != nil {
+				return fmt.Errorf("listen model replay backend on %s: %w", resolvedStartup.ReplayBindAddress, listenErr)
+			}
+			setupLog.Info("starting model replay service portal backend", "address", listener.Addr().String())
+			errCh := make(chan error, 1)
+			go func() {
+				serveErr := replayServer.Serve(listener)
+				if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+					errCh <- serveErr
+					return
+				}
+				errCh <- nil
+			}()
+			select {
+			case <-ctx.Done():
+				shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer shutdownCancel()
+				if shutdownErr := replayServer.Shutdown(shutdownCtx); shutdownErr != nil {
+					setupLog.Error(shutdownErr, "error shutting down model replay backend")
+				}
+				return <-errCh
+			case serveErr := <-errCh:
+				return serveErr
+			}
+		})); err != nil {
+			setupLog.Error(err, "unable to add model replay backend runnable")
+			os.Exit(1)
+		}
 	}
 
 	setupLog.Info("starting manager")

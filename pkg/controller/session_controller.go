@@ -39,6 +39,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
@@ -74,6 +75,15 @@ type SessionReconciler struct {
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
+
+	// ArtifactSink is used to load Run manifests and recorded baseline trajectories for replay.
+	ArtifactSink        artifacts.ArtifactSink
+	ArtifactSinkTimeout time.Duration
+
+	// ReplayManager coordinates trajectory recording, replay serving, and metrics shared with RunReconciler.
+	// If nil, a default ReplayManager is lazily initialized when replay or recording is active.
+	ReplayManager   *ReplayManager
+	replayManagerMu sync.Mutex
 
 	MaxMessageBytes      int
 	ExecutionStepTimeout time.Duration
@@ -262,6 +272,10 @@ func (r *SessionReconciler) reconcileModelTurn(
 	lastMessage v1alpha1.SessionMessage,
 ) (ctrl.Result, error) {
 	agentModel, err := r.agentModelForSession(session)
+	if err != nil {
+		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeModelError, truncateMessage(err.Error(), r.maxMessageBytes()))
+	}
+	agentModel, err = r.wrapAgentModelWithReplay(ctx, session, countAssistantTurns(messages), agentModel)
 	if err != nil {
 		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeModelError, truncateMessage(err.Error(), r.maxMessageBytes()))
 	}

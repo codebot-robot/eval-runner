@@ -26,6 +26,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/replay"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -122,6 +123,13 @@ type ServicePortalOptions struct {
 	// ModelBaseURL optionally overrides the model API base URL for sample-runner tasks
 	// and targets the service portal credential replacement rule at that endpoint.
 	ModelBaseURL string
+
+	// ModelReplayBackendURL optionally specifies the in-cluster HTTP(S) URL of the
+	// controller's model replay service portal backend (for example,
+	// "http://eval-runner-controller-replay.eval-runner.svc:8085"). When set and a
+	// Run is in record or replay mode, model traffic is forwarded to this backend
+	// with a per-pod opaque Run-identity session token instead of the raw API key.
+	ModelReplayBackendURL string
 
 	// GoProxyServicePortalEnabled forwards proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	GoProxyServicePortalEnabled bool
@@ -270,6 +278,7 @@ type ServicePortalModelCredential struct {
 	Prefix         string
 	SecretKey      string
 	CredentialName string
+	BackendURL     string
 }
 
 var modelCredentialProviders = []struct {
@@ -390,6 +399,11 @@ func (options ServicePortalOptions) Validate() error {
 	}
 	if strings.TrimSpace(options.ModelBaseURL) != "" {
 		if _, _, _, err := parseServicePortalModelBaseURL(options.ModelBaseURL); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(options.ModelReplayBackendURL) != "" {
+		if err := validateServicePortalBackendURL(configkeys.ConfigMapKeyServicePortalModelReplayBackendURL, options.ModelReplayBackendURL); err != nil {
 			return err
 		}
 	}
@@ -515,6 +529,7 @@ func BuildServicePortalEgressPolicyWithCredentials(
 					CredentialUri: servicePortalCredentialURIScheme + modelCredential.CredentialName,
 				},
 			},
+			BackendUrl: strings.TrimSpace(modelCredential.BackendURL),
 		}
 		var ports *portalsv1.Ports
 		if modelCredential.Port > 0 {
@@ -659,6 +674,40 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 	return []byte(trimmed), nil
 }
 
+func validateServicePortalBackendURL(configKey string, rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("invalid %s %q: %w", configKey, rawURL, err)
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("invalid %s %q: scheme must be http or https", configKey, rawURL)
+	}
+	if parsed.User != nil {
+		return fmt.Errorf("invalid %s %q: userinfo is not allowed", configKey, rawURL)
+	}
+	if strings.TrimSpace(parsed.Hostname()) == "" {
+		return fmt.Errorf("invalid %s %q: hostname is required", configKey, rawURL)
+	}
+	if parsed.Port() != "" {
+		portNumber, parseErr := strconv.ParseUint(parsed.Port(), 10, 16)
+		if parseErr != nil || portNumber == 0 {
+			return fmt.Errorf("invalid %s %q: invalid port %q", configKey, rawURL, parsed.Port())
+		}
+	}
+	if parsed.Path != "" && parsed.Path != "/" {
+		return fmt.Errorf("invalid %s %q: path must be empty or root", configKey, rawURL)
+	}
+	if parsed.RawQuery != "" {
+		return fmt.Errorf("invalid %s %q: query string is not allowed", configKey, rawURL)
+	}
+	if parsed.Fragment != "" {
+		return fmt.Errorf("invalid %s %q: fragment is not allowed", configKey, rawURL)
+	}
+	return nil
+}
+
 func (r *RunReconciler) prepareServicePortalBinding(
 	ctx context.Context,
 	run *v1alpha1.Run,
@@ -669,7 +718,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 	manifestTask := findManifestTask(manifest, taskID)
 	needsGCPAccessToken := manifestTask != nil && taskRequiresGCPProject(*manifestTask)
 
-	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
+	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, manifest, taskID, options)
 	if err != nil {
 		return nil, nil, activeModelCredential, err
 	}
@@ -698,7 +747,11 @@ func (r *RunReconciler) prepareServicePortalBindingForTaskSet(
 	run *v1alpha1.Run,
 	options ServicePortalOptions,
 ) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
-	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
+	var manifest *v1alpha1.Manifest
+	if run != nil {
+		manifest = r.getCachedManifest(run.Namespace + "/" + run.Name)
+	}
+	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, manifest, "", options)
 	if err != nil {
 		return nil, nil, activeModelCredential, err
 	}
@@ -709,6 +762,8 @@ func (r *RunReconciler) prepareServicePortalBindingForTaskSet(
 func (r *RunReconciler) resolveServicePortalModelCredential(
 	ctx context.Context,
 	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
+	taskID string,
 	options ServicePortalOptions,
 ) (*ServicePortalModelCredential, map[string][]byte, error) {
 	credential, hasCredential, err := ModelCredentialForModel(run.Spec.Model, options.ModelBaseURL)
@@ -722,6 +777,15 @@ func (r *RunReconciler) resolveServicePortalModelCredential(
 	if err != nil {
 		return &credential, nil, err
 	}
+
+	mode := ReplayModeForRun(run)
+	if strings.TrimSpace(options.ModelReplayBackendURL) != "" && mode != replay.ModePassthrough {
+		if mode == replay.ModeRecord && !found {
+			return nil, nil, nil
+		}
+		return r.registerServicePortalReplaySession(ctx, run, manifest, taskID, options, credential, secretValue)
+	}
+
 	if !found {
 		return nil, nil, nil
 	}
