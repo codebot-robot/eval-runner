@@ -4996,6 +4996,13 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 				executedCommands = append(executedCommands, cfg.Command)
 				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 			},
+			StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+				executedCommands = append(executedCommands, cfg.Command)
+				return nil
+			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+			},
 			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 				if path == "/out/results.json" {
 					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
@@ -5070,7 +5077,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		// Drive SessionReconciler to completion
-		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 10)
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
 		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
 			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
 		}
@@ -5136,6 +5143,13 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 				}
 				executedCommands = append(executedCommands, cfg.Command)
 				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "echo output"}, nil
+			},
+			StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+				executedCommands = append(executedCommands, cfg.Command)
+				return nil
+			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0, Stdout: "echo output"}, nil
 			},
 			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 				if path == "/out/results.json" {
@@ -5210,7 +5224,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		// Drive SessionReconciler through Gemini turns
-		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 10)
+		session := reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
 		if session.Status.Phase != v1alpha1.SessionPhaseSucceeded || session.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
 			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
 		}
@@ -5453,8 +5467,11 @@ func TestExecuteAgentPhase(t *testing.T) {
 	t.Run("captures instruction and duration using reconciler clock", func(t *testing.T) {
 		instructionText := "Solve the task.\n```scripted-bash\necho hi\n```"
 		fakeClient := &sandboxclient.FakeClient{
-			ExecFn: func(call int, execContext context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "hi\n"}, nil
+			StartAsyncFn: func(ctx context.Context, executionID string, config sandboxclient.ProcessConfig) error {
+				return nil
+			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0, Stdout: "hi\n"}, nil
 			},
 		}
 
@@ -5484,7 +5501,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 				return currentTime
 			},
 		}
-		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 10)
+		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, session.Namespace, session.Name, 20)
 		var messageList v1alpha1.SessionMessageList
 		if err := kubeClient.List(ctx, &messageList, client.InNamespace(session.Namespace), client.MatchingLabels{v1alpha1.LabelSession: session.Name}); err != nil {
 			t.Fatalf("list session messages: %v", err)
@@ -10406,6 +10423,12 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "echo output"}, nil
 		},
+		StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			return nil
+		},
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0, Stdout: "echo output"}, nil
+		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
 			if path == "/out/results.json" {
 				return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
@@ -10479,7 +10502,7 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	}
 
 	// Drive SessionReconciler to completion
-	reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 20)
+	reconcileSessionUntilTerminal(t, sessionReconciler, run.Namespace, sessionName, 40)
 
 	// Turn 3: RunReconciler stores agent.json (oversized, refused), runs verify command, writes results.json
 	res, err := reconciler.Reconcile(t.Context(), req)
