@@ -83,6 +83,22 @@ func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string
 	return fmt.Sprintf("runs/%s/prebuilds/%s/%s", trimmedCommit, trimmedPrebuildName, PrebuildMarkerFilename)
 }
 
+// TrajectoryRecordingTarget resolves the storage target or URI for a per-Run
+// recorded trajectory file (runs/<commit>/trajectories/<runName>.json).
+func TrajectoryRecordingTarget(sink ArtifactSink, commit, runName string) string {
+	trimmedCommit := strings.TrimSpace(commit)
+	trimmedRunName := strings.TrimSpace(runName)
+	if trimmedCommit == "" || trimmedRunName == "" {
+		return ""
+	}
+	if sink != nil {
+		if prefix := sink.ArtifactPrefix(trimmedCommit); prefix != "" {
+			return fmt.Sprintf("%strajectories/%s.json", prefix, trimmedRunName)
+		}
+	}
+	return fmt.Sprintf("runs/%s/trajectories/%s.json", trimmedCommit, trimmedRunName)
+}
+
 func storeWithTimeout[T any](ctx context.Context, op, target string, fn func() (T, error)) (T, error) {
 	type result struct {
 		val T
@@ -158,6 +174,22 @@ func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, comm
 	target := PrebuildMarkerTarget(sink, commit, prebuildName)
 	return storeWithTimeout(ctx, "store prebuild marker", target, func() (string, error) {
 		return storer.StorePrebuildMarker(ctx, commit, prebuildName, data)
+	})
+}
+
+// StoreTrajectoryRecordingWithTimeout executes StoreTrajectoryRecording concurrently if supported by sink,
+// returning immediately if ctx expires.
+func StoreTrajectoryRecordingWithTimeout(ctx context.Context, sink ArtifactSink, commit, runName string, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	storer, ok := sink.(TrajectoryRecordingStorer)
+	if !ok {
+		return "", fmt.Errorf("artifact sink %T does not support storing trajectory recordings", sink)
+	}
+	target := TrajectoryRecordingTarget(sink, commit, runName)
+	return storeWithTimeout(ctx, "store trajectory recording", target, func() (string, error) {
+		return storer.StoreTrajectoryRecording(ctx, commit, runName, data)
 	})
 }
 
