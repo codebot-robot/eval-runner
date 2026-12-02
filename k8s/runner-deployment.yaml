@@ -46,6 +46,12 @@ spec:
         - --namespace=eval-runner
         - --sandbox-namespace=eval-runner-sandbox
         - --health-probe-bind-address=:8081
+        - --replay-bind-address=:8085
+        ports:
+        - name: health
+          containerPort: 8081
+        - name: replay
+          containerPort: 8085
         env:
         - name: POD_NAME
           valueFrom:
@@ -123,3 +129,18 @@ spec:
               audience: "https://service-portal-controller"
               expirationSeconds: 3600
               path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eval-runner-controller-replay
+  namespace: eval-runner
+  labels:
+    app: eval-runner-controller
+spec:
+  selector:
+    app: eval-runner-controller
+  ports:
+  - name: replay
+    port: 8085
+    targetPort: 8085

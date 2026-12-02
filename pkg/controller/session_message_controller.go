@@ -38,6 +38,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -105,6 +106,15 @@ type SessionMessageReconciler struct {
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
+
+	// ArtifactSink is used to load Run manifests and recorded baseline trajectories for replay.
+	ArtifactSink        artifacts.ArtifactSink
+	ArtifactSinkTimeout time.Duration
+
+	// ReplayManager coordinates trajectory recording, replay serving, and metrics shared with RunReconciler.
+	// If nil, a default ReplayManager is lazily initialized when replay or recording is active.
+	ReplayManager   *ReplayManager
+	replayManagerMu sync.Mutex
 
 	MaxMessageBytes      int
 	ExecutionStepTimeout time.Duration
@@ -322,6 +332,18 @@ func (r *SessionMessageReconciler) reconcileUserMessage(
 	return ctrl.Result{}, err
 }
 
+func (r *SessionMessageReconciler) agentModelForAssistantTurn(
+	ctx context.Context,
+	session *v1alpha1.Session,
+	preceding []v1alpha1.SessionMessage,
+) (agent.Model, error) {
+	agentModel, err := r.agentModelForSession(session)
+	if err != nil {
+		return nil, newPermanentSessionError(err)
+	}
+	return r.wrapAgentModelWithReplay(ctx, session, countCompletedAssistantTurns(preceding), agentModel)
+}
+
 func (r *SessionMessageReconciler) reconcileAssistantMessage(
 	ctx context.Context,
 	session *v1alpha1.Session,
@@ -329,11 +351,6 @@ func (r *SessionMessageReconciler) reconcileAssistantMessage(
 ) (ctrl.Result, error) {
 	if r.isSessionDeadlineExceeded(session) {
 		return ctrl.Result{}, r.failMessage(ctx, message, sessionTimeoutMessage, r.now())
-	}
-
-	agentModel, err := r.agentModelForSession(session)
-	if err != nil {
-		return ctrl.Result{}, r.failMessage(ctx, message, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
 	}
 
 	messages, err := listSessionMessages(ctx, r.uncachedReader(), session.Namespace, session.Name)
@@ -347,6 +364,14 @@ func (r *SessionMessageReconciler) reconcileAssistantMessage(
 		}
 	}
 	history := buildAgentMessagesFromSessionMessages(preceding)
+
+	agentModel, err := r.agentModelForAssistantTurn(ctx, session, preceding)
+	if err != nil {
+		if !isPermanentSessionError(err) {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.failMessage(ctx, message, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
+	}
 
 	if message.Status.Phase != v1alpha1.SessionMessagePhaseRunning {
 		startedAt := metav1.NewTime(r.now())

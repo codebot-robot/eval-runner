@@ -300,6 +300,12 @@ type RunReconciler struct {
 	// If nil, a default tracker using r.now is lazily initialized.
 	ReadWrites *readwrites.Tracker
 
+	// ReplayManager coordinates trajectory recording, replay serving, and metrics
+	// across both the service-portal model backend and SessionReconciler agent.Model paths.
+	// If nil, a default ReplayManager is lazily initialized.
+	ReplayManager *ReplayManager
+
+	replayManagerMu sync.Mutex
 	readWritesMutex sync.Mutex
 
 	gcpTokenSourceMu     sync.Mutex
@@ -930,11 +936,18 @@ func (r *RunReconciler) getCachedManifest(key string) *v1alpha1.Manifest {
 
 func (r *RunReconciler) setCachedManifest(key string, m *v1alpha1.Manifest) {
 	r.manifestCacheLock.Lock()
-	defer r.manifestCacheLock.Unlock()
 	if r.manifestCache == nil {
 		r.manifestCache = make(map[string]*v1alpha1.Manifest)
 	}
 	r.manifestCache[key] = m
+	r.manifestCacheLock.Unlock()
+
+	r.replayManagerMu.Lock()
+	manager := r.ReplayManager
+	r.replayManagerMu.Unlock()
+	if manager != nil {
+		manager.SetRunManifest(key, m)
+	}
 }
 
 func (r *RunReconciler) evictCachedManifest(key string) {
@@ -1148,6 +1161,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		r.readWriteTracker().Forget(req.NamespacedName)
 		r.clearDiscoveryTracker(req.NamespacedName)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
+		r.cleanupRunReplay(&run)
 		if controllerutil.ContainsFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox) {
 			logger.Info("Run is being deleted; cleaning up sandboxes", "run", run.Name)
 			if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
@@ -1177,6 +1191,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	if isTerminal {
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
+		r.cleanupRunReplay(&run)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
 		}
@@ -2541,6 +2556,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 	if allFinished {
+		replayStatus := r.finalizeRunReplay(ctx, run)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete sandboxes on run completion", "run", run.Name)
@@ -2559,6 +2575,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					}
 				}
 				status.Summary = ComputeRunSummary(status.Tasks)
+				if replayStatus != nil {
+					status.Replay = replayStatus
+				}
 			})
 			return ctrl.Result{}, err
 		}
@@ -2575,6 +2594,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					}
 				}
 				status.Summary = ComputeRunSummary(status.Tasks)
+				if replayStatus != nil {
+					status.Replay = replayStatus
+				}
 			})
 			return ctrl.Result{}, err
 		}
@@ -2585,6 +2607,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			clearTaskSetPoolSandboxes(status)
 			status.Message = msg
 			status.Summary = ComputeRunSummary(status.Tasks)
+			if replayStatus != nil {
+				status.Replay = replayStatus
+			}
 		})
 		return ctrl.Result{}, err
 	}
@@ -4183,6 +4208,7 @@ func computeRunTotalCost(tasks []v1alpha1.TaskStatus) (float64, bool) {
 func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, run *v1alpha1.Run) {
 	logger := log.FromContext(ctx)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
+	r.cleanupRunReplay(run)
 	r.cancelSessionsForRun(ctx, run)
 	if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 		logger.Error(err, "failed to delete sandboxes on execution deadline", "run", run.Name)
@@ -6038,6 +6064,7 @@ func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox 
 	key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 	r.clearDiscoveryTracker(key)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
+	r.cleanupRunReplay(run)
 	boundedMessage := truncateMessage(message, r.maxMessageBytes())
 	err := r.updateRunStatus(ctx, key, func(status *v1alpha1.RunStatus, gen int64) {
 		status.Phase = v1alpha1.RunPhaseFailed
