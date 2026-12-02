@@ -663,6 +663,9 @@ const runDetailTemplate = `
         <h1 class="card-title">
           <span class="mono">{{ .Name }}</span>
           <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>
+          {{- if .Replay }}
+          <span class="chip neutral">Replay arm{{ if .Replay.Arm }} · {{ .Replay.Arm }}{{ end }}</span>
+          {{- end }}
         </h1>
         <div style="font-size:13px;color:var(--muted)"><a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></div>
       </div>
@@ -721,6 +724,27 @@ const runDetailTemplate = `
           </div>
         </div>
         {{ end }}
+
+        {{- if .Replay }}
+        <div class="meta-grid">
+          <div class="meta-tile">
+            <div class="label">Replay Model Calls</div>
+            <div class="value num">{{ if .Replay.CallsSummary }}{{ .Replay.CallsSummary }}{{ else }}—{{ end }}</div>
+          </div>
+          <div class="meta-tile">
+            <div class="label">Replay vs Live Tokens</div>
+            <div class="value num">{{ if .Replay.TokensSummary }}{{ .Replay.TokensSummary }}{{ else }}—{{ end }}</div>
+          </div>
+          <div class="meta-tile">
+            <div class="label">First Miss Cause</div>
+            <div class="value mono" style="font-size:12px">{{ if .Replay.FirstMissReason }}{{ .Replay.FirstMissReason }}{{ if .Replay.FirstMissSummary }}: {{ .Replay.FirstMissSummary }}{{ end }}{{ else }}none{{ end }}</div>
+          </div>
+          <div class="meta-tile">
+            <div class="label">Verdict vs Live Runs (Same Commit)</div>
+            <div class="value">{{ if .Replay.LiveVerdict }}<span class="chip {{ .Replay.LiveVerdictChip }}">{{ .Replay.LiveVerdict }}</span>{{ if .Replay.LiveComparisonMsg }} <span style="font-size:12px;color:var(--muted)">{{ .Replay.LiveComparisonMsg }}</span>{{ end }}{{ else }}—{{ end }}</div>
+          </div>
+        </div>
+        {{- end }}
 
         {{ if .Message }}
         <div class="msg-alert"><b>Message:</b> {{ .Message }}</div>

@@ -9116,3 +9116,116 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		t.Errorf("expected no trend indicator when there is no prior completed run, got:\n%s", previousBody)
 	}
 }
+
+func TestServer_ReplayArmMetricsAndSeriesExclusion(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC()
+	rateLive := 1.0
+	rateReplay := 0.0
+	delta := -1.0
+
+	liveBase := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-abc1234",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				consumer.LabelRepo:       "gke-labs_eval-runner",
+				consumer.LabelTargetRepo: "gke-labs_eval-runner",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    "abc1234",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "abc1234"},
+			Model: "google/gemini-2.5-flash",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "docs/readme", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 8, SuccessRate: &rateLive},
+			},
+		},
+	}
+
+	replayRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-abc1234-replay-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(time.Minute)),
+			Labels: map[string]string{
+				consumer.LabelRepo:              "gke-labs_eval-runner",
+				consumer.LabelTargetRepo:        "gke-labs_eval-runner",
+				consumer.LabelBranch:            "main",
+				consumer.LabelHeadSHA:           "abc1234",
+				configkeys.LabelReplay:          configkeys.LabelReplayValueTrue,
+				configkeys.LabelReplayArm:       configkeys.ReplayArmBaseTopUp,
+				configkeys.LabelReplaySourceRun: "base-abc1234",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "abc1234"},
+			Model: "google/gemini-2.5-flash",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "docs/readme", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 0, SuccessRate: &rateReplay},
+			},
+			Replay: &v1alpha1.RunReplayStatus{
+				Mode:               "replay",
+				Arm:                configkeys.ReplayArmBaseTopUp,
+				TotalRequests:      10,
+				Hits:               8,
+				Misses:             2,
+				ReplayInputTokens:  4000,
+				ReplayOutputTokens: 1000,
+				LiveInputTokens:    800,
+				LiveOutputTokens:   200,
+				FirstMissReason:    "not_found",
+				FirstMissSummary:   "first diff at messages[1].content",
+				LiveComparison: &v1alpha1.RunReplayLiveComparison{
+					Verdict:           v1alpha1.ReplayVerdictDiverged,
+					LiveRuns:          []string{"base-abc1234"},
+					ReplaySuccessRate: &rateReplay,
+					ReplaySamples:     8,
+					LiveSuccessRate:   &rateLive,
+					LiveSamples:       8,
+					Delta:             &delta,
+					Message:           "replay 0.0% (n=8) vs live 100.0% (n=8, 1 run(s)): delta -100.0%",
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(liveBase, replayRun).
+		Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	// 1. Replay run detail page displays replay arm metrics, first miss cause, and live comparison verdict.
+	reqDetail := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/base-abc1234-replay-1", nil)
+	wDetail := httptest.NewRecorder()
+	server.ServeHTTP(wDetail, reqDetail)
+	if wDetail.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for replay run detail, got %d: %s", wDetail.Code, wDetail.Body.String())
+	}
+	detailBody := html.UnescapeString(wDetail.Body.String())
+	for _, want := range []string{
+		"Replay arm · base-topup",
+		"8 replay / 2 live (10 total)",
+		"not_found: first diff at messages[1].content",
+		"DIVERGED",
+		"replay 0.0% (n=8) vs live 100.0%",
+	} {
+		if !strings.Contains(detailBody, want) {
+			t.Errorf("expected replay run detail to contain %q, got:\n%s", want, detailBody)
+		}
+	}
+
+	// 2. Series detail excludes marked replay Runs (must not list base-abc1234-replay-1 or dilute 100% score).
+	series := collectSeries([]v1alpha1.Run{*liveBase, *replayRun}, RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}, "main", "")
+	if len(series) != 1 || series[0].run.Name != "base-abc1234" {
+		t.Fatalf("expected collectSeries to exclude marked replay Run, got %d runs", len(series))
+	}
+}

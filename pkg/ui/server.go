@@ -680,6 +680,9 @@ func collectSeries(runs []v1alpha1.Run, ref RepoRef, branch, cohort string) []se
 	var matched []seriesRun
 	for i := range runs {
 		run := &runs[i]
+		if pooling.IsReplayRun(run) {
+			continue
+		}
 		if run.Status.Phase != v1alpha1.RunPhaseCompleted && run.Status.Phase != v1alpha1.RunPhaseFailed {
 			continue
 		}
@@ -1601,6 +1604,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		TotalCost:        totalCostFormatted,
 		TokensSummary:    totalTokensFormatted,
 		LatencySummary:   latencySummaryFormatted,
+		Replay:           BuildRunReplayView(run),
 		TasksSummary:     tasksSummary,
 		TasksCompleted:   tasksCompleted,
 		TasksFailed:      tasksFailed,
@@ -2779,6 +2783,9 @@ func (s *Server) handleSeriesList(w http.ResponseWriter, r *http.Request) {
 
 	for i := range runList.Items {
 		run := &runList.Items[i]
+		if pooling.IsReplayRun(run) {
+			continue
+		}
 		if !strings.HasPrefix(run.Name, "base-") {
 			continue
 		}
@@ -3000,6 +3007,9 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 
 	for i := range runList.Items {
 		run := &runList.Items[i]
+		if pooling.IsReplayRun(run) {
+			continue
+		}
 		if !strings.HasPrefix(run.Name, "base-") {
 			continue
 		}

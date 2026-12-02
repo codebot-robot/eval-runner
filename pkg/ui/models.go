@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -243,6 +244,63 @@ const (
 	MetricFilterCost    MetricFilter = "cost"
 )
 
+// RunReplayView formats trajectory replay measurement metrics for a marked replay Run.
+type RunReplayView struct {
+	Arm               string
+	CallsSummary      string
+	TokensSummary     string
+	FirstMissReason   string
+	FirstMissSummary  string
+	LiveVerdict       string
+	LiveVerdictChip   string
+	LiveComparisonMsg string
+	LiveRuns          []string
+}
+
+// BuildRunReplayView builds a RunReplayView for a marked replay Run (returns nil for live Runs).
+func BuildRunReplayView(run *v1alpha1.Run) *RunReplayView {
+	if run == nil || !pooling.IsReplayRun(run) {
+		return nil
+	}
+	v := &RunReplayView{}
+	if run.Labels != nil {
+		v.Arm = run.Labels["evalrunner.gke-labs.dev/replay-arm"]
+	}
+	if run.Status.Replay != nil {
+		rp := run.Status.Replay
+		if rp.Arm != "" {
+			v.Arm = rp.Arm
+		}
+		v.CallsSummary = fmt.Sprintf("%d replay / %d live (%d total)", rp.Hits, rp.Misses, rp.TotalRequests)
+		replayTokens := rp.ReplayInputTokens + rp.ReplayOutputTokens
+		liveTokens := rp.LiveInputTokens + rp.LiveOutputTokens
+		v.TokensSummary = fmt.Sprintf("%s replay (%s in / %s out) · %s live (%s in / %s out)",
+			FormatTokens(int(replayTokens)),
+			FormatTokens(int(rp.ReplayInputTokens)),
+			FormatTokens(int(rp.ReplayOutputTokens)),
+			FormatTokens(int(liveTokens)),
+			FormatTokens(int(rp.LiveInputTokens)),
+			FormatTokens(int(rp.LiveOutputTokens)),
+		)
+		v.FirstMissReason = rp.FirstMissReason
+		v.FirstMissSummary = rp.FirstMissSummary
+		if rp.LiveComparison != nil {
+			v.LiveVerdict = rp.LiveComparison.Verdict
+			switch rp.LiveComparison.Verdict {
+			case v1alpha1.ReplayVerdictMatch:
+				v.LiveVerdictChip = "good"
+			case v1alpha1.ReplayVerdictDiverged:
+				v.LiveVerdictChip = "bad"
+			default:
+				v.LiveVerdictChip = "neutral"
+			}
+			v.LiveComparisonMsg = rp.LiveComparison.Message
+			v.LiveRuns = rp.LiveComparison.LiveRuns
+		}
+	}
+	return v
+}
+
 // RunDetailView is the view model for the /runs/<ns>/<name> detail page.
 type RunDetailView struct {
 	ActiveTab       NavTab
@@ -265,6 +323,7 @@ type RunDetailView struct {
 	TotalCost       string
 	LatencySummary  string
 	TokensSummary   string
+	Replay          *RunReplayView
 
 	// Summary
 	TasksSummary     string
@@ -2297,6 +2356,9 @@ func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 	var priorRuns []*v1alpha1.Run
 	for i := range allRuns {
 		candidateRun := &allRuns[i]
+		if pooling.IsReplayRun(candidateRun) {
+			continue
+		}
 		if candidateRun.Name == currentRun.Name && candidateRun.Namespace == currentRun.Namespace {
 			continue
 		}
