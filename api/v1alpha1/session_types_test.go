@@ -98,6 +98,7 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 		t.Errorf("DeepCopy mutated original Tokens")
 	}
 
+	nowMicro := metav1.NewMicroTime(now.Time)
 	message := &SessionMessage{
 		ObjectMeta: metav1.ObjectMeta{Name: "session-1-0001", Namespace: "eval-runner"},
 		Spec: SessionMessageSpec{
@@ -109,18 +110,32 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 			ToolResults: []SessionToolResult{{ID: "1", Output: "hi", ExitCode: 0}},
 		},
 		Status: SessionMessageStatus{
-			Phase:  SessionMessagePhaseCompleted,
+			Phase:  SessionMessagePhaseRunning,
 			Tokens: &TaskTokens{Input: 10, Output: 5, Total: 15},
+			ActiveToolExecution: &SessionToolExecution{
+				CallIndex:   0,
+				ExecutionID: "session-1-0002-t00",
+				StartedAt:   &nowMicro,
+			},
 		},
 	}
 
 	copiedMessage := message.DeepCopy()
 	copiedMessage.Spec.ToolCalls[0].Command = "mutated"
 	copiedMessage.Status.Tokens.Output = 42
+	copiedMessage.Status.ActiveToolExecution.ExecutionID = "mutated-exec"
+	later := metav1.NewMicroTime(now.Add(time.Minute))
+	*copiedMessage.Status.ActiveToolExecution.StartedAt = later
 	if message.Spec.ToolCalls[0].Command != "echo hi" {
 		t.Errorf("DeepCopy mutated original ToolCalls")
 	}
 	if message.Status.Tokens.Output != 5 {
 		t.Errorf("DeepCopy mutated original Status.Tokens")
+	}
+	if message.Status.ActiveToolExecution.ExecutionID != "session-1-0002-t00" {
+		t.Errorf("DeepCopy mutated original ActiveToolExecution.ExecutionID")
+	}
+	if !message.Status.ActiveToolExecution.StartedAt.Equal(&nowMicro) {
+		t.Errorf("DeepCopy mutated original ActiveToolExecution.StartedAt")
 	}
 }
