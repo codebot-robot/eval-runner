@@ -91,6 +91,8 @@ const (
 	ConfigMapKeyServicePortalAllowedHTTPHosts = "servicePortalAllowedHTTPHosts"
 	// ConfigMapKeyServicePortalModelBaseURL is the ConfigMap key for an optional custom model API base URL routed through the service portal.
 	ConfigMapKeyServicePortalModelBaseURL = "servicePortalModelBaseURL"
+	// ConfigMapKeyServicePortalModelReplayBackendURL is the ConfigMap key for the optional model replay service portal backend URL.
+	ConfigMapKeyServicePortalModelReplayBackendURL = "servicePortalModelReplayBackendURL"
 	// ConfigMapKeyGoProxyServicePortalEnabled is the ConfigMap key enabling forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	ConfigMapKeyGoProxyServicePortalEnabled = "goproxyServicePortalEnabled"
 	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for task sandboxes.
@@ -161,4 +163,8 @@ const (
 const (
 	// LabelBranch tracks the branch name on created baseline Runs and Comparisons.
 	LabelBranch = "evalrunner.gke-labs.dev/branch"
+	// LabelReplay marks a Run that executes in trajectory replay mode rather than live mode.
+	LabelReplay = "evalrunner.gke-labs.dev/replay"
+	// LabelReplayValueTrue is the label value marking a replay Run.
+	LabelReplayValueTrue = "true"
 )

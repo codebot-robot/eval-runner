@@ -26,6 +26,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/affinity"
+	"github.com/gke-labs/eval-runner/pkg/replay"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -151,6 +152,10 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 	}
 
 	if err := validateManifestPrebuilds(m.Prebuilds); err != nil {
+		return err
+	}
+
+	if err := ValidateManifestReplay(m.Replay); err != nil {
 		return err
 	}
 
@@ -555,5 +560,31 @@ func ValidateTaskAgent(task v1alpha1.ManifestTask) error {
 		}
 	}
 
+	return nil
+}
+
+// ValidateManifestReplay validates optional suite-configured trajectory replay normalizer rules.
+func ValidateManifestReplay(replayConfig *v1alpha1.ManifestReplay) error {
+	if replayConfig == nil {
+		return nil
+	}
+	customRules := make([]replay.Rule, 0, len(replayConfig.Rules))
+	for _, rule := range replayConfig.Rules {
+		customRules = append(customRules, replay.Rule{
+			Name:                          rule.Name,
+			Pattern:                       rule.Pattern,
+			CaptureGroup:                  rule.CaptureGroup,
+			RequireAlphanumericBoundaries: rule.RequireAlphanumericBoundaries,
+		})
+	}
+	var err error
+	if replayConfig.DisableDefaultRules {
+		_, err = replay.NewNormalizer(replay.WithRules(customRules...))
+	} else {
+		_, err = replay.DefaultNormalizer(customRules...)
+	}
+	if err != nil {
+		return fmt.Errorf("manifest replay configuration invalid: %w", err)
+	}
 	return nil
 }

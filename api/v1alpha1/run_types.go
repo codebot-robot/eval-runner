@@ -716,6 +716,38 @@ const (
 	MaxTaskMemoryLimit = "64Gi"
 )
 
+// ManifestReplayRule defines an optional suite-specific regular expression normalization rule
+// for trajectory replay.
+type ManifestReplayRule struct {
+	// Name is the placeholder prefix for values matched by this rule (for example, "cluster_id").
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// Pattern is the Go regular expression matching the volatile identifier.
+	// +kubebuilder:validation:Required
+	Pattern string `json:"pattern"`
+
+	// CaptureGroup selects which regex submatch to replace with a placeholder (0 replaces the whole match).
+	// +optional
+	CaptureGroup int `json:"captureGroup,omitempty"`
+
+	// RequireAlphanumericBoundaries restricts matches so they do not start or end inside an ASCII alphanumeric token.
+	// +optional
+	RequireAlphanumericBoundaries bool `json:"requireAlphanumericBoundaries,omitempty"`
+}
+
+// ManifestReplay configures optional suite-level trajectory replay normalization rules.
+type ManifestReplay struct {
+	// DisableDefaultRules disables the built-in default rules (UUIDs and long hex IDs) when true.
+	// +optional
+	DisableDefaultRules bool `json:"disableDefaultRules,omitempty"`
+
+	// Rules lists optional suite-specific normalization rules applied before any enabled default rules
+	// so compound identifiers containing a UUID or long hex ID take precedence.
+	// +optional
+	Rules []ManifestReplayRule `json:"rules,omitempty"`
+}
+
 // Manifest is the parsed output of .evals/list.
 type Manifest struct {
 	// Images lists the images declared by the repository.
@@ -733,6 +765,10 @@ type Manifest struct {
 	// and optional setup/reset commands.
 	// +optional
 	TaskSets []ManifestTaskSet `json:"taskSets,omitempty"`
+
+	// Replay configures optional suite-specific trajectory replay normalization rules.
+	// +optional
+	Replay *ManifestReplay `json:"replay,omitempty"`
 }
 
 // RunDiscoveryStatus records pointers, counts, and checksum from eval discovery.
@@ -853,6 +889,61 @@ type RunStatus struct {
 	// Reporting records the status of GitHub check run reporting.
 	// +optional
 	Reporting *RunReportingStatus `json:"reporting,omitempty"`
+
+	// Replay records trajectory recording or replay execution metrics and artifact location for this Run.
+	// +optional
+	Replay *RunReplayStatus `json:"replay,omitempty"`
+}
+
+// RunReplayStatus records trajectory recording or replay execution metrics for a Run.
+type RunReplayStatus struct {
+	// Mode is the effective replay mode used for this Run ("record" or "replay").
+	// +optional
+	Mode string `json:"mode,omitempty"`
+
+	// RecordingPath is the artifact store URI or path where a live baseline Run persisted its recorded trajectories.
+	// +optional
+	RecordingPath string `json:"recordingPath,omitempty"`
+
+	// TotalRequests is the total number of model requests observed for this Run.
+	// +optional
+	TotalRequests int64 `json:"totalRequests,omitempty"`
+
+	// Hits is the number of model requests served from recorded trajectories.
+	// +optional
+	Hits int64 `json:"hits,omitempty"`
+
+	// Misses is the number of model requests that missed the replay store and fell through to the live model.
+	// +optional
+	Misses int64 `json:"misses,omitempty"`
+
+	// Recorded is the number of valid model responses recorded in record mode.
+	// +optional
+	Recorded int64 `json:"recorded,omitempty"`
+
+	// ReplayInputTokens is the input tokens served from recorded trajectories.
+	// +optional
+	ReplayInputTokens int64 `json:"replayInputTokens,omitempty"`
+
+	// ReplayOutputTokens is the output tokens served from recorded trajectories.
+	// +optional
+	ReplayOutputTokens int64 `json:"replayOutputTokens,omitempty"`
+
+	// LiveInputTokens is the input tokens served by the live model.
+	// +optional
+	LiveInputTokens int64 `json:"liveInputTokens,omitempty"`
+
+	// LiveOutputTokens is the output tokens served by the live model.
+	// +optional
+	LiveOutputTokens int64 `json:"liveOutputTokens,omitempty"`
+
+	// FirstMissReason describes why the first replay lookup missed (for example "not_found" or "unbound_placeholder").
+	// +optional
+	FirstMissReason string `json:"firstMissReason,omitempty"`
+
+	// FirstMissSummary is a bounded summary of the first replay miss and its closest recorded request.
+	// +optional
+	FirstMissSummary string `json:"firstMissSummary,omitempty"`
 }
 
 // RunReportingStatus records the status of external reporting (e.g. GitHub check runs).
