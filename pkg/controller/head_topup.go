@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
@@ -32,6 +33,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// DefaultReplayTopUpInterval is the periodic tick interval used when ReplayBaseTopUpsPerCommit
+// is enabled while live HeadTopUpInterval is disabled (0).
+const DefaultReplayTopUpInterval = 5 * time.Minute
+
+func effectiveTopUpInterval(cfg ClusterConfig) time.Duration {
+	if cfg.HeadTopUpInterval > 0 {
+		return cfg.HeadTopUpInterval
+	}
+	if cfg.ReplayBaseTopUpsPerCommit > 0 {
+		return DefaultReplayTopUpInterval
+	}
+	return 0
+}
 
 // HeadTopUpRunnerOptions configures a HeadTopUpRunner.
 type HeadTopUpRunnerOptions struct {
@@ -67,10 +82,10 @@ func NewHeadTopUpRunner(opts HeadTopUpRunnerOptions) *HeadTopUpRunner {
 }
 
 // UpdateConfig updates the active configuration for the runner.
-// Rearms the ticker only if HeadTopUpInterval actually changed.
+// Rearms the ticker only if the effective top-up interval actually changed.
 func (r *HeadTopUpRunner) UpdateConfig(cfg ClusterConfig) {
 	r.mu.Lock()
-	intervalChanged := r.cfg.HeadTopUpInterval != cfg.HeadTopUpInterval
+	intervalChanged := effectiveTopUpInterval(r.cfg) != effectiveTopUpInterval(cfg)
 	r.cfg = cfg
 	r.mu.Unlock()
 
@@ -94,7 +109,7 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 	}()
 
 	r.mu.RLock()
-	interval := r.cfg.HeadTopUpInterval
+	interval := effectiveTopUpInterval(r.cfg)
 	r.mu.RUnlock()
 
 	var initialTimer *time.Timer
@@ -119,7 +134,7 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 			return nil
 		case <-r.rearmCh:
 			r.mu.RLock()
-			newInterval := r.cfg.HeadTopUpInterval
+			newInterval := effectiveTopUpInterval(r.cfg)
 			r.mu.RUnlock()
 
 			if ticker != nil {
@@ -142,7 +157,7 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 				r.logger.V(1).Info("head top-up check encountered error", "error", err)
 			}
 			r.mu.RLock()
-			currInterval := r.cfg.HeadTopUpInterval
+			currInterval := effectiveTopUpInterval(r.cfg)
 			r.mu.RUnlock()
 			if currInterval > 0 && ticker == nil {
 				ticker = time.NewTicker(currInterval)
@@ -162,14 +177,15 @@ type repoBranchTarget struct {
 	branch     string
 }
 
-// RunTopUpPass evaluates all tracked branch heads and spawns top-up runs where needed.
-// Returns the list of created top-up Runs.
+// RunTopUpPass evaluates all tracked branch heads and spawns live top-up runs
+// (when HeadTopUpInterval > 0) and extra non-gating replay base-* top-up runs
+// (when ReplayBaseTopUpsPerCommit > 0). Returns the list of created Runs.
 func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, error) {
 	r.mu.RLock()
 	cfg := r.cfg
 	r.mu.RUnlock()
 
-	if cfg.HeadTopUpInterval <= 0 {
+	if cfg.HeadTopUpInterval <= 0 && cfg.ReplayBaseTopUpsPerCommit <= 0 {
 		return nil, nil
 	}
 
@@ -216,6 +232,21 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 		}
 
 		commitRuns := runsBySHA[headCommit]
+
+		if cfg.ReplayBaseTopUpsPerCommit > 0 {
+			replayRun, err := r.maybeScheduleReplayBaseTopUp(ctx, cfg, target, headCommit, commitRuns, allRuns, existingRunNames)
+			if err != nil {
+				return created, err
+			}
+			if replayRun != nil {
+				existingRunNames[replayRun.Name] = true
+				created = append(created, replayRun)
+			}
+		}
+
+		if cfg.HeadTopUpInterval <= 0 {
+			continue
+		}
 
 		// Condition 5: Do not run while a Run at that commit is still Pending/Discovering/Running.
 		if hasInFlightRun(commitRuns) {
@@ -408,10 +439,10 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 		return targets
 	}
 
-	// If no repositories are explicitly configured, discover targets from cluster base-* runs
+	// If no repositories are explicitly configured, discover targets from live cluster base-* runs.
 	seen := make(map[string]bool)
 	for _, run := range runs {
-		if !strings.HasPrefix(run.Name, "base-") || run.Labels == nil {
+		if !strings.HasPrefix(run.Name, "base-") || run.Labels == nil || IsReplayRun(run) {
 			continue
 		}
 		tRepo := run.Labels[consumer.LabelTargetRepo]
@@ -436,9 +467,20 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 }
 
 func (r *HeadTopUpRunner) filterRunsForTarget(runs []*v1alpha1.Run, target repoBranchTarget) []*v1alpha1.Run {
+	return r.filterTargetBaseRuns(runs, target, false)
+}
+
+func (r *HeadTopUpRunner) filterReplayRunsForTarget(runs []*v1alpha1.Run, target repoBranchTarget) []*v1alpha1.Run {
+	return r.filterTargetBaseRuns(runs, target, true)
+}
+
+func (r *HeadTopUpRunner) filterTargetBaseRuns(runs []*v1alpha1.Run, target repoBranchTarget, wantReplay bool) []*v1alpha1.Run {
 	var matched []*v1alpha1.Run
 	for _, run := range runs {
 		if !strings.HasPrefix(run.Name, "base-") || run.Labels == nil {
+			continue
+		}
+		if IsReplayRun(run) != wantReplay {
 			continue
 		}
 
@@ -463,6 +505,143 @@ func (r *HeadTopUpRunner) filterRunsForTarget(runs []*v1alpha1.Run, target repoB
 		matched = append(matched, run)
 	}
 	return matched
+}
+
+// maybeScheduleReplayBaseTopUp creates one marked non-gating replay base-* Run at headCommit
+// once a completed live baseline Run on headCommit has recorded trajectories, up to
+// cfg.ReplayBaseTopUpsPerCommit total replay Runs per commit.
+func (r *HeadTopUpRunner) maybeScheduleReplayBaseTopUp(
+	ctx context.Context,
+	cfg ClusterConfig,
+	target repoBranchTarget,
+	headCommit string,
+	liveCommitRuns []*v1alpha1.Run,
+	allRuns []*v1alpha1.Run,
+	existingRunNames map[string]bool,
+) (*v1alpha1.Run, error) {
+	if cfg.ReplayBaseTopUpsPerCommit <= 0 || headCommit == "" {
+		return nil, nil
+	}
+
+	var recordedLiveRuns []*v1alpha1.Run
+	for _, run := range liveCommitRuns {
+		if run == nil || IsReplayRun(run) {
+			continue
+		}
+		if run.Status.Phase != v1alpha1.RunPhaseCompleted {
+			continue
+		}
+		if run.Status.Replay == nil || strings.TrimSpace(run.Status.Replay.RecordingPath) == "" {
+			continue
+		}
+		recordedLiveRuns = append(recordedLiveRuns, run)
+	}
+	if len(recordedLiveRuns) == 0 {
+		return nil, nil
+	}
+	sort.Slice(recordedLiveRuns, func(i, j int) bool {
+		idxI := runTopUpIndex(recordedLiveRuns[i])
+		idxJ := runTopUpIndex(recordedLiveRuns[j])
+		if idxI != idxJ {
+			return idxI < idxJ
+		}
+		if !recordedLiveRuns[i].CreationTimestamp.Equal(&recordedLiveRuns[j].CreationTimestamp) {
+			return recordedLiveRuns[i].CreationTimestamp.Before(&recordedLiveRuns[j].CreationTimestamp)
+		}
+		return recordedLiveRuns[i].Name < recordedLiveRuns[j].Name
+	})
+
+	targetReplayRuns := r.filterReplayRunsForTarget(allRuns, target)
+	var commitReplayRuns []*v1alpha1.Run
+	for _, run := range targetReplayRuns {
+		if strings.EqualFold(pooling.RunCommitSHA(run), headCommit) {
+			commitReplayRuns = append(commitReplayRuns, run)
+		}
+	}
+	if hasInFlightRun(commitReplayRuns) {
+		r.logger.V(1).Info("skipping replay base top-up: replay run already in-flight at commit",
+			"commit", headCommit, "branch", target.branch)
+		return nil, nil
+	}
+	if len(commitReplayRuns) >= cfg.ReplayBaseTopUpsPerCommit {
+		return nil, nil
+	}
+
+	sourceRun := recordedLiveRuns[len(commitReplayRuns)%len(recordedLiveRuns)]
+	seedRun := findSeedRun(liveCommitRuns)
+	if seedRun == nil {
+		seedRun = sourceRun
+	}
+	nextReplayIndex, replayRunName := findNextReplayRunName(seedRun, existingRunNames)
+
+	labels := make(map[string]string)
+	for _, k := range []string{consumer.LabelRepo, consumer.LabelTargetRepo, consumer.LabelHeadSHA, consumer.LabelBranch} {
+		if v := sourceRun.Labels[k]; v != "" {
+			labels[k] = v
+		}
+	}
+	if labels[consumer.LabelHeadSHA] == "" {
+		labels[consumer.LabelHeadSHA] = headCommit
+	}
+	labels[configkeys.LabelReplay] = configkeys.LabelReplayValueTrue
+	labels[configkeys.LabelReplayArm] = configkeys.ReplayArmBaseTopUp
+	labels[configkeys.LabelReplaySourceRun] = sourceRun.Name
+
+	annotations := make(map[string]string)
+	if ct := sourceRun.Annotations[consumer.AnnotationCommitTime]; ct != "" {
+		annotations[consumer.AnnotationCommitTime] = ct
+	}
+	if len(annotations) == 0 {
+		annotations = nil
+	}
+
+	specCopy := sourceRun.Spec.DeepCopy()
+	if specCopy.Model == "" {
+		specCopy.Model = cfg.Model.DefaultModel
+	}
+	if specCopy.Cohort == "" {
+		specCopy.Cohort = cfg.DefaultCohort
+	}
+	if specCopy.Cohort == "" {
+		specCopy.Cohort = "default"
+	}
+
+	newRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        replayRunName,
+			Namespace:   r.namespace,
+			Labels:      labels,
+			Annotations: annotations,
+		},
+		Spec: *specCopy,
+	}
+
+	if err := r.client.Create(ctx, newRun); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to create replay base top-up run %s: %w", replayRunName, err)
+	}
+
+	r.logger.Info("created non-gating replay base top-up run",
+		"name", replayRunName,
+		"sourceRun", sourceRun.Name,
+		"commit", headCommit,
+		"branch", target.branch,
+		"replayTopUp", nextReplayIndex,
+		"arm", configkeys.ReplayArmBaseTopUp,
+	)
+	return newRun, nil
+}
+
+func findNextReplayRunName(seedRun *v1alpha1.Run, existing map[string]bool) (int, string) {
+	baseName := seedRun.Name
+	for n := 1; ; n++ {
+		candidate := boundedReplayRunName(baseName, fmt.Sprintf("-replay-%d", n))
+		if !existing[candidate] {
+			return n, candidate
+		}
+	}
 }
 
 func runMatchesBranch(run *v1alpha1.Run, branch string) bool {

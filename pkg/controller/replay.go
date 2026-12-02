@@ -28,6 +28,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/replay"
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -44,10 +45,7 @@ const (
 
 // IsReplayRun reports whether run is explicitly marked as a trajectory replay Run.
 func IsReplayRun(run *v1alpha1.Run) bool {
-	if run == nil || run.Labels == nil {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(run.Labels[configkeys.LabelReplay]), configkeys.LabelReplayValueTrue)
+	return pooling.IsReplayRun(run)
 }
 
 // IsLiveBaselineRun reports whether run is a live (non-replay) baseline Run eligible to record trajectories.
@@ -721,19 +719,30 @@ func loadReplayRecordings(
 }
 
 // finalizeRunReplay persists any recorded trajectories for a live baseline Run to ArtifactSink
-// without changing the Run's outcome, snapshots per-Run replay status, and releases session state.
-func (r *RunReconciler) finalizeRunReplay(ctx context.Context, run *v1alpha1.Run) *v1alpha1.RunReplayStatus {
+// without changing the Run's outcome, snapshots per-Run replay status (including live comparison
+// verdict for marked replay Runs), and releases session state.
+func (r *RunReconciler) finalizeRunReplay(ctx context.Context, run *v1alpha1.Run, finalPhase v1alpha1.RunPhase) *v1alpha1.RunReplayStatus {
+	if run == nil {
+		return nil
+	}
+	logger := log.FromContext(ctx)
+
 	r.replayManagerMu.Lock()
 	manager := r.ReplayManager
 	r.replayManagerMu.Unlock()
-	if manager == nil || run == nil {
+	if manager == nil {
 		if IsReplayRun(run) {
-			return &v1alpha1.RunReplayStatus{Mode: string(replay.ModeReplay)}
+			status := &v1alpha1.RunReplayStatus{
+				Mode:           string(replay.ModeReplay),
+				Arm:            strings.TrimSpace(run.Labels[configkeys.LabelReplayArm]),
+				LiveComparison: r.buildReplayLiveComparison(ctx, run, finalPhase),
+			}
+			logReplayMeasurementSummary(logger, run, status)
+			return status
 		}
 		return nil
 	}
 
-	logger := log.FromContext(ctx)
 	var recordingPath string
 
 	// Only live baseline Runs persist recordings; marked replay Runs never record.
@@ -760,6 +769,14 @@ func (r *RunReconciler) finalizeRunReplay(ctx context.Context, run *v1alpha1.Run
 
 	replayStatus := manager.BuildRunReplayStatus(run, recordingPath)
 	manager.CleanupRun(run)
+	if IsReplayRun(run) {
+		if replayStatus == nil {
+			replayStatus = &v1alpha1.RunReplayStatus{Mode: string(replay.ModeReplay)}
+		}
+		replayStatus.Arm = strings.TrimSpace(run.Labels[configkeys.LabelReplayArm])
+		replayStatus.LiveComparison = r.buildReplayLiveComparison(ctx, run, finalPhase)
+		logReplayMeasurementSummary(logger, run, replayStatus)
+	}
 	return replayStatus
 }
 

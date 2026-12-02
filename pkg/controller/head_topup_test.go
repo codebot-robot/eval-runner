@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
@@ -751,5 +752,163 @@ func TestHeadTopUp_StartAndRearm(t *testing.T) {
 		}
 	case <-time.After(500 * time.Millisecond):
 		t.Errorf("Start did not exit within 500ms after context cancellation")
+	}
+}
+
+func TestHeadTopUp_ExcludesReplayRunsFromLivePooling(t *testing.T) {
+	s := setupScheme(t)
+	now := time.Now()
+	repo := "gke-labs/eval-runner"
+	branch := "main"
+	commit := "a1b2c3d"
+
+	// Live seed run with 8 samples (still needs live top-up because CI half-width > 0.05).
+	liveSeed := makeBaseRun("base-a1b2c3d", repo, branch, commit, now, "",
+		v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.TaskStatus{
+			{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4},
+		},
+		&v1alpha1.SampleRange{Start: 1, End: 8})
+
+	// Completed replay run with 56 samples (would hit sample cap 64 if mistakenly pooled)
+	// AND an in-flight replay run (would block live top-up if mistakenly treated as live).
+	replayCompleted := makeBaseRun("base-a1b2c3d-replay-1", repo, branch, commit, now.Add(time.Minute), "",
+		v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.TaskStatus{
+			{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 56, Successes: 56},
+		},
+		&v1alpha1.SampleRange{Start: 1, End: 8})
+	replayCompleted.Labels[configkeys.LabelReplay] = configkeys.LabelReplayValueTrue
+	replayCompleted.Labels[configkeys.LabelReplayArm] = configkeys.ReplayArmBaseTopUp
+
+	replayRunning := makeBaseRun("base-a1b2c3d-replay-2", repo, branch, commit, now.Add(2*time.Minute), "",
+		v1alpha1.RunPhaseRunning, nil, &v1alpha1.SampleRange{Start: 1, End: 8})
+	replayRunning.Labels[configkeys.LabelReplay] = configkeys.LabelReplayValueTrue
+	replayRunning.Labels[configkeys.LabelReplayArm] = configkeys.ReplayArmBaseTopUp
+
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(liveSeed, replayCompleted, replayRunning).Build()
+	cfg := DefaultClusterConfig()
+	cfg.HeadTopUpInterval = 6 * time.Hour
+	cfg.DefaultBatchSize = 8
+	cfg.HeadTargetCIHalfWidth = 0.05
+	cfg.HeadMaxSamplesPerTask = 64
+
+	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+		Client:    fakeClient,
+		Namespace: "eval-runner",
+		Logger:    logr.Discard(),
+		Config:    cfg,
+	})
+
+	created, err := runner.RunTopUpPass(t.Context())
+	if err != nil {
+		t.Fatalf("RunTopUpPass error: %v", err)
+	}
+	if len(created) != 1 {
+		t.Fatalf("expected 1 live top-up created despite completed+running replay runs, got %d", len(created))
+	}
+	if created[0].Name != "base-a1b2c3d-2" {
+		t.Fatalf("expected live top-up base-a1b2c3d-2, got %s", created[0].Name)
+	}
+	if IsReplayRun(created[0]) {
+		t.Fatalf("live top-up run must not carry replay marker")
+	}
+}
+
+func TestHeadTopUp_SchedulesMarkedReplayBaseTopUps(t *testing.T) {
+	s := setupScheme(t)
+	now := time.Now()
+	repo := "gke-labs/eval-runner"
+	branch := "main"
+	commit := "9988776"
+
+	// Completed live baseline Run with recorded trajectories and already-converged CI
+	// (confirming replay base top-up schedules even when live top-up is disabled or converged).
+	liveSeed := makeBaseRun("base-9988776", repo, branch, commit, now, "",
+		v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.TaskStatus{
+			{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 8},
+		},
+		&v1alpha1.SampleRange{Start: 1, End: 8})
+	liveSeed.Status.Replay = &v1alpha1.RunReplayStatus{
+		Mode:          "record",
+		Recorded:      12,
+		RecordingPath: "gs://bucket/runs/9988776/replay/base-9988776/recordings.json",
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(liveSeed).WithStatusSubresource(&v1alpha1.Run{}).Build()
+	cfg := DefaultClusterConfig()
+	cfg.HeadTopUpInterval = 0 // live top-ups disabled
+	cfg.ReplayBaseTopUpsPerCommit = 2
+
+	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+		Client:    fakeClient,
+		Namespace: "eval-runner",
+		Logger:    logr.Discard(),
+		Config:    cfg,
+	})
+
+	// Pass 1: creates base-9988776-replay-1
+	created1, err := runner.RunTopUpPass(t.Context())
+	if err != nil {
+		t.Fatalf("Pass 1 error: %v", err)
+	}
+	if len(created1) != 1 {
+		t.Fatalf("expected 1 replay base top-up on pass 1, got %d", len(created1))
+	}
+	r1 := created1[0]
+	if r1.Name != "base-9988776-replay-1" {
+		t.Fatalf("expected name base-9988776-replay-1, got %s", r1.Name)
+	}
+	if !IsReplayRun(r1) {
+		t.Fatalf("expected replay base top-up to carry replay marker label")
+	}
+	if r1.Labels[configkeys.LabelReplayArm] != configkeys.ReplayArmBaseTopUp {
+		t.Fatalf("expected replay arm %q, got %q", configkeys.ReplayArmBaseTopUp, r1.Labels[configkeys.LabelReplayArm])
+	}
+	if r1.Labels[configkeys.LabelReplaySourceRun] != "base-9988776" {
+		t.Fatalf("expected source run base-9988776, got %q", r1.Labels[configkeys.LabelReplaySourceRun])
+	}
+	if r1.Spec.SampleRange == nil || r1.Spec.SampleRange.Start != 1 || r1.Spec.SampleRange.End != 8 {
+		t.Fatalf("expected replay base top-up to match recorded sample range 1..8, got %+v", r1.Spec.SampleRange)
+	}
+	if r1.Spec.Repo.Commit != commit {
+		t.Fatalf("expected same commit %q, got %q", commit, r1.Spec.Repo.Commit)
+	}
+
+	// Pass 2 while r1 is still pending/in-flight -> skips scheduling r2
+	createdWhileInFlight, err := runner.RunTopUpPass(t.Context())
+	if err != nil {
+		t.Fatalf("Pass 2 error: %v", err)
+	}
+	if len(createdWhileInFlight) != 0 {
+		t.Fatalf("expected 0 replay runs while r1 is in-flight, got %d", len(createdWhileInFlight))
+	}
+
+	// Mark r1 completed -> Pass 3 creates base-9988776-replay-2
+	r1.Status.Phase = v1alpha1.RunPhaseCompleted
+	if err := fakeClient.Status().Update(t.Context(), r1); err != nil {
+		t.Fatalf("update r1 status: %v", err)
+	}
+	created3, err := runner.RunTopUpPass(t.Context())
+	if err != nil {
+		t.Fatalf("Pass 3 error: %v", err)
+	}
+	if len(created3) != 1 || created3[0].Name != "base-9988776-replay-2" {
+		t.Fatalf("expected base-9988776-replay-2 on pass 3, got %+v", created3)
+	}
+
+	// Mark r2 completed -> Pass 4 respects cap ReplayBaseTopUpsPerCommit=2 and creates 0 more
+	r2 := created3[0]
+	r2.Status.Phase = v1alpha1.RunPhaseCompleted
+	if err := fakeClient.Status().Update(t.Context(), r2); err != nil {
+		t.Fatalf("update r2 status: %v", err)
+	}
+	created4, err := runner.RunTopUpPass(t.Context())
+	if err != nil {
+		t.Fatalf("Pass 4 error: %v", err)
+	}
+	if len(created4) != 0 {
+		t.Fatalf("expected 0 replay runs once ReplayBaseTopUpsPerCommit cap is reached, got %d", len(created4))
 	}
 }

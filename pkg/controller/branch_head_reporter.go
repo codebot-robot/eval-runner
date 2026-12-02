@@ -225,6 +225,7 @@ func resolveRunRepoRef(run *v1alpha1.Run) forge.RepoRef {
 
 func isTrackedBranchRun(run *v1alpha1.Run) bool {
 	return run != nil &&
+		!IsReplayRun(run) &&
 		run.Labels != nil &&
 		run.Labels[consumer.LabelBranch] != ""
 }
@@ -323,6 +324,9 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	var matchedRuns []*v1alpha1.Run
 	for i := range runList.Items {
 		item := &runList.Items[i]
+		if IsReplayRun(item) {
+			continue
+		}
 		itemRef := resolveRunRepoRef(item)
 		if itemRef.Owner != repoRef.Owner || itemRef.Name != repoRef.Name {
 			continue

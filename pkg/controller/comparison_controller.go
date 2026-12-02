@@ -1402,6 +1402,9 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 	expectedPrefix := r.artifactSink().ArtifactPrefix(commit)
 	for i := range runList.Items {
 		run := &runList.Items[i]
+		if IsReplayRun(run) {
+			continue
+		}
 		if run.Status.Phase == v1alpha1.RunPhaseCompleted && run.DeletionTimestamp == nil {
 			taskMap := make(map[string]v1alpha1.TaskStatus, len(run.Status.Tasks))
 			for _, t := range run.Status.Tasks {
@@ -2300,6 +2303,26 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return ctrl.Result{}, fmt.Errorf("failed to get candidate run: %w", errCand)
 	}
 
+	if IsReplayRun(&baselineRun) || IsReplayRun(&candidateRun) {
+		logger.Info("excluding marked replay Run from baseline pairing and statistical decisions",
+			"comparison", comp.Name,
+			"baselineRun", baselineRun.Name,
+			"baselineReplay", IsReplayRun(&baselineRun),
+			"candidateRun", candidateRun.Name,
+			"candidateReplay", IsReplayRun(&candidateRun),
+		)
+		return r.updateComparisonStatus(ctx, &comp, &baselineRun, &candidateRun, func(status *v1alpha1.ComparisonStatus) {
+			status.Phase = v1alpha1.ComparisonPhaseCompleted
+			now := metav1.NewTime(r.now())
+			if status.CompletionTime == nil {
+				status.CompletionTime = &now
+			}
+			status.Verdict = v1alpha1.ComparisonVerdictInconclusive
+			status.Summary = &v1alpha1.ComparisonSummary{Tasks: "0/0"}
+			status.Message = "replayed Runs are non-gating and excluded from baseline pairing and statistical decisions"
+		})
+	}
+
 	seedHasWindow := candidateRun.Spec.SampleRange != nil || (candidateRun.Spec.Limit != nil && *candidateRun.Spec.Limit > 0) ||
 		baselineRun.Spec.SampleRange != nil || (baselineRun.Spec.Limit != nil && *baselineRun.Spec.Limit > 0)
 
@@ -2328,6 +2351,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 			break
 		}
+		if IsReplayRun(&cRun) {
+			break
+		}
 		if candidateRun.Spec.Repo.Commit != "" && cRun.Spec.Repo.Commit != candidateRun.Spec.Repo.Commit {
 			break
 		}
@@ -2351,7 +2377,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					}
 				}
 			}
-		} else if bRun.DeletionTimestamp != nil {
+		} else if bRun.DeletionTimestamp != nil || IsReplayRun(&bRun) {
 			break
 		}
 		batches = append(batches, v1alpha1.ComparisonBatchStatus{
@@ -2672,6 +2698,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 		for batchIdx, pair := range batchRuns {
 			if pair.candRun == nil || pair.baseRun == nil {
+				continue
+			}
+			if IsReplayRun(pair.candRun) || IsReplayRun(pair.baseRun) {
 				continue
 			}
 

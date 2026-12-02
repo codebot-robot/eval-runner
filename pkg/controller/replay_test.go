@@ -286,7 +286,7 @@ func TestServicePortalReplayEndToEndCredentialIsolationAndPersistence(t *testing
 	}
 
 	// Step 2: Finalize base Run -> persists recorded trajectory to ArtifactSink and publishes status.Replay.
-	baseReplayStatus := reconciler.finalizeRunReplay(ctx, baseRun)
+	baseReplayStatus := reconciler.finalizeRunReplay(ctx, baseRun, v1alpha1.RunPhaseCompleted)
 	if baseReplayStatus == nil || baseReplayStatus.RecordingPath == "" {
 		t.Fatalf("expected persisted RecordingPath for base Run, got %+v", baseReplayStatus)
 	}
@@ -366,7 +366,7 @@ func TestServicePortalReplayEndToEndCredentialIsolationAndPersistence(t *testing
 	}
 
 	// Finalize replay Run -> reports metrics, NEVER persists a trajectory recording to ArtifactSink!
-	replayStatus := reconciler.finalizeRunReplay(ctx, replayRun)
+	replayStatus := reconciler.finalizeRunReplay(ctx, replayRun, v1alpha1.RunPhaseCompleted)
 	if replayStatus == nil {
 		t.Fatalf("expected RunReplayStatus for replay Run")
 	}
@@ -502,7 +502,7 @@ func TestControllerAgentModelRecordAndReplayWithArtifactSink(t *testing.T) {
 		t.Fatalf("unexpected base final step: %+v", baseResult.Steps)
 	}
 
-	baseReplayStatus := reconciler.finalizeRunReplay(ctx, baseRun)
+	baseReplayStatus := reconciler.finalizeRunReplay(ctx, baseRun, v1alpha1.RunPhaseCompleted)
 	if baseReplayStatus == nil || baseReplayStatus.RecordingPath == "" || baseReplayStatus.Recorded != 2 {
 		t.Fatalf("unexpected base replay status: %+v", baseReplayStatus)
 	}
@@ -547,7 +547,7 @@ func TestControllerAgentModelRecordAndReplayWithArtifactSink(t *testing.T) {
 		t.Fatalf("expected restored final step text, got %+v", replayResult.Steps)
 	}
 
-	replayStatus := reconciler.finalizeRunReplay(ctx, replayRun)
+	replayStatus := reconciler.finalizeRunReplay(ctx, replayRun, v1alpha1.RunPhaseCompleted)
 	if replayStatus == nil || replayStatus.Hits != 2 || replayStatus.Misses != 0 || replayStatus.RecordingPath != "" {
 		t.Fatalf("unexpected replay status: %+v", replayStatus)
 	}
@@ -599,7 +599,7 @@ func TestFinalizeRunReplaySinkErrorDoesNotFailBaselineRun(t *testing.T) {
 	}
 
 	// Persisting fails softly (logs error, returns status with empty RecordingPath, never panics or fails Run).
-	status := reconciler.finalizeRunReplay(ctx, baseRun)
+	status := reconciler.finalizeRunReplay(ctx, baseRun, v1alpha1.RunPhaseCompleted)
 	if status == nil || status.RecordingPath != "" || status.Recorded != 1 {
 		t.Fatalf("unexpected status on sink failure: %+v", status)
 	}
@@ -821,7 +821,7 @@ func TestSessionReconcilerRecordReplayAndMissFallthrough(t *testing.T) {
 	}
 
 	// Finalize base Run -> persists recorded trajectory to ArtifactSink and publishes status.Replay.
-	baseReplayStatus := runReconciler.finalizeRunReplay(ctx, baseRun)
+	baseReplayStatus := runReconciler.finalizeRunReplay(ctx, baseRun, v1alpha1.RunPhaseCompleted)
 	if baseReplayStatus == nil || baseReplayStatus.RecordingPath == "" || baseReplayStatus.Recorded != 2 {
 		t.Fatalf("unexpected base replay status: %+v", baseReplayStatus)
 	}
@@ -870,7 +870,7 @@ func TestSessionReconcilerRecordReplayAndMissFallthrough(t *testing.T) {
 		t.Fatalf("expected restored final assistant text %q, got %q", "verified sandbox-9876", last.Spec.Text)
 	}
 
-	hitReplayStatus := runReconciler.finalizeRunReplay(ctx, replayHitRun)
+	hitReplayStatus := runReconciler.finalizeRunReplay(ctx, replayHitRun, v1alpha1.RunPhaseCompleted)
 	if hitReplayStatus == nil || hitReplayStatus.Hits != 2 || hitReplayStatus.Misses != 0 || hitReplayStatus.RecordingPath != "" {
 		t.Fatalf("unexpected replay hit RunReplayStatus: %+v", hitReplayStatus)
 	}
@@ -919,7 +919,7 @@ func TestSessionReconcilerRecordReplayAndMissFallthrough(t *testing.T) {
 		t.Fatalf("expected live fallback assistant text, got %q", last.Spec.Text)
 	}
 
-	missReplayStatus := runReconciler.finalizeRunReplay(ctx, replayMissRun)
+	missReplayStatus := runReconciler.finalizeRunReplay(ctx, replayMissRun, v1alpha1.RunPhaseCompleted)
 	if missReplayStatus == nil || missReplayStatus.Hits != 1 || missReplayStatus.Misses != 1 || missReplayStatus.RecordingPath != "" {
 		t.Fatalf("unexpected replay miss RunReplayStatus: %+v", missReplayStatus)
 	}

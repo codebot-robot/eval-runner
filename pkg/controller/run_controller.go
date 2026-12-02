@@ -1228,6 +1228,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		if err := r.reportBranchHeadTerminal(ctx, &run); err != nil {
 			logger.Error(err, "failed to report branch-head check run for terminal run", "run", run.Name)
 		}
+		if _, err := r.maybeSchedulePRReplayRun(ctx, &run); err != nil {
+			logger.Error(err, "failed to schedule sampled PR replay run", "run", run.Name)
+		}
 		return ctrl.Result{}, nil
 	}
 
@@ -2576,7 +2579,11 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 	if allFinished {
-		replayStatus := r.finalizeRunReplay(ctx, run)
+		finalPhase := v1alpha1.RunPhaseFailed
+		if completedCount > 0 || skippedCount == len(run.Status.Tasks) {
+			finalPhase = v1alpha1.RunPhaseCompleted
+		}
+		replayStatus := r.finalizeRunReplay(ctx, run, finalPhase)
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
 			logger.Error(err, "failed to delete sandboxes on run completion", "run", run.Name)

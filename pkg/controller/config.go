@@ -158,21 +158,23 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyServicePortalsNamespace:            {},
 
 	// Webhook keys (shared ConfigMap)
-	configkeys.ConfigMapKeyGitHubWebhookSecret:      {},
-	configkeys.ConfigMapKeyWebhookRepositories:      {},
-	configkeys.ConfigMapKeyAllowedCloneHosts:        {},
-	configkeys.ConfigMapKeyDefaultModel:             {},
-	configkeys.ConfigMapKeyDefaultCohort:            {},
-	configkeys.ConfigMapKeyDefaultLimit:             {},
-	configkeys.ConfigMapKeyDefaultBatchSize:         {},
-	configkeys.ConfigMapKeyDefaultMaxSamplesPerTask: {},
-	configkeys.ConfigMapKeyDefaultBudgetUSD:         {},
-	configkeys.ConfigMapKeyLsRemoteInterval:         {},
-	configkeys.ConfigMapKeyFullReconcileInterval:    {},
-	configkeys.ConfigMapKeyRateLimitFloorPercent:    {},
-	configkeys.ConfigMapKeyHeadTopUpInterval:        {},
-	configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    {},
-	configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    {},
+	configkeys.ConfigMapKeyGitHubWebhookSecret:       {},
+	configkeys.ConfigMapKeyWebhookRepositories:       {},
+	configkeys.ConfigMapKeyAllowedCloneHosts:         {},
+	configkeys.ConfigMapKeyDefaultModel:              {},
+	configkeys.ConfigMapKeyDefaultCohort:             {},
+	configkeys.ConfigMapKeyDefaultLimit:              {},
+	configkeys.ConfigMapKeyDefaultBatchSize:          {},
+	configkeys.ConfigMapKeyDefaultMaxSamplesPerTask:  {},
+	configkeys.ConfigMapKeyDefaultBudgetUSD:          {},
+	configkeys.ConfigMapKeyLsRemoteInterval:          {},
+	configkeys.ConfigMapKeyFullReconcileInterval:     {},
+	configkeys.ConfigMapKeyRateLimitFloorPercent:     {},
+	configkeys.ConfigMapKeyHeadTopUpInterval:         {},
+	configkeys.ConfigMapKeyHeadTargetCIHalfWidth:     {},
+	configkeys.ConfigMapKeyHeadMaxSamplesPerTask:     {},
+	configkeys.ConfigMapKeyReplayBaseTopUpsPerCommit: {},
+	configkeys.ConfigMapKeyReplayPRSamplePercent:     {},
 }
 
 // UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data
@@ -279,6 +281,8 @@ type ClusterConfig struct {
 	HeadTopUpInterval          time.Duration
 	HeadTargetCIHalfWidth      float64
 	HeadMaxSamplesPerTask      int
+	ReplayBaseTopUpsPerCommit  int
+	ReplayPRSamplePercent      int
 	LsRemoteInterval           time.Duration
 	FullReconcileInterval      time.Duration
 	GCPProjectParentFolderID   string
@@ -312,6 +316,8 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.HeadTopUpInterval = 0
 	clusterConfig.HeadTargetCIHalfWidth = DefaultHeadTargetCIHalfWidth
 	clusterConfig.HeadMaxSamplesPerTask = DefaultMaxSamplesPerTask
+	clusterConfig.ReplayBaseTopUpsPerCommit = 0
+	clusterConfig.ReplayPRSamplePercent = 0
 	clusterConfig.LsRemoteInterval = syncer.DefaultLsRemoteInterval
 	clusterConfig.FullReconcileInterval = syncer.DefaultFullReconcileInterval
 	clusterConfig.GCPProjectParentFolderID = ""
@@ -471,6 +477,8 @@ type Options struct {
 	HeadTopUpInterval          DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
 	HeadTargetCIHalfWidth      float64             `desc:"Target 95% confidence interval half-width for head top-ups"`
 	HeadMaxSamplesPerTask      OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
+	ReplayBaseTopUpsPerCommit  int                 `desc:"Number of extra non-gating replay base-* top-up Runs scheduled per branch-head commit (0 = disabled)"`
+	ReplayPRSamplePercent      int                 `desc:"Percentage (0-100) of pr-* Runs sampled for a non-gating replay Run (0 = disabled)"`
 	LsRemoteInterval           time.Duration       `desc:"Interval between forge ls-remote polls"`
 	FullReconcileInterval      time.Duration       `desc:"Interval between full forge reconciliations"`
 	GCPProjectParentFolderID   string              `desc:"GCP parent folder ID under which per-task ephemeral projects are created"`
@@ -530,6 +538,8 @@ func (controllerOptions *Options) InitDefaults() {
 	controllerOptions.HeadTopUpInterval = DisableableDuration{Value: 0}
 	controllerOptions.HeadTargetCIHalfWidth = DefaultHeadTargetCIHalfWidth
 	controllerOptions.HeadMaxSamplesPerTask = OptionalPositiveInt{}
+	controllerOptions.ReplayBaseTopUpsPerCommit = 0
+	controllerOptions.ReplayPRSamplePercent = 0
 	controllerOptions.LsRemoteInterval = syncer.DefaultLsRemoteInterval
 	controllerOptions.FullReconcileInterval = syncer.DefaultFullReconcileInterval
 	controllerOptions.GCPProjectParentFolderID = ""
@@ -658,6 +668,12 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.HeadMaxSamplesPerTask.Value != nil && *controllerOptions.HeadMaxSamplesPerTask.Value <= 0 {
 		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerTask, *controllerOptions.HeadMaxSamplesPerTask.Value)
 	}
+	if controllerOptions.ReplayBaseTopUpsPerCommit < 0 {
+		return fmt.Errorf("invalid %s %d: must be non-negative", configkeys.ConfigMapKeyReplayBaseTopUpsPerCommit, controllerOptions.ReplayBaseTopUpsPerCommit)
+	}
+	if controllerOptions.ReplayPRSamplePercent < 0 || controllerOptions.ReplayPRSamplePercent > 100 {
+		return fmt.Errorf("invalid %s %d: must be between 0 and 100", configkeys.ConfigMapKeyReplayPRSamplePercent, controllerOptions.ReplayPRSamplePercent)
+	}
 	if err := controllerOptions.servicePortalOptions().Validate(); err != nil {
 		return err
 	}
@@ -725,6 +741,8 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 		HeadTopUpInterval:          controllerOptions.HeadTopUpInterval.Value,
 		HeadTargetCIHalfWidth:      controllerOptions.HeadTargetCIHalfWidth,
 		HeadMaxSamplesPerTask:      headMaxSamplesPerTask,
+		ReplayBaseTopUpsPerCommit:  controllerOptions.ReplayBaseTopUpsPerCommit,
+		ReplayPRSamplePercent:      controllerOptions.ReplayPRSamplePercent,
 		LsRemoteInterval:           controllerOptions.LsRemoteInterval,
 		FullReconcileInterval:      controllerOptions.FullReconcileInterval,
 		GCPProjectParentFolderID:   controllerOptions.GCPProjectParentFolderID,
@@ -1064,6 +1082,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"headTopUpInterval", resolved.HeadTopUpInterval,
 		"headTargetCIHalfWidth", resolved.HeadTargetCIHalfWidth,
 		"headMaxSamplesPerTask", resolved.HeadMaxSamplesPerTask,
+		"replayBaseTopUpsPerCommit", resolved.ReplayBaseTopUpsPerCommit,
+		"replayPRSamplePercent", resolved.ReplayPRSamplePercent,
 	)
 }
 
