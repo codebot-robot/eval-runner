@@ -20,20 +20,67 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"sync"
+	"time"
 )
+
+// LookupOption configures optional behavior for Store.Lookup and Store.DiagnoseMiss.
+type LookupOption func(*lookupConfig)
+
+type lookupConfig struct {
+	diagnoseClosestMiss bool
+	restrictRuns        bool
+	allowedRuns         map[string]struct{}
+}
+
+// WithClosestMissDiagnosis enables O(store) closest-miss scanning and diffing
+// when Store.Lookup misses with MissReasonNotFound. By default, Store.Lookup
+// skips closest-miss diagnosis to keep hot-path misses O(1).
+func WithClosestMissDiagnosis() LookupOption {
+	return func(config *lookupConfig) {
+		config.diagnoseClosestMiss = true
+	}
+}
+
+// WithAllowedRuns restricts Store.Lookup or Store.DiagnoseMiss to consider only
+// answers recorded by the specified trusted Run IDs. Passing no Run IDs
+// restricts serving to the empty set so no recorded answers are eligible.
+func WithAllowedRuns(runIDs ...string) LookupOption {
+	return func(config *lookupConfig) {
+		config.restrictRuns = true
+		config.allowedRuns = make(map[string]struct{}, len(runIDs))
+		for _, runID := range runIDs {
+			if runID != "" {
+				config.allowedRuns[runID] = struct{}{}
+			}
+		}
+	}
+}
+
+func applyLookupOptions(options []LookupOption) lookupConfig {
+	var config lookupConfig
+	for _, option := range options {
+		if option != nil {
+			option(&config)
+		}
+	}
+	return config
+}
 
 // Store is a concurrency-safe multi-answer trajectory recording and replay store.
 // It keys entries by the full normalized request (including normalizer version),
-// retains all valid recorded answers from both passing and failing runs, selects
-// answers via a deterministic seeded weighted draw, enforces unbound-placeholder
-// rejection on restoration, and reports closest-miss diagnostics.
+// retains all valid recorded answers from both passing and failing runs along
+// with per-Run provenance, selects answers via a deterministic seeded weighted
+// draw, enforces unbound-placeholder rejection on restoration, and supports
+// opt-in closest-miss diagnostics.
 type Store struct {
 	normalizer *Normalizer
 
 	mutex   sync.RWMutex
 	entries map[string]*KeyEntry
+	runIDs  map[string]struct{}
 }
 
 // NewStore creates a new empty replay Store using the supplied normalizer.
@@ -45,6 +92,7 @@ func NewStore(normalizer *Normalizer) *Store {
 	return &Store{
 		normalizer: normalizer,
 		entries:    make(map[string]*KeyEntry),
+		runIDs:     make(map[string]struct{}),
 	}
 }
 
@@ -87,10 +135,122 @@ func (store *Store) KeyCount() int {
 	return len(store.entries)
 }
 
-// Record validates, normalizes, and stores a model response for request.
-// Invalid responses (non-200, error, truncated, filtered, empty, or malformed)
-// are never stored and return an error wrapping ErrInvalidResponse.
-// Valid responses from both passing and failing runs are retained and weighted.
+// RunIDs returns the sorted list of source Run IDs currently tracked in the store.
+func (store *Store) RunIDs() []string {
+	store.mutex.RLock()
+	defer store.mutex.RUnlock()
+	return sortedRunIDSet(store.runIDs)
+}
+
+// HasRun reports whether runID has been recorded or imported into the store.
+func (store *Store) HasRun(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	store.mutex.RLock()
+	defer store.mutex.RUnlock()
+	_, exists := store.runIDs[runID]
+	return exists
+}
+
+// RemoveRun removes all recorded answer contributions attributed to runID,
+// recomputing weights and counts on shared answers, pruning answers and keys
+// that no longer have any remaining sources, and removing runID from the tracked
+// Run ID set. It returns true if runID was present in the store.
+func (store *Store) RemoveRun(runID string) bool {
+	if runID == "" {
+		return false
+	}
+
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+
+	_, removed := store.runIDs[runID]
+	delete(store.runIDs, runID)
+
+	for key, entry := range store.entries {
+		remainingAnswers := make([]AnswerEntry, 0, len(entry.Answers))
+		for _, answer := range entry.Answers {
+			remainingSources := make([]AnswerSource, 0, len(answer.Sources))
+			answerModified := false
+			for _, source := range answer.Sources {
+				if source.RunID == runID {
+					answerModified = true
+					removed = true
+					continue
+				}
+				remainingSources = append(remainingSources, source)
+			}
+			if !answerModified {
+				remainingAnswers = append(remainingAnswers, answer)
+				continue
+			}
+			if len(remainingSources) == 0 {
+				continue
+			}
+			answer.Sources = remainingSources
+			recomputeAnswerAggregates(&answer)
+			remainingAnswers = append(remainingAnswers, answer)
+		}
+		if len(remainingAnswers) == 0 {
+			delete(store.entries, key)
+		} else {
+			entry.Answers = remainingAnswers
+		}
+	}
+
+	return removed
+}
+
+// FilterRuns returns a new Store containing only answer contributions attributed
+// to allowedRunIDs, leaving the receiver unchanged. Unattributed answers are not
+// included in the filtered store.
+func (store *Store) FilterRuns(allowedRunIDs ...string) *Store {
+	allowedSet := make(map[string]struct{}, len(allowedRunIDs))
+	for _, runID := range allowedRunIDs {
+		if runID != "" {
+			allowedSet[runID] = struct{}{}
+		}
+	}
+
+	store.mutex.RLock()
+	defer store.mutex.RUnlock()
+
+	filtered := NewStore(store.normalizer)
+	for runID := range store.runIDs {
+		if _, allowed := allowedSet[runID]; allowed {
+			filtered.runIDs[runID] = struct{}{}
+		}
+	}
+
+	for key, entry := range store.entries {
+		filteredAnswers := filterAnswersByRuns(entry.Answers, allowedSet)
+		if len(filteredAnswers) == 0 {
+			continue
+		}
+		filtered.entries[key] = &KeyEntry{
+			Key:               entry.Key,
+			NormalizerVersion: entry.NormalizerVersion,
+			NormalizedRequest: cloneNormalizedRequest(entry.NormalizedRequest),
+			Answers:           filteredAnswers,
+		}
+		for _, answer := range filteredAnswers {
+			for _, source := range answer.Sources {
+				if source.RunID != "" {
+					filtered.runIDs[source.RunID] = struct{}{}
+				}
+			}
+		}
+	}
+
+	return filtered
+}
+
+// Record validates, normalizes, and stores a model response for request along
+// with its source Run provenance. Invalid responses (non-200, error, truncated,
+// filtered, empty, or malformed) are never stored and return an error wrapping
+// ErrInvalidResponse. Valid responses from both passing and failing runs are
+// retained and weighted.
 func (store *Store) Record(request Request, response Response, metadata RecordMetadata) (RecordResult, error) {
 	if metadata.Weight < 0 {
 		return RecordResult{}, fmt.Errorf("record weight must be non-negative, got %d", metadata.Weight)
@@ -130,9 +290,8 @@ func (store *Store) Record(request Request, response Response, metadata RecordMe
 		failIncrement = 1
 	}
 
-	answerEntry := AnswerEntry{
-		ResponseHash:    responseHash,
-		Response:        normalizedResponse,
+	source := AnswerSource{
+		RunID:           metadata.RunID,
 		Weight:          weight,
 		Count:           1,
 		PassCount:       passIncrement,
@@ -140,9 +299,26 @@ func (store *Store) Record(request Request, response Response, metadata RecordMe
 		FirstRecordedAt: metadata.RecordedAt,
 		LastRecordedAt:  metadata.RecordedAt,
 	}
+	if metadata.SampleID != "" {
+		source.SampleIDs = []string{metadata.SampleID}
+	}
+	if metadata.TaskID != "" {
+		source.TaskIDs = []string{metadata.TaskID}
+	}
+
+	answerEntry := AnswerEntry{
+		ResponseHash: responseHash,
+		Response:     normalizedResponse,
+		Sources:      []AnswerSource{source},
+	}
+	recomputeAnswerAggregates(&answerEntry)
 
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
+
+	if metadata.RunID != "" {
+		store.runIDs[metadata.RunID] = struct{}{}
+	}
 
 	existingEntry, exists := store.entries[key]
 	if !exists {
@@ -167,10 +343,16 @@ func (store *Store) Record(request Request, response Response, metadata RecordMe
 // whole-trajectory key, performs a deterministic weighted draw seeded by
 // (lookupContext, key), and restores bound placeholders into the selected answer.
 //
-// If no entry matches, Lookup returns Hit=false with closest-miss diagnostics.
+// By default, Lookup skips O(store) closest-miss diagnosis on a miss so hot-path
+// misses stay O(1). Pass WithClosestMissDiagnosis() or call DiagnoseMiss
+// explicitly when closest-miss diffs are needed for reporting or debugging.
+// Pass WithAllowedRuns(...) to restrict serving to answers from trusted Runs.
+//
 // If the selected answer contains any unbound placeholder, Lookup rejects it and
 // returns Hit=false with MissReasonUnboundPlaceholder rather than serving it.
-func (store *Store) Lookup(request Request, lookupContext LookupContext) (LookupResult, error) {
+func (store *Store) Lookup(request Request, lookupContext LookupContext, options ...LookupOption) (LookupResult, error) {
+	config := applyLookupOptions(options)
+
 	normalizedRequest, key, bindings, err := store.normalizer.NormalizeRequest(request)
 	if err != nil {
 		return LookupResult{}, fmt.Errorf("normalize request: %w", err)
@@ -179,23 +361,27 @@ func (store *Store) Lookup(request Request, lookupContext LookupContext) (Lookup
 	store.mutex.RLock()
 	entry, found := store.entries[key]
 	var answersCopy []AnswerEntry
-	var diagnosticCandidates []diagnosticCandidate
 	if found {
-		answersCopy = cloneAnswerEntries(entry.Answers)
-	} else if len(store.entries) > 0 {
-		diagnosticCandidates = make([]diagnosticCandidate, 0, len(store.entries))
-		for _, candidate := range store.entries {
-			diagnosticCandidates = append(diagnosticCandidates, diagnosticCandidate{
-				key:               candidate.Key,
-				normalizerVersion: candidate.NormalizerVersion,
-				normalizedRequest: candidate.NormalizedRequest,
-			})
+		if config.restrictRuns {
+			answersCopy = filterAnswersByRuns(entry.Answers, config.allowedRuns)
+			if len(answersCopy) == 0 {
+				found = false
+			}
+		} else {
+			answersCopy = cloneAnswerEntries(entry.Answers)
 		}
+	}
+	var diagnosticCandidates []diagnosticCandidate
+	if !found && config.diagnoseClosestMiss && len(store.entries) > 0 {
+		diagnosticCandidates = store.collectDiagnosticCandidatesLocked(config)
 	}
 	store.mutex.RUnlock()
 
 	if !found {
-		closest := diagnoseClosestMiss(normalizedRequest, store.normalizer.Version(), diagnosticCandidates)
+		var closest *ClosestMatch
+		if config.diagnoseClosestMiss {
+			closest = diagnoseClosestMiss(normalizedRequest, store.normalizer.Version(), diagnosticCandidates)
+		}
 		return LookupResult{
 			Hit: false,
 			Key: key,
@@ -241,6 +427,45 @@ func (store *Store) Lookup(request Request, lookupContext LookupContext) (Lookup
 	}, nil
 }
 
+// DiagnoseMiss normalizes request and performs an O(store) search to find the
+// closest recorded request along with structural and unified diff diagnostics.
+// Callers on the hot model path should call Lookup without closest-miss
+// diagnosis and invoke DiagnoseMiss only when reporting or debugging a miss.
+//
+// Pass WithAllowedRuns(...) to restrict candidate entries to trusted Runs.
+func (store *Store) DiagnoseMiss(request Request, options ...LookupOption) (*ClosestMatch, error) {
+	config := applyLookupOptions(options)
+
+	normalizedRequest, _, _, err := store.normalizer.NormalizeRequest(request)
+	if err != nil {
+		return nil, fmt.Errorf("normalize request: %w", err)
+	}
+
+	store.mutex.RLock()
+	diagnosticCandidates := store.collectDiagnosticCandidatesLocked(config)
+	store.mutex.RUnlock()
+
+	return diagnoseClosestMiss(normalizedRequest, store.normalizer.Version(), diagnosticCandidates), nil
+}
+
+func (store *Store) collectDiagnosticCandidatesLocked(config lookupConfig) []diagnosticCandidate {
+	if len(store.entries) == 0 {
+		return nil
+	}
+	candidates := make([]diagnosticCandidate, 0, len(store.entries))
+	for _, candidate := range store.entries {
+		if config.restrictRuns && !entryHasAllowedRun(candidate.Answers, config.allowedRuns) {
+			continue
+		}
+		candidates = append(candidates, diagnosticCandidate{
+			key:               candidate.Key,
+			normalizerVersion: candidate.NormalizerVersion,
+			normalizedRequest: candidate.NormalizedRequest,
+		})
+	}
+	return candidates
+}
+
 // Export returns a deterministic, deep-copied Recording snapshot suitable for
 // persisting to ArtifactSink.
 func (store *Store) Export() Recording {
@@ -258,38 +483,88 @@ func (store *Store) Export() Recording {
 	return Recording{
 		SchemaVersion:     CurrentRecordingSchemaVersion,
 		NormalizerVersion: store.normalizer.Version(),
+		RunIDs:            sortedRunIDSet(store.runIDs),
 		Rules:             store.normalizer.Rules(),
 		Entries:           entries,
 	}
 }
 
-// Import validates and merges all entries from recording into store. Matching
-// (key, responseHash) answers have their weights and counts summed so recordings
-// from multiple baseline runs can be combined cleanly.
+// Import validates and merges entries from recording into store. Importing a
+// Recording whose Run ID(s) have already been merged is idempotent: contributions
+// from already-merged Run IDs are skipped so retries or duplicate imports do not
+// double-count weights or counts.
 func (store *Store) Import(recording Recording) error {
 	if err := validateRecording(recording); err != nil {
 		return err
 	}
 
-	clonedEntries := make([]KeyEntry, len(recording.Entries))
+	incomingRunIDs := collectRecordingRunIDs(recording)
+	preparedEntries := make([]KeyEntry, len(recording.Entries))
+	hasUnattributedSources := false
 	for i, entry := range recording.Entries {
-		clonedEntries[i] = cloneKeyEntry(entry)
+		cloned := cloneKeyEntry(entry)
+		for j := range cloned.Answers {
+			sources := normalizeImportedAnswerSources(cloned.Answers[j], recording.RunIDs)
+			for _, source := range sources {
+				if source.RunID == "" {
+					hasUnattributedSources = true
+				}
+			}
+			cloned.Answers[j].Sources = sources
+			recomputeAnswerAggregates(&cloned.Answers[j])
+		}
+		preparedEntries[i] = cloned
 	}
 
 	store.mutex.Lock()
 	defer store.mutex.Unlock()
 
-	for _, entry := range clonedEntries {
-		existing, exists := store.entries[entry.Key]
-		if !exists {
-			entryCopy := entry
-			sortAnswers(entryCopy.Answers)
-			store.entries[entry.Key] = &entryCopy
-			continue
-		}
+	// If this recording carries explicit Run IDs and every Run ID it represents
+	// has already been merged (with no unattributed answers left over), skip the
+	// entire import immediately.
+	if len(incomingRunIDs) > 0 && !hasUnattributedSources && allRunIDsPresent(store.runIDs, incomingRunIDs) {
+		return nil
+	}
+
+	// Also skip a legacy multi-run recording without per-answer sources if every
+	// top-level Run ID in recording.RunIDs is already merged.
+	if len(recording.RunIDs) > 0 && allRunIDsPresent(store.runIDs, incomingRunIDs) && allEntriesLackExplicitSources(recording.Entries) {
+		return nil
+	}
+
+	for _, entry := range preparedEntries {
 		for _, answer := range entry.Answers {
-			mergeAnswerIntoEntry(existing, answer)
+			filteredSources := make([]AnswerSource, 0, len(answer.Sources))
+			for _, source := range answer.Sources {
+				if source.RunID != "" {
+					if _, alreadyMerged := store.runIDs[source.RunID]; alreadyMerged {
+						continue
+					}
+				}
+				filteredSources = append(filteredSources, source)
+			}
+			if len(filteredSources) == 0 {
+				continue
+			}
+			answer.Sources = filteredSources
+			recomputeAnswerAggregates(&answer)
+
+			existing, exists := store.entries[entry.Key]
+			if !exists {
+				store.entries[entry.Key] = &KeyEntry{
+					Key:               entry.Key,
+					NormalizerVersion: entry.NormalizerVersion,
+					NormalizedRequest: cloneNormalizedRequest(entry.NormalizedRequest),
+					Answers:           []AnswerEntry{cloneAnswerEntry(answer)},
+				}
+			} else {
+				mergeAnswerIntoEntry(existing, answer)
+			}
 		}
+	}
+
+	for _, runID := range incomingRunIDs {
+		store.runIDs[runID] = struct{}{}
 	}
 	return nil
 }
@@ -302,11 +577,19 @@ func MarshalRecording(recording Recording) ([]byte, error) {
 	normalized := Recording{
 		SchemaVersion:     recording.SchemaVersion,
 		NormalizerVersion: recording.NormalizerVersion,
+		RunIDs:            collectRecordingRunIDs(recording),
 		Rules:             append([]Rule(nil), recording.Rules...),
 		Entries:           make([]KeyEntry, len(recording.Entries)),
 	}
 	for i, entry := range recording.Entries {
 		cloned := cloneKeyEntry(entry)
+		for j := range cloned.Answers {
+			for k := range cloned.Answers[j].Sources {
+				cloned.Answers[j].Sources[k].SampleIDs = mergeSortedUniqueStrings(nil, cloned.Answers[j].Sources[k].SampleIDs)
+				cloned.Answers[j].Sources[k].TaskIDs = mergeSortedUniqueStrings(nil, cloned.Answers[j].Sources[k].TaskIDs)
+			}
+			sortSources(cloned.Answers[j].Sources)
+		}
 		sortAnswers(cloned.Answers)
 		normalized.Entries[i] = cloned
 	}
@@ -364,8 +647,9 @@ func ReadRecording(reader io.Reader) (Recording, error) {
 }
 
 // MergeRecordings combines multiple validated Recordings that share the same
-// normalizer version into a single deterministic Recording snapshot with
-// summed weights and counts for matching (key, responseHash) entries.
+// normalizer version into a single deterministic Recording snapshot. Merging is
+// idempotent with respect to source Run IDs so repeated recordings from the same
+// Run are not double-counted.
 func MergeRecordings(recordings ...Recording) (Recording, error) {
 	if len(recordings) == 0 {
 		return Recording{}, fmt.Errorf("%w: at least one recording is required to merge", ErrInvalidRecording)
@@ -399,6 +683,11 @@ func validateRecording(recording Recording) error {
 	if recording.NormalizerVersion == "" {
 		return fmt.Errorf("%w: normalizerVersion is required", ErrInvalidRecording)
 	}
+	for i, runID := range recording.RunIDs {
+		if runID == "" {
+			return fmt.Errorf("%w: runIds[%d] must not be empty", ErrInvalidRecording, i)
+		}
+	}
 	for i, entry := range recording.Entries {
 		if entry.Key == "" {
 			return fmt.Errorf("%w: entries[%d] key must not be empty", ErrInvalidRecording, i)
@@ -416,34 +705,261 @@ func validateRecording(recording Recording) error {
 			if err := ValidateResponse(answer.Response); err != nil {
 				return fmt.Errorf("%w: entries[%d].answers[%d]: %v", ErrInvalidRecording, i, j, err)
 			}
+			if len(answer.Sources) > 0 {
+				var sourceWeightSum int64
+				seenSourceRuns := make(map[string]struct{}, len(answer.Sources))
+				for k, source := range answer.Sources {
+					if source.Weight <= 0 {
+						return fmt.Errorf("%w: entries[%d].answers[%d].sources[%d] weight must be positive, got %d", ErrInvalidRecording, i, j, k, source.Weight)
+					}
+					if source.Count < 0 || source.PassCount < 0 || source.FailCount < 0 {
+						return fmt.Errorf("%w: entries[%d].answers[%d].sources[%d] counts must be non-negative", ErrInvalidRecording, i, j, k)
+					}
+					if _, duplicate := seenSourceRuns[source.RunID]; duplicate {
+						return fmt.Errorf("%w: entries[%d].answers[%d].sources[%d] duplicate runId %q", ErrInvalidRecording, i, j, k, source.RunID)
+					}
+					seenSourceRuns[source.RunID] = struct{}{}
+					sourceWeightSum += source.Weight
+				}
+				if sourceWeightSum != answer.Weight {
+					return fmt.Errorf("%w: entries[%d].answers[%d] weight %d does not match sum of source weights %d", ErrInvalidRecording, i, j, answer.Weight, sourceWeightSum)
+				}
+			}
 		}
 	}
 	return nil
 }
 
+func collectRecordingRunIDs(recording Recording) []string {
+	runIDSet := make(map[string]struct{}, len(recording.RunIDs))
+	for _, runID := range recording.RunIDs {
+		if runID != "" {
+			runIDSet[runID] = struct{}{}
+		}
+	}
+	for _, entry := range recording.Entries {
+		for _, answer := range entry.Answers {
+			for _, source := range answer.Sources {
+				if source.RunID != "" {
+					runIDSet[source.RunID] = struct{}{}
+				}
+			}
+		}
+	}
+	return sortedRunIDSet(runIDSet)
+}
+
+func sortedRunIDSet(runIDSet map[string]struct{}) []string {
+	if len(runIDSet) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(runIDSet))
+	for runID := range runIDSet {
+		result = append(result, runID)
+	}
+	slices.Sort(result)
+	return result
+}
+
+func allRunIDsPresent(existing map[string]struct{}, incoming []string) bool {
+	for _, runID := range incoming {
+		if _, exists := existing[runID]; !exists {
+			return false
+		}
+	}
+	return true
+}
+
+func allEntriesLackExplicitSources(entries []KeyEntry) bool {
+	for _, entry := range entries {
+		for _, answer := range entry.Answers {
+			if len(answer.Sources) > 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func normalizeImportedAnswerSources(answer AnswerEntry, recordingRunIDs []string) []AnswerSource {
+	if len(answer.Sources) > 0 {
+		sources := cloneAnswerSources(answer.Sources)
+		for i := range sources {
+			sources[i].SampleIDs = mergeSortedUniqueStrings(nil, sources[i].SampleIDs)
+			sources[i].TaskIDs = mergeSortedUniqueStrings(nil, sources[i].TaskIDs)
+		}
+		sortSources(sources)
+		return sources
+	}
+	runID := ""
+	if len(recordingRunIDs) == 1 {
+		runID = recordingRunIDs[0]
+	}
+	return []AnswerSource{
+		{
+			RunID:           runID,
+			Weight:          answer.Weight,
+			Count:           answer.Count,
+			PassCount:       answer.PassCount,
+			FailCount:       answer.FailCount,
+			FirstRecordedAt: answer.FirstRecordedAt,
+			LastRecordedAt:  answer.LastRecordedAt,
+		},
+	}
+}
+
+func filterAnswersByRuns(answers []AnswerEntry, allowedRuns map[string]struct{}) []AnswerEntry {
+	if len(allowedRuns) == 0 {
+		return nil
+	}
+	var filtered []AnswerEntry
+	for _, answer := range answers {
+		var keptSources []AnswerSource
+		for _, source := range answer.Sources {
+			if source.RunID == "" {
+				continue
+			}
+			if _, allowed := allowedRuns[source.RunID]; allowed {
+				keptSources = append(keptSources, cloneAnswerSource(source))
+			}
+		}
+		if len(keptSources) == 0 {
+			continue
+		}
+		cloned := cloneAnswerEntry(answer)
+		cloned.Sources = keptSources
+		recomputeAnswerAggregates(&cloned)
+		filtered = append(filtered, cloned)
+	}
+	sortAnswers(filtered)
+	return filtered
+}
+
+func entryHasAllowedRun(answers []AnswerEntry, allowedRuns map[string]struct{}) bool {
+	if len(allowedRuns) == 0 {
+		return false
+	}
+	for _, answer := range answers {
+		for _, source := range answer.Sources {
+			if source.RunID == "" {
+				continue
+			}
+			if _, allowed := allowedRuns[source.RunID]; allowed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func mergeAnswerIntoEntry(entry *KeyEntry, incoming AnswerEntry) {
 	for i := range entry.Answers {
 		if entry.Answers[i].ResponseHash == incoming.ResponseHash {
-			entry.Answers[i].Weight += incoming.Weight
-			entry.Answers[i].Count += incoming.Count
-			entry.Answers[i].PassCount += incoming.PassCount
-			entry.Answers[i].FailCount += incoming.FailCount
-			if !incoming.FirstRecordedAt.IsZero() && (entry.Answers[i].FirstRecordedAt.IsZero() || incoming.FirstRecordedAt.Before(entry.Answers[i].FirstRecordedAt)) {
-				entry.Answers[i].FirstRecordedAt = incoming.FirstRecordedAt
-			}
-			if !incoming.LastRecordedAt.IsZero() && incoming.LastRecordedAt.After(entry.Answers[i].LastRecordedAt) {
-				entry.Answers[i].LastRecordedAt = incoming.LastRecordedAt
-			}
+			mergeAnswerSources(&entry.Answers[i], incoming.Sources)
+			recomputeAnswerAggregates(&entry.Answers[i])
 			return
 		}
 	}
-	entry.Answers = append(entry.Answers, cloneAnswerEntry(incoming))
+	cloned := cloneAnswerEntry(incoming)
+	recomputeAnswerAggregates(&cloned)
+	entry.Answers = append(entry.Answers, cloned)
 	sortAnswers(entry.Answers)
+}
+
+func mergeAnswerSources(target *AnswerEntry, incomingSources []AnswerSource) {
+	for _, incoming := range incomingSources {
+		merged := false
+		for i := range target.Sources {
+			if target.Sources[i].RunID == incoming.RunID {
+				mergeAnswerSource(&target.Sources[i], incoming)
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			target.Sources = append(target.Sources, cloneAnswerSource(incoming))
+		}
+	}
+	sortSources(target.Sources)
+}
+
+func mergeAnswerSource(target *AnswerSource, incoming AnswerSource) {
+	target.Weight += incoming.Weight
+	target.Count += incoming.Count
+	target.PassCount += incoming.PassCount
+	target.FailCount += incoming.FailCount
+	target.SampleIDs = mergeSortedUniqueStrings(target.SampleIDs, incoming.SampleIDs)
+	target.TaskIDs = mergeSortedUniqueStrings(target.TaskIDs, incoming.TaskIDs)
+	if !incoming.FirstRecordedAt.IsZero() && (target.FirstRecordedAt.IsZero() || incoming.FirstRecordedAt.Before(target.FirstRecordedAt)) {
+		target.FirstRecordedAt = incoming.FirstRecordedAt
+	}
+	if !incoming.LastRecordedAt.IsZero() && incoming.LastRecordedAt.After(target.LastRecordedAt) {
+		target.LastRecordedAt = incoming.LastRecordedAt
+	}
+}
+
+func recomputeAnswerAggregates(answer *AnswerEntry) {
+	if len(answer.Sources) == 0 {
+		return
+	}
+	sortSources(answer.Sources)
+	var weight, count, passCount, failCount int64
+	var firstRecordedAt, lastRecordedAt time.Time
+	for _, source := range answer.Sources {
+		weight += source.Weight
+		count += source.Count
+		passCount += source.PassCount
+		failCount += source.FailCount
+		if !source.FirstRecordedAt.IsZero() && (firstRecordedAt.IsZero() || source.FirstRecordedAt.Before(firstRecordedAt)) {
+			firstRecordedAt = source.FirstRecordedAt
+		}
+		if !source.LastRecordedAt.IsZero() && source.LastRecordedAt.After(lastRecordedAt) {
+			lastRecordedAt = source.LastRecordedAt
+		}
+	}
+	answer.Weight = weight
+	answer.Count = count
+	answer.PassCount = passCount
+	answer.FailCount = failCount
+	answer.FirstRecordedAt = firstRecordedAt
+	answer.LastRecordedAt = lastRecordedAt
+}
+
+func mergeSortedUniqueStrings(existing []string, incoming []string) []string {
+	if len(existing) == 0 && len(incoming) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	for _, value := range existing {
+		if value != "" {
+			seen[value] = struct{}{}
+		}
+	}
+	for _, value := range incoming {
+		if value != "" {
+			seen[value] = struct{}{}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	result := make([]string, 0, len(seen))
+	for value := range seen {
+		result = append(result, value)
+	}
+	slices.Sort(result)
+	return result
 }
 
 func sortAnswers(answers []AnswerEntry) {
 	sort.Slice(answers, func(i, j int) bool {
 		return answers[i].ResponseHash < answers[j].ResponseHash
+	})
+}
+
+func sortSources(sources []AnswerSource) {
+	sort.Slice(sources, func(i, j int) bool {
+		return sources[i].RunID < sources[j].RunID
 	})
 }
 
@@ -544,6 +1060,29 @@ func cloneAnswerEntries(answers []AnswerEntry) []AnswerEntry {
 func cloneAnswerEntry(answer AnswerEntry) AnswerEntry {
 	cloned := answer
 	cloned.Response = cloneResponse(answer.Response)
+	cloned.Sources = cloneAnswerSources(answer.Sources)
+	return cloned
+}
+
+func cloneAnswerSources(sources []AnswerSource) []AnswerSource {
+	if sources == nil {
+		return nil
+	}
+	cloned := make([]AnswerSource, len(sources))
+	for i, source := range sources {
+		cloned[i] = cloneAnswerSource(source)
+	}
+	return cloned
+}
+
+func cloneAnswerSource(source AnswerSource) AnswerSource {
+	cloned := source
+	if source.SampleIDs != nil {
+		cloned.SampleIDs = append([]string(nil), source.SampleIDs...)
+	}
+	if source.TaskIDs != nil {
+		cloned.TaskIDs = append([]string(nil), source.TaskIDs...)
+	}
 	return cloned
 }
 
