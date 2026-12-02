@@ -19,6 +19,8 @@
 // can reference configuration keys without coupling their dependency graphs.
 package configkeys
 
+import "strings"
+
 const (
 	// DefaultConfigMapName is the fixed name of the per-cluster configuration ConfigMap.
 	DefaultConfigMapName = "eval-runner-config"
@@ -144,6 +146,10 @@ const (
 	ConfigMapKeyHeadTargetCIHalfWidth = "headTargetCIHalfWidth"
 	// ConfigMapKeyHeadMaxSamplesPerTask is the ConfigMap key for maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask).
 	ConfigMapKeyHeadMaxSamplesPerTask = "headMaxSamplesPerTask"
+	// ConfigMapKeyReplayBaseTopUpsPerCommit is the ConfigMap key for extra non-gating replay base-* top-ups per branch-head commit (default "0" = disabled).
+	ConfigMapKeyReplayBaseTopUpsPerCommit = "replayBaseTopUpsPerCommit"
+	// ConfigMapKeyReplayPRSamplePercent is the ConfigMap key for the percentage (0-100) of pr-* Runs sampled for a non-gating replay Run (default "0" = disabled).
+	ConfigMapKeyReplayPRSamplePercent = "replayPRSamplePercent"
 )
 
 const (
@@ -167,4 +173,20 @@ const (
 	LabelReplay = "evalrunner.gke-labs.dev/replay"
 	// LabelReplayValueTrue is the label value marking a replay Run.
 	LabelReplayValueTrue = "true"
+	// LabelReplayArm identifies which non-gating replay arm scheduled a replay Run.
+	LabelReplayArm = "evalrunner.gke-labs.dev/replay-arm"
+	// ReplayArmBaseTopUp marks a replay Run scheduled as an extra base-* top-up on the same commit.
+	ReplayArmBaseTopUp = "base-topup"
+	// ReplayArmPRSample marks a replay Run scheduled on a sampled pr-* Run.
+	ReplayArmPRSample = "pr-sample"
+	// LabelReplaySourceRun records the live Run name paired on the same commit when scheduling a replay arm Run.
+	LabelReplaySourceRun = "evalrunner.gke-labs.dev/replay-source-run"
 )
+
+// IsReplayLabels reports whether a Kubernetes label map explicitly marks a Run as a trajectory replay Run.
+func IsReplayLabels(labels map[string]string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(labels[LabelReplay]), LabelReplayValueTrue)
+}

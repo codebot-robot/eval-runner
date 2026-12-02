@@ -895,11 +895,71 @@ type RunStatus struct {
 	Replay *RunReplayStatus `json:"replay,omitempty"`
 }
 
+const (
+	// ReplayVerdictMatch indicates a replay Run matched the outcome of live Runs on the same commit.
+	ReplayVerdictMatch = "MATCH"
+
+	// ReplayVerdictDiverged indicates a replay Run's outcome diverged significantly from live Runs on the same commit.
+	ReplayVerdictDiverged = "DIVERGED"
+
+	// ReplayVerdictInconclusive indicates overlapping live Runs exist on the same commit,
+	// but the difference is neither an exact match nor statistically significant within the equivalence margin.
+	ReplayVerdictInconclusive = "INCONCLUSIVE"
+
+	// ReplayVerdictNoLiveRuns indicates no completed live Runs with overlapping tasks were found on the same commit.
+	ReplayVerdictNoLiveRuns = "NO_LIVE_RUNS"
+)
+
+// RunReplayLiveComparison records how a marked replay Run's outcome compares against
+// completed live Runs on the same commit. This is purely informational (non-gating).
+type RunReplayLiveComparison struct {
+	// Verdict summarizes how the replay Run's outcome compared against live Runs on the same commit
+	// ("MATCH", "DIVERGED", "INCONCLUSIVE", or "NO_LIVE_RUNS").
+	// +optional
+	Verdict string `json:"verdict,omitempty"`
+
+	// LiveRuns lists the names of completed live Runs on the same commit used for comparison.
+	// +optional
+	LiveRuns []string `json:"liveRuns,omitempty"`
+
+	// ReplaySuccessRate is the pooled success rate across overlapping completed tasks in this replay Run.
+	// +optional
+	ReplaySuccessRate *float64 `json:"replaySuccessRate,omitempty"`
+
+	// ReplaySamples is the total samples across overlapping completed tasks in this replay Run.
+	// +optional
+	ReplaySamples int `json:"replaySamples,omitempty"`
+
+	// LiveSuccessRate is the pooled success rate across overlapping completed tasks in live Runs of the same commit.
+	// +optional
+	LiveSuccessRate *float64 `json:"liveSuccessRate,omitempty"`
+
+	// LiveSamples is the total samples across overlapping completed tasks in live Runs of the same commit.
+	// +optional
+	LiveSamples int `json:"liveSamples,omitempty"`
+
+	// Delta is the difference between ReplaySuccessRate and LiveSuccessRate (replay - live).
+	// +optional
+	Delta *float64 `json:"delta,omitempty"`
+
+	// DeltaCI is the 95% confidence interval on Delta (Newcombe hybrid Wilson).
+	// +optional
+	DeltaCI *ConfidenceInterval `json:"deltaCI,omitempty"`
+
+	// Message provides human-readable detail explaining the live comparison verdict.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 // RunReplayStatus records trajectory recording or replay execution metrics for a Run.
 type RunReplayStatus struct {
 	// Mode is the effective replay mode used for this Run ("record" or "replay").
 	// +optional
 	Mode string `json:"mode,omitempty"`
+
+	// Arm identifies which non-gating replay arm scheduled this Run (for example "base-topup" or "pr-sample").
+	// +optional
+	Arm string `json:"arm,omitempty"`
 
 	// RecordingPath is the artifact store URI or path where a live baseline Run persisted its recorded trajectories.
 	// +optional
@@ -944,6 +1004,10 @@ type RunReplayStatus struct {
 	// FirstMissSummary is a bounded summary of the first replay miss and its closest recorded request.
 	// +optional
 	FirstMissSummary string `json:"firstMissSummary,omitempty"`
+
+	// LiveComparison records how this replay Run's verdict compares next to the live Runs of the same commit.
+	// +optional
+	LiveComparison *RunReplayLiveComparison `json:"liveComparison,omitempty"`
 }
 
 // RunReportingStatus records the status of external reporting (e.g. GitHub check runs).
