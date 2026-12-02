@@ -22,149 +22,40 @@ import (
 	"reflect"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
-	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
-	"github.com/gke-labs/eval-runner/pkg/pki"
-	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 )
 
 const (
 	sessionControllerMaxConcurrentReconciles = 16
-	sessionSandboxPollInterval               = time.Second
-	sessionToolPollInterval                  = 500 * time.Millisecond
-	sessionModelPollInterval                 = 5 * time.Second
-	sessionDefaultRPCTimeout                 = 30 * time.Second
-	sessionModelEventBufferSize              = 256
 	sessionTimeoutMessage                    = "agent loop stopped: timeout"
 	sessionMaxStepsMessage                   = "agent loop stopped: step bound reached"
 )
 
-// permanentSessionError marks errors that should permanently fail a Session rather than
-// triggering controller-runtime backoff retries.
-type permanentSessionError struct {
-	err error
-}
-
-func (e *permanentSessionError) Error() string {
-	return e.err.Error()
-}
-
-func (e *permanentSessionError) Unwrap() error {
-	return e.err
-}
-
-func newPermanentSessionError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &permanentSessionError{err: err}
-}
-
-func isPermanentSessionError(err error) bool {
-	var target *permanentSessionError
-	return errors.As(err, &target)
-}
-
-type inFlightModelSnapshot struct {
-	startedAt      time.Time
-	finishedAt     time.Time
-	done           bool
-	response       *agent.Response
-	err            error
-	deadlineHit    bool
-	parentCanceled bool
-}
-
-type inFlightModelCall struct {
-	mu             sync.Mutex
-	sessionKey     types.NamespacedName
-	messageKey     types.NamespacedName
-	startedAt      time.Time
-	cancel         context.CancelFunc
-	doneCh         chan struct{}
-	done           bool
-	response       *agent.Response
-	err            error
-	finishedAt     time.Time
-	deadlineHit    bool
-	parentCanceled bool
-}
-
-func (c *inFlightModelCall) snapshot() inFlightModelSnapshot {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return inFlightModelSnapshot{
-		startedAt:      c.startedAt,
-		finishedAt:     c.finishedAt,
-		done:           c.done,
-		response:       c.response,
-		err:            c.err,
-		deadlineHit:    c.deadlineHit,
-		parentCanceled: c.parentCanceled,
-	}
-}
-
-// SessionReconciler reconciles Session objects by advancing controller-hosted agent loops
-// asynchronously through SessionMessage state transitions without blocking reconcile workers.
+// SessionReconciler reconciles Session objects as a pure state machine over Session
+// and its owned SessionMessage sequence. Individual SessionMessage execution is handled
+// by SessionMessageReconciler.
 type SessionReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
 
-	ClientFactory sandboxclient.Factory
-	// SandboxClient allows injecting a fake sandbox client directly in unit tests.
-	SandboxClient sandboxclient.Client
-
-	PKIManager *pki.Manager
-	pkiMutex   sync.Mutex
-
-	ControllerNamespace string
-	SandboxNamespace    string
-
-	// AgentModel overrides model construction in unit tests.
-	AgentModel agent.Model
-	// NewAgentModel constructs the agent model for a Session from its spec.model.
-	NewAgentModel func(session *v1alpha1.Session) (agent.Model, error)
-
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
-
-	MaxMessageBytes      int
-	ExecutionStepTimeout time.Duration
-
-	// Poll intervals override defaults for unit tests.
-	SandboxPollInterval time.Duration
-	ToolPollInterval    time.Duration
-	ModelPollInterval   time.Duration
-
-	inFlightMu     sync.Mutex
-	inFlightModels map[types.NamespacedName]*inFlightModelCall
-	modelEvents    chan event.GenericEvent
-	baseCtx        context.Context
 }
 
 // DefaultSessionModelConstructor constructs the agent model for a Session from its spec.model.
@@ -224,92 +115,6 @@ func (r *SessionReconciler) now() time.Time {
 	return time.Now()
 }
 
-func (r *SessionReconciler) controllerNamespace() string {
-	if r.ControllerNamespace != "" {
-		return r.ControllerNamespace
-	}
-	return discovery.DefaultControllerNamespace
-}
-
-func (r *SessionReconciler) sandboxNamespace() string {
-	if r.SandboxNamespace != "" {
-		return r.SandboxNamespace
-	}
-	return discovery.DefaultSandboxNamespace
-}
-
-func (r *SessionReconciler) maxMessageBytes() int {
-	if r.MaxMessageBytes > 0 {
-		return r.MaxMessageBytes
-	}
-	return discovery.MaxMessageBytes
-}
-
-func (r *SessionReconciler) rpcTimeout() time.Duration {
-	if r.ExecutionStepTimeout > 0 {
-		return r.ExecutionStepTimeout
-	}
-	return sessionDefaultRPCTimeout
-}
-
-func (r *SessionReconciler) sandboxPollInterval() time.Duration {
-	if r.SandboxPollInterval > 0 {
-		return r.SandboxPollInterval
-	}
-	return sessionSandboxPollInterval
-}
-
-func (r *SessionReconciler) toolPollInterval() time.Duration {
-	if r.ToolPollInterval > 0 {
-		return r.ToolPollInterval
-	}
-	return sessionToolPollInterval
-}
-
-func (r *SessionReconciler) modelPollInterval() time.Duration {
-	if r.ModelPollInterval > 0 {
-		return r.ModelPollInterval
-	}
-	return sessionModelPollInterval
-}
-
-func (r *SessionReconciler) effectivePollInterval(session *v1alpha1.Session, baseInterval time.Duration, commandStartedAt *time.Time) time.Duration {
-	return r.effectivePollIntervalAt(session, baseInterval, commandStartedAt, r.now())
-}
-
-func (r *SessionReconciler) effectivePollIntervalAt(session *v1alpha1.Session, baseInterval time.Duration, commandStartedAt *time.Time, now time.Time) time.Duration {
-	interval := baseInterval
-	if session.Spec.Deadline != nil {
-		if remaining := session.Spec.Deadline.Time.Sub(now); remaining > 0 && remaining < interval {
-			interval = remaining
-		}
-	}
-	if commandStartedAt != nil {
-		commandTimeout := r.commandTimeout(session)
-		if remaining := commandStartedAt.Add(commandTimeout).Sub(now); remaining > 0 && remaining < interval {
-			interval = remaining
-		}
-	}
-	if interval <= 0 {
-		return time.Millisecond
-	}
-	return interval
-}
-
-func (r *SessionReconciler) commandTimeout(session *v1alpha1.Session) time.Duration {
-	if session.Spec.CommandTimeoutSeconds > 0 {
-		return time.Duration(session.Spec.CommandTimeoutSeconds) * time.Second
-	}
-	return agent.DefaultCommandTimeout
-}
-
-func (r *SessionReconciler) maxOutputBytes(session *v1alpha1.Session) int {
-	if session.Spec.MaxOutputBytes > 0 {
-		return session.Spec.MaxOutputBytes
-	}
-	return agent.DefaultMaxOutputBytes
-}
-
 func (r *SessionReconciler) uncachedReader() client.Reader {
 	if r.APIReader != nil {
 		return r.APIReader
@@ -317,198 +122,29 @@ func (r *SessionReconciler) uncachedReader() client.Reader {
 	return r.Client
 }
 
-func (r *SessionReconciler) pki() *pki.Manager {
-	r.pkiMutex.Lock()
-	defer r.pkiMutex.Unlock()
-	if r.PKIManager == nil {
-		r.PKIManager = pki.NewManager(r.Client, r.controllerNamespace(), r.sandboxNamespace())
-	}
-	return r.PKIManager
-}
-
-func (r *SessionReconciler) agentModelForSession(session *v1alpha1.Session) (agent.Model, error) {
-	if r.AgentModel != nil {
-		return r.AgentModel, nil
-	}
-	if r.NewAgentModel == nil {
-		return nil, errors.New("no agent model configured")
-	}
-	return r.NewAgentModel(session)
-}
-
-func (r *SessionReconciler) ensureModelEvents() chan event.GenericEvent {
-	r.inFlightMu.Lock()
-	defer r.inFlightMu.Unlock()
-	if r.modelEvents == nil {
-		r.modelEvents = make(chan event.GenericEvent, sessionModelEventBufferSize)
-	}
-	return r.modelEvents
-}
-
-func (r *SessionReconciler) setBaseContext(ctx context.Context) {
-	r.inFlightMu.Lock()
-	defer r.inFlightMu.Unlock()
-	r.baseCtx = ctx
-}
-
-func (r *SessionReconciler) getInFlightModelCall(messageKey types.NamespacedName) *inFlightModelCall {
-	r.inFlightMu.Lock()
-	defer r.inFlightMu.Unlock()
-	return r.inFlightModels[messageKey]
-}
-
-func (r *SessionReconciler) removeInFlightModelCall(messageKey types.NamespacedName) {
-	r.inFlightMu.Lock()
-	defer r.inFlightMu.Unlock()
-	delete(r.inFlightModels, messageKey)
-}
-
-func (r *SessionReconciler) cancelAndRemoveInFlightModelCall(messageKey types.NamespacedName) {
-	r.inFlightMu.Lock()
-	call := r.inFlightModels[messageKey]
-	delete(r.inFlightModels, messageKey)
-	r.inFlightMu.Unlock()
-	if call != nil {
-		call.cancel()
-	}
-}
-
-func (r *SessionReconciler) cancelInFlightForSession(sessionKey types.NamespacedName) {
-	r.inFlightMu.Lock()
-	var toCancel []context.CancelFunc
-	for key, call := range r.inFlightModels {
-		if call.sessionKey == sessionKey {
-			toCancel = append(toCancel, call.cancel)
-			delete(r.inFlightModels, key)
-		}
-	}
-	r.inFlightMu.Unlock()
-	for _, cancel := range toCancel {
-		cancel()
-	}
-}
-
-func (r *SessionReconciler) cancelAllInFlight() {
-	r.inFlightMu.Lock()
-	var toCancel []context.CancelFunc
-	for key, call := range r.inFlightModels {
-		toCancel = append(toCancel, call.cancel)
-		delete(r.inFlightModels, key)
-	}
-	r.inFlightMu.Unlock()
-	for _, cancel := range toCancel {
-		cancel()
-	}
-}
-
-func (r *SessionReconciler) startInFlightModelCall(
-	session *v1alpha1.Session,
-	messageKey types.NamespacedName,
-	agentModel agent.Model,
-	history []agent.Message,
-	startedAt time.Time,
-) *inFlightModelCall {
-	sessionKey := types.NamespacedName{Namespace: session.Namespace, Name: session.Name}
-	systemPrompt := session.Spec.SystemPrompt
-
-	r.inFlightMu.Lock()
-	if r.inFlightModels == nil {
-		r.inFlightModels = make(map[types.NamespacedName]*inFlightModelCall)
-	}
-	if existing, ok := r.inFlightModels[messageKey]; ok {
-		r.inFlightMu.Unlock()
-		return existing
-	}
-	baseCtx := r.baseCtx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-	callCtx, cancel := r.deadlineContext(baseCtx, session)
-	call := &inFlightModelCall{
-		sessionKey: sessionKey,
-		messageKey: messageKey,
-		startedAt:  startedAt,
-		cancel:     cancel,
-		doneCh:     make(chan struct{}),
-	}
-	r.inFlightModels[messageKey] = call
-	modelEvents := r.modelEvents
-	r.inFlightMu.Unlock()
-
-	go func() {
-		defer cancel()
-		defer close(call.doneCh)
-
-		response, generateErr := agentModel.Generate(callCtx, agent.Request{
-			SystemInstruction: systemPrompt,
-			Messages:          history,
-		})
-		finishedAt := r.now()
-
-		parentCanceled := baseCtx.Err() != nil
-		deadlineHit := !parentCanceled && callCtx.Err() != nil
-
-		call.mu.Lock()
-		call.response = response
-		call.err = generateErr
-		call.finishedAt = finishedAt
-		call.deadlineHit = deadlineHit
-		call.parentCanceled = parentCanceled
-		call.done = true
-		call.mu.Unlock()
-
-		if modelEvents != nil {
-			select {
-			case modelEvents <- event.GenericEvent{
-				Object: &v1alpha1.Session{
-					ObjectMeta: metav1.ObjectMeta{
-						Namespace: sessionKey.Namespace,
-						Name:      sessionKey.Name,
-					},
-				},
-			}:
-			default:
-			}
-		}
-	}()
-
-	return call
-}
-
 // SetupWithManager registers the Session controller with the controller-runtime manager.
 func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	events := r.ensureModelEvents()
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		r.setBaseContext(ctx)
-		<-ctx.Done()
-		r.cancelAllInFlight()
-		return nil
-	})); err != nil {
-		return err
-	}
 	return ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: sessionControllerMaxConcurrentReconciles}).
 		For(&v1alpha1.Session{}).
 		Owns(&v1alpha1.SessionMessage{}).
-		WatchesRawSource(source.Channel(events, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 }
 
-// Reconcile advances a single non-terminal Session asynchronously through SessionMessage state transitions.
+// Reconcile advances a single non-terminal Session by creating immutable SessionMessage objects
+// in sequence, updating cumulative metrics, and finalizing the Session when a terminal condition is met.
 func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("session", request.NamespacedName)
 
 	var session v1alpha1.Session
 	if err := r.uncachedReader().Get(ctx, request.NamespacedName, &session); err != nil {
 		if apierrors.IsNotFound(err) {
-			r.cancelInFlightForSession(request.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
 
 	if !session.DeletionTimestamp.IsZero() || session.Status.Phase.IsTerminal() {
-		r.cancelInFlightForSession(request.NamespacedName)
 		return ctrl.Result{}, nil
 	}
 
@@ -524,29 +160,56 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		}
 	}
 
-	messages, err := r.listSessionMessages(ctx, session.Namespace, session.Name)
+	messages, err := listSessionMessages(ctx, r.uncachedReader(), session.Namespace, session.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
+	for _, message := range messages {
+		if message.Status.Phase == v1alpha1.SessionMessagePhaseFailed {
+			outcome := r.failedSessionOutcome(&session, message)
+			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, outcome, message.Status.Message)
+		}
+	}
+
 	if len(messages) == 0 {
-		timestamp := metav1.NewTime(r.now())
-		initialMessage, createErr := r.ensureSessionMessage(ctx, &session, v1alpha1.SessionMessageSpec{
+		if r.isSessionDeadlineExceeded(&session) {
+			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
+		}
+		userSpec := v1alpha1.SessionMessageSpec{
 			SessionName: session.Name,
 			RunName:     session.Spec.RunName,
 			Sequence:    0,
 			Turn:        0,
 			Role:        v1alpha1.SessionMessageRoleUser,
 			Text:        session.Spec.Instruction,
-		}, v1alpha1.SessionMessageStatus{
-			Phase:      v1alpha1.SessionMessagePhaseCompleted,
-			StartedAt:  &timestamp,
-			FinishedAt: &timestamp,
-		})
+		}
+		userMessage, createErr := r.ensureSessionMessage(ctx, &session, userSpec)
 		if createErr != nil {
+			logger.Error(createErr, "failed to create initial user SessionMessage")
 			return ctrl.Result{}, createErr
 		}
-		messages = append(messages, *initialMessage)
+		messages = append(messages, *userMessage)
+		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.waitForMessageResult(&session), nil
+	}
+
+	lastMessage := messages[len(messages)-1]
+	if lastMessage.Status.Phase != v1alpha1.SessionMessagePhaseCompleted {
+		switch lastMessage.Status.Phase {
+		case "", v1alpha1.SessionMessagePhasePending, v1alpha1.SessionMessagePhaseRunning:
+			if r.isSessionDeadlineExceeded(&session) {
+				return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
+			}
+			if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.waitForMessageResult(&session), nil
+		default:
+			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message phase %q", lastMessage.Status.Phase))
+		}
 	}
 
 	maxSteps := session.Spec.MaxSteps
@@ -554,31 +217,34 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		maxSteps = agent.DefaultMaxSteps
 	}
 
-	lastMessage := messages[len(messages)-1]
 	switch lastMessage.Spec.Role {
-	case v1alpha1.SessionMessageRoleUser:
-		if lastMessage.Status.Phase == "" || lastMessage.Status.Phase == v1alpha1.SessionMessagePhasePending {
-			timestamp := metav1.NewTime(r.now())
-			lastMessage.Status.Phase = v1alpha1.SessionMessagePhaseCompleted
-			if lastMessage.Status.StartedAt == nil {
-				lastMessage.Status.StartedAt = &timestamp
-			}
-			lastMessage.Status.FinishedAt = &timestamp
-			if err := r.Status().Update(ctx, &lastMessage); err != nil {
-				return ctrl.Result{}, err
-			}
-			messages[len(messages)-1] = lastMessage
-		}
+	case v1alpha1.SessionMessageRoleUser, v1alpha1.SessionMessageRoleTool:
 		return r.scheduleNextModelTurn(ctx, &session, messages, lastMessage, maxSteps)
-
 	case v1alpha1.SessionMessageRoleAssistant:
-		return r.reconcileAssistantMessage(ctx, &session, messages, lastMessage)
-
-	case v1alpha1.SessionMessageRoleTool:
-		return r.reconcileToolMessage(ctx, &session, messages, lastMessage, maxSteps)
-
+		if len(lastMessage.Status.ToolCalls) == 0 {
+			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeCompleted, "")
+		}
+		if r.isSessionDeadlineExceeded(&session) {
+			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
+		}
+		toolSpec := v1alpha1.SessionMessageSpec{
+			SessionName: session.Name,
+			RunName:     session.Spec.RunName,
+			Sequence:    lastMessage.Spec.Sequence + 1,
+			Turn:        lastMessage.Spec.Turn,
+			Role:        v1alpha1.SessionMessageRoleTool,
+		}
+		toolMessage, createErr := r.ensureSessionMessage(ctx, &session, toolSpec)
+		if createErr != nil {
+			logger.Error(createErr, "failed to create tool SessionMessage", "sequence", toolSpec.Sequence)
+			return ctrl.Result{}, createErr
+		}
+		messages = append(messages, *toolMessage)
+		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.waitForMessageResult(&session), nil
 	default:
-		logger.Info("Unexpected last message role in session", "role", lastMessage.Spec.Role, "sequence", lastMessage.Spec.Sequence)
 		return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message role %q", lastMessage.Spec.Role))
 	}
 }
@@ -590,22 +256,22 @@ func (r *SessionReconciler) scheduleNextModelTurn(
 	lastMessage v1alpha1.SessionMessage,
 	maxSteps int,
 ) (ctrl.Result, error) {
+	completedTurns := countCompletedAssistantTurns(messages)
+	if completedTurns >= maxSteps {
+		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeMaxSteps, sessionMaxStepsMessage)
+	}
 	if r.isSessionDeadlineExceeded(session) {
 		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
 	}
-	if countCompletedAssistantTurns(messages) >= maxSteps {
-		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeMaxSteps, sessionMaxStepsMessage)
-	}
 
-	assistantMessage, err := r.ensureSessionMessage(ctx, session, v1alpha1.SessionMessageSpec{
+	assistantSpec := v1alpha1.SessionMessageSpec{
 		SessionName: session.Name,
 		RunName:     session.Spec.RunName,
 		Sequence:    lastMessage.Spec.Sequence + 1,
-		Turn:        countCompletedAssistantTurns(messages) + 1,
+		Turn:        completedTurns + 1,
 		Role:        v1alpha1.SessionMessageRoleAssistant,
-	}, v1alpha1.SessionMessageStatus{
-		Phase: v1alpha1.SessionMessagePhasePending,
-	})
+	}
+	assistantMessage, err := r.ensureSessionMessage(ctx, session, assistantSpec)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -613,535 +279,13 @@ func (r *SessionReconciler) scheduleNextModelTurn(
 	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{Requeue: true}, nil
-}
-
-func (r *SessionReconciler) reconcileAssistantMessage(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-) (ctrl.Result, error) {
-	messageKey := types.NamespacedName{Namespace: assistantMessage.Namespace, Name: assistantMessage.Name}
-
-	switch assistantMessage.Status.Phase {
-	case "", v1alpha1.SessionMessagePhasePending:
-		if r.isSessionDeadlineExceeded(session) {
-			return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage, r.now())
-		}
-
-		agentModel, err := r.agentModelForSession(session)
-		if err != nil {
-			return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeModelError, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
-		}
-
-		startTime := r.now()
-		startedAt := metav1.NewTime(startTime)
-		assistantMessage.Status.Phase = v1alpha1.SessionMessagePhaseRunning
-		if assistantMessage.Status.StartedAt == nil {
-			assistantMessage.Status.StartedAt = &startedAt
-		}
-		if err := r.Status().Update(ctx, &assistantMessage); err != nil {
-			return ctrl.Result{}, err
-		}
-
-		history := buildAgentMessagesFromSessionMessages(messages[:len(messages)-1])
-		requeueAfter := r.effectivePollIntervalAt(session, r.modelPollInterval(), nil, startTime)
-		r.startInFlightModelCall(session, messageKey, agentModel, history, startTime)
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-
-	case v1alpha1.SessionMessagePhaseRunning:
-		return r.reconcileRunningAssistantMessage(ctx, session, messages, assistantMessage, messageKey)
-
-	case v1alpha1.SessionMessagePhaseCompleted:
-		r.removeInFlightModelCall(messageKey)
-		if len(assistantMessage.Spec.ToolCalls) == 0 {
-			return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeCompleted, "")
-		}
-		if r.isSessionDeadlineExceeded(session) {
-			return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
-		}
-		toolMessage, err := r.ensureSessionMessage(ctx, session, v1alpha1.SessionMessageSpec{
-			SessionName: session.Name,
-			RunName:     session.Spec.RunName,
-			Sequence:    assistantMessage.Spec.Sequence + 1,
-			Turn:        assistantMessage.Spec.Turn,
-			Role:        v1alpha1.SessionMessageRoleTool,
-		}, v1alpha1.SessionMessageStatus{
-			Phase: v1alpha1.SessionMessagePhasePending,
-		})
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		messages = append(messages, *toolMessage)
-		if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{Requeue: true}, nil
-
-	case v1alpha1.SessionMessagePhaseFailed:
-		r.cancelAndRemoveInFlightModelCall(messageKey)
-		outcome := v1alpha1.SessionOutcomeModelError
-		if assistantMessage.Status.Message == sessionTimeoutMessage || r.isSessionDeadlineExceeded(session) {
-			outcome = v1alpha1.SessionOutcomeDeadlineExceeded
-		}
-		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, outcome, assistantMessage.Status.Message)
-
-	default:
-		return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected assistant message phase %q", assistantMessage.Status.Phase), r.now())
-	}
-}
-
-func (r *SessionReconciler) reconcileRunningAssistantMessage(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-	messageKey types.NamespacedName,
-) (ctrl.Result, error) {
-	call := r.getInFlightModelCall(messageKey)
-
-	// Crash recovery: Spec was already persisted by a prior reconcile before Status became Completed.
-	if assistantMessage.Spec.Text != "" || len(assistantMessage.Spec.ToolCalls) > 0 {
-		finishedTime := r.now()
-		var modelDuration time.Duration
-		if assistantMessage.Status.StartedAt != nil {
-			modelDuration = max(finishedTime.Sub(assistantMessage.Status.StartedAt.Time), 0)
-		}
-		var messageTokens *v1alpha1.TaskTokens
-		if call != nil {
-			snapshot := call.snapshot()
-			if snapshot.done && snapshot.response != nil {
-				finishedTime = snapshot.finishedAt
-				modelDuration = max(snapshot.finishedAt.Sub(snapshot.startedAt), 0)
-				messageTokens = tokensFromAgentResponse(snapshot.response)
-			}
-		}
-		finishedAt := metav1.NewTime(finishedTime)
-		assistantMessage.Status.Phase = v1alpha1.SessionMessagePhaseCompleted
-		if assistantMessage.Status.ModelDurationMilliseconds == 0 {
-			assistantMessage.Status.ModelDurationMilliseconds = modelDuration.Milliseconds()
-		}
-		if assistantMessage.Status.Tokens == nil && messageTokens != nil {
-			assistantMessage.Status.Tokens = messageTokens
-		}
-		assistantMessage.Status.FinishedAt = &finishedAt
-		if err := r.Status().Update(ctx, &assistantMessage); err != nil {
-			return ctrl.Result{}, err
-		}
-		r.removeInFlightModelCall(messageKey)
-		messages[len(messages)-1] = assistantMessage
-
-		if len(assistantMessage.Spec.ToolCalls) == 0 {
-			return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeCompleted, "")
-		}
-		if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{Requeue: true}, nil
-	}
-
-	if call == nil {
-		// Controller restarted while this assistant message was Running; re-dispatch cleanly.
-		if r.isSessionDeadlineExceeded(session) {
-			return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage, r.now())
-		}
-		agentModel, err := r.agentModelForSession(session)
-		if err != nil {
-			return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeModelError, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
-		}
-		history := buildAgentMessagesFromSessionMessages(messages[:len(messages)-1])
-		startTime := r.now()
-		requeueAfter := r.effectivePollIntervalAt(session, r.modelPollInterval(), nil, startTime)
-		r.startInFlightModelCall(session, messageKey, agentModel, history, startTime)
-		return ctrl.Result{RequeueAfter: requeueAfter}, nil
-	}
-
-	snapshot := call.snapshot()
-	if !snapshot.done {
-		if r.isSessionDeadlineExceeded(session) {
-			r.cancelAndRemoveInFlightModelCall(messageKey)
-			return r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage, r.now())
-		}
-		return ctrl.Result{RequeueAfter: r.effectivePollInterval(session, r.modelPollInterval(), nil)}, nil
-	}
-
-	if snapshot.parentCanceled {
-		r.removeInFlightModelCall(messageKey)
-		return ctrl.Result{}, context.Canceled
-	}
-
-	if snapshot.deadlineHit || r.isSessionDeadlineExceeded(session) {
-		finishedTime := snapshot.finishedAt
-		if finishedTime.IsZero() {
-			finishedTime = r.now()
-		}
-		result, err := r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage, finishedTime)
-		if err == nil {
-			r.removeInFlightModelCall(messageKey)
-		}
-		return result, err
-	}
-
-	if snapshot.err != nil || snapshot.response == nil {
-		generateErr := snapshot.err
-		if generateErr == nil {
-			generateErr = errors.New("model returned nil response")
-		}
-		finishedTime := snapshot.finishedAt
-		if finishedTime.IsZero() {
-			finishedTime = r.now()
-		}
-		result, err := r.failAssistantMessageAndSession(ctx, session, messages, assistantMessage, v1alpha1.SessionOutcomeModelError, truncateMessage(generateErr.Error(), r.maxMessageBytes()), finishedTime)
-		if err == nil {
-			r.removeInFlightModelCall(messageKey)
-		}
-		return result, err
-	}
-
-	toolCalls := sessionToolCallsFromAgent(snapshot.response.ToolCalls)
-	if assistantMessage.Spec.Text != snapshot.response.Text || !reflect.DeepEqual(assistantMessage.Spec.ToolCalls, toolCalls) {
-		assistantMessage.Spec.Text = snapshot.response.Text
-		assistantMessage.Spec.ToolCalls = toolCalls
-		if err := r.Update(ctx, &assistantMessage); err != nil {
-			// Keep completed result cached in memory so retry does not duplicate the model call.
-			return ctrl.Result{}, err
-		}
-	}
-
-	modelDuration := max(snapshot.finishedAt.Sub(snapshot.startedAt), 0)
-	finishedAt := metav1.NewTime(snapshot.finishedAt)
-	assistantMessage.Status.Phase = v1alpha1.SessionMessagePhaseCompleted
-	assistantMessage.Status.ModelDurationMilliseconds = modelDuration.Milliseconds()
-	assistantMessage.Status.Tokens = tokensFromAgentResponse(snapshot.response)
-	if assistantMessage.Status.StartedAt == nil {
-		startedAt := metav1.NewTime(snapshot.startedAt)
-		assistantMessage.Status.StartedAt = &startedAt
-	}
-	assistantMessage.Status.FinishedAt = &finishedAt
-	if err := r.Status().Update(ctx, &assistantMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	r.removeInFlightModelCall(messageKey)
-	messages[len(messages)-1] = assistantMessage
-
-	if len(toolCalls) == 0 {
-		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeCompleted, "")
-	}
-
-	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{Requeue: true}, nil
-}
-
-func (r *SessionReconciler) failAssistantMessageAndSession(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-	outcome v1alpha1.SessionOutcome,
-	failureMessage string,
-	finishedTime time.Time,
-) (ctrl.Result, error) {
-	finishedAt := metav1.NewTime(finishedTime)
-	assistantMessage.Status.Phase = v1alpha1.SessionMessagePhaseFailed
-	assistantMessage.Status.Message = failureMessage
-	if assistantMessage.Status.StartedAt == nil {
-		assistantMessage.Status.StartedAt = &finishedAt
-	}
-	assistantMessage.Status.FinishedAt = &finishedAt
-	if err := r.Status().Update(ctx, &assistantMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	messages[len(messages)-1] = assistantMessage
-	return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, outcome, failureMessage)
-}
-
-func (r *SessionReconciler) reconcileToolMessage(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	maxSteps int,
-) (ctrl.Result, error) {
-	logger := log.FromContext(ctx).WithValues("session", session.Name, "turn", toolMessage.Spec.Turn, "sequence", toolMessage.Spec.Sequence)
-
-	switch toolMessage.Status.Phase {
-	case v1alpha1.SessionMessagePhaseCompleted:
-		return r.scheduleNextModelTurn(ctx, session, messages, toolMessage, maxSteps)
-
-	case v1alpha1.SessionMessagePhaseFailed:
-		outcome := v1alpha1.SessionOutcomeFailed
-		if toolMessage.Status.Message == sessionTimeoutMessage || r.isSessionDeadlineExceeded(session) {
-			outcome = v1alpha1.SessionOutcomeDeadlineExceeded
-		}
-		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, outcome, toolMessage.Status.Message)
-
-	case "", v1alpha1.SessionMessagePhasePending, v1alpha1.SessionMessagePhaseRunning:
-		assistantMessage, found := findPrecedingAssistantMessage(messages, toolMessage.Spec.Sequence)
-		if !found || len(assistantMessage.Spec.ToolCalls) == 0 {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("missing preceding assistant tool calls for sequence %d", toolMessage.Spec.Sequence))
-		}
-
-		completedCount := len(toolMessage.Spec.ToolResults)
-		if completedCount >= len(assistantMessage.Spec.ToolCalls) {
-			return r.completeToolMessage(ctx, session, messages, toolMessage, maxSteps)
-		}
-
-		if r.isSessionDeadlineExceeded(session) {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
-		}
-
-		sandboxClient, ready, clientErr := r.newSandboxClient(ctx, session)
-		if clientErr != nil {
-			if isPermanentSessionError(clientErr) {
-				return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, truncateMessage(clientErr.Error(), r.maxMessageBytes()))
-			}
-			// Transient Kubernetes API or sandbox connection error: retry with controller-runtime backoff.
-			return ctrl.Result{}, clientErr
-		}
-		if !ready {
-			return ctrl.Result{RequeueAfter: r.effectivePollInterval(session, r.sandboxPollInterval(), nil)}, nil
-		}
-		defer func() {
-			if closeErr := sandboxClient.Close(); closeErr != nil {
-				logger.Error(closeErr, "failed to close session sandbox client")
-			}
-		}()
-
-		active := toolMessage.Status.ActiveToolExecution
-		if active == nil || active.CallIndex < completedCount {
-			return r.startNextAsyncToolCall(ctx, session, messages, toolMessage, assistantMessage, completedCount, sandboxClient)
-		}
-
-		return r.pollActiveAsyncToolCall(ctx, session, messages, toolMessage, assistantMessage, completedCount, maxSteps, sandboxClient)
-
-	default:
-		return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected tool message phase %q", toolMessage.Status.Phase))
-	}
-}
-
-func (r *SessionReconciler) startNextAsyncToolCall(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-	callIndex int,
-	sandboxClient sandboxclient.Client,
-) (ctrl.Result, error) {
-	call := assistantMessage.Spec.ToolCalls[callIndex]
-	executionID := sessionToolExecutionID(session.Name, toolMessage.Spec.Sequence, callIndex)
-
-	rpcCtx, rpcCancel := r.rpcContext(ctx, session)
-	startErr := sandboxClient.StartAsync(rpcCtx, executionID, sandboxclient.ProcessConfig{
-		Command: []string{"bash", "-c", call.Command},
-		Cwd:     session.Spec.WorkingDir,
-		Env:     session.Spec.Env,
-	})
-	rpcCancel()
-
-	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
-		if ctx.Err() != nil {
-			return ctrl.Result{}, ctx.Err()
-		}
-		if r.isSessionDeadlineExceeded(session) {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
-		}
-		if status.Code(startErr) == codes.Unauthenticated {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, truncateMessage(fmt.Sprintf("sandbox authentication failed: %v", startErr), r.maxMessageBytes()))
-		}
-		return ctrl.Result{}, fmt.Errorf("start async tool execution %q: %w", executionID, startErr)
-	}
-
-	startTime := r.now()
-	startedAt := metav1.NewTime(startTime)
-	startedAtMicro := metav1.NewMicroTime(startTime)
-	toolMessage.Status.Phase = v1alpha1.SessionMessagePhaseRunning
-	if toolMessage.Status.StartedAt == nil {
-		toolMessage.Status.StartedAt = &startedAt
-	}
-	toolMessage.Status.ActiveToolExecution = &v1alpha1.SessionToolExecution{
-		CallIndex:   callIndex,
-		ExecutionID: executionID,
-		StartedAt:   &startedAtMicro,
-	}
-	if err := r.Status().Update(ctx, &toolMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{RequeueAfter: r.effectivePollIntervalAt(session, r.toolPollInterval(), &startTime, startTime)}, nil
-}
-
-func (r *SessionReconciler) pollActiveAsyncToolCall(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-	callIndex int,
-	maxSteps int,
-	sandboxClient sandboxclient.Client,
-) (ctrl.Result, error) {
-	active := toolMessage.Status.ActiveToolExecution
-	call := assistantMessage.Spec.ToolCalls[callIndex]
-
-	rpcCtx, rpcCancel := r.rpcContext(ctx, session)
-	pollStatus, pollErr := sandboxClient.PollAsync(rpcCtx, active.ExecutionID)
-	rpcCancel()
-
-	if pollErr != nil {
-		if ctx.Err() != nil {
-			return ctrl.Result{}, ctx.Err()
-		}
-		if r.isSessionDeadlineExceeded(session) {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeDeadlineExceeded, sessionTimeoutMessage)
-		}
-		if status.Code(pollErr) == codes.Unauthenticated {
-			return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, truncateMessage(fmt.Sprintf("sandbox authentication failed: %v", pollErr), r.maxMessageBytes()))
-		}
-		return ctrl.Result{}, fmt.Errorf("poll async tool execution %q: %w", active.ExecutionID, pollErr)
-	}
-	if pollStatus == nil {
-		return ctrl.Result{}, fmt.Errorf("empty poll status for async tool execution %q", active.ExecutionID)
-	}
-
-	maxOutputBytes := r.maxOutputBytes(session)
-	agentCall := agent.ToolCall{
-		ID:      call.ID,
-		Command: call.Command,
-		Opaque:  call.Opaque,
-	}
-
-	switch pollStatus.State {
-	case sandboxclient.AsyncTaskRunning:
-		var startedAtTime *time.Time
-		if active.StartedAt != nil {
-			t := active.StartedAt.Time
-			startedAtTime = &t
-			elapsed := r.now().Sub(t)
-			if elapsed >= r.commandTimeout(session) {
-				formatted := agent.FormatToolResult(agentCall, agent.ExecuteResult{}, context.DeadlineExceeded, elapsed, maxOutputBytes)
-				return r.recordToolResultAndAdvance(ctx, session, messages, toolMessage, assistantMessage, formatted, maxSteps)
-			}
-		}
-		return ctrl.Result{RequeueAfter: r.effectivePollInterval(session, r.toolPollInterval(), startedAtTime)}, nil
-
-	case sandboxclient.AsyncTaskCompleted:
-		var elapsed time.Duration
-		if active.StartedAt != nil {
-			elapsed = max(r.now().Sub(active.StartedAt.Time), 0)
-		}
-		formatted := agent.FormatToolResult(agentCall, agent.ExecuteResult{
-			ExitCode: pollStatus.ExitCode,
-			Stdout:   pollStatus.Stdout,
-			Stderr:   pollStatus.Stderr,
-		}, nil, elapsed, maxOutputBytes)
-		return r.recordToolResultAndAdvance(ctx, session, messages, toolMessage, assistantMessage, formatted, maxSteps)
-
-	case sandboxclient.AsyncTaskNotFound:
-		return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("async tool execution %q not found in sandbox", active.ExecutionID))
-
-	default:
-		return r.failToolMessageAndSession(ctx, session, messages, toolMessage, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected async tool execution state %q for %q", pollStatus.State, active.ExecutionID))
-	}
-}
-
-func (r *SessionReconciler) recordToolResultAndAdvance(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	assistantMessage v1alpha1.SessionMessage,
-	formatted agent.ToolResult,
-	maxSteps int,
-) (ctrl.Result, error) {
-	toolMessage.Spec.ToolResults = append(toolMessage.Spec.ToolResults, v1alpha1.SessionToolResult{
-		ID:                   formatted.ID,
-		Command:              formatted.Command,
-		Output:               formatted.Output,
-		ExitCode:             formatted.ExitCode,
-		DurationMilliseconds: formatted.DurationMilliseconds,
-	})
-	if err := r.Update(ctx, &toolMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if len(toolMessage.Spec.ToolResults) >= len(assistantMessage.Spec.ToolCalls) {
-		return r.completeToolMessage(ctx, session, messages, toolMessage, maxSteps)
-	}
-
-	toolMessage.Status.Phase = v1alpha1.SessionMessagePhaseRunning
-	toolMessage.Status.ActiveToolExecution = nil
-	if err := r.Status().Update(ctx, &toolMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	messages[len(messages)-1] = toolMessage
-	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{Requeue: true}, nil
-}
-
-func (r *SessionReconciler) completeToolMessage(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	maxSteps int,
-) (ctrl.Result, error) {
-	finishedAt := metav1.NewTime(r.now())
-	toolMessage.Status.Phase = v1alpha1.SessionMessagePhaseCompleted
-	toolMessage.Status.ActiveToolExecution = nil
-	if toolMessage.Status.StartedAt == nil {
-		toolMessage.Status.StartedAt = &finishedAt
-	}
-	if toolMessage.Status.FinishedAt == nil {
-		toolMessage.Status.FinishedAt = &finishedAt
-	}
-	if err := r.Status().Update(ctx, &toolMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	messages[len(messages)-1] = toolMessage
-
-	if countCompletedAssistantTurns(messages) >= maxSteps {
-		return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseSucceeded, v1alpha1.SessionOutcomeMaxSteps, sessionMaxStepsMessage)
-	}
-
-	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{Requeue: true}, nil
-}
-
-func (r *SessionReconciler) failToolMessageAndSession(
-	ctx context.Context,
-	session *v1alpha1.Session,
-	messages []v1alpha1.SessionMessage,
-	toolMessage v1alpha1.SessionMessage,
-	outcome v1alpha1.SessionOutcome,
-	failureMessage string,
-) (ctrl.Result, error) {
-	finishedAt := metav1.NewTime(r.now())
-	toolMessage.Status.Phase = v1alpha1.SessionMessagePhaseFailed
-	toolMessage.Status.Message = failureMessage
-	toolMessage.Status.ActiveToolExecution = nil
-	if toolMessage.Status.StartedAt == nil {
-		toolMessage.Status.StartedAt = &finishedAt
-	}
-	toolMessage.Status.FinishedAt = &finishedAt
-	if err := r.Status().Update(ctx, &toolMessage); err != nil {
-		return ctrl.Result{}, err
-	}
-	messages[len(messages)-1] = toolMessage
-	return ctrl.Result{}, r.finalizeSession(ctx, session, messages, v1alpha1.SessionPhaseFailed, outcome, failureMessage)
+	return r.waitForMessageResult(session), nil
 }
 
 func (r *SessionReconciler) ensureSessionMessage(
 	ctx context.Context,
 	session *v1alpha1.Session,
 	spec v1alpha1.SessionMessageSpec,
-	desiredStatus v1alpha1.SessionMessageStatus,
 ) (*v1alpha1.SessionMessage, error) {
 	messageName := SessionMessageName(session.Name, spec.Sequence)
 	message := &v1alpha1.SessionMessage{
@@ -1154,7 +298,7 @@ func (r *SessionReconciler) ensureSessionMessage(
 	}
 	if r.Scheme != nil {
 		if err := controllerutil.SetControllerReference(session, message, r.Scheme); err != nil {
-			return nil, fmt.Errorf("set controller reference on SessionMessage %s: %w", messageName, err)
+			return nil, fmt.Errorf("set owner reference on SessionMessage %s: %w", messageName, err)
 		}
 	}
 
@@ -1166,43 +310,58 @@ func (r *SessionReconciler) ensureSessionMessage(
 		if getErr := r.uncachedReader().Get(ctx, types.NamespacedName{Namespace: session.Namespace, Name: messageName}, &existing); getErr != nil {
 			return nil, fmt.Errorf("get existing SessionMessage %s: %w", messageName, getErr)
 		}
-		if existing.Status.Phase != "" {
-			return &existing, nil
-		}
-		message = &existing
-	}
-
-	message.Status = desiredStatus
-	if err := r.Status().Update(ctx, message); err != nil {
-		return nil, fmt.Errorf("update SessionMessage %s status: %w", messageName, err)
+		return &existing, nil
 	}
 	return message, nil
 }
 
-func (r *SessionReconciler) listSessionMessages(ctx context.Context, namespace, sessionName string) ([]v1alpha1.SessionMessage, error) {
-	var messageList v1alpha1.SessionMessageList
-	if err := r.uncachedReader().List(ctx, &messageList,
-		client.InNamespace(namespace),
-		client.MatchingLabels{v1alpha1.LabelSession: sessionName},
-	); err != nil {
-		return nil, fmt.Errorf("list SessionMessages for session %s: %w", sessionName, err)
+func (r *SessionReconciler) failedSessionOutcome(session *v1alpha1.Session, message v1alpha1.SessionMessage) v1alpha1.SessionOutcome {
+	if message.Status.Message == sessionTimeoutMessage || r.isSessionDeadlineExceeded(session) {
+		return v1alpha1.SessionOutcomeDeadlineExceeded
 	}
-	sort.Slice(messageList.Items, func(i, j int) bool {
-		if messageList.Items[i].Spec.Sequence != messageList.Items[j].Spec.Sequence {
-			return messageList.Items[i].Spec.Sequence < messageList.Items[j].Spec.Sequence
-		}
-		return messageList.Items[i].Name < messageList.Items[j].Name
-	})
-	return messageList.Items, nil
+	if message.Spec.Role == v1alpha1.SessionMessageRoleAssistant {
+		return v1alpha1.SessionOutcomeModelError
+	}
+	return v1alpha1.SessionOutcomeFailed
+}
+
+func (r *SessionReconciler) waitForMessageResult(session *v1alpha1.Session) ctrl.Result {
+	if session.Spec.Deadline == nil {
+		return ctrl.Result{}
+	}
+	remaining := session.Spec.Deadline.Time.Sub(r.now())
+	if remaining <= 0 {
+		return ctrl.Result{Requeue: true}
+	}
+	return ctrl.Result{RequeueAfter: remaining}
 }
 
 func (r *SessionReconciler) updateRunningSessionStatus(ctx context.Context, session *v1alpha1.Session, messages []v1alpha1.SessionMessage) error {
 	now := r.now()
+	updated := session.DeepCopy()
+	applySessionMetrics(&updated.Status, messages, now)
+	updated.Status.Phase = v1alpha1.SessionPhaseRunning
+	if sessionRunningStatusEqual(session.Status, updated.Status) {
+		return nil
+	}
 	observedAt := metav1.NewTime(now)
-	applySessionMetrics(&session.Status, messages, now)
-	session.Status.Phase = v1alpha1.SessionPhaseRunning
-	session.Status.ObservedAt = &observedAt
-	return r.Status().Update(ctx, session)
+	updated.Status.ObservedAt = &observedAt
+	if err := r.Status().Update(ctx, updated); err != nil {
+		return err
+	}
+	*session = *updated
+	return nil
+}
+
+func sessionRunningStatusEqual(a, b v1alpha1.SessionStatus) bool {
+	return a.Phase == b.Phase &&
+		a.Outcome == b.Outcome &&
+		a.Message == b.Message &&
+		a.Turns == b.Turns &&
+		a.MessageCount == b.MessageCount &&
+		a.ModelDurationMilliseconds == b.ModelDurationMilliseconds &&
+		a.ToolDurationMilliseconds == b.ToolDurationMilliseconds &&
+		reflect.DeepEqual(a.Tokens, b.Tokens)
 }
 
 func (r *SessionReconciler) finalizeSession(
@@ -1213,7 +372,6 @@ func (r *SessionReconciler) finalizeSession(
 	outcome v1alpha1.SessionOutcome,
 	message string,
 ) error {
-	r.cancelInFlightForSession(types.NamespacedName{Namespace: session.Namespace, Name: session.Name})
 	now := r.now()
 	finishedAt := metav1.NewTime(now)
 	if session.Status.StartedAt == nil {
@@ -1226,6 +384,27 @@ func (r *SessionReconciler) finalizeSession(
 	session.Status.FinishedAt = &finishedAt
 	session.Status.ObservedAt = &finishedAt
 	return r.Status().Update(ctx, session)
+}
+
+func (r *SessionReconciler) isSessionDeadlineExceeded(session *v1alpha1.Session) bool {
+	return session.Spec.Deadline != nil && !r.now().Before(session.Spec.Deadline.Time)
+}
+
+func listSessionMessages(ctx context.Context, reader client.Reader, namespace, sessionName string) ([]v1alpha1.SessionMessage, error) {
+	var messageList v1alpha1.SessionMessageList
+	if err := reader.List(ctx, &messageList,
+		client.InNamespace(namespace),
+		client.MatchingLabels{v1alpha1.LabelSession: sessionName},
+	); err != nil {
+		return nil, fmt.Errorf("list SessionMessages for session %s: %w", sessionName, err)
+	}
+	sort.Slice(messageList.Items, func(i, j int) bool {
+		if messageList.Items[i].Spec.Sequence != messageList.Items[j].Spec.Sequence {
+			return messageList.Items[i].Spec.Sequence < messageList.Items[j].Spec.Sequence
+		}
+		return messageList.Items[i].Name < messageList.Items[j].Name
+	})
+	return messageList.Items, nil
 }
 
 func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alpha1.SessionMessage, now time.Time) {
@@ -1243,7 +422,7 @@ func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alp
 			outputTokens += message.Status.Tokens.Output
 		}
 		modelDurationMilliseconds += message.Status.ModelDurationMilliseconds
-		for _, toolResult := range message.Spec.ToolResults {
+		for _, toolResult := range message.Status.ToolResults {
 			toolDurationMilliseconds += toolResult.DurationMilliseconds
 		}
 	}
@@ -1268,113 +447,6 @@ func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alp
 		}
 		sessionStatus.DurationMilliseconds = elapsed.Milliseconds()
 	}
-}
-
-func (r *SessionReconciler) isSessionDeadlineExceeded(session *v1alpha1.Session) bool {
-	return session.Spec.Deadline != nil && !r.now().Before(session.Spec.Deadline.Time)
-}
-
-func (r *SessionReconciler) deadlineContext(ctx context.Context, session *v1alpha1.Session) (context.Context, context.CancelFunc) {
-	if session.Spec.Deadline == nil {
-		return context.WithCancel(ctx)
-	}
-	remaining := session.Spec.Deadline.Time.Sub(r.now())
-	if remaining <= 0 {
-		expiredContext, cancel := context.WithTimeout(ctx, 0)
-		return expiredContext, cancel
-	}
-	return context.WithTimeout(ctx, remaining)
-}
-
-func (r *SessionReconciler) rpcContext(ctx context.Context, session *v1alpha1.Session) (context.Context, context.CancelFunc) {
-	timeout := r.rpcTimeout()
-	if session.Spec.Deadline != nil {
-		remaining := session.Spec.Deadline.Time.Sub(r.now())
-		if remaining <= 0 {
-			return context.WithTimeout(ctx, 0)
-		}
-		if remaining < timeout {
-			timeout = remaining
-		}
-	}
-	return context.WithTimeout(ctx, timeout)
-}
-
-func (r *SessionReconciler) newSandboxClient(ctx context.Context, session *v1alpha1.Session) (sandboxclient.Client, bool, error) {
-	if r.SandboxClient != nil {
-		return r.SandboxClient, true, nil
-	}
-	if session.Spec.Sandbox.Name == "" {
-		return nil, false, newPermanentSessionError(errors.New("session spec.sandbox.name is required"))
-	}
-
-	sandboxNamespace := session.Spec.Sandbox.Namespace
-	if sandboxNamespace == "" {
-		sandboxNamespace = r.sandboxNamespace()
-	}
-
-	var sandbox sandboxv1beta1.Sandbox
-	sandboxKey := types.NamespacedName{Namespace: sandboxNamespace, Name: session.Spec.Sandbox.Name}
-	if err := r.uncachedReader().Get(ctx, sandboxKey, &sandbox); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, newPermanentSessionError(fmt.Errorf("target sandbox %s not found", sandboxKey))
-		}
-		return nil, false, fmt.Errorf("get target sandbox %s: %w", sandboxKey, err)
-	}
-
-	podName := sandbox.Name
-	if annotatedPodName := sandbox.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; annotatedPodName != "" {
-		podName = annotatedPodName
-	}
-	var pod corev1.Pod
-	podKey := types.NamespacedName{Namespace: sandboxNamespace, Name: podName}
-	if err := r.uncachedReader().Get(ctx, podKey, &pod); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("get target sandbox pod %s: %w", podKey, err)
-	}
-
-	if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
-		return nil, false, newPermanentSessionError(fmt.Errorf("target sandbox pod %s terminated with phase %s", podKey, pod.Status.Phase))
-	}
-	if pod.Status.PodIP == "" || !isPodReady(&pod) {
-		return nil, false, nil
-	}
-
-	var clientOptions []sandboxclient.Option
-	authSecretName := session.Spec.Sandbox.AuthSecretName
-	if authSecretName == "" && session.Spec.RunName != "" && session.Spec.TaskID != "" {
-		authSecretName = discovery.TaskAuthSecretNameForRun(session.Spec.RunName, session.Spec.TaskID)
-	}
-	if authSecretName != "" {
-		var secret corev1.Secret
-		secretKey := types.NamespacedName{Namespace: session.Namespace, Name: authSecretName}
-		if err := r.uncachedReader().Get(ctx, secretKey, &secret); err != nil {
-			if !apierrors.IsNotFound(err) {
-				return nil, false, fmt.Errorf("get sandbox auth secret %s: %w", secretKey, err)
-			}
-		} else if tokenBytes, ok := secret.Data["token"]; ok && len(tokenBytes) > 0 {
-			clientOptions = append(clientOptions, sandboxclient.WithAuthToken(string(tokenBytes)))
-		}
-	}
-
-	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
-		clientOptions = append(clientOptions, sandboxclient.WithTLSConfig(tlsConfig))
-	}
-
-	factory := r.ClientFactory
-	if factory == nil {
-		factory = sandboxclient.DefaultFactory()
-	}
-	sandboxClient, err := factory.NewClient(pod.Status.PodIP, clientOptions...)
-	if err != nil {
-		if status.Code(err) == codes.Unauthenticated {
-			return nil, false, newPermanentSessionError(fmt.Errorf("sandbox authentication failed: %w", err))
-		}
-		return nil, false, fmt.Errorf("create sandbox client for %s: %w", podKey, err)
-	}
-	return sandboxClient, true, nil
 }
 
 func countCompletedAssistantTurns(messages []v1alpha1.SessionMessage) int {
@@ -1437,9 +509,9 @@ func buildAgentMessagesFromSessionMessages(messages []v1alpha1.SessionMessage) [
 			})
 		case v1alpha1.SessionMessageRoleAssistant:
 			var toolCalls []agent.ToolCall
-			if len(message.Spec.ToolCalls) > 0 {
-				toolCalls = make([]agent.ToolCall, len(message.Spec.ToolCalls))
-				for i, call := range message.Spec.ToolCalls {
+			if len(message.Status.ToolCalls) > 0 {
+				toolCalls = make([]agent.ToolCall, len(message.Status.ToolCalls))
+				for i, call := range message.Status.ToolCalls {
 					toolCalls[i] = agent.ToolCall{
 						ID:      call.ID,
 						Command: call.Command,
@@ -1449,14 +521,14 @@ func buildAgentMessagesFromSessionMessages(messages []v1alpha1.SessionMessage) [
 			}
 			history = append(history, agent.Message{
 				Role:      agent.RoleAssistant,
-				Text:      message.Spec.Text,
+				Text:      message.Status.Text,
 				ToolCalls: toolCalls,
 			})
 		case v1alpha1.SessionMessageRoleTool:
 			var toolResults []agent.ToolResult
-			if len(message.Spec.ToolResults) > 0 {
-				toolResults = make([]agent.ToolResult, len(message.Spec.ToolResults))
-				for i, result := range message.Spec.ToolResults {
+			if len(message.Status.ToolResults) > 0 {
+				toolResults = make([]agent.ToolResult, len(message.Status.ToolResults))
+				for i, result := range message.Status.ToolResults {
 					toolResults[i] = agent.ToolResult{
 						ID:                   result.ID,
 						Command:              result.Command,
@@ -1499,7 +571,7 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 			continue
 		}
 		step := agent.Step{
-			Text:                      message.Spec.Text,
+			Text:                      message.Status.Text,
 			ModelDurationMilliseconds: message.Status.ModelDurationMilliseconds,
 		}
 		if message.Status.Tokens != nil {
@@ -1508,9 +580,9 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 			result.InputTokens += message.Status.Tokens.Input
 			result.OutputTokens += message.Status.Tokens.Output
 		}
-		if len(message.Spec.ToolCalls) > 0 {
-			step.ToolCalls = make([]agent.ToolCall, len(message.Spec.ToolCalls))
-			for j, call := range message.Spec.ToolCalls {
+		if len(message.Status.ToolCalls) > 0 {
+			step.ToolCalls = make([]agent.ToolCall, len(message.Status.ToolCalls))
+			for j, call := range message.Status.ToolCalls {
 				step.ToolCalls[j] = agent.ToolCall{
 					ID:      call.ID,
 					Command: call.Command,
@@ -1520,9 +592,9 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 		}
 		if i+1 < len(sorted) && sorted[i+1].Spec.Role == v1alpha1.SessionMessageRoleTool {
 			toolMessage := sorted[i+1]
-			if len(toolMessage.Spec.ToolResults) > 0 {
-				step.ToolResults = make([]agent.ToolResult, len(toolMessage.Spec.ToolResults))
-				for j, toolResult := range toolMessage.Spec.ToolResults {
+			if len(toolMessage.Status.ToolResults) > 0 {
+				step.ToolResults = make([]agent.ToolResult, len(toolMessage.Status.ToolResults))
+				for j, toolResult := range toolMessage.Status.ToolResults {
 					step.ToolResults[j] = agent.ToolResult{
 						ID:                   toolResult.ID,
 						Command:              toolResult.Command,
