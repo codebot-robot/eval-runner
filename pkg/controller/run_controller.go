@@ -2846,7 +2846,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	var readyTasks []readyTaskItem
 	var asyncTaskResults map[string]taskExecutionResult
-	hasStatusUpdates, waitingInGracePeriod, waitingForPod, pollingAsync := false, false, false, false
+	hasStatusUpdates, needsImmediateRequeue, waitingInGracePeriod, waitingForPod, pollingAsync := false, false, false, false, false
 	var minGraceRemaining time.Duration
 	for _, task := range run.Status.Tasks {
 		decision, ok := decisions[task.ID]
@@ -2854,8 +2854,18 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			continue
 		}
 		if decision.action == runningTaskActionExecute {
-			if manifestTask := findManifestTask(manifest, task.ID); isCommandOnlySandboxTask(manifestTask) {
-				asyncDecision, asyncResult := r.reconcileAsyncSandboxTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
+			manifestTask := findManifestTask(manifest, task.ID)
+			var asyncDecision *runningTaskDecision
+			var asyncResult *taskExecutionResult
+			handledAsync := false
+			if isCommandOnlySandboxTask(manifestTask) {
+				handledAsync = true
+				asyncDecision, asyncResult = r.reconcileAsyncSandboxTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
+			} else if isInspectEvalTask(manifestTask) {
+				handledAsync = true
+				asyncDecision, asyncResult = r.reconcileAsyncInspectTask(ctx, run, task, *manifestTask, decision.sandbox, decision.pod, maxMessageBytes)
+			}
+			if handledAsync {
 				if asyncResult != nil {
 					if asyncTaskResults == nil {
 						asyncTaskResults = make(map[string]taskExecutionResult)
@@ -2892,9 +2902,14 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			})
 		case runningTaskActionRecordExecution:
 			hasStatusUpdates = true
+			needsImmediateRequeue = true
+		case runningTaskActionUpdateProgress:
+			hasStatusUpdates = true
+			pollingAsync = true
 		case runningTaskActionRescue:
 			logger.Info("restart rescue", "task", task.ID, "run", run.Name, "samples", rescuedSampleCount(task, decision.rescued))
 			hasStatusUpdates = true
+			needsImmediateRequeue = true
 		case runningTaskActionRestart:
 			oldSandbox := ""
 			if decision.sandbox != nil {
@@ -2902,8 +2917,10 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 			logger.Info("restarting task in fresh sandbox", "task", task.ID, "run", run.Name, "oldSandbox", oldSandbox, "reason", decision.restartReason)
 			hasStatusUpdates = true
+			needsImmediateRequeue = true
 		case runningTaskActionFail:
 			hasStatusUpdates = true
+			needsImmediateRequeue = true
 		}
 	}
 
@@ -2921,7 +2938,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	if len(readyTasks) == 0 && len(asyncTaskResults) == 0 {
-		if hasStatusUpdates || prebuildResult.hasStatusUpdates || taskSetResult.hasStatusUpdates || taskSetResult.stateChanged {
+		if needsImmediateRequeue || prebuildResult.hasStatusUpdates || taskSetResult.hasStatusUpdates || taskSetResult.stateChanged {
 			return ctrl.Result{Requeue: true}, nil
 		}
 		if waitingForOldSandbox {
@@ -3374,6 +3391,7 @@ const (
 	runningTaskActionBindServicePortal runningTaskAction = "bind-service-portal"
 	runningTaskActionExecute           runningTaskAction = "execute"
 	runningTaskActionRecordExecution   runningTaskAction = "record-execution"
+	runningTaskActionUpdateProgress    runningTaskAction = "update-progress"
 	runningTaskActionRestart           runningTaskAction = "restart"
 	runningTaskActionRescue            runningTaskAction = "rescue"
 	runningTaskActionFail              runningTaskAction = "fail"
@@ -3393,6 +3411,9 @@ type runningTaskObservation struct {
 type runningTaskDecision struct {
 	action                 runningTaskAction
 	executionID            string
+	samplesDone            int
+	samplesPlanned         int
+	lastProgressAt         *metav1.Time
 	message                string
 	restartReason          string
 	countsAsFailure        bool
@@ -3421,7 +3442,9 @@ func isOldTaskSandbox(sandbox *sandboxv1beta1.Sandbox, controllerInstance string
 }
 
 func (decision runningTaskDecision) updatesStatus() bool {
-	return decision.cleansUpSandbox() || decision.action == runningTaskActionRecordExecution
+	return decision.cleansUpSandbox() ||
+		decision.action == runningTaskActionRecordExecution ||
+		decision.action == runningTaskActionUpdateProgress
 }
 
 func (decision runningTaskDecision) cleansUpSandbox() bool {
@@ -3734,6 +3757,16 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 	switch decision.action {
 	case runningTaskActionRecordExecution:
 		task.ExecutionID = decision.executionID
+	case runningTaskActionUpdateProgress:
+		if decision.samplesDone > task.SamplesDone {
+			task.SamplesDone = decision.samplesDone
+		}
+		if decision.samplesPlanned > 0 {
+			task.SamplesPlanned = decision.samplesPlanned
+		}
+		if decision.lastProgressAt != nil {
+			task.LastProgressAt = decision.lastProgressAt
+		}
 	case runningTaskActionFail:
 		task.Phase = v1alpha1.TaskPhaseFailed
 		task.Message = decision.message
@@ -4469,73 +4502,38 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 		return r.executeSandboxTask(ctx, run, taskID, sbClient, *targetTask, effRange, startTime)
 	}
 
-	// Ensure /workspace/out exists
-	mkdirCtx, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	if _, mkdirErr := executeSandboxWithTimeout(mkdirCtx, sbClient, sandboxclient.ProcessConfig{
-		Command: []string{"mkdir", "-p", "/workspace/out"},
-	}); mkdirErr != nil {
-		logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+	return taskExecutionResult{
+		taskID:      taskID,
+		phase:       v1alpha1.TaskPhaseFailed,
+		message:     "unexpected non-sandbox task in synchronous execution path",
+		sampleRange: effRange,
 	}
-	mkdirCancel()
+}
 
-	// Step 1: Shallow fetch commit (falling back to full git clone)
-	logger.Info("Starting task step 1: git clone", "url", run.Spec.Repo.URL)
-	fetchResult, cloneErr := r.fetchOrCloneRepository(
-		ctx,
-		sbClient,
-		run.Status.ExecutionDeadline,
-		r.executionStepTimeout(),
-		run.Spec.Repo.URL,
-		run.Spec.Repo.Commit,
-	)
-	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git clone", fetchResult.timedOut, fetchResult.executeResult, cloneErr, taskID, effRange); failed {
-		return failedResult
+func latestInspectLogFilename(lsStdout string) string {
+	var validFiles []string
+	for _, raw := range strings.Fields(lsStdout) {
+		base := filepath.Base(raw)
+		if logFileRegex.MatchString(base) && !strings.Contains(base, "..") && !strings.Contains(base, "/") && !strings.Contains(base, "\\") {
+			validFiles = append(validFiles, base)
+		}
 	}
-
-	// Step 2: Checkout commit (or FETCH_HEAD after shallow fetch)
-	logger.Info("Starting task step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
-	checkoutCtx, checkoutCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	checkoutRes, checkoutErr := executeSandboxWithTimeout(checkoutCtx, sbClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
-	checkoutCancel()
-	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git checkout", isStepTimeout(checkoutCtx, checkoutErr), checkoutRes, checkoutErr, taskID, effRange); failed {
-		return failedResult
+	if len(validFiles) == 0 {
+		return ""
 	}
+	sort.Sort(sort.Reverse(sort.StringSlice(validFiles)))
+	return validFiles[0]
+}
 
-	// Step 3: inspect eval
-	cwd := "repo"
-	if targetTask.Workdir != "" {
-		cwd = filepath.Join("repo", targetTask.Workdir)
-	}
-
-	inspectCmd := InspectEvalArgs(*targetTask, run.Spec)
-	if modelBaseURL := r.servicePortalModelBaseURL(); modelBaseURL != "" && !isMockModel(run.Spec.Model) {
-		inspectCmd = append(inspectCmd, "--model-base-url", modelBaseURL)
-	}
-
-	logger.Info("Starting task step 3: inspect eval", "command", inspectCmd, "cwd", cwd)
-
-	pollInterval := r.pollProgressInterval()
-	stopPoller := make(chan struct{})
-	var pollerWg sync.WaitGroup
-	pollerWg.Add(1)
-
-	go func() {
-		defer pollerWg.Done()
-		r.pollTaskProgress(execCtx, sbClient, run, taskID, effRange, pollInterval, startTime, stopPoller)
-	}()
-
-	inspectCtx, inspectCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, 0)
-	inspectRes, inspectErr := executeSandboxWithTimeout(inspectCtx, sbClient, sandboxclient.ProcessConfig{
-		Command: inspectCmd,
-		Cwd:     cwd,
-	})
-	inspectCancel()
-
-	close(stopPoller)
-	pollerWg.Wait()
-	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "inspect eval", isStepTimeout(inspectCtx, inspectErr), inspectRes, inspectErr, taskID, effRange); failed {
-		return failedResult
-	}
+func (r *RunReconciler) finalizeInspectTaskResult(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	taskID string,
+	sbClient sandboxclient.Client,
+	effRange *v1alpha1.SampleRange,
+	startTime time.Time,
+) taskExecutionResult {
+	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
 
 	// Step 4: List /out for json log
 	lsCtx, lsCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -4564,14 +4562,8 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 		}
 	}
 
-	var validFiles []string
-	for _, raw := range strings.Fields(lsRes.Stdout) {
-		base := filepath.Base(raw)
-		if logFileRegex.MatchString(base) && !strings.Contains(base, "..") && !strings.Contains(base, "/") && !strings.Contains(base, "\\") {
-			validFiles = append(validFiles, base)
-		}
-	}
-	if len(validFiles) == 0 {
+	logFilename := latestInspectLogFilename(lsRes.Stdout)
+	if logFilename == "" {
 		msg := "no valid JSON log found in /out"
 		logger.Error(errors.New(msg), "Task step find JSON log failed", "task", taskID)
 		return taskExecutionResult{
@@ -4581,9 +4573,6 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 			sampleRange: effRange,
 		}
 	}
-
-	sort.Sort(sort.Reverse(sort.StringSlice(validFiles)))
-	logFilename := validFiles[0]
 
 	readCtx, readCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	logBytes, readErr := readFileWithTimeout(readCtx, sbClient, filepath.Join("/out", logFilename))
@@ -5299,6 +5288,10 @@ func isCommandOnlySandboxTask(task *v1alpha1.ManifestTask) bool {
 	return task != nil && isSandboxTask(*task) && len(task.Command) > 0 && task.Agent == nil
 }
 
+func isInspectEvalTask(task *v1alpha1.ManifestTask) bool {
+	return task != nil && !isSandboxTask(*task)
+}
+
 func asyncTaskExecutionID(runName string, task v1alpha1.TaskStatus) string {
 	return fmt.Sprintf("%s-attempt-%d", discovery.TaskSandboxNameForRun(runName, task.ID), task.Restarts)
 }
@@ -5477,122 +5470,225 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 	}
 }
 
-func (r *RunReconciler) pollTaskProgress(
-	ctx context.Context,
-	sbClient sandboxclient.Client,
-	run *v1alpha1.Run,
-	taskID string,
-	effRange *v1alpha1.SampleRange,
-	pollInterval time.Duration,
-	startTime time.Time,
-	stopCh <-chan struct{},
-) {
-	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-
-	var lastWrittenSamplesDone int
-	lastWriteTime := startTime
-	for _, t := range run.Status.Tasks {
-		if t.ID == taskID {
-			lastWrittenSamplesDone = t.SamplesDone
-			if t.LastProgressAt != nil {
-				lastWriteTime = t.LastProgressAt.Time
-			}
-			break
-		}
+func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestTask, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
+	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+	effectiveRange := EffectiveSampleRange(run.Spec)
+	cohort := targetTask.Cohort
+	if cohort == "" {
+		cohort = v1alpha1.DefaultCohort
 	}
 
-	for {
-		select {
-		case <-stopCh:
-			return
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			// Step 1: ls /out via Execute
-			pollStepCtx, pollCancel := context.WithTimeout(ctx, 5*time.Second)
-			lsRes, lsErr := executeSandboxWithTimeout(pollStepCtx, sbClient, sandboxclient.ProcessConfig{
-				Command: []string{"ls", "/out"},
-			})
-			pollCancel()
-			if lsErr != nil || lsRes == nil || lsRes.ExitCode != 0 {
-				logger.V(1).Info("poller ls /out returned error or non-zero", "error", lsErr)
-				continue
-			}
-
-			// Filter for valid json log files
-			var validFiles []string
-			for _, raw := range strings.Fields(lsRes.Stdout) {
-				base := filepath.Base(raw)
-				if logFileRegex.MatchString(base) && !strings.Contains(base, "..") && !strings.Contains(base, "/") && !strings.Contains(base, "\\") {
-					validFiles = append(validFiles, base)
-				}
-			}
-			if len(validFiles) == 0 {
-				// 404 before first flush: skip
-				continue
-			}
-			sort.Sort(sort.Reverse(sort.StringSlice(validFiles)))
-			logFilename := validFiles[0]
-
-			// Step 2: ReadFile newest json log
-			readStepCtx, readCancel := context.WithTimeout(ctx, 5*time.Second)
-			logBytes, readErr := readFileWithTimeout(readStepCtx, sbClient, filepath.Join("/out", logFilename))
-			readCancel()
-			if readErr != nil {
-				var limitErr *discovery.LimitError
-				if errors.As(readErr, &limitErr) {
-					// LimitError (over 10 MiB): stop polling and keep the last value
-					logger.V(1).Info("poller log exceeded ReadFile limit; stopping poller", "limit", limitErr.Limit)
-					return
-				}
-				// 404 or transient error: skip
-				logger.V(1).Info("poller ReadFile failed", "error", readErr)
-				continue
-			}
-
-			// Step 3: decode only samples length and eval.dataset.samples
-			samplesCount, datasetSamples, parseErr := artifacts.ExtractInspectProgress(logBytes)
-			if parseErr != nil {
-				// parse error: keep the last value
-				logger.V(1).Info("poller failed to parse log progress", "error", parseErr)
-				continue
-			}
-
-			// Monotonicity check
-			if samplesCount < lastWrittenSamplesDone {
-				continue
-			}
-
-			samplesDone := samplesCount
-			samplesPlanned := computeSamplesPlanned(effRange, run.Spec.Limit, datasetSamples)
-
-			now := r.now()
-			timeSinceLastWrite := now.Sub(lastWriteTime)
-			writeFloor := r.minProgressWriteInterval()
-			if samplesDone != lastWrittenSamplesDone && timeSinceLastWrite >= writeFloor {
-				nowMeta := metav1.NewTime(now)
-				err := r.updateRunStatus(ctx, types.NamespacedName{Namespace: run.Namespace, Name: run.Name}, func(status *v1alpha1.RunStatus, gen int64) {
-					for i := range status.Tasks {
-						if status.Tasks[i].ID == taskID {
-							status.Tasks[i].SamplesDone = samplesDone
-							if samplesPlanned > 0 {
-								status.Tasks[i].SamplesPlanned = samplesPlanned
-							}
-							status.Tasks[i].LastProgressAt = &nowMeta
-							break
-						}
-					}
-				})
-				if err != nil {
-					logger.V(1).Info("poller updateRunStatus failed", "error", err)
-				} else {
-					lastWrittenSamplesDone = samplesDone
-					lastWriteTime = now
-				}
-			}
+	finishResult := func(result taskExecutionResult) (*runningTaskDecision, *taskExecutionResult) {
+		result.taskID, result.cohort = task.ID, cohort
+		if result.sampleRange == nil {
+			result.sampleRange = effectiveRange
 		}
+		if result.finishedAt == nil {
+			finishedAt := metav1.NewTime(r.now())
+			result.finishedAt = &finishedAt
+		}
+		if result.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			result.cutOff = true
+		}
+		r.unmarkServicePortalPodBound(pod.UID)
+		return nil, &result
+	}
+	infraFailure := func(reason string) (*runningTaskDecision, *taskExecutionResult) {
+		decision := decideInfrastructureFailure(task, reason, sandbox, pod, true, maxMessageBytes)
+		return &decision, nil
+	}
+	handleRPCError := func(reason string, rpcError error) (*runningTaskDecision, *taskExecutionResult) {
+		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+		}
+		if status.Code(rpcError) == codes.Unauthenticated {
+			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("step inspect eval failed: unauthenticated: %v", rpcError)})
+		}
+		logger.Error(rpcError, reason)
+		return infraFailure(fmt.Sprintf("%s: %v", reason, rpcError))
+	}
+
+	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+	}
+
+	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	sandboxClient, err := r.newTaskSandboxClient(clientContext, run, task.ID, sandbox, pod)
+	clientCancel()
+	if err != nil {
+		return handleRPCError("failed to connect to task sandbox", err)
+	}
+	defer func() {
+		if closeErr := sandboxClient.Close(); closeErr != nil {
+			logger.Error(closeErr, "failed to close sandbox client")
+		}
+	}()
+
+	if task.ExecutionID == "" {
+		mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", "/workspace/out"}}); mkdirErr != nil {
+			logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+		}
+		mkdirCancel()
+
+		logger.Info("Starting task step 1: git clone", "url", run.Spec.Repo.URL)
+		fetchResult, cloneErr := r.fetchOrCloneRepository(
+			ctx,
+			sandboxClient,
+			run.Status.ExecutionDeadline,
+			r.executionStepTimeout(),
+			run.Spec.Repo.URL,
+			run.Spec.Repo.Commit,
+		)
+		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git clone", fetchResult.timedOut, fetchResult.executeResult, cloneErr, task.ID, effectiveRange); failed {
+			if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+				failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+			}
+			return finishResult(failedResult)
+		}
+
+		logger.Info("Starting task step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
+		checkoutContext, checkoutCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		checkoutResult, checkoutErr := executeSandboxWithTimeout(checkoutContext, sandboxClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
+		checkoutCancel()
+		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git checkout", isStepTimeout(checkoutContext, checkoutErr), checkoutResult, checkoutErr, task.ID, effectiveRange); failed {
+			if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+				failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+			}
+			return finishResult(failedResult)
+		}
+
+		cwd := "repo"
+		if targetTask.Workdir != "" {
+			cwd = filepath.Join("repo", targetTask.Workdir)
+		}
+		inspectCmd := InspectEvalArgs(targetTask, run.Spec)
+		if modelBaseURL := r.servicePortalModelBaseURL(); modelBaseURL != "" && !isMockModel(run.Spec.Model) {
+			inspectCmd = append(inspectCmd, "--model-base-url", modelBaseURL)
+		}
+
+		executionID := asyncTaskExecutionID(run.Name, task)
+		startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
+			Command: inspectCmd,
+			Cwd:     cwd,
+			Env:     gcpProjectTaskEnv(task.GCPProject),
+		})
+		startCancel()
+		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
+			return handleRPCError(fmt.Sprintf("failed to start async inspect eval %q", executionID), startErr)
+		}
+		logger.Info("Started async inspect eval", "executionID", executionID, "command", inspectCmd, "cwd", cwd)
+		return &runningTaskDecision{action: runningTaskActionRecordExecution, executionID: executionID, sandbox: sandbox, pod: pod}, nil
+	}
+
+	pollContext, pollCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	pollStatus, pollErr := sandboxClient.PollAsync(pollContext, task.ExecutionID)
+	pollCancel()
+	if pollErr != nil {
+		return handleRPCError(fmt.Sprintf("failed to poll async inspect eval %q", task.ExecutionID), pollErr)
+	}
+	if pollStatus == nil {
+		return infraFailure(fmt.Sprintf("empty poll status for async inspect eval %q", task.ExecutionID))
+	}
+
+	switch pollStatus.State {
+	case sandboxclient.AsyncTaskRunning:
+		return r.pollInspectTaskProgress(ctx, sandboxClient, run, task, effectiveRange, sandbox, pod), nil
+	case sandboxclient.AsyncTaskCompleted:
+		if pollStatus.ExitCode != 0 {
+			execResult := &sandboxclient.ExecuteResult{ExitCode: pollStatus.ExitCode, Stdout: pollStatus.Stdout, Stderr: pollStatus.Stderr}
+			failedResult, _ := r.handleStepExecutionFailure(ctx, run.Name, "inspect eval", false, execResult, nil, task.ID, effectiveRange)
+			if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+				failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+			}
+			return finishResult(failedResult)
+		}
+		startTime := r.now()
+		if task.StartedAt != nil {
+			startTime = task.StartedAt.Time
+		}
+		result := r.finalizeInspectTaskResult(ctx, run, task.ID, sandboxClient, effectiveRange, startTime)
+		if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+			result.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		}
+		return finishResult(result)
+	case sandboxclient.AsyncTaskNotFound:
+		return infraFailure(fmt.Sprintf("async task %q not found in sandbox", task.ExecutionID))
+	default:
+		return infraFailure(fmt.Sprintf("unexpected async task state %q for %q", pollStatus.State, task.ExecutionID))
+	}
+}
+
+func (r *RunReconciler) pollInspectTaskProgress(
+	ctx context.Context,
+	sandboxClient sandboxclient.Client,
+	run *v1alpha1.Run,
+	task v1alpha1.TaskStatus,
+	effectiveRange *v1alpha1.SampleRange,
+	sandbox *sandboxv1beta1.Sandbox,
+	pod *corev1.Pod,
+) *runningTaskDecision {
+	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
+
+	now := r.now()
+	var lastWriteTime time.Time
+	if task.LastProgressAt != nil {
+		lastWriteTime = task.LastProgressAt.Time
+	} else if task.StartedAt != nil {
+		lastWriteTime = task.StartedAt.Time
+	}
+	if !lastWriteTime.IsZero() && now.Sub(lastWriteTime) < r.minProgressWriteInterval() {
+		return nil
+	}
+
+	pollStepContext, pollCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, 5*time.Second)
+	lsResult, lsErr := executeSandboxWithTimeout(pollStepContext, sandboxClient, sandboxclient.ProcessConfig{
+		Command: []string{"ls", "/out"},
+	})
+	pollCancel()
+	if lsErr != nil || lsResult == nil || lsResult.ExitCode != 0 {
+		logger.V(1).Info("poller ls /out returned error or non-zero", "error", lsErr)
+		return nil
+	}
+
+	logFilename := latestInspectLogFilename(lsResult.Stdout)
+	if logFilename == "" {
+		return nil
+	}
+
+	readStepContext, readCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, 5*time.Second)
+	logBytes, readErr := readFileWithTimeout(readStepContext, sandboxClient, filepath.Join("/out", logFilename))
+	readCancel()
+	if readErr != nil {
+		var limitErr *discovery.LimitError
+		if errors.As(readErr, &limitErr) {
+			logger.V(1).Info("poller log exceeded ReadFile limit; skipping progress update", "limit", limitErr.Limit)
+			return nil
+		}
+		logger.V(1).Info("poller ReadFile failed", "error", readErr)
+		return nil
+	}
+
+	samplesCount, datasetSamples, parseErr := artifacts.ExtractInspectProgress(logBytes)
+	if parseErr != nil {
+		logger.V(1).Info("poller failed to parse log progress", "error", parseErr)
+		return nil
+	}
+
+	if samplesCount <= task.SamplesDone {
+		return nil
+	}
+
+	samplesPlanned := computeSamplesPlanned(effectiveRange, run.Spec.Limit, datasetSamples)
+	nowMeta := metav1.NewTime(now)
+	return &runningTaskDecision{
+		action:         runningTaskActionUpdateProgress,
+		samplesDone:    samplesCount,
+		samplesPlanned: samplesPlanned,
+		lastProgressAt: &nowMeta,
+		sandbox:        sandbox,
+		pod:            pod,
 	}
 }
 
@@ -6106,6 +6202,8 @@ func (r *RunReconciler) StartDiscoveryWatchdog(ctx context.Context) error {
 	}
 }
 
+const runControllerMaxConcurrentReconciles = 16
+
 // SetupWithManager sets up the controller with the Manager.
 func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(manager.RunnableFunc(r.StartDiscoveryWatchdog)); err != nil {
@@ -6117,7 +6215,7 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("failed to add branch-head backfill runnable: %w", err)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: 4}).
+		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles}).
 		For(&v1alpha1.Run{}).
 		Watches(
 			&sandboxv1beta1.Sandbox{},
