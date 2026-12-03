@@ -4912,6 +4912,29 @@ func (r *RunReconciler) computeAgentTokensAndCost(model string, agentResult *age
 	return tc
 }
 
+func (r *RunReconciler) computeInspectTokensAndCost(model string, tokens *artifacts.TaskTokens) *taskTokensAndCost {
+	if tokens == nil {
+		return nil
+	}
+	tokensAndCost := &taskTokensAndCost{
+		artifactTokens: tokens,
+		v1Tokens: &v1alpha1.TaskTokens{
+			Input:      tokens.Input,
+			Output:     tokens.Output,
+			Total:      tokens.Input + tokens.Output,
+			Reasoning:  tokens.Reasoning,
+			CacheRead:  tokens.CacheRead,
+			CacheWrite: tokens.CacheWrite,
+		},
+	}
+	if price, source, ok := r.lookupModelPrice(model); ok {
+		cost := (float64(tokens.Input)*price.InputPer1M + float64(tokens.Output)*price.OutputPer1M) / 1_000_000.0
+		tokensAndCost.costUSD = &cost
+		tokensAndCost.costSource = source
+	}
+	return tokensAndCost
+}
+
 func applyTokensAndCost(res *taskExecutionResult, tc *taskTokensAndCost) {
 	if tc != nil && res != nil {
 		res.tokens = tc.v1Tokens
@@ -5504,8 +5527,54 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		return failedResult
 	}
 
-	// Step 3: Parse and validate results
-	aggregates, sampleSummaries, parseErr := artifacts.ParseSandboxResults(resultsBytes)
+	// Step 3: Classify, parse, and validate results
+	var (
+		aggregates             *artifacts.TaskAggregates
+		sampleSummaries        []artifacts.TaskSampleSummary
+		scorer                 string
+		possibleSamples        int
+		latency                *artifacts.TaskLatency
+		effectiveTokensAndCost = tokensAndCost
+		parseErr               error
+	)
+
+	artifactKind := artifacts.ClassifyArtifact(resultsBytes)
+	switch artifactKind {
+	case artifacts.ArtifactKindInspectLog:
+		aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
+		if parseErr == nil {
+			var extractError error
+			sampleSummaries, scorer, extractError = artifacts.ExtractTaskSampleSummaries(resultsBytes)
+			if extractError != nil {
+				logger.V(1).Info("failed to extract task sample summaries from inspect log", "task", taskID, "error", extractError)
+			}
+			if effectiveTokensAndCost == nil {
+				inspectTokens, tokenError := artifacts.ExtractInspectTokens(resultsBytes)
+				if tokenError != nil {
+					logger.V(1).Info("failed to extract tokens from inspect log", "task", taskID, "error", tokenError)
+				} else if inspectTokens != nil {
+					effectiveTokensAndCost = r.computeInspectTokensAndCost(run.Spec.Model, inspectTokens)
+				}
+			}
+			latency, extractError = artifacts.ExtractInspectLatency(resultsBytes)
+			if extractError != nil {
+				logger.V(1).Info("failed to extract latency from inspect log", "task", taskID, "error", extractError)
+			}
+			possibleSamples, extractError = artifacts.ExtractInspectDatasetSamples(resultsBytes)
+			if extractError != nil {
+				logger.V(1).Info("failed to extract dataset samples from inspect log", "task", taskID, "error", extractError)
+			}
+		}
+	case artifacts.ArtifactKindResultsFile:
+		aggregates, sampleSummaries, parseErr = artifacts.ParseSandboxResults(resultsBytes)
+		if parseErr == nil {
+			scorer = "sandbox"
+			possibleSamples = aggregates.Samples
+		}
+	default:
+		parseErr = fmt.Errorf("unrecognized results format: expected Inspect AI JSON (version > 0) or results schemaVersion 1")
+	}
+
 	if parseErr != nil {
 		message := fmt.Sprintf("failed to parse results file: %v", parseErr)
 		logger.Error(parseErr, "Task step parse results failed", "task", taskID)
@@ -5517,32 +5586,15 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			timeoutSeconds: effectiveTimeoutSeconds,
 			resources:      effectiveResources,
 		}
-		applyTokensAndCost(&failedResult, tokensAndCost)
+		applyTokensAndCost(&failedResult, effectiveTokensAndCost)
 		return failedResult
 	}
 	errorSummary := r.boundErrorSummary(aggregates.ErrorSummary)
 
-	if aggregates.Samples == 0 {
-		message := "no scored samples"
-		logger.Error(errors.New(message), "Task completed without scored samples", "task", taskID)
-		failedResult := taskExecutionResult{
-			taskID:         taskID,
-			phase:          v1alpha1.TaskPhaseFailed,
-			message:        message,
-			errorSamples:   aggregates.ErrorSamples,
-			errorSummary:   errorSummary,
-			sampleRange:    effRange,
-			timeoutSeconds: effectiveTimeoutSeconds,
-			resources:      effectiveResources,
-		}
-		applyTokensAndCost(&failedResult, tokensAndCost)
-		return failedResult
-	}
-
 	// Step 4: Compute statistics
 	successRate, successRateCI, successRateSD := computeTaskAggregateStats(aggregates)
 	finishTime := r.now()
-	planned := computeSamplesPlanned(effRange, run.Spec.Limit, aggregates.Samples)
+	planned := computeSamplesPlanned(effRange, run.Spec.Limit, possibleSamples)
 
 	// Step 5: Store artifact
 	var artifactSampleRange *artifacts.SampleRange
@@ -5555,10 +5607,10 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 	var metaTokens *artifacts.TaskTokens
 	var metaCostUSD *float64
 	var metaCostSource v1alpha1.CostSource
-	if tokensAndCost != nil {
-		metaTokens = tokensAndCost.artifactTokens
-		metaCostUSD = tokensAndCost.costUSD
-		metaCostSource = tokensAndCost.costSource
+	if effectiveTokensAndCost != nil {
+		metaTokens = effectiveTokensAndCost.artifactTokens
+		metaCostUSD = effectiveTokensAndCost.costUSD
+		metaCostSource = effectiveTokensAndCost.costSource
 	}
 	meta := artifacts.RunMetadata{
 		RunName:           run.Name,
@@ -5567,7 +5619,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		TaskID:            taskID,
 		Model:             run.Spec.Model,
 		Commit:            run.Spec.Repo.Commit,
-		Scorer:            "sandbox",
+		Scorer:            scorer,
 		SampleCount:       aggregates.Samples,
 		Samples:           sampleSummaries,
 		Successes:         aggregates.Successes,
@@ -5579,12 +5631,13 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		FinishedAt:        &finishTime,
 		SampleRange:       artifactSampleRange,
 		Tokens:            metaTokens,
+		Latency:           latency,
 		CostUSD:           metaCostUSD,
 		CostSource:        metaCostSource,
-		PossibleSamples:   aggregates.Samples,
+		PossibleSamples:   possibleSamples,
 	}
 	resultsToStore := resultsBytes
-	if agentOutcome.result != nil {
+	if artifactKind == artifacts.ArtifactKindResultsFile && agentOutcome.result != nil {
 		enrichedResults, enrichErr := enrichResultsWithAgent(resultsBytes, agentOutcome.instruction, agentOutcome.duration, agentOutcome.result)
 		if enrichErr != nil {
 			logger.Error(enrichErr, "Failed to enrich results with agent trajectory, storing original results", "task", taskID)
@@ -5599,20 +5652,52 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		message := fmt.Sprintf("failed to store artifact: %v", storeErr)
 		logger.Error(storeErr, "Failed to store artifact in sink", "task", taskID)
 		failedResult := taskExecutionResult{
-			taskID:         taskID,
-			phase:          v1alpha1.TaskPhaseFailed,
-			message:        message,
-			errorSamples:   aggregates.ErrorSamples,
-			errorSummary:   errorSummary,
-			sampleRange:    effRange,
-			timeoutSeconds: effectiveTimeoutSeconds,
-			resources:      effectiveResources,
+			taskID:          taskID,
+			phase:           v1alpha1.TaskPhaseFailed,
+			samples:         aggregates.Samples,
+			successes:       aggregates.Successes,
+			meanScore:       aggregates.MeanScore,
+			message:         message,
+			errorSamples:    aggregates.ErrorSamples,
+			errorSummary:    errorSummary,
+			sampleRange:     effRange,
+			possibleSamples: possibleSamples,
+			timeoutSeconds:  effectiveTimeoutSeconds,
+			resources:       effectiveResources,
 		}
-		applyTokensAndCost(&failedResult, tokensAndCost)
+		applyTokensAndCost(&failedResult, effectiveTokensAndCost)
 		return failedResult
 	}
 	logPath := storedArtifact.Location
 	logHash := storedArtifact.Hash
+
+	if aggregates.Samples == 0 {
+		message := "no scored samples"
+		logger.Error(errors.New(message), "Task completed without scored samples", "task", taskID)
+		failedResult := taskExecutionResult{
+			taskID:          taskID,
+			phase:           v1alpha1.TaskPhaseFailed,
+			message:         message,
+			errorSamples:    aggregates.ErrorSamples,
+			errorSummary:    errorSummary,
+			logPath:         logPath,
+			logHash:         logHash,
+			sampleRange:     effRange,
+			possibleSamples: possibleSamples,
+			timeoutSeconds:  effectiveTimeoutSeconds,
+			resources:       effectiveResources,
+		}
+		applyTokensAndCost(&failedResult, effectiveTokensAndCost)
+		return failedResult
+	}
+
+	var v1Latency *v1alpha1.TaskLatency
+	if latency != nil {
+		v1Latency = &v1alpha1.TaskLatency{
+			P50: latency.P50,
+			P95: latency.P95,
+		}
+	}
 
 	completedResult := taskExecutionResult{
 		taskID:          taskID,
@@ -5625,7 +5710,8 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		successRate:     successRate,
 		successRateCI:   successRateCI,
 		successRateSD:   successRateSD,
-		possibleSamples: aggregates.Samples,
+		latency:         v1Latency,
+		possibleSamples: possibleSamples,
 		samplesDone:     aggregates.Samples,
 		samplesPlanned:  planned,
 		errorSamples:    aggregates.ErrorSamples,
@@ -5634,7 +5720,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		logHash:         logHash,
 		sampleRange:     effRange,
 	}
-	applyTokensAndCost(&completedResult, tokensAndCost)
+	applyTokensAndCost(&completedResult, effectiveTokensAndCost)
 	return completedResult
 }
 
