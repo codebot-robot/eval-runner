@@ -45,7 +45,7 @@ An optional named build or preparation step declared under `Manifest.prebuilds` 
 One execution of one dataset input item within a `Task`, producing a score (binary `0`/`1` or continuous in `[0, 1]`) and a `Trajectory`. A `Run` can bound which samples are evaluated via `spec.limit` or a 1-based inclusive `spec.sampleRange`.
 
 ### Trajectory
-The complete execution record of a `Sample` — prompts, model responses, tool calls and outputs, errors, token counts, latency, and scores — persisted in Inspect log format (or enriched `/out/results.json` for agent tasks) in the `ArtifactSink` and displayed in the web UI.
+The complete execution record of a `Sample` — prompts, model responses, tool calls and outputs, errors, token counts, latency, and scores — persisted in the `ArtifactSink` (preferably in Inspect AI JSON `version: 2` format for both Inspect and sandbox tasks, with `schemaVersion: 1` `/out/results.json` retained as a minimal fallback and agent-enriched format) and displayed in the web UI.
 
 Use `Trajectory` rather than "playbook", "trace", or an informal "session" when referring to a persisted sample execution record. ("Transcript" may refer specifically to the rendered turn-by-turn message list inside a trajectory, whereas `Session` refers specifically to the Kubernetes custom resource for a controller-hosted agent loop.)
 

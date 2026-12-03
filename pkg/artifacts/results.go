@@ -152,12 +152,8 @@ const (
 )
 
 // ClassifyArtifact inspects raw artifact data to determine whether it is a sandbox task
-// results.json artifact or an Inspect evaluation log.
-//
-// Sandbox tasks write /out/results.json conforming to ResultsFile, which declares a
-// top-level numeric schemaVersion field (currently schemaVersion: 1). Inspect evaluation
-// logs declare a top-level numeric version field instead (e.g. version: 2) and do not
-// contain a schemaVersion field.
+// results.json artifact (top-level numeric schemaVersion > 0), an Inspect AI JSON
+// evaluation log (top-level numeric version > 0), or an unrecognized/empty artifact.
 func ClassifyArtifact(data []byte) ArtifactKind {
 	trimmed := strings.TrimSpace(string(data))
 	if len(trimmed) == 0 {
@@ -166,12 +162,19 @@ func ClassifyArtifact(data []byte) ArtifactKind {
 
 	var header struct {
 		SchemaVersion int `json:"schemaVersion"`
+		Version       int `json:"version"`
 	}
-	if err := json.Unmarshal(data, &header); err == nil && header.SchemaVersion > 0 {
+	if err := json.Unmarshal(data, &header); err != nil {
+		return ArtifactKindUnknown
+	}
+	if header.SchemaVersion > 0 {
 		return ArtifactKindResultsFile
 	}
+	if header.Version > 0 {
+		return ArtifactKindInspectLog
+	}
 
-	return ArtifactKindInspectLog
+	return ArtifactKindUnknown
 }
 
 // ParseResultsSamples parses raw JSON bytes from a sandbox task results.json file,

@@ -501,3 +501,17 @@ Future pull requests that introduce an architectural decision should append an e
      Evaluate the next window of `defaultBatchSize` samples (`Start: prevEnd + 1, End: prevEnd + batchSize`). If the previous run evaluated fewer samples than requested (dataset exhausted), wrap back to window `1..batchSize`; re-sampling the same inputs is a valid new observation because LLM evaluation is stochastic.
 - **Rationale**:
   Automating bounded top-ups when branches are quiet operationalizes "bound the confidence interval, not the budget" (concept functionality §4). Reusing the `base-` naming prefix and labels seamlessly feeds the UI's existing commit pooling without schema migrations. Defaulting to disabled preserves zero change in behavior on existing clusters until explicitly configured.
+
+### ADR-037: Inspect AI JSON as the Preferred Evaluation Result Interchange Format (#851)
+- **Status**: Decided
+- **Context**:
+  Sandbox tasks (`resources: [{type: sandbox}]`) run arbitrary harnesses inside isolated containers and report outcomes via `/out/results.json`. Previously, sandbox tasks could only emit a minimal custom `schemaVersion: 1` JSON format, losing rich trajectory fields (`messages`, `tool_calls`, `model_usage`, `total_time`, per-sample errors, and dataset size) unless translated or enriched separately, whereas `inspect eval` tasks already produced standard Inspect AI JSON (`version: 2`) logs consumed across the controller, comparison engine, and web UI.
+- **Decision**:
+  1. **Preferred Interchange Format**:
+     Inspect AI JSON (`version: 2`) is the preferred interchange format for evaluation results in `eval-runner`, including `/out/results.json` produced by sandbox tasks. Harnesses that natively emit Inspect AI JSON (or convert their native output to Inspect AI JSON) get full score aggregation, token and cost accounting, latency percentiles, dataset size (`possibleSamples`), per-sample errors, and rich trajectory rendering in the web UI without extra controller glue.
+  2. **Explicit Artifact Classification**:
+     `artifacts.ClassifyArtifact` distinguishes `schemaVersion > 0` (`ArtifactKindResultsFile`), top-level Inspect `version > 0` (`ArtifactKindInspectLog`), and empty/malformed/arbitrary JSON lacking both (`ArtifactKindUnknown`) rather than defaulting unknown JSON to Inspect.
+  3. **Backwards-Compatible Fallback**:
+     The minimal `schemaVersion: 1` `/out/results.json` format remains supported as a backwards-compatible fallback for simple pass/fail harnesses and controller-hosted agent tasks whose `results.json` is enriched from `Session` transcripts. Controller-recorded agent tokens and cost take precedence when present; Inspect AI JSON logs are persisted verbatim without `schemaVersion: 1` enrichment rewriting.
+- **Rationale**:
+  Standardizing on Inspect AI JSON (`version: 2`) avoids inventing and maintaining a parallel bespoke trajectory schema across harnesses while keeping `schemaVersion: 1` available for lightweight custom scripts and existing tasks.

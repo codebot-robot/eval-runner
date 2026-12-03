@@ -191,9 +191,19 @@ func TestClassifyArtifact(t *testing.T) {
 			expectedKind: ArtifactKindInspectLog,
 		},
 		{
-			name:         "GenericJSONWithoutSchemaVersion",
+			name:         "ArbitraryJSONWithoutVersionOrSchemaVersion",
 			data:         []byte(`{"name": "eval", "samples": []}`),
-			expectedKind: ArtifactKindInspectLog,
+			expectedKind: ArtifactKindUnknown,
+		},
+		{
+			name:         "VersionZero",
+			data:         []byte(`{"version": 0, "samples": []}`),
+			expectedKind: ArtifactKindUnknown,
+		},
+		{
+			name:         "InvalidJSON",
+			data:         []byte(`{not valid json`),
+			expectedKind: ArtifactKindUnknown,
 		},
 	}
 
