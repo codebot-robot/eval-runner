@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-logr/logr"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
@@ -112,6 +113,9 @@ type SessionMessageReconciler struct {
 	// ModelCacheNormalizer optionally overrides the default replay normalizer used by the model cache.
 	ModelCacheNormalizer *replay.Normalizer
 	modelCacheMu         sync.RWMutex
+
+	// Logger optionally provides a fallback controller logger when none is present on the context.
+	Logger logr.Logger
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
@@ -239,7 +243,19 @@ func (r *SessionMessageReconciler) modelCacheMode() modelcache.Mode {
 	return r.ModelCacheMode
 }
 
-func (r *SessionMessageReconciler) agentModelForSession(session *v1alpha1.Session) (agent.Model, error) {
+func (r *SessionMessageReconciler) loggerFromContext(ctx context.Context) logr.Logger {
+	if ctx != nil {
+		if logger, err := logr.FromContext(ctx); err == nil && logger.GetSink() != nil {
+			return logger
+		}
+	}
+	if r.Logger.GetSink() != nil {
+		return r.Logger
+	}
+	return log.FromContext(ctx)
+}
+
+func (r *SessionMessageReconciler) agentModelForSession(ctx context.Context, session *v1alpha1.Session) (agent.Model, error) {
 	var baseModel agent.Model
 	if r.AgentModel != nil {
 		baseModel = r.AgentModel
@@ -253,19 +269,34 @@ func (r *SessionMessageReconciler) agentModelForSession(session *v1alpha1.Sessio
 			return nil, err
 		}
 	}
-	mode := r.modelCacheMode()
-	if mode == "" || mode == modelcache.ModeOff || r.ModelCacheStore == nil {
-		return baseModel, nil
-	}
+	logger := r.loggerFromContext(ctx)
 	modelName := ""
+	runName := ""
+	sessionName := ""
+	var annotations map[string]string
 	if session != nil {
 		modelName = session.Spec.Model
+		runName = session.Spec.RunName
+		sessionName = session.Name
+		annotations = session.Annotations
+	}
+	mode := resolveAnnotationModelCacheMode(
+		annotations,
+		r.modelCacheMode(),
+		logger,
+		"session", sessionName,
+		"runName", runName,
+	)
+	if mode == "" || mode == modelcache.ModeOff || r.ModelCacheStore == nil {
+		return baseModel, nil
 	}
 	return modelcache.WrapModel(baseModel, modelcache.ModelOptions{
 		Mode:       mode,
 		Model:      modelName,
+		RunName:    runName,
 		Store:      r.ModelCacheStore,
 		Normalizer: r.ModelCacheNormalizer,
+		Logger:     logger,
 	}), nil
 }
 
@@ -374,7 +405,7 @@ func (r *SessionMessageReconciler) reconcileAssistantMessage(
 		return ctrl.Result{}, r.failMessage(ctx, message, sessionTimeoutMessage, r.now())
 	}
 
-	agentModel, err := r.agentModelForSession(session)
+	agentModel, err := r.agentModelForSession(ctx, session)
 	if err != nil {
 		return ctrl.Result{}, r.failMessage(ctx, message, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
 	}

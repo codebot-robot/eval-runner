@@ -110,6 +110,10 @@ const (
 	// AnnotationTaskAttempt tracks the attempt number (restarts count) of the task when the sandbox was created.
 	AnnotationTaskAttempt = "evalrunner.gke-labs.dev/task-attempt"
 
+	// AnnotationModelCacheMode optionally overrides the cluster-wide model cache mode
+	// ("off", "record", or "replay") for an individual Run and its child Sessions.
+	AnnotationModelCacheMode = "evalrunner.gke-labs.dev/model-cache-mode"
+
 	// LabelServicePortalIntercept is the pod label opting the sandbox into NRI service portal interception.
 	LabelServicePortalIntercept = "service-portal.gke.io/intercept"
 

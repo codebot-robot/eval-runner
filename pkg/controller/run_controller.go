@@ -5327,14 +5327,18 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			Env:        taskEnv,
 			Deadline:   &sessionDeadline,
 		}
+		sessionAnnotations := map[string]string{
+			discovery.AnnotationTaskID: task.ID,
+		}
+		if rawMode := strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]); rawMode != "" {
+			sessionAnnotations[discovery.AnnotationModelCacheMode] = rawMode
+		}
 		newSession := &v1alpha1.Session{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      sessionName,
-				Namespace: run.Namespace,
-				Labels:    sessionSpec.Labels(),
-				Annotations: map[string]string{
-					discovery.AnnotationTaskID: task.ID,
-				},
+				Name:        sessionName,
+				Namespace:   run.Namespace,
+				Labels:      sessionSpec.Labels(),
+				Annotations: sessionAnnotations,
 			},
 			Spec: sessionSpec,
 		}

@@ -25,6 +25,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
@@ -33,6 +34,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -624,9 +626,17 @@ func (r *RunReconciler) readControllerModelCredential(
 	ctx context.Context,
 	credential ServicePortalModelCredential,
 ) ([]byte, bool, error) {
-	namespace := r.controllerNamespace()
+	return readModelCredentialFromSecret(ctx, r.uncachedReader(), r.controllerNamespace(), credential)
+}
+
+func readModelCredentialFromSecret(
+	ctx context.Context,
+	reader client.Reader,
+	namespace string,
+	credential ServicePortalModelCredential,
+) ([]byte, bool, error) {
 	var secret corev1.Secret
-	err := r.uncachedReader().Get(ctx, types.NamespacedName{
+	err := reader.Get(ctx, types.NamespacedName{
 		Namespace: namespace,
 		Name:      DefaultModelCredentialsSecretName,
 	}, &secret)
@@ -734,6 +744,19 @@ func (r *RunReconciler) resolveServicePortalModelCredential(
 	if !hasCredential {
 		return nil, nil, nil
 	}
+	if strings.TrimSpace(options.ModelCacheBackendURL) != "" {
+		runName := strings.TrimSpace(run.Name)
+		if runName == "" {
+			return &credential, nil, fmt.Errorf("cannot build service portal model cache token for host %q header %q: run name is empty", credential.Host, credential.Header)
+		}
+		runToken := modelcache.FormatRunToken(runName)
+		if !isValidHTTPHeaderValue(runToken) {
+			return &credential, nil, fmt.Errorf("invalid service portal model cache token for host %q header %q: value contains invalid HTTP header characters", credential.Host, credential.Header)
+		}
+		return &credential, map[string][]byte{
+			credential.CredentialName: []byte(runToken),
+		}, nil
+	}
 	secretValue, found, err := r.readControllerModelCredential(ctx, credential)
 	if err != nil {
 		return &credential, nil, err
@@ -751,6 +774,11 @@ func (r *RunReconciler) servicePortalPolicy() *portalsv1.EgressPolicy {
 	servicePortal := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 	return BuildServicePortalEgressPolicy(servicePortal)
+}
+
+// ServicePortalModelBaseURL returns the active servicePortalModelBaseURL override.
+func (r *RunReconciler) ServicePortalModelBaseURL() string {
+	return r.servicePortalModelBaseURL()
 }
 
 func (r *RunReconciler) servicePortalModelBaseURL() string {
