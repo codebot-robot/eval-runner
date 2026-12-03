@@ -609,11 +609,17 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 	}
 
 	var duration time.Duration
+	var startedAt *time.Time
+	var finishedAt *time.Time
 	if session.Status.StartedAt != nil && session.Status.FinishedAt != nil {
 		duration = session.Status.FinishedAt.Sub(session.Status.StartedAt.Time)
 		if duration < 0 {
 			duration = 0
 		}
+		startTime := session.Status.StartedAt.Time.UTC()
+		finishTime := session.Status.FinishedAt.Time.UTC()
+		startedAt = &startTime
+		finishedAt = &finishTime
 	} else if session.Status.DurationMilliseconds > 0 {
 		duration = time.Duration(session.Status.DurationMilliseconds) * time.Millisecond
 	}
@@ -621,6 +627,8 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 	outcome := agentPhaseOutcome{
 		instruction: session.Spec.Instruction,
 		duration:    duration,
+		startedAt:   startedAt,
+		finishedAt:  finishedAt,
 		result:      result,
 	}
 	switch session.Status.Outcome {

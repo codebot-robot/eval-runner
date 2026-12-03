@@ -4969,6 +4969,8 @@ type agentPhaseOutcome struct {
 	loopEndingMessage string
 	instruction       string
 	duration          time.Duration
+	startedAt         *time.Time
+	finishedAt        *time.Time
 	result            *agent.Result
 }
 
@@ -5031,90 +5033,6 @@ func (r *RunReconciler) prepareAgentSessionInstruction(
 		return "", fail(fmt.Sprintf("agent instruction file %s exceeds %d bytes (%d bytes)", targetTask.Agent.InstructionPath, MaxInstructionBytes, len(instructionBytes)))
 	}
 	return string(instructionBytes), nil
-}
-
-func enrichResultsWithAgent(resultsBytes []byte, instruction string, agentDuration time.Duration, agentResult *agent.Result) ([]byte, error) {
-	if agentResult == nil {
-		return resultsBytes, nil
-	}
-
-	var resultsFile artifacts.ResultsFile
-	if err := json.Unmarshal(resultsBytes, &resultsFile); err != nil {
-		return nil, err
-	}
-
-	if len(resultsFile.Samples) != 1 {
-		return resultsBytes, nil
-	}
-
-	sample := &resultsFile.Samples[0]
-	if sample.Input == "" {
-		sample.Input = instruction
-	}
-	if sample.Output == "" {
-		for i := len(agentResult.Steps) - 1; i >= 0; i-- {
-			if agentResult.Steps[i].Text != "" {
-				sample.Output = agentResult.Steps[i].Text
-				break
-			}
-		}
-	}
-	if sample.LatencySeconds == nil {
-		latencySeconds := agentDuration.Seconds()
-		sample.LatencySeconds = &latencySeconds
-	}
-	if sample.InputTokens == 0 {
-		sample.InputTokens = agentResult.InputTokens
-	}
-	if sample.OutputTokens == 0 {
-		sample.OutputTokens = agentResult.OutputTokens
-	}
-	if len(sample.Transcript) == 0 {
-		sample.Transcript = buildAgentTranscript(instruction, agentResult.Steps)
-	}
-
-	return json.Marshal(resultsFile)
-}
-
-func buildAgentTranscript(instruction string, steps []agent.Step) []artifacts.SampleTranscriptRow {
-	var transcript []artifacts.SampleTranscriptRow
-	if instruction != "" {
-		transcript = append(transcript, artifacts.SampleTranscriptRow{
-			Kind:    "user",
-			Content: instruction,
-		})
-	}
-	for _, step := range steps {
-		if step.Text != "" {
-			transcript = append(transcript, artifacts.SampleTranscriptRow{
-				Kind:    "assistant",
-				Content: step.Text,
-			})
-		}
-		for _, toolCall := range step.ToolCalls {
-			transcript = append(transcript, artifacts.SampleTranscriptRow{
-				Kind:    "tool_call",
-				Content: toolCall.Command,
-			})
-		}
-		for _, toolResult := range step.ToolResults {
-			transcript = append(transcript, artifacts.SampleTranscriptRow{
-				Kind:    "tool",
-				Content: formatAgentToolResult(toolResult),
-			})
-		}
-	}
-	return transcript
-}
-
-func formatAgentToolResult(toolResult agent.ToolResult) string {
-	if toolResult.ExitCode == 0 {
-		return toolResult.Output
-	}
-	if toolResult.Output == "" {
-		return fmt.Sprintf("exit %d", toolResult.ExitCode)
-	}
-	return fmt.Sprintf("exit %d\n%s", toolResult.ExitCode, toolResult.Output)
 }
 
 func (r *RunReconciler) storeAgentArtifact(
@@ -5542,33 +5460,10 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 	switch artifactKind {
 	case artifacts.ArtifactKindInspectLog:
 		aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
-		if parseErr == nil {
-			var extractError error
-			sampleSummaries, scorer, extractError = artifacts.ExtractTaskSampleSummaries(resultsBytes)
-			if extractError != nil {
-				logger.V(1).Info("failed to extract task sample summaries from inspect log", "task", taskID, "error", extractError)
-			}
-			if effectiveTokensAndCost == nil {
-				inspectTokens, tokenError := artifacts.ExtractInspectTokens(resultsBytes)
-				if tokenError != nil {
-					logger.V(1).Info("failed to extract tokens from inspect log", "task", taskID, "error", tokenError)
-				} else if inspectTokens != nil {
-					effectiveTokensAndCost = r.computeInspectTokensAndCost(run.Spec.Model, inspectTokens)
-				}
-			}
-			latency, extractError = artifacts.ExtractInspectLatency(resultsBytes)
-			if extractError != nil {
-				logger.V(1).Info("failed to extract latency from inspect log", "task", taskID, "error", extractError)
-			}
-			possibleSamples, extractError = artifacts.ExtractInspectDatasetSamples(resultsBytes)
-			if extractError != nil {
-				logger.V(1).Info("failed to extract dataset samples from inspect log", "task", taskID, "error", extractError)
-			}
-		}
 	case artifacts.ArtifactKindResultsFile:
 		aggregates, sampleSummaries, parseErr = artifacts.ParseSandboxResults(resultsBytes)
 		if parseErr == nil {
-			scorer = "sandbox"
+			scorer = defaultSandboxScorer
 			possibleSamples = aggregates.Samples
 		}
 	default:
@@ -5588,6 +5483,47 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		}
 		applyTokensAndCost(&failedResult, effectiveTokensAndCost)
 		return failedResult
+	}
+
+	resultsToStore := resultsBytes
+	storedArtifactKind := artifactKind
+	if agentOutcome.result != nil {
+		enrichedResults, enrichErr := enrichSandboxResultsAsInspectLog(resultsBytes, artifactKind, taskID, run.Spec.Model, agentOutcome)
+		if enrichErr != nil {
+			logger.Error(enrichErr, "Failed to enrich results with agent trajectory, storing original results", "task", taskID)
+		} else {
+			resultsToStore = enrichedResults
+			storedArtifactKind = artifacts.ArtifactKindInspectLog
+		}
+	}
+
+	if storedArtifactKind == artifacts.ArtifactKindInspectLog {
+		var extractError error
+		extractedSummaries, extractedScorer, extractError := artifacts.ExtractTaskSampleSummaries(resultsToStore)
+		if extractError != nil {
+			logger.V(1).Info("failed to extract task sample summaries from inspect log", "task", taskID, "error", extractError)
+		} else {
+			sampleSummaries = extractedSummaries
+			if extractedScorer != "" {
+				scorer = extractedScorer
+			}
+		}
+		if effectiveTokensAndCost == nil {
+			inspectTokens, tokenError := artifacts.ExtractInspectTokens(resultsToStore)
+			if tokenError != nil {
+				logger.V(1).Info("failed to extract tokens from inspect log", "task", taskID, "error", tokenError)
+			} else if inspectTokens != nil {
+				effectiveTokensAndCost = r.computeInspectTokensAndCost(run.Spec.Model, inspectTokens)
+			}
+		}
+		latency, extractError = artifacts.ExtractInspectLatency(resultsToStore)
+		if extractError != nil {
+			logger.V(1).Info("failed to extract latency from inspect log", "task", taskID, "error", extractError)
+		}
+		possibleSamples, extractError = artifacts.ExtractInspectDatasetSamples(resultsToStore)
+		if extractError != nil {
+			logger.V(1).Info("failed to extract dataset samples from inspect log", "task", taskID, "error", extractError)
+		}
 	}
 	errorSummary := r.boundErrorSummary(aggregates.ErrorSummary)
 
@@ -5635,15 +5571,6 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		CostUSD:           metaCostUSD,
 		CostSource:        metaCostSource,
 		PossibleSamples:   possibleSamples,
-	}
-	resultsToStore := resultsBytes
-	if artifactKind == artifacts.ArtifactKindResultsFile && agentOutcome.result != nil {
-		enrichedResults, enrichErr := enrichResultsWithAgent(resultsBytes, agentOutcome.instruction, agentOutcome.duration, agentOutcome.result)
-		if enrichErr != nil {
-			logger.Error(enrichErr, "Failed to enrich results with agent trajectory, storing original results", "task", taskID)
-		} else {
-			resultsToStore = enrichedResults
-		}
 	}
 	sinkContext, sinkCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
 	storedArtifact, storeErr := artifacts.StoreArtifactWithTimeout(sinkContext, r.artifactSink(), meta, "results.json", resultsToStore)
