@@ -182,6 +182,8 @@ type RunTaskRow struct {
 	LogPath              string // text path or URI
 	SamplesLink          string // e.g. "/runs/<ns>/<name>/tasks/<task>/samples"
 	Message              string
+	ErrorSamples         int
+	ErrorSummary         string
 	SampleRange          string // e.g. "samples 9-16"
 	SamplesDone          int
 	SamplesPlanned       int
@@ -267,15 +269,17 @@ type RunDetailView struct {
 	TokensSummary   string
 
 	// Summary
-	TasksSummary     string
-	TasksCompleted   int
-	TasksFailed      int
-	TasksTotal       int
-	TotalSamples     int
-	SampleRange      string // e.g. "samples 9-16"
-	MeanSuccessRate  string
-	SuccessRateRange string
-	CompactRates     string
+	TasksSummary      string
+	TasksCompleted    int
+	TasksFailed       int
+	TasksTotal        int
+	TotalSamples      int
+	ErrorTasks        int
+	TotalErrorSamples int
+	SampleRange       string // e.g. "samples 9-16"
+	MeanSuccessRate   string
+	SuccessRateRange  string
+	CompactRates      string
 
 	Tasks []RunTaskRow
 }
@@ -2509,8 +2513,10 @@ type TaskSampleRow struct {
 	ID            string
 	EscapedID     string
 	Score         string
-	Status        string // "pass", "fail", "unknown"
+	Status        string // "pass", "fail", "error", "unknown"
 	StatusClass   string // "good", "bad", "neutral"
+	Error         string
+	ErrorPreview  string
 	InputPreview  string
 	OutputPreview string
 	// Target is the sample target ("Pass rule"); TargetPreview is its truncated form.
@@ -2549,6 +2555,8 @@ type TaskSamplesListView struct {
 	Phase            v1alpha1.TaskPhase
 	PhaseChip        string
 	TaskMessage      string
+	ErrorSamples     int
+	ErrorSummary     string
 	Commit           string
 	Model            string
 	LogPath          string
@@ -2679,9 +2687,10 @@ type SampleTranscriptView struct {
 	SampleID               string
 	EscapedSampleID        string
 	Score                  string
-	Status                 string // "pass", "fail", "unknown"
-	StatusUpper            string // "PASS", "FAIL", "UNKNOWN"
+	Status                 string // "pass", "fail", "error", "unknown"
+	StatusUpper            string // "PASS", "FAIL", "ERROR", "UNKNOWN"
 	StatusClass            string // "good", "bad", "neutral"
+	Error                  string
 	LatencyStr             string
 	TokensStr              string
 	LogPath                string

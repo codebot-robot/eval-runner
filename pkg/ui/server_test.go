@@ -9116,3 +9116,164 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		t.Errorf("expected no trend indicator when there is no prior completed run, got:\n%s", previousBody)
 	}
 }
+
+func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
+	scheme := newTestScheme(t)
+	sink := artifacts.NewInMemorySink()
+
+	inspectLog := []byte(`{
+		"version": 2,
+		"status": "success",
+		"eval": {"task": "docs", "scorers": [{"name": "accuracy"}]},
+		"samples": [
+			{"id": "s1", "scores": {"accuracy": {"value": "C"}}, "input": "q1", "output": "a1"},
+			{"id": "s2", "input": "q2", "error": {"message": "429 RESOURCE_EXHAUSTED: quota exceeded", "traceback": "Traceback..."}}
+		]
+	}`)
+	storedInspect, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		RunName:      "run-errors",
+		RunNamespace: "eval-runner",
+		TaskID:       "docs/inspect",
+		Commit:       "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+	}, "inspect.json", inspectLog)
+	if err != nil {
+		t.Fatalf("StoreArtifact inspect failed: %v", err)
+	}
+
+	sandboxResults := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sb1", "passed": false, "output": "Operation interrupted: waiting for model response"}
+		]
+	}`)
+	storedSandbox, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		RunName:      "run-errors",
+		RunNamespace: "eval-runner",
+		TaskID:       "sandbox/eval",
+		Commit:       "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
+	}, "results.json", sandboxResults)
+	if err != nil {
+		t.Fatalf("StoreArtifact sandbox failed: %v", err)
+	}
+
+	rate50 := 0.5
+	rate0 := 0.0
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-errors",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(time.Now().Add(-5 * time.Minute)),
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "aaaa1111bbbb2222cccc3333dddd4444eeee5555"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Summary: &v1alpha1.RunSummary{
+				Tasks:          "2/2",
+				TasksCompleted: 2,
+				TasksTotal:     2,
+				TotalSamples:   2,
+			},
+			Tasks: []v1alpha1.TaskStatus{
+				{
+					ID:           "docs/inspect",
+					Phase:        v1alpha1.TaskPhaseCompleted,
+					Samples:      1,
+					Successes:    1,
+					SuccessRate:  &rate50,
+					ErrorSamples: 1,
+					ErrorSummary: "429 RESOURCE_EXHAUSTED: quota exceeded",
+					LogPath:      storedInspect.Location,
+					LogHash:      storedInspect.Hash,
+				},
+				{
+					ID:           "sandbox/eval",
+					Phase:        v1alpha1.TaskPhaseCompleted,
+					Samples:      1,
+					Successes:    0,
+					SuccessRate:  &rate0,
+					ErrorSamples: 1,
+					ErrorSummary: "Operation interrupted: waiting for model response",
+					LogPath:      storedSandbox.Location,
+					LogHash:      storedSandbox.Hash,
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: fakeClient, ArtifactSink: sink})
+
+	// 1. Run detail page
+	reqRun := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors", nil)
+	wRun := httptest.NewRecorder()
+	server.ServeHTTP(wRun, reqRun)
+	if wRun.Code != http.StatusOK {
+		t.Fatalf("run detail status = %d, want 200: %s", wRun.Code, wRun.Body.String())
+	}
+	runBody := html.UnescapeString(wRun.Body.String())
+	for _, want := range []string{
+		`2 sample errors`,
+		`2 samples errored across 2 tasks.`,
+		`1 err`,
+		`429 RESOURCE_EXHAUSTED: quota exceeded`,
+		`Operation interrupted: waiting for model response`,
+	} {
+		if !strings.Contains(runBody, want) {
+			t.Errorf("run detail body missing %q", want)
+		}
+	}
+
+	// 2. Inspect task samples list page
+	reqList := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/docs%2Finspect/samples", nil)
+	wList := httptest.NewRecorder()
+	server.ServeHTTP(wList, reqList)
+	if wList.Code != http.StatusOK {
+		t.Fatalf("samples list status = %d, want 200: %s", wList.Code, wList.Body.String())
+	}
+	listBody := html.UnescapeString(wList.Body.String())
+	for _, want := range []string{
+		`429 RESOURCE_EXHAUSTED: quota exceeded`,
+		`<span class="chip chip-bad">ERR</span>`,
+	} {
+		if !strings.Contains(listBody, want) {
+			t.Errorf("samples list body missing %q", want)
+		}
+	}
+
+	// 3. Inspect sample detail page
+	reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/docs%2Finspect/samples/s2", nil)
+	wSample := httptest.NewRecorder()
+	server.ServeHTTP(wSample, reqSample)
+	if wSample.Code != http.StatusOK {
+		t.Fatalf("sample detail status = %d, want 200: %s", wSample.Code, wSample.Body.String())
+	}
+	sampleBody := html.UnescapeString(wSample.Body.String())
+	for _, want := range []string{
+		`<span class="chip chip-bad">ERROR</span>`,
+		`429 RESOURCE_EXHAUSTED: quota exceeded`,
+	} {
+		if !strings.Contains(sampleBody, want) {
+			t.Errorf("sample detail body missing %q", want)
+		}
+	}
+
+	// 4. Sandbox sample detail page (fallback detection from output)
+	reqSandboxSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/sandbox%2Feval/samples/sb1", nil)
+	wSandboxSample := httptest.NewRecorder()
+	server.ServeHTTP(wSandboxSample, reqSandboxSample)
+	if wSandboxSample.Code != http.StatusOK {
+		t.Fatalf("sandbox sample detail status = %d, want 200: %s", wSandboxSample.Code, wSandboxSample.Body.String())
+	}
+	sandboxSampleBody := html.UnescapeString(wSandboxSample.Body.String())
+	for _, want := range []string{
+		`<span class="chip chip-bad">ERROR</span>`,
+		`Operation interrupted: waiting for model response`,
+	} {
+		if !strings.Contains(sandboxSampleBody, want) {
+			t.Errorf("sandbox sample detail body missing %q", want)
+		}
+	}
+}
