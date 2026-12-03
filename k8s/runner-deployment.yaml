@@ -46,6 +46,10 @@ spec:
         - --namespace=eval-runner
         - --sandbox-namespace=eval-runner-sandbox
         - --health-probe-bind-address=:8081
+        - --model-cache-bind-address=:8090
+        ports:
+        - name: model-cache
+          containerPort: 8090
         env:
         - name: POD_NAME
           valueFrom:
@@ -123,3 +127,18 @@ spec:
               audience: "https://service-portal-controller"
               expirationSeconds: 3600
               path: token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: eval-runner-model-cache
+  namespace: eval-runner
+  labels:
+    app: eval-runner-controller
+spec:
+  selector:
+    app: eval-runner-controller
+  ports:
+  - name: model-cache
+    port: 8090
+    targetPort: 8090

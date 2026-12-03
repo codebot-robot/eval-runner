@@ -255,3 +255,88 @@ func TestDeploymentManifests_SampleRunnerImageAnnotation(t *testing.T) {
 		t.Errorf("template annotation %q = %q, want %q", wantKey, got, wantVal)
 	}
 }
+
+func loadServicesFromManifest(t *testing.T, path string) []*corev1.Service {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", path, err)
+	}
+
+	yamlReader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
+	var services []*corev1.Service
+	for {
+		doc, err := yamlReader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("failed to read yaml doc from %s: %v", path, err)
+		}
+
+		var typeMeta metav1.TypeMeta
+		if err := sigsyaml.Unmarshal(doc, &typeMeta); err != nil {
+			continue
+		}
+		if typeMeta.Kind != "Service" {
+			continue
+		}
+
+		var service corev1.Service
+		if err := sigsyaml.Unmarshal(doc, &service); err != nil {
+			t.Fatalf("failed to unmarshal Service from %s: %v", path, err)
+		}
+		services = append(services, &service)
+	}
+	return services
+}
+
+// TestDeploymentManifests_ModelCacheService verifies that runner-deployment.yaml exposes
+// the in-cluster model cache HTTP endpoint on port 8090 and declares the eval-runner-model-cache Service.
+func TestDeploymentManifests_ModelCacheService(t *testing.T) {
+	root := findRepoRoot(t)
+	manifestPath := filepath.Join(root, "k8s", "runner-deployment.yaml")
+
+	deployments := loadDeploymentsFromManifest(t, manifestPath)
+	if len(deployments) != 1 {
+		t.Fatalf("expected 1 Deployment in %s, got %d", manifestPath, len(deployments))
+	}
+	controller := deployments[0].Spec.Template.Spec.Containers[0]
+
+	hasBindFlag := false
+	for _, arg := range controller.Args {
+		if arg == "--model-cache-bind-address=:8090" {
+			hasBindFlag = true
+			break
+		}
+	}
+	if !hasBindFlag {
+		t.Errorf("controller args missing --model-cache-bind-address=:8090: %v", controller.Args)
+	}
+
+	hasPort := false
+	for _, port := range controller.Ports {
+		if port.Name == "model-cache" && port.ContainerPort == 8090 {
+			hasPort = true
+			break
+		}
+	}
+	if !hasPort {
+		t.Errorf("controller container missing port model-cache:8090: %+v", controller.Ports)
+	}
+
+	services := loadServicesFromManifest(t, manifestPath)
+	if len(services) != 1 {
+		t.Fatalf("expected 1 Service in %s, got %d", manifestPath, len(services))
+	}
+	service := services[0]
+	if service.Name != "eval-runner-model-cache" || service.Namespace != "eval-runner" {
+		t.Errorf("Service metadata = %s/%s, want eval-runner/eval-runner-model-cache", service.Namespace, service.Name)
+	}
+	if service.Spec.Selector["app"] != "eval-runner-controller" {
+		t.Errorf("Service selector = %v, want app=eval-runner-controller", service.Spec.Selector)
+	}
+	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != 8090 || service.Spec.Ports[0].TargetPort.IntVal != 8090 {
+		t.Errorf("Service ports = %+v, want single port 8090 -> 8090", service.Spec.Ports)
+	}
+}

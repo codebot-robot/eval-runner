@@ -38,8 +38,10 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/go-logr/logr/funcr"
 )
 
 type funcModel func(ctx context.Context, request agent.Request) (*agent.Response, error)
@@ -1429,7 +1431,7 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 	}
 
 	// Off mode: does not write to cache.
-	offModel, err := reconciler.agentModelForSession(session)
+	offModel, err := reconciler.agentModelForSession(ctx, session)
 	if err != nil {
 		t.Fatalf("agentModelForSession(off): %v", err)
 	}
@@ -1442,7 +1444,7 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 
 	// Record mode: calls upstream and populates cache.
 	reconciler.UpdateModelCacheMode(modelcache.ModeRecord)
-	recordModel, err := reconciler.agentModelForSession(session)
+	recordModel, err := reconciler.agentModelForSession(ctx, session)
 	if err != nil {
 		t.Fatalf("agentModelForSession(record): %v", err)
 	}
@@ -1455,7 +1457,7 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 
 	// Replay mode with fresh UUID: cache hit with restored UUID and no upstream call.
 	reconciler.UpdateModelCacheMode(modelcache.ModeReplay)
-	replayModel, err := reconciler.agentModelForSession(session)
+	replayModel, err := reconciler.agentModelForSession(ctx, session)
 	if err != nil {
 		t.Fatalf("agentModelForSession(replay): %v", err)
 	}
@@ -1469,5 +1471,147 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 	}
 	if upstreamCalls.Load() != 2 {
 		t.Errorf("upstreamCalls after replay hit = %d, want 2", upstreamCalls.Load())
+	}
+}
+
+func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T) {
+	ctx := t.Context()
+	store := modelcache.NewMemoryStore()
+
+	var logMu sync.Mutex
+	var logLines []string
+	captureLogger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+
+	var upstreamCalls atomic.Int32
+	baseModel := funcModel(func(_ context.Context, _ agent.Request) (*agent.Response, error) {
+		upstreamCalls.Add(1)
+		return &agent.Response{Text: "answer for 550e8400-e29b-41d4-a716-446655440000"}, nil
+	})
+
+	// Cluster mode stays off while individual Sessions opt into record/replay.
+	reconciler := &SessionMessageReconciler{
+		AgentModel:      baseModel,
+		ModelCacheStore: store,
+		ModelCacheMode:  modelcache.ModeOff,
+		Logger:          captureLogger,
+	}
+
+	recordSession := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "session-record",
+			Annotations: map[string]string{
+				discovery.AnnotationModelCacheMode: string(modelcache.ModeRecord),
+			},
+		},
+		Spec: v1alpha1.SessionSpec{
+			RunName: "run-record",
+			Model:   "google/gemini-2.5-flash",
+		},
+	}
+	recordModel, err := reconciler.agentModelForSession(ctx, recordSession)
+	if err != nil {
+		t.Fatalf("agentModelForSession(record override): %v", err)
+	}
+	if _, err := recordModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
+		t.Fatalf("record override Generate: %v", err)
+	}
+	if store.Len() != 1 || upstreamCalls.Load() != 1 {
+		t.Fatalf("record override: store=%d calls=%d, want 1/1", store.Len(), upstreamCalls.Load())
+	}
+
+	replaySession := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "session-replay",
+			Annotations: map[string]string{
+				discovery.AnnotationModelCacheMode: string(modelcache.ModeReplay),
+			},
+		},
+		Spec: v1alpha1.SessionSpec{
+			RunName: "run-replay",
+			Model:   "google/gemini-2.5-flash",
+		},
+	}
+	replayModel, err := reconciler.agentModelForSession(ctx, replaySession)
+	if err != nil {
+		t.Fatalf("agentModelForSession(replay override): %v", err)
+	}
+	freshUUID := "11111111-2222-3333-4444-555555555555"
+	resp, err := replayModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod " + freshUUID}}})
+	if err != nil {
+		t.Fatalf("replay override Generate: %v", err)
+	}
+	if resp.Text != "answer for "+freshUUID {
+		t.Errorf("replay override text = %q, want %q", resp.Text, "answer for "+freshUUID)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Errorf("upstreamCalls after replay override hit = %d, want 1", upstreamCalls.Load())
+	}
+
+	// Explicit "off" annotation overrides a non-off cluster mode.
+	reconciler.UpdateModelCacheMode(modelcache.ModeRecord)
+	offSession := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "session-off",
+			Annotations: map[string]string{
+				discovery.AnnotationModelCacheMode: string(modelcache.ModeOff),
+			},
+		},
+		Spec: v1alpha1.SessionSpec{
+			RunName: "run-off",
+			Model:   "google/gemini-2.5-flash",
+		},
+	}
+	offModel, err := reconciler.agentModelForSession(ctx, offSession)
+	if err != nil {
+		t.Fatalf("agentModelForSession(off override): %v", err)
+	}
+	if _, err := offModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "uncached prompt"}}}); err != nil {
+		t.Fatalf("off override Generate: %v", err)
+	}
+	if store.Len() != 1 || upstreamCalls.Load() != 2 {
+		t.Fatalf("off override: store=%d calls=%d, want 1/2", store.Len(), upstreamCalls.Load())
+	}
+
+	// Invalid annotation logs a warning and falls back to cluster mode (ModeRecord).
+	invalidSession := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "session-invalid",
+			Annotations: map[string]string{
+				discovery.AnnotationModelCacheMode: "not-a-valid-mode",
+			},
+		},
+		Spec: v1alpha1.SessionSpec{
+			RunName: "run-invalid",
+			Model:   "google/gemini-2.5-flash",
+		},
+	}
+	invalidModel, err := reconciler.agentModelForSession(ctx, invalidSession)
+	if err != nil {
+		t.Fatalf("agentModelForSession(invalid override): %v", err)
+	}
+	if _, err := invalidModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "prompt for fallback record"}}}); err != nil {
+		t.Fatalf("invalid override fallback Generate: %v", err)
+	}
+	if store.Len() != 2 || upstreamCalls.Load() != 3 {
+		t.Fatalf("invalid override fallback: store=%d calls=%d, want 2/3", store.Len(), upstreamCalls.Load())
+	}
+
+	logMu.Lock()
+	allLogs := strings.Join(logLines, "\n")
+	logMu.Unlock()
+	for _, want := range []string{
+		"modelcache: record",
+		"modelcache: hit",
+		`"runName"="run-record"`,
+		`"runName"="run-replay"`,
+		"invalid mode annotation; falling back to cluster mode",
+	} {
+		if !strings.Contains(allLogs, want) {
+			t.Errorf("expected log substring %q in:\n%s", want, allLogs)
+		}
 	}
 }

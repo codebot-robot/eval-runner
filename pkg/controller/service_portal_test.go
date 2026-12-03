@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"golang.org/x/oauth2"
 	corev1 "k8s.io/api/core/v1"
@@ -1477,4 +1478,112 @@ func TestBuildServicePortalEgressPolicy_ModelCacheBackendURL(t *testing.T) {
 	if err := invalidOptions.Validate(); err == nil {
 		t.Errorf("expected validation error for non-http(s) ModelCacheBackendURL")
 	}
+}
+
+func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme corev1: %v", err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme v1alpha1: %v", err)
+	}
+
+	const realGeminiKey = "real-super-secret-gemini-key"
+	const realOpenAIKey = "real-super-secret-openai-key"
+	controllerSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      DefaultModelCredentialsSecretName,
+			Namespace: "eval-runner",
+		},
+		Data: map[string][]byte{
+			"GEMINI_API_KEY": []byte(realGeminiKey),
+			"OPENAI_API_KEY": []byte(realOpenAIKey),
+		},
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(controllerSecret).Build()
+	reconciler := &RunReconciler{
+		Client:              fakeClient,
+		APIReader:           fakeClient,
+		ControllerNamespace: "eval-runner",
+	}
+
+	t.Run("ModelCacheBackendURL set binds per-run token and never pushes real API key", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:         DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:     DefaultServicePortalAllowedHTTPHosts,
+			ModelCacheBackendURL: "http://eval-runner-model-cache.eval-runner.svc:8090",
+		}
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-cache-1", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
+		}
+		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy.Validate failed: %v", err)
+		}
+		if credential == nil || credential.CredentialName != "gemini-api-key" {
+			t.Fatalf("expected gemini credential, got %+v", credential)
+		}
+		gotToken := string(secrets[credential.CredentialName])
+		wantToken := modelcache.FormatRunToken("run-cache-1")
+		if gotToken != wantToken {
+			t.Errorf("bound secret %q = %q, want %q", credential.CredentialName, gotToken, wantToken)
+		}
+		for key, value := range secrets {
+			if strings.Contains(string(value), realGeminiKey) || strings.Contains(string(value), realOpenAIKey) {
+				t.Errorf("bound secret %q leaked real API key", key)
+			}
+		}
+		matched := policy.Match(portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443)
+		if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != options.ModelCacheBackendURL {
+			t.Fatalf("expected BackendUrl %q on matched rule, got %+v", options.ModelCacheBackendURL, matched)
+		}
+	})
+
+	t.Run("ModelCacheBackendURL set works even when model-credentials Secret is absent", func(t *testing.T) {
+		emptyClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+		emptyReconciler := &RunReconciler{
+			Client:              emptyClient,
+			APIReader:           emptyClient,
+			ControllerNamespace: "eval-runner",
+		}
+		options := ServicePortalOptions{
+			AllowedHosts:         DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts:     DefaultServicePortalAllowedHTTPHosts,
+			ModelCacheBackendURL: "http://eval-runner-model-cache.eval-runner.svc:8090",
+		}
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-replay-only", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "openai/gpt-4o"},
+		}
+		_, secrets, credential, err := emptyReconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if credential == nil || string(secrets["openai-api-key"]) != modelcache.FormatRunToken("run-replay-only") {
+			t.Fatalf("expected per-run token for openai-api-key, got credential=%+v secrets=%v", credential, secrets)
+		}
+	})
+
+	t.Run("ModelCacheBackendURL unset preserves real API key behavior", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts:     DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
+		}
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-direct-1", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
+		}
+		_, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if credential == nil || string(secrets[credential.CredentialName]) != realGeminiKey {
+			t.Fatalf("expected real API key %q, got %q", realGeminiKey, string(secrets[credential.CredentialName]))
+		}
+	})
 }

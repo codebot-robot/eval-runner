@@ -466,6 +466,7 @@ func main() {
 		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
 		ModelCacheMode:      clusterConfig.ModelCacheMode,
 		ModelCacheStore:     modelCacheStore,
+		Logger:              setupLog.WithName("session-message"),
 		MaxMessageBytes:     discovery.MaxMessageBytes,
 	}
 	if err = sessionMessageReconciler.SetupWithManager(mgr); err != nil {
@@ -475,10 +476,29 @@ func main() {
 
 	var modelCacheHTTPHandler *modelcache.HTTPHandler
 	if resolvedStartup.ModelCacheBindAddress != "" {
+		modelCacheLogger := setupLog.WithName("model-cache")
 		modelCacheHTTPHandler = modelcache.NewHTTPHandler(modelcache.HTTPOptions{
 			Mode:   clusterConfig.ModelCacheMode,
 			Store:  modelCacheStore,
-			Logger: setupLog.WithName("model-cache"),
+			Logger: modelCacheLogger,
+			InjectCredentials: controller.NewModelCacheCredentialInjector(controller.ModelCacheCredentialInjectorOptions{
+				RunReader:           mgr.GetClient(),
+				SecretReader:        mgr.GetAPIReader(),
+				ControllerNamespace: evalRunnerNamespace,
+				ModelBaseURL:        reconciler.ServicePortalModelBaseURL,
+				Logger:              modelCacheLogger,
+			}),
+			ResolveMode: controller.NewModelCacheModeResolver(
+				mgr.GetClient(),
+				evalRunnerNamespace,
+				func() modelcache.Mode {
+					if modelCacheHTTPHandler == nil {
+						return clusterConfig.ModelCacheMode
+					}
+					return modelCacheHTTPHandler.Mode()
+				},
+				modelCacheLogger,
+			),
 		})
 		modelCacheServer := &http.Server{
 			Addr:              resolvedStartup.ModelCacheBindAddress,

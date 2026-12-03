@@ -203,22 +203,38 @@ func lookupEntry(ctx context.Context, store Store, key string, bindings *replay.
 	return restored, true
 }
 
-func recordEntry(ctx context.Context, store Store, normalizer *replay.Normalizer, key string, response replay.Response, bindings *replay.Bindings, logger logr.Logger) {
+func recordEntry(ctx context.Context, store Store, normalizer *replay.Normalizer, key string, response replay.Response, bindings *replay.Bindings, logger logr.Logger) bool {
 	if err := replay.ValidateResponse(response); err != nil {
 		logger.V(1).Info("modelcache: skipping non-recordable response", "key", key, "reason", err.Error())
-		return
+		return false
 	}
 	normalized, err := normalizer.NormalizeResponse(response, bindings)
 	if err != nil {
 		logger.Error(err, "modelcache: normalize response failed; skipping write", "key", key)
-		return
+		return false
 	}
 	encoded, err := json.Marshal(normalized)
 	if err != nil {
 		logger.Error(err, "modelcache: encode normalized response failed; skipping write", "key", key)
-		return
+		return false
 	}
 	if err := store.Put(ctx, key, encoded); err != nil {
 		logger.Error(err, "modelcache: store write failed", "key", key)
+		return false
 	}
+	return true
+}
+
+func logCacheEvent(logger logr.Logger, event string, source string, mode Mode, model string, key string, runName string) {
+	fields := make([]any, 0, 10)
+	fields = append(fields,
+		"source", source,
+		"mode", string(mode),
+		"model", model,
+		"key", key,
+	)
+	if runName != "" {
+		fields = append(fields, "runName", runName)
+	}
+	logger.Info("modelcache: "+event, fields...)
 }

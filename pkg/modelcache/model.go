@@ -26,6 +26,7 @@ import (
 type ModelOptions struct {
 	Mode       Mode
 	Model      string
+	RunName    string
 	Store      Store
 	Normalizer *replay.Normalizer
 	Logger     logr.Logger
@@ -35,6 +36,7 @@ type cachedModel struct {
 	base       agent.Model
 	mode       Mode
 	model      string
+	runName    string
 	store      Store
 	normalizer *replay.Normalizer
 	logger     logr.Logger
@@ -58,6 +60,7 @@ func WrapModel(base agent.Model, options ModelOptions) agent.Model {
 		base:       base,
 		mode:       options.Mode,
 		model:      options.Model,
+		runName:    options.RunName,
 		store:      options.Store,
 		normalizer: normalizer,
 		logger:     logger,
@@ -78,8 +81,10 @@ func (model *cachedModel) Generate(ctx context.Context, request agent.Request) (
 
 	if model.mode == ModeReplay {
 		if restored, ok := lookupEntry(ctx, model.store, key, bindings, model.logger); ok {
+			logCacheEvent(model.logger, "hit", "model", model.mode, model.model, key, model.runName)
 			return replayResponseToAgent(restored), nil
 		}
+		logCacheEvent(model.logger, "miss", "model", model.mode, model.model, key, model.runName)
 		return model.base.Generate(ctx, request)
 	}
 
@@ -88,7 +93,9 @@ func (model *cachedModel) Generate(ctx context.Context, request agent.Request) (
 		return response, generateErr
 	}
 	if model.mode == ModeRecord {
-		recordEntry(ctx, model.store, model.normalizer, key, agentResponseToReplay(response), bindings, model.logger)
+		if recordEntry(ctx, model.store, model.normalizer, key, agentResponseToReplay(response), bindings, model.logger) {
+			logCacheEvent(model.logger, "record", "model", model.mode, model.model, key, model.runName)
+		}
 	}
 	return response, nil
 }

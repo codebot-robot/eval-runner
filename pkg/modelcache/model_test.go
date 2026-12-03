@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/go-logr/logr/funcr"
 )
 
 type fakeModel struct {
@@ -444,4 +446,74 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 	if upstream.calls != 2 {
 		t.Fatalf("upstream calls = %d, want 2", upstream.calls)
 	}
+}
+
+func TestWrapModel_StructuredInfoLogs(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemoryStore()
+
+	var logMu sync.Mutex
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+
+	upstream := &fakeModel{
+		fn: func(_ context.Context, _ agent.Request) (*agent.Response, error) {
+			return &agent.Response{Text: "answer"}, nil
+		},
+	}
+
+	recorder := WrapModel(upstream, ModelOptions{
+		Mode:    ModeRecord,
+		Model:   "google/gemini-2.5-flash",
+		RunName: "run-record-log",
+		Store:   store,
+		Logger:  logger,
+	})
+	if _, err := recorder.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "hello"}}}); err != nil {
+		t.Fatalf("record Generate: %v", err)
+	}
+
+	replayer := WrapModel(upstream, ModelOptions{
+		Mode:    ModeReplay,
+		Model:   "google/gemini-2.5-flash",
+		RunName: "run-replay-log",
+		Store:   store,
+		Logger:  logger,
+	})
+	if _, err := replayer.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "hello"}}}); err != nil {
+		t.Fatalf("replay hit Generate: %v", err)
+	}
+	if _, err := replayer.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "uncached"}}}); err != nil {
+		t.Fatalf("replay miss Generate: %v", err)
+	}
+
+	logMu.Lock()
+	lines := append([]string(nil), logLines...)
+	logMu.Unlock()
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 log lines (record, hit, miss), got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+
+	assertLine := func(line string, event string, mode string, runName string) {
+		t.Helper()
+		for _, want := range []string{
+			`"msg"="modelcache: ` + event + `"`,
+			`"source"="model"`,
+			`"mode"="` + mode + `"`,
+			`"model"="google/gemini-2.5-flash"`,
+			`"key"="`,
+			`"runName"="` + runName + `"`,
+		} {
+			if !strings.Contains(line, want) {
+				t.Errorf("log line missing %q:\n%s", want, line)
+			}
+		}
+	}
+	assertLine(lines[0], "record", "record", "run-record-log")
+	assertLine(lines[1], "hit", "replay", "run-replay-log")
+	assertLine(lines[2], "miss", "replay", "run-replay-log")
 }
