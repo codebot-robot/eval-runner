@@ -15587,7 +15587,7 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 			"schemaVersion": 1,
 			"samples": [
 				{"id": "s1", "passed": false, "error": "` + longError + `"},
-				{"id": "s2", "passed": false, "output": "Operation interrupted: waiting for model response"},
+				{"id": "s2", "passed": false, "error": "Operation interrupted: waiting for model response"},
 				{"id": "s3", "passed": true, "output": "ok"}
 			]
 		}`
