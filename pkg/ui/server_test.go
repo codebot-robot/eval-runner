@@ -9143,7 +9143,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	sandboxResults := []byte(`{
 		"schemaVersion": 1,
 		"samples": [
-			{"id": "sb1", "passed": false, "output": "Operation interrupted: waiting for model response"}
+			{"id": "sb1", "passed": false, "error": "Operation interrupted: waiting for model response"}
 		]
 	}`)
 	storedSandbox, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
@@ -9260,7 +9260,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 		}
 	}
 
-	// 4. Sandbox sample detail page (fallback detection from output)
+	// 4. Sandbox sample detail page (explicit sample.error)
 	reqSandboxSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/sandbox%2Feval/samples/sb1", nil)
 	wSandboxSample := httptest.NewRecorder()
 	server.ServeHTTP(wSandboxSample, reqSandboxSample)
