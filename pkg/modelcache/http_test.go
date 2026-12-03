@@ -24,8 +24,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/go-logr/logr/funcr"
 )
 
 func TestHTTPHandler_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
@@ -451,5 +454,193 @@ func TestHTTPHandler_InjectCredentials(t *testing.T) {
 	}
 	if upstreamCalls.Load() != 2 {
 		t.Errorf("upstream should not be called when InjectCredentials fails: calls=%d, want 2", upstreamCalls.Load())
+	}
+}
+
+func TestExtractRunNameAndStripInternalHeaders(t *testing.T) {
+	testCases := []struct {
+		name    string
+		headers http.Header
+		want    string
+	}{
+		{
+			name:    "X-Eval-Runner-Run takes precedence",
+			headers: http.Header{HeaderRunName: {"run-explicit"}, "X-Goog-Api-Key": {FormatRunToken("run-token")}},
+			want:    "run-explicit",
+		},
+		{
+			name:    "x-goog-api-key per-run token",
+			headers: http.Header{"X-Goog-Api-Key": {FormatRunToken("run-gemini")}},
+			want:    "run-gemini",
+		},
+		{
+			name:    "Authorization Bearer per-run token",
+			headers: http.Header{"Authorization": {"Bearer " + FormatRunToken("run-openai")}},
+			want:    "run-openai",
+		},
+		{
+			name:    "x-api-key per-run token",
+			headers: http.Header{"X-Api-Key": {FormatRunToken("run-anthropic")}},
+			want:    "run-anthropic",
+		},
+		{
+			name:    "non-token real key is ignored",
+			headers: http.Header{"Authorization": {"Bearer sk-real-key"}, "X-Goog-Api-Key": {"AIza-real"}},
+			want:    "",
+		},
+		{
+			name:    "empty token suffix is ignored",
+			headers: http.Header{"X-Goog-Api-Key": {RunTokenPrefix}},
+			want:    "",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := ExtractRunName(testCase.headers); got != testCase.want {
+				t.Errorf("ExtractRunName() = %q, want %q", got, testCase.want)
+			}
+			copied := testCase.headers.Clone()
+			StripInternalHeaders(copied)
+			if got := copied.Get(HeaderRunName); got != "" {
+				t.Errorf("StripInternalHeaders left %s=%q", HeaderRunName, got)
+			}
+			if got := ExtractRunName(copied); got != "" {
+				t.Errorf("StripInternalHeaders left extractable run name %q in headers %v", got, copied)
+			}
+		})
+	}
+}
+
+func TestHTTPHandler_ResolveModeStatsLogsAndTokenStripping(t *testing.T) {
+	store := NewMemoryStore()
+	recordUUID := "550e8400-e29b-41d4-a716-446655440000"
+	replayUUID := "11111111-2222-3333-4444-555555555555"
+
+	var logMu sync.Mutex
+	var logLines []string
+	logger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+
+	var upstreamCalls atomic.Int32
+	var lastUpstreamGoogleKey atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		upstreamCalls.Add(1)
+		lastUpstreamGoogleKey.Store(request.Header.Get("x-goog-api-key"))
+		writer.Header().Set("Content-Type", "application/json")
+		writer.WriteHeader(http.StatusOK)
+		_, _ = writer.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"answer for ` + recordUUID + `"}]}}]}`))
+	}))
+	defer upstream.Close()
+
+	upstreamURL, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("parse upstream URL: %v", err)
+	}
+
+	runModes := map[string]Mode{
+		"run-record": ModeRecord,
+		"run-replay": ModeReplay,
+	}
+
+	handler := NewHTTPHandler(HTTPOptions{
+		Mode:        ModeOff,
+		Store:       store,
+		UpstreamURL: upstreamURL,
+		Logger:      logger,
+		ResolveMode: func(_ context.Context, runName string) Mode {
+			if mode, ok := runModes[runName]; ok {
+				return mode
+			}
+			return ModeOff
+		},
+	})
+	proxy := httptest.NewServer(handler)
+	defer proxy.Close()
+
+	send := func(t *testing.T, runName string, prompt string) (int, string) {
+		t.Helper()
+		body := `{"contents":[{"role":"user","parts":[{"text":"` + prompt + `"}]}]}`
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, proxy.URL+"/v1beta/models/gemini-2.5-flash:generateContent", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build request: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("x-goog-api-key", FormatRunToken(runName))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("do request: %v", err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode, string(raw)
+	}
+
+	// 1. Run with mode=record records while cluster mode stays off; internal run token is stripped upstream.
+	status, _ := send(t, "run-record", "debug "+recordUUID)
+	if status != http.StatusOK {
+		t.Fatalf("record status = %d, want 200", status)
+	}
+	if upstreamKey, _ := lastUpstreamGoogleKey.Load().(string); upstreamKey != "" {
+		t.Errorf("internal per-run token leaked upstream in x-goog-api-key: %q", upstreamKey)
+	}
+	if stats := handler.Stats(); stats != (Stats{Hits: 0, Misses: 0, Records: 1}) {
+		t.Errorf("stats after record = %+v, want {Hits:0 Misses:0 Records:1}", stats)
+	}
+
+	// 2. Run with mode=replay hits cache with restored UUID and 0 upstream calls.
+	status, body := send(t, "run-replay", "debug "+replayUUID)
+	if status != http.StatusOK || !strings.Contains(body, "answer for "+replayUUID) {
+		t.Fatalf("replay hit = (%d, %s), want (200, contains %s)", status, body, replayUUID)
+	}
+	if upstreamCalls.Load() != 1 {
+		t.Errorf("upstream calls after replay hit = %d, want 1", upstreamCalls.Load())
+	}
+	if stats := handler.Stats(); stats != (Stats{Hits: 1, Misses: 0, Records: 1}) {
+		t.Errorf("stats after replay hit = %+v, want {Hits:1 Misses:0 Records:1}", stats)
+	}
+
+	// 3. Run with mode=replay misses on different prompt and falls through to upstream.
+	status, _ = send(t, "run-replay", "brand new prompt")
+	if status != http.StatusOK {
+		t.Fatalf("replay miss status = %d, want 200", status)
+	}
+	if upstreamCalls.Load() != 2 {
+		t.Errorf("upstream calls after replay miss = %d, want 2", upstreamCalls.Load())
+	}
+	if stats := handler.Stats(); stats != (Stats{Hits: 1, Misses: 1, Records: 1}) {
+		t.Errorf("stats after replay miss = %+v, want {Hits:1 Misses:1 Records:1}", stats)
+	}
+
+	// 4. Run without override inherits cluster mode (off) and does not change cache stats.
+	status, _ = send(t, "run-default-off", "debug "+replayUUID)
+	if status != http.StatusOK {
+		t.Fatalf("default off status = %d, want 200", status)
+	}
+	if upstreamCalls.Load() != 3 {
+		t.Errorf("upstream calls after default off = %d, want 3", upstreamCalls.Load())
+	}
+	if stats := handler.Stats(); stats != (Stats{Hits: 1, Misses: 1, Records: 1}) {
+		t.Errorf("stats after default off = %+v, want unchanged {Hits:1 Misses:1 Records:1}", stats)
+	}
+
+	logMu.Lock()
+	allLogs := strings.Join(logLines, "\n")
+	logMu.Unlock()
+	for _, want := range []string{
+		`"msg"="modelcache: record"`,
+		`"msg"="modelcache: hit"`,
+		`"msg"="modelcache: miss"`,
+		`"source"="http"`,
+		`"model"="gemini-2.5-flash"`,
+		`"runName"="run-record"`,
+		`"runName"="run-replay"`,
+	} {
+		if !strings.Contains(allLogs, want) {
+			t.Errorf("expected log substring %q in:\n%s", want, allLogs)
+		}
 	}
 }

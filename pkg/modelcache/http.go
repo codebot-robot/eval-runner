@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gke-labs/eval-runner/pkg/replay"
 	"github.com/go-logr/logr"
@@ -36,9 +37,18 @@ const (
 	// HeaderRunName is the optional internal request header carrying the Run name
 	// passed to InjectCredentials and stripped before forwarding upstream.
 	HeaderRunName = "X-Eval-Runner-Run"
+
+	// RunTokenPrefix prefixes the internal per-run credential token bound via
+	// service-portals ReplaceHeaders when ModelCacheBackendURL is configured.
+	RunTokenPrefix = "eval-runner-run:"
 )
 
 var (
+	providerCredentialHeaders = []string{
+		"X-Goog-Api-Key",
+		"Authorization",
+		"X-Api-Key",
+	}
 	hopByHopHeaders = map[string]struct{}{
 		"connection": {}, "keep-alive": {}, "proxy-authenticate": {}, "proxy-authorization": {},
 		"te": {}, "trailer": {}, "transfer-encoding": {}, "upgrade": {},
@@ -52,6 +62,96 @@ var (
 	}
 )
 
+// FormatRunToken encodes runName into the internal per-run credential token.
+func FormatRunToken(runName string) string {
+	return RunTokenPrefix + strings.TrimSpace(runName)
+}
+
+// ExtractRunName resolves the Run name from X-Eval-Runner-Run when set, or from
+// an internal per-run token carried in a provider credential header
+// (x-goog-api-key, Authorization after stripping "Bearer ", or x-api-key).
+func ExtractRunName(headers http.Header) string {
+	if headers == nil {
+		return ""
+	}
+	if runName := strings.TrimSpace(headers.Get(HeaderRunName)); runName != "" {
+		return runName
+	}
+	for _, headerName := range providerCredentialHeaders {
+		for _, value := range headers.Values(headerName) {
+			if runName, ok := parseProviderRunToken(headerName, value); ok {
+				return runName
+			}
+		}
+	}
+	return ""
+}
+
+// StripInternalHeaders removes X-Eval-Runner-Run and any internal per-run token
+// values from provider credential headers so they are never forwarded upstream.
+func StripInternalHeaders(headers http.Header) {
+	if headers == nil {
+		return
+	}
+	for name, values := range headers {
+		if strings.EqualFold(name, HeaderRunName) {
+			delete(headers, name)
+			continue
+		}
+		if !isProviderCredentialHeader(name) {
+			continue
+		}
+		kept := make([]string, 0, len(values))
+		changed := false
+		for _, value := range values {
+			if _, isToken := parseProviderRunToken(name, value); isToken {
+				changed = true
+				continue
+			}
+			kept = append(kept, value)
+		}
+		if !changed {
+			continue
+		}
+		if len(kept) == 0 {
+			delete(headers, name)
+		} else {
+			headers[name] = kept
+		}
+	}
+}
+
+func isProviderCredentialHeader(name string) bool {
+	return strings.EqualFold(name, "x-goog-api-key") ||
+		strings.EqualFold(name, "Authorization") ||
+		strings.EqualFold(name, "x-api-key")
+}
+
+func parseProviderRunToken(headerName string, value string) (string, bool) {
+	trimmed := strings.TrimSpace(value)
+	if strings.EqualFold(headerName, "Authorization") {
+		const bearerPrefix = "Bearer "
+		if len(trimmed) >= len(bearerPrefix) && strings.EqualFold(trimmed[:len(bearerPrefix)], bearerPrefix) {
+			trimmed = strings.TrimSpace(trimmed[len(bearerPrefix):])
+		}
+	}
+	if !strings.HasPrefix(trimmed, RunTokenPrefix) {
+		return "", false
+	}
+	runName := strings.TrimSpace(strings.TrimPrefix(trimmed, RunTokenPrefix))
+	if runName == "" {
+		return "", false
+	}
+	return runName, true
+}
+
+// Stats holds atomic cache counters observed by HTTPHandler.
+type Stats struct {
+	Hits    int64
+	Misses  int64
+	Records int64
+}
+
 // HTTPOptions configures HTTPHandler.
 type HTTPOptions struct {
 	Mode              Mode
@@ -62,6 +162,7 @@ type HTTPOptions struct {
 	MaxBodyBytes      int64
 	Logger            logr.Logger
 	InjectCredentials func(ctx context.Context, runName string, req *http.Request) error
+	ResolveMode       func(ctx context.Context, runName string) Mode
 }
 
 // HTTPHandler is a minimal caching reverse proxy for LLM JSON APIs, designed to
@@ -78,6 +179,11 @@ type HTTPHandler struct {
 	maxBodyBytes      int64
 	logger            logr.Logger
 	injectCredentials func(ctx context.Context, runName string, req *http.Request) error
+	resolveMode       func(ctx context.Context, runName string) Mode
+
+	hits    atomic.Int64
+	misses  atomic.Int64
+	records atomic.Int64
 }
 
 // NewHTTPHandler constructs an HTTPHandler from the provided options.
@@ -110,7 +216,7 @@ func NewHTTPHandler(options HTTPOptions) *HTTPHandler {
 	return &HTTPHandler{
 		mode: mode, store: options.Store, normalizer: normalizer,
 		upstreamURL: upstreamCopy, transport: transport, maxBodyBytes: maxBodyBytes,
-		logger: logger, injectCredentials: options.InjectCredentials,
+		logger: logger, injectCredentials: options.InjectCredentials, resolveMode: options.ResolveMode,
 	}
 }
 
@@ -131,9 +237,28 @@ func (handler *HTTPHandler) SetMode(mode Mode) {
 	handler.mu.Unlock()
 }
 
+// Stats returns a snapshot of the handler's hit, miss, and record counters.
+func (handler *HTTPHandler) Stats() Stats {
+	return Stats{
+		Hits:    handler.hits.Load(),
+		Misses:  handler.misses.Load(),
+		Records: handler.records.Load(),
+	}
+}
+
+func (handler *HTTPHandler) effectiveMode(ctx context.Context, runName string) Mode {
+	if handler.resolveMode != nil {
+		if resolved := handler.resolveMode(ctx, runName); resolved != "" {
+			return resolved
+		}
+	}
+	return handler.Mode()
+}
+
 // ServeHTTP handles an incoming LLM API request with optional cache lookup/recording.
 func (handler *HTTPHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
-	mode := handler.Mode()
+	runName := ExtractRunName(request.Header)
+	mode := handler.effectiveMode(request.Context(), runName)
 	if mode == ModeOff || handler.store == nil || request.Method != http.MethodPost {
 		handler.proxyDirect(writer, request, request.Body)
 		return
@@ -183,14 +308,18 @@ func (handler *HTTPHandler) ServeHTTP(writer http.ResponseWriter, request *http.
 
 	if mode == ModeReplay {
 		if restored, found := lookupEntry(request.Context(), handler.store, key, bindings, handler.logger); found {
+			handler.hits.Add(1)
+			logCacheEvent(handler.logger, "hit", "http", mode, modelName, key, runName)
 			handler.writeCachedResponse(writer, key, restored)
 			return
 		}
+		handler.misses.Add(1)
+		logCacheEvent(handler.logger, "miss", "http", mode, modelName, key, runName)
 		handler.proxyDirect(writer, request, bytes.NewReader(rawRequestBody))
 		return
 	}
 
-	handler.proxyAndRecord(writer, request, targetURL, rawRequestBody, key, bindings)
+	handler.proxyAndRecord(writer, request, targetURL, rawRequestBody, key, bindings, mode, modelName, runName)
 }
 
 func (handler *HTTPHandler) writeCachedResponse(writer http.ResponseWriter, key string, restored replay.Response) {
@@ -218,6 +347,7 @@ func (handler *HTTPHandler) writeCachedResponse(writer http.ResponseWriter, key 
 func (handler *HTTPHandler) proxyAndRecord(
 	writer http.ResponseWriter, incoming *http.Request, targetURL *url.URL,
 	rawRequestBody []byte, key string, bindings *replay.Bindings,
+	mode Mode, modelName string, runName string,
 ) {
 	upstreamResponse, err := handler.doUpstream(incoming, targetURL, bytes.NewReader(rawRequestBody), true)
 	if err != nil {
@@ -263,7 +393,10 @@ func (handler *HTTPHandler) proxyAndRecord(
 		Headers:    captureCacheableHeaders(upstreamResponse.Header),
 		RawBody:    json.RawMessage(rawResponseBody),
 	}
-	recordEntry(incoming.Context(), handler.store, handler.normalizer, key, replayResponse, bindings, handler.logger)
+	if recordEntry(incoming.Context(), handler.store, handler.normalizer, key, replayResponse, bindings, handler.logger) {
+		handler.records.Add(1)
+		logCacheEvent(handler.logger, "record", "http", mode, modelName, key, runName)
+	}
 }
 
 func (handler *HTTPHandler) proxyDirect(writer http.ResponseWriter, incoming *http.Request, body io.Reader) {
@@ -314,14 +447,20 @@ func (handler *HTTPHandler) doUpstream(incoming *http.Request, targetURL *url.UR
 		return nil, err
 	}
 	outbound.Host = targetURL.Host
-	runName := strings.TrimSpace(incoming.Header.Get(HeaderRunName))
+	runName := ExtractRunName(incoming.Header)
 	for name, values := range incoming.Header {
 		if _, hop := hopByHopHeaders[strings.ToLower(name)]; hop ||
 			strings.EqualFold(name, HeaderRunName) ||
 			(stripAcceptEncoding && strings.EqualFold(name, "Accept-Encoding")) {
 			continue
 		}
+		isProviderHeader := isProviderCredentialHeader(name)
 		for _, value := range values {
+			if isProviderHeader {
+				if _, isToken := parseProviderRunToken(name, value); isToken {
+					continue
+				}
+			}
 			outbound.Header.Add(name, value)
 		}
 	}
