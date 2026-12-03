@@ -15449,3 +15449,193 @@ func TestFetchOrCloneRepository(t *testing.T) {
 		}
 	})
 }
+
+func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+
+	t.Run("InspectLogSampleErrors", func(t *testing.T) {
+		inspectJSON := `{
+			"version": 2,
+			"status": "success",
+			"eval": {"task": "docs", "scorers": [{"name": "accuracy"}]},
+			"samples": [
+				{"id": "s1", "scores": {"accuracy": {"value": "C"}}},
+				{"id": "s2", "error": {"message": "API call failed: 429 RESOURCE_EXHAUSTED\nQuota exceeded", "traceback": "Traceback..."}}
+			]
+		}`
+		sink := artifacts.NewInMemorySink()
+		reconciler := &RunReconciler{
+			ArtifactSink: sink,
+			Now:          func() time.Time { return now },
+		}
+		fakeClient := &sandboxclient.FakeClient{
+			ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+				if len(cfg.Command) >= 2 && cfg.Command[0] == "ls" && cfg.Command[1] == "/out" {
+					return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "2026-12-03_eval.json\n"}, nil
+				}
+				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			},
+			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
+				if path == "/out/2026-12-03_eval.json" {
+					return []byte(inspectJSON), nil
+				}
+				return nil, fmt.Errorf("unexpected path %s", path)
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-inspect-err", Namespace: "eval-runner"},
+			Spec: v1alpha1.RunSpec{
+				Model: "google/gemini-2.5-pro",
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "abc1234"},
+			},
+			Status: v1alpha1.RunStatus{
+				Tasks: []v1alpha1.TaskStatus{
+					{ID: "docs/readme", Phase: v1alpha1.TaskPhaseRunning},
+				},
+			},
+		}
+
+		result := reconciler.finalizeInspectTaskResult(t.Context(), run, "docs/readme", fakeClient, nil, now.Add(-10*time.Second))
+		applyExecutionResultDecisions(&run.Status, run.Spec, map[string]executionResultDecision{
+			"docs/readme": {action: executionResultActionApply, result: result},
+		}, metav1.NewTime(now))
+
+		task := run.Status.Tasks[0]
+		if task.Phase != v1alpha1.TaskPhaseCompleted {
+			t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
+		}
+		if task.ErrorSamples != 1 {
+			t.Errorf("task.ErrorSamples = %d, want 1", task.ErrorSamples)
+		}
+		wantSummary := "API call failed: 429 RESOURCE_EXHAUSTED Quota exceeded"
+		if task.ErrorSummary != wantSummary {
+			t.Errorf("task.ErrorSummary = %q, want %q", task.ErrorSummary, wantSummary)
+		}
+
+		summary, err := artifacts.ReadTaskSummary(t.Context(), sink, task.LogPath)
+		if err != nil {
+			t.Fatalf("ReadTaskSummary failed: %v", err)
+		}
+		if len(summary.Samples) != 2 || summary.Samples[1].Error != wantSummary {
+			t.Errorf("summary.Samples = %+v, want sample 1 Error=%q", summary.Samples, wantSummary)
+		}
+	})
+
+	t.Run("InspectLogAllSamplesErrored", func(t *testing.T) {
+		inspectJSON := `{
+			"version": 2,
+			"status": "error",
+			"eval": {"task": "docs"},
+			"samples": [
+				{"id": "s1", "error": "503 UNAVAILABLE: backend overloaded"}
+			]
+		}`
+		sink := artifacts.NewInMemorySink()
+		reconciler := &RunReconciler{
+			ArtifactSink: sink,
+			Now:          func() time.Time { return now },
+		}
+		fakeClient := &sandboxclient.FakeClient{
+			ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+				if len(cfg.Command) >= 2 && cfg.Command[0] == "ls" && cfg.Command[1] == "/out" {
+					return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "2026-12-03_eval.json\n"}, nil
+				}
+				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			},
+			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
+				if path == "/out/2026-12-03_eval.json" {
+					return []byte(inspectJSON), nil
+				}
+				return nil, fmt.Errorf("unexpected path %s", path)
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-inspect-all-err", Namespace: "eval-runner"},
+			Spec: v1alpha1.RunSpec{
+				Model: "google/gemini-2.5-pro",
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "abc1234"},
+			},
+			Status: v1alpha1.RunStatus{
+				Tasks: []v1alpha1.TaskStatus{
+					{ID: "docs/readme", Phase: v1alpha1.TaskPhaseRunning},
+				},
+			},
+		}
+
+		result := reconciler.finalizeInspectTaskResult(t.Context(), run, "docs/readme", fakeClient, nil, now.Add(-10*time.Second))
+		applyExecutionResultDecisions(&run.Status, run.Spec, map[string]executionResultDecision{
+			"docs/readme": {action: executionResultActionApply, result: result},
+		}, metav1.NewTime(now))
+
+		task := run.Status.Tasks[0]
+		if task.Phase != v1alpha1.TaskPhaseFailed {
+			t.Fatalf("task.Phase = %q, want Failed", task.Phase)
+		}
+		if task.ErrorSamples != 1 {
+			t.Errorf("task.ErrorSamples = %d, want 1", task.ErrorSamples)
+		}
+		if task.ErrorSummary != "503 UNAVAILABLE: backend overloaded" {
+			t.Errorf("task.ErrorSummary = %q, want %q", task.ErrorSummary, "503 UNAVAILABLE: backend overloaded")
+		}
+	})
+
+	t.Run("SandboxResultsErrorsBounded", func(t *testing.T) {
+		longError := "HTTP 503 UNAVAILABLE: " + strings.Repeat("upstream overloaded ", 20)
+		resultsJSON := `{
+			"schemaVersion": 1,
+			"samples": [
+				{"id": "s1", "passed": false, "error": "` + longError + `"},
+				{"id": "s2", "passed": false, "output": "Operation interrupted: waiting for model response"},
+				{"id": "s3", "passed": true, "output": "ok"}
+			]
+		}`
+		sink := artifacts.NewInMemorySink()
+		reconciler := &RunReconciler{
+			ArtifactSink:    sink,
+			MaxMessageBytes: 120,
+			Now:             func() time.Time { return now },
+		}
+		fakeClient := &sandboxclient.FakeClient{
+			ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
+				if path == "/out/results.json" {
+					return []byte(resultsJSON), nil
+				}
+				return nil, fmt.Errorf("unexpected path %s", path)
+			},
+		}
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-sandbox-err", Namespace: "eval-runner"},
+			Spec: v1alpha1.RunSpec{
+				Model: "google/gemini-2.5-pro",
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "def5678"},
+			},
+			Status: v1alpha1.RunStatus{
+				Tasks: []v1alpha1.TaskStatus{
+					{ID: "sandbox/task", Phase: v1alpha1.TaskPhaseRunning},
+				},
+			},
+		}
+
+		result := reconciler.finalizeSandboxTaskResult(t.Context(), run, "sandbox/task", fakeClient, nil, now.Add(-10*time.Second), 60, nil, agentPhaseOutcome{}, nil)
+		applyExecutionResultDecisions(&run.Status, run.Spec, map[string]executionResultDecision{
+			"sandbox/task": {action: executionResultActionApply, result: result},
+		}, metav1.NewTime(now))
+
+		task := run.Status.Tasks[0]
+		if task.Phase != v1alpha1.TaskPhaseCompleted {
+			t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
+		}
+		if task.ErrorSamples != 2 {
+			t.Errorf("task.ErrorSamples = %d, want 2", task.ErrorSamples)
+		}
+		if len(task.ErrorSummary) > 120 {
+			t.Errorf("len(task.ErrorSummary) = %d, want <= 120", len(task.ErrorSummary))
+		}
+		if !strings.HasPrefix(task.ErrorSummary, "HTTP 503 UNAVAILABLE:") || !strings.HasSuffix(task.ErrorSummary, "...") {
+			t.Errorf("task.ErrorSummary = %q, want bounded prefix with ellipsis", task.ErrorSummary)
+		}
+	})
+}
