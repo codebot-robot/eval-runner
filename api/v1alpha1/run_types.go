@@ -290,6 +290,14 @@ type TaskStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// ErrorSamples is the number of samples in this task that encountered an LLM or infrastructure error.
+	// +optional
+	ErrorSamples int `json:"errorSamples,omitempty"`
+
+	// ErrorSummary is a bounded, single-line representative error message from errored samples in this task.
+	// +optional
+	ErrorSummary string `json:"errorSummary,omitempty"`
+
 	// LogPath is the path or URI where the Inspect log was stored by the artifact sink.
 	// +optional
 	LogPath string `json:"logPath,omitempty"`
