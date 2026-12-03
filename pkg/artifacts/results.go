@@ -18,15 +18,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
-)
-
-// sandboxOutputErrorPattern matches clear API or model interruption errors in a failed
-// sandbox sample's output when an explicit sample.error field was not recorded.
-var sandboxOutputErrorPattern = regexp.MustCompile(
-	`(?i)(?:\bapi call failed\b|\bhttp\s*429\b|\bhttp\s*503\b|\b429\s+resource_exhausted\b|\b429\s+too many requests\b|\b503\s+unavailable\b|\b503\s+service unavailable\b|\bresource_exhausted\b|\boperation interrupted:\s*(?:retrying api call|waiting for model response)|\boperation interrupted:)` +
-		`|(?:"status"\s*:\s*"UNAVAILABLE"|'status'\s*:\s*'UNAVAILABLE'|\b(?:status|code)\s*[:=]\s*UNAVAILABLE\b|\bUNAVAILABLE:)`,
 )
 
 // ResultsFile represents the schema of /out/results.json written by sandbox task execution.
@@ -54,32 +46,6 @@ type SampleResult struct {
 	InputTokens    int                   `json:"inputTokens,omitempty"`
 	OutputTokens   int                   `json:"outputTokens,omitempty"`
 	Transcript     []SampleTranscriptRow `json:"transcript,omitempty"`
-}
-
-func detectOutputError(output string) string {
-	if strings.TrimSpace(output) == "" {
-		return ""
-	}
-	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if sandboxOutputErrorPattern.MatchString(trimmed) {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func detectSandboxSampleError(sample SampleResult) string {
-	if explicitError := strings.TrimSpace(sample.Error); explicitError != "" {
-		return explicitError
-	}
-	if sample.Passed != nil && !*sample.Passed {
-		return detectOutputError(sample.Output)
-	}
-	return ""
 }
 
 // ParseSandboxResults parses raw JSON bytes from /out/results.json, validates the schema,
@@ -126,7 +92,7 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 		}
 		scores[i] = scoreValue
 
-		sampleError := detectSandboxSampleError(sample)
+		sampleError := strings.TrimSpace(sample.Error)
 		formattedSampleError := FormatErrorSummary(sampleError, MaxErrorSummaryBytes)
 		if formattedSampleError != "" {
 			errorSamples++
@@ -225,7 +191,7 @@ func convertResultsSample(index int, sample SampleResult) (ParsedInspectSample, 
 		return ParsedInspectSample{}, fmt.Errorf("sample %q score %f out of range [0, 1]", sample.ID, *sample.Score)
 	}
 
-	sampleError := detectSandboxSampleError(sample)
+	sampleError := strings.TrimSpace(sample.Error)
 
 	status := "fail"
 	if *sample.Passed {

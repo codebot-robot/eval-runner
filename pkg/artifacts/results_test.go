@@ -433,105 +433,38 @@ func TestParseSandboxResults_ExplicitSampleError(t *testing.T) {
 	}
 }
 
-func TestParseSandboxResults_FallbackOutputErrorDetection(t *testing.T) {
-	testCases := []struct {
-		name             string
-		passed           bool
-		output           string
-		wantErrorSamples int
-		wantSummarySub   string
-		wantStatus       string
-	}{
-		{
-			name:             "FailedHTTP429",
-			passed:           false,
-			output:           "Running agent...\nError: HTTP 429 RESOURCE_EXHAUSTED: quota exceeded\nDone",
-			wantErrorSamples: 1,
-			wantSummarySub:   "HTTP 429 RESOURCE_EXHAUSTED",
-			wantStatus:       "error",
-		},
-		{
-			name:             "FailedHTTP503",
-			passed:           false,
-			output:           "google.genai.errors.ServerError: 503 UNAVAILABLE. model overloaded",
-			wantErrorSamples: 1,
-			wantSummarySub:   "503 UNAVAILABLE",
-			wantStatus:       "error",
-		},
-		{
-			name:             "FailedAPICallFailed",
-			passed:           false,
-			output:           "API call failed: upstream connection reset",
-			wantErrorSamples: 1,
-			wantSummarySub:   "API call failed",
-			wantStatus:       "error",
-		},
-		{
-			name:             "FailedOperationInterruptedRetrying",
-			passed:           false,
-			output:           "Operation interrupted: retrying API call (attempt 3)",
-			wantErrorSamples: 1,
-			wantSummarySub:   "Operation interrupted: retrying API call",
-			wantStatus:       "error",
-		},
-		{
-			name:             "FailedOperationInterruptedWaiting",
-			passed:           false,
-			output:           "Operation interrupted: waiting for model response",
-			wantErrorSamples: 1,
-			wantSummarySub:   "Operation interrupted: waiting for model response",
-			wantStatus:       "error",
-		},
-		{
-			name:             "PassingSampleWith429MentionNotMisclassified",
-			passed:           true,
-			output:           "HTTP 429 RESOURCE_EXHAUSTED means rate limited. Operation interrupted: retrying API call.",
-			wantErrorSamples: 0,
-			wantStatus:       "pass",
-		},
-		{
-			name:             "OrdinaryWrongAnswerNotMisclassified",
-			passed:           false,
-			output:           "The answer is 42. The service was unavailable in 2020 and returned 429 items in 503 ms.",
-			wantErrorSamples: 0,
-			wantStatus:       "fail",
-		},
+func TestParseSandboxResults_IgnoresOutputWithoutExplicitError(t *testing.T) {
+	data := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-1", "passed": false, "output": "Error: HTTP 429 RESOURCE_EXHAUSTED"},
+			{"id": "sample-2", "passed": false, "output": "Operation interrupted: waiting for model response"}
+		]
+	}`)
+
+	aggregate, summaries, err := ParseSandboxResults(data)
+	if err != nil {
+		t.Fatalf("ParseSandboxResults failed: %v", err)
+	}
+	if aggregate.ErrorSamples != 0 {
+		t.Errorf("aggregate.ErrorSamples = %d, want 0", aggregate.ErrorSamples)
+	}
+	if aggregate.ErrorSummary != "" {
+		t.Errorf("aggregate.ErrorSummary = %q, want empty", aggregate.ErrorSummary)
+	}
+	for i, summary := range summaries {
+		if summary.Status != "fail" || summary.Error != "" {
+			t.Errorf("summaries[%d] = %+v, want fail with empty error", i, summary)
+		}
 	}
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			passedLiteral := "false"
-			if testCase.passed {
-				passedLiteral = "true"
-			}
-			// Escape newlines and quotes for JSON string literal.
-			escapedOutput := strings.ReplaceAll(testCase.output, "\n", `\n`)
-			data := []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": ` + passedLiteral + `, "output": "` + escapedOutput + `"}]}`)
-
-			aggregate, summaries, err := ParseSandboxResults(data)
-			if err != nil {
-				t.Fatalf("ParseSandboxResults failed: %v", err)
-			}
-			if aggregate.ErrorSamples != testCase.wantErrorSamples {
-				t.Errorf("aggregate.ErrorSamples = %d, want %d (summary=%q)", aggregate.ErrorSamples, testCase.wantErrorSamples, aggregate.ErrorSummary)
-			}
-			if testCase.wantSummarySub != "" && !strings.Contains(aggregate.ErrorSummary, testCase.wantSummarySub) {
-				t.Errorf("aggregate.ErrorSummary = %q, want substring %q", aggregate.ErrorSummary, testCase.wantSummarySub)
-			}
-			if testCase.wantErrorSamples == 0 && aggregate.ErrorSummary != "" {
-				t.Errorf("aggregate.ErrorSummary = %q, want empty", aggregate.ErrorSummary)
-			}
-			if summaries[0].Status != testCase.wantStatus {
-				t.Errorf("summaries[0].Status = %q, want %q", summaries[0].Status, testCase.wantStatus)
-			}
-
-			parsedSamples, err := ParseResultsSamples(data)
-			if err != nil {
-				t.Fatalf("ParseResultsSamples failed: %v", err)
-			}
-			if parsedSamples[0].Status != testCase.wantStatus {
-				t.Errorf("parsedSamples[0].Status = %q, want %q", parsedSamples[0].Status, testCase.wantStatus)
-			}
-		})
+	parsedSamples, err := ParseResultsSamples(data)
+	if err != nil {
+		t.Fatalf("ParseResultsSamples failed: %v", err)
+	}
+	for i, sample := range parsedSamples {
+		if sample.Status != "fail" || sample.Error != "" {
+			t.Errorf("parsedSamples[%d] = %+v, want fail with empty error", i, sample)
+		}
 	}
 }
