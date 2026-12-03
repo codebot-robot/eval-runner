@@ -23,14 +23,107 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/pkg/stats"
 )
+
+// MaxErrorSummaryBytes is the default maximum byte length for a bounded single-line error summary.
+const MaxErrorSummaryBytes = 256
+
+// FormatErrorSummary normalizes raw error text into a concise, bounded single-line string.
+func FormatErrorSummary(raw string, maxBytes int) string {
+	singleLine := strings.Join(strings.Fields(raw), " ")
+	if singleLine == "" || maxBytes <= 0 || len(singleLine) <= maxBytes {
+		return singleLine
+	}
+	const ellipsis = "..."
+	if maxBytes <= len(ellipsis) {
+		cutoff := maxBytes
+		for cutoff > 0 && !utf8.RuneStart(singleLine[cutoff]) {
+			cutoff--
+		}
+		return singleLine[:cutoff]
+	}
+	cutoff := maxBytes - len(ellipsis)
+	for cutoff > 0 && !utf8.RuneStart(singleLine[cutoff]) {
+		cutoff--
+	}
+	return strings.TrimRight(singleLine[:cutoff], " ") + ellipsis
+}
+
+// InspectError captures an evaluation or sample error from an Inspect log,
+// supporting both structured objects ({"message": "...", "traceback": "..."})
+// and plain string values.
+type InspectError struct {
+	Message   string `json:"message,omitempty"`
+	Traceback string `json:"traceback,omitempty"`
+}
+
+// UnmarshalJSON parses an Inspect error encoded as either a JSON string or an object.
+func (e *InspectError) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var message string
+		if err := json.Unmarshal(trimmed, &message); err != nil {
+			return err
+		}
+		e.Message = message
+		return nil
+	}
+	type inspectErrorAlias InspectError
+	var structured inspectErrorAlias
+	if err := json.Unmarshal(trimmed, &structured); err != nil {
+		return err
+	}
+	*e = InspectError(structured)
+	if strings.TrimSpace(e.Message) == "" && strings.TrimSpace(e.Traceback) == "" {
+		var generic map[string]any
+		if err := json.Unmarshal(trimmed, &generic); err == nil && len(generic) > 0 {
+			e.Message = extractStringOrJSON(generic)
+		}
+	}
+	return nil
+}
+
+// String returns the error message if present, falling back to the traceback.
+func (e *InspectError) String() string {
+	if e == nil {
+		return ""
+	}
+	if message := strings.TrimSpace(e.Message); message != "" {
+		return message
+	}
+	return strings.TrimSpace(e.Traceback)
+}
+
+// Summary returns a bounded single-line representative error message.
+func (e *InspectError) Summary() string {
+	if e == nil {
+		return ""
+	}
+	if message := strings.TrimSpace(e.Message); message != "" {
+		return FormatErrorSummary(message, MaxErrorSummaryBytes)
+	}
+	if traceback := strings.TrimSpace(e.Traceback); traceback != "" {
+		lines := strings.Split(traceback, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			if line := strings.TrimSpace(lines[i]); line != "" {
+				return FormatErrorSummary(line, MaxErrorSummaryBytes)
+			}
+		}
+	}
+	return ""
+}
 
 // InspectLog represents the top-level structure of an Inspect JSON log file.
 type InspectLog struct {
 	Version int             `json:"version"`
 	Status  string          `json:"status"`
+	Error   *InspectError   `json:"error,omitempty"`
 	Eval    InspectEval     `json:"eval"`
 	Results *InspectResults `json:"results,omitempty"`
 	Stats   *InspectStats   `json:"stats,omitempty"`
@@ -156,6 +249,7 @@ type InspectSample struct {
 	Input       any                           `json:"input,omitempty"`
 	Target      any                           `json:"target,omitempty"`
 	Output      any                           `json:"output,omitempty"`
+	Error       *InspectError                 `json:"error,omitempty"`
 	Messages    []InspectMessage              `json:"messages,omitempty"`
 	Events      []InspectEvent                `json:"events,omitempty"`
 	StartedAt   string                        `json:"started_at,omitempty"`
@@ -172,7 +266,8 @@ type ParsedInspectSample struct {
 	Score    *float64
 	HasScore bool
 	ScoreStr string
-	Status   string // "pass", "fail", "unknown"
+	Status   string // "pass", "fail", "error", "unknown"
+	Error    string
 	Input    string
 	// Target is the sample's target as text: the expected answer or the rule the scorer applies.
 	Target string
@@ -195,14 +290,16 @@ type InspectSampleScore struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// TaskAggregates holds per-task scored samples, successes, and mean score.
+// TaskAggregates holds per-task scored samples, successes, mean score, and sample error counts.
 // Successes counts samples with score >= 1.0 (for binary scorers).
 // Numeric scores are taken as-is (unclamped), while 'P'/'PARTIAL' evaluates to 0.5.
 type TaskAggregates struct {
-	Samples   int
-	Successes int
-	MeanScore *float64
-	Scores    []float64
+	Samples      int
+	Successes    int
+	MeanScore    *float64
+	Scores       []float64
+	ErrorSamples int
+	ErrorSummary string
 }
 
 // IsBinary reports whether all parsed sample scores are binary (0.0 or 1.0),
@@ -297,6 +394,13 @@ func ParseInspectLog(data []byte) (*TaskAggregates, error) {
 	if len(log.Samples) > 0 {
 		var totalScore float64
 		for _, s := range log.Samples {
+			if sampleError := s.Error.Summary(); sampleError != "" {
+				agg.ErrorSamples++
+				if agg.ErrorSummary == "" {
+					agg.ErrorSummary = sampleError
+				}
+			}
+
 			if len(s.Scores) == 0 {
 				continue
 			}
@@ -331,6 +435,15 @@ func ParseInspectLog(data []byte) (*TaskAggregates, error) {
 			}
 		}
 
+		if logError := log.Error.Summary(); logError != "" {
+			if agg.ErrorSummary == "" {
+				agg.ErrorSummary = logError
+			}
+			if agg.ErrorSamples == 0 {
+				agg.ErrorSamples = 1
+			}
+		}
+
 		if agg.Samples > 0 {
 			mean := totalScore / float64(agg.Samples)
 			agg.MeanScore = &mean
@@ -354,6 +467,13 @@ func ParseInspectLog(data []byte) (*TaskAggregates, error) {
 			}
 		} else {
 			agg.Samples = log.Results.CompletedSamples
+		}
+	}
+
+	if logError := log.Error.Summary(); logError != "" {
+		agg.ErrorSummary = logError
+		if agg.ErrorSamples == 0 {
+			agg.ErrorSamples = 1
 		}
 	}
 
@@ -684,6 +804,10 @@ func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error
 				}
 			}
 		}
+		sampleError := s.Error.Summary()
+		if sampleError != "" {
+			status = "error"
+		}
 
 		var latencySec *float64
 		start, okStart := parseSampleTime(s.StartedAt)
@@ -716,6 +840,7 @@ func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error
 			Epoch:          s.Epoch,
 			Score:          score,
 			Status:         status,
+			Error:          sampleError,
 			LatencySeconds: latencySec,
 			Tokens:         tokens,
 		})
@@ -843,6 +968,7 @@ func convertInspectSample(s InspectSample) (ParsedInspectSample, bool) {
 	return ParsedInspectSample{
 		ID:           idStr,
 		Epoch:        s.Epoch,
+		Error:        s.Error.String(),
 		Input:        inputStr,
 		Target:       targetStr,
 		Output:       outputStr,
@@ -877,6 +1003,9 @@ func scoreInspectSample(sample *ParsedInspectSample, scores map[string]InspectSa
 		if explanation == "" {
 			explanation = strings.TrimSpace(targetScore.Reason)
 		}
+	}
+	if sample.Error != "" {
+		status = "error"
 	}
 
 	sample.Score = score

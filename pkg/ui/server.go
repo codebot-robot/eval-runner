@@ -1346,7 +1346,13 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	var hasTokens bool
 	var sumP50, sumP95 float64
 	var countLatency int
+	var errorTasks int
+	var totalErrorSamples int
 	for _, task := range run.Status.Tasks {
+		if task.ErrorSamples > 0 {
+			errorTasks++
+			totalErrorSamples += task.ErrorSamples
+		}
 		leftPx, widthPx, dotPx, hasCI := CalculateRunBarGeometry(task.SuccessRate, task.MeanScore, task.SuccessRateCI, 240.0)
 
 		rateStr := "—"
@@ -1472,6 +1478,8 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			LogPath:              task.LogPath,
 			SamplesLink:          samplesLink,
 			Message:              task.Message,
+			ErrorSamples:         task.ErrorSamples,
+			ErrorSummary:         task.ErrorSummary,
 			SampleRange:          taskSampleRange,
 			SamplesDone:          samplesDone,
 			SamplesPlanned:       samplesPlanned,
@@ -1581,36 +1589,38 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	}
 
 	view := RunDetailView{
-		ActiveTab:        NavTabRuns,
-		Repo:             ref,
-		Name:             run.Name,
-		Namespace:        run.Namespace,
-		LinkNamespace:    linkNS,
-		Phase:            run.Status.Phase,
-		PhaseChip:        phaseChipClass(run.Status.Phase),
-		RepoURL:          run.Spec.Repo.URL,
-		Commit:           run.Spec.Repo.Commit,
-		CommitShort:      ShortCommit(run.Spec.Repo.Commit),
-		Model:            run.Spec.Model,
-		Age:              FormatAge(run.CreationTimestamp),
-		ArtifactsPrefix:  run.Status.Artifacts,
-		ArtifactFooter:   FormatArtifactFooter(s.ArtifactSink()),
-		Version:          s.cfg.Version,
-		Message:          run.Status.Message,
-		Metric:           metricFilter,
-		TotalCost:        totalCostFormatted,
-		TokensSummary:    totalTokensFormatted,
-		LatencySummary:   latencySummaryFormatted,
-		TasksSummary:     tasksSummary,
-		TasksCompleted:   tasksCompleted,
-		TasksFailed:      tasksFailed,
-		TasksTotal:       tasksTotal,
-		TotalSamples:     totalSamples,
-		SampleRange:      detailSampleRange,
-		MeanSuccessRate:  meanSuccessRate,
-		SuccessRateRange: successRateRange,
-		CompactRates:     compactRates,
-		Tasks:            taskRows,
+		ActiveTab:         NavTabRuns,
+		Repo:              ref,
+		Name:              run.Name,
+		Namespace:         run.Namespace,
+		LinkNamespace:     linkNS,
+		Phase:             run.Status.Phase,
+		PhaseChip:         phaseChipClass(run.Status.Phase),
+		RepoURL:           run.Spec.Repo.URL,
+		Commit:            run.Spec.Repo.Commit,
+		CommitShort:       ShortCommit(run.Spec.Repo.Commit),
+		Model:             run.Spec.Model,
+		Age:               FormatAge(run.CreationTimestamp),
+		ArtifactsPrefix:   run.Status.Artifacts,
+		ArtifactFooter:    FormatArtifactFooter(s.ArtifactSink()),
+		Version:           s.cfg.Version,
+		Message:           run.Status.Message,
+		Metric:            metricFilter,
+		TotalCost:         totalCostFormatted,
+		TokensSummary:     totalTokensFormatted,
+		LatencySummary:    latencySummaryFormatted,
+		TasksSummary:      tasksSummary,
+		TasksCompleted:    tasksCompleted,
+		TasksFailed:       tasksFailed,
+		TasksTotal:        tasksTotal,
+		TotalSamples:      totalSamples,
+		ErrorTasks:        errorTasks,
+		TotalErrorSamples: totalErrorSamples,
+		SampleRange:       detailSampleRange,
+		MeanSuccessRate:   meanSuccessRate,
+		SuccessRateRange:  successRateRange,
+		CompactRates:      compactRates,
+		Tasks:             taskRows,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -3647,6 +3657,7 @@ func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath string)
 			Score:        sample.Score,
 			ScoreStr:     scoreStr,
 			Status:       status,
+			Error:        sample.Error,
 			Latency:      latency,
 			InputTokens:  inputTokens,
 			OutputTokens: outputTokens,
@@ -4423,6 +4434,8 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		Phase:          matchedTask.Phase,
 		PhaseChip:      taskPhaseChipClass(matchedTask.Phase),
 		TaskMessage:    matchedTask.Message,
+		ErrorSamples:   matchedTask.ErrorSamples,
+		ErrorSummary:   matchedTask.ErrorSummary,
 		Commit:         ShortCommit(commit),
 		Model:          model,
 		LogPath:        logPath,
@@ -4550,7 +4563,7 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		statusClass := "neutral"
 		if sRecord.Status == "pass" {
 			statusClass = "good"
-		} else if sRecord.Status == "fail" {
+		} else if sRecord.Status == "fail" || sRecord.Status == "error" || sRecord.Error != "" {
 			statusClass = "bad"
 		}
 
@@ -4570,6 +4583,8 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 			Score:              sRecord.ScoreStr,
 			Status:             sRecord.Status,
 			StatusClass:        statusClass,
+			Error:              TruncateFieldBytes(sRecord.Error, maxSampleTooltipBytes),
+			ErrorPreview:       TruncateRunes(sRecord.Error, sampleNotePreviewRunes),
 			InputPreview:       TruncateRunes(sRecord.Input, 200),
 			OutputPreview:      TruncateRunes(sRecord.Output, 200),
 			Target:             TruncateFieldBytes(sRecord.Target, maxSampleTooltipBytes),
@@ -4677,6 +4692,9 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	if matchedSample.Status == "pass" {
 		statusClass = "good"
 		statusUpper = "PASS"
+	} else if matchedSample.Status == "error" || (matchedSample.Status != "fail" && matchedSample.Error != "") {
+		statusClass = "bad"
+		statusUpper = "ERROR"
 	} else if matchedSample.Status == "fail" {
 		statusClass = "bad"
 		statusUpper = "FAIL"
@@ -4686,6 +4704,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	view.Status = matchedSample.Status
 	view.StatusUpper = statusUpper
 	view.StatusClass = statusClass
+	view.Error = TruncateFieldBytes(matchedSample.Error, maxTranscriptFieldBytes)
 	view.LatencyStr = FormatLatency(matchedSample.Latency)
 	view.TokensStr = FormatTokens(matchedSample.TotalTokens)
 	view.Target = TruncateFieldBytes(matchedSample.Target, maxTranscriptFieldBytes)

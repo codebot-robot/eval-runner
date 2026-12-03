@@ -513,6 +513,14 @@ spec:
                       description: CostUSD is the estimated task evaluation cost in
                         USD from model prices.
                       type: number
+                    errorSamples:
+                      description: ErrorSamples is the number of samples in this task
+                        that encountered an LLM or infrastructure error.
+                      type: integer
+                    errorSummary:
+                      description: ErrorSummary is a bounded, single-line representative
+                        error message from errored samples in this task.
+                      type: string
                     executionID:
                       description: ExecutionID is the identifier of an in-flight asynchronous
                         command running in the task sandbox.

@@ -3855,6 +3855,8 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 		}
 		task.RestartReason = decision.restartReason
 		task.Message = ""
+		task.ErrorSamples = 0
+		task.ErrorSummary = ""
 		task.StartedAt = nil
 		task.ExecutionID = ""
 		task.SessionName = ""
@@ -3893,6 +3895,16 @@ func applyRescuedTaskStatus(task *v1alpha1.TaskStatus, rescued *rescuedTaskInfo)
 		task.SuccessRateCI = rescued.summary.SuccessRateCI
 		task.SuccessRateSD = rescued.summary.SuccessRateSD
 		task.PossibleSamples = rescued.summary.PossibleSamples
+		if task.ErrorSamples == 0 {
+			for _, sample := range rescued.summary.Samples {
+				if sample.Error != "" {
+					task.ErrorSamples++
+					if task.ErrorSummary == "" {
+						task.ErrorSummary = artifacts.FormatErrorSummary(sample.Error, artifacts.MaxErrorSummaryBytes)
+					}
+				}
+			}
+		}
 		if rescued.summary.SampleRange != nil {
 			task.SampleRange = &v1alpha1.SampleRange{
 				Start: rescued.summary.SampleRange.Start,
@@ -3904,6 +3916,10 @@ func applyRescuedTaskStatus(task *v1alpha1.TaskStatus, rescued *rescuedTaskInfo)
 			task.Samples = rescued.agg.Samples
 			task.Successes = rescued.agg.Successes
 			task.MeanScore = rescued.agg.MeanScore
+		}
+		if task.ErrorSamples == 0 && rescued.agg.ErrorSamples > 0 {
+			task.ErrorSamples = rescued.agg.ErrorSamples
+			task.ErrorSummary = artifacts.FormatErrorSummary(rescued.agg.ErrorSummary, artifacts.MaxErrorSummaryBytes)
 		}
 		if task.SuccessRate == nil && rescued.agg.Samples > 0 {
 			successRate, successRateCI, successRateSD := computeTaskAggregateStats(rescued.agg)
@@ -4130,6 +4146,8 @@ func applyTaskExecutionResult(
 	task.SuccessRateCI = result.successRateCI
 	task.SuccessRateSD = result.successRateSD
 	task.Message = result.message
+	task.ErrorSamples = result.errorSamples
+	task.ErrorSummary = result.errorSummary
 	task.LogPath = result.logPath
 	task.LogHash = result.logHash
 	task.Artifacts = result.artifacts
@@ -4419,6 +4437,8 @@ type taskExecutionResult struct {
 	samplesDone     int
 	samplesPlanned  int
 	message         string
+	errorSamples    int
+	errorSummary    string
 	logPath         string
 	logHash         string
 	artifacts       []v1alpha1.TaskArtifact
@@ -4427,6 +4447,14 @@ type taskExecutionResult struct {
 	resources       *v1alpha1.TaskResources
 	finishedAt      *metav1.Time
 	cutOff          bool
+}
+
+func (r *RunReconciler) boundErrorSummary(raw string) string {
+	maxBytes := artifacts.MaxErrorSummaryBytes
+	if limit := r.maxMessageBytes(); limit > 0 && limit < maxBytes {
+		maxBytes = limit
+	}
+	return artifacts.FormatErrorSummary(raw, maxBytes)
 }
 
 func (r *RunReconciler) handleStepExecutionFailure(
@@ -4759,6 +4787,8 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		CostSource:        costSource,
 		PossibleSamples:   datasetSamples,
 	}
+	errorSummary := r.boundErrorSummary(agg.ErrorSummary)
+
 	sinkCtx, sinkCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
 	storedArtifact, storeErr := artifacts.StoreArtifactWithTimeout(sinkCtx, r.artifactSink(), meta, logFilename, logBytes)
 	sinkCancel()
@@ -4772,6 +4802,8 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 			successes:       agg.Successes,
 			meanScore:       agg.MeanScore,
 			message:         msg,
+			errorSamples:    agg.ErrorSamples,
+			errorSummary:    errorSummary,
 			sampleRange:     effRange,
 			possibleSamples: datasetSamples,
 		}
@@ -4786,6 +4818,8 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 			taskID:          taskID,
 			phase:           v1alpha1.TaskPhaseFailed,
 			message:         msg,
+			errorSamples:    agg.ErrorSamples,
+			errorSummary:    errorSummary,
 			logPath:         logPath,
 			logHash:         logHash,
 			sampleRange:     effRange,
@@ -4831,6 +4865,8 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		possibleSamples: datasetSamples,
 		samplesDone:     agg.Samples,
 		samplesPlanned:  planned,
+		errorSamples:    agg.ErrorSamples,
+		errorSummary:    errorSummary,
 		logPath:         logPath,
 		logHash:         logHash,
 		sampleRange:     effRange,
@@ -5484,6 +5520,8 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		applyTokensAndCost(&failedResult, tokensAndCost)
 		return failedResult
 	}
+	errorSummary := r.boundErrorSummary(aggregates.ErrorSummary)
+
 	if aggregates.Samples == 0 {
 		message := "no scored samples"
 		logger.Error(errors.New(message), "Task completed without scored samples", "task", taskID)
@@ -5491,6 +5529,8 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			taskID:         taskID,
 			phase:          v1alpha1.TaskPhaseFailed,
 			message:        message,
+			errorSamples:   aggregates.ErrorSamples,
+			errorSummary:   errorSummary,
 			sampleRange:    effRange,
 			timeoutSeconds: effectiveTimeoutSeconds,
 			resources:      effectiveResources,
@@ -5562,6 +5602,8 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			taskID:         taskID,
 			phase:          v1alpha1.TaskPhaseFailed,
 			message:        message,
+			errorSamples:   aggregates.ErrorSamples,
+			errorSummary:   errorSummary,
 			sampleRange:    effRange,
 			timeoutSeconds: effectiveTimeoutSeconds,
 			resources:      effectiveResources,
@@ -5586,6 +5628,8 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		possibleSamples: aggregates.Samples,
 		samplesDone:     aggregates.Samples,
 		samplesPlanned:  planned,
+		errorSamples:    aggregates.ErrorSamples,
+		errorSummary:    errorSummary,
 		logPath:         logPath,
 		logHash:         logHash,
 		sampleRange:     effRange,

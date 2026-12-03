@@ -4128,3 +4128,143 @@ func TestTemplateRenderingSampleTranscript_CollapsibleRowsAndSections(t *testing
 		}
 	})
 }
+
+func TestRunDetailTemplate_SampleErrors(t *testing.T) {
+	view := RunDetailView{
+		ActiveTab:         NavTabRuns,
+		Name:              "run-with-errors",
+		Namespace:         "eval-runner",
+		Phase:             v1alpha1.RunPhaseCompleted,
+		PhaseChip:         "neutral",
+		TasksSummary:      "3/3",
+		TasksCompleted:    3,
+		TasksTotal:        3,
+		TotalSamples:      12,
+		ErrorTasks:        2,
+		TotalErrorSamples: 4,
+		Metric:            MetricFilterAll,
+		Tasks: []RunTaskRow{
+			{
+				ID:           "docs/rate_limited",
+				Phase:        v1alpha1.TaskPhaseCompleted,
+				PhaseChip:    "neutral",
+				RateStr:      "50%",
+				Samples:      2,
+				Successes:    1,
+				ErrorSamples: 1,
+				ErrorSummary: "API call failed: HTTP 429 RESOURCE_EXHAUSTED",
+			},
+			{
+				ID:           "docs/overloaded",
+				Phase:        v1alpha1.TaskPhaseCompleted,
+				PhaseChip:    "neutral",
+				RateStr:      "40%",
+				Samples:      5,
+				Successes:    2,
+				Message:      "partial retries",
+				ErrorSamples: 3,
+				ErrorSummary: "503 UNAVAILABLE: backend overloaded",
+			},
+			{
+				ID:        "docs/clean",
+				Phase:     v1alpha1.TaskPhaseCompleted,
+				PhaseChip: "neutral",
+				RateStr:   "100%",
+				Samples:   5,
+				Successes: 5,
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := tmplRunDetail.Execute(&buf, view); err != nil {
+		t.Fatalf("tmplRunDetail.Execute failed: %v", err)
+	}
+	rendered := buf.String()
+
+	for _, want := range []string{
+		`<span class="chip bad"><span class="dot"></span>4 sample errors</span>`,
+		`<div class="msg-alert"><b>Sample errors:</b> 4 samples errored across 2 tasks.</div>`,
+		`<span class="chip bad" title="API call failed: HTTP 429 RESOURCE_EXHAUSTED"><span class="dot"></span>1 err</span>`,
+		`<span class="chip bad" title="503 UNAVAILABLE: backend overloaded"><span class="dot"></span>3 errs</span>`,
+		`<b>Error:</b> <span class="mono">API call failed: HTTP 429 RESOURCE_EXHAUSTED</span>`,
+		`<b>Detail:</b> partial retries`,
+		`<b>Error:</b> <span class="mono">503 UNAVAILABLE: backend overloaded</span>`,
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("expected rendered run detail HTML to contain %q", want)
+		}
+	}
+}
+
+func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
+	listView := TaskSamplesListView{
+		ActiveTab:    NavTabRuns,
+		Namespace:    "eval-runner",
+		RunName:      "run-err",
+		TaskID:       "docs/readme",
+		Phase:        v1alpha1.TaskPhaseCompleted,
+		PhaseChip:    "neutral",
+		ErrorSamples: 1,
+		ErrorSummary: "429 RESOURCE_EXHAUSTED",
+		Samples: []TaskSampleRow{
+			{
+				ID:            "s1",
+				Score:         "—",
+				Status:        "error",
+				StatusClass:   "bad",
+				Error:         "429 RESOURCE_EXHAUSTED: quota exceeded",
+				ErrorPreview:  "429 RESOURCE_EXHAUSTED: quota exceeded",
+				InputPreview:  "Explain eval-runner",
+				OutputPreview: "",
+				LatencyStr:    "1.2s",
+				TokensStr:     "0",
+			},
+		},
+	}
+
+	var listBuf bytes.Buffer
+	if err := tmplTaskSamplesList.Execute(&listBuf, listView); err != nil {
+		t.Fatalf("tmplTaskSamplesList.Execute failed: %v", err)
+	}
+	listHTML := listBuf.String()
+	for _, want := range []string{
+		`<span class="chip bad"><span class="dot"></span>1 err</span>`,
+		`<strong>Sample error:</strong> <span class="mono">429 RESOURCE_EXHAUSTED</span>`,
+		`<span class="chip chip-bad">ERR</span>`,
+		`<b>Error:</b> 429 RESOURCE_EXHAUSTED: quota exceeded`,
+	} {
+		if !strings.Contains(listHTML, want) {
+			t.Errorf("expected task samples list HTML to contain %q", want)
+		}
+	}
+
+	detailView := SampleTranscriptView{
+		ActiveTab:   NavTabRuns,
+		Namespace:   "eval-runner",
+		RunName:     "run-err",
+		TaskID:      "docs/readme",
+		SampleID:    "s1",
+		Score:       "—",
+		Status:      "error",
+		StatusUpper: "ERROR",
+		StatusClass: "bad",
+		Error:       "429 RESOURCE_EXHAUSTED: quota exceeded",
+		LatencyStr:  "1.2s",
+		TokensStr:   "0",
+	}
+
+	var detailBuf bytes.Buffer
+	if err := RenderSampleTranscript(&detailBuf, detailView); err != nil {
+		t.Fatalf("RenderSampleTranscript failed: %v", err)
+	}
+	detailHTML := detailBuf.String()
+	for _, want := range []string{
+		`<span class="chip chip-bad">ERROR</span>`,
+		`<strong>Error:</strong> <span class="mono" style="white-space:pre-wrap;word-break:break-word">429 RESOURCE_EXHAUSTED: quota exceeded</span>`,
+	} {
+		if !strings.Contains(detailHTML, want) {
+			t.Errorf("expected sample detail HTML to contain %q", want)
+		}
+	}
+}

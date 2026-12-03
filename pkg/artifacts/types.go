@@ -65,6 +65,7 @@ type TaskSampleSummary struct {
 	Epoch          int               `json:"epoch,omitempty"`
 	Score          *float64          `json:"score,omitempty"`
 	Status         string            `json:"status,omitempty"`
+	Error          string            `json:"error,omitempty"`
 	LatencySeconds *float64          `json:"latencySeconds,omitempty"`
 	Tokens         *TaskSampleTokens `json:"tokens,omitempty"`
 }

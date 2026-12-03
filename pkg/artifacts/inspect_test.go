@@ -1040,3 +1040,167 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 		})
 	}
 }
+
+func TestParseInspectLog_SampleErrorsObjectAndString(t *testing.T) {
+	rawJSON := `{
+		"version": 2,
+		"status": "success",
+		"eval": {"task": "docs", "scorers": [{"name": "accuracy"}]},
+		"samples": [
+			{
+				"id": "s1",
+				"scores": {"accuracy": {"value": "C"}}
+			},
+			{
+				"id": "s2",
+				"error": {
+					"message": "RuntimeError: 429 RESOURCE_EXHAUSTED\nQuota exceeded for generateContent",
+					"traceback": "Traceback (most recent call last):\n  File \"eval.py\", line 42\nRuntimeError: 429 RESOURCE_EXHAUSTED"
+				}
+			},
+			{
+				"id": "s3",
+				"scores": {"accuracy": {"value": "I"}},
+				"error": "HTTP 503 UNAVAILABLE: model overloaded"
+			},
+			{
+				"id": "s4",
+				"error": {
+					"traceback": "Traceback (most recent call last):\n  File \"runner.py\", line 10\nTimeoutError: model response timed out\n"
+				}
+			}
+		]
+	}`
+
+	agg, err := ParseInspectLog([]byte(rawJSON))
+	if err != nil {
+		t.Fatalf("ParseInspectLog failed: %v", err)
+	}
+	if agg.Samples != 2 {
+		t.Errorf("agg.Samples = %d, want 2", agg.Samples)
+	}
+	if agg.Successes != 1 {
+		t.Errorf("agg.Successes = %d, want 1", agg.Successes)
+	}
+	if agg.ErrorSamples != 3 {
+		t.Errorf("agg.ErrorSamples = %d, want 3", agg.ErrorSamples)
+	}
+	wantSummary := "RuntimeError: 429 RESOURCE_EXHAUSTED Quota exceeded for generateContent"
+	if agg.ErrorSummary != wantSummary {
+		t.Errorf("agg.ErrorSummary = %q, want %q", agg.ErrorSummary, wantSummary)
+	}
+	if strings.Contains(agg.ErrorSummary, "\n") {
+		t.Errorf("agg.ErrorSummary should be single-line, got %q", agg.ErrorSummary)
+	}
+
+	parsedSamples, err := ParseInspectSamples([]byte(rawJSON))
+	if err != nil {
+		t.Fatalf("ParseInspectSamples failed: %v", err)
+	}
+	if len(parsedSamples) != 4 {
+		t.Fatalf("len(parsedSamples) = %d, want 4", len(parsedSamples))
+	}
+	if parsedSamples[0].Status != "pass" || parsedSamples[0].Error != "" {
+		t.Errorf("sample 0 = %+v, want status=pass error=''", parsedSamples[0])
+	}
+	if parsedSamples[1].Status != "error" || !strings.Contains(parsedSamples[1].Error, "429 RESOURCE_EXHAUSTED") {
+		t.Errorf("sample 1 = %+v, want status=error with 429 message", parsedSamples[1])
+	}
+	if parsedSamples[2].Status != "error" || parsedSamples[2].Error != "HTTP 503 UNAVAILABLE: model overloaded" {
+		t.Errorf("sample 2 = %+v, want status=error with 503 string error", parsedSamples[2])
+	}
+	if parsedSamples[3].Status != "error" || !strings.Contains(parsedSamples[3].Error, "TimeoutError: model response timed out") {
+		t.Errorf("sample 3 = %+v, want status=error with traceback fallback", parsedSamples[3])
+	}
+
+	summaries, _, err := ExtractTaskSampleSummaries([]byte(rawJSON))
+	if err != nil {
+		t.Fatalf("ExtractTaskSampleSummaries failed: %v", err)
+	}
+	if len(summaries) != 4 {
+		t.Fatalf("len(summaries) = %d, want 4", len(summaries))
+	}
+	if summaries[0].Status != "pass" || summaries[0].Error != "" {
+		t.Errorf("summary 0 = %+v, want status=pass error=''", summaries[0])
+	}
+	if summaries[1].Status != "error" || summaries[1].Error != wantSummary {
+		t.Errorf("summary 1 = %+v, want status=error error=%q", summaries[1], wantSummary)
+	}
+	if summaries[2].Status != "error" || summaries[2].Error != "HTTP 503 UNAVAILABLE: model overloaded" {
+		t.Errorf("summary 2 = %+v, want status=error error='HTTP 503 UNAVAILABLE: model overloaded'", summaries[2])
+	}
+	if summaries[3].Status != "error" || summaries[3].Error != "TimeoutError: model response timed out" {
+		t.Errorf("summary 3 = %+v, want status=error with last traceback line", summaries[3])
+	}
+}
+
+func TestParseInspectLog_TopLevelLogError(t *testing.T) {
+	t.Run("ObjectFormWithoutSamples", func(t *testing.T) {
+		rawJSON := `{
+			"version": 2,
+			"status": "error",
+			"error": {
+				"message": "API call failed: 429 RESOURCE_EXHAUSTED",
+				"traceback": "Traceback..."
+			},
+			"eval": {"task": "docs"}
+		}`
+		agg, err := ParseInspectLog([]byte(rawJSON))
+		if err != nil {
+			t.Fatalf("ParseInspectLog failed: %v", err)
+		}
+		if agg.ErrorSamples != 1 {
+			t.Errorf("agg.ErrorSamples = %d, want 1", agg.ErrorSamples)
+		}
+		if agg.ErrorSummary != "API call failed: 429 RESOURCE_EXHAUSTED" {
+			t.Errorf("agg.ErrorSummary = %q, want %q", agg.ErrorSummary, "API call failed: 429 RESOURCE_EXHAUSTED")
+		}
+	})
+
+	t.Run("StringFormWithResultsFallback", func(t *testing.T) {
+		longMessage := "503 UNAVAILABLE: " + strings.Repeat("backend overloaded ", 40)
+		rawJSON := `{
+			"version": 2,
+			"status": "error",
+			"error": "` + longMessage + `",
+			"eval": {"task": "docs"},
+			"results": {"total_samples": 10, "completed_samples": 4}
+		}`
+		agg, err := ParseInspectLog([]byte(rawJSON))
+		if err != nil {
+			t.Fatalf("ParseInspectLog failed: %v", err)
+		}
+		if agg.ErrorSamples != 1 {
+			t.Errorf("agg.ErrorSamples = %d, want 1", agg.ErrorSamples)
+		}
+		if len(agg.ErrorSummary) > MaxErrorSummaryBytes {
+			t.Errorf("len(agg.ErrorSummary) = %d, want <= %d", len(agg.ErrorSummary), MaxErrorSummaryBytes)
+		}
+		if !strings.HasPrefix(agg.ErrorSummary, "503 UNAVAILABLE:") || !strings.HasSuffix(agg.ErrorSummary, "...") {
+			t.Errorf("agg.ErrorSummary = %q, want bounded ellipsis summary", agg.ErrorSummary)
+		}
+	})
+
+	t.Run("LogErrorWithScoredSamples", func(t *testing.T) {
+		rawJSON := `{
+			"version": 2,
+			"status": "error",
+			"error": {"message": "Connection reset by peer"},
+			"eval": {"task": "docs", "scorers": [{"name": "accuracy"}]},
+			"samples": [{"id": 1, "scores": {"accuracy": {"value": "C"}}}]
+		}`
+		agg, err := ParseInspectLog([]byte(rawJSON))
+		if err != nil {
+			t.Fatalf("ParseInspectLog failed: %v", err)
+		}
+		if agg.Samples != 1 || agg.Successes != 1 {
+			t.Errorf("agg samples/successes = %d/%d, want 1/1", agg.Samples, agg.Successes)
+		}
+		if agg.ErrorSamples != 1 {
+			t.Errorf("agg.ErrorSamples = %d, want 1", agg.ErrorSamples)
+		}
+		if agg.ErrorSummary != "Connection reset by peer" {
+			t.Errorf("agg.ErrorSummary = %q, want %q", agg.ErrorSummary, "Connection reset by peer")
+		}
+	})
+}

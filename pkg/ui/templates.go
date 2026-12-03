@@ -662,7 +662,8 @@ const runDetailTemplate = `
       <div class="card-header">
         <h1 class="card-title">
           <span class="mono">{{ .Name }}</span>
-          <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>
+          <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- if gt .TotalErrorSamples 0 }}
+          <span class="chip bad"><span class="dot"></span>{{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample error{{ else }}sample errors{{ end }}</span>{{- end }}
         </h1>
         <div style="font-size:13px;color:var(--muted)"><a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></div>
       </div>
@@ -724,7 +725,8 @@ const runDetailTemplate = `
 
         {{ if .Message }}
         <div class="msg-alert"><b>Message:</b> {{ .Message }}</div>
-        {{ end }}
+        {{ end }}{{- if gt .TotalErrorSamples 0 }}
+        <div class="msg-alert"><b>Sample errors:</b> {{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample{{ else }}samples{{ end }} errored across {{ .ErrorTasks }} {{ if eq .ErrorTasks 1 }}task{{ else }}tasks{{ end }}.</div>{{- end }}
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:24px 0 12px;gap:12px">
           <h2 style="font-size:17px;font-weight:600;margin:0">Eval Tasks</h2>
@@ -780,7 +782,7 @@ const runDetailTemplate = `
                   {{- if .ArtifactsUnavailable }} <span style="font-size:11px;font-weight:normal;color:var(--muted)">(artifacts unavailable)</span>{{ end }}
                   {{- end }}
                 </td>
-                <td><span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span></td>
+                <td><span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- if gt .ErrorSamples 0 }} <span class="chip bad" title="{{ .ErrorSummary }}"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</td>
                 {{ if or (eq $.Metric "all") (eq $.Metric "") (eq $.Metric "rate") }}
                 <td class="num" style="white-space:nowrap">{{ .RateStr }}{{ if .TrendText }} <span class="trend {{ .TrendClass }}"{{ if .TrendTitle }} title="{{ .TrendTitle }}"{{ end }}>{{ .TrendText }}</span>{{ end }}</td>
                 <td class="num" style="font-size:13px">{{ if .HasCI }}{{ .CILabel }}{{ else }}—{{ end }}</td>
@@ -844,10 +846,15 @@ const runDetailTemplate = `
                   {{ end }}
                 </td>
               </tr>
-              {{ if .Message }}
+              {{ if or .Message .ErrorSummary }}
               <tr>
                 <td colspan="12" style="padding-top:0;padding-bottom:12px;color:var(--muted);font-size:12px">
-                  <b>Detail:</b> {{ .Message }}
+                  {{- if .Message }}
+                  <div><b>Detail:</b> {{ .Message }}</div>
+                  {{- end }}
+                  {{- if .ErrorSummary }}
+                  <div style="color:var(--bad)"><b>Error:</b> <span class="mono">{{ .ErrorSummary }}</span></div>
+                  {{- end }}
                 </td>
               </tr>
               {{ end }}
@@ -1500,7 +1507,7 @@ const taskSamplesListTemplate = `
       </div>
 
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
-        <h1 class="card-title mono" style="font-size:22px">{{ .TaskID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}</h1>
+        <h1 class="card-title mono" style="font-size:22px">{{ .TaskID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
         <div class="meta mono" style="font-size:12px;color:var(--muted)">
           commit <span class="mono">{{ .Commit }}</span> · {{ .Model }}{{- if .LogPath }} · <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
         </div>
@@ -1508,6 +1515,11 @@ const taskSamplesListTemplate = `
       {{- if .TaskMessage }}
       <div class="msg-alert" style="margin:16px 24px 0">
         {{- if .Phase }}<strong>{{ .Phase }}:</strong> {{ end }}{{ .TaskMessage }}
+      </div>
+      {{- end }}
+      {{- if and .ErrorSummary (ne .ErrorSummary .TaskMessage) }}
+      <div class="msg-alert" style="margin:16px 24px 0">
+        <strong>Sample error:</strong> <span class="mono">{{ .ErrorSummary }}</span>
       </div>
       {{- end }}
       {{- if .Artifacts }}
@@ -1573,16 +1585,16 @@ const taskSamplesListTemplate = `
           <tr>
             <td class="mono">
               {{ if .Link }}<a href="{{ .Link }}" class="sample-link">
-                <span class="st {{ if eq .Status "pass" }}p{{ else if eq .Status "fail" }}f{{ end }}"></span>
+                <span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
                 {{ .ID }}
-              </a>{{ else }}<span class="st {{ if eq .Status "pass" }}p{{ else if eq .Status "fail" }}f{{ end }}"></span>
+              </a>{{ else }}<span class="st {{ if eq .Status "pass" }}p{{ else if or (eq .Status "fail") (eq .Status "error") .Error }}f{{ end }}"></span>
               {{ .ID }}{{ end }}
             </td>
             <td>
-              <span class="chip chip-{{ .StatusClass }}">{{ .Score }}</span>
+              <span class="chip chip-{{ .StatusClass }}">{{ if and .Error (eq .Score "—") }}ERR{{ else }}{{ .Score }}{{ end }}</span>{{- if and .Error (ne .Score "—") }} <span class="chip bad" style="font-size:11px;padding:1px 6px">ERR</span>{{- end }}
             </td>
             <td class="preview-cell"><pre class="preview-text">{{ .InputPreview }}</pre></td>
-            <td class="preview-cell"><pre class="preview-text">{{ .OutputPreview }}</pre></td>
+            <td class="preview-cell">{{- if .Error }}<div class="mono" style="font-size:12px;color:var(--bad);margin-bottom:4px" title="{{ .Error }}"><b>Error:</b> {{ .ErrorPreview }}</div>{{- end }}<pre class="preview-text">{{ .OutputPreview }}</pre></td>
             <td class="note-cell">{{ if .Target }}<pre class="preview-text" title="{{ .Target }}">{{ .TargetPreview }}</pre>{{ else }}<span style="color:var(--muted)">—</span>{{ end }}</td>
             <td class="note-cell">{{ if .Explanation }}<pre class="preview-text" title="{{ .Explanation }}">{{ .ExplanationPreview }}</pre>{{ else }}<span style="color:var(--muted)">—</span>{{ end }}</td>
             <td class="mono num">{{ .LatencyStr }}</td>
@@ -1654,6 +1666,11 @@ const sampleTranscriptTemplate = `
           <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
         </div>
       </div>
+      {{- if .Error }}
+      <div class="msg-alert" style="margin:16px 24px 0">
+        <strong>Error:</strong> <span class="mono" style="white-space:pre-wrap;word-break:break-word">{{ .Error }}</span>
+      </div>
+      {{- end }}
       {{- if .Artifacts }}
       <section class="artifacts-section artifacts-section-compact" id="logs-artifacts">
         <div class="artifacts-header">

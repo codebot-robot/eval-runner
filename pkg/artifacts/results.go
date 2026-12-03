@@ -39,6 +39,7 @@ type SampleResult struct {
 	Passed         *bool                 `json:"passed"`
 	Score          *float64              `json:"score,omitempty"`
 	Message        string                `json:"message,omitempty"`
+	Error          string                `json:"error,omitempty"`
 	Input          string                `json:"input,omitempty"`
 	Output         string                `json:"output,omitempty"`
 	LatencySeconds *float64              `json:"latencySeconds,omitempty"`
@@ -65,6 +66,8 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 
 	totalSamples := len(file.Samples)
 	successes := 0
+	errorSamples := 0
+	errorSummary := ""
 	scores := make([]float64, totalSamples)
 	summaries := make([]TaskSampleSummary, totalSamples)
 
@@ -89,16 +92,28 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 		}
 		scores[i] = scoreValue
 
+		sampleError := strings.TrimSpace(sample.Error)
+		formattedSampleError := FormatErrorSummary(sampleError, MaxErrorSummaryBytes)
+		if formattedSampleError != "" {
+			errorSamples++
+			if errorSummary == "" {
+				errorSummary = formattedSampleError
+			}
+		}
+
 		status := "fail"
 		if *sample.Passed {
 			successes++
 			status = "pass"
+		} else if formattedSampleError != "" {
+			status = "error"
 		}
 
 		summaries[i] = TaskSampleSummary{
 			ID:     sample.ID,
 			Score:  &scores[i],
 			Status: status,
+			Error:  formattedSampleError,
 		}
 	}
 
@@ -113,10 +128,12 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 	}
 
 	aggregate := &TaskAggregates{
-		Samples:   totalSamples,
-		Successes: successes,
-		MeanScore: meanScore,
-		Scores:    scores,
+		Samples:      totalSamples,
+		Successes:    successes,
+		MeanScore:    meanScore,
+		Scores:       scores,
+		ErrorSamples: errorSamples,
+		ErrorSummary: errorSummary,
 	}
 
 	return aggregate, summaries, nil
@@ -174,9 +191,13 @@ func convertResultsSample(index int, sample SampleResult) (ParsedInspectSample, 
 		return ParsedInspectSample{}, fmt.Errorf("sample %q score %f out of range [0, 1]", sample.ID, *sample.Score)
 	}
 
+	sampleError := strings.TrimSpace(sample.Error)
+
 	status := "fail"
 	if *sample.Passed {
 		status = "pass"
+	} else if sampleError != "" {
+		status = "error"
 	}
 
 	var scoreValue float64
@@ -206,6 +227,7 @@ func convertResultsSample(index int, sample SampleResult) (ParsedInspectSample, 
 	return ParsedInspectSample{
 		ID:           sample.ID,
 		Status:       status,
+		Error:        sampleError,
 		Score:        &scoreValue,
 		HasScore:     true,
 		ScoreStr:     fmt.Sprintf("%.2f", scoreValue),

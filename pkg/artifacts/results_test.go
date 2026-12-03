@@ -385,3 +385,86 @@ func TestParseResultsSamples_ValidationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseSandboxResults_ExplicitSampleError(t *testing.T) {
+	data := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-1", "passed": true, "output": "ok"},
+			{
+				"id": "sample-2",
+				"passed": false,
+				"error": "HTTP 429 RESOURCE_EXHAUSTED\nQuota exceeded for model gemini-2.5-pro",
+				"output": "partial output"
+			}
+		]
+	}`)
+
+	aggregate, summaries, err := ParseSandboxResults(data)
+	if err != nil {
+		t.Fatalf("ParseSandboxResults failed: %v", err)
+	}
+	if aggregate.Samples != 2 || aggregate.Successes != 1 {
+		t.Errorf("aggregate samples/successes = %d/%d, want 2/1", aggregate.Samples, aggregate.Successes)
+	}
+	if aggregate.ErrorSamples != 1 {
+		t.Errorf("aggregate.ErrorSamples = %d, want 1", aggregate.ErrorSamples)
+	}
+	wantSummary := "HTTP 429 RESOURCE_EXHAUSTED Quota exceeded for model gemini-2.5-pro"
+	if aggregate.ErrorSummary != wantSummary {
+		t.Errorf("aggregate.ErrorSummary = %q, want %q", aggregate.ErrorSummary, wantSummary)
+	}
+	if summaries[0].Status != "pass" || summaries[0].Error != "" {
+		t.Errorf("summary 0 = %+v, want pass with empty error", summaries[0])
+	}
+	if summaries[1].Status != "error" || summaries[1].Error != wantSummary {
+		t.Errorf("summary 1 = %+v, want error with %q", summaries[1], wantSummary)
+	}
+
+	parsedSamples, err := ParseResultsSamples(data)
+	if err != nil {
+		t.Fatalf("ParseResultsSamples failed: %v", err)
+	}
+	if len(parsedSamples) != 2 {
+		t.Fatalf("len(parsedSamples) = %d, want 2", len(parsedSamples))
+	}
+	if parsedSamples[1].Status != "error" || !strings.Contains(parsedSamples[1].Error, "HTTP 429 RESOURCE_EXHAUSTED") {
+		t.Errorf("parsedSamples[1] = %+v, want error status and error text", parsedSamples[1])
+	}
+}
+
+func TestParseSandboxResults_IgnoresOutputWithoutExplicitError(t *testing.T) {
+	data := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-1", "passed": false, "output": "Error: HTTP 429 RESOURCE_EXHAUSTED"},
+			{"id": "sample-2", "passed": false, "output": "Operation interrupted: waiting for model response"}
+		]
+	}`)
+
+	aggregate, summaries, err := ParseSandboxResults(data)
+	if err != nil {
+		t.Fatalf("ParseSandboxResults failed: %v", err)
+	}
+	if aggregate.ErrorSamples != 0 {
+		t.Errorf("aggregate.ErrorSamples = %d, want 0", aggregate.ErrorSamples)
+	}
+	if aggregate.ErrorSummary != "" {
+		t.Errorf("aggregate.ErrorSummary = %q, want empty", aggregate.ErrorSummary)
+	}
+	for i, summary := range summaries {
+		if summary.Status != "fail" || summary.Error != "" {
+			t.Errorf("summaries[%d] = %+v, want fail with empty error", i, summary)
+		}
+	}
+
+	parsedSamples, err := ParseResultsSamples(data)
+	if err != nil {
+		t.Fatalf("ParseResultsSamples failed: %v", err)
+	}
+	for i, sample := range parsedSamples {
+		if sample.Status != "fail" || sample.Error != "" {
+			t.Errorf("parsedSamples[%d] = %+v, want fail with empty error", i, sample)
+		}
+	}
+}
