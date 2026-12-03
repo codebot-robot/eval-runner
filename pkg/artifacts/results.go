@@ -18,7 +18,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
+)
+
+// sandboxOutputErrorPattern matches clear API or model interruption errors in a failed
+// sandbox sample's output when an explicit sample.error field was not recorded.
+var sandboxOutputErrorPattern = regexp.MustCompile(
+	`(?i)(?:\bapi call failed\b|\bhttp\s*429\b|\bhttp\s*503\b|\b429\s+resource_exhausted\b|\b429\s+too many requests\b|\b503\s+unavailable\b|\b503\s+service unavailable\b|\bresource_exhausted\b|\boperation interrupted:\s*(?:retrying api call|waiting for model response)|\boperation interrupted:)` +
+		`|(?:"status"\s*:\s*"UNAVAILABLE"|'status'\s*:\s*'UNAVAILABLE'|\b(?:status|code)\s*[:=]\s*UNAVAILABLE\b|\bUNAVAILABLE:)`,
 )
 
 // ResultsFile represents the schema of /out/results.json written by sandbox task execution.
@@ -39,12 +47,39 @@ type SampleResult struct {
 	Passed         *bool                 `json:"passed"`
 	Score          *float64              `json:"score,omitempty"`
 	Message        string                `json:"message,omitempty"`
+	Error          string                `json:"error,omitempty"`
 	Input          string                `json:"input,omitempty"`
 	Output         string                `json:"output,omitempty"`
 	LatencySeconds *float64              `json:"latencySeconds,omitempty"`
 	InputTokens    int                   `json:"inputTokens,omitempty"`
 	OutputTokens   int                   `json:"outputTokens,omitempty"`
 	Transcript     []SampleTranscriptRow `json:"transcript,omitempty"`
+}
+
+func detectOutputError(output string) string {
+	if strings.TrimSpace(output) == "" {
+		return ""
+	}
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if sandboxOutputErrorPattern.MatchString(trimmed) {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func detectSandboxSampleError(sample SampleResult) string {
+	if explicitError := strings.TrimSpace(sample.Error); explicitError != "" {
+		return explicitError
+	}
+	if sample.Passed != nil && !*sample.Passed {
+		return detectOutputError(sample.Output)
+	}
+	return ""
 }
 
 // ParseSandboxResults parses raw JSON bytes from /out/results.json, validates the schema,
@@ -65,6 +100,8 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 
 	totalSamples := len(file.Samples)
 	successes := 0
+	errorSamples := 0
+	errorSummary := ""
 	scores := make([]float64, totalSamples)
 	summaries := make([]TaskSampleSummary, totalSamples)
 
@@ -89,16 +126,28 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 		}
 		scores[i] = scoreValue
 
+		sampleError := detectSandboxSampleError(sample)
+		formattedSampleError := FormatErrorSummary(sampleError, MaxErrorSummaryBytes)
+		if formattedSampleError != "" {
+			errorSamples++
+			if errorSummary == "" {
+				errorSummary = formattedSampleError
+			}
+		}
+
 		status := "fail"
 		if *sample.Passed {
 			successes++
 			status = "pass"
+		} else if formattedSampleError != "" {
+			status = "error"
 		}
 
 		summaries[i] = TaskSampleSummary{
 			ID:     sample.ID,
 			Score:  &scores[i],
 			Status: status,
+			Error:  formattedSampleError,
 		}
 	}
 
@@ -113,10 +162,12 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 	}
 
 	aggregate := &TaskAggregates{
-		Samples:   totalSamples,
-		Successes: successes,
-		MeanScore: meanScore,
-		Scores:    scores,
+		Samples:      totalSamples,
+		Successes:    successes,
+		MeanScore:    meanScore,
+		Scores:       scores,
+		ErrorSamples: errorSamples,
+		ErrorSummary: errorSummary,
 	}
 
 	return aggregate, summaries, nil
@@ -174,9 +225,13 @@ func convertResultsSample(index int, sample SampleResult) (ParsedInspectSample, 
 		return ParsedInspectSample{}, fmt.Errorf("sample %q score %f out of range [0, 1]", sample.ID, *sample.Score)
 	}
 
+	sampleError := detectSandboxSampleError(sample)
+
 	status := "fail"
 	if *sample.Passed {
 		status = "pass"
+	} else if sampleError != "" {
+		status = "error"
 	}
 
 	var scoreValue float64
@@ -206,6 +261,7 @@ func convertResultsSample(index int, sample SampleResult) (ParsedInspectSample, 
 	return ParsedInspectSample{
 		ID:           sample.ID,
 		Status:       status,
+		Error:        sampleError,
 		Score:        &scoreValue,
 		HasScore:     true,
 		ScoreStr:     fmt.Sprintf("%.2f", scoreValue),
