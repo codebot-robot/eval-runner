@@ -313,11 +313,11 @@ Inspect AI JSON (`version: 2`) is the preferred interchange format for `/out/res
 }
 ```
 
-When a controller-hosted `Session` (`tasks[].agent`) also records token usage and cost, controller-recorded usage takes precedence over `model_usage` in the Inspect JSON log. Inspect AI JSON logs are persisted verbatim without `schemaVersion: 1` agent enrichment rewriting.
+When a controller-hosted `Session` (`tasks[].agent`) completes and its grading command writes `/out/results.json` (in either Inspect AI JSON `version: 2` or legacy `schemaVersion: 1`), the controller persists an Inspect AI JSON (`version: 2`) artifact enriched with the `Session` transcript (`messages` with `tool_calls`/`tool` outputs), token usage (`stats.model_usage` and `sample.model_usage`), latency (`total_time`), and verifier score/explanation without overwriting fields already populated by the verifier. Controller-recorded `Session` token usage and cost take precedence in `Run.status.tasks[]` and `summary.json`.
 
 #### Minimal Fallback: `schemaVersion: 1`
 
-For simple harnesses that only report pass/fail outcomes (and for controller-hosted agent tasks enriched from `Session` messages), the minimal `schemaVersion: 1` format remains supported for backwards compatibility:
+For simple harnesses that only report pass/fail outcomes, the minimal `schemaVersion: 1` format remains supported for backwards compatibility (and `pkg/ui/` continues reading already-stored `schemaVersion: 1` artifacts):
 
 ```json
 {"schemaVersion": 1, "samples": [{"id": "sample-1", "passed": true, "score": 1.0, "message": ""}]}
