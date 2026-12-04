@@ -17,6 +17,7 @@ package discovery
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -163,6 +164,19 @@ const (
 
 	// DefaultDockerInDockerMemoryLimit is the default memory limit for the dind sidecar container.
 	DefaultDockerInDockerMemoryLimit = "8Gi"
+
+	// GKEKubeconfigVolumeName is the emptyDir volume name holding the rendered GKE kubeconfig.
+	GKEKubeconfigVolumeName = "gke-kubeconfig"
+
+	// GKEKubeconfigDirectory is the mount directory for the read-only GKE kubeconfig inside task containers.
+	GKEKubeconfigDirectory = "/var/run/eval-runner/kubeconfig"
+
+	// GKEKubeconfigPath is the KUBECONFIG path mounted read-only inside gke-cluster task containers.
+	GKEKubeconfigPath = "/var/run/eval-runner/kubeconfig/config"
+
+	// GKEAccessTokenPlaceholder is the non-secret Bearer token written into the sandbox kubeconfig;
+	// the service portal replaces it on egress with a short-lived impersonated OAuth2 access token.
+	GKEAccessTokenPlaceholder = "service-portal-placeholder"
 )
 
 // PlaceholderModelCredentialEnvironmentVariables is the table of model credential environment
@@ -350,6 +364,41 @@ func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
 	return base + hashSuffix
 }
 
+// GKEClusterConfig describes a leased GKE cluster wired into a task or taskSet sandbox.
+type GKEClusterConfig struct {
+	Project  string
+	Location string
+	Name     string
+	Endpoint string
+}
+
+// RenderGKEKubeconfig renders a deterministic, zero-secret kubeconfig YAML file pointing
+// kubectl and Kubernetes client libraries at endpoint with a placeholder Bearer token
+// swapped by the service portal on egress.
+func RenderGKEKubeconfig(clusterName, endpoint, caCertificatePath string) string {
+	var builder strings.Builder
+	builder.WriteString("apiVersion: v1\n")
+	builder.WriteString("kind: Config\n")
+	fmt.Fprintf(&builder, "current-context: %q\n", clusterName)
+	builder.WriteString("clusters:\n")
+	fmt.Fprintf(&builder, "- name: %q\n", clusterName)
+	builder.WriteString("  cluster:\n")
+	fmt.Fprintf(&builder, "    server: %q\n", endpoint)
+	if caCertificatePath != "" {
+		fmt.Fprintf(&builder, "    certificate-authority: %q\n", caCertificatePath)
+	}
+	builder.WriteString("contexts:\n")
+	fmt.Fprintf(&builder, "- name: %q\n", clusterName)
+	builder.WriteString("  context:\n")
+	fmt.Fprintf(&builder, "    cluster: %q\n", clusterName)
+	builder.WriteString("    user: service-portal\n")
+	builder.WriteString("users:\n")
+	builder.WriteString("- name: service-portal\n")
+	builder.WriteString("  user:\n")
+	fmt.Fprintf(&builder, "    token: %q\n", GKEAccessTokenPlaceholder)
+	return builder.String()
+}
+
 // TaskSandboxConfig configures task and prebuild sandbox creation.
 type TaskSandboxConfig struct {
 	Namespace              string
@@ -366,6 +415,7 @@ type TaskSandboxConfig struct {
 	SandboxTask            bool
 	KindCluster            bool
 	KindClusterLimits      corev1.ResourceList
+	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
 	ImageRegistry          string
@@ -699,6 +749,27 @@ fi
 		})
 	}
 
+	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
+		clusterName := strings.TrimSpace(cfg.GKECluster.Name)
+		if clusterName == "" {
+			clusterName = "gke-cluster"
+		}
+		caCertificatePath := ""
+		if cfg.ServicePortalIntercept {
+			caCertificatePath = ServicePortalCACertificatePath
+		}
+		kubeconfigData := RenderGKEKubeconfig(clusterName, strings.TrimSpace(cfg.GKECluster.Endpoint), caCertificatePath)
+		initContainers[0].Command[2] += " && printf '%s' \"$KUBECONFIG_DATA\" > " + GKEKubeconfigPath + " && chmod 0444 " + GKEKubeconfigPath
+		initContainers[0].Env = append(initContainers[0].Env, corev1.EnvVar{
+			Name:  "KUBECONFIG_DATA",
+			Value: kubeconfigData,
+		})
+		initContainers[0].VolumeMounts = append(initContainers[0].VolumeMounts, corev1.VolumeMount{
+			Name:      GKEKubeconfigVolumeName,
+			MountPath: GKEKubeconfigDirectory,
+		})
+	}
+
 	var taskEnvironmentVariables []corev1.EnvVar
 	if !cfg.SandboxTask {
 		taskEnvironmentVariables = SampleRunnerPlaceholderEnvironmentVariables()
@@ -718,6 +789,15 @@ fi
 		if buildKitCacheEnabled {
 			taskEnvironmentVariables = append(taskEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
 		}
+	}
+	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
+		taskEnvironmentVariables = append(taskEnvironmentVariables,
+			corev1.EnvVar{Name: "KUBECONFIG", Value: GKEKubeconfigPath},
+			corev1.EnvVar{Name: "GKE_CLUSTER_NAME", Value: strings.TrimSpace(cfg.GKECluster.Name)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_LOCATION", Value: strings.TrimSpace(cfg.GKECluster.Location)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_PROJECT", Value: strings.TrimSpace(cfg.GKECluster.Project)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_ENDPOINT", Value: strings.TrimSpace(cfg.GKECluster.Endpoint)},
+		)
 	}
 	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
 	if imageRegistry != "" {
@@ -860,6 +940,26 @@ fi
 				},
 			},
 		},
+	}
+
+	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
+		sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
+			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{
+				Name:      GKEKubeconfigVolumeName,
+				MountPath: GKEKubeconfigDirectory,
+				ReadOnly:  true,
+			},
+		)
+		sandbox.Spec.PodTemplate.Spec.Volumes = append(
+			sandbox.Spec.PodTemplate.Spec.Volumes,
+			corev1.Volume{
+				Name: GKEKubeconfigVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
+		)
 	}
 
 	if cfg.KindCluster {

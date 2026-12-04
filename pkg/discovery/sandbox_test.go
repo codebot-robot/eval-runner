@@ -2343,3 +2343,94 @@ func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildTaskSandbox_GKEClusterKubeconfig(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-gke-run",
+			Namespace: "eval-runner",
+		},
+	}
+	digest := AuthTokenDigest("token-gke")
+	gkeConfig := &GKEClusterConfig{
+		Project:  "eval-fleet-1",
+		Location: "us-central1",
+		Name:     "seeded-1",
+		Endpoint: "https://gke-seeded-1.us-central1.gke.goog",
+	}
+
+	sandbox := BuildTaskSetSandbox(run, "seeded-fleet", "1", TaskSandboxConfig{
+		Namespace:              "eval-runner-sandbox",
+		Image:                  "kube-agents-eval:v1",
+		AuthTokenDigest:        digest,
+		SandboxTask:            true,
+		ServicePortalIntercept: true,
+		GKECluster:             gkeConfig,
+	})
+
+	podSpec := sandbox.Spec.PodTemplate.Spec
+	taskContainer := podSpec.Containers[0]
+
+	envMap := make(map[string]string, len(taskContainer.Env))
+	for _, envVar := range taskContainer.Env {
+		envMap[envVar.Name] = envVar.Value
+	}
+	wantEnv := map[string]string{
+		"KUBECONFIG":           GKEKubeconfigPath,
+		"GKE_CLUSTER_NAME":     "seeded-1",
+		"GKE_CLUSTER_LOCATION": "us-central1",
+		"GKE_CLUSTER_PROJECT":  "eval-fleet-1",
+		"GKE_CLUSTER_ENDPOINT": "https://gke-seeded-1.us-central1.gke.goog",
+	}
+	for key, wantValue := range wantEnv {
+		if got := envMap[key]; got != wantValue {
+			t.Errorf("task env %s = %q, want %q", key, got, wantValue)
+		}
+	}
+
+	var kubeconfigMount *corev1.VolumeMount
+	for index := range taskContainer.VolumeMounts {
+		if taskContainer.VolumeMounts[index].Name == GKEKubeconfigVolumeName {
+			kubeconfigMount = &taskContainer.VolumeMounts[index]
+		}
+	}
+	if kubeconfigMount == nil || kubeconfigMount.MountPath != GKEKubeconfigDirectory || !kubeconfigMount.ReadOnly {
+		t.Fatalf("expected read-only gke-kubeconfig mount at %q, got %+v", GKEKubeconfigDirectory, kubeconfigMount)
+	}
+
+	var kubeconfigVolume *corev1.Volume
+	for index := range podSpec.Volumes {
+		if podSpec.Volumes[index].Name == GKEKubeconfigVolumeName {
+			kubeconfigVolume = &podSpec.Volumes[index]
+		}
+	}
+	if kubeconfigVolume == nil || kubeconfigVolume.EmptyDir == nil {
+		t.Fatalf("expected EmptyDir volume %q, got %+v", GKEKubeconfigVolumeName, kubeconfigVolume)
+	}
+
+	if len(podSpec.InitContainers) != 1 || podSpec.InitContainers[0].Name != SandboxdInitContainerName {
+		t.Fatalf("expected kubeconfig writing folded into single %q initContainer, got %d initContainers", SandboxdInitContainerName, len(podSpec.InitContainers))
+	}
+	initContainer := &podSpec.InitContainers[0]
+	if !strings.Contains(initContainer.Command[2], GKEKubeconfigPath) {
+		t.Errorf("sandboxd-init command missing kubeconfig write to %q: %v", GKEKubeconfigPath, initContainer.Command)
+	}
+	var kubeconfigData string
+	for _, envVar := range initContainer.Env {
+		if envVar.Name == "KUBECONFIG_DATA" {
+			kubeconfigData = envVar.Value
+		}
+	}
+	if !strings.Contains(kubeconfigData, `server: "https://gke-seeded-1.us-central1.gke.goog"`) {
+		t.Errorf("kubeconfig missing server URL:\n%s", kubeconfigData)
+	}
+	if !strings.Contains(kubeconfigData, `certificate-authority: "/etc/service-portal/ca/tls.crt"`) {
+		t.Errorf("kubeconfig missing service-portal CA path:\n%s", kubeconfigData)
+	}
+	if !strings.Contains(kubeconfigData, `token: "service-portal-placeholder"`) {
+		t.Errorf("kubeconfig missing placeholder token:\n%s", kubeconfigData)
+	}
+	if !strings.Contains(kubeconfigData, `current-context: "seeded-1"`) {
+		t.Errorf("kubeconfig missing current-context:\n%s", kubeconfigData)
+	}
+}

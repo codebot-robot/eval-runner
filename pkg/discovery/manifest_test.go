@@ -510,6 +510,40 @@ func TestValidateManifest(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "sandbox and gke-cluster resources with image pass validation",
+			manifest: &v1alpha1.Manifest{
+				Tasks: []v1alpha1.ManifestTask{
+					{
+						ID:    "task-sandbox-gke-cluster",
+						Spec:  "test.py@eval",
+						Image: "eval-image:v1",
+						Resources: []v1alpha1.ManifestResource{
+							{Type: v1alpha1.ResourceTypeSandbox, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}},
+							{Type: v1alpha1.ResourceTypeGKECluster},
+						},
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "gke-cluster resource with limits fails validation",
+			manifest: &v1alpha1.Manifest{
+				Tasks: []v1alpha1.ManifestTask{
+					{
+						ID:    "task-sandbox-gke-cluster-limits",
+						Spec:  "test.py@eval",
+						Image: "eval-image:v1",
+						Resources: []v1alpha1.ManifestResource{
+							{Type: v1alpha1.ResourceTypeSandbox},
+							{Type: v1alpha1.ResourceTypeGKECluster, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+						},
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
 			name: "standalone kind-cluster resource passes validation without image",
 			manifest: &v1alpha1.Manifest{
 				Tasks: []v1alpha1.ManifestTask{
