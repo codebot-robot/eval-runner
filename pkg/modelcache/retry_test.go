@@ -544,6 +544,102 @@ func TestHTTPHandler_CrossSandboxPacingPreventsStampede(t *testing.T) {
 	})
 }
 
+func TestHTTPHandler_PacingPreservesStaggerWhenRetryAfterExceedsMaxBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		startTime := time.Now()
+		var mu sync.Mutex
+		attemptTimes := make([]time.Duration, 0, 5)
+		var firstSeen bool
+
+		transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
+			elapsed := time.Since(startTime)
+			mu.Lock()
+			attemptTimes = append(attemptTimes, elapsed)
+			isFirst := !firstSeen
+			firstSeen = true
+			mu.Unlock()
+			if isFirst {
+				return newJSONResponse(http.StatusTooManyRequests, `{"error":{"message":"quota exceeded"}}`, map[string]string{
+					"Retry-After": "60",
+				}), nil
+			}
+			return newJSONResponse(http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`, nil), nil
+		})
+
+		upstreamURL, _ := url.Parse("https://generativelanguage.googleapis.com")
+		handler := NewHTTPHandler(HTTPOptions{
+			Mode:        ModeOff,
+			UpstreamURL: upstreamURL,
+			Transport:   transport,
+			Retry: RetryOptions{
+				MaxRetries:       3,
+				InitialBackoff:   1 * time.Second,
+				MaxBackoff:       10 * time.Second,
+				MaxRetryDuration: 60 * time.Second,
+				PacingInterval:   200 * time.Millisecond,
+			},
+		})
+
+		sendRequest := func(runName string) int {
+			request := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(`{"prompt":"hi"}`))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set(HeaderRunName, runName)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			return recorder.Code
+		}
+
+		var waitGroup sync.WaitGroup
+		codes := make([]int, 4)
+
+		// Sandbox 1 triggers 429 with Retry-After: 60s (> MaxBackoff=10s) at t=0.
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			codes[0] = sendRequest("run-1")
+		}()
+
+		// Wait briefly so Sandbox 1 hits upstream and records the 10s capped cooldown,
+		// then send 3 concurrent sandboxes right at the start of the cooldown window.
+		time.Sleep(10 * time.Millisecond)
+		for i, runName := range []string{"run-2", "run-3", "run-4"} {
+			index := i + 1
+			waitGroup.Add(1)
+			go func() {
+				defer waitGroup.Done()
+				codes[index] = sendRequest(runName)
+			}()
+		}
+
+		waitGroup.Wait()
+
+		for i, code := range codes {
+			if code != http.StatusOK {
+				t.Fatalf("request %d status = %d, want 200", i, code)
+			}
+		}
+
+		mu.Lock()
+		recorded := slices.Clone(attemptTimes)
+		mu.Unlock()
+		slices.Sort(recorded)
+		if len(recorded) != 5 {
+			t.Fatalf("upstream calls = %d (%v), want 5 (1 initial 429 + 4 recovered)", len(recorded), recorded)
+		}
+		for i := 1; i < len(recorded); i++ {
+			if recorded[i] < 10*time.Second {
+				t.Errorf("call %d fired during capped cooldown at %v, want >= 10s", i, recorded[i])
+			}
+			if i > 1 {
+				gap := recorded[i] - recorded[i-1]
+				if gap < 200*time.Millisecond {
+					t.Errorf("gap between calls %d and %d = %v, want >= 200ms after capped cooldown (all=%v)", i-1, i, gap, recorded)
+				}
+			}
+		}
+	})
+}
+
 func TestHTTPHandler_RetryAcrossModesStreamingAndOversizedBody(t *testing.T) {
 	t.Run("ModeOff, ModeRecord, ModeReplay miss, and streaming POST all retry bounded 429", func(t *testing.T) {
 		modes := []struct {
@@ -675,12 +771,12 @@ func TestHTTPHandler_RetryAcrossModesStreamingAndOversizedBody(t *testing.T) {
 			})
 
 			oversizedBody := strings.Repeat("a", 64)
-			firstReq := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(oversizedBody))
-			firstRec := httptest.NewRecorder()
-			handler.ServeHTTP(firstRec, firstReq)
+			firstRequest := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(oversizedBody))
+			firstRecorder := httptest.NewRecorder()
+			handler.ServeHTTP(firstRecorder, firstRequest)
 
-			if firstRec.Code != http.StatusTooManyRequests {
-				t.Fatalf("first status = %d, want 429", firstRec.Code)
+			if firstRecorder.Code != http.StatusTooManyRequests {
+				t.Fatalf("first status = %d, want 429", firstRecorder.Code)
 			}
 			if calls != 1 {
 				t.Fatalf("oversized request calls = %d, want 1 (cannot replay truncated body)", calls)
@@ -688,11 +784,11 @@ func TestHTTPHandler_RetryAcrossModesStreamingAndOversizedBody(t *testing.T) {
 
 			// A subsequent small request to the same host should wait for the 3s cooldown recorded above.
 			beforeSecond := time.Now()
-			secondReq := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
-			secondRec := httptest.NewRecorder()
-			handler.ServeHTTP(secondRec, secondReq)
-			if secondRec.Code != http.StatusOK {
-				t.Fatalf("second status = %d, want 200", secondRec.Code)
+			secondRequest := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
+			secondRecorder := httptest.NewRecorder()
+			handler.ServeHTTP(secondRecorder, secondRequest)
+			if secondRecorder.Code != http.StatusOK {
+				t.Fatalf("second status = %d, want 200", secondRecorder.Code)
 			}
 			if waited := time.Since(beforeSecond); waited != 3*time.Second {
 				t.Errorf("second request pacing wait = %v, want 3s", waited)
@@ -800,8 +896,8 @@ func TestHTTPHandler_ContextCancellationStopsRetryAndPacing(t *testing.T) {
 			})
 
 			// Trigger a 10s shared host cooldown.
-			seedReq := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
-			handler.ServeHTTP(httptest.NewRecorder(), seedReq)
+			seedRequest := httptest.NewRequest(http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
+			handler.ServeHTTP(httptest.NewRecorder(), seedRequest)
 			if calls.Load() != 1 {
 				t.Fatalf("seed calls = %d, want 1", calls.Load())
 			}
@@ -810,15 +906,15 @@ func TestHTTPHandler_ContextCancellationStopsRetryAndPacing(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 			defer cancel()
 			start := time.Now()
-			waiterReq := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
-			waiterRec := httptest.NewRecorder()
-			handler.ServeHTTP(waiterRec, waiterReq)
+			waiterRequest := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/generate", strings.NewReader(`{}`))
+			waiterRecorder := httptest.NewRecorder()
+			handler.ServeHTTP(waiterRecorder, waiterRequest)
 
 			if elapsed := time.Since(start); elapsed != 150*time.Millisecond {
 				t.Errorf("elapsed = %v, want 150ms", elapsed)
 			}
-			if waiterRec.Code != http.StatusGatewayTimeout {
-				t.Errorf("status = %d, want 504 on deadline exceeded", waiterRec.Code)
+			if waiterRecorder.Code != http.StatusGatewayTimeout {
+				t.Errorf("status = %d, want 504 on deadline exceeded", waiterRecorder.Code)
 			}
 			if calls.Load() != 1 {
 				t.Errorf("upstream calls = %d, want 1 (canceled waiter must not hit upstream)", calls.Load())

@@ -124,10 +124,9 @@ func normalizeRetryOptions(options RetryOptions) retryConfig {
 }
 
 type hostRateLimitState struct {
-	cooldownUntil   time.Time
-	nextAllowedAt   time.Time
-	pacingInterval  time.Duration
-	consecutive429s int
+	cooldownUntil  time.Time
+	nextAllowedAt  time.Time
+	pacingInterval time.Duration
 }
 
 // hostPacer coordinates per-host rate-limit cooldown windows and anti-stampede
@@ -138,6 +137,7 @@ type hostPacer struct {
 	basePacingInterval time.Duration
 	maxPacingInterval  time.Duration
 	maxBackoff         time.Duration
+	maxRetryDuration   time.Duration
 	minPacingThreshold time.Duration
 }
 
@@ -151,6 +151,7 @@ func newHostPacer(config retryConfig) *hostPacer {
 		basePacingInterval: config.pacingInterval,
 		maxPacingInterval:  config.maxPacingInterval,
 		maxBackoff:         config.maxBackoff,
+		maxRetryDuration:   config.maxRetryDuration,
 		minPacingThreshold: minThreshold,
 	}
 }
@@ -177,7 +178,7 @@ func (pacer *hostPacer) acquire(host string, now time.Time) time.Duration {
 		releaseAt = state.nextAllowedAt
 	}
 
-	maxRelease := now.Add(pacer.maxBackoff)
+	maxRelease := now.Add(pacer.maxRetryDuration)
 	if releaseAt.After(maxRelease) {
 		releaseAt = maxRelease
 	}
@@ -209,10 +210,9 @@ func (pacer *hostPacer) recordRateLimit(host string, now time.Time, cooldownDura
 		pacer.hosts[host] = state
 	}
 
-	// Only escalate consecutive rate-limit tracking once the prior cooldown has
-	// elapsed so simultaneous in-flight 429s from one burst do not over-escalate.
+	// Only escalate pacing spacing once the prior cooldown has elapsed so
+	// simultaneous in-flight 429s from one burst do not over-escalate.
 	if !now.Before(state.cooldownUntil) {
-		state.consecutive429s++
 		if pacer.basePacingInterval > 0 {
 			if state.pacingInterval <= 0 {
 				state.pacingInterval = pacer.basePacingInterval
@@ -252,7 +252,6 @@ func (pacer *hostPacer) recordSuccess(host string, now time.Time) {
 		return
 	}
 
-	state.consecutive429s = 0
 	if state.pacingInterval > 0 {
 		state.pacingInterval /= 2
 		if state.pacingInterval < pacer.minPacingThreshold {
@@ -466,17 +465,19 @@ func drainAndClose(body io.ReadCloser, logger logr.Logger) {
 	}
 }
 
+func logUpstreamEvent(logger logr.Logger, message string, runName string, fields ...any) {
+	if runName != "" {
+		fields = append(fields, "runName", runName)
+	}
+	logger.Info(message, fields...)
+}
+
 func logPacingEvent(logger logr.Logger, host string, attempt int, waitDuration time.Duration, runName string) {
-	fields := make([]any, 0, 8)
-	fields = append(fields,
+	logUpstreamEvent(logger, "modelcache: pacing upstream request", runName,
 		"host", host,
 		"attempt", attempt,
 		"wait", waitDuration.String(),
 	)
-	if runName != "" {
-		fields = append(fields, "runName", runName)
-	}
-	logger.Info("modelcache: pacing upstream request", fields...)
 }
 
 func logRetryEvent(
@@ -489,8 +490,7 @@ func logRetryEvent(
 	source string,
 	runName string,
 ) {
-	fields := make([]any, 0, 14)
-	fields = append(fields,
+	logUpstreamEvent(logger, "modelcache: retrying upstream request", runName,
 		"host", host,
 		"statusCode", statusCode,
 		"attempt", attempt,
@@ -498,10 +498,6 @@ func logRetryEvent(
 		"backoff", backoffDuration.String(),
 		"source", source,
 	)
-	if runName != "" {
-		fields = append(fields, "runName", runName)
-	}
-	logger.Info("modelcache: retrying upstream request", fields...)
 }
 
 func logRetryExhaustedEvent(
@@ -512,15 +508,10 @@ func logRetryExhaustedEvent(
 	reason string,
 	runName string,
 ) {
-	fields := make([]any, 0, 10)
-	fields = append(fields,
+	logUpstreamEvent(logger, "modelcache: upstream retries exhausted", runName,
 		"host", host,
 		"statusCode", statusCode,
 		"attempts", attempts,
 		"reason", reason,
 	)
-	if runName != "" {
-		fields = append(fields, "runName", runName)
-	}
-	logger.Info("modelcache: upstream retries exhausted", fields...)
 }
