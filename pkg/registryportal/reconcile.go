@@ -55,8 +55,9 @@ func ReconcileRepoRegistry(
 	}
 
 	desiredDeployment := RenderDeployment(repoKey, effectiveNamespace)
-	actualDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var reconciledDeployment *appsv1.Deployment
+	if err := retry.OnError(retry.DefaultRetry, isConflictOrAlreadyExists, func() error {
+		actualDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
 		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualDeployment, func() error {
 			actualDeployment.Labels = mergeMaps(actualDeployment.Labels, desiredDeployment.Labels)
 			actualDeployment.Annotations = mergeMaps(actualDeployment.Annotations, desiredDeployment.Annotations)
@@ -66,8 +67,11 @@ func ReconcileRepoRegistry(
 			actualDeployment.Spec.Template = desiredDeployment.Spec.Template
 			return nil
 		})
-		if reconcileErr == nil && result != controllerutil.OperationResultNone {
-			logger.Info("reconciled per-repository registry Deployment", "namespace", effectiveNamespace, "name", serviceName, "operation", result)
+		if reconcileErr == nil {
+			reconciledDeployment = actualDeployment
+			if result != controllerutil.OperationResultNone {
+				logger.Info("reconciled per-repository registry Deployment", "namespace", effectiveNamespace, "name", serviceName, "operation", result)
+			}
 		}
 		return reconcileErr
 	}); err != nil {
@@ -75,8 +79,8 @@ func ReconcileRepoRegistry(
 	}
 
 	desiredService := RenderService(repoKey, effectiveNamespace)
-	actualService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
-	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	if err := retry.OnError(retry.DefaultRetry, isConflictOrAlreadyExists, func() error {
+		actualService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
 		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualService, func() error {
 			actualService.Labels = mergeMaps(actualService.Labels, desiredService.Labels)
 			actualService.Annotations = mergeMaps(actualService.Annotations, desiredService.Annotations)
@@ -92,7 +96,11 @@ func ReconcileRepoRegistry(
 		return false, fmt.Errorf("failed to reconcile registry Service %s: %w", key, err)
 	}
 
-	return isDeploymentReady(actualDeployment), nil
+	return isDeploymentReady(reconciledDeployment), nil
+}
+
+func isConflictOrAlreadyExists(err error) bool {
+	return apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err)
 }
 
 func isDeploymentReady(deployment *appsv1.Deployment) bool {

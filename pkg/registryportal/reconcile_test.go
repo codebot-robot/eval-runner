@@ -15,14 +15,20 @@
 package registryportal
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
@@ -105,5 +111,59 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	}
 	if service.ResourceVersion != serviceResourceVersion {
 		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceResourceVersion, service.ResourceVersion)
+	}
+}
+
+func TestReconcileRepoRegistry_RetriesAlreadyExistsRace(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme corev1: %v", err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme appsv1: %v", err)
+	}
+
+	const repoKey = "gke-labs_concurrent-repo"
+	const namespace = "eval-runner-service-portals"
+	serviceName := ServiceName(repoKey)
+
+	var deploymentRaceInjected atomic.Bool
+	var serviceRaceInjected atomic.Bool
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&appsv1.Deployment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.CreateOption) error {
+				switch object.(type) {
+				case *appsv1.Deployment:
+					if deploymentRaceInjected.CompareAndSwap(false, true) {
+						if err := underlyingClient.Create(ctx, RenderDeployment(repoKey, namespace)); err != nil {
+							return err
+						}
+						return apierrors.NewAlreadyExists(schema.GroupResource{Group: "apps", Resource: "deployments"}, serviceName)
+					}
+				case *corev1.Service:
+					if serviceRaceInjected.CompareAndSwap(false, true) {
+						if err := underlyingClient.Create(ctx, RenderService(repoKey, namespace)); err != nil {
+							return err
+						}
+						return apierrors.NewAlreadyExists(schema.GroupResource{Resource: "services"}, serviceName)
+					}
+				}
+				return underlyingClient.Create(ctx, object, options...)
+			},
+		}).
+		Build()
+
+	ready, err := ReconcileRepoRegistry(t.Context(), kubeClient, repoKey, namespace, logr.Discard())
+	if err != nil {
+		t.Fatalf("expected ReconcileRepoRegistry to recover from AlreadyExists race, got error: %v", err)
+	}
+	if ready {
+		t.Fatalf("expected ready=false on newly created Deployment")
+	}
+	if !deploymentRaceInjected.Load() || !serviceRaceInjected.Load() {
+		t.Fatalf("expected both Deployment and Service AlreadyExists races to be exercised")
 	}
 }
