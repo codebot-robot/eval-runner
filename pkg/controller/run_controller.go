@@ -275,9 +275,9 @@ type RunReconciler struct {
 	// Defaults to DefaultServicePortalBindTimeout (10s) if <= 0.
 	ServicePortalBindTimeout time.Duration
 
-	// RegistryProxyImage is the container image used for the per-repository registry policy proxy sidecar.
-	// Defaults to registryportal.DefaultProxyImage when empty.
-	RegistryProxyImage string
+	// RegistrySidecarImage is the container image used for the per-repository registry sidecar
+	// (defaults to the controller's own /eval-runner image).
+	RegistrySidecarImage string
 
 	// GCPProjectProvisioner provisions and deletes ephemeral per-task GCP projects.
 	// If nil, defaults to RESTGCPProjectProvisioner using GCPTokenSource or controller ADC/WIF credentials.
@@ -309,6 +309,9 @@ type RunReconciler struct {
 	ReadWrites *readwrites.Tracker
 
 	readWritesMutex sync.Mutex
+
+	readyRepoRegistriesMu sync.Mutex
+	readyRepoRegistries   map[repoRegistryCacheKey]struct{}
 
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
@@ -921,8 +924,13 @@ func (r *RunReconciler) lookupModelPrice(model string) (ModelPrice, v1alpha1.Cos
 // UpdateConfig updates the configuration on RunReconciler in a thread-safe manner.
 func (r *RunReconciler) UpdateConfig(cfg ClusterConfig) {
 	r.cfgMu.Lock()
-	defer r.cfgMu.Unlock()
+	registryConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
+		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace()
 	r.Config = cfg
+	r.cfgMu.Unlock()
+	if registryConfigChanged {
+		r.resetReadyRepoRegistries()
+	}
 }
 
 func (r *RunReconciler) sampleRunnerImage() string {
@@ -3528,6 +3536,17 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 
+	if taskNeedsRegistry(manifestTask) {
+		registryReady, err := r.ensureRepoRegistry(ctx, run)
+		if err != nil {
+			logger.Error(err, "Failed to ensure per-repository registry service portal", "task", taskID)
+			return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure per-repository registry: %v", err)}
+		}
+		if !registryReady {
+			return pendingTaskStartOutcome{waiting: true}
+		}
+	}
+
 	var gcpProject string
 	createdGCPProject := false
 	leasedGCPProject := false
@@ -3638,12 +3657,6 @@ func (r *RunReconciler) startPendingTask(
 		return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure server cert secret: %v", err)}
 	}
 
-	if err := r.ensureRepoRegistry(ctx, run); err != nil {
-		cleanupAcquiredResources()
-		logger.Error(err, "Failed to ensure per-repository registry service portal", "task", taskID)
-		return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure per-repository registry: %v", err)}
-	}
-
 	if manifestTask != nil && isSandboxTask(*manifestTask) && taskRequiresKindCluster(*manifestTask) && r.ServicePortalClient != nil {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			cleanupAcquiredResources()
@@ -3720,6 +3733,11 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 
+	var imageRegistry string
+	if taskNeedsRegistry(manifestTask) {
+		imageRegistry = servicePortalOptions.RegistryServicePortalHostForRun(run)
+	}
+
 	return discovery.BuildTaskSandbox(run, task.ID, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -3738,7 +3756,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHostForRun(run),
+		ImageRegistry:          imageRegistry,
 	})
 }
 

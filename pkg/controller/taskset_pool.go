@@ -598,6 +598,7 @@ func (r *RunReconciler) cleanupTaskSetAuthToken(
 
 func (r *RunReconciler) buildTaskSetSandbox(
 	run *v1alpha1.Run,
+	plan *taskSetPlan,
 	taskSet v1alpha1.ManifestTaskSet,
 	sandboxID string,
 	sandboxName string,
@@ -613,6 +614,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	r.cfgMu.RLock()
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
+
+	var imageRegistry string
+	if taskSetNeedsRegistry(plan, taskSet) {
+		imageRegistry = servicePortalOptions.RegistryServicePortalHostForRun(run)
+	}
 
 	return discovery.BuildTaskSetSandbox(run, taskSet.Name, sandboxID, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -630,7 +636,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.TaskSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHostForRun(run),
+		ImageRegistry:          imageRegistry,
 	})
 }
 
@@ -2473,6 +2479,21 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 		}
 		pool := runPools.getOrCreatePool(taskSetName)
 
+		if taskSetNeedsRegistry(plan, taskSet) {
+			registryReady, registryErr := r.ensureRepoRegistry(ctx, run)
+			if registryErr != nil {
+				logger.Error(registryErr, "Failed to ensure per-repository registry service portal for taskSet", "taskSet", taskSetName)
+				pool.consecutiveSetupFailures++
+				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to ensure per-repository registry: %v", registryErr), maxMessageBytes)
+				result.stateChanged = true
+				continue
+			}
+			if !registryReady {
+				result.waitingForPod = true
+				continue
+			}
+		}
+
 		for i := 0; i < count; i++ {
 			var gcpProject string
 			createdGCPProject := false
@@ -2608,15 +2629,6 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				result.stateChanged = true
 				break
 			}
-			if registryErr := r.ensureRepoRegistry(ctx, run); registryErr != nil {
-				cleanupAcquiredResources(sandboxName)
-				logger.Error(registryErr, "Failed to ensure per-repository registry service portal for taskSet", "taskSet", taskSetName, "sandbox", sandboxName)
-				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
-				pool.consecutiveSetupFailures++
-				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to ensure per-repository registry: %v", registryErr), maxMessageBytes)
-				result.stateChanged = true
-				break
-			}
 			if taskSetRequiresKindCluster(taskSet) && r.ServicePortalClient != nil {
 				if bootstrapErr := r.ensureKindBootstrapConfigMap(ctx); bootstrapErr != nil {
 					cleanupAcquiredResources(sandboxName)
@@ -2629,7 +2641,7 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				}
 			}
 
-			desiredSandbox := r.buildTaskSetSandbox(run, taskSet, sandboxID, sandboxName, authToken, gkeClusterConfigFromResourceName(gkeCluster, gkeClusterEndpoint))
+			desiredSandbox := r.buildTaskSetSandbox(run, plan, taskSet, sandboxID, sandboxName, authToken, gkeClusterConfigFromResourceName(gkeCluster, gkeClusterEndpoint))
 			createdAt := metav1.NewTime(r.now())
 			pool.sandboxes[sandboxID] = &warmSandbox{
 				sandboxID:          sandboxID,

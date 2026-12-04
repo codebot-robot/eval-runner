@@ -16,137 +16,169 @@ package controller
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/configkeys"
-	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
-	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
-	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
-func TestReconcileConfiguredRepoRegistries(t *testing.T) {
+func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 	scheme := setupScheme(t)
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-	cfg := ClusterConfig{
-		Repositories: []consumer.RepoConfig{
-			{
-				Name: "gke-labs/eval-runner",
-				Ref:  forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+	var servicePortalsGetCount atomic.Int32
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Run{}, &appsv1.Deployment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, kubeClient client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Namespace == "custom-portals" {
+					servicePortalsGetCount.Add(1)
+				}
+				return kubeClient.Get(ctx, key, obj, opts...)
 			},
-			{
-				Name: "gke-labs/kube-agents",
-				Ref:  forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"},
+		}).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:               kubeClient,
+		Scheme:               scheme,
+		SandboxNamespace:     "eval-runner-sandbox",
+		ArtifactSink:         artifacts.NewInMemorySink(),
+		RegistrySidecarImage: "example.com/eval-runner:v1",
+		Config: ClusterConfig{
+			MaxParallelTasks: 2,
+			ServicePortal: ServicePortalOptions{
+				RegistryServicePortalEnabled: true,
+				ServicePortalsNamespace:      "custom-portals",
 			},
 		},
-		ServicePortal: ServicePortalOptions{
-			RegistryServicePortalEnabled: false,
-			ServicePortalsNamespace:      "custom-portals",
+	}
+
+	// 1. A Run whose tasks do NOT use prebuild or kind-cluster must NOT allocate any registry PVC/Deployment.
+	plainRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "plain-run",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{consumer.LabelTargetRepo: "gke-labs_plain-repo"},
+		},
+		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/plain-repo.git", Commit: "1111111"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Tasks: []v1alpha1.TaskStatus{{ID: "docs", Phase: v1alpha1.TaskPhasePending}},
 		},
 	}
-
-	// Disabled: must create zero resources.
-	if err := ReconcileConfiguredRepoRegistries(t.Context(), kubeClient, cfg, "example.com/eval-runner:v1", logr.Discard()); err != nil {
-		t.Fatalf("disabled ReconcileConfiguredRepoRegistries failed: %v", err)
+	if err := kubeClient.Create(t.Context(), plainRun); err != nil {
+		t.Fatalf("create plainRun: %v", err)
 	}
-	var deployList appsv1.DeploymentList
-	if err := kubeClient.List(t.Context(), &deployList); err != nil {
-		t.Fatalf("list deployments: %v", err)
-	}
-	if len(deployList.Items) != 0 {
-		t.Fatalf("expected 0 deployments when disabled, got %d", len(deployList.Items))
-	}
-
-	// Enabled: creates separate PVC, Deployment, and Service per configured repository.
-	cfg.ServicePortal.RegistryServicePortalEnabled = true
-	if err := ReconcileConfiguredRepoRegistries(t.Context(), kubeClient, cfg, "example.com/eval-runner:v1", logr.Discard()); err != nil {
-		t.Fatalf("enabled ReconcileConfiguredRepoRegistries failed: %v", err)
-	}
-
-	for _, repo := range cfg.Repositories {
-		repoKey := registryportal.RepoKeyForRepoRef(repo.Ref)
-		key := types.NamespacedName{Namespace: "custom-portals", Name: registryportal.ServiceName(repoKey)}
-
-		var pvc corev1.PersistentVolumeClaim
-		if err := kubeClient.Get(t.Context(), key, &pvc); err != nil {
-			t.Errorf("expected PVC %s for %s: %v", key, repo.Name, err)
-		}
-		var deployment appsv1.Deployment
-		if err := kubeClient.Get(t.Context(), key, &deployment); err != nil {
-			t.Errorf("expected Deployment %s for %s: %v", key, repo.Name, err)
-		} else if gotImage := deployment.Spec.Template.Spec.Containers[1].Image; gotImage != "example.com/eval-runner:v1" {
-			t.Errorf("Deployment %s proxy image = %q, want example.com/eval-runner:v1", key, gotImage)
-		}
-		var service corev1.Service
-		if err := kubeClient.Get(t.Context(), key, &service); err != nil {
-			t.Errorf("expected Service %s for %s: %v", key, repo.Name, err)
-		}
-	}
-}
-
-func TestConfigReloader_TriggersRegistrySyncOnRepoAndRegistryChanges(t *testing.T) {
-	initialCfg, err := Resolve(&corev1.ConfigMap{
-		Data: map[string]string{
-			configkeys.ConfigMapKeyRegistryServicePortalEnabled: "true",
-			configkeys.ConfigMapKeyRepositories:                 "- name: gke-labs/eval-runner",
+	reconciler.SetCachedManifest(plainRun.Namespace, plainRun.Name, &v1alpha1.Manifest{
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "docs", Image: "runner:v1", Command: []string{"echo", "ok"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}},
 		},
-	}, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("Resolve initial config: %v", err)
+	})
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: plainRun.Namespace, Name: plainRun.Name}}); err != nil {
+		t.Fatalf("reconcile plainRun: %v", err)
+	}
+	var pvcs corev1.PersistentVolumeClaimList
+	if err := kubeClient.List(t.Context(), &pvcs, client.InNamespace("custom-portals")); err != nil {
+		t.Fatalf("list PVCs: %v", err)
+	}
+	if len(pvcs.Items) != 0 {
+		t.Fatalf("expected 0 PVCs for repo without prebuild or kind-cluster tasks, got %d", len(pvcs.Items))
 	}
 
-	syncCalls := 0
-	var lastSynced ClusterConfig
-	reloader := NewConfigReloader(ConfigReloaderOptions{
-		ResolveOptions: []options.ResolveOption{options.WithoutEnv()},
-		Logger:         logr.Discard(),
-		InitialConfig:  &initialCfg,
-		RegistrySyncFunc: func(_ context.Context, cfg ClusterConfig) error {
-			syncCalls++
-			lastSynced = cfg
-			return nil
+	// 2. A Run with a kind-cluster task lazily provisions the repo's registry, defers launch until ReadyReplicas >= 1,
+	//    and caches ready state in memory so subsequent calls make zero API-server Get calls.
+	kindRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "kind-run",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{consumer.LabelTargetRepo: "gke-labs_kube-agents"},
+		},
+		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "2222222"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Tasks: []v1alpha1.TaskStatus{{ID: "e2e", Phase: v1alpha1.TaskPhasePending}},
+		},
+	}
+	if err := kubeClient.Create(t.Context(), kindRun); err != nil {
+		t.Fatalf("create kindRun: %v", err)
+	}
+	reconciler.SetCachedManifest(kindRun.Namespace, kindRun.Name, &v1alpha1.Manifest{
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "e2e",
+				Image:     "runner:v1",
+				Command:   []string{"./e2e.sh"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}},
+			},
 		},
 	})
 
-	// Unrelated change must not trigger registry sync.
-	if err := reloader.ReloadWait(t.Context(), &corev1.ConfigMap{
-		Data: map[string]string{
-			configkeys.ConfigMapKeyRegistryServicePortalEnabled: "true",
-			configkeys.ConfigMapKeyRepositories:                 "- name: gke-labs/eval-runner",
-			configkeys.ConfigMapKeyMaxParallelTasks:             "8",
-		},
-	}); err != nil {
-		t.Fatalf("ReloadWait unrelated change: %v", err)
+	// Turn 1: Deployment created with 0 ReadyReplicas -> task stays Pending.
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}}); err != nil {
+		t.Fatalf("cold-start kindRun reconcile: %v", err)
 	}
-	if syncCalls != 0 {
-		t.Fatalf("expected 0 registry sync calls for unrelated change, got %d", syncCalls)
+	var updatedKindRun v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}, &updatedKindRun); err != nil {
+		t.Fatalf("get kindRun: %v", err)
+	}
+	if updatedKindRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
+		t.Fatalf("expected task to remain Pending while registry Deployment is unready, got %s", updatedKindRun.Status.Tasks[0].Phase)
 	}
 
-	// Adding a second repository triggers registry sync.
-	if err := reloader.ReloadWait(t.Context(), &corev1.ConfigMap{
-		Data: map[string]string{
-			configkeys.ConfigMapKeyRegistryServicePortalEnabled: "true",
-			configkeys.ConfigMapKeyRepositories: `- name: gke-labs/eval-runner
-- name: gke-labs/kube-agents`,
-			configkeys.ConfigMapKeyMaxParallelTasks: "8",
-		},
-	}); err != nil {
-		t.Fatalf("ReloadWait adding repo: %v", err)
+	// Mark Deployment ready.
+	registryKey := types.NamespacedName{Namespace: "custom-portals", Name: registryportal.ServiceName("gke-labs_kube-agents")}
+	var deployment appsv1.Deployment
+	if err := kubeClient.Get(t.Context(), registryKey, &deployment); err != nil {
+		t.Fatalf("get registry Deployment: %v", err)
 	}
-	if syncCalls != 1 {
-		t.Fatalf("expected 1 registry sync call after adding repo, got %d", syncCalls)
+	deployment.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), &deployment); err != nil {
+		t.Fatalf("update registry Deployment status: %v", err)
 	}
-	if len(lastSynced.Repositories) != 2 {
-		t.Fatalf("expected 2 repos in synced config, got %d", len(lastSynced.Repositories))
+
+	// Turn 2: Registry is ready -> task transitions to Running and readiness is cached.
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}}); err != nil {
+		t.Fatalf("ready kindRun reconcile: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}, &updatedKindRun); err != nil {
+		t.Fatalf("get kindRun after ready: %v", err)
+	}
+	if updatedKindRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
+		t.Fatalf("expected task Running after registry Deployment ready, got %s", updatedKindRun.Status.Tasks[0].Phase)
+	}
+
+	// Subsequent ensureRepoRegistry calls hit the in-memory cache with zero API-server Gets.
+	getsBeforeCachedCall := servicePortalsGetCount.Load()
+	ready, err := reconciler.ensureRepoRegistry(t.Context(), kindRun)
+	if err != nil || !ready {
+		t.Fatalf("cached ensureRepoRegistry = (%v, %v), want (true, nil)", ready, err)
+	}
+	if servicePortalsGetCount.Load() != getsBeforeCachedCall {
+		t.Errorf("expected 0 API-server Gets on cached ensureRepoRegistry, got %d", servicePortalsGetCount.Load()-getsBeforeCachedCall)
+	}
+
+	// Changing registry Service Portal config via UpdateConfig invalidates the cache.
+	updatedConfig := reconciler.Config
+	updatedConfig.ServicePortal.ServicePortalsNamespace = "other-portals"
+	reconciler.UpdateConfig(updatedConfig)
+	ready, err = reconciler.ensureRepoRegistry(t.Context(), kindRun)
+	if err != nil {
+		t.Fatalf("ensureRepoRegistry after namespace change failed: %v", err)
+	}
+	if ready {
+		t.Errorf("expected ready=false after namespace change invalidated cache")
 	}
 }
 

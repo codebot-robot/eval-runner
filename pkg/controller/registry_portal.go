@@ -16,80 +16,107 @@ package controller
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
-	"github.com/go-logr/logr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// ReconcileConfiguredRepoRegistries ensures that each configured repository in cfg
-// has its own isolated registry PVC, Deployment, and Service in the service portals
-// namespace when RegistryServicePortalEnabled is true.
-func ReconcileConfiguredRepoRegistries(
-	ctx context.Context,
-	kubeClient client.Client,
-	cfg ClusterConfig,
-	proxyImage string,
-	logger logr.Logger,
-) error {
-	if kubeClient == nil || !cfg.ServicePortal.RegistryServicePortalEnabled {
-		return nil
-	}
-	namespace := cfg.ServicePortal.EffectiveServicePortalsNamespace()
-	seen := make(map[string]struct{}, len(cfg.Repositories))
-	var errs []error
-	for _, repo := range cfg.Repositories {
-		repoKey := registryportal.RepoKeyForRepoRef(repo.Ref)
-		if repoKey == "" {
-			continue
-		}
-		if _, alreadyReconciled := seen[repoKey]; alreadyReconciled {
-			continue
-		}
-		seen[repoKey] = struct{}{}
-		if err := registryportal.ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, proxyImage, logger); err != nil {
-			errs = append(errs, fmt.Errorf("repo %q: %w", repo.Name, err))
-		}
-	}
-	return errors.Join(errs...)
+type repoRegistryCacheKey struct {
+	namespace    string
+	repoKey      string
+	sidecarImage string
 }
 
-func (r *RunReconciler) effectiveRegistryProxyImage() string {
-	if trimmed := strings.TrimSpace(r.RegistryProxyImage); trimmed != "" {
+func taskNeedsRegistry(manifestTask *v1alpha1.ManifestTask) bool {
+	if manifestTask == nil {
+		return false
+	}
+	return strings.TrimSpace(manifestTask.Prebuild) != "" || taskRequiresKindCluster(*manifestTask)
+}
+
+func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestTaskSet) bool {
+	if taskSetRequiresKindCluster(taskSet) {
+		return true
+	}
+	if plan == nil {
+		return false
+	}
+	for _, task := range plan.manifestTasksByID {
+		if task.TaskSet == taskSet.Name && strings.TrimSpace(task.Prebuild) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RunReconciler) effectiveRegistrySidecarImage() string {
+	if trimmed := strings.TrimSpace(r.RegistrySidecarImage); trimmed != "" {
 		return trimmed
 	}
-	return registryportal.DefaultProxyImage
+	return registryportal.DefaultSidecarImage
 }
 
-// ensureRepoRegistry idempotently ensures that run's target repository has its own
-// isolated OCI registry PVC, Deployment, and Service when RegistryServicePortalEnabled is true.
-func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Run) error {
+func (r *RunReconciler) resetReadyRepoRegistries() {
+	r.readyRepoRegistriesMu.Lock()
+	defer r.readyRepoRegistriesMu.Unlock()
+	r.readyRepoRegistries = nil
+}
+
+// ensureRepoRegistry lazily reconciles run's isolated OCI registry PVC, Deployment,
+// and Service when RegistryServicePortalEnabled is true, caching ready state in memory
+// by (namespace, repoKey, sidecarImage) to avoid repeated uncached API lookups per task.
+// Returns (false, nil) while a newly created or updating registry Deployment is not yet ready.
+func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Run) (bool, error) {
 	if r.Client == nil || run == nil {
-		return nil
+		return true, nil
 	}
 	r.cfgMu.RLock()
 	enabled := r.Config.ServicePortal.RegistryServicePortalEnabled
 	namespace := r.Config.ServicePortal.EffectiveServicePortalsNamespace()
 	r.cfgMu.RUnlock()
 	if !enabled {
-		return nil
+		return true, nil
 	}
 	repoKey := buildkitcache.RepoKey(run)
 	if repoKey == "" {
-		return nil
+		return true, nil
 	}
-	return registryportal.ReconcileRepoRegistry(
-		ctx,
-		r.Client,
-		repoKey,
-		namespace,
-		r.effectiveRegistryProxyImage(),
-		log.FromContext(ctx),
-	)
+	sidecarImage := r.effectiveRegistrySidecarImage()
+	cacheKey := repoRegistryCacheKey{
+		namespace:    namespace,
+		repoKey:      repoKey,
+		sidecarImage: sidecarImage,
+	}
+
+	r.readyRepoRegistriesMu.Lock()
+	_, cachedReady := r.readyRepoRegistries[cacheKey]
+	r.readyRepoRegistriesMu.Unlock()
+	if cachedReady {
+		return true, nil
+	}
+
+	logger := log.FromContext(ctx)
+	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, sidecarImage, logger)
+	if err != nil {
+		return false, err
+	}
+	if !ready {
+		logger.V(1).Info("waiting for per-repository registry Deployment to become ready",
+			"namespace", namespace,
+			"name", registryportal.ServiceName(repoKey),
+			"repoKey", repoKey,
+		)
+		return false, nil
+	}
+
+	r.readyRepoRegistriesMu.Lock()
+	if r.readyRepoRegistries == nil {
+		r.readyRepoRegistries = make(map[repoRegistryCacheKey]struct{})
+	}
+	r.readyRepoRegistries[cacheKey] = struct{}{}
+	r.readyRepoRegistriesMu.Unlock()
+	return true, nil
 }

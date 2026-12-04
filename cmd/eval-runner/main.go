@@ -41,6 +41,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
@@ -111,7 +112,6 @@ type startupOptions struct {
 	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
 	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
 	SampleRunnerImage      string `desc:"Container image used for sample execution sandboxes (derived from controller pod image if unset)"`
-	RegistryProxyImage     string `desc:"Container image used for per-repository registry policy proxy sidecars (defaults to controller pod image if unset)"`
 	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
 	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
 	ModelCacheBindAddress  string `desc:"Optional HTTP listen address for the model cache reverse proxy (empty = disabled)"`
@@ -127,7 +127,6 @@ func (runnerStartup *startupOptions) InitDefaults() {
 	runnerStartup.MaxStderrBytes = discovery.MaxStderrBytes
 	runnerStartup.MaxDiscoveryAttempts = controller.DefaultMaxDiscoveryAttempts
 	runnerStartup.SampleRunnerImage = ""
-	runnerStartup.RegistryProxyImage = ""
 	runnerStartup.LeaderElect = true
 	runnerStartup.ForgeDB = "/tmp/forge.db"
 	runnerStartup.ModelCacheBindAddress = ""
@@ -155,7 +154,6 @@ func (runnerStartup *startupOptions) NormalizeAndValidate() error {
 		runnerStartup.ForgeDB = strings.TrimSpace(runnerStartup.ForgeDB)
 	}
 	runnerStartup.SampleRunnerImage = strings.TrimSpace(runnerStartup.SampleRunnerImage)
-	runnerStartup.RegistryProxyImage = strings.TrimSpace(runnerStartup.RegistryProxyImage)
 	runnerStartup.ModelCacheBindAddress = strings.TrimSpace(runnerStartup.ModelCacheBindAddress)
 	return nil
 }
@@ -182,6 +180,10 @@ func resolveStartupOptions(resolveOptions ...options.ResolveOption) (startupOpti
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == registryportal.SidecarSubcommand {
+		runRegistryServicePortalSidecar(os.Args[2:])
+		return
+	}
 	var boundStartup startupOptions
 	var boundControllerOptions controller.Options
 	if err := bindRunnerFlags(flag.CommandLine, &boundStartup, &boundControllerOptions); err != nil {
@@ -234,7 +236,7 @@ func main() {
 	maxStderrBytes := resolvedStartup.MaxStderrBytes
 	maxDiscoveryAttempts := resolvedStartup.MaxDiscoveryAttempts
 	sampleRunnerImage := resolvedStartup.SampleRunnerImage
-	registryProxyImage := resolvedStartup.RegistryProxyImage
+	var registrySidecarImage string
 	leaderElect := resolvedStartup.LeaderElect
 	forgeDBPath := resolvedStartup.ForgeDB
 
@@ -254,7 +256,7 @@ func main() {
 
 	podName := os.Getenv("POD_NAME")
 	podNamespace := os.Getenv("POD_NAMESPACE")
-	if sampleRunnerImage == "" || (registryProxyImage == "" && podName != "" && podNamespace != "") {
+	if sampleRunnerImage == "" || (podName != "" && podNamespace != "") {
 		if podName == "" || podNamespace == "" {
 			setupLog.Error(fmt.Errorf("POD_NAME and POD_NAMESPACE environment variables are required when --sample-runner-image is unset"), "cannot derive sample-runner image from controller pod")
 			os.Exit(1)
@@ -288,16 +290,11 @@ func main() {
 			sampleRunnerImage = derivedImage
 			setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
 		}
-		if registryProxyImage == "" {
-			registryProxyImage = controllerImage
-			setupLog.Info("derived registry-proxy image from controller image", "image", registryProxyImage)
-		}
+		registrySidecarImage = controllerImage
+		setupLog.Info("derived registry service portal sidecar image from controller image", "image", registrySidecarImage)
 	}
 	if resolvedStartup.SampleRunnerImage != "" {
 		setupLog.Info("using configured sample-runner image override", "image", sampleRunnerImage)
-	}
-	if resolvedStartup.RegistryProxyImage != "" {
-		setupLog.Info("using configured registry-proxy image override", "image", registryProxyImage)
 	}
 
 	// Pre-requisite check: Fail fast if agent-sandbox CRD is missing
@@ -449,7 +446,7 @@ func main() {
 		ArtifactSink:         reloadableSink,
 		ControllerVersion:    version.String(),
 		ServicePortalClient:  servicePortalClient,
-		RegistryProxyImage:   registryProxyImage,
+		RegistrySidecarImage: registrySidecarImage,
 		InstanceID:           controller.NewProcessInstanceID(),
 	}
 
@@ -715,15 +712,6 @@ func main() {
 		setupLog.Error(err, "failed initial reconcile of sandbox egress network policies; continuing")
 	}
 
-	syncRepoRegistries := func(ctx context.Context, resolved controller.ClusterConfig) error {
-		return controller.ReconcileConfiguredRepoRegistries(ctx, mgr.GetClient(), resolved, registryProxyImage, setupLog)
-	}
-	registryCtx, registryCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer registryCancel()
-	if err := syncRepoRegistries(registryCtx, clusterConfig); err != nil {
-		setupLog.Error(err, "failed initial reconcile of per-repository registry service portals; continuing")
-	}
-
 	topUpRunner := controller.NewHeadTopUpRunner(controller.HeadTopUpRunnerOptions{
 		Client:    mgr.GetClient(),
 		Namespace: evalRunnerNamespace,
@@ -749,7 +737,6 @@ func main() {
 		TopUpRunner:              topUpRunner,
 		InitialConfig:            &clusterConfig,
 		FQDNSyncFunc:             egressController.SyncHosts,
-		RegistrySyncFunc:         syncRepoRegistries,
 		GitHubClient:             ghClient,
 	})
 
