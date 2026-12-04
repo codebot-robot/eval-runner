@@ -26,7 +26,7 @@ COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
-    go build -o /workspace/bin/ ./cmd/eval-runner ./cmd/eval-runner-ui ./cmd/eval-runner-webhook ./cmd/eval-runner-registry-proxy
+    go build -o /workspace/bin/ ./cmd/eval-runner ./cmd/eval-runner-ui ./cmd/eval-runner-webhook
 
 FROM gcr.io/distroless/static:nonroot
 WORKDIR /

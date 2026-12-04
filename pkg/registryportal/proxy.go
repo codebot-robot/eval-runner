@@ -15,10 +15,14 @@
 package registryportal
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -32,10 +36,13 @@ import (
 
 const (
 	manifestCheckTimeout = 10 * time.Second
+	maxManifestBytes     = 8 << 20
+	minCommitTagLength   = 7
 )
 
 var (
 	sha256DigestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	hexCommitPattern    = regexp.MustCompile(`^[a-fA-F0-9]{7,64}$`)
 
 	manifestAcceptHeaders = []string{
 		"application/vnd.oci.image.index.v1+json",
@@ -70,47 +77,7 @@ type ociErrorDetail struct {
 	Message string `json:"message"`
 }
 
-// keyedMutex serializes manifest tag existence checks + writes per (repository, tag)
-// so concurrent PR prebuild requests cannot race past the immutable-tag guard.
-type keyedMutex struct {
-	mu    sync.Mutex
-	locks map[string]*refCountedMutex
-}
-
-type refCountedMutex struct {
-	mu       sync.Mutex
-	refCount int
-}
-
-func newKeyedMutex() *keyedMutex {
-	return &keyedMutex{
-		locks: make(map[string]*refCountedMutex),
-	}
-}
-
-func (km *keyedMutex) lock(key string) func() {
-	km.mu.Lock()
-	entry, exists := km.locks[key]
-	if !exists {
-		entry = &refCountedMutex{}
-		km.locks[key] = entry
-	}
-	entry.refCount++
-	km.mu.Unlock()
-
-	entry.mu.Lock()
-	return func() {
-		entry.mu.Unlock()
-		km.mu.Lock()
-		entry.refCount--
-		if entry.refCount == 0 {
-			delete(km.locks, key)
-		}
-		km.mu.Unlock()
-	}
-}
-
-// NewHandler constructs an HTTP reverse-proxy handler enforcing mode against upstream.
+// NewHandler constructs an HTTP handler enforcing mode against upstream.
 func NewHandler(upstream *url.URL, mode AccessMode) (http.Handler, error) {
 	if upstream == nil || strings.TrimSpace(upstream.Scheme) == "" || strings.TrimSpace(upstream.Host) == "" {
 		return nil, errors.New("upstream URL with scheme and host is required")
@@ -122,45 +89,44 @@ func NewHandler(upstream *url.URL, mode AccessMode) (http.Handler, error) {
 	}
 
 	upstreamCopy := *upstream
-	reverseProxy := &httputil.ReverseProxy{
-		Rewrite: func(proxyRequest *httputil.ProxyRequest) {
-			proxyRequest.SetURL(&upstreamCopy)
-			proxyRequest.Out.Host = proxyRequest.In.Host
+	forwarder := &httputil.ReverseProxy{
+		Rewrite: func(forwardRequest *httputil.ProxyRequest) {
+			forwardRequest.SetURL(&upstreamCopy)
+			forwardRequest.Out.Host = forwardRequest.In.Host
 		},
 		FlushInterval: -1,
 	}
 
-	return &policyProxy{
-		upstream:     &upstreamCopy,
-		mode:         mode,
-		reverseProxy: reverseProxy,
+	return &policyHandler{
+		upstream:  &upstreamCopy,
+		mode:      mode,
+		forwarder: forwarder,
 		checkClient: &http.Client{
 			Timeout: manifestCheckTimeout,
 		},
-		tagLocks: newKeyedMutex(),
 	}, nil
 }
 
-type policyProxy struct {
-	upstream     *url.URL
-	mode         AccessMode
-	reverseProxy *httputil.ReverseProxy
-	checkClient  *http.Client
-	tagLocks     *keyedMutex
+type policyHandler struct {
+	upstream           *url.URL
+	mode               AccessMode
+	forwarder          *httputil.ReverseProxy
+	checkClient        *http.Client
+	manifestCheckMutex sync.Mutex
 }
 
-func (proxy *policyProxy) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
-	if proxy.mode == AccessModeReadWrite {
-		proxy.reverseProxy.ServeHTTP(responseWriter, request)
+func (handler *policyHandler) ServeHTTP(responseWriter http.ResponseWriter, request *http.Request) {
+	if handler.mode == AccessModeReadWrite {
+		handler.forwarder.ServeHTTP(responseWriter, request)
 		return
 	}
 
 	if request.Method == http.MethodGet || request.Method == http.MethodHead {
-		proxy.reverseProxy.ServeHTTP(responseWriter, request)
+		handler.forwarder.ServeHTTP(responseWriter, request)
 		return
 	}
 
-	if proxy.mode == AccessModeReadOnly {
+	if handler.mode == AccessModeReadOnly {
 		writeOCIDeniedError(responseWriter, http.StatusForbidden, "DENIED", "registry endpoint is read-only")
 		return
 	}
@@ -188,7 +154,7 @@ func (proxy *policyProxy) ServeHTTP(responseWriter http.ResponseWriter, request 
 			writeOCIDeniedError(responseWriter, http.StatusForbidden, "DENIED", "method not permitted for blob upload on pull request candidate runs")
 			return
 		}
-		proxy.reverseProxy.ServeHTTP(responseWriter, request)
+		handler.forwarder.ServeHTTP(responseWriter, request)
 		return
 
 	case ociEndpointManifest:
@@ -199,24 +165,36 @@ func (proxy *policyProxy) ServeHTTP(responseWriter http.ResponseWriter, request 
 		// Content-addressed manifests (sha256:...) are verified by registry:2 against their digest
 		// and cannot mutate any existing content or tag.
 		if isSHA256Digest(target.reference) {
-			proxy.reverseProxy.ServeHTTP(responseWriter, request)
+			handler.forwarder.ServeHTTP(responseWriter, request)
 			return
 		}
 
-		unlock := proxy.tagLocks.lock(strings.ToLower(target.repository) + ":" + target.reference)
-		defer unlock()
+		manifestBody, readErr := readBoundedManifestBody(request)
+		if readErr != nil {
+			writeOCIDeniedError(responseWriter, http.StatusRequestEntityTooLarge, "SIZE_INVALID", readErr.Error())
+			return
+		}
+		digestBytes := sha256.Sum256(manifestBody)
+		incomingDigest := "sha256:" + hex.EncodeToString(digestBytes[:])
+		commitScopedRetry := isCommitScopedTag(target.reference, request.Header.Get(CommitHeader))
 
-		exists, checkErr := proxy.manifestTagExists(request.Context(), target.repository, target.reference)
+		handler.manifestCheckMutex.Lock()
+		defer handler.manifestCheckMutex.Unlock()
+
+		exists, existingDigest, checkErr := handler.inspectExistingManifestTag(request.Context(), target.repository, target.reference)
 		if checkErr != nil {
 			writeOCIDeniedError(responseWriter, http.StatusBadGateway, "UNAVAILABLE", "failed to verify existing manifest tag before write")
 			return
 		}
 		if exists {
-			writeOCIDeniedError(responseWriter, http.StatusForbidden, "DENIED", "cannot overwrite existing tag for pull request candidate runs")
-			return
+			sameDigest := existingDigest != "" && strings.EqualFold(existingDigest, incomingDigest)
+			if !sameDigest && !commitScopedRetry {
+				writeOCIDeniedError(responseWriter, http.StatusForbidden, "DENIED", "cannot overwrite existing tag for pull request candidate runs")
+				return
+			}
 		}
 
-		proxy.reverseProxy.ServeHTTP(responseWriter, request)
+		handler.forwarder.ServeHTTP(responseWriter, request)
 		return
 
 	default:
@@ -224,34 +202,79 @@ func (proxy *policyProxy) ServeHTTP(responseWriter http.ResponseWriter, request 
 	}
 }
 
-func (proxy *policyProxy) manifestTagExists(ctx context.Context, repository string, reference string) (bool, error) {
-	checkURL := *proxy.upstream
+func readBoundedManifestBody(request *http.Request) ([]byte, error) {
+	if request.Body == nil {
+		return nil, nil
+	}
+	bodyBytes, err := io.ReadAll(io.LimitReader(request.Body, maxManifestBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read manifest body: %w", err)
+	}
+	if len(bodyBytes) > maxManifestBytes {
+		return nil, fmt.Errorf("manifest body exceeds maximum allowed size of %d bytes", maxManifestBytes)
+	}
+	request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+	request.ContentLength = int64(len(bodyBytes))
+	return bodyBytes, nil
+}
+
+func (handler *policyHandler) inspectExistingManifestTag(ctx context.Context, repository string, reference string) (bool, string, error) {
+	checkURL := *handler.upstream
 	checkURL.Path = fmt.Sprintf("/v2/%s/manifests/%s", repository, reference)
 	checkURL.RawPath = ""
 	checkURL.RawQuery = ""
 
 	headRequest, err := http.NewRequestWithContext(ctx, http.MethodHead, checkURL.String(), nil)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	for _, mediaType := range manifestAcceptHeaders {
 		headRequest.Header.Add("Accept", mediaType)
 	}
 
-	response, err := proxy.checkClient.Do(headRequest)
+	response, err := handler.checkClient.Do(headRequest)
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	closeErr := response.Body.Close()
 
 	switch response.StatusCode {
 	case http.StatusOK:
-		return true, closeErr
+		return true, strings.TrimSpace(response.Header.Get("Docker-Content-Digest")), closeErr
 	case http.StatusNotFound:
-		return false, closeErr
+		return false, "", closeErr
 	default:
-		return false, fmt.Errorf("unexpected status %d from upstream manifest HEAD check", response.StatusCode)
+		return false, "", fmt.Errorf("unexpected status %d from upstream manifest HEAD check", response.StatusCode)
 	}
+}
+
+// isCommitScopedTag reports whether tag is scoped to the Service-Portal-injected PR commit SHA,
+// enabling idempotent PR prebuild retries even when non-deterministic build timestamps produce
+// a new manifest digest, while still denying overwrites of latest, branch, or baseline tags.
+func isCommitScopedTag(tag string, commit string) bool {
+	trimmedCommit := strings.ToLower(strings.TrimSpace(commit))
+	if !hexCommitPattern.MatchString(trimmedCommit) {
+		return false
+	}
+	normalizedTag := strings.ToLower(strings.TrimSpace(tag))
+	if normalizedTag == "" {
+		return false
+	}
+	if normalizedTag == trimmedCommit {
+		return true
+	}
+	if len(normalizedTag) >= minCommitTagLength && strings.HasPrefix(trimmedCommit, normalizedTag) {
+		return true
+	}
+	shortCommit := trimmedCommit[:minCommitTagLength]
+	for _, token := range strings.FieldsFunc(normalizedTag, func(character rune) bool {
+		return character == '-' || character == '_' || character == '.'
+	}) {
+		if len(token) >= minCommitTagLength && (token == shortCommit || strings.HasPrefix(trimmedCommit, token)) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseOCIV2WriteTarget(request *http.Request) (ociWriteTarget, error) {
@@ -263,7 +286,7 @@ func parseOCIV2WriteTarget(request *http.Request) (ociWriteTarget, error) {
 	lowerEscapedPath := strings.ToLower(rawEscapedPath)
 	if strings.Contains(lowerEscapedPath, "%2f") ||
 		strings.Contains(lowerEscapedPath, "%5c") ||
-		strings.Contains(rawEscapedPath, `\`) ||
+		strings.ContainsRune(rawEscapedPath, '\\') ||
 		strings.Contains(rawEscapedPath, "//") {
 		return ociWriteTarget{}, errors.New("malformed registry path is not permitted")
 	}
@@ -288,9 +311,9 @@ func parseOCIV2WriteTarget(request *http.Request) (ociWriteTarget, error) {
 		return ociWriteTarget{}, errors.New("missing OCI repository path")
 	}
 
-	if manifestIdx := strings.LastIndex(remainder, "/manifests/"); manifestIdx > 0 {
-		repository := remainder[:manifestIdx]
-		reference := remainder[manifestIdx+len("/manifests/"):]
+	if manifestIndex := strings.LastIndex(remainder, "/manifests/"); manifestIndex > 0 {
+		repository := remainder[:manifestIndex]
+		reference := remainder[manifestIndex+len("/manifests/"):]
 		if reference == "" || strings.Contains(reference, "/") {
 			return ociWriteTarget{}, errors.New("invalid OCI manifest reference")
 		}
@@ -321,9 +344,9 @@ func parseOCIV2WriteTarget(request *http.Request) (ociWriteTarget, error) {
 			repository: repository,
 		}, nil
 	}
-	if uploadIdx := strings.LastIndex(remainder, "/blobs/uploads/"); uploadIdx > 0 {
-		repository := remainder[:uploadIdx]
-		uploadID := remainder[uploadIdx+len("/blobs/uploads/"):]
+	if uploadIndex := strings.LastIndex(remainder, "/blobs/uploads/"); uploadIndex > 0 {
+		repository := remainder[:uploadIndex]
+		uploadID := remainder[uploadIndex+len("/blobs/uploads/"):]
 		if uploadID == "" || strings.Contains(uploadID, "/") {
 			return ociWriteTarget{}, errors.New("invalid OCI blob upload session path")
 		}

@@ -74,13 +74,13 @@ func RenderPVC(repoKey string, namespace string) *corev1.PersistentVolumeClaim {
 }
 
 // RenderDeployment builds the desired Deployment for a repository's dedicated OCI registry
-// and policy-enforcing reverse proxy sidecar.
-func RenderDeployment(repoKey string, namespace string, proxyImage string) *appsv1.Deployment {
+// and access-policy sidecar.
+func RenderDeployment(repoKey string, namespace string, sidecarImage string) *appsv1.Deployment {
 	serviceName := ServiceName(repoKey)
 	effectiveNamespace := EffectiveNamespace(namespace)
-	effectiveProxyImage := strings.TrimSpace(proxyImage)
-	if effectiveProxyImage == "" {
-		effectiveProxyImage = DefaultProxyImage
+	effectiveSidecarImage := strings.TrimSpace(sidecarImage)
+	if effectiveSidecarImage == "" {
+		effectiveSidecarImage = DefaultSidecarImage
 	}
 
 	labels := resourceLabels(repoKey, serviceName)
@@ -199,15 +199,15 @@ func RenderDeployment(repoKey string, namespace string, proxyImage string) *apps
 							},
 						},
 						{
-							Name:            "registry-proxy",
-							Image:           effectiveProxyImage,
+							Name:            SidecarSubcommand,
+							Image:           effectiveSidecarImage,
 							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"/eval-runner-registry-proxy"},
+							Command:         []string{"/eval-runner", SidecarSubcommand},
 							Args: []string{
 								fmt.Sprintf("--upstream=http://127.0.0.1:%d", UpstreamRegistryPort),
-								fmt.Sprintf("--readwrite-addr=:%d", PortReadWrite),
-								fmt.Sprintf("--readonly-addr=:%d", PortReadOnly),
-								fmt.Sprintf("--pr-prebuild-addr=:%d", PortPullRequestPrebuild),
+								fmt.Sprintf("--read-write-address=:%d", PortReadWrite),
+								fmt.Sprintf("--read-only-address=:%d", PortReadOnly),
+								fmt.Sprintf("--pull-request-prebuild-address=:%d", PortPullRequestPrebuild),
 							},
 							Ports: []corev1.ContainerPort{
 								{
@@ -284,7 +284,7 @@ func RenderDeployment(repoKey string, namespace string, proxyImage string) *apps
 }
 
 // RenderService builds the desired ClusterIP Service exposing the read-write,
-// strict read-only, and PR-prebuild proxy ports for a repository's dedicated OCI registry.
+// strict read-only, and PR-prebuild endpoints for a repository's dedicated OCI registry.
 func RenderService(repoKey string, namespace string) *corev1.Service {
 	serviceName := ServiceName(repoKey)
 	effectiveNamespace := EffectiveNamespace(namespace)

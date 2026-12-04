@@ -28,20 +28,28 @@ import (
 
 const (
 	// DefaultNamespace is the default Kubernetes namespace where per-repository
-	// registry service portal instances run.
+	// registry Service Portal instances run.
 	DefaultNamespace = "eval-runner-service-portals"
 
-	// PortReadWrite is the full read-write registry proxy port used by baseline,
+	// SidecarSubcommand is the /eval-runner subcommand that serves the per-repository
+	// registry access-policy sidecar.
+	SidecarSubcommand = "registry-service-portal"
+
+	// CommitHeader is the Service-Portal-injected HTTP header carrying the pull request
+	// Run commit SHA for idempotent commit-scoped prebuild retries.
+	CommitHeader = "X-Eval-Runner-Commit"
+
+	// PortReadWrite is the full read-write registry endpoint port used by baseline,
 	// branch, and manual Runs.
 	PortReadWrite int32 = 5000
 
-	// PortReadOnly is the strict GET/HEAD-only registry proxy port used by pull
+	// PortReadOnly is the strict GET/HEAD-only registry endpoint port used by pull
 	// request candidate task and taskSet sandboxes.
 	PortReadOnly int32 = 5001
 
-	// PortPullRequestPrebuild is the pull request prebuild registry proxy port
+	// PortPullRequestPrebuild is the pull request prebuild registry endpoint port
 	// that enforces read-only BuildKit cache access, denies DELETE, and prevents
-	// overwriting existing baseline tags while allowing new PR commit image pushes.
+	// overwriting baseline tags while allowing idempotent PR commit image pushes.
 	PortPullRequestPrebuild int32 = 5002
 
 	// UpstreamRegistryPort is the loopback-only port where registry:2 listens
@@ -51,9 +59,9 @@ const (
 	// DefaultRegistryImage is the OCI distribution image backing each per-repository registry.
 	DefaultRegistryImage = "registry:2"
 
-	// DefaultProxyImage is the fallback image reference for the registry policy proxy sidecar
-	// when no explicit image is supplied by the controller.
-	DefaultProxyImage = "eval-runner"
+	// DefaultSidecarImage is the fallback container image for the registry sidecar
+	// when no controller image is discovered.
+	DefaultSidecarImage = "eval-runner"
 
 	// DefaultStorageSize is the default PVC storage request for each per-repository registry.
 	DefaultStorageSize = "50Gi"
@@ -91,8 +99,8 @@ const (
 	AccessModeReadOnly AccessMode = "read-only"
 
 	// AccessModePullRequestPrebuild permits GET/HEAD, blocks writes to buildkit-cache/*,
-	// blocks all DELETE operations, and blocks overwriting existing manifest tags while
-	// allowing brand-new PR commit image tags to be pushed.
+	// blocks all DELETE operations, and blocks overwriting baseline tags while allowing
+	// brand-new tags, identical-digest retries, and PR commit-scoped tag retries.
 	AccessModePullRequestPrebuild AccessMode = "pr-prebuild"
 )
 

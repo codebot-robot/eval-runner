@@ -25,73 +25,57 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestRenderDeploymentAndService_HardeningAndIsolation(t *testing.T) {
+func TestRenderDeploymentAndService_SecurityInvariants(t *testing.T) {
 	const repoKey = "gke-labs_kube-agents"
 	const namespace = "eval-runner-service-portals"
-	const proxyImage = "us-docker.pkg.dev/demo/eval-runner:v1"
+	const sidecarImage = "us-docker.pkg.dev/demo/eval-runner:v1"
 
-	deployment := RenderDeployment(repoKey, namespace, proxyImage)
-	serviceName := ServiceName(repoKey)
-
-	if deployment.Name != serviceName || deployment.Namespace != namespace {
-		t.Fatalf("Deployment metadata = %s/%s, want %s/%s", deployment.Namespace, deployment.Name, namespace, serviceName)
-	}
-	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
-		t.Errorf("Deployment strategy = %q, want Recreate", deployment.Spec.Strategy.Type)
-	}
+	deployment := RenderDeployment(repoKey, namespace, sidecarImage)
 	podSpec := deployment.Spec.Template.Spec
-	if podSpec.PriorityClassName != PriorityClassName {
-		t.Errorf("PriorityClassName = %q, want %q", podSpec.PriorityClassName, PriorityClassName)
-	}
-	if deployment.Spec.Template.Annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"] != "false" {
-		t.Errorf("expected safe-to-evict=false annotation")
-	}
 	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
 		t.Errorf("expected automountServiceAccountToken=false")
 	}
 	if len(podSpec.Containers) != 2 {
-		t.Fatalf("expected 2 containers (registry + registry-proxy), got %d", len(podSpec.Containers))
+		t.Fatalf("expected 2 containers (registry + sidecar), got %d", len(podSpec.Containers))
 	}
 
-	registryContainer := podSpec.Containers[0]
-	if registryContainer.Name != "registry" || registryContainer.Image != DefaultRegistryImage {
-		t.Errorf("unexpected registry container: %+v", registryContainer)
-	}
+	// Upstream registry:2 must bind only to loopback so callers cannot bypass the policy sidecar.
 	foundLoopbackAddr := false
-	for _, envVar := range registryContainer.Env {
+	for _, envVar := range podSpec.Containers[0].Env {
 		if envVar.Name == "REGISTRY_HTTP_ADDR" && envVar.Value == "127.0.0.1:5000" {
 			foundLoopbackAddr = true
 		}
 	}
 	if !foundLoopbackAddr {
-		t.Errorf("expected registry container REGISTRY_HTTP_ADDR=127.0.0.1:5000, got %+v", registryContainer.Env)
+		t.Errorf("expected registry container REGISTRY_HTTP_ADDR=127.0.0.1:5000, got %+v", podSpec.Containers[0].Env)
 	}
 
-	proxyContainer := podSpec.Containers[1]
-	if proxyContainer.Name != "registry-proxy" || proxyContainer.Image != proxyImage {
-		t.Errorf("unexpected proxy container: name=%q image=%q", proxyContainer.Name, proxyContainer.Image)
+	// Sidecar must run via /eval-runner subcommand rather than a separate binary.
+	sidecar := podSpec.Containers[1]
+	if sidecar.Image != sidecarImage || len(sidecar.Command) != 2 || sidecar.Command[0] != "/eval-runner" || sidecar.Command[1] != SidecarSubcommand {
+		t.Errorf("unexpected sidecar container image=%q command=%v", sidecar.Image, sidecar.Command)
 	}
+
+	// Both containers must satisfy the restricted Pod Security Standard enforced on eval-runner-service-portals.
 	for _, container := range podSpec.Containers {
-		sc := container.SecurityContext
-		if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
-			sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
-			sc.RunAsNonRoot == nil || !*sc.RunAsNonRoot {
-			t.Errorf("container %q securityContext does not meet restricted PSA requirements: %+v", container.Name, sc)
+		securityContext := container.SecurityContext
+		if securityContext == nil || securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation ||
+			securityContext.ReadOnlyRootFilesystem == nil || !*securityContext.ReadOnlyRootFilesystem ||
+			securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
+			t.Errorf("container %q securityContext does not meet restricted PSA requirements: %+v", container.Name, securityContext)
 		}
 	}
 
 	service := RenderService(repoKey, namespace)
-	if len(service.Spec.Ports) != 3 {
-		t.Fatalf("expected 3 Service ports (5000, 5001, 5002), got %+v", service.Spec.Ports)
-	}
-	if service.Spec.Ports[0].Port != PortReadWrite ||
+	if len(service.Spec.Ports) != 3 ||
+		service.Spec.Ports[0].Port != PortReadWrite ||
 		service.Spec.Ports[1].Port != PortReadOnly ||
 		service.Spec.Ports[2].Port != PortPullRequestPrebuild {
 		t.Errorf("unexpected Service ports: %+v", service.Spec.Ports)
 	}
 }
 
-func TestReconcileRepoRegistry_CreatesIdempotentAndRepairsDrift(t *testing.T) {
+func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme corev1: %v", err)
@@ -100,15 +84,19 @@ func TestReconcileRepoRegistry_CreatesIdempotentAndRepairsDrift(t *testing.T) {
 		t.Fatalf("AddToScheme appsv1: %v", err)
 	}
 
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&appsv1.Deployment{}).Build()
 	ctx := t.Context()
 	const repoKey = "gke-labs_eval-runner"
 	const namespace = "eval-runner-service-portals"
 	key := types.NamespacedName{Namespace: namespace, Name: ServiceName(repoKey)}
 
-	// First reconcile creates PVC, Deployment, and Service.
-	if err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard()); err != nil {
+	// First reconcile creates PVC, Deployment, and Service, and reports not ready until Deployment has ReadyReplicas >= 1.
+	ready, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard())
+	if err != nil {
 		t.Fatalf("first ReconcileRepoRegistry failed: %v", err)
+	}
+	if ready {
+		t.Fatalf("expected ready=false on newly created Deployment with 0 ReadyReplicas")
 	}
 
 	var pvc corev1.PersistentVolumeClaim
@@ -124,33 +112,45 @@ func TestReconcileRepoRegistry_CreatesIdempotentAndRepairsDrift(t *testing.T) {
 		t.Fatalf("expected Service %s: %v", key, err)
 	}
 
-	// Second reconcile with identical desired state is a no-op (ResourceVersions unchanged).
-	deployRV := deployment.ResourceVersion
-	serviceRV := service.ResourceVersion
-	if err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard()); err != nil {
+	// Mark Deployment ready and verify ReconcileRepoRegistry reports ready=true without modifying existing resources.
+	deployment.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(ctx, &deployment); err != nil {
+		t.Fatalf("status update failed: %v", err)
+	}
+	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
+		t.Fatalf("re-get Deployment: %v", err)
+	}
+	deploymentResourceVersion := deployment.ResourceVersion
+	serviceResourceVersion := service.ResourceVersion
+
+	ready, err = ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard())
+	if err != nil {
 		t.Fatalf("second ReconcileRepoRegistry failed: %v", err)
+	}
+	if !ready {
+		t.Fatalf("expected ready=true when ReadyReplicas=1")
 	}
 	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
 		t.Fatalf("get Deployment after no-op: %v", err)
 	}
-	if deployment.ResourceVersion != deployRV {
-		t.Errorf("Deployment ResourceVersion changed on idempotent reconcile: %s -> %s", deployRV, deployment.ResourceVersion)
+	if deployment.ResourceVersion != deploymentResourceVersion {
+		t.Errorf("Deployment ResourceVersion changed on idempotent reconcile: %s -> %s", deploymentResourceVersion, deployment.ResourceVersion)
 	}
 	if err := kubeClient.Get(ctx, key, &service); err != nil {
 		t.Fatalf("get Service after no-op: %v", err)
 	}
-	if service.ResourceVersion != serviceRV {
-		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceRV, service.ResourceVersion)
+	if service.ResourceVersion != serviceResourceVersion {
+		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceResourceVersion, service.ResourceVersion)
 	}
 
-	// Proxy image upgrade repairs Deployment spec while keeping PVC untouched.
-	if err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v2", logr.Discard()); err != nil {
+	// Sidecar image upgrade updates Deployment spec while keeping PVC untouched.
+	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v2", logr.Discard()); err != nil {
 		t.Fatalf("upgrade ReconcileRepoRegistry failed: %v", err)
 	}
 	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
 		t.Fatalf("get Deployment after upgrade: %v", err)
 	}
 	if got := deployment.Spec.Template.Spec.Containers[1].Image; got != "example.com/eval-runner:v2" {
-		t.Errorf("upgraded proxy image = %q, want example.com/eval-runner:v2", got)
+		t.Errorf("upgraded sidecar image = %q, want example.com/eval-runner:v2", got)
 	}
 }

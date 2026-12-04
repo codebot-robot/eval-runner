@@ -18,48 +18,100 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"reflect"
 
 	"github.com/go-logr/logr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 // ReconcileRepoRegistry idempotently ensures that the PVC, Deployment, and Service
 // for repoKey's isolated OCI registry exist and match the desired configuration in namespace.
+// It returns ready=true only when the reconciled Deployment has at least one ready replica.
 func ReconcileRepoRegistry(
 	ctx context.Context,
 	kubeClient client.Client,
 	repoKey string,
 	namespace string,
-	proxyImage string,
+	sidecarImage string,
 	logger logr.Logger,
-) error {
+) (bool, error) {
 	if kubeClient == nil {
-		return nil
+		return true, nil
 	}
 	serviceName := ServiceName(repoKey)
 	if serviceName == "" {
-		return fmt.Errorf("cannot reconcile registry service portal: empty repository key")
+		return false, fmt.Errorf("cannot reconcile registry service portal: empty repository key")
 	}
 	effectiveNamespace := EffectiveNamespace(namespace)
 	key := types.NamespacedName{Namespace: effectiveNamespace, Name: serviceName}
 
 	if err := ensurePVC(ctx, kubeClient, key, RenderPVC(repoKey, effectiveNamespace), logger); err != nil {
-		return fmt.Errorf("failed to reconcile registry PVC %s: %w", key, err)
+		return false, fmt.Errorf("failed to reconcile registry PVC %s: %w", key, err)
 	}
-	if err := ensureDeployment(ctx, kubeClient, key, RenderDeployment(repoKey, effectiveNamespace, proxyImage), logger); err != nil {
-		return fmt.Errorf("failed to reconcile registry Deployment %s: %w", key, err)
+
+	desiredDeployment := RenderDeployment(repoKey, effectiveNamespace, sidecarImage)
+	actualDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualDeployment, func() error {
+			actualDeployment.Labels = mergeMaps(actualDeployment.Labels, desiredDeployment.Labels)
+			actualDeployment.Annotations = mergeMaps(actualDeployment.Annotations, desiredDeployment.Annotations)
+			actualDeployment.Spec.Replicas = desiredDeployment.Spec.Replicas
+			actualDeployment.Spec.Strategy = desiredDeployment.Spec.Strategy
+			actualDeployment.Spec.Selector = desiredDeployment.Spec.Selector
+			actualDeployment.Spec.Template = desiredDeployment.Spec.Template
+			return nil
+		})
+		if reconcileErr == nil && result != controllerutil.OperationResultNone {
+			logger.Info("reconciled per-repository registry Deployment", "namespace", effectiveNamespace, "name", serviceName, "operation", result)
+		}
+		return reconcileErr
+	}); err != nil {
+		return false, fmt.Errorf("failed to reconcile registry Deployment %s: %w", key, err)
 	}
-	if err := ensureService(ctx, kubeClient, key, RenderService(repoKey, effectiveNamespace), logger); err != nil {
-		return fmt.Errorf("failed to reconcile registry Service %s: %w", key, err)
+
+	desiredService := RenderService(repoKey, effectiveNamespace)
+	actualService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualService, func() error {
+			actualService.Labels = mergeMaps(actualService.Labels, desiredService.Labels)
+			actualService.Annotations = mergeMaps(actualService.Annotations, desiredService.Annotations)
+			actualService.Spec.Selector = desiredService.Spec.Selector
+			actualService.Spec.Ports = desiredService.Spec.Ports
+			return nil
+		})
+		if reconcileErr == nil && result != controllerutil.OperationResultNone {
+			logger.Info("reconciled per-repository registry Service", "namespace", effectiveNamespace, "name", serviceName, "operation", result)
+		}
+		return reconcileErr
+	}); err != nil {
+		return false, fmt.Errorf("failed to reconcile registry Service %s: %w", key, err)
 	}
-	return nil
+
+	return isDeploymentReady(actualDeployment), nil
+}
+
+func isDeploymentReady(deployment *appsv1.Deployment) bool {
+	if deployment == nil {
+		return false
+	}
+	if deployment.Status.ObservedGeneration != 0 && deployment.Status.ObservedGeneration < deployment.Generation {
+		return false
+	}
+	if deployment.Status.ReadyReplicas >= 1 {
+		return true
+	}
+	for _, condition := range deployment.Status.Conditions {
+		if condition.Type == appsv1.DeploymentAvailable && condition.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 func ensurePVC(
@@ -85,142 +137,6 @@ func ensurePVC(
 	}
 	logger.Info("created per-repository registry PVC", "namespace", key.Namespace, "name", key.Name)
 	return nil
-}
-
-func ensureDeployment(
-	ctx context.Context,
-	kubeClient client.Client,
-	key types.NamespacedName,
-	desired *appsv1.Deployment,
-	logger logr.Logger,
-) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var existing appsv1.Deployment
-		err := kubeClient.Get(ctx, key, &existing)
-		if apierrors.IsNotFound(err) {
-			if createErr := kubeClient.Create(ctx, desired.DeepCopy()); createErr != nil {
-				if !apierrors.IsAlreadyExists(createErr) {
-					return createErr
-				}
-				if getErr := kubeClient.Get(ctx, key, &existing); getErr != nil {
-					return getErr
-				}
-			} else {
-				logger.Info("created per-repository registry Deployment", "namespace", key.Namespace, "name", key.Name)
-				return nil
-			}
-		} else if err != nil {
-			return err
-		}
-
-		if deploymentMatchesDesired(&existing, desired) {
-			return nil
-		}
-
-		existing.Labels = mergeMaps(existing.Labels, desired.Labels)
-		existing.Annotations = mergeMaps(existing.Annotations, desired.Annotations)
-		existing.Spec.Replicas = desired.Spec.Replicas
-		existing.Spec.Strategy = desired.Spec.Strategy
-		existing.Spec.Selector = desired.Spec.Selector
-		existing.Spec.Template = desired.Spec.Template
-
-		if updateErr := kubeClient.Update(ctx, &existing); updateErr != nil {
-			return updateErr
-		}
-		logger.Info("updated per-repository registry Deployment", "namespace", key.Namespace, "name", key.Name)
-		return nil
-	})
-}
-
-func deploymentMatchesDesired(existing *appsv1.Deployment, desired *appsv1.Deployment) bool {
-	if !hasAllEntries(existing.Labels, desired.Labels) || !hasAllEntries(existing.Annotations, desired.Annotations) {
-		return false
-	}
-	if !equality.Semantic.DeepEqual(existing.Spec.Replicas, desired.Spec.Replicas) {
-		return false
-	}
-	if existing.Spec.Strategy.Type != desired.Spec.Strategy.Type {
-		return false
-	}
-	if !equality.Semantic.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) {
-		return false
-	}
-	if !hasAllEntries(existing.Spec.Template.Labels, desired.Spec.Template.Labels) ||
-		!hasAllEntries(existing.Spec.Template.Annotations, desired.Spec.Template.Annotations) {
-		return false
-	}
-	return equality.Semantic.DeepDerivative(desired.Spec.Template.Spec, existing.Spec.Template.Spec) &&
-		len(existing.Spec.Template.Spec.Containers) == len(desired.Spec.Template.Spec.Containers)
-}
-
-func ensureService(
-	ctx context.Context,
-	kubeClient client.Client,
-	key types.NamespacedName,
-	desired *corev1.Service,
-	logger logr.Logger,
-) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var existing corev1.Service
-		err := kubeClient.Get(ctx, key, &existing)
-		if apierrors.IsNotFound(err) {
-			if createErr := kubeClient.Create(ctx, desired.DeepCopy()); createErr != nil {
-				if !apierrors.IsAlreadyExists(createErr) {
-					return createErr
-				}
-				if getErr := kubeClient.Get(ctx, key, &existing); getErr != nil {
-					return getErr
-				}
-			} else {
-				logger.Info("created per-repository registry Service", "namespace", key.Namespace, "name", key.Name)
-				return nil
-			}
-		} else if err != nil {
-			return err
-		}
-
-		if hasAllEntries(existing.Labels, desired.Labels) &&
-			hasAllEntries(existing.Annotations, desired.Annotations) &&
-			reflect.DeepEqual(existing.Spec.Selector, desired.Spec.Selector) &&
-			servicePortsEqual(existing.Spec.Ports, desired.Spec.Ports) {
-			return nil
-		}
-
-		existing.Labels = mergeMaps(existing.Labels, desired.Labels)
-		existing.Annotations = mergeMaps(existing.Annotations, desired.Annotations)
-		existing.Spec.Selector = desired.Spec.Selector
-		existing.Spec.Ports = desired.Spec.Ports
-
-		if updateErr := kubeClient.Update(ctx, &existing); updateErr != nil {
-			return updateErr
-		}
-		logger.Info("updated per-repository registry Service", "namespace", key.Namespace, "name", key.Name)
-		return nil
-	})
-}
-
-func servicePortsEqual(actual []corev1.ServicePort, desired []corev1.ServicePort) bool {
-	if len(actual) != len(desired) {
-		return false
-	}
-	for i := range desired {
-		if actual[i].Name != desired[i].Name ||
-			actual[i].Port != desired[i].Port ||
-			actual[i].TargetPort != desired[i].TargetPort ||
-			actual[i].Protocol != desired[i].Protocol {
-			return false
-		}
-	}
-	return true
-}
-
-func hasAllEntries(actual map[string]string, required map[string]string) bool {
-	for k, v := range required {
-		if actual[k] != v {
-			return false
-		}
-	}
-	return true
 }
 
 func mergeMaps(existing map[string]string, required map[string]string) map[string]string {
