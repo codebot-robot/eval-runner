@@ -568,9 +568,9 @@ func (s *GCSSink) StoreTaskFile(ctx context.Context, meta artifacts.RunMetadata,
 }
 
 // StorePrebuildMarker implements artifacts.PrebuildMarkerStorer for GCSSink, persisting
-// runs/<cacheKey>/prebuilds/<prebuildName>/done.json.
-func (s *GCSSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
-	if err := artifacts.ValidateSafeComponent("cacheKey", cacheKey); err != nil {
+// runs/<commit>/prebuilds/<prebuildName>/done.json.
+func (s *GCSSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
+	if err := artifacts.ValidateSafeComponent("commit", commit); err != nil {
 		return "", err
 	}
 	if err := artifacts.ValidateSafeComponent("prebuildName", prebuildName); err != nil {
@@ -585,9 +585,9 @@ func (s *GCSSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildNam
 		return "", fmt.Errorf("prebuild marker size %d exceeds maximum upload size of %d bytes", len(data), capLimit)
 	}
 
-	markerObject := fmt.Sprintf("runs/%s/prebuilds/%s/%s", cacheKey, prebuildName, artifacts.PrebuildMarkerFilename)
+	markerObject := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, artifacts.PrebuildMarkerFilename)
 	metadata := map[string]string{
-		"cacheKey":     cacheKey,
+		"commit":       commit,
 		"prebuildName": prebuildName,
 	}
 

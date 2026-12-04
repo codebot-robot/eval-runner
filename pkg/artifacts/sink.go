@@ -56,7 +56,7 @@ func (s *NoopSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename
 }
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for NoopSink.
-func (s *NoopSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
+func (s *NoopSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
 	return "", nil
 }
 
@@ -170,12 +170,12 @@ func (s *LocalDirSink) StoreModelCache(ctx context.Context, key string, data []b
 }
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for LocalDirSink, writing
-// runs/<cacheKey>/prebuilds/<prebuildName>/done.json.
-func (s *LocalDirSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
+// runs/<commit>/prebuilds/<prebuildName>/done.json.
+func (s *LocalDirSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
 	}
-	if err := ValidateSafeComponent("cacheKey", cacheKey); err != nil {
+	if err := ValidateSafeComponent("commit", commit); err != nil {
 		return "", err
 	}
 	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
@@ -185,7 +185,7 @@ func (s *LocalDirSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebui
 		return "", fmt.Errorf("prebuild marker size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
 	}
 
-	targetDir := filepath.Join(s.BaseDir, "runs", cacheKey, "prebuilds", prebuildName)
+	targetDir := filepath.Join(s.BaseDir, "runs", commit, "prebuilds", prebuildName)
 	targetPath := filepath.Join(targetDir, PrebuildMarkerFilename)
 
 	cleanBase := filepath.Clean(s.BaseDir)

@@ -794,7 +794,6 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 	baseDirectory := t.TempDir()
 	marker := artifacts.PrebuildCompletionMarker{
 		Commit:       "abcdef123456",
-		CacheKey:     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		PrebuildName: "kind-images",
 		CompletedAt:  time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC),
 	}
@@ -811,23 +810,23 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 		{
 			name:           "LocalDirSink",
 			sink:           &artifacts.LocalDirSink{BaseDir: baseDirectory},
-			expectedTarget: filepath.Join(baseDirectory, "runs", marker.CacheKey, "prebuilds", "kind-images", "done.json"),
+			expectedTarget: filepath.Join(baseDirectory, "runs", "abcdef123456", "prebuilds", "kind-images", "done.json"),
 		},
 		{
 			name:           "InMemorySink",
 			sink:           artifacts.NewInMemorySink(),
-			expectedTarget: "mem://runs/" + marker.CacheKey + "/prebuilds/kind-images/done.json",
+			expectedTarget: "mem://runs/abcdef123456/prebuilds/kind-images/done.json",
 		},
 		{
 			name:           "ReloadableSink",
 			sink:           artifacts.NewReloadableSink(artifacts.NewInMemorySink()),
-			expectedTarget: "mem://runs/" + marker.CacheKey + "/prebuilds/kind-images/done.json",
+			expectedTarget: "mem://runs/abcdef123456/prebuilds/kind-images/done.json",
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			target := artifacts.PrebuildMarkerTarget(testCase.sink, marker.CacheKey, marker.PrebuildName)
+			target := artifacts.PrebuildMarkerTarget(testCase.sink, marker.Commit, marker.PrebuildName)
 			if target != testCase.expectedTarget {
 				t.Fatalf("PrebuildMarkerTarget = %q, want %q", target, testCase.expectedTarget)
 			}
@@ -836,7 +835,7 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 				t.Fatalf("expected IsNotFound before store, got %v", err)
 			}
 
-			storedPath, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), testCase.sink, marker.CacheKey, marker.PrebuildName, markerBytes)
+			storedPath, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), testCase.sink, marker.Commit, marker.PrebuildName, markerBytes)
 			if err != nil {
 				t.Fatalf("StorePrebuildMarkerWithTimeout failed: %v", err)
 			}
@@ -852,7 +851,7 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 			if err := json.Unmarshal(loadedBytes, &loaded); err != nil {
 				t.Fatalf("unmarshal loaded marker: %v", err)
 			}
-			if loaded.Commit != marker.Commit || loaded.CacheKey != marker.CacheKey || loaded.PrebuildName != marker.PrebuildName || !loaded.CompletedAt.Equal(marker.CompletedAt) {
+			if loaded.Commit != marker.Commit || loaded.PrebuildName != marker.PrebuildName || !loaded.CompletedAt.Equal(marker.CompletedAt) {
 				t.Errorf("loaded marker = %+v, want %+v", loaded, marker)
 			}
 		})

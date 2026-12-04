@@ -64,11 +64,6 @@ type FakeClient struct {
 	CheckoutExit   int
 	CheckoutStderr string
 
-	LsTreeErr    error
-	LsTreeExit   int
-	LsTreeStdout string
-	LsTreeStderr string
-
 	InspectErr    error
 	InspectExit   int
 	InspectStdout string
@@ -127,22 +122,11 @@ func (f *FakeClient) ReadFile(ctx context.Context, path string) ([]byte, error) 
 	inspectLog := f.InspectLog
 	manifestBytes := f.ManifestBytes
 	listStdout := f.ListStdout
-	lsTreeStdout := f.LsTreeStdout
 	readFileLimit := f.ReadFileLimit
 	f.mu.Unlock()
 
 	if fn != nil {
 		return fn(ctx, path)
-	}
-	if path == discovery.DiscoveryPrebuildTreeReadPath && lsTreeStdout != "" {
-		data := []byte(lsTreeStdout)
-		if readFileLimit > 0 && int64(len(data)) > readFileLimit {
-			return nil, &discovery.LimitError{
-				Stream: "file",
-				Limit:  readFileLimit,
-			}
-		}
-		return data, nil
 	}
 	if strings.HasSuffix(path, "manifest.json") {
 		var data []byte
@@ -270,19 +254,6 @@ func (f *FakeClient) Execute(ctx context.Context, cfg ProcessConfig) (*ExecuteRe
 			}
 			return &ExecuteResult{ExitCode: f.CheckoutExit, Stderr: f.CheckoutStderr}, nil
 		}
-	}
-
-	if len(cfg.Command) >= 3 && strings.Contains(cfg.Command[2], "git ls-tree") {
-		if f.LsTreeErr != nil {
-			if isResourceExhausted(f.LsTreeErr) {
-				return nil, &discovery.LimitError{
-					Stream: "stdout",
-					Limit:  stdoutLimit,
-				}
-			}
-			return nil, f.LsTreeErr
-		}
-		return &ExecuteResult{ExitCode: f.LsTreeExit, Stderr: f.LsTreeStderr}, nil
 	}
 
 	if cmd0 == "./.evals/list" || (len(cfg.Command) >= 3 && strings.Contains(cfg.Command[2], "./.evals/list")) {

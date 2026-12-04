@@ -67,20 +67,20 @@ func comparisonTarget(sink ArtifactSink, compName string) string {
 	return fmt.Sprintf("comparisons/%s.json", compName)
 }
 
-// PrebuildMarkerTarget resolves the storage target or URI for a prebuild
-// completion marker (runs/<cacheKey>/prebuilds/<prebuildName>/done.json).
-func PrebuildMarkerTarget(sink ArtifactSink, cacheKey, prebuildName string) string {
-	trimmedCacheKey := strings.TrimSpace(cacheKey)
+// PrebuildMarkerTarget resolves the storage target or URI for a per-commit prebuild
+// completion marker (runs/<commit>/prebuilds/<prebuildName>/done.json).
+func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string {
+	trimmedCommit := strings.TrimSpace(commit)
 	trimmedPrebuildName := strings.TrimSpace(prebuildName)
-	if trimmedCacheKey == "" || trimmedPrebuildName == "" {
+	if trimmedCommit == "" || trimmedPrebuildName == "" {
 		return ""
 	}
 	if sink != nil {
-		if prefix := sink.ArtifactPrefix(trimmedCacheKey); prefix != "" {
+		if prefix := sink.ArtifactPrefix(trimmedCommit); prefix != "" {
 			return fmt.Sprintf("%sprebuilds/%s/%s", prefix, trimmedPrebuildName, PrebuildMarkerFilename)
 		}
 	}
-	return fmt.Sprintf("runs/%s/prebuilds/%s/%s", trimmedCacheKey, trimmedPrebuildName, PrebuildMarkerFilename)
+	return fmt.Sprintf("runs/%s/prebuilds/%s/%s", trimmedCommit, trimmedPrebuildName, PrebuildMarkerFilename)
 }
 
 func storeWithTimeout[T any](ctx context.Context, op, target string, fn func() (T, error)) (T, error) {
@@ -147,7 +147,7 @@ func StoreTaskFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 
 // StorePrebuildMarkerWithTimeout executes StorePrebuildMarker concurrently if supported by sink,
 // returning immediately if ctx expires.
-func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, cacheKey, prebuildName string, data []byte) (string, error) {
+func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -155,9 +155,9 @@ func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, cach
 	if !ok {
 		return "", fmt.Errorf("artifact sink %T does not support storing prebuild markers", sink)
 	}
-	target := PrebuildMarkerTarget(sink, cacheKey, prebuildName)
+	target := PrebuildMarkerTarget(sink, commit, prebuildName)
 	return storeWithTimeout(ctx, "store prebuild marker", target, func() (string, error) {
-		return storer.StorePrebuildMarker(ctx, cacheKey, prebuildName, data)
+		return storer.StorePrebuildMarker(ctx, commit, prebuildName, data)
 	})
 }
 
