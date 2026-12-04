@@ -249,7 +249,7 @@ if [[ "${DRY_RUN}" == "true" ]]; then
 fi
 
 # Step 1: Ensure namespaces
-step "Ensuring namespaces eval-runner and eval-runner-sandbox"
+step "Ensuring namespaces eval-runner, eval-runner-sandbox, and eval-runner-service-portals"
 run_cmd kubectl apply -f "${REPO_ROOT}/k8s/00-namespaces.yaml"
 
 # Step 2: Install agent-sandbox at pinned release
@@ -544,6 +544,7 @@ else
     for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
       run_cmd kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    run_cmd kubectl -n eval-runner-service-portals rollout status deployment/registry-service-portal --timeout=300s
     run_cmd kubectl -n eval-runner logs deployment/eval-runner-controller --since-time="${STARTED_TIME}"
   else
     "${REPO_ROOT}/dev/tasks/deploy" "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
@@ -562,12 +563,26 @@ else
     for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
       kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    kubectl -n eval-runner-service-portals rollout status deployment/registry-service-portal --timeout=300s
 
     SINCE_ARG=""
     if [[ "${RESTART}" == "true" || "${CONTROLLER_NEEDS_RESTART}" == "true" ]]; then
       SINCE_ARG="${STARTED_TIME}"
     fi
     wait_for_effective_settings "${ARTIFACT_BUCKET}" "${SINCE_ARG}"
+  fi
+
+  if [[ "${SKIP_SERVICE_PORTAL}" != "true" ]]; then
+    SERVICE_PORTALS_NAMESPACE="$(kubectl -n eval-runner get configmap eval-runner-config -o jsonpath='{.data.servicePortalsNamespace}' 2>/dev/null || echo "")"
+    if [[ -z "${SERVICE_PORTALS_NAMESPACE}" ]]; then
+      SERVICE_PORTALS_NAMESPACE="eval-runner-service-portals"
+    fi
+    step "Protect caching service-portal deployments in ${SERVICE_PORTALS_NAMESPACE}"
+    CONFIGURE_SERVICE_PORTALS_ARGS=(--namespace "${SERVICE_PORTALS_NAMESPACE}")
+    if [[ "${DRY_RUN}" == "true" ]]; then
+      CONFIGURE_SERVICE_PORTALS_ARGS+=(--dry-run)
+    fi
+    "${REPO_ROOT}/dev/tasks/configure-service-portals" "${CONFIGURE_SERVICE_PORTALS_ARGS[@]}"
   fi
 
   if [[ "${GATEWAY_NAME}" != "hello-gw" || "${GATEWAY_NAMESPACE}" != "default" ]]; then
