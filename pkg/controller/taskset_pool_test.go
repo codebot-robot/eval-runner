@@ -3734,605 +3734,206 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 	})
 }
 
-func TestTaskSetPool_MaxSandboxesCapsWarmPoolAndReusesSequentially(t *testing.T) {
-	scheme := setupScheme(t)
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+func TestPlanSlotAllocations_ConcurrencyCaps(t *testing.T) {
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	reconciler := &RunReconciler{}
 
-	intPtr := func(value int) *int { return &value }
-
-	buildManifest := func(maxSandboxes *int) *v1alpha1.Manifest {
-		return &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
-				{
-					Name:         "capped-set",
-					Image:        "suite-runner:v1",
-					Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					SetupCommand: []string{"./setup.sh"},
-					MaxSandboxes: maxSandboxes,
-				},
-			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "t1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "t1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-				{ID: "t2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "t2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-				{ID: "t3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "t3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-				{ID: "t4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "t4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-				{ID: "t5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "t5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-				{ID: "t6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "t6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "capped-set"},
-			},
-		}
+	testCases := []struct {
+		name               string
+		kindMaxSandboxes   *int
+		existingKindActive int
+		availableSlots     int
+		availableKindSlots int
+		includeMixed       bool
+		wantKindBoots      int
+		wantPlainBoots     int
+		wantStandalone     int
+		wantStandaloneKind int
+	}{
+		{
+			name:               "maxSandboxes caps below availableSlots",
+			kindMaxSandboxes:   ptr.To(2),
+			availableSlots:     8,
+			availableKindSlots: 8,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "maxSandboxes subtracts existing active warm sandboxes",
+			kindMaxSandboxes:   ptr.To(2),
+			existingKindActive: 1,
+			availableSlots:     8,
+			availableKindSlots: 8,
+			wantKindBoots:      1,
+		},
+		{
+			name:               "maxSandboxes above availableSlots is capped by availableSlots",
+			kindMaxSandboxes:   ptr.To(10),
+			availableSlots:     3,
+			availableKindSlots: 3,
+			wantKindBoots:      3,
+		},
+		{
+			name:               "availableKindSlots caps kind taskSet without maxSandboxes",
+			availableSlots:     8,
+			availableKindSlots: 2,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "stricter maxSandboxes beats availableKindSlots",
+			kindMaxSandboxes:   ptr.To(1),
+			availableSlots:     8,
+			availableKindSlots: 4,
+			wantKindBoots:      1,
+		},
+		{
+			name:               "stricter availableKindSlots beats maxSandboxes",
+			kindMaxSandboxes:   ptr.To(5),
+			availableSlots:     8,
+			availableKindSlots: 2,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "mixed kind and plain pools plus standalone tasks do not starve plain slots",
+			availableSlots:     4,
+			availableKindSlots: 1,
+			includeMixed:       true,
+			wantKindBoots:      1,
+			wantPlainBoots:     2,
+			wantStandalone:     1,
+			wantStandaloneKind: 0,
+		},
 	}
 
-	t.Run("caps warm pool below maxParallelTasks and reuses warm sandboxes across all tasks", func(t *testing.T) {
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-max-sandboxes-2", Namespace: "eval-runner", UID: "uid-max-sb-2"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest := &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{Name: "kind-set", Image: "kind:v1", Resources: kindResources, MaxSandboxes: testCase.kindMaxSandboxes},
+				},
+				Tasks: []v1alpha1.ManifestTask{
+					{ID: "k1", Spec: "e@1", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k2", Spec: "e@2", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k3", Spec: "e@3", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k4", Spec: "e@4", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+				},
+			}
+			if testCase.includeMixed {
+				manifest.TaskSets = append(manifest.TaskSets, v1alpha1.ManifestTaskSet{
+					Name: "plain-set", Image: "plain:v1", Resources: plainResources,
+				})
+				manifest.Tasks = append(manifest.Tasks,
+					v1alpha1.ManifestTask{ID: "p1", Spec: "e@p1", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
+					v1alpha1.ManifestTask{ID: "p2", Spec: "e@p2", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
+					v1alpha1.ManifestTask{ID: "standalone-kind", Spec: "e@sk", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources},
+					v1alpha1.ManifestTask{ID: "standalone-plain", Spec: "e@sp", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources},
+				)
+			}
 
-		var mutex sync.Mutex
-		setupByPod := map[string]int{}
-		tasksByPod := map[string][]string{}
-
-		factory := &perPodSandboxClientFactory{
-			onNew: func(podIP string) *sandboxclient.FakeClient {
-				clientInstance := &sandboxclient.FakeClient{
-					ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
-						if filePath == "/out/results.json" {
-							return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
-						}
-						return nil, fmt.Errorf("not found: %s", filePath)
-					},
-				}
-				clientInstance.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
-					mutex.Lock()
-					defer mutex.Unlock()
-					if slices.Equal(cfg.Command, []string{"./setup.sh"}) {
-						setupByPod[podIP]++
-					} else if len(cfg.Command) == 2 && cfg.Command[0] == "./run.sh" {
-						tasksByPod[podIP] = append(tasksByPod[podIP], cfg.Command[1])
-					}
-					clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
-						State:    sandboxclient.AsyncTaskCompleted,
-						ExitCode: 0,
+			run := &v1alpha1.Run{}
+			for _, task := range manifest.Tasks {
+				run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+			}
+			if testCase.existingKindActive > 0 {
+				var sandboxes []v1alpha1.TaskSetSandboxStatus
+				for i := 0; i < testCase.existingKindActive; i++ {
+					sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
+						SandboxID: strconv.Itoa(i + 1),
+						State:     v1alpha1.TaskSetSandboxStateBusy,
 					})
-					return nil
 				}
-				return clientInstance
-			},
-		}
-
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			ClientFactory:    factory,
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 8},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, buildManifest(intPtr(2)))
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		// Turn 1: should boot min(maxSandboxes=2, maxParallel=8, pending=6) = 2 warm sandboxes.
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-		sandboxes := listTaskSetSandboxes(t, kubeClient)
-		if len(sandboxes) != 2 {
-			t.Fatalf("expected 2 warm sandboxes for maxSandboxes=2 (maxParallelTasks=8), got %d", len(sandboxes))
-		}
-		for i, sandbox := range sandboxes {
-			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-cap-%d", i), "node-1", fmt.Sprintf("10.0.20.%d", i+1))
-		}
-
-		for turn := 2; turn <= 25; turn++ {
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-				t.Fatalf("turn %d: %v", turn, err)
+				run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{{Name: "kind-set", Sandboxes: sandboxes}}
 			}
-			if activeCount := len(listTaskSetSandboxes(t, kubeClient)); activeCount > 2 {
-				t.Fatalf("turn %d: active warm sandboxes = %d, exceeded maxSandboxes=2", turn, activeCount)
+
+			allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots)
+			if allocations.taskSetBoots["kind-set"] != testCase.wantKindBoots ||
+				allocations.taskSetBoots["plain-set"] != testCase.wantPlainBoots ||
+				allocations.standaloneSlots != testCase.wantStandalone ||
+				allocations.standaloneKindSlots != testCase.wantStandaloneKind {
+				t.Fatalf("allocations = %+v, want kindBoots=%d plainBoots=%d standalone=%d standaloneKind=%d",
+					allocations, testCase.wantKindBoots, testCase.wantPlainBoots, testCase.wantStandalone, testCase.wantStandaloneKind)
 			}
-			var updated v1alpha1.Run
-			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-				t.Fatalf("get run: %v", err)
-			}
-			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
-				break
-			}
-		}
-
-		var finalRun v1alpha1.Run
-		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
-			t.Fatalf("get final run: %v", err)
-		}
-		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
-			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
-		}
-		if len(setupByPod) != 2 || setupByPod["10.0.20.1"] != 1 || setupByPod["10.0.20.2"] != 1 {
-			t.Errorf("expected setupCommand once per warm sandbox (2 total), got %v", setupByPod)
-		}
-		totalExecuted := len(tasksByPod["10.0.20.1"]) + len(tasksByPod["10.0.20.2"])
-		if totalExecuted != 6 {
-			t.Errorf("expected all 6 tasks executed across the 2 warm sandboxes, got %v", tasksByPod)
-		}
-		if len(listTaskSetSandboxes(t, kubeClient)) != 0 {
-			t.Errorf("expected 0 remaining warm sandboxes after drain")
-		}
-	})
-
-	t.Run("maxSandboxes larger than maxParallelTasks is still capped by maxParallelTasks", func(t *testing.T) {
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-max-sandboxes-10", Namespace: "eval-runner", UID: "uid-max-sb-10"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
-
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 3},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, buildManifest(intPtr(10)))
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-		sandboxes := listTaskSetSandboxes(t, kubeClient)
-		if len(sandboxes) != 3 {
-			t.Fatalf("expected 3 warm sandboxes (capped by maxParallelTasks=3), got %d", len(sandboxes))
-		}
-	})
-
-	t.Run("replaces torn-down warm sandbox without exceeding maxSandboxes", func(t *testing.T) {
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-max-sandboxes-replace", Namespace: "eval-runner", UID: "uid-max-sb-replace"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
-
-		factory := &perPodSandboxClientFactory{
-			onNew: func(podIP string) *sandboxclient.FakeClient {
-				clientInstance := &sandboxclient.FakeClient{}
-				clientInstance.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
-					if slices.Equal(cfg.Command, []string{"./setup.sh"}) {
-						clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
-							State:    sandboxclient.AsyncTaskCompleted,
-							ExitCode: 0,
-						})
-					} else {
-						clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
-							State: sandboxclient.AsyncTaskRunning,
-						})
-					}
-					return nil
-				}
-				return clientInstance
-			},
-		}
-
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			ClientFactory:    factory,
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 8},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, buildManifest(intPtr(2)))
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		// Turn 1: boot 2 warm sandboxes up to maxSandboxes=2.
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-		sandboxes := listTaskSetSandboxes(t, kubeClient)
-		if len(sandboxes) != 2 {
-			t.Fatalf("turn 1: expected 2 warm sandboxes, got %d", len(sandboxes))
-		}
-		for i, sandbox := range sandboxes {
-			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-rep-%d", i), "node-1", fmt.Sprintf("10.0.22.%d", i+1))
-		}
-
-		// Turns 2-3: both warm sandboxes complete setup and lease tasks (Busy).
-		for turn := 2; turn <= 3; turn++ {
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-				t.Fatalf("turn %d: %v", turn, err)
-			}
-		}
-
-		// Simulate one Busy sandbox disappearing externally and advance past grace period.
-		if err := kubeClient.Delete(t.Context(), &sandboxes[0]); err != nil {
-			t.Fatalf("delete sandbox: %v", err)
-		}
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 4 (record missing): %v", err)
-		}
-		now = now.Add(2 * time.Minute)
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 5 (teardown and replace): %v", err)
-		}
-		sandboxesAfter := listTaskSetSandboxes(t, kubeClient)
-		if len(sandboxesAfter) != 2 {
-			t.Fatalf("turn 5: expected 2 warm sandboxes after replacement (never exceeding maxSandboxes=2), got %d", len(sandboxesAfter))
-		}
-	})
+		})
+	}
 }
 
-func TestTaskSetPool_MaxParallelKindSandboxes(t *testing.T) {
+func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
 
-	intPtr := func(value int) *int { return &value }
-	kindResources := []v1alpha1.ManifestResource{
-		{Type: v1alpha1.ResourceTypeSandbox},
-		{Type: v1alpha1.ResourceTypeKindCluster},
-	}
-	plainResources := []v1alpha1.ManifestResource{
-		{Type: v1alpha1.ResourceTypeSandbox},
-	}
-
-	buildKindManifest := func(maxSandboxes *int) *v1alpha1.Manifest {
-		return &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
-				{
-					Name:         "kind-set",
-					Image:        "kube-agents:v1",
-					Resources:    kindResources,
-					SetupCommand: []string{"./setup-kind.sh"},
-					MaxSandboxes: maxSandboxes,
-				},
-			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "k1", Spec: "eval.py@1", Image: "kube-agents:v1", Command: []string{"./run.sh", "k1"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k2", Spec: "eval.py@2", Image: "kube-agents:v1", Command: []string{"./run.sh", "k2"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k3", Spec: "eval.py@3", Image: "kube-agents:v1", Command: []string{"./run.sh", "k3"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k4", Spec: "eval.py@4", Image: "kube-agents:v1", Command: []string{"./run.sh", "k4"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k5", Spec: "eval.py@5", Image: "kube-agents:v1", Command: []string{"./run.sh", "k5"}, Resources: kindResources, TaskSet: "kind-set"},
-			},
-		}
-	}
-
-	t.Run("caps kind-cluster taskSet without maxSandboxes and reuses warm sandboxes until completion", func(t *testing.T) {
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-kind-cap", Namespace: "eval-runner", UID: "uid-kind-cap"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
-
-		var mutex sync.Mutex
-		setupByPod := map[string]int{}
-		tasksByPod := map[string][]string{}
-
-		factory := &perPodSandboxClientFactory{
-			onNew: func(podIP string) *sandboxclient.FakeClient {
-				clientInstance := &sandboxclient.FakeClient{
-					ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
-						if filePath == "/out/results.json" {
-							return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
-						}
-						return nil, fmt.Errorf("not found: %s", filePath)
-					},
-				}
-				clientInstance.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
-					mutex.Lock()
-					defer mutex.Unlock()
-					if slices.Equal(cfg.Command, []string{"./setup-kind.sh"}) {
-						setupByPod[podIP]++
-					} else if len(cfg.Command) == 2 && cfg.Command[0] == "./run.sh" {
-						tasksByPod[podIP] = append(tasksByPod[podIP], cfg.Command[1])
-					}
-					clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
-						State:    sandboxclient.AsyncTaskCompleted,
-						ExitCode: 0,
-					})
-					return nil
-				}
-				return clientInstance
-			},
-		}
-
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			ClientFactory:    factory,
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config: ClusterConfig{
-				MaxParallelTasks:         8,
-				MaxParallelKindSandboxes: 2,
-			},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, buildKindManifest(nil))
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-		sandboxes := listTaskSetSandboxes(t, kubeClient)
-		if len(sandboxes) != 2 {
-			t.Fatalf("expected 2 warm kind sandboxes for maxParallelKindSandboxes=2, got %d", len(sandboxes))
-		}
-		for i, sandbox := range sandboxes {
-			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-kind-%d", i), "node-kind-1", fmt.Sprintf("10.0.21.%d", i+1))
-		}
-
-		for turn := 2; turn <= 25; turn++ {
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-				t.Fatalf("turn %d: %v", turn, err)
-			}
-			if activeCount := len(listTaskSetSandboxes(t, kubeClient)); activeCount > 2 {
-				t.Fatalf("turn %d: active kind warm sandboxes = %d, exceeded maxParallelKindSandboxes=2", turn, activeCount)
-			}
-			var updated v1alpha1.Run
-			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-				t.Fatalf("get run: %v", err)
-			}
-			if updated.Status.Phase == v1alpha1.RunPhaseCompleted {
-				break
-			}
-		}
-
-		var finalRun v1alpha1.Run
-		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
-			t.Fatalf("get final run: %v", err)
-		}
-		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
-			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
-		}
-		if len(setupByPod) != 2 || setupByPod["10.0.21.1"] != 1 || setupByPod["10.0.21.2"] != 1 {
-			t.Errorf("expected setupCommand once per warm kind sandbox (2 total), got %v", setupByPod)
-		}
-		totalExecuted := len(tasksByPod["10.0.21.1"]) + len(tasksByPod["10.0.21.2"])
-		if totalExecuted != 5 {
-			t.Errorf("expected all 5 kind tasks executed across the 2 warm sandboxes, got %v", tasksByPod)
-		}
-		if len(listTaskSetSandboxes(t, kubeClient)) != 0 {
-			t.Errorf("expected 0 remaining warm kind sandboxes after drain")
-		}
-	})
-
-	t.Run("stricter of maxSandboxes and maxParallelKindSandboxes wins", func(t *testing.T) {
-		testCases := []struct {
-			name                     string
-			maxSandboxes             *int
-			maxParallelKindSandboxes int
-			wantBooted               int
-		}{
-			{
-				name:                     "manifest maxSandboxes stricter than cluster kind cap",
-				maxSandboxes:             intPtr(1),
-				maxParallelKindSandboxes: 4,
-				wantBooted:               1,
-			},
-			{
-				name:                     "cluster kind cap stricter than manifest maxSandboxes",
-				maxSandboxes:             intPtr(5),
-				maxParallelKindSandboxes: 2,
-				wantBooted:               2,
-			},
-		}
-
-		for _, tc := range testCases {
-			t.Run(tc.name, func(t *testing.T) {
-				run := &v1alpha1.Run{
-					ObjectMeta: metav1.ObjectMeta{Name: "run-kind-strict", Namespace: "eval-runner", UID: "uid-kind-strict"},
-					Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-					Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-				}
-				kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-				reconciler := &RunReconciler{
-					Client:           kubeClient,
-					Scheme:           scheme,
-					InstanceID:       "controller-1",
-					SandboxNamespace: "eval-runner-sandbox",
-					SandboxClient:    &sandboxclient.FakeClient{},
-					ArtifactSink:     artifacts.NewInMemorySink(),
-					Now:              func() time.Time { return now },
-					Config: ClusterConfig{
-						MaxParallelTasks:         8,
-						MaxParallelKindSandboxes: tc.maxParallelKindSandboxes,
-					},
-				}
-				reconciler.SetCachedManifest(run.Namespace, run.Name, buildKindManifest(tc.maxSandboxes))
-				req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-				if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-					t.Fatalf("reconcile: %v", err)
-				}
-				sandboxes := listTaskSetSandboxes(t, kubeClient)
-				if len(sandboxes) != tc.wantBooted {
-					t.Fatalf("booted warm sandboxes = %d, want %d", len(sandboxes), tc.wantBooted)
-				}
-			})
-		}
-	})
-
-	t.Run("non-kind taskSets and standalone tasks use remaining slots when kind cap is reached", func(t *testing.T) {
-		mixedManifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
-				{
-					Name:         "kind-set",
-					Image:        "kube-agents:v1",
-					Resources:    kindResources,
-					SetupCommand: []string{"./setup-kind.sh"},
-				},
-				{
-					Name:         "plain-set",
-					Image:        "plain-runner:v1",
-					Resources:    plainResources,
-					SetupCommand: []string{"./setup-plain.sh"},
-				},
-			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "k1", Spec: "eval.py@k1", Image: "kube-agents:v1", Command: []string{"./run.sh", "k1"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k2", Spec: "eval.py@k2", Image: "kube-agents:v1", Command: []string{"./run.sh", "k2"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "k3", Spec: "eval.py@k3", Image: "kube-agents:v1", Command: []string{"./run.sh", "k3"}, Resources: kindResources, TaskSet: "kind-set"},
-				{ID: "p1", Spec: "eval.py@p1", Image: "plain-runner:v1", Command: []string{"./run.sh", "p1"}, Resources: plainResources, TaskSet: "plain-set"},
-				{ID: "p2", Spec: "eval.py@p2", Image: "plain-runner:v1", Command: []string{"./run.sh", "p2"}, Resources: plainResources, TaskSet: "plain-set"},
-				{ID: "standalone-kind", Spec: "eval.py@sk", Image: "kube-agents:v1", Command: []string{"./run.sh", "sk"}, Resources: kindResources},
-				{ID: "standalone-plain", Spec: "eval.py@sp", Image: "plain-runner:v1", Command: []string{"./run.sh", "sp"}, Resources: plainResources},
-			},
-		}
-
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-mixed-kind-cap", Namespace: "eval-runner", UID: "uid-mixed-kind-cap"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config: ClusterConfig{
-				MaxParallelTasks:         4,
-				MaxParallelKindSandboxes: 1,
-			},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, mixedManifest)
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("reconcile: %v", err)
-		}
-
-		// Expect: 1 kind-set warm sandbox + 2 plain-set warm sandboxes + 1 standalone-plain sandbox = 4 total (and standalone-kind stays Pending).
-		taskSetSandboxes := listTaskSetSandboxes(t, kubeClient)
-		byTaskSet := map[string]int{}
-		for _, sandbox := range taskSetSandboxes {
-			byTaskSet[sandbox.Annotations[discovery.AnnotationTaskSetName]]++
-		}
-		if byTaskSet["kind-set"] != 1 {
-			t.Errorf("kind-set warm sandboxes = %d, want 1", byTaskSet["kind-set"])
-		}
-		if byTaskSet["plain-set"] != 2 {
-			t.Errorf("plain-set warm sandboxes = %d, want 2", byTaskSet["plain-set"])
-		}
-
-		var updatedRun v1alpha1.Run
-		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
-			t.Fatalf("get run: %v", err)
-		}
-		phaseByTask := map[string]v1alpha1.TaskPhase{}
-		for _, taskStatus := range updatedRun.Status.Tasks {
-			phaseByTask[taskStatus.ID] = taskStatus.Phase
-		}
-		if phaseByTask["standalone-kind"] != v1alpha1.TaskPhasePending {
-			t.Errorf("standalone-kind phase = %s, want Pending (kind cap exhausted)", phaseByTask["standalone-kind"])
-		}
-		if phaseByTask["standalone-plain"] != v1alpha1.TaskPhaseRunning {
-			t.Errorf("standalone-plain phase = %s, want Running", phaseByTask["standalone-plain"])
-		}
-	})
-
-	t.Run("accounts for active kind-cluster sandboxes owned by other Runs in the sandbox namespace", func(t *testing.T) {
-		otherRunKindSandbox1 := &sandboxv1beta1.Sandbox{
+	otherKindSandbox := func(name string) *sandboxv1beta1.Sandbox {
+		return &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      "other-run-kind-1",
+				Name:      name,
 				Namespace: "eval-runner-sandbox",
-				Labels: map[string]string{
-					discovery.LabelRunName:      "other-run",
-					discovery.LabelRunNamespace: "eval-runner",
-					discovery.LabelRole:         discovery.RoleTaskSet,
-				},
+				Labels:    map[string]string{discovery.LabelRunName: "other-run", discovery.LabelRunNamespace: "eval-runner", discovery.LabelRole: discovery.RoleTaskSet},
 			},
 			Spec: sandboxv1beta1.SandboxSpec{
 				SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
 					PodTemplate: sandboxv1beta1.PodTemplate{
-						Spec: corev1.PodSpec{
-							NodeSelector: map[string]string{
-								discovery.KindNodeSelectorLabel: "true",
-							},
-						},
+						Spec: corev1.PodSpec{NodeSelector: map[string]string{discovery.KindNodeSelectorLabel: "true"}},
 					},
 				},
 			},
 		}
-		otherRunKindSandbox2 := otherRunKindSandbox1.DeepCopy()
-		otherRunKindSandbox2.Name = "other-run-kind-2"
+	}
 
-		run := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{Name: "run-second-kind", Namespace: "eval-runner", UID: "uid-second-kind"},
-			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
-			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
-		}
-		kubeClient := fake.NewClientBuilder().
-			WithScheme(scheme).
-			WithObjects(run, otherRunKindSandbox1, otherRunKindSandbox2).
-			WithStatusSubresource(run).
-			Build()
-		reconciler := &RunReconciler{
-			Client:           kubeClient,
-			Scheme:           scheme,
-			InstanceID:       "controller-1",
-			SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
-			Now:              func() time.Time { return now },
-			Config: ClusterConfig{
-				MaxParallelTasks:         8,
-				MaxParallelKindSandboxes: 3,
-			},
-		}
-		reconciler.SetCachedManifest(run.Namespace, run.Name, buildKindManifest(nil))
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+	other1, other2 := otherKindSandbox("other-kind-1"), otherKindSandbox("other-kind-2")
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-kind-cross", Namespace: "eval-runner", UID: "uid-kind-cross"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, other1, other2).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    &sandboxclient.FakeClient{},
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config:           ClusterConfig{MaxParallelTasks: 8, MaxParallelKindSandboxes: 3},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{{Name: "kind-set", Image: "kube-agents:v1", Resources: kindResources}},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "k1", Spec: "e@1", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k2", Spec: "e@2", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k3", Spec: "e@3", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k4", Spec: "e@4", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+		},
+	})
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
 
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 1: %v", err)
-		}
-
-		// Other run holds 2 kind sandboxes out of cap 3, so this run should boot only 1.
-		var ownSandboxes sandboxv1beta1.SandboxList
-		if err := kubeClient.List(t.Context(), &ownSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
-			discovery.LabelRunName:      run.Name,
-			discovery.LabelRunNamespace: run.Namespace,
-			discovery.LabelRole:         discovery.RoleTaskSet,
+	countOwnWarmSandboxes := func() int {
+		var list sandboxv1beta1.SandboxList
+		if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+			discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRole: discovery.RoleTaskSet,
 		}); err != nil {
 			t.Fatalf("list own sandboxes: %v", err)
 		}
-		if len(ownSandboxes.Items) != 1 {
-			t.Fatalf("own warm kind sandboxes = %d, want 1 (cap=3, otherRun=2)", len(ownSandboxes.Items))
-		}
+		return len(list.Items)
+	}
 
-		// Once other-run finishes and deletes its 2 kind sandboxes, this run can scale up to 3.
-		if err := kubeClient.Delete(t.Context(), otherRunKindSandbox1); err != nil {
-			t.Fatalf("delete other sandbox 1: %v", err)
-		}
-		if err := kubeClient.Delete(t.Context(), otherRunKindSandbox2); err != nil {
-			t.Fatalf("delete other sandbox 2: %v", err)
-		}
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 2: %v", err)
-		}
-		ownSandboxes = sandboxv1beta1.SandboxList{}
-		if err := kubeClient.List(t.Context(), &ownSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
-			discovery.LabelRunName:      run.Name,
-			discovery.LabelRunNamespace: run.Namespace,
-			discovery.LabelRole:         discovery.RoleTaskSet,
-		}); err != nil {
-			t.Fatalf("list own sandboxes after release: %v", err)
-		}
-		if len(ownSandboxes.Items) != 3 {
-			t.Fatalf("own warm kind sandboxes after release = %d, want 3", len(ownSandboxes.Items))
-		}
-	})
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if got := countOwnWarmSandboxes(); got != 1 {
+		t.Fatalf("own warm kind sandboxes = %d, want 1 (cap=3, otherRun=2)", got)
+	}
+
+	if err := kubeClient.Delete(t.Context(), other1); err != nil {
+		t.Fatalf("delete other1: %v", err)
+	}
+	if err := kubeClient.Delete(t.Context(), other2); err != nil {
+		t.Fatalf("delete other2: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if got := countOwnWarmSandboxes(); got != 3 {
+		t.Fatalf("own warm kind sandboxes after release = %d, want 3", got)
+	}
 }

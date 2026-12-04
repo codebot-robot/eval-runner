@@ -2215,41 +2215,40 @@ func taskRequiresKindCluster(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
-func taskKindClusterByID(manifest *v1alpha1.Manifest) map[string]bool {
-	if manifest == nil {
-		return nil
-	}
-	kindTasks := make(map[string]bool)
-	for _, task := range manifest.Tasks {
-		if taskRequiresKindCluster(task) {
-			kindTasks[task.ID] = true
-		}
-	}
-	return kindTasks
-}
-
-func hasPendingKindTask(tasks []v1alpha1.TaskStatus, kindTasksByID map[string]bool) bool {
-	if len(kindTasksByID) == 0 {
-		return false
-	}
+func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[string]v1alpha1.ManifestTask) bool {
 	for _, task := range tasks {
-		if task.Phase == v1alpha1.TaskPhasePending && kindTasksByID[task.ID] {
+		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
 			return true
 		}
 	}
 	return false
 }
 
-func isKindClusterSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
-	if sandbox == nil {
-		return false
+func capPendingKindTasks(
+	tasks []v1alpha1.TaskStatus,
+	manifestTasksByID map[string]v1alpha1.ManifestTask,
+	prebuildPhases map[string]v1alpha1.PrebuildPhase,
+	maxKindTasks int,
+) []v1alpha1.TaskStatus {
+	filtered := make([]v1alpha1.TaskStatus, 0, len(tasks))
+	keptKind := 0
+	for _, task := range tasks {
+		manifestTask := manifestTasksByID[task.ID]
+		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTask) {
+			if manifestTask.Prebuild != "" && prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
+				continue
+			}
+			if keptKind >= maxKindTasks {
+				continue
+			}
+			keptKind++
+		}
+		filtered = append(filtered, task)
 	}
-	return sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true"
+	return filtered
 }
 
-// countOtherActiveKindSandboxes counts non-deleting kind-cluster sandboxes in the sandbox
-// namespace that are not already accounted for by the current Run's standalone or taskSet pools.
-func (r *RunReconciler) countOtherActiveKindSandboxes(ctx context.Context, run *v1alpha1.Run) (int, error) {
+func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
 	var allSandboxes sandboxv1beta1.SandboxList
 	if err := r.List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
 		return 0, err
@@ -2257,16 +2256,7 @@ func (r *RunReconciler) countOtherActiveKindSandboxes(ctx context.Context, run *
 	count := 0
 	for i := range allSandboxes.Items {
 		sandbox := &allSandboxes.Items[i]
-		if sandbox.DeletionTimestamp != nil {
-			continue
-		}
-		isCurrentRunTaskOrPoolSandbox := sandbox.Labels[discovery.LabelRunName] == run.Name &&
-			sandbox.Labels[discovery.LabelRunNamespace] == run.Namespace &&
-			(sandbox.Labels[discovery.LabelRole] == discovery.RoleSample || sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet)
-		if isCurrentRunTaskOrPoolSandbox {
-			continue
-		}
-		if isKindClusterSandbox(sandbox) {
+		if sandbox.DeletionTimestamp == nil && sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true" {
 			count++
 		}
 	}
@@ -2798,9 +2788,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	// Count active running standalone tasks (pooled taskSet tasks are accounted for by activeWarmSandboxCount).
-	kindTasksByID := taskKindClusterByID(manifest)
 	runningStandaloneCount := 0
-	runningStandaloneKindCount := 0
 	standaloneTasks := run.Status.Tasks
 	if taskSetPlan.hasPooledTasks() {
 		standaloneTasks = make([]v1alpha1.TaskStatus, 0, len(run.Status.Tasks))
@@ -2811,18 +2799,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			standaloneTasks = append(standaloneTasks, t)
 			if t.Phase == v1alpha1.TaskPhaseRunning {
 				runningStandaloneCount++
-				if kindTasksByID[t.ID] {
-					runningStandaloneKindCount++
-				}
 			}
 		}
 	} else {
 		for _, t := range run.Status.Tasks {
 			if t.Phase == v1alpha1.TaskPhaseRunning {
 				runningStandaloneCount++
-				if kindTasksByID[t.ID] {
-					runningStandaloneKindCount++
-				}
 			}
 		}
 	}
@@ -2833,19 +2815,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
-		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Tasks, kindTasksByID) {
-			runActiveKind := runningStandaloneKindCount + taskSetPoolsFromStatus(run.Status.TaskSetPools).activeKindSandboxCount(taskSetPlan)
-			otherActiveKind, countErr := r.countOtherActiveKindSandboxes(ctx, run)
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Tasks, taskSetPlan.manifestTasksByID) {
+			activeKindSandboxes, countErr := r.countActiveKindSandboxes(ctx)
 			if countErr != nil {
 				return ctrl.Result{}, countErr
 			}
-			availableKindSlots = maxKindSandboxes - runActiveKind - otherActiveKind
-			if availableKindSlots < 0 {
-				availableKindSlots = 0
-			}
-			if availableKindSlots > availableSlots {
-				availableKindSlots = availableSlots
-			}
+			availableKindSlots = min(availableSlots, max(0, maxKindSandboxes-activeKindSandboxes))
 		}
 
 		allocations := r.planSlotAllocations(run, taskSetPlan, availableSlots, availableKindSlots)
@@ -2859,15 +2834,18 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			if err != nil {
 				return ctrl.Result{}, err
 			}
+			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
+			candidateStandaloneTasks := standaloneTasks
+			if allocations.standaloneKindSlots < allocations.standaloneSlots {
+				candidateStandaloneTasks = capPendingKindTasks(standaloneTasks, taskSetPlan.manifestTasksByID, prebuildPhases, allocations.standaloneKindSlots)
+			}
 			pendingDecisions := decidePendingTasks(
-				standaloneTasks,
+				candidateStandaloneTasks,
 				pendingObservations,
 				allocations.standaloneSlots,
-				allocations.standaloneKindSlots,
 				r.InstanceID,
 				taskPrebuildByID(manifest),
-				prebuildPhaseByName(run.Status.Prebuilds),
-				kindTasksByID,
+				prebuildPhases,
 			)
 
 			var startOutcomes map[string]pendingTaskStartOutcome
@@ -3225,20 +3203,14 @@ func decidePendingTasks(
 	tasks []v1alpha1.TaskStatus,
 	observations map[string]pendingTaskObservation,
 	availableSlots int,
-	availableKindSlots int,
 	controllerInstance string,
 	prebuildsByTask map[string]string,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
-	kindTasks map[string]bool,
 ) []pendingTaskDecision {
 	if availableSlots <= 0 {
 		return nil
 	}
 	remainingSlots := availableSlots
-	remainingKindSlots := availableKindSlots
-	if remainingKindSlots < 0 {
-		remainingKindSlots = 0
-	}
 	var decisions []pendingTaskDecision
 	for _, task := range tasks {
 		if task.Phase != v1alpha1.TaskPhasePending {
@@ -3251,10 +3223,6 @@ func decidePendingTasks(
 		}
 		if remainingSlots <= 0 {
 			break
-		}
-		isKindTask := kindTasks[task.ID]
-		if isKindTask && remainingKindSlots <= 0 {
-			continue
 		}
 		observation := observations[task.ID]
 		if observation.sandbox != nil {
@@ -3280,9 +3248,6 @@ func decidePendingTasks(
 			action: pendingTaskActionStart,
 		})
 		remainingSlots--
-		if isKindTask {
-			remainingKindSlots--
-		}
 	}
 	return decisions
 }

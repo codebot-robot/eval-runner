@@ -396,20 +396,6 @@ func (runPools *runTaskSetPools) activeSandboxCount() int {
 	return total
 }
 
-func (runPools *runTaskSetPools) activeKindSandboxCount(plan *taskSetPlan) int {
-	if plan == nil {
-		return 0
-	}
-	total := 0
-	for taskSetName, pool := range runPools.pools {
-		taskSet, exists := plan.taskSetsByName[taskSetName]
-		if exists && taskSetRequiresKindCluster(taskSet) {
-			total += pool.activeSandboxCount()
-		}
-	}
-	return total
-}
-
 func (pool *taskSetPool) activeSandboxCount() int {
 	count := 0
 	for _, sandbox := range pool.sandboxes {

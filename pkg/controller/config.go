@@ -624,9 +624,6 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.MaxParallelTasks <= 0 {
 		return fmt.Errorf("invalid %s %d: must be positive", ConfigMapKeyMaxParallelTasks, controllerOptions.MaxParallelTasks)
 	}
-	if controllerOptions.MaxParallelKindSandboxes.Value != nil && *controllerOptions.MaxParallelKindSandboxes.Value <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyMaxParallelKindSandboxes, *controllerOptions.MaxParallelKindSandboxes.Value)
-	}
 	if strings.EqualFold(controllerOptions.SandboxdImage, ConfigSentinelDisabled) {
 		return fmt.Errorf("invalid %s %q: %s cannot be disabled", ConfigMapKeySandboxdImage, controllerOptions.SandboxdImage, ConfigMapKeySandboxdImage)
 	}

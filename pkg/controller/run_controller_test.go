@@ -13842,22 +13842,19 @@ func TestDecidePendingTasks(t *testing.T) {
 	}
 
 	testCases := []struct {
-		name               string
-		tasks              []v1alpha1.TaskStatus
-		observations       map[string]pendingTaskObservation
-		availableSlots     int
-		availableKindSlots int
-		kindTasks          map[string]bool
-		want               []expectedDecision
+		name           string
+		tasks          []v1alpha1.TaskStatus
+		observations   map[string]pendingTaskObservation
+		availableSlots int
+		want           []expectedDecision
 	}{
 		{
 			name: "zero available slots emits no decisions",
 			tasks: []v1alpha1.TaskStatus{
 				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
 			},
-			availableSlots:     0,
-			availableKindSlots: 0,
-			want:               nil,
+			availableSlots: 0,
+			want:           nil,
 		},
 		{
 			name: "starts pending tasks in order up to available slots and skips non-pending tasks",
@@ -13871,8 +13868,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			observations: map[string]pendingTaskObservation{
 				"task-3": {sandbox: previousInstanceSandbox},
 			},
-			availableSlots:     2,
-			availableKindSlots: 2,
+			availableSlots: 2,
 			want: []expectedDecision{
 				{taskID: "task-1", action: pendingTaskActionStart},
 				{taskID: "task-2", action: pendingTaskActionStart},
@@ -13893,8 +13889,7 @@ func TestDecidePendingTasks(t *testing.T) {
 				"task-old-attempt":       {sandbox: earlierAttemptSandbox},
 				"task-after-slots":       {existingPod: true},
 			},
-			availableSlots:     1,
-			availableKindSlots: 1,
+			availableSlots: 1,
 			want: []expectedDecision{
 				{taskID: "task-terminating", action: pendingTaskActionDeleteOldSandbox},
 				{taskID: "task-previous-instance", action: pendingTaskActionDeleteOldSandbox},
@@ -13911,8 +13906,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			observations: map[string]pendingTaskObservation{
 				"task-pod-terminating": {existingPod: true},
 			},
-			availableSlots:     1,
-			availableKindSlots: 1,
+			availableSlots: 1,
 			want: []expectedDecision{
 				{taskID: "task-pod-terminating", action: pendingTaskActionWait},
 				{taskID: "task-ready", action: pendingTaskActionStart},
@@ -13927,46 +13921,16 @@ func TestDecidePendingTasks(t *testing.T) {
 			observations: map[string]pendingTaskObservation{
 				"task-reuse": {sandbox: currentSandbox},
 			},
-			availableSlots:     1,
-			availableKindSlots: 1,
+			availableSlots: 1,
 			want: []expectedDecision{
 				{taskID: "task-reuse", action: pendingTaskActionStart},
-			},
-		},
-		{
-			name: "caps kind-cluster tasks at availableKindSlots while starting non-kind tasks with remaining slots",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "kind-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "kind-2", Phase: v1alpha1.TaskPhasePending},
-				{ID: "plain-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "plain-2", Phase: v1alpha1.TaskPhasePending},
-			},
-			availableSlots:     3,
-			availableKindSlots: 1,
-			kindTasks: map[string]bool{
-				"kind-1": true,
-				"kind-2": true,
-			},
-			want: []expectedDecision{
-				{taskID: "kind-1", action: pendingTaskActionStart},
-				{taskID: "plain-1", action: pendingTaskActionStart},
-				{taskID: "plain-2", action: pendingTaskActionStart},
 			},
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			decisions := decidePendingTasks(
-				testCase.tasks,
-				testCase.observations,
-				testCase.availableSlots,
-				testCase.availableKindSlots,
-				currentInstance,
-				nil,
-				nil,
-				testCase.kindTasks,
-			)
+			decisions := decidePendingTasks(testCase.tasks, testCase.observations, testCase.availableSlots, currentInstance, nil, nil)
 			if len(decisions) != len(testCase.want) {
 				t.Fatalf("len(decisions) = %d, want %d (%+v)", len(decisions), len(testCase.want), decisions)
 			}
