@@ -47,6 +47,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1682,9 +1683,9 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		if cfg.ServicePortal.AllowedHosts != nil || cfg.ServicePortal.AllowedHTTPHosts != nil || cfg.ServicePortal.ModelBaseURL != "" {
 			t.Errorf("expected none sentinels to clear portal lists/URL, got %+v", cfg.ServicePortal)
 		}
-		wantHost := "registry-service-portal.custom-service-portals.svc"
-		if got := cfg.ServicePortal.RegistryServicePortalHost(); got != wantHost {
-			t.Errorf("RegistryServicePortalHost() = %q, want %q", got, wantHost)
+		wantHost := registryportal.ServiceHost("gke-labs_eval-runner", "custom-service-portals")
+		if got := cfg.ServicePortal.RegistryServicePortalHostForRepoKey("gke-labs_eval-runner"); got != wantHost {
+			t.Errorf("RegistryServicePortalHostForRepoKey() = %q, want %q", got, wantHost)
 		}
 	})
 

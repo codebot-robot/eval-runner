@@ -144,7 +144,10 @@ func normalizeRepoURLIdentifier(rawURL string) string {
 		repoPath = strings.Trim(repoPath[:len(repoPath)-4], "/")
 	}
 	if repoPath == "" {
-		return ""
+		if host == "" {
+			return ""
+		}
+		return consumer.SanitizeLabelValue(host)
 	}
 	if host != "" && !strings.EqualFold(host, "github.com") {
 		repoPath = host + "/" + repoPath

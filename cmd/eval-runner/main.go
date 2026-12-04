@@ -45,6 +45,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/version"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -781,6 +782,9 @@ func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leade
 					&corev1.Secret{},
 					&corev1.ConfigMap{},
 					&networkingv1.NetworkPolicy{},
+					&corev1.PersistentVolumeClaim{},
+					&corev1.Service{},
+					&appsv1.Deployment{},
 				},
 			},
 		},

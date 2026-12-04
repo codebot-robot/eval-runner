@@ -14,7 +14,8 @@
 
 # Least-privilege RBAC for eval-runner controller.
 # No ClusterRole is required: the controller scopes its informers and caches
-# strictly to eval-runner and eval-runner-sandbox namespaces.
+# strictly to eval-runner and eval-runner-sandbox namespaces, and uses uncached
+# namespaced writes in eval-runner-service-portals for per-repository registries.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -193,6 +194,47 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: eval-runner-controller-sandbox
+subjects:
+- kind: ServiceAccount
+  name: eval-runner-controller
+  namespace: eval-runner
+---
+# Role for reconciling per-repository OCI registry instances in eval-runner-service-portals.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eval-runner-controller-service-portals
+  namespace: eval-runner-service-portals
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - persistentvolumeclaims
+  - services
+  verbs:
+  - get
+  - create
+  - update
+  - patch
+- apiGroups:
+  - apps
+  resources:
+  - deployments
+  verbs:
+  - get
+  - create
+  - update
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eval-runner-controller-service-portals
+  namespace: eval-runner-service-portals
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eval-runner-controller-service-portals
 subjects:
 - kind: ServiceAccount
   name: eval-runner-controller

@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1090,7 +1091,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 		return nil
 	}
 
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, modelCredentialSecret).WithStatusSubresource(run).Build()
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, modelCredentialSecret).WithStatusSubresource(run, &appsv1.Deployment{}).Build()
 	reconciler := &RunReconciler{
 		Client:              kubeClient,
 		Scheme:              scheme,
@@ -1112,6 +1113,22 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Cold start: reconciles per-repo registry Deployment and defers warm sandbox boot until ready.
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("cold start turn: %v", err)
+	}
+	if sandboxes := listTaskSetSandboxes(t, kubeClient); len(sandboxes) != 0 {
+		t.Fatalf("expected 0 warm sandboxes while registry Deployment is unready, got %d", len(sandboxes))
+	}
+	var registryDeployments appsv1.DeploymentList
+	if err := kubeClient.List(t.Context(), &registryDeployments, client.InNamespace("service-portals")); err != nil || len(registryDeployments.Items) != 1 {
+		t.Fatalf("expected 1 registry Deployment in service-portals, got %d (err=%v)", len(registryDeployments.Items), err)
+	}
+	registryDeployments.Items[0].Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), &registryDeployments.Items[0]); err != nil {
+		t.Fatalf("mark registry Deployment ready: %v", err)
+	}
 
 	// Turn 1: boots warm kind-cluster sandbox + ensures kindbootstrap ConfigMap.
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {

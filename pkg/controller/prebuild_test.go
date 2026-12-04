@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,7 +38,9 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 )
 
 func createReadySandboxPodWithNode(t *testing.T, kubeClient client.Client, sandboxName, podUID, nodeName, podIP string) {
@@ -783,7 +786,7 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 			},
 		}
 
-		wantHost := "registry-service-portal.custom-service-portals.svc"
+		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
 		registryHost, buildKitCacheScope := reconciler.resolvePrebuildRegistryAndCache(run, "kind-images", true)
 		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry", registryHost, buildKitCacheScope)
@@ -865,7 +868,7 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
 	}
-	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baselineRun).WithStatusSubresource(baselineRun).Build()
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baselineRun).WithStatusSubresource(baselineRun, &appsv1.Deployment{}).Build()
 	reconciler := &RunReconciler{
 		Client:           kubeClient,
 		Scheme:           scheme,
@@ -877,10 +880,48 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 	}
 	reconciler.SetCachedManifest(baselineRun.Namespace, baselineRun.Name, manifest)
 
+	wantRegistryHost := registryportal.ServiceHost("gke-labs_kube-agents", DefaultServicePortalsNamespace)
+	wantRegistryName := registryportal.ServiceName("gke-labs_kube-agents")
+	registryKey := types.NamespacedName{Namespace: DefaultServicePortalsNamespace, Name: wantRegistryName}
+	sandboxName := discovery.PrebuildSandboxNameForRun(baselineRun.Name, "kind-images")
+
+	// Turn 1 (cold start): creates PVC, Deployment, and Service, and defers sandbox launch until Deployment is ready.
+	coldStartResult, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: baselineRun.Namespace, Name: baselineRun.Name},
+	})
+	if err != nil {
+		t.Fatalf("cold-start Reconcile failed: %v", err)
+	}
+	if coldStartResult.RequeueAfter == 0 {
+		t.Errorf("expected non-zero RequeueAfter while waiting for registry Deployment readiness")
+	}
+
+	var registryPVC corev1.PersistentVolumeClaim
+	if err := kubeClient.Get(t.Context(), registryKey, &registryPVC); err != nil {
+		t.Fatalf("expected per-repo registry PVC %s: %v", registryKey, err)
+	}
+	var registryDeployment appsv1.Deployment
+	if err := kubeClient.Get(t.Context(), registryKey, &registryDeployment); err != nil {
+		t.Fatalf("expected per-repo registry Deployment %s: %v", registryKey, err)
+	}
+	var registryService corev1.Service
+	if err := kubeClient.Get(t.Context(), registryKey, &registryService); err != nil {
+		t.Fatalf("expected per-repo registry Service %s: %v", registryKey, err)
+	}
+	var prematureSandbox sandboxv1beta1.Sandbox
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: sandboxName}, &prematureSandbox); err == nil {
+		t.Fatalf("expected prebuild sandbox %s not to be created before registry Deployment is ready", sandboxName)
+	}
+
+	// Mark the per-repository registry Deployment ready, then reconcile again to launch the prebuild sandbox.
+	registryDeployment.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), &registryDeployment); err != nil {
+		t.Fatalf("mark registry Deployment ready: %v", err)
+	}
 	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Namespace: baselineRun.Namespace, Name: baselineRun.Name},
 	}); err != nil {
-		t.Fatalf("Reconcile failed: %v", err)
+		t.Fatalf("ready Reconcile failed: %v", err)
 	}
 
 	var bootstrapConfigMap corev1.ConfigMap
@@ -895,7 +936,6 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 	}
 
 	var createdSandbox sandboxv1beta1.Sandbox
-	sandboxName := discovery.PrebuildSandboxNameForRun(baselineRun.Name, "kind-images")
 	if err := kubeClient.Get(t.Context(), types.NamespacedName{
 		Namespace: "eval-runner-sandbox",
 		Name:      sandboxName,
@@ -926,17 +966,40 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 		}
 		return ""
 	}
-	wantRepo := "registry-service-portal.eval-runner-service-portals.svc/buildkit-cache/gke-labs_kube-agents/kind-images"
+
+	wantRepo := wantRegistryHost + "/buildkit-cache/gke-labs_kube-agents/kind-images"
+	if got := envLookup(&createdSandbox, discovery.EvalImageRegistryEnvironmentVariable); got != wantRegistryHost {
+		t.Errorf("baseline EVAL_IMAGE_REGISTRY = %q, want %q", got, wantRegistryHost)
+	}
 	if got := envLookup(&createdSandbox, buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable); got != wantRepo {
 		t.Errorf("baseline EVAL_BUILDKIT_CACHE_REPO = %q, want %q", got, wantRepo)
 	}
 	if got := envLookup(&createdSandbox, buildkitcache.EvalBuildKitCacheModeEnvironmentVariable); got != string(buildkitcache.ModeReadWrite) {
 		t.Errorf("baseline EVAL_BUILDKIT_CACHE_MODE = %q, want read-write", got)
 	}
+	if got := envLookup(forkSandbox, discovery.EvalImageRegistryEnvironmentVariable); got != wantRegistryHost {
+		t.Errorf("fork PR EVAL_IMAGE_REGISTRY = %q, want %q", got, wantRegistryHost)
+	}
 	if got := envLookup(forkSandbox, buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable); got != wantRepo {
 		t.Errorf("fork PR EVAL_BUILDKIT_CACHE_REPO = %q, want %q", got, wantRepo)
 	}
 	if got := envLookup(forkSandbox, buildkitcache.EvalBuildKitCacheModeEnvironmentVariable); got != string(buildkitcache.ModeReadOnly) {
 		t.Errorf("fork PR EVAL_BUILDKIT_CACHE_MODE = %q, want read-only", got)
+	}
+
+	baselinePolicy := reconciler.servicePortalPolicyForPrebuild(baselineRun)
+	baselineRule := baselinePolicy.Match(portalsv1.ProtocolHTTPS, wantRegistryHost, 443)
+	if baselineRule == nil || baselineRule.GetHttps().GetEffects().GetBackendUrl() != "http://"+wantRegistryHost+":5000" {
+		t.Errorf("baseline prebuild registry rule = %v, want BackendUrl http://%s:5000", baselineRule, wantRegistryHost)
+	}
+
+	forkPolicy := reconciler.servicePortalPolicyForPrebuild(forkPRRun)
+	forkRule := forkPolicy.Match(portalsv1.ProtocolHTTPS, wantRegistryHost, 443)
+	if forkRule == nil || forkRule.GetHttps().GetEffects().GetBackendUrl() != "http://"+wantRegistryHost+":5000" {
+		t.Errorf("fork PR prebuild registry rule = %v, want BackendUrl http://%s:5000", forkRule, wantRegistryHost)
+	}
+	otherRepoHost := registryportal.ServiceHost("gke-labs_other-repo", DefaultServicePortalsNamespace)
+	if matchedOther := forkPolicy.Match(portalsv1.ProtocolHTTPS, otherRepoHost, 443); matchedOther != nil {
+		t.Errorf("expected fork PR prebuild policy to block other repo registry %s, got %v", otherRepoHost, matchedOther)
 	}
 }

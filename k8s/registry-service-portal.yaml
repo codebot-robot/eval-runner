@@ -12,6 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# PriorityClass shared by caching service portals and controller-managed
+# per-repository OCI registry instances in eval-runner-service-portals.
+#
+# Per-repository OCI registries (PVC + Deployment + Service) are reconciled
+# lazily by eval-runner-controller when registryServicePortalEnabled=true
+# so each repository gets isolated storage and a dedicated Service.
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
@@ -20,131 +26,5 @@ value: 1000000
 globalDefault: false
 preemptionPolicy: PreemptLowerPriority
 description: >-
-  Protects shared eval-runner service-portal registries and caches from kubelet
+  Protects eval-runner service-portal registries and caches from kubelet
   eviction ahead of default-priority task sandbox pods.
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: registry-service-portal
-  namespace: eval-runner-service-portals
-  labels:
-    app: registry-service-portal
-spec:
-  accessModes:
-  - ReadWriteOnce
-  resources:
-    requests:
-      storage: 50Gi
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: registry-service-portal
-  namespace: eval-runner-service-portals
-  labels:
-    app: registry-service-portal
-spec:
-  replicas: 1
-  strategy:
-    type: Recreate
-    rollingUpdate: null
-  selector:
-    matchLabels:
-      app: registry-service-portal
-  template:
-    metadata:
-      annotations:
-        cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
-      labels:
-        app: registry-service-portal
-    spec:
-      automountServiceAccountToken: false
-      priorityClassName: eval-runner-service-portal
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-            - matchExpressions:
-              - key: eval-runner.gke-labs.dev/kind
-                operator: NotIn
-                values:
-                - "true"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        fsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      containers:
-      - name: registry
-        image: registry:2
-        imagePullPolicy: IfNotPresent
-        ports:
-        - name: http
-          containerPort: 5000
-          protocol: TCP
-        env:
-        - name: REGISTRY_HTTP_RELATIVEURLS
-          value: "true"
-        - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
-          value: /var/lib/registry
-        - name: REGISTRY_STORAGE_DELETE_ENABLED
-          value: "true"
-        volumeMounts:
-        - name: registry-data
-          mountPath: /var/lib/registry
-        - name: tmp
-          mountPath: /tmp
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          runAsNonRoot: true
-          capabilities:
-            drop:
-            - ALL
-          seccompProfile:
-            type: RuntimeDefault
-        livenessProbe:
-          httpGet:
-            path: /v2/
-            port: 5000
-          initialDelaySeconds: 5
-          periodSeconds: 15
-        readinessProbe:
-          httpGet:
-            path: /v2/
-            port: 5000
-          initialDelaySeconds: 2
-          periodSeconds: 10
-        resources:
-          requests:
-            cpu: 100m
-            memory: 256Mi
-          limits:
-            cpu: "1"
-            memory: 1Gi
-      volumes:
-      - name: registry-data
-        persistentVolumeClaim:
-          claimName: registry-service-portal
-      - name: tmp
-        emptyDir:
-          sizeLimit: 256Mi
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: registry-service-portal
-  namespace: eval-runner-service-portals
-  labels:
-    app: registry-service-portal
-spec:
-  selector:
-    app: registry-service-portal
-  ports:
-  - name: http
-    port: 5000
-    targetPort: 5000
-    protocol: TCP

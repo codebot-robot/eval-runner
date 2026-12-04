@@ -292,7 +292,7 @@ func (r *RunReconciler) resolvePrebuildRegistryAndCache(
 	requiresKindCluster bool,
 ) (string, *buildkitcache.Scope) {
 	r.cfgMu.RLock()
-	registryHost := r.Config.ServicePortal.RegistryServicePortalHost()
+	registryHost := r.Config.ServicePortal.RegistryServicePortalHostForRun(run)
 	r.cfgMu.RUnlock()
 
 	if !requiresKindCluster {
@@ -643,6 +643,25 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
+	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
+	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, requiresKindCluster)
+	if registryHost != "" {
+		registryReady, err := r.ensureRepoRegistry(ctx, run)
+		if err != nil {
+			logger.Error(err, "Failed to ensure per-repository registry service portal")
+			return setUpdate(prebuildUpdate{
+				phase:       v1alpha1.PrebuildPhaseFailed,
+				finishedAt:  &statusNow,
+				setFinished: true,
+				message:     truncateMessage(fmt.Sprintf("failed to ensure per-repository registry: %v", err), maxMessageBytes),
+			})
+		}
+		if !registryReady {
+			outcome.result.waitingForPod = true
+			return outcome
+		}
+	}
+
 	sandboxKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 	authToken, err := r.ensurePrebuildAuthToken(ctx, run, prebuildStatus.Name, sandboxKey)
 	if err != nil {
@@ -665,8 +684,6 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
-	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, requiresKindCluster)
 	if requiresKindCluster && (r.ServicePortalClient != nil || buildKitCacheScope != nil) {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			logger.Error(err, "Failed to ensure kind bootstrap configmap")
@@ -840,7 +857,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 			return outcome
 		}
 		bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
-		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicy(), nil, nil)
+		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicyForPrebuild(run), nil, nil)
 		bindCancel()
 		if bindErr != nil {
 			logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod; will retry", "podUID", pod.UID)

@@ -306,6 +306,9 @@ type RunReconciler struct {
 
 	readWritesMutex sync.Mutex
 
+	readyRepoRegistriesMu sync.Mutex
+	readyRepoRegistries   map[repoRegistryCacheKey]struct{}
+
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
@@ -917,8 +920,13 @@ func (r *RunReconciler) lookupModelPrice(model string) (ModelPrice, v1alpha1.Cos
 // UpdateConfig updates the configuration on RunReconciler in a thread-safe manner.
 func (r *RunReconciler) UpdateConfig(cfg ClusterConfig) {
 	r.cfgMu.Lock()
-	defer r.cfgMu.Unlock()
+	registryConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
+		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace()
 	r.Config = cfg
+	r.cfgMu.Unlock()
+	if registryConfigChanged {
+		r.resetReadyRepoRegistries()
+	}
 }
 
 func (r *RunReconciler) sampleRunnerImage() string {
@@ -3524,6 +3532,17 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 
+	if taskNeedsRegistry(manifestTask) {
+		registryReady, err := r.ensureRepoRegistry(ctx, run)
+		if err != nil {
+			logger.Error(err, "Failed to ensure per-repository registry service portal", "task", taskID)
+			return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure per-repository registry: %v", err)}
+		}
+		if !registryReady {
+			return pendingTaskStartOutcome{waiting: true}
+		}
+	}
+
 	var gcpProject string
 	createdGCPProject := false
 	leasedGCPProject := false
@@ -3710,6 +3729,11 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 
+	var imageRegistry string
+	if taskNeedsRegistry(manifestTask) {
+		imageRegistry = servicePortalOptions.RegistryServicePortalHostForRun(run)
+	}
+
 	return discovery.BuildTaskSandbox(run, task.ID, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -3728,7 +3752,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		ImageRegistry:          imageRegistry,
 	})
 }
 

@@ -24,10 +24,12 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -45,13 +47,6 @@ const (
 	// DefaultServicePortalsNamespace is the default Kubernetes namespace where
 	// ecosystem caching service portals run.
 	DefaultServicePortalsNamespace = "eval-runner-service-portals"
-
-	// DefaultRegistryServicePortalServiceName is the Kubernetes Service name for the
-	// in-cluster OCI registry service portal.
-	DefaultRegistryServicePortalServiceName = "registry-service-portal"
-
-	// DefaultRegistryServicePortalPort is the backend TCP port for the in-cluster OCI registry service portal.
-	DefaultRegistryServicePortalPort int32 = 5000
 
 	// DefaultServicePortalBindTimeout is the bounded per-reconcile timeout for a single
 	// ServicePortalClient.Bind RPC so one slow pod does not stall a reconcile worker.
@@ -258,14 +253,24 @@ func (options ServicePortalOptions) EffectiveServicePortalsNamespace() string {
 	return trimmedNamespace
 }
 
-// RegistryServicePortalHost returns the DNS hostname of the in-cluster OCI registry
-// service portal (registry-service-portal.<namespace>.svc) when RegistryServicePortalEnabled
-// is true, or "" when disabled.
-func (options ServicePortalOptions) RegistryServicePortalHost() string {
+// RegistryServicePortalHostForRepoKey returns the cluster-internal DNS hostname of the
+// per-repository in-cluster OCI registry service portal (<service>.<namespace>.svc)
+// when RegistryServicePortalEnabled is true and repoKey is non-empty, or "" otherwise.
+func (options ServicePortalOptions) RegistryServicePortalHostForRepoKey(repoKey string) string {
 	if !options.RegistryServicePortalEnabled {
 		return ""
 	}
-	return fmt.Sprintf("%s.%s.svc", DefaultRegistryServicePortalServiceName, options.EffectiveServicePortalsNamespace())
+	return registryportal.ServiceHost(repoKey, options.EffectiveServicePortalsNamespace())
+}
+
+// RegistryServicePortalHostForRun returns the cluster-internal DNS hostname of the
+// isolated per-repository OCI registry service portal for run when RegistryServicePortalEnabled
+// is true, or "" when disabled or when run has no resolvable repository identity.
+func (options ServicePortalOptions) RegistryServicePortalHostForRun(run *v1alpha1.Run) string {
+	if !options.RegistryServicePortalEnabled || run == nil {
+		return ""
+	}
+	return registryportal.ServiceHost(buildkitcache.RepoKey(run), options.EffectiveServicePortalsNamespace())
 }
 
 type cachingServicePortal struct {
@@ -286,16 +291,6 @@ var builtInCachingServicePortals = []cachingServicePortal{
 		},
 		serviceName: "goproxy-service-portal",
 		servicePort: 8080,
-	},
-	{
-		enabled: func(options ServicePortalOptions) bool {
-			return options.RegistryServicePortalEnabled
-		},
-		httpsHostnames: func(options ServicePortalOptions) []string {
-			return []string{options.RegistryServicePortalHost()}
-		},
-		serviceName: DefaultRegistryServicePortalServiceName,
-		servicePort: DefaultRegistryServicePortalPort,
 	},
 	{
 		enabled: func(options ServicePortalOptions) bool {
@@ -492,11 +487,13 @@ func BuildServicePortalEgressPolicyWithCredential(
 	return BuildServicePortalEgressPolicyWithCredentials(options, modelCredential, false)
 }
 
-// ServicePortalEgressBindings specifies per-pod credential injection rules bound into a Service Portal EgressPolicy.
+// ServicePortalEgressBindings specifies per-pod credential injection and per-repository
+// registry routing rules bound into a Service Portal EgressPolicy.
 type ServicePortalEgressBindings struct {
 	ModelCredential       *ServicePortalModelCredential
 	IncludeGCPAccessToken bool
 	GKEClusterEndpointURL string
+	RegistryRepoKey       string
 }
 
 // BuildServicePortalEgressPolicyWithCredentials constructs an EgressPolicy proto for the given service portal options,
@@ -513,7 +510,8 @@ func BuildServicePortalEgressPolicyWithCredentials(
 }
 
 // BuildServicePortalEgressPolicyForBindings constructs an EgressPolicy proto for the given service portal options
-// and per-pod credential bindings (model API keys, *.googleapis.com GCP access token, and exact-host GKE cluster token).
+// and per-pod bindings (model API keys, *.googleapis.com GCP access token, exact-host GKE cluster token,
+// and isolated per-repository OCI registry routing).
 func BuildServicePortalEgressPolicyForBindings(
 	options ServicePortalOptions,
 	bindings ServicePortalEgressBindings,
@@ -562,6 +560,23 @@ func BuildServicePortalEgressPolicyForBindings(
 					},
 				})
 			}
+		}
+	}
+
+	if options.RegistryServicePortalEnabled && strings.TrimSpace(bindings.RegistryRepoKey) != "" {
+		registryHost := registryportal.ServiceHost(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
+		registryBackendURL := registryportal.BackendURL(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
+		if registryHost != "" && registryBackendURL != "" {
+			normalizedRegistryHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(registryHost)), ".")
+			httpsHosts = filterOutHostname(httpsHosts, normalizedRegistryHost)
+			cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
+				Https: &portalsv1.HttpsRule{
+					Hostnames: []string{registryHost},
+					Effects: &portalsv1.HttpRuleEffects{
+						BackendUrl: registryBackendURL,
+					},
+				},
+			})
 		}
 	}
 
@@ -918,8 +933,18 @@ func (r *RunReconciler) prepareServicePortalBindingWithResources(
 		ModelCredential:       activeModelCredential,
 		IncludeGCPAccessToken: needsGCPAccessToken,
 		GKEClusterEndpointURL: boundGKEEndpoint,
+		RegistryRepoKey:       buildkitcache.RepoKey(run),
 	})
 	return policy, secrets, activeModelCredential, nil
+}
+
+func (r *RunReconciler) servicePortalPolicyForPrebuild(run *v1alpha1.Run) *portalsv1.EgressPolicy {
+	r.cfgMu.RLock()
+	servicePortal := r.Config.ServicePortal
+	r.cfgMu.RUnlock()
+	return BuildServicePortalEgressPolicyForBindings(servicePortal, ServicePortalEgressBindings{
+		RegistryRepoKey: buildkitcache.RepoKey(run),
+	})
 }
 
 func (r *RunReconciler) resolveServicePortalModelCredential(
