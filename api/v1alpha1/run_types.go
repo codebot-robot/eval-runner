@@ -184,6 +184,20 @@ type TaskSetSandboxStatus struct {
 	// had its service portal egress policy bound.
 	// +optional
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
+
+	// GCPProject records the leased or ephemeral GCP project ID currently assigned to this warm sandbox.
+	// +optional
+	GCPProject string `json:"gcpProject,omitempty"`
+
+	// GKECluster records the leased GKE cluster resource name
+	// (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this warm sandbox.
+	// +optional
+	GKECluster string `json:"gkeCluster,omitempty"`
+
+	// GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
+	// assigned to this warm sandbox.
+	// +optional
+	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
 }
 
 // TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest taskSet.
@@ -386,6 +400,16 @@ type TaskStatus struct {
 	// +optional
 	GCPProject string `json:"gcpProject,omitempty"`
 
+	// GKECluster records the leased GKE cluster resource name
+	// (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this task while running.
+	// +optional
+	GKECluster string `json:"gkeCluster,omitempty"`
+
+	// GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
+	// assigned to this task while running.
+	// +optional
+	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
+
 	// Artifacts records extra diagnostic logs and artifacts captured from /workspace/out/logs/ for this task.
 	// +optional
 	Artifacts []TaskArtifact `json:"artifacts,omitempty"`
@@ -514,7 +538,7 @@ type RunSpec struct {
 
 // ManifestResource describes a resource needed by an eval task.
 type ManifestResource struct {
-	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gcp-project).
+	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gcp-project, gke-cluster).
 	Type string `json:"type"`
 
 	// Limits specifies the maximum resource limits for the task sandbox container or kind-cluster DinD sidecar.
@@ -529,6 +553,9 @@ const (
 
 	// ResourceTypeGCPProject indicates the task requires a leased GCP project from the controller pool.
 	ResourceTypeGCPProject = "gcp-project"
+
+	// ResourceTypeGKECluster indicates the task requires a leased GKE cluster from the controller pool.
+	ResourceTypeGKECluster = "gke-cluster"
 
 	// ResourceTypeKindCluster indicates the task requires a Docker-in-Docker sidecar on a kind node for ephemeral kind clusters.
 	ResourceTypeKindCluster = "kind-cluster"

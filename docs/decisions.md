@@ -540,3 +540,50 @@ Future pull requests that introduce an architectural decision should append an e
 - **Rationale**:
   Option B reuses the durable, eviction-protected `registry-service-portal` PVC, Service Portal CA trust, and `eval-runner-kind-bootstrap` ConfigMap already present in `eval-runner`, delivers full multi-stage `mode=max` layer caching across ephemeral DinD prebuild pods, and avoids privileged shared build daemons or shared host volumes.
 
+### ADR-039: `gke-cluster` Resource Type and Reusable Cluster/Project Leasing for `taskSet`s (#857)
+- **Status**: Decided
+- **Context**:
+  Evaluating Kubernetes-native agents at scale spans three distinct infrastructure shapes:
+  1. **Self-contained `kind` tasks**: run on `resources: [{type: sandbox}, {type: kind-cluster}]` with DinD sidecars.
+  2. **GKE / seeded-fleet tasks**: require real GKE clusters with planted fixtures or cloud-specific features that are too heavy or incompatible with `kind`, ideally leased from a standing cluster pool and reused across tasks in a `taskSet`.
+  3. **OpenTofu / GCP stack tasks** (`deployer: tofu`): require a leased `gcp-project` where a `taskSet` runs `tofu apply` once in `setupCommand`, executes all tasks in the group against the provisioned environment, and releases or deletes the project cleanly on exit.
+
+  Previously, `eval-runner` had no `gke-cluster` resource type, and `taskSet` warm sandbox pooling explicitly excluded `gcp-project` tasks (`isTaskEligibleForTaskSetPool` returned `false`, `prepareServicePortalBindingForTaskSet` hardcoded `includeGCPAccessToken = false`, `TaskSetSandboxStatus` did not persist leased project IDs, and `leaseGCPProject` / `deleteAllGCPProjectsForRun` only inspected `Run.Status.Tasks`).
+- **Decision**:
+  1. **Manifest Resource Spec (`gke-cluster`)**:
+     - Add `ResourceTypeGKECluster = "gke-cluster"` alongside `sandbox`, `kind-cluster`, and `gcp-project`.
+     - Tasks and `taskSet`s declare `resources: [{type: sandbox}, {type: gke-cluster}]` (without `limits` on `gke-cluster`; compute limits remain valid only on `sandbox` and `kind-cluster`).
+     - Configure pre-created clusters via `--gke-cluster-pool` / ConfigMap key `gkeClusterPool` (comma-separated entries):
+       - Canonical resource name: `projects/<project>/locations/<location>/clusters/<cluster>` — the controller resolves the cluster's DNS control plane endpoint (`controlPlaneEndpointsConfig.dnsEndpointConfig.endpoint`, `*.gke.goog`) via the GKE Container API (`RESTGKEClusterResolver`).
+       - Optional explicit HTTPS DNS endpoint: `projects/<project>/locations/<location>/clusters/<cluster>=https://<hostname>[/<path>]` — supports pre-resolved `*.gke.goog` hostnames or Fleet Connect Gateway URLs (`https://connectgateway.googleapis.com/v1/projects/<number>/locations/<location>/gkeMemberships/<name>`) without an extra GKE describe call.
+       - Bare IP endpoints are rejected at validation time because `service-portals` `HttpsRule` intercepts by DNS SNI.
+  2. **Credential Injection and Kubeconfig Mounting via Service Portal**:
+     - Consistent with `gcp-project` impersonation, no raw GCP/GKE tokens, service account keys, or Kubernetes pod service account tokens ever enter the sandbox Pod spec, filesystem, environment, or `Run` status.
+     - On sandbox creation, the existing hardened `sandboxd-init` init container writes a deterministic, zero-secret kubeconfig to an `emptyDir` volume mounted **read-only** at `/var/run/eval-runner/kubeconfig/config` in the task container (`server: https://<endpoint>`, `certificate-authority: /etc/service-portal/ca/tls.crt` when service portal interception is active, `token: service-portal-placeholder`, `current-context: <cluster>`). Mounting read-only prevents tasks or `resetCommand` scripts from corrupting kubeconfig across reused tasks.
+     - Both container env and `ProcessConfig.Env` (for `setupCommand`, task `command`, `resetCommand`, and agent sessions) receive `KUBECONFIG=/var/run/eval-runner/kubeconfig/config`, `GKE_CLUSTER_NAME`, `GKE_CLUSTER_LOCATION`, `GKE_CLUSTER_PROJECT`, and `GKE_CLUSTER_ENDPOINT`.
+     - When binding the Service Portal `EgressPolicy` for the pod, the controller mints a short-lived OAuth2 access token by impersonating `eval-task@<project>.iam.gserviceaccount.com` (reusing `GCPAccessTokenMinter`) and attaches an exact-hostname `HttpsRule` for the leased cluster's DNS endpoint replacing `Authorization: Bearer secret://gke-access-token`. Because `service-portals` ranks exact hostnames above wildcards, this composes cleanly with `gcp-project` (`*.googleapis.com`) and model API rules without policy ties, while keeping standalone `gke-cluster` tasks least-privilege (no broad `*.googleapis.com` token injection unless `gcp-project` is also requested).
+  3. **Pooling vs Ephemeral Creation**:
+     - `gke-cluster` starts with **exclusive pooling of pre-created clusters** (`gkeClusterPool`) rather than controller-driven GKE cluster creation, because GKE provisioning takes 5–10+ minutes per cluster and standing seeded fleets carry pre-installed fixtures/addons.
+     - Tasks requiring ephemeral GCP infrastructure or custom GKE topologies provisioned on demand use `resources: [{type: sandbox}, {type: gcp-project}]` inside a `taskSet` whose `setupCommand` runs `tofu apply` once.
+     - Durable lease records live on `Run.Status.Tasks[]` (`gkeCluster`, `gkeClusterEndpoint`) and `Run.Status.TaskSetPools[].Sandboxes[]` (`gcpProject`, `gkeCluster`, `gkeClusterEndpoint`), scanned across all non-terminal Runs alongside in-flight controller locks. This aligns cleanly with future migration to a dedicated `PooledResource` CRD (#745).
+  4. **`taskSet` Reuse Semantics for `gcp-project` and `gke-cluster`**:
+     - Warm `taskSet` sandboxes are eligible for `gcp-project` and `gke-cluster` whenever task and `taskSet` resource declarations match.
+     - Each warm sandbox acquires one exclusive GCP project (leased from `gcpProjectPool` or created ephemerally via folder/billing config) and/or one exclusive GKE cluster (leased from `gkeClusterPool`) before booting, persisted write-ahead in `Run.Status.TaskSetPools`.
+     - For `deployer: tofu` and seeded-cluster groups, setting `maxSandboxes: 1` guarantees a single project/cluster lease for the whole `taskSet`: `setupCommand` (e.g. `tofu apply`) runs once with full GCP/GKE env and Service Portal credentials, all tasks run sequentially against that warm environment, and `resetCommand` runs between tasks with the same env.
+     - When a pool is temporarily exhausted, `bootTaskSetSandboxes` defers cleanly (`waitingForPod`) without incrementing `consecutiveSetupFailures` or burning sandbox sequence numbers. Misconfiguration (missing Service Portal or empty pool) fails the `taskSet` immediately without retry loops.
+     - On warm sandbox drain, setup/reset failure, Run completion, Run deletion, or execution deadline cutoff, pooled leases are released immediately when the sandbox entry is removed from `Run.Status.TaskSetPools`, and ephemeral `gcp-project`s are deleted via `DeleteProject`.
+  5. **Documented Operational Requirements and Follow-Up Gaps**:
+     - **IAM roles**:
+       - Controller WIF/ADC identity needs `roles/container.viewer` on cluster projects (to resolve DNS endpoints when not explicitly specified in `gkeClusterPool`) and `roles/iam.serviceAccountTokenCreator` on `eval-task@<project>.iam.gserviceaccount.com`.
+       - For `gke-cluster` tasks, `eval-task@<project>.iam.gserviceaccount.com` needs least-privilege GKE access (e.g. `roles/container.developer` or scoped Kubernetes RBAC bindings on the target cluster, plus `roles/gkehub.gatewayEditor` if connecting via Connect Gateway).
+       - For `deployer: tofu` tasks on `gcp-project`, configure `gcpProjectTaskRoles` with the roles required by the Tofu modules (defaults to `roles/editor`; GKE/IAM modules may also require `roles/resourcemanager.projectIamAdmin` or `roles/container.admin`).
+     - **Service Portal & NetworkPolicy egress rules**:
+       - `gke-cluster` endpoints are automatically added to the per-pod Service Portal `EgressPolicy`. Ensure cluster-level sandbox FQDN egress (`sandboxEgressHosts` / Cilium `FQDNNetworkPolicy`) permits `*.gke.goog` (for DNS endpoints) or `connectgateway.googleapis.com` (for Connect Gateway).
+       - For `deployer: tofu` tasks that download providers at runtime rather than baking them into the task image, allowlist `registry.opentofu.org`, `registry.terraform.io`, and `releases.hashicorp.com` (or pre-bake provider mirrors in the task image).
+     - **Follow-up — `teardownCommand` hook on `taskSet` exit**:
+       - Ephemeral `gcp-project`s are destroyed completely via `DeleteProject` when a warm sandbox drains or the Run ends. Pooled `gcp-project`s running `tofu apply` in `setupCommand` currently rely on idempotent `setupCommand`/`resetCommand` or external project janitors to clean up resources after the `taskSet` exits. Adding an optional best-effort `teardownCommand` / `teardownTimeoutSeconds` phase (`TaskSetSandboxStateTearingDown`) to run `tofu destroy` before releasing a pooled project is tracked as a focused follow-up.
+     - **Follow-up — OAuth2 token refresh for long-lived warm sandboxes**:
+       - Impersonated GCP/GKE OAuth2 access tokens have a 1-hour lifetime and are bound once per pod UID (`ServicePortalBoundPodUID`). Large `taskSet`s executing longer than ~50 minutes on a single warm sandbox will need periodic Service Portal secret re-binding before token expiry.
+- **Rationale**:
+  Reusing the existing Service Portal MITM credential injection model, `eval-task` service account impersonation, and `Run.Status.TaskSetPools` warm sandbox state machine brings GKE fleet evaluations and `tofu`-backed `taskSet`s into `eval-runner` with zero raw credentials in sandboxes, durable lease accounting across restarts, and minimal new API surface.
+

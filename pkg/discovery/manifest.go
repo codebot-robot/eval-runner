@@ -143,7 +143,7 @@ func applyTaskSetDefaults(task *v1alpha1.ManifestTask, taskSet v1alpha1.Manifest
 // - Each task's Workdir (if set) must be relative and not contain '..'
 // - Each task specifying command requires a non-blank image
 // - Each task specifying sandbox resource requires a non-blank image
-// - Each task specifying gcp-project resource must not set limits (limits are only valid on sandbox or kind-cluster)
+// - Each task specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox or kind-cluster)
 // - Each task's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
 func ValidateManifest(m *v1alpha1.Manifest) error {
 	if m == nil {
@@ -207,7 +207,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && strings.TrimSpace(task.Image) == "" {
 				return fmt.Errorf("task %q specifies sandbox resource without image: sandbox resource requires a non-blank image", id)
 			}
-			if manifestResource.Type == v1alpha1.ResourceTypeGCPProject && len(manifestResource.Limits) > 0 {
+			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster) && len(manifestResource.Limits) > 0 {
 				return fmt.Errorf("task %q has invalid limits %v on %s resource: limits are only valid on sandbox or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
 			}
 		}

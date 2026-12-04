@@ -416,6 +416,20 @@ spec:
                               async command (setup, task, or reset) running in this
                               sandbox.
                             type: string
+                          gcpProject:
+                            description: GCPProject records the leased or ephemeral
+                              GCP project ID currently assigned to this warm sandbox.
+                            type: string
+                          gkeCluster:
+                            description: |-
+                              GKECluster records the leased GKE cluster resource name
+                              (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this warm sandbox.
+                            type: string
+                          gkeClusterEndpoint:
+                            description: |-
+                              GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
+                              assigned to this warm sandbox.
+                            type: string
                           lastErrorMessage:
                             description: LastErrorMessage is the most recent error
                               encountered by this warm sandbox.
@@ -537,6 +551,16 @@ spec:
                       type: string
                     gcpProject:
                       description: GCPProject records the leased GCP project ID currently
+                        assigned to this task while running.
+                      type: string
+                    gkeCluster:
+                      description: |-
+                        GKECluster records the leased GKE cluster resource name
+                        (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this task while running.
+                      type: string
+                    gkeClusterEndpoint:
+                      description: |-
+                        GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
                         assigned to this task while running.
                       type: string
                     id:
