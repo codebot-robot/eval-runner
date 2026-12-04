@@ -16,9 +16,8 @@
 # per-repository OCI registry instances in eval-runner-service-portals.
 #
 # Per-repository OCI registries (PVC + Deployment + Service) are reconciled
-# dynamically by eval-runner-controller when registryServicePortalEnabled=true
-# so each repository has isolated storage, a dedicated Service, and server-side
-# read-only enforcement for pull request candidate Runs.
+# lazily by eval-runner-controller when registryServicePortalEnabled=true
+# so each repository gets isolated storage and a dedicated Service.
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
