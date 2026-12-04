@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	corev1 "k8s.io/api/core/v1"
@@ -113,6 +114,10 @@ const (
 	// AnnotationModelCacheMode optionally overrides the cluster-wide model cache mode
 	// ("off", "record", or "replay") for an individual Run and its child Sessions.
 	AnnotationModelCacheMode = "evalrunner.gke-labs.dev/model-cache-mode"
+
+	// AnnotationBuildKitCacheMode optionally overrides the default BuildKit layer cache
+	// access mode ("off", "read-only", or "read-write") for a Run's prebuild sandboxes.
+	AnnotationBuildKitCacheMode = buildkitcache.AnnotationBuildKitCacheMode
 
 	// LabelServicePortalIntercept is the pod label opting the sandbox into NRI service portal interception.
 	LabelServicePortalIntercept = "service-portal.gke.io/intercept"
@@ -368,6 +373,7 @@ type TaskSandboxConfig struct {
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
 	ImageRegistry          string
+	BuildKitCache          *buildkitcache.Scope
 }
 
 // BuildTaskSandbox constructs the Sandbox CR for executing an eval task for a Run.
@@ -704,6 +710,7 @@ fi
 	if cfg.ServicePortalIntercept {
 		taskEnvironmentVariables = append(taskEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
 	}
+	buildKitCacheEnabled := cfg.KindCluster && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
 	if cfg.KindCluster {
 		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
 			Name:  "DOCKER_HOST",
@@ -711,6 +718,9 @@ fi
 		})
 		if cfg.ServicePortalIntercept {
 			taskEnvironmentVariables = append(taskEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+		}
+		if buildKitCacheEnabled {
+			taskEnvironmentVariables = append(taskEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
 		}
 	}
 	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
@@ -901,9 +911,55 @@ fi
 				},
 			)
 		}
+		dindSidecar := buildDockerInDockerSidecarContainer(cfg.KindClusterLimits)
+		if buildKitCacheEnabled {
+			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
+				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+				corev1.VolumeMount{
+					Name:      buildkitcache.VolumeName,
+					MountPath: buildkitcache.MountPath,
+					ReadOnly:  true,
+				},
+			)
+			dindSidecar.VolumeMounts = append(
+				dindSidecar.VolumeMounts,
+				corev1.VolumeMount{
+					Name:      buildkitcache.VolumeName,
+					MountPath: buildkitcache.DockerDaemonConfigMountPath,
+					SubPath:   buildkitcache.DockerDaemonConfigKey,
+					ReadOnly:  true,
+				},
+			)
+			sandbox.Spec.PodTemplate.Spec.Volumes = append(
+				sandbox.Spec.PodTemplate.Spec.Volumes,
+				corev1.Volume{
+					Name: buildkitcache.VolumeName,
+					VolumeSource: corev1.VolumeSource{
+						ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{
+								Name: buildkitcache.ConfigMapName,
+							},
+							DefaultMode: ptr.To(int32(0444)),
+							Items: []corev1.KeyToPath{
+								{
+									Key:  buildkitcache.DockerDaemonConfigKey,
+									Path: buildkitcache.DockerDaemonConfigKey,
+									Mode: ptr.To(int32(0444)),
+								},
+								{
+									Key:  buildkitcache.BuildImageScriptKey,
+									Path: buildkitcache.BuildImageScriptKey,
+									Mode: ptr.To(int32(0555)),
+								},
+							},
+						},
+					},
+				},
+			)
+		}
 		sandbox.Spec.PodTemplate.Spec.Containers = append(
 			sandbox.Spec.PodTemplate.Spec.Containers,
-			buildDockerInDockerSidecarContainer(cfg.KindClusterLimits),
+			dindSidecar,
 		)
 	}
 

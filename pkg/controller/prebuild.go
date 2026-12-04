@@ -26,9 +26,11 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -285,6 +287,19 @@ func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespa
 	}
 }
 
+func (r *RunReconciler) ensureBuildKitBootstrapConfigMap(ctx context.Context) error {
+	return buildkitcache.EnsureConfigMap(ctx, r.Client, r.sandboxNamespace())
+}
+
+func (r *RunReconciler) resolvePrebuildBuildKitCacheScope(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	prebuildName string,
+	registryHost string,
+) buildkitcache.Scope {
+	return buildkitcache.ResolveScope(registryHost, run, prebuildName, log.FromContext(ctx))
+}
+
 func (r *RunReconciler) buildPrebuildSandbox(
 	run *v1alpha1.Run,
 	prebuildName string,
@@ -302,6 +317,15 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 
+	registryHost := servicePortalOptions.RegistryServicePortalHost()
+	var buildKitCacheScope *buildkitcache.Scope
+	if requiresKindCluster {
+		resolved := buildkitcache.ResolveScope(registryHost, run, prebuildName, logr.Discard())
+		if resolved.IsEnabled() {
+			buildKitCacheScope = &resolved
+		}
+	}
+
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -317,7 +341,8 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		KindClusterLimits:      kindClusterLimits,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		ImageRegistry:          registryHost,
+		BuildKitCache:          buildKitCacheScope,
 	})
 }
 
@@ -655,6 +680,22 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 				finishedAt:  &statusNow,
 				setFinished: true,
 				message:     truncateMessage(fmt.Sprintf("failed to ensure kind bootstrap configmap: %v", err), maxMessageBytes),
+			})
+		}
+	}
+
+	r.cfgMu.RLock()
+	registryHost := r.Config.ServicePortal.RegistryServicePortalHost()
+	r.cfgMu.RUnlock()
+	if prebuildRequiresKindCluster(manifestPrebuild) && r.resolvePrebuildBuildKitCacheScope(ctx, run, prebuildStatus.Name, registryHost).IsEnabled() {
+		if err := r.ensureBuildKitBootstrapConfigMap(ctx); err != nil {
+			logger.Error(err, "Failed to ensure buildkit bootstrap configmap")
+			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
+			return setUpdate(prebuildUpdate{
+				phase:       v1alpha1.PrebuildPhaseFailed,
+				finishedAt:  &statusNow,
+				setFinished: true,
+				message:     truncateMessage(fmt.Sprintf("failed to ensure buildkit bootstrap configmap: %v", err), maxMessageBytes),
 			})
 		}
 	}

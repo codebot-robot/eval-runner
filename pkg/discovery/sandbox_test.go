@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -2263,4 +2264,164 @@ func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "prebuild-buildkit-run",
+			Namespace: "eval-runner",
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/kube-agents.git",
+				Commit: "abcdef123456",
+			},
+		},
+	}
+	digest := AuthTokenDigest("token-buildkit-cache")
+	cacheRepo := "registry-service-portal.eval-runner-service-portals.svc/buildkit-cache/gke-labs_kube-agents/kind-images"
+
+	t.Run("read-write scope injects env vars, helper mount, and DinD daemon.json mount", func(t *testing.T) {
+		scope := buildkitcache.Scope{
+			Repository: cacheRepo,
+			Mode:       buildkitcache.ModeReadWrite,
+		}
+		sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "builder:v1",
+			AuthTokenDigest: digest,
+			KindCluster:     true,
+			ImageRegistry:   "registry-service-portal.eval-runner-service-portals.svc",
+			BuildKitCache:   &scope,
+		})
+
+		podSpec := sandbox.Spec.PodTemplate.Spec
+		if len(podSpec.Containers) != 2 {
+			t.Fatalf("expected agent and dind containers, got %d", len(podSpec.Containers))
+		}
+
+		agentEnv := make(map[string]string, len(podSpec.Containers[0].Env))
+		for _, envVar := range podSpec.Containers[0].Env {
+			agentEnv[envVar.Name] = envVar.Value
+		}
+		for _, wantEnv := range scope.EnvironmentVariables() {
+			if got := agentEnv[wantEnv.Name]; got != wantEnv.Value {
+				t.Errorf("agent env %s = %q, want %q", wantEnv.Name, got, wantEnv.Value)
+			}
+		}
+
+		var agentMount *corev1.VolumeMount
+		for i := range podSpec.Containers[0].VolumeMounts {
+			if podSpec.Containers[0].VolumeMounts[i].Name == buildkitcache.VolumeName {
+				agentMount = &podSpec.Containers[0].VolumeMounts[i]
+			}
+		}
+		if agentMount == nil || agentMount.MountPath != buildkitcache.MountPath || !agentMount.ReadOnly {
+			t.Fatalf("expected read-only agent mount at %s, got %+v", buildkitcache.MountPath, agentMount)
+		}
+
+		var dindMount *corev1.VolumeMount
+		for i := range podSpec.Containers[1].VolumeMounts {
+			if podSpec.Containers[1].VolumeMounts[i].Name == buildkitcache.VolumeName {
+				dindMount = &podSpec.Containers[1].VolumeMounts[i]
+			}
+		}
+		if dindMount == nil ||
+			dindMount.MountPath != buildkitcache.DockerDaemonConfigMountPath ||
+			dindMount.SubPath != buildkitcache.DockerDaemonConfigKey ||
+			!dindMount.ReadOnly {
+			t.Fatalf("expected read-only dind subPath mount at %s (%s), got %+v",
+				buildkitcache.DockerDaemonConfigMountPath, buildkitcache.DockerDaemonConfigKey, dindMount)
+		}
+		if len(podSpec.Containers[1].Args) != 0 {
+			t.Errorf("expected empty dind sidecar Args, got %v", podSpec.Containers[1].Args)
+		}
+
+		var bootstrapVolume *corev1.Volume
+		for i := range podSpec.Volumes {
+			if podSpec.Volumes[i].Name == buildkitcache.VolumeName {
+				bootstrapVolume = &podSpec.Volumes[i]
+			}
+		}
+		if bootstrapVolume == nil || bootstrapVolume.ConfigMap == nil || bootstrapVolume.ConfigMap.Name != buildkitcache.ConfigMapName {
+			t.Fatalf("expected ConfigMap volume %q -> %q, got %+v", buildkitcache.VolumeName, buildkitcache.ConfigMapName, bootstrapVolume)
+		}
+	})
+
+	t.Run("read-only scope omits EVAL_BUILDKIT_CACHE_TO while mounting daemon.json and helper", func(t *testing.T) {
+		scope := buildkitcache.Scope{
+			Repository: cacheRepo,
+			Mode:       buildkitcache.ModeReadOnly,
+		}
+		sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "builder:v1",
+			AuthTokenDigest: digest,
+			KindCluster:     true,
+			BuildKitCache:   &scope,
+		})
+
+		agentEnv := make(map[string]string, len(sandbox.Spec.PodTemplate.Spec.Containers[0].Env))
+		for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+			agentEnv[envVar.Name] = envVar.Value
+		}
+		if agentEnv[buildkitcache.EvalBuildKitCacheModeEnvironmentVariable] != string(buildkitcache.ModeReadOnly) {
+			t.Errorf("EVAL_BUILDKIT_CACHE_MODE = %q, want read-only", agentEnv[buildkitcache.EvalBuildKitCacheModeEnvironmentVariable])
+		}
+		if _, exists := agentEnv[buildkitcache.EvalBuildKitCacheToEnvironmentVariable]; exists {
+			t.Errorf("expected %s to be omitted in read-only mode", buildkitcache.EvalBuildKitCacheToEnvironmentVariable)
+		}
+		if agentEnv[buildkitcache.EvalBuildKitCacheFromEnvironmentVariable] != scope.CacheFrom() {
+			t.Errorf("EVAL_BUILDKIT_CACHE_FROM = %q, want %q", agentEnv[buildkitcache.EvalBuildKitCacheFromEnvironmentVariable], scope.CacheFrom())
+		}
+	})
+
+	t.Run("disabled or non-kind prebuild omits BuildKit cache wiring", func(t *testing.T) {
+		disabledCases := []struct {
+			name        string
+			kindCluster bool
+			scope       *buildkitcache.Scope
+		}{
+			{
+				name:        "nil scope",
+				kindCluster: true,
+				scope:       nil,
+			},
+			{
+				name:        "mode off",
+				kindCluster: true,
+				scope:       &buildkitcache.Scope{Repository: cacheRepo, Mode: buildkitcache.ModeOff},
+			},
+			{
+				name:        "non-kind sandbox",
+				kindCluster: false,
+				scope:       &buildkitcache.Scope{Repository: cacheRepo, Mode: buildkitcache.ModeReadWrite},
+			},
+		}
+
+		for _, testCase := range disabledCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+					Namespace:       "eval-runner-sandbox",
+					Image:           "builder:v1",
+					AuthTokenDigest: digest,
+					KindCluster:     testCase.kindCluster,
+					BuildKitCache:   testCase.scope,
+				})
+				podSpec := sandbox.Spec.PodTemplate.Spec
+				for _, envVar := range podSpec.Containers[0].Env {
+					if envVar.Name == buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable ||
+						envVar.Name == buildkitcache.EvalBuildKitBuildScriptEnvironmentVariable {
+						t.Errorf("expected %s to be absent", envVar.Name)
+					}
+				}
+				for _, volume := range podSpec.Volumes {
+					if volume.Name == buildkitcache.VolumeName {
+						t.Errorf("expected volume %q to be absent", buildkitcache.VolumeName)
+					}
+				}
+			})
+		}
+	})
 }
