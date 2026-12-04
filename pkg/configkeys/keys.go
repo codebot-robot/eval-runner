@@ -47,6 +47,8 @@ const (
 	ConfigMapKeyGCPProjectPool = "gcpProjectPool"
 	// ConfigMapKeyGCPProjectTaskRoles is the ConfigMap key for comma-separated project-level IAM roles granted to per-project task service accounts.
 	ConfigMapKeyGCPProjectTaskRoles = "gcpProjectTaskRoles"
+	// ConfigMapKeyGKEClusterPool is the ConfigMap key for comma-separated pre-created GKE cluster references leased to gke-cluster tasks.
+	ConfigMapKeyGKEClusterPool = "gkeClusterPool"
 	// DefaultWorkloadIdentityTokenFile is the contract path for the projected Kubernetes ServiceAccount token.
 	DefaultWorkloadIdentityTokenFile = "/var/run/secrets/eval-runner/gcp/token"
 	// ConfigMapKeyDiscoveryDeadline is the ConfigMap key for discovery deadline.

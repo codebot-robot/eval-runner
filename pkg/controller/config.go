@@ -96,6 +96,7 @@ const (
 	ConfigMapKeyGCPProjectBillingAccountID        = configkeys.ConfigMapKeyGCPProjectBillingAccountID
 	ConfigMapKeyGCPProjectPool                    = configkeys.ConfigMapKeyGCPProjectPool
 	ConfigMapKeyGCPProjectTaskRoles               = configkeys.ConfigMapKeyGCPProjectTaskRoles
+	ConfigMapKeyGKEClusterPool                    = configkeys.ConfigMapKeyGKEClusterPool
 	ConfigMapKeyServicePortalControllerAddress    = configkeys.ConfigMapKeyServicePortalControllerAddress
 	ConfigMapKeyServicePortalControllerCAFile     = configkeys.ConfigMapKeyServicePortalControllerCAFile
 	ConfigMapKeyServicePortalTokenFile            = configkeys.ConfigMapKeyServicePortalTokenFile
@@ -147,6 +148,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyGCPProjectBillingAccountID:        {},
 	ConfigMapKeyGCPProjectPool:                    {},
 	ConfigMapKeyGCPProjectTaskRoles:               {},
+	ConfigMapKeyGKEClusterPool:                    {},
 	ConfigMapKeyServicePortalControllerAddress:    {},
 	ConfigMapKeyServicePortalControllerCAFile:     {},
 	ConfigMapKeyServicePortalTokenFile:            {},
@@ -294,6 +296,7 @@ type ClusterConfig struct {
 	GCPProjectBillingAccountID string               `desc:"GCP billing account ID linked to per-task ephemeral projects"`
 	GCPProjectPool             []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks"`
 	GCPProjectTaskRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project task service accounts"`
+	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster tasks"`
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
@@ -329,6 +332,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.GCPProjectBillingAccountID = ""
 	clusterConfig.GCPProjectPool = nil
 	clusterConfig.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
+	clusterConfig.GKEClusterPool = nil
 	clusterConfig.ModelCacheMode = modelcache.ModeOff
 	clusterConfig.ServicePortal.InitDefaults()
 }
@@ -443,6 +447,10 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.GCPProjectBillingAccountID = normalizeDisableableString(controllerOptions.GCPProjectBillingAccountID)
 	controllerOptions.GCPProjectPool = normalizeDeduplicatedList(controllerOptions.GCPProjectPool)
 	controllerOptions.GCPProjectTaskRoles = normalizeDeduplicatedList(controllerOptions.GCPProjectTaskRoles)
+	controllerOptions.GKEClusterPool = normalizeDeduplicatedList(controllerOptions.GKEClusterPool)
+	if _, err := ParseGKEClusterPool(controllerOptions.GKEClusterPool); err != nil {
+		return fmt.Errorf("invalid %s: %w", ConfigMapKeyGKEClusterPool, err)
+	}
 
 	controllerOptions.ServicePortalControllerAddress = strings.TrimSpace(controllerOptions.ServicePortalControllerAddress)
 	controllerOptions.ServicePortalControllerCAFile = strings.TrimSpace(controllerOptions.ServicePortalControllerCAFile)
@@ -561,6 +569,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg.SandboxEgressHosts = cloneStringSlice(cfg.SandboxEgressHosts)
 	cfg.GCPProjectPool = cloneStringSlice(cfg.GCPProjectPool)
 	cfg.GCPProjectTaskRoles = cloneStringSlice(cfg.GCPProjectTaskRoles)
+	cfg.GKEClusterPool = cloneStringSlice(cfg.GKEClusterPool)
 	cfg.Repositories = nil
 
 	cfg.MaxParallelKindSandboxes = 0
@@ -909,6 +918,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"gcpProjectBillingAccountID", resolved.GCPProjectBillingAccountID,
 		"gcpProjectPool", strings.Join(resolved.GCPProjectPool, ","),
 		"gcpProjectTaskRoles", strings.Join(resolved.GCPProjectTaskRoles, ","),
+		"gkeClusterPool", strings.Join(resolved.GKEClusterPool, ","),
 		"modelCacheMode", resolved.ModelCacheMode,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,

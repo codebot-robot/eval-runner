@@ -3937,3 +3937,225 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 		t.Fatalf("own warm kind sandboxes after release = %d, want 3", got)
 	}
 }
+
+func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
+	tofuResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeGCPProject},
+	}
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "tofu-gke-stack",
+				Image:        "kube-agents-tofu:v1",
+				Resources:    tofuResources,
+				SetupCommand: []string{"tofu", "apply", "-auto-approve"},
+				ResetCommand: []string{"./reset-stack.sh"},
+				MaxSandboxes: ptr.To(1),
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "tofu-task-1", Spec: "tofu.py@t1", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t1"}, Resources: tofuResources, TaskSet: "tofu-gke-stack"},
+			{ID: "tofu-task-2", Spec: "tofu.py@t2", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t2"}, Resources: tofuResources, TaskSet: "tofu-gke-stack"},
+		},
+	}
+
+	run1 := newPendingTestRun("run-tofu-1", "eval-runner", "tofu-task-1", "tofu-task-2")
+	run2 := newPendingTestRun("run-tofu-2", "eval-runner", "tofu-task-1")
+	config := DefaultClusterConfig()
+	config.MaxParallelTasks = 4
+	config.GCPProjectPool = []string{"eval-tofu-proj-1"}
+	config.ServicePortal.AllowedHosts = []string{"github.com"}
+
+	harness := newPooledResourceTestHarness(t, config, manifest, run1, run2)
+	harness.minter.tokensByProject["eval-tofu-proj-1"] = "ya29.tofu-project-token"
+
+	key1 := types.NamespacedName{Namespace: run1.Namespace, Name: run1.Name}
+	key2 := types.NamespacedName{Namespace: run2.Namespace, Name: run2.Name}
+
+	currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
+	warmStatus := currentRun1.Status.TaskSetPools[0].Sandboxes[0]
+	if warmStatus.GCPProject != "eval-tofu-proj-1" {
+		t.Fatalf("warm sandbox GCPProject = %q, want eval-tofu-proj-1", warmStatus.GCPProject)
+	}
+
+	// Run2 defers cleanly while pool is busy without recording setup failures.
+	result2, err := harness.reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key2})
+	if err != nil {
+		t.Fatalf("reconcile run2 contention: %v", err)
+	}
+	if result2.RequeueAfter == 0 {
+		t.Errorf("expected run2 to requeue while waiting for pooled gcp-project, got %+v", result2)
+	}
+	var currentRun2 v1alpha1.Run
+	if err := harness.kubeClient.Get(t.Context(), key2, &currentRun2); err != nil {
+		t.Fatalf("get run2: %v", err)
+	}
+	if len(currentRun2.Status.TaskSetPools) != 0 || currentRun2.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
+		t.Fatalf("expected run2 deferred while pool is busy, got pools=%+v task=%+v", currentRun2.Status.TaskSetPools, currentRun2.Status.Tasks[0])
+	}
+
+	harness.createReadyPod(t, warmStatus.SandboxName, "pod-tofu-warm-1", "10.0.0.21")
+	currentRun1 = harness.reconcileUntil(t, key1, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
+	if currentRun1.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("expected run1 Completed, got %s", currentRun1.Status.Phase)
+	}
+
+	harness.portalClient.mu.Lock()
+	if len(harness.portalClient.binds) != 1 || string(harness.portalClient.binds[0].secrets[gcpAccessTokenCredentialName]) != "ya29.tofu-project-token" {
+		harness.portalClient.mu.Unlock()
+		t.Fatalf("expected 1 Service Portal bind with ya29.tofu-project-token, got %d binds", len(harness.portalClient.binds))
+	}
+	harness.portalClient.mu.Unlock()
+
+	starts := harness.recordedStarts()
+	if len(starts) != 4 {
+		t.Fatalf("expected 4 StartAsync calls (setup, task-1, reset, task-2), got %d", len(starts))
+	}
+	wantFirstArgs := []string{"tofu", "./eval-task.sh", "./reset-stack.sh", "./eval-task.sh"}
+	for idx, wantArg0 := range wantFirstArgs {
+		if len(starts[idx].command) == 0 || starts[idx].command[0] != wantArg0 {
+			t.Errorf("start[%d] command = %v, want %q first", idx, starts[idx].command, wantArg0)
+		}
+		if starts[idx].env["GOOGLE_CLOUD_PROJECT"] != "eval-tofu-proj-1" || starts[idx].env["GOOGLE_OAUTH_ACCESS_TOKEN"] != gcpAccessTokenPlaceholder {
+			t.Errorf("start[%d] missing GCP project env: %+v", idx, starts[idx].env)
+		}
+	}
+
+	harness.provisioner.mu.Lock()
+	deletedCount := len(harness.provisioner.deleted)
+	harness.provisioner.mu.Unlock()
+	if deletedCount != 0 {
+		t.Errorf("pooled gcp-project must not be deleted, got %d deletions", deletedCount)
+	}
+
+	// Released project is immediately leased by run2.
+	reconciledRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
+	if len(reconciledRun2.Status.TaskSetPools) != 1 || reconciledRun2.Status.TaskSetPools[0].Sandboxes[0].GCPProject != "eval-tofu-proj-1" {
+		t.Fatalf("expected run2 to lease released eval-tofu-proj-1, got %+v", reconciledRun2.Status.TaskSetPools)
+	}
+}
+
+func TestTaskSetPool_GCPProjectEphemeralCreateAndCleanup(t *testing.T) {
+	gcpResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeGCPProject},
+	}
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{Name: "tofu-ephemeral", Image: "kube-agents-tofu:v1", Resources: gcpResources, SetupCommand: []string{"tofu", "apply", "-auto-approve"}, MaxSandboxes: ptr.To(1)},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "ephemeral-task-1", Spec: "tofu.py@e1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh"}, Resources: gcpResources, TaskSet: "tofu-ephemeral"},
+		},
+	}
+
+	run := newPendingTestRun("run-tofu-ephemeral", "eval-runner", "ephemeral-task-1")
+	config := DefaultClusterConfig()
+	config.GCPProjectParentFolderID = "1234567890"
+	config.GCPProjectBillingAccountID = "01ABCD-23EFGH-45IJKL"
+	config.ServicePortal.AllowedHosts = []string{"github.com"}
+
+	harness := newPooledResourceTestHarness(t, config, manifest, run)
+	key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+	currentRun := harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
+	harness.provisioner.mu.Lock()
+	if len(harness.provisioner.created) != 1 {
+		harness.provisioner.mu.Unlock()
+		t.Fatalf("expected 1 ephemeral project created, got %d", len(harness.provisioner.created))
+	}
+	createdProjectID := harness.provisioner.created[0].projectID
+	harness.provisioner.mu.Unlock()
+
+	harness.createReadyPod(t, currentRun.Status.TaskSetPools[0].Sandboxes[0].SandboxName, "pod-ephemeral-1", "10.0.0.22")
+	currentRun = harness.reconcileUntil(t, key, 15, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
+	if currentRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("expected Completed, got %s", currentRun.Status.Phase)
+	}
+
+	harness.provisioner.mu.Lock()
+	deleted := append([]string(nil), harness.provisioner.deleted...)
+	harness.provisioner.mu.Unlock()
+	if !slices.Contains(deleted, createdProjectID) {
+		t.Errorf("expected ephemeral project %q deleted on warm sandbox drain, deleted=%v", createdProjectID, deleted)
+	}
+}
+
+func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
+	const (
+		clusterResourceName = "projects/eval-fleet-1/locations/us-central1/clusters/seeded-1"
+		clusterEndpoint     = "https://gke-seeded-1.us-central1.gke.goog"
+	)
+
+	gkeResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeGKECluster},
+	}
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "gke-seeded-fleet",
+				Image:        "kube-agents-gke:v1",
+				Resources:    gkeResources,
+				SetupCommand: []string{"./seed-fixtures.sh"},
+				ResetCommand: []string{"./reset-fixtures.sh"},
+				MaxSandboxes: ptr.To(1),
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "gke-set-task-1", Spec: "gke.py@s1", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s1"}, Resources: gkeResources, TaskSet: "gke-seeded-fleet"},
+			{ID: "gke-set-task-2", Spec: "gke.py@s2", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s2"}, Resources: gkeResources, TaskSet: "gke-seeded-fleet"},
+		},
+	}
+
+	run1 := newPendingTestRun("run-gke-set-1", "eval-runner", "gke-set-task-1", "gke-set-task-2")
+	run2 := newPendingTestRun("run-gke-set-2", "eval-runner", "gke-set-task-1")
+	config := DefaultClusterConfig()
+	config.MaxParallelTasks = 4
+	config.GKEClusterPool = []string{clusterResourceName}
+	config.ServicePortal.AllowedHosts = []string{"github.com"}
+
+	harness := newPooledResourceTestHarness(t, config, manifest, run1, run2)
+	harness.resolver.endpointsByName[clusterResourceName] = clusterEndpoint
+	harness.minter.tokensByProject["eval-fleet-1"] = "ya29.gke-set-token"
+
+	key1 := types.NamespacedName{Namespace: run1.Namespace, Name: run1.Name}
+	key2 := types.NamespacedName{Namespace: run2.Namespace, Name: run2.Name}
+
+	currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
+	warmStatus := currentRun1.Status.TaskSetPools[0].Sandboxes[0]
+	if warmStatus.GKECluster != clusterResourceName || warmStatus.GKEClusterEndpoint != clusterEndpoint {
+		t.Fatalf("unexpected warm sandbox GKE lease: %+v", warmStatus)
+	}
+
+	currentRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
+	if len(currentRun2.Status.TaskSetPools) != 0 {
+		t.Fatalf("expected run2 to defer while gke cluster is busy, got %+v", currentRun2.Status.TaskSetPools)
+	}
+
+	sandbox := harness.createReadyPod(t, warmStatus.SandboxName, "pod-gke-set-1", "10.0.0.31")
+	if len(sandbox.Spec.PodTemplate.Spec.InitContainers) == 0 || !strings.Contains(sandbox.Spec.PodTemplate.Spec.InitContainers[0].Command[2], discovery.GKEKubeconfigPath) {
+		t.Fatalf("expected sandboxd-init to write GKE kubeconfig, got %+v", sandbox.Spec.PodTemplate.Spec.InitContainers)
+	}
+
+	currentRun1 = harness.reconcileUntil(t, key1, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
+	if currentRun1.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("expected run1 Completed, got phase=%s pools=%+v", currentRun1.Status.Phase, currentRun1.Status.TaskSetPools)
+	}
+
+	starts := harness.recordedStarts()
+	if len(starts) != 4 {
+		t.Fatalf("expected 4 StartAsync calls (setup, task-1, reset, task-2), got %d", len(starts))
+	}
+	for idx, start := range starts {
+		if start.env["KUBECONFIG"] != discovery.GKEKubeconfigPath || start.env["GKE_CLUSTER_NAME"] != "seeded-1" || start.env["GKE_CLUSTER_ENDPOINT"] != clusterEndpoint {
+			t.Errorf("start[%d] missing GKE env: %+v", idx, start.env)
+		}
+	}
+
+	reconciledRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
+	if len(reconciledRun2.Status.TaskSetPools) != 1 || reconciledRun2.Status.TaskSetPools[0].Sandboxes[0].GKECluster != clusterResourceName {
+		t.Fatalf("expected run2 to lease released GKE cluster, got %+v", reconciledRun2.Status.TaskSetPools)
+	}
+}

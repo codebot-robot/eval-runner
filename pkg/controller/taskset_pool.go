@@ -79,6 +79,9 @@ type warmSandbox struct {
 	resetCount               int32
 	lastErrorMessage         string
 	servicePortalBoundPodUID string
+	gcpProject               string
+	gkeCluster               string
+	gkeClusterEndpoint       string
 }
 
 type taskSetPlan struct {
@@ -190,15 +193,18 @@ func isTaskEligibleForTaskSetPool(manifestTask v1alpha1.ManifestTask, taskSet v1
 	if !isCommandOnlySandboxTask(&manifestTask) {
 		return false
 	}
-	if taskRequiresGCPProject(manifestTask) {
-		return false
-	}
 	if manifestTask.Image != taskSet.Image {
 		return false
 	}
 	taskKindCluster := taskRequiresKindCluster(manifestTask)
 	taskSetKindCluster := taskSetRequiresKindCluster(taskSet)
 	if taskKindCluster != taskSetKindCluster {
+		return false
+	}
+	if taskRequiresGCPProject(manifestTask) != taskSetRequiresGCPProject(taskSet) {
+		return false
+	}
+	if taskRequiresGKECluster(manifestTask) != taskSetRequiresGKECluster(taskSet) {
 		return false
 	}
 	if !equality.Semantic.DeepEqual(discovery.TaskResourceLimits(manifestTask), discovery.TaskSetResourceLimits(taskSet)) {
@@ -217,6 +223,31 @@ func taskSetRequiresKindCluster(taskSet v1alpha1.ManifestTaskSet) bool {
 		}
 	}
 	return false
+}
+
+func taskSetRequiresGCPProject(taskSet v1alpha1.ManifestTaskSet) bool {
+	for _, manifestResource := range taskSet.Resources {
+		if manifestResource.Type == v1alpha1.ResourceTypeGCPProject {
+			return true
+		}
+	}
+	return false
+}
+
+func taskSetRequiresGKECluster(taskSet v1alpha1.ManifestTaskSet) bool {
+	for _, manifestResource := range taskSet.Resources {
+		if manifestResource.Type == v1alpha1.ResourceTypeGKECluster {
+			return true
+		}
+	}
+	return false
+}
+
+func warmSandboxTaskEnv(warm *warmSandbox) map[string]string {
+	if warm == nil {
+		return nil
+	}
+	return taskResourceEnv(warm.gcpProject, warm.gkeCluster, warm.gkeClusterEndpoint)
 }
 
 func taskSetCommandWorkingDirectory(run *v1alpha1.Run, workdir string) string {
@@ -276,6 +307,9 @@ func taskSetPoolsFromStatus(statuses []v1alpha1.TaskSetPoolStatus) *runTaskSetPo
 				resetCount:               sandboxStatus.ResetCount,
 				lastErrorMessage:         sandboxStatus.LastErrorMessage,
 				servicePortalBoundPodUID: sandboxStatus.ServicePortalBoundPodUID,
+				gcpProject:               sandboxStatus.GCPProject,
+				gkeCluster:               sandboxStatus.GKECluster,
+				gkeClusterEndpoint:       sandboxStatus.GKEClusterEndpoint,
 			}
 		}
 		runPools.pools[poolStatus.Name] = pool
@@ -314,6 +348,9 @@ func (runPools *runTaskSetPools) toStatus() []v1alpha1.TaskSetPoolStatus {
 					ResetCount:               warm.resetCount,
 					LastErrorMessage:         warm.lastErrorMessage,
 					ServicePortalBoundPodUID: warm.servicePortalBoundPodUID,
+					GCPProject:               warm.gcpProject,
+					GKECluster:               warm.gkeCluster,
+					GKEClusterEndpoint:       warm.gkeClusterEndpoint,
 				})
 			}
 		}
@@ -565,6 +602,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	sandboxID string,
 	sandboxName string,
 	authToken string,
+	gkeCluster *discovery.GKEClusterConfig,
 ) *sandboxv1beta1.Sandbox {
 	var kindClusterLimits corev1.ResourceList
 	requiresKindCluster := taskSetRequiresKindCluster(taskSet)
@@ -589,6 +627,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		SandboxTask:            true,
 		KindCluster:            requiresKindCluster,
 		KindClusterLimits:      kindClusterLimits,
+		GKECluster:             gkeCluster,
 		Limits:                 discovery.TaskSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
@@ -660,6 +699,9 @@ func (r *RunReconciler) deleteWarmSandboxResources(
 	}
 
 	r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, warm.sandboxID, sandboxKey)
+	if warm.gcpProject != "" {
+		r.cleanupTaskGCPProject(ctx, run.Name, warm.sandboxName, warm.gcpProject)
+	}
 	logger.Info("Deleted warm taskSet sandbox")
 	return true
 }
@@ -681,6 +723,7 @@ func (r *RunReconciler) teardownWarmSandbox(
 func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	ctx context.Context,
 	run *v1alpha1.Run,
+	taskSet v1alpha1.ManifestTaskSet,
 	warm *warmSandbox,
 	pod *corev1.Pod,
 ) (bool, error) {
@@ -695,7 +738,7 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	r.cfgMu.RUnlock()
 
 	bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
-	policy, secrets, modelCredential, prepareErr := r.prepareServicePortalBindingForTaskSet(bindContext, run, servicePortalOptions)
+	policy, secrets, modelCredential, prepareErr := r.prepareServicePortalBindingForTaskSet(bindContext, run, taskSet, warm, servicePortalOptions)
 	if prepareErr != nil {
 		bindCancel()
 		return false, prepareErr
@@ -1247,7 +1290,7 @@ func (r *RunReconciler) advanceWarmSandbox(
 			outcome.result.stateChanged = true
 			return outcome
 		}
-		waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, item.warm, pod)
+		waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, item.taskSet, item.warm, pod)
 		if waitingForPod {
 			outcome.result.waitingForPod = true
 			return outcome
@@ -1309,7 +1352,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	}
 
 	// Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
-	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
 		outcome.result.waitingForPod = true
 		return outcome
@@ -1355,6 +1398,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	startErr := sandboxClient.StartAsync(startContext, setupExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.SetupCommand,
 		Cwd:     workingDirectory,
+		Env:     warmSandboxTaskEnv(warm),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -1398,7 +1442,7 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
 		return failSetup(kubernetesSandbox, failureReason)
 	}
-	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
 		outcome.result.waitingForPod = true
 		return outcome
@@ -1517,7 +1561,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
 		return handleInfrastructureFailure(failureReason)
 	}
-	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
 		outcome.result.waitingForPod = true
 		return outcome
@@ -1740,6 +1784,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.ResetCommand,
 		Cwd:     workingDirectory,
+		Env:     warmSandboxTaskEnv(warm),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -1783,7 +1828,7 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 		logger.Info("Resetting warm taskSet sandbox became unhealthy; deleting", "reason", failureReason)
 		return teardown()
 	}
-	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, warm, pod)
+	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
 		outcome.result.waitingForPod = true
 		return outcome
@@ -2151,6 +2196,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
+					Env:     warmSandboxTaskEnv(item.warm),
 				})
 				startCancel()
 				if closeErr := sandboxClient.Close(); closeErr != nil {
@@ -2371,13 +2417,18 @@ func (r *RunReconciler) planSlotAllocations(
 }
 
 type pendingTaskSetSandboxBoot struct {
-	taskSetName    string
-	taskSet        v1alpha1.ManifestTaskSet
-	pool           *taskSetPool
-	sandboxID      string
-	sandboxName    string
-	sandboxKey     types.NamespacedName
-	desiredSandbox *sandboxv1beta1.Sandbox
+	taskSetName       string
+	taskSet           v1alpha1.ManifestTaskSet
+	pool              *taskSetPool
+	sandboxID         string
+	sandboxName       string
+	sandboxKey        types.NamespacedName
+	desiredSandbox    *sandboxv1beta1.Sandbox
+	gcpProject        string
+	createdGCPProject bool
+	leasedGCPProject  bool
+	gkeCluster        string
+	leasedGKECluster  bool
 }
 
 func (r *RunReconciler) bootTaskSetSandboxes(
@@ -2403,6 +2454,16 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 	slices.Sort(taskSetNames)
 
 	var pendingBoots []pendingTaskSetSandboxBoot
+	releasePendingInFlightLeases := func(boots []pendingTaskSetSandboxBoot) {
+		for _, boot := range boots {
+			if boot.leasedGCPProject && boot.gcpProject != "" {
+				r.releaseInFlightGCPProjectLease(boot.gcpProject)
+			}
+			if boot.leasedGKECluster && boot.gkeCluster != "" {
+				r.releaseInFlightGKEClusterLease(boot.gkeCluster)
+			}
+		}
+	}
 
 	for _, taskSetName := range taskSetNames {
 		count := bootsByTaskSet[taskSetName]
@@ -2413,6 +2474,117 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 		pool := runPools.getOrCreatePool(taskSetName)
 
 		for i := 0; i < count; i++ {
+			var gcpProject string
+			createdGCPProject := false
+			leasedGCPProject := false
+			var gkeCluster string
+			var gkeClusterEndpoint string
+			leasedGKECluster := false
+
+			cleanupAcquiredResources := func(label string) {
+				if createdGCPProject && gcpProject != "" {
+					r.cleanupTaskGCPProject(ctx, run.Name, label, gcpProject)
+				}
+				if leasedGCPProject && gcpProject != "" {
+					r.releaseInFlightGCPProjectLease(gcpProject)
+				}
+				if leasedGKECluster && gkeCluster != "" {
+					r.releaseInFlightGKEClusterLease(gkeCluster)
+				}
+			}
+
+			if taskSetRequiresGCPProject(taskSet) {
+				gcpConfig, configErr := r.validateGCPProjectConfig()
+				if configErr != nil {
+					logger.Info("Rejecting gcp-project taskSet launch", "taskSet", taskSetName, "message", configErr.Error())
+					pool.consecutiveSetupFailures = int32(r.maxTaskSetSetupFailures())
+					pool.lastSetupFailureMessage = truncateMessage(configErr.Error(), maxMessageBytes)
+					result.stateChanged = true
+					break
+				}
+				if len(gcpConfig.pool) > 0 {
+					projectID, leased, leaseErr := r.leaseGCPProject(ctx, gcpConfig.pool)
+					if leaseErr != nil {
+						logger.Error(leaseErr, "Failed to lease pooled gcp project for taskSet; waiting", "taskSet", taskSetName)
+						result.waitingForPod = true
+						break
+					}
+					if !leased {
+						logger.V(1).Info("All pooled gcp projects are busy; deferring taskSet sandbox boot", "taskSet", taskSetName)
+						result.waitingForPod = true
+						break
+					}
+					gcpProject = projectID
+					leasedGCPProject = true
+				} else {
+					provisioner, provisionerErr := r.gcpProjectProvisioner(ctx)
+					if provisionerErr != nil {
+						logger.Error(provisionerErr, "Failed to initialize gcp project provisioner for taskSet", "taskSet", taskSetName)
+						pool.consecutiveSetupFailures++
+						pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to initialize gcp project provisioner: %v", provisionerErr), maxMessageBytes)
+						result.stateChanged = true
+						break
+					}
+					projectID, idErr := generateGCPProjectID()
+					if idErr != nil {
+						pool.consecutiveSetupFailures++
+						pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to generate gcp project id: %v", idErr), maxMessageBytes)
+						result.stateChanged = true
+						break
+					}
+					createContext, createCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+					createErr := provisioner.CreateProject(createContext, gcpConfig.parentFolderID, gcpConfig.billingAccountID, projectID, gcpConfig.taskRoles)
+					createCancel()
+					if createErr != nil {
+						logger.Error(createErr, "Failed to provision ephemeral gcp project for taskSet", "taskSet", taskSetName, "gcpProject", projectID)
+						pool.consecutiveSetupFailures++
+						pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to provision gcp project: %v", createErr), maxMessageBytes)
+						result.stateChanged = true
+						break
+					}
+					gcpProject = projectID
+					createdGCPProject = true
+				}
+			}
+
+			if taskSetRequiresGKECluster(taskSet) {
+				gkeConfig, configErr := r.validateGKEClusterConfig()
+				if configErr != nil {
+					cleanupAcquiredResources(taskSetName)
+					logger.Info("Rejecting gke-cluster taskSet launch", "taskSet", taskSetName, "message", configErr.Error())
+					pool.consecutiveSetupFailures = int32(r.maxTaskSetSetupFailures())
+					pool.lastSetupFailureMessage = truncateMessage(configErr.Error(), maxMessageBytes)
+					result.stateChanged = true
+					break
+				}
+				entry, leased, leaseErr := r.leaseGKECluster(ctx, gkeConfig.pool)
+				if leaseErr != nil {
+					cleanupAcquiredResources(taskSetName)
+					logger.Error(leaseErr, "Failed to lease pooled gke cluster for taskSet; waiting", "taskSet", taskSetName)
+					result.waitingForPod = true
+					break
+				}
+				if !leased {
+					cleanupAcquiredResources(taskSetName)
+					logger.V(1).Info("All pooled gke clusters are busy; deferring taskSet sandbox boot", "taskSet", taskSetName)
+					result.waitingForPod = true
+					break
+				}
+				gkeCluster = entry.ResourceName
+				leasedGKECluster = true
+
+				endpoint, resolveErr := r.resolveGKEClusterEndpoint(ctx, run.Status.ExecutionDeadline, entry)
+				if resolveErr != nil {
+					cleanupAcquiredResources(taskSetName)
+					logger.Error(resolveErr, "Failed to resolve gke cluster endpoint for taskSet", "taskSet", taskSetName, "gkeCluster", entry.ResourceName)
+					pool.consecutiveSetupFailures++
+					pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to resolve gke cluster endpoint: %v", resolveErr), maxMessageBytes)
+					result.stateChanged = true
+					break
+				}
+				gkeClusterEndpoint = endpoint
+			}
+
 			pool.nextSandboxSequence++
 			sandboxID := strconv.FormatInt(int64(pool.nextSandboxSequence), 10)
 			sandboxName := discovery.TaskSetSandboxNameForRun(run.Name, taskSetName, sandboxID)
@@ -2420,6 +2592,7 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 
 			authToken, tokenErr := r.ensureTaskSetAuthToken(ctx, run, taskSetName, sandboxID, sandboxKey)
 			if tokenErr != nil {
+				cleanupAcquiredResources(sandboxName)
 				logger.Error(tokenErr, "Failed to ensure taskSet auth token", "taskSet", taskSetName, "sandbox", sandboxName)
 				pool.consecutiveSetupFailures++
 				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to ensure taskSet auth token: %v", tokenErr), maxMessageBytes)
@@ -2427,6 +2600,7 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				break
 			}
 			if _, certErr := r.pki().EnsureServerCertSecret(ctx, sandboxName, r.executionDeadline()+time.Hour); certErr != nil {
+				cleanupAcquiredResources(sandboxName)
 				logger.Error(certErr, "Failed to ensure taskSet TLS server cert", "taskSet", taskSetName, "sandbox", sandboxName)
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
 				pool.consecutiveSetupFailures++
@@ -2436,6 +2610,7 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 			}
 			if taskSetRequiresKindCluster(taskSet) && r.ServicePortalClient != nil {
 				if bootstrapErr := r.ensureKindBootstrapConfigMap(ctx); bootstrapErr != nil {
+					cleanupAcquiredResources(sandboxName)
 					logger.Error(bootstrapErr, "Failed to ensure kind bootstrap configmap for taskSet", "taskSet", taskSetName, "sandbox", sandboxName)
 					r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
 					pool.consecutiveSetupFailures++
@@ -2445,22 +2620,30 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				}
 			}
 
-			desiredSandbox := r.buildTaskSetSandbox(run, taskSet, sandboxID, sandboxName, authToken)
+			desiredSandbox := r.buildTaskSetSandbox(run, taskSet, sandboxID, sandboxName, authToken, gkeClusterConfigFromResourceName(gkeCluster, gkeClusterEndpoint))
 			createdAt := metav1.NewTime(r.now())
 			pool.sandboxes[sandboxID] = &warmSandbox{
-				sandboxID:   sandboxID,
-				sandboxName: sandboxName,
-				state:       v1alpha1.TaskSetSandboxStateBooting,
-				createdAt:   &createdAt,
+				sandboxID:          sandboxID,
+				sandboxName:        sandboxName,
+				state:              v1alpha1.TaskSetSandboxStateBooting,
+				createdAt:          &createdAt,
+				gcpProject:         gcpProject,
+				gkeCluster:         gkeCluster,
+				gkeClusterEndpoint: gkeClusterEndpoint,
 			}
 			pendingBoots = append(pendingBoots, pendingTaskSetSandboxBoot{
-				taskSetName:    taskSetName,
-				taskSet:        taskSet,
-				pool:           pool,
-				sandboxID:      sandboxID,
-				sandboxName:    sandboxName,
-				sandboxKey:     sandboxKey,
-				desiredSandbox: desiredSandbox,
+				taskSetName:       taskSetName,
+				taskSet:           taskSet,
+				pool:              pool,
+				sandboxID:         sandboxID,
+				sandboxName:       sandboxName,
+				sandboxKey:        sandboxKey,
+				desiredSandbox:    desiredSandbox,
+				gcpProject:        gcpProject,
+				createdGCPProject: createdGCPProject,
+				leasedGCPProject:  leasedGCPProject,
+				gkeCluster:        gkeCluster,
+				leasedGKECluster:  leasedGKECluster,
 			})
 		}
 	}
@@ -2468,17 +2651,25 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 	// Write-ahead persist reserved Booting sandbox entries before creating Sandbox CRs so
 	// watch-triggered reconciles cannot observe a newly-created RoleTaskSet Sandbox before it is tracked.
 	if len(pendingBoots) > 0 {
-		if err := r.persistTaskSetPoolsStatus(ctx, req.NamespacedName, run, runPools); err != nil {
+		persistErr := r.persistTaskSetPoolsStatus(ctx, req.NamespacedName, run, runPools)
+		releasePendingInFlightLeases(pendingBoots)
+		if persistErr != nil {
 			for _, boot := range pendingBoots {
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+				if boot.createdGCPProject && boot.gcpProject != "" {
+					r.cleanupTaskGCPProject(ctx, run.Name, boot.sandboxName, boot.gcpProject)
+				}
 			}
-			return err
+			return persistErr
 		}
 
 		failedTaskSets := make(map[string]bool)
 		for _, boot := range pendingBoots {
 			if failedTaskSets[boot.taskSetName] {
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+				if boot.createdGCPProject && boot.gcpProject != "" {
+					r.cleanupTaskGCPProject(ctx, run.Name, boot.sandboxName, boot.gcpProject)
+				}
 				delete(boot.pool.sandboxes, boot.sandboxID)
 				continue
 			}
@@ -2486,6 +2677,9 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 			if createErr := r.Create(ctx, boot.desiredSandbox); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 				logger.Error(createErr, "Failed to create warm taskSet sandbox", "taskSet", boot.taskSetName, "sandbox", boot.sandboxName)
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
+				if boot.createdGCPProject && boot.gcpProject != "" {
+					r.cleanupTaskGCPProject(ctx, run.Name, boot.sandboxName, boot.gcpProject)
+				}
 				delete(boot.pool.sandboxes, boot.sandboxID)
 				boot.pool.consecutiveSetupFailures++
 				boot.pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to create taskSet sandbox: %v", createErr), maxMessageBytes)
