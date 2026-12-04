@@ -185,7 +185,7 @@ func (s *ReloadableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, fi
 }
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for ReloadableSink.
-func (s *ReloadableSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
+func (s *ReloadableSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
 	s.mu.RLock()
 	if s.closed {
 		s.mu.RUnlock()
@@ -201,7 +201,7 @@ func (s *ReloadableSink) StorePrebuildMarker(ctx context.Context, commit, prebui
 	defer ts.wg.Done()
 
 	if storer, ok := ts.sink.(PrebuildMarkerStorer); ok {
-		return storer.StorePrebuildMarker(ctx, commit, prebuildName, data)
+		return storer.StorePrebuildMarker(ctx, cacheKey, prebuildName, data)
 	}
 	return "", fmt.Errorf("artifact sink %T does not support storing prebuild markers", ts.sink)
 }

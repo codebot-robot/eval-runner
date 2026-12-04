@@ -576,6 +576,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	servicePortalOptions := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
 
+	prebuildKey := ""
+	if taskSet.Prebuild != "" {
+		prebuildKey = prebuildCacheKeyForName(run, taskSet.Prebuild)
+	}
+
 	return discovery.BuildTaskSetSandbox(run, taskSet.Name, sandboxID, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -592,6 +597,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		Limits:                 discovery.TaskSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		PrebuildKey:            prebuildKey,
 	})
 }
 
@@ -2147,10 +2153,22 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 
 				executionID := asyncTaskExecutionID(run.Name, item.selectedTask)
 				workingDirectory := taskSetCommandWorkingDirectory(run, item.manifestTask.Workdir)
+				var taskProcessEnvironment map[string]string
+				if item.manifestTask.Prebuild != "" {
+					taskSet, hasTaskSet := plan.taskSetsByName[item.taskSetName]
+					if !hasTaskSet || item.manifestTask.Prebuild != taskSet.Prebuild {
+						if prebuildKey := prebuildCacheKeyForName(run, item.manifestTask.Prebuild); prebuildKey != "" {
+							taskProcessEnvironment = map[string]string{
+								discovery.EvalPrebuildKeyEnvironmentVariable: prebuildKey,
+							}
+						}
+					}
+				}
 				startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
+					Env:     taskProcessEnvironment,
 				})
 				startCancel()
 				if closeErr := sandboxClient.Close(); closeErr != nil {

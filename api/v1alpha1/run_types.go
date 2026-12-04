@@ -92,6 +92,14 @@ type PrebuildStatus struct {
 	// +optional
 	Phase PrebuildPhase `json:"phase,omitempty"`
 
+	// CacheKey is the cache key used for this prebuild's completion marker and injected
+	// as EVAL_PREBUILD_KEY into prebuild and dependent task sandboxes. When the prebuild
+	// declares paths, this is a deterministic content hash over matching git tree entries
+	// and the normalized prebuild definition; when paths is empty, it falls back to the
+	// Run's commit SHA.
+	// +optional
+	CacheKey string `json:"cacheKey,omitempty"`
+
 	// StartedAt is the time when the prebuild transitioned to Running.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
@@ -679,7 +687,8 @@ type ManifestTaskSet struct {
 }
 
 // ManifestPrebuild describes an optional named prebuild script declared in .evals/list
-// that can be run once per (repo, commit, prebuildName) and cached across tasks.
+// that runs once per cache key (a content hash of files matching paths plus the normalized
+// prebuild definition, or the commit SHA when paths is empty) and is cached across runs and tasks.
 type ManifestPrebuild struct {
 	// Image is the container image to run the prebuild command in.
 	// +kubebuilder:validation:Required

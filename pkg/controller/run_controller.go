@@ -1969,6 +1969,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	initialTasks := r.initializeTasks(run.Spec, manifest)
 	initialPrebuilds := initializePrebuilds(initialTasks, manifest)
+	r.populatePrebuildCacheKeys(ctx, &run, manifest, initialPrebuilds, sbClient)
 	dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 	err = r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 		status.Phase = v1alpha1.RunPhaseRunning
@@ -2702,6 +2703,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	if len(run.Status.Tasks) == 0 && manifest != nil {
 		initialTasks := r.initializeTasks(run.Spec, manifest)
 		initialPrebuilds := initializePrebuilds(initialTasks, manifest)
+		setDefaultPrebuildCacheKeys(initialPrebuilds, run.Spec.Repo.Commit)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Prebuilds = initialPrebuilds
 			status.Tasks = initialTasks
@@ -2715,6 +2717,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		run.Status.Summary = ComputeRunSummary(initialTasks)
 	} else if len(run.Status.Prebuilds) == 0 && manifest != nil {
 		if initialPrebuilds := initializePrebuilds(run.Status.Tasks, manifest); len(initialPrebuilds) > 0 {
+			setDefaultPrebuildCacheKeys(initialPrebuilds, run.Spec.Repo.Commit)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Prebuilds = initialPrebuilds
 			})
@@ -3437,11 +3440,15 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	taskImage := ""
 	sandboxTask := false
 	kindCluster := false
+	prebuildKey := ""
 	var taskLimits corev1.ResourceList
 	var kindClusterLimits corev1.ResourceList
 	if manifestTask != nil {
 		taskImage = manifestTask.Image
 		sandboxTask = isSandboxTask(*manifestTask)
+		if manifestTask.Prebuild != "" {
+			prebuildKey = prebuildCacheKeyForName(run, manifestTask.Prebuild)
+		}
 		if sandboxTask {
 			taskLimits = discovery.TaskResourceLimits(*manifestTask)
 			kindCluster = taskRequiresKindCluster(*manifestTask)
@@ -3472,6 +3479,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		PrebuildKey:            prebuildKey,
 	})
 }
 
