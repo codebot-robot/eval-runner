@@ -685,6 +685,15 @@ To deploy without the service portal, pass `--skip-service-portal` to `dev/tasks
 
 The node agent requires containerd with NRI enabled (configured via `containerdConfigPatches` on kind, or default in containerd 2.0+).
 
+#### In-Cluster OCI Registry and Caching Service Portals
+
+`k8s/registry-service-portal.yaml` deploys the shared in-cluster OCI registry (`registry-service-portal` in `eval-runner-service-portals`) enabled via `registryServicePortalEnabled=true` in `eval-runner-config`. To survive kubelet ephemeral-storage pressure from `kind-cluster` DinD workloads and preserve prebuilt images across restarts:
+
+- **Durable storage**: `/var/lib/registry` is backed by the `registry-service-portal` `PersistentVolumeClaim` (`50Gi`, `ReadWriteOnce`) with `strategy.type: Recreate` rather than `emptyDir`. Operators who prefer object-storage-backed persistence instead of a cluster PVC can configure `registry:2` with `REGISTRY_STORAGE=gcs` against a dedicated bucket/prefix with lifecycle retention and Workload Identity permissions.
+- **Eviction protection & placement**: `registry-service-portal` defines explicit compute and memory requests and limits (avoiding `BestEffort` QoS), sets `priorityClassName: eval-runner-service-portal` (`value: 1000000`), sets `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, and enforces required `nodeAffinity` excluding `eval-runner.gke-labs.dev/kind=true` so it never schedules onto DinD `kind-cluster` worker nodes.
+- **Other caching service portals**: If you deploy optional caching service portals from `gke-labs/service-portals` (`ocicache-service-portal`, `goproxy-service-portal`, `httpcache-service-portal`), run `./dev/tasks/configure-service-portals` (also invoked automatically by `./dev/tasks/deploy-to-kube`) to apply the same `PriorityClass`, `safe-to-evict: "false"` annotation, `eval-runner.gke-labs.dev/kind` node-exclusion affinity, and non-`BestEffort` compute and memory requests and limits.
+- **Prebuild `done.json` and `EVAL_IMAGE_REGISTRY` durability contract**: When a manifest prebuild succeeds, the controller writes a completion marker at `prebuilds/<commit>/<prebuild>/done.json` in the configured `ArtifactSink` (for example, GCS) and subsequent runs on the same commit skip re-running that prebuild, assuming the images pushed to `EVAL_IMAGE_REGISTRY` (`registry-service-portal.<namespace>.svc`) are still present. Because `done.json` lives in durable artifact storage, `EVAL_IMAGE_REGISTRY` **must** also be backed by durable storage (PVC or GCS), never `emptyDir`. If the registry storage is ever wiped or replaced, delete the affected `prebuilds/<commit>/<prebuild>/done.json` marker(s) from the artifact store so the next run re-executes the prebuild and repopulates the registry.
+
 ## Results in GCS
 
 By default, the controller runs with an in-memory no-op artifact sink. When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-task aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<task-id>/`.
