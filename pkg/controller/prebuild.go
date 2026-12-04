@@ -857,8 +857,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 			return outcome
 		}
 		bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
-		prebuildPolicy, prebuildSecrets := r.servicePortalBindingForPrebuild(run)
-		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), prebuildPolicy, prebuildSecrets, nil)
+		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicyForPrebuild(run), nil, nil)
 		bindCancel()
 		if bindErr != nil {
 			logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod; will retry", "podUID", pod.UID)

@@ -275,10 +275,6 @@ type RunReconciler struct {
 	// Defaults to DefaultServicePortalBindTimeout (10s) if <= 0.
 	ServicePortalBindTimeout time.Duration
 
-	// RegistrySidecarImage is the container image used for the per-repository registry sidecar
-	// (defaults to the controller's own /eval-runner image).
-	RegistrySidecarImage string
-
 	// GCPProjectProvisioner provisions and deletes ephemeral per-task GCP projects.
 	// If nil, defaults to RESTGCPProjectProvisioner using GCPTokenSource or controller ADC/WIF credentials.
 	GCPProjectProvisioner GCPProjectProvisioner

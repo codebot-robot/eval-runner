@@ -344,11 +344,9 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 	const repoBKey = "gke-labs_repo-b"
 	repoAHost := registryportal.ServiceHost(repoAKey, DefaultServicePortalsNamespace)
 	repoBHost := registryportal.ServiceHost(repoBKey, DefaultServicePortalsNamespace)
-	repoAReadWriteBackend := registryportal.BackendURL(repoAKey, DefaultServicePortalsNamespace, registryportal.AccessModeReadWrite)
-	repoAReadOnlyBackend := registryportal.BackendURL(repoAKey, DefaultServicePortalsNamespace, registryportal.AccessModeReadOnly)
-	repoAPRPrebuildBackend := registryportal.BackendURL(repoAKey, DefaultServicePortalsNamespace, registryportal.AccessModePullRequestPrebuild)
+	repoABackend := registryportal.BackendURL(repoAKey, DefaultServicePortalsNamespace)
 
-	t.Run("isolates repo A from repo B and routes baseline to read-write port 5000", func(t *testing.T) {
+	t.Run("isolates repo A from repo B while keeping ocicache shared", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                 []string{"github.com", "*.googleapis.com"},
 			AllowedHTTPHosts:             []string{"deb.debian.org"},
@@ -356,10 +354,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			OCICacheServicePortalEnabled: true,
 		}
 		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			Registry: &ServicePortalRegistryBinding{
-				RepoKey:    repoAKey,
-				AccessMode: registryportal.AccessModeReadWrite,
-			},
+			RegistryRepoKey: repoAKey,
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
@@ -369,8 +364,8 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		if registryRule == nil || registryRule.GetHttps() == nil {
 			t.Fatalf("expected HTTPS rule matching %s:443, got %v", repoAHost, registryRule)
 		}
-		if gotBackendURL := registryRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != repoAReadWriteBackend {
-			t.Fatalf("got BackendUrl %q, want %q", gotBackendURL, repoAReadWriteBackend)
+		if gotBackendURL := registryRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != repoABackend {
+			t.Fatalf("got BackendUrl %q, want %q", gotBackendURL, repoABackend)
 		}
 		// Repo A sandbox MUST NOT be able to reach repo B's registry or a legacy shared registry.
 		if matchedRepoB := policy.Match(portalsv1.ProtocolHTTPS, repoBHost, 443); matchedRepoB != nil {
@@ -386,44 +381,6 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		ociCacheRule := policy.Match(portalsv1.ProtocolHTTPS, "ghcr.io", 443)
 		if ociCacheRule == nil || ociCacheRule.GetHttps().GetEffects().GetBackendUrl() != "http://ocicache-service-portal.eval-runner-service-portals.svc:8080" {
 			t.Fatalf("expected shared ocicache rule for ghcr.io, got %v", ociCacheRule)
-		}
-	})
-
-	t.Run("routes PR candidate tasks to strict read-only port 5001 and PR prebuilds to port 5002", func(t *testing.T) {
-		options := ServicePortalOptions{
-			AllowedHosts:                 []string{"github.com"},
-			RegistryServicePortalEnabled: true,
-		}
-		prRun := &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{
-				Labels: map[string]string{
-					consumer.LabelPR:         "42",
-					consumer.LabelTargetRepo: repoAKey,
-				},
-			},
-			Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/fork/repo-a.git"}},
-		}
-
-		taskPolicy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			Registry: registryBindingForRun(options, prRun, false),
-		})
-		if err := taskPolicy.Validate(); err != nil {
-			t.Fatalf("PR task policy failed validation: %v", err)
-		}
-		taskRule := taskPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443)
-		if taskRule == nil || taskRule.GetHttps().GetEffects().GetBackendUrl() != repoAReadOnlyBackend {
-			t.Fatalf("PR task BackendUrl = %v, want %q", taskRule, repoAReadOnlyBackend)
-		}
-
-		prebuildPolicy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			Registry: registryBindingForRun(options, prRun, true),
-		})
-		if err := prebuildPolicy.Validate(); err != nil {
-			t.Fatalf("PR prebuild policy failed validation: %v", err)
-		}
-		prebuildRule := prebuildPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443)
-		if prebuildRule == nil || prebuildRule.GetHttps().GetEffects().GetBackendUrl() != repoAPRPrebuildBackend {
-			t.Fatalf("PR prebuild BackendUrl = %v, want %q", prebuildRule, repoAPRPrebuildBackend)
 		}
 	})
 
@@ -457,17 +414,14 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 					RegistryServicePortalEnabled: true,
 				}
 				policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-					Registry: &ServicePortalRegistryBinding{
-						RepoKey:    repoAKey,
-						AccessMode: registryportal.AccessModeReadWrite,
-					},
+					RegistryRepoKey: repoAKey,
 				})
 				if err := policy.Validate(); err != nil {
 					t.Fatalf("policy failed validation: %v", err)
 				}
 				registryRule := policy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443)
-				if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != repoAReadWriteBackend {
-					t.Fatalf("expected BackendUrl %q, got %v", repoAReadWriteBackend, registryRule)
+				if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != repoABackend {
+					t.Fatalf("expected BackendUrl %q, got %v", repoABackend, registryRule)
 				}
 			})
 		}
@@ -480,17 +434,14 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			ServicePortalsNamespace:      "custom-service-portals",
 		}
 		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			Registry: &ServicePortalRegistryBinding{
-				RepoKey:    repoAKey,
-				AccessMode: registryportal.AccessModeReadWrite,
-			},
+			RegistryRepoKey: repoAKey,
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
 
 		wantHost := registryportal.ServiceHost(repoAKey, "custom-service-portals")
-		wantBackendURL := registryportal.BackendURL(repoAKey, "custom-service-portals", registryportal.AccessModeReadWrite)
+		wantBackendURL := registryportal.BackendURL(repoAKey, "custom-service-portals")
 		registryRule := policy.Match(portalsv1.ProtocolHTTPS, wantHost, 443)
 		if registryRule == nil || registryRule.GetHttps() == nil {
 			t.Fatalf("expected HTTPS rule matching %s:443, got %v", wantHost, registryRule)
@@ -510,10 +461,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			RegistryServicePortalEnabled: false,
 		}
 		disabledPolicy := BuildServicePortalEgressPolicyForBindings(disabledOpts, ServicePortalEgressBindings{
-			Registry: &ServicePortalRegistryBinding{
-				RepoKey:    repoAKey,
-				AccessMode: registryportal.AccessModeReadWrite,
-			},
+			RegistryRepoKey: repoAKey,
 		})
 		if err := disabledPolicy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
@@ -551,18 +499,15 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
 			ModelCredential:       &credential,
 			IncludeGCPAccessToken: true,
-			Registry: &ServicePortalRegistryBinding{
-				RepoKey:    repoAKey,
-				AccessMode: registryportal.AccessModeReadWrite,
-			},
+			RegistryRepoKey:       repoAKey,
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
 
 		registryRule := policy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443)
-		if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != repoAReadWriteBackend {
-			t.Fatalf("expected HTTPS registry rule with BackendUrl %q, got %v", repoAReadWriteBackend, registryRule)
+		if registryRule == nil || registryRule.GetHttps().GetEffects().GetBackendUrl() != repoABackend {
+			t.Fatalf("expected HTTPS registry rule with BackendUrl %q, got %v", repoABackend, registryRule)
 		}
 		goProxyRule := policy.Match(portalsv1.ProtocolHTTPS, "proxy.golang.org", 443)
 		if goProxyRule == nil || goProxyRule.GetHttps().GetEffects().GetBackendUrl() == "" {
@@ -957,10 +902,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 	policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
 		ModelCredential:       &credential,
 		IncludeGCPAccessToken: true,
-		Registry: &ServicePortalRegistryBinding{
-			RepoKey:    repoKey,
-			AccessMode: registryportal.AccessModeReadWrite,
-		},
+		RegistryRepoKey:       repoKey,
 	})
 	if err := policy.Validate(); err != nil {
 		t.Fatalf("policy failed validation: %v", err)
@@ -994,7 +936,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 	assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTP, allCachedHTTPHostnames)
 
 	wantGoProxyBackend := "http://goproxy-service-portal.custom-service-portals.svc:8080"
-	wantRegistryBackend := registryportal.BackendURL(repoKey, customNamespace, registryportal.AccessModeReadWrite)
+	wantRegistryBackend := registryportal.BackendURL(repoKey, customNamespace)
 	wantHTTPCacheBackend := "http://httpcache-service-portal.custom-service-portals.svc:8080"
 	wantOCICacheBackend := "http://ocicache-service-portal.custom-service-portals.svc:8080"
 

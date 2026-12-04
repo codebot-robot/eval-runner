@@ -25,9 +25,8 @@ import (
 )
 
 type repoRegistryCacheKey struct {
-	namespace    string
-	repoKey      string
-	sidecarImage string
+	namespace string
+	repoKey   string
 }
 
 func taskNeedsRegistry(manifestTask *v1alpha1.ManifestTask) bool {
@@ -52,13 +51,6 @@ func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestTaskSet) b
 	return false
 }
 
-func (r *RunReconciler) effectiveRegistrySidecarImage() string {
-	if trimmed := strings.TrimSpace(r.RegistrySidecarImage); trimmed != "" {
-		return trimmed
-	}
-	return registryportal.DefaultSidecarImage
-}
-
 func (r *RunReconciler) resetReadyRepoRegistries() {
 	r.readyRepoRegistriesMu.Lock()
 	defer r.readyRepoRegistriesMu.Unlock()
@@ -67,7 +59,7 @@ func (r *RunReconciler) resetReadyRepoRegistries() {
 
 // ensureRepoRegistry lazily reconciles run's isolated OCI registry PVC, Deployment,
 // and Service when RegistryServicePortalEnabled is true, caching ready state in memory
-// by (namespace, repoKey, sidecarImage) to avoid repeated uncached API lookups per task.
+// by (namespace, repoKey) to avoid repeated uncached API lookups per task.
 // Returns (false, nil) while a newly created or updating registry Deployment is not yet ready.
 func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Run) (bool, error) {
 	if r.Client == nil || run == nil {
@@ -84,11 +76,9 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 	if repoKey == "" {
 		return true, nil
 	}
-	sidecarImage := r.effectiveRegistrySidecarImage()
 	cacheKey := repoRegistryCacheKey{
-		namespace:    namespace,
-		repoKey:      repoKey,
-		sidecarImage: sidecarImage,
+		namespace: namespace,
+		repoKey:   repoKey,
 	}
 
 	r.readyRepoRegistriesMu.Lock()
@@ -99,7 +89,7 @@ func (r *RunReconciler) ensureRepoRegistry(ctx context.Context, run *v1alpha1.Ru
 	}
 
 	logger := log.FromContext(ctx)
-	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, sidecarImage, logger)
+	ready, err := registryportal.ReconcileRepoRegistry(ctx, r.Client, repoKey, namespace, logger)
 	if err != nil {
 		return false, err
 	}

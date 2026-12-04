@@ -41,7 +41,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pki"
-	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/version"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
@@ -180,10 +179,6 @@ func resolveStartupOptions(resolveOptions ...options.ResolveOption) (startupOpti
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == registryportal.SidecarSubcommand {
-		runRegistryServicePortalSidecar(os.Args[2:])
-		return
-	}
 	var boundStartup startupOptions
 	var boundControllerOptions controller.Options
 	if err := bindRunnerFlags(flag.CommandLine, &boundStartup, &boundControllerOptions); err != nil {
@@ -236,7 +231,6 @@ func main() {
 	maxStderrBytes := resolvedStartup.MaxStderrBytes
 	maxDiscoveryAttempts := resolvedStartup.MaxDiscoveryAttempts
 	sampleRunnerImage := resolvedStartup.SampleRunnerImage
-	var registrySidecarImage string
 	leaderElect := resolvedStartup.LeaderElect
 	forgeDBPath := resolvedStartup.ForgeDB
 
@@ -254,9 +248,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	podName := os.Getenv("POD_NAME")
-	podNamespace := os.Getenv("POD_NAMESPACE")
-	if sampleRunnerImage == "" || (podName != "" && podNamespace != "") {
+	if sampleRunnerImage == "" {
+		podName := os.Getenv("POD_NAME")
+		podNamespace := os.Getenv("POD_NAMESPACE")
 		if podName == "" || podNamespace == "" {
 			setupLog.Error(fmt.Errorf("POD_NAME and POD_NAMESPACE environment variables are required when --sample-runner-image is unset"), "cannot derive sample-runner image from controller pod")
 			os.Exit(1)
@@ -271,7 +265,7 @@ func main() {
 		})
 		cancel()
 		if err != nil {
-			setupLog.Error(err, "unable to get controller pod to derive container images", "pod", podName, "namespace", podNamespace)
+			setupLog.Error(err, "unable to get controller pod to derive sample-runner image", "pod", podName, "namespace", podNamespace)
 			os.Exit(1)
 		}
 
@@ -281,19 +275,15 @@ func main() {
 			os.Exit(1)
 		}
 
-		if sampleRunnerImage == "" {
-			derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
-			if err != nil {
-				setupLog.Error(err, "failed to derive sample-runner image from controller image", "controllerImage", controllerImage)
-				os.Exit(1)
-			}
-			sampleRunnerImage = derivedImage
-			setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
+		derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
+		if err != nil {
+			setupLog.Error(err, "failed to derive sample-runner image from controller image", "controllerImage", controllerImage)
+			os.Exit(1)
 		}
-		registrySidecarImage = controllerImage
-		setupLog.Info("derived registry service portal sidecar image from controller image", "image", registrySidecarImage)
-	}
-	if resolvedStartup.SampleRunnerImage != "" {
+
+		sampleRunnerImage = derivedImage
+		setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
+	} else {
 		setupLog.Info("using configured sample-runner image override", "image", sampleRunnerImage)
 	}
 
@@ -446,7 +436,6 @@ func main() {
 		ArtifactSink:         reloadableSink,
 		ControllerVersion:    version.String(),
 		ServicePortalClient:  servicePortalClient,
-		RegistrySidecarImage: registrySidecarImage,
 		InstanceID:           controller.NewProcessInstanceID(),
 	}
 

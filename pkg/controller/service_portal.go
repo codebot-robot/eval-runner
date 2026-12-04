@@ -62,9 +62,6 @@ const (
 	gkeAccessTokenHeader         = "Authorization"
 	gkeAccessTokenPrefix         = "Bearer "
 	gkeAccessTokenCredentialName = "gke-access-token"
-
-	registryCommitCredentialName = "eval-runner-pr-commit"
-	registryCommitUnsetSentinel  = "none"
 )
 
 // ServicePortalClient binds egress policies and companion secrets to sandbox pods.
@@ -435,22 +432,13 @@ func BuildServicePortalEgressPolicyWithCredential(
 	return BuildServicePortalEgressPolicyWithCredentials(options, modelCredential, false)
 }
 
-// ServicePortalRegistryBinding specifies the isolated per-repository OCI registry
-// hostname, server-side access mode, and optional PR commit SHA bound into a sandbox's
-// Service Portal EgressPolicy.
-type ServicePortalRegistryBinding struct {
-	RepoKey    string
-	AccessMode registryportal.AccessMode
-	Commit     string
-}
-
 // ServicePortalEgressBindings specifies per-pod credential injection and per-repository
 // registry routing rules bound into a Service Portal EgressPolicy.
 type ServicePortalEgressBindings struct {
 	ModelCredential       *ServicePortalModelCredential
 	IncludeGCPAccessToken bool
 	GKEClusterEndpointURL string
-	Registry              *ServicePortalRegistryBinding
+	RegistryRepoKey       string
 }
 
 // BuildServicePortalEgressPolicyWithCredentials constructs an EgressPolicy proto for the given service portal options,
@@ -520,27 +508,18 @@ func BuildServicePortalEgressPolicyForBindings(
 		}
 	}
 
-	if options.RegistryServicePortalEnabled && bindings.Registry != nil && strings.TrimSpace(bindings.Registry.RepoKey) != "" {
-		registryHost := registryportal.ServiceHost(bindings.Registry.RepoKey, options.EffectiveServicePortalsNamespace())
-		registryBackendURL := registryportal.BackendURL(bindings.Registry.RepoKey, options.EffectiveServicePortalsNamespace(), bindings.Registry.AccessMode)
+	if options.RegistryServicePortalEnabled && strings.TrimSpace(bindings.RegistryRepoKey) != "" {
+		registryHost := registryportal.ServiceHost(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
+		registryBackendURL := registryportal.BackendURL(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
 		if registryHost != "" && registryBackendURL != "" {
 			normalizedRegistryHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(registryHost)), ".")
 			httpsHosts = filterOutHostname(httpsHosts, normalizedRegistryHost)
-			registryEffects := &portalsv1.HttpRuleEffects{
-				BackendUrl: registryBackendURL,
-			}
-			if bindings.Registry.AccessMode == registryportal.AccessModePullRequestPrebuild {
-				registryEffects.ReplaceHeaders = []*portalsv1.CredentialHeader{
-					{
-						Header:        registryportal.CommitHeader,
-						CredentialUri: servicePortalCredentialURIScheme + registryCommitCredentialName,
-					},
-				}
-			}
 			cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
 				Https: &portalsv1.HttpsRule{
 					Hostnames: []string{registryHost},
-					Effects:   registryEffects,
+					Effects: &portalsv1.HttpRuleEffects{
+						BackendUrl: registryBackendURL,
+					},
 				},
 			})
 		}
@@ -899,45 +878,18 @@ func (r *RunReconciler) prepareServicePortalBindingWithResources(
 		ModelCredential:       activeModelCredential,
 		IncludeGCPAccessToken: needsGCPAccessToken,
 		GKEClusterEndpointURL: boundGKEEndpoint,
-		Registry:              registryBindingForRun(options, run, false),
+		RegistryRepoKey:       buildkitcache.RepoKey(run),
 	})
 	return policy, secrets, activeModelCredential, nil
 }
 
-func registryBindingForRun(options ServicePortalOptions, run *v1alpha1.Run, isPrebuild bool) *ServicePortalRegistryBinding {
-	if !options.RegistryServicePortalEnabled || run == nil {
-		return nil
-	}
-	repoKey := buildkitcache.RepoKey(run)
-	if repoKey == "" {
-		return nil
-	}
-	return &ServicePortalRegistryBinding{
-		RepoKey:    repoKey,
-		AccessMode: registryportal.AccessModeForRun(run, isPrebuild),
-		Commit:     strings.TrimSpace(run.Spec.Repo.Commit),
-	}
-}
-
-func (r *RunReconciler) servicePortalBindingForPrebuild(run *v1alpha1.Run) (*portalsv1.EgressPolicy, map[string][]byte) {
+func (r *RunReconciler) servicePortalPolicyForPrebuild(run *v1alpha1.Run) *portalsv1.EgressPolicy {
 	r.cfgMu.RLock()
 	servicePortal := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
-	registryBinding := registryBindingForRun(servicePortal, run, true)
-	policy := BuildServicePortalEgressPolicyForBindings(servicePortal, ServicePortalEgressBindings{
-		Registry: registryBinding,
+	return BuildServicePortalEgressPolicyForBindings(servicePortal, ServicePortalEgressBindings{
+		RegistryRepoKey: buildkitcache.RepoKey(run),
 	})
-	var secrets map[string][]byte
-	if registryBinding != nil && registryBinding.AccessMode == registryportal.AccessModePullRequestPrebuild {
-		commitValue := registryBinding.Commit
-		if commitValue == "" {
-			commitValue = registryCommitUnsetSentinel
-		}
-		secrets = map[string][]byte{
-			registryCommitCredentialName: []byte(commitValue),
-		}
-	}
-	return policy, secrets
 }
 
 func (r *RunReconciler) resolveServicePortalModelCredential(

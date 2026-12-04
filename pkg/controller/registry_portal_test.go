@@ -51,11 +51,10 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		Build()
 
 	reconciler := &RunReconciler{
-		Client:               kubeClient,
-		Scheme:               scheme,
-		SandboxNamespace:     "eval-runner-sandbox",
-		ArtifactSink:         artifacts.NewInMemorySink(),
-		RegistrySidecarImage: "example.com/eval-runner:v1",
+		Client:           kubeClient,
+		Scheme:           scheme,
+		SandboxNamespace: "eval-runner-sandbox",
+		ArtifactSink:     artifacts.NewInMemorySink(),
 		Config: ClusterConfig{
 			MaxParallelTasks: 2,
 			ServicePortal: ServicePortalOptions{
@@ -182,7 +181,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 	}
 }
 
-func TestPrepareServicePortalBinding_IsolatesReposAndEnforcesPRReadOnly(t *testing.T) {
+func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 	reconciler := &RunReconciler{
 		Config: ClusterConfig{
 			ServicePortal: ServicePortalOptions{
@@ -202,18 +201,7 @@ func TestPrepareServicePortalBinding_IsolatesReposAndEnforcesPRReadOnly(t *testi
 		Image: "task:v1",
 	}
 
-	repoABaseline := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "base-repo-a",
-			Namespace: "eval-runner",
-			Labels: map[string]string{
-				consumer.LabelTargetRepo: "gke-labs_repo-a",
-				consumer.LabelBranch:     "main",
-			},
-		},
-		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/repo-a.git"}},
-	}
-	repoAPR := &v1alpha1.Run{
+	repoARun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "pr-12-repo-a",
 			Namespace: "eval-runner",
@@ -225,36 +213,28 @@ func TestPrepareServicePortalBinding_IsolatesReposAndEnforcesPRReadOnly(t *testi
 		},
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/fork/repo-a.git"}},
 	}
-	repoBHost := registryportal.ServiceHost("gke-labs_repo-b", DefaultServicePortalsNamespace)
 	repoAHost := registryportal.ServiceHost("gke-labs_repo-a", DefaultServicePortalsNamespace)
+	repoBHost := registryportal.ServiceHost("gke-labs_repo-b", DefaultServicePortalsNamespace)
 
-	baselineTaskPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoABaseline, manifest, "smoke", reconciler.Config.ServicePortal)
+	taskPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoARun, manifest, "smoke", reconciler.Config.ServicePortal)
 	if err != nil {
-		t.Fatalf("prepareServicePortalBinding baseline failed: %v", err)
+		t.Fatalf("prepareServicePortalBinding failed: %v", err)
 	}
-	if rule := baselineTaskPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5000" {
-		t.Errorf("baseline task registry rule = %v, want BackendUrl http://%s:5000", rule, repoAHost)
+	if rule := taskPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5000" {
+		t.Errorf("repo A task registry rule = %v, want BackendUrl http://%s:5000", rule, repoAHost)
 	}
-	if rule := baselineTaskPolicy.Match(portalsv1.ProtocolHTTPS, repoBHost, 443); rule != nil {
-		t.Errorf("baseline repo A task policy must not allow repo B registry %s, got %v", repoBHost, rule)
-	}
-
-	prTaskPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoAPR, manifest, "smoke", reconciler.Config.ServicePortal)
-	if err != nil {
-		t.Fatalf("prepareServicePortalBinding PR failed: %v", err)
-	}
-	if rule := prTaskPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5001" {
-		t.Errorf("PR task registry rule = %v, want strict read-only BackendUrl http://%s:5001", rule, repoAHost)
-	}
-	if rule := prTaskPolicy.Match(portalsv1.ProtocolHTTPS, repoBHost, 443); rule != nil {
-		t.Errorf("PR repo A task policy must not allow repo B registry %s, got %v", repoBHost, rule)
+	if rule := taskPolicy.Match(portalsv1.ProtocolHTTPS, repoBHost, 443); rule != nil {
+		t.Errorf("repo A task policy must not allow repo B registry %s, got %v", repoBHost, rule)
 	}
 
-	prTaskSetPolicy, _, _, err := reconciler.prepareServicePortalBindingForTaskSet(t.Context(), repoAPR, taskSet, nil, reconciler.Config.ServicePortal)
+	taskSetPolicy, _, _, err := reconciler.prepareServicePortalBindingForTaskSet(t.Context(), repoARun, taskSet, nil, reconciler.Config.ServicePortal)
 	if err != nil {
-		t.Fatalf("prepareServicePortalBindingForTaskSet PR failed: %v", err)
+		t.Fatalf("prepareServicePortalBindingForTaskSet failed: %v", err)
 	}
-	if rule := prTaskSetPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5001" {
-		t.Errorf("PR taskSet registry rule = %v, want strict read-only BackendUrl http://%s:5001", rule, repoAHost)
+	if rule := taskSetPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5000" {
+		t.Errorf("repo A taskSet registry rule = %v, want BackendUrl http://%s:5000", rule, repoAHost)
+	}
+	if rule := taskSetPolicy.Match(portalsv1.ProtocolHTTPS, repoBHost, 443); rule != nil {
+		t.Errorf("repo A taskSet policy must not allow repo B registry %s, got %v", repoBHost, rule)
 	}
 }

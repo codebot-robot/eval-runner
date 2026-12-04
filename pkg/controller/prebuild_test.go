@@ -987,26 +987,16 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 		t.Errorf("fork PR EVAL_BUILDKIT_CACHE_MODE = %q, want read-only", got)
 	}
 
-	baselinePolicy, baselineSecrets := reconciler.servicePortalBindingForPrebuild(baselineRun)
+	baselinePolicy := reconciler.servicePortalPolicyForPrebuild(baselineRun)
 	baselineRule := baselinePolicy.Match(portalsv1.ProtocolHTTPS, wantRegistryHost, 443)
 	if baselineRule == nil || baselineRule.GetHttps().GetEffects().GetBackendUrl() != "http://"+wantRegistryHost+":5000" {
 		t.Errorf("baseline prebuild registry rule = %v, want BackendUrl http://%s:5000", baselineRule, wantRegistryHost)
 	}
-	if len(baselineSecrets) != 0 {
-		t.Errorf("expected no commit header secrets on baseline prebuild, got %v", baselineSecrets)
-	}
 
-	forkPolicy, forkSecrets := reconciler.servicePortalBindingForPrebuild(forkPRRun)
+	forkPolicy := reconciler.servicePortalPolicyForPrebuild(forkPRRun)
 	forkRule := forkPolicy.Match(portalsv1.ProtocolHTTPS, wantRegistryHost, 443)
-	if forkRule == nil || forkRule.GetHttps().GetEffects().GetBackendUrl() != "http://"+wantRegistryHost+":5002" {
-		t.Errorf("fork PR prebuild registry rule = %v, want BackendUrl http://%s:5002", forkRule, wantRegistryHost)
-	}
-	replaceHeaders := forkRule.GetHttps().GetEffects().GetReplaceHeaders()
-	if len(replaceHeaders) != 1 || replaceHeaders[0].GetHeader() != registryportal.CommitHeader {
-		t.Errorf("expected PR prebuild ReplaceHeaders for %s, got %+v", registryportal.CommitHeader, replaceHeaders)
-	}
-	if gotCommit := string(forkSecrets[registryCommitCredentialName]); gotCommit != "def5678901234" {
-		t.Errorf("fork PR commit secret = %q, want def5678901234", gotCommit)
+	if forkRule == nil || forkRule.GetHttps().GetEffects().GetBackendUrl() != "http://"+wantRegistryHost+":5000" {
+		t.Errorf("fork PR prebuild registry rule = %v, want BackendUrl http://%s:5000", forkRule, wantRegistryHost)
 	}
 	otherRepoHost := registryportal.ServiceHost("gke-labs_other-repo", DefaultServicePortalsNamespace)
 	if matchedOther := forkPolicy.Match(portalsv1.ProtocolHTTPS, otherRepoHost, 443); matchedOther != nil {
