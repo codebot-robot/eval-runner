@@ -138,20 +138,15 @@ var (
 	_ options.Defaulter = (*Config)(nil)
 )
 
-// InitDefaults populates built-in default values for webhook options.
+// InitDefaults populates non-zero built-in default values for webhook options.
 func (webhookOptions *Options) InitDefaults() {
 	webhookOptions.Namespace = DefaultNamespace
 	webhookOptions.ConfigmapName = DefaultConfigMapName
 	webhookOptions.ListenAddr = DefaultListenAddr
 	webhookOptions.GithubWebhookSecret = DefaultGitHubWebhookSecret
 	webhookOptions.GithubAppSecret = DefaultGitHubAppSecret
-	webhookOptions.DefaultModel = ""
-	webhookOptions.DefaultCohort = ""
-	webhookOptions.DefaultLimit = options.OptionalLimit{}
 	webhookOptions.DefaultBatchSize = DefaultBatchSize
 	webhookOptions.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
-	webhookOptions.DefaultBudgetUSD = options.OptionalBudgetUSD{}
-	webhookOptions.WebhookRepositories = nil
 	webhookOptions.AllowedCloneHosts = []string{DefaultAllowedCloneHosts}
 	webhookOptions.Workers = DefaultWorkers
 	webhookOptions.QueueSize = DefaultQueueSize
