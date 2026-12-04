@@ -30,7 +30,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
-	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -287,17 +286,23 @@ func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespa
 	}
 }
 
-func (r *RunReconciler) ensureBuildKitBootstrapConfigMap(ctx context.Context) error {
-	return buildkitcache.EnsureConfigMap(ctx, r.Client, r.sandboxNamespace())
-}
-
-func (r *RunReconciler) resolvePrebuildBuildKitCacheScope(
-	ctx context.Context,
+func (r *RunReconciler) resolvePrebuildRegistryAndCache(
 	run *v1alpha1.Run,
 	prebuildName string,
-	registryHost string,
-) buildkitcache.Scope {
-	return buildkitcache.ResolveScope(registryHost, run, prebuildName, log.FromContext(ctx))
+	requiresKindCluster bool,
+) (string, *buildkitcache.Scope) {
+	r.cfgMu.RLock()
+	registryHost := r.Config.ServicePortal.RegistryServicePortalHost()
+	r.cfgMu.RUnlock()
+
+	if !requiresKindCluster {
+		return registryHost, nil
+	}
+	resolved := buildkitcache.ResolveScope(registryHost, run, prebuildName)
+	if !resolved.IsEnabled() {
+		return registryHost, nil
+	}
+	return registryHost, &resolved
 }
 
 func (r *RunReconciler) buildPrebuildSandbox(
@@ -306,24 +311,13 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	manifestPrebuild v1alpha1.ManifestPrebuild,
 	sandboxName string,
 	authToken string,
+	registryHost string,
+	buildKitCacheScope *buildkitcache.Scope,
 ) *sandboxv1beta1.Sandbox {
 	var kindClusterLimits corev1.ResourceList
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
 	if requiresKindCluster {
 		kindClusterLimits = discovery.PrebuildKindClusterResourceLimits(manifestPrebuild)
-	}
-
-	r.cfgMu.RLock()
-	servicePortalOptions := r.Config.ServicePortal
-	r.cfgMu.RUnlock()
-
-	registryHost := servicePortalOptions.RegistryServicePortalHost()
-	var buildKitCacheScope *buildkitcache.Scope
-	if requiresKindCluster {
-		resolved := buildkitcache.ResolveScope(registryHost, run, prebuildName, logr.Discard())
-		if resolved.IsEnabled() {
-			buildKitCacheScope = &resolved
-		}
 	}
 
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.TaskSandboxConfig{
@@ -671,7 +665,9 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	if prebuildRequiresKindCluster(manifestPrebuild) && r.ServicePortalClient != nil {
+	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
+	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, requiresKindCluster)
+	if requiresKindCluster && (r.ServicePortalClient != nil || buildKitCacheScope != nil) {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			logger.Error(err, "Failed to ensure kind bootstrap configmap")
 			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
@@ -684,23 +680,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	r.cfgMu.RLock()
-	registryHost := r.Config.ServicePortal.RegistryServicePortalHost()
-	r.cfgMu.RUnlock()
-	if prebuildRequiresKindCluster(manifestPrebuild) && r.resolvePrebuildBuildKitCacheScope(ctx, run, prebuildStatus.Name, registryHost).IsEnabled() {
-		if err := r.ensureBuildKitBootstrapConfigMap(ctx); err != nil {
-			logger.Error(err, "Failed to ensure buildkit bootstrap configmap")
-			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
-			return setUpdate(prebuildUpdate{
-				phase:       v1alpha1.PrebuildPhaseFailed,
-				finishedAt:  &statusNow,
-				setFinished: true,
-				message:     truncateMessage(fmt.Sprintf("failed to ensure buildkit bootstrap configmap: %v", err), maxMessageBytes),
-			})
-		}
-	}
-
-	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken)
+	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken, registryHost, buildKitCacheScope)
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		logger.Error(err, "Failed to create prebuild sandbox", "sandbox", desiredSandbox.Name)
 		r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)

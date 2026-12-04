@@ -115,10 +115,6 @@ const (
 	// ("off", "record", or "replay") for an individual Run and its child Sessions.
 	AnnotationModelCacheMode = "evalrunner.gke-labs.dev/model-cache-mode"
 
-	// AnnotationBuildKitCacheMode optionally overrides the default BuildKit layer cache
-	// access mode ("off", "read-only", or "read-write") for a Run's prebuild sandboxes.
-	AnnotationBuildKitCacheMode = buildkitcache.AnnotationBuildKitCacheMode
-
 	// LabelServicePortalIntercept is the pod label opting the sandbox into NRI service portal interception.
 	LabelServicePortalIntercept = "service-portal.gke.io/intercept"
 
@@ -870,6 +866,8 @@ fi
 		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
 		}
+		dindSidecar := buildDockerInDockerSidecarContainer(cfg.KindClusterLimits)
+		var kindBootstrapItems []corev1.KeyToPath
 		if cfg.ServicePortalIntercept {
 			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
 				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
@@ -879,6 +877,43 @@ fi
 					ReadOnly:  true,
 				},
 			)
+			kindBootstrapItems = append(kindBootstrapItems,
+				corev1.KeyToPath{
+					Key:  kindbootstrap.KindConfigKey,
+					Path: kindbootstrap.KindConfigKey,
+					Mode: ptr.To(int32(0444)),
+				},
+				corev1.KeyToPath{
+					Key:  kindbootstrap.ServicePortalCAPolicyKey,
+					Path: kindbootstrap.ServicePortalCAPolicyKey,
+					Mode: ptr.To(int32(0444)),
+				},
+				corev1.KeyToPath{
+					Key:  kindbootstrap.TrustServicePortalScriptKey,
+					Path: kindbootstrap.TrustServicePortalScriptKey,
+					Mode: ptr.To(int32(0555)),
+				},
+			)
+		}
+		if buildKitCacheEnabled {
+			dindSidecar.VolumeMounts = append(
+				dindSidecar.VolumeMounts,
+				corev1.VolumeMount{
+					Name:      kindbootstrap.VolumeName,
+					MountPath: kindbootstrap.DockerDaemonConfigMountPath,
+					SubPath:   kindbootstrap.DockerDaemonConfigKey,
+					ReadOnly:  true,
+				},
+			)
+			kindBootstrapItems = append(kindBootstrapItems,
+				corev1.KeyToPath{
+					Key:  kindbootstrap.DockerDaemonConfigKey,
+					Path: kindbootstrap.DockerDaemonConfigKey,
+					Mode: ptr.To(int32(0444)),
+				},
+			)
+		}
+		if len(kindBootstrapItems) > 0 {
 			sandbox.Spec.PodTemplate.Spec.Volumes = append(
 				sandbox.Spec.PodTemplate.Spec.Volumes,
 				corev1.Volume{
@@ -889,69 +924,7 @@ fi
 								Name: kindbootstrap.ConfigMapName,
 							},
 							DefaultMode: ptr.To(int32(0444)),
-							Items: []corev1.KeyToPath{
-								{
-									Key:  kindbootstrap.KindConfigKey,
-									Path: kindbootstrap.KindConfigKey,
-									Mode: ptr.To(int32(0444)),
-								},
-								{
-									Key:  kindbootstrap.ServicePortalCAPolicyKey,
-									Path: kindbootstrap.ServicePortalCAPolicyKey,
-									Mode: ptr.To(int32(0444)),
-								},
-								{
-									Key:  kindbootstrap.TrustServicePortalScriptKey,
-									Path: kindbootstrap.TrustServicePortalScriptKey,
-									Mode: ptr.To(int32(0555)),
-								},
-							},
-						},
-					},
-				},
-			)
-		}
-		dindSidecar := buildDockerInDockerSidecarContainer(cfg.KindClusterLimits)
-		if buildKitCacheEnabled {
-			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
-				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
-				corev1.VolumeMount{
-					Name:      buildkitcache.VolumeName,
-					MountPath: buildkitcache.MountPath,
-					ReadOnly:  true,
-				},
-			)
-			dindSidecar.VolumeMounts = append(
-				dindSidecar.VolumeMounts,
-				corev1.VolumeMount{
-					Name:      buildkitcache.VolumeName,
-					MountPath: buildkitcache.DockerDaemonConfigMountPath,
-					SubPath:   buildkitcache.DockerDaemonConfigKey,
-					ReadOnly:  true,
-				},
-			)
-			sandbox.Spec.PodTemplate.Spec.Volumes = append(
-				sandbox.Spec.PodTemplate.Spec.Volumes,
-				corev1.Volume{
-					Name: buildkitcache.VolumeName,
-					VolumeSource: corev1.VolumeSource{
-						ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{
-								Name: buildkitcache.ConfigMapName,
-							},
-							DefaultMode: ptr.To(int32(0444)),
-							Items: []corev1.KeyToPath{
-								{
-									Key:  buildkitcache.DockerDaemonConfigKey,
-									Path: buildkitcache.DockerDaemonConfigKey,
-									Mode: ptr.To(int32(0444)),
-								},
-								{
-									Key:  buildkitcache.BuildImageScriptKey,
-									Path: buildkitcache.BuildImageScriptKey,
-									Mode: ptr.To(int32(0555)),
-								},
-							},
+							Items:       kindBootstrapItems,
 						},
 					},
 				},
