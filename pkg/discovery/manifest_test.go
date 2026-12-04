@@ -2091,6 +2091,7 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 				"setupTimeoutSeconds": 900,
 				"resetCommand": ["bash", "hack/reset-kind.sh"],
 				"resetTimeoutSeconds": 120,
+				"maxSandboxes": 6,
 				"tasks": [
 					{
 						"id": "kind/inherited-first",
@@ -2256,17 +2257,24 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 	}
 
 	// Verify DeepCopy isolates all slice and pointer fields on ManifestTaskSet.
+	if taskSet.MaxSandboxes == nil || *taskSet.MaxSandboxes != 6 {
+		t.Errorf("taskSet.MaxSandboxes = %v, want 6", taskSet.MaxSandboxes)
+	}
 	copiedManifest := manifest.DeepCopy()
 	copiedManifest.TaskSets[0].SetupCommand[0] = "sh"
 	copiedManifest.TaskSets[0].ResetCommand[0] = "sh"
 	*copiedManifest.TaskSets[0].SetupTimeoutSeconds = 10
 	*copiedManifest.TaskSets[0].ResetTimeoutSeconds = 10
+	*copiedManifest.TaskSets[0].MaxSandboxes = 2
 	copiedManifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
 	if manifest.TaskSets[0].SetupCommand[0] != "bash" || manifest.TaskSets[0].ResetCommand[0] != "bash" {
 		t.Errorf("DeepCopy shared SetupCommand or ResetCommand slice with original manifest")
 	}
 	if *manifest.TaskSets[0].SetupTimeoutSeconds != 900 || *manifest.TaskSets[0].ResetTimeoutSeconds != 120 {
 		t.Errorf("DeepCopy shared SetupTimeoutSeconds or ResetTimeoutSeconds pointer with original manifest")
+	}
+	if *manifest.TaskSets[0].MaxSandboxes != 6 {
+		t.Errorf("DeepCopy shared MaxSandboxes pointer with original manifest: got %d, want 6", *manifest.TaskSets[0].MaxSandboxes)
 	}
 	originalSetCPU := manifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU]
 	if originalSetCPU.Cmp(resource.MustParse("2")) != 0 {
@@ -2298,6 +2306,7 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 						"setupTimeoutSeconds": 600,
 						"resetCommand": ["bash", "reset-alpha.sh"],
 						"resetTimeoutSeconds": 60,
+						"maxSandboxes": 4,
 						"resources": [
 							{ "type": "sandbox", "limits": { "cpu": "2", "memory": "4Gi" } }
 						],
@@ -2810,6 +2819,50 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 			},
 			expectError:        true,
 			expectedSubstrings: []string{"excess-reset-timeout", "resetTimeoutSeconds", "7201"},
+		},
+		{
+			name: "taskSet maxSandboxes zero",
+			manifest: &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{
+						Name:         "zero-max-sandboxes",
+						Image:        "eval:v1",
+						MaxSandboxes: intPointer(0),
+						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+					},
+				},
+			},
+			expectError:        true,
+			expectedSubstrings: []string{"zero-max-sandboxes", "maxSandboxes", "0"},
+		},
+		{
+			name: "taskSet maxSandboxes negative",
+			manifest: &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{
+						Name:         "negative-max-sandboxes",
+						Image:        "eval:v1",
+						MaxSandboxes: intPointer(-3),
+						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+					},
+				},
+			},
+			expectError:        true,
+			expectedSubstrings: []string{"negative-max-sandboxes", "maxSandboxes", "-3"},
+		},
+		{
+			name: "taskSet maxSandboxes valid positive",
+			manifest: &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{
+						Name:         "valid-max-sandboxes",
+						Image:        "eval:v1",
+						MaxSandboxes: intPointer(1),
+						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+					},
+				},
+			},
+			expectError: false,
 		},
 		{
 			name: "taskSet setupCommand without image",

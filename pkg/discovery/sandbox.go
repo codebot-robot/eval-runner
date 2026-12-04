@@ -149,10 +149,13 @@ const (
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
 
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
-	DefaultDockerInDockerCPURequest = "500m"
+	DefaultDockerInDockerCPURequest = "2"
 
 	// DefaultDockerInDockerMemoryRequest is the default memory request for the dind sidecar container.
-	DefaultDockerInDockerMemoryRequest = "1Gi"
+	DefaultDockerInDockerMemoryRequest = "4Gi"
+
+	// DefaultDockerInDockerEphemeralStorageRequest is the default ephemeral-storage request for the dind sidecar container.
+	DefaultDockerInDockerEphemeralStorageRequest = "20Gi"
 
 	// DefaultDockerInDockerCPULimit is the default CPU limit for the dind sidecar container.
 	DefaultDockerInDockerCPULimit = "4"
@@ -921,6 +924,15 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev
 		limits[corev1.ResourceMemory] = quantity.DeepCopy()
 	}
 
+	cpuRequest := resource.MustParse(DefaultDockerInDockerCPURequest)
+	if cpuLimit := limits[corev1.ResourceCPU]; cpuRequest.Cmp(cpuLimit) > 0 {
+		cpuRequest = cpuLimit.DeepCopy()
+	}
+	memoryRequest := resource.MustParse(DefaultDockerInDockerMemoryRequest)
+	if memoryLimit := limits[corev1.ResourceMemory]; memoryRequest.Cmp(memoryLimit) > 0 {
+		memoryRequest = memoryLimit.DeepCopy()
+	}
+
 	return corev1.Container{
 		Name:  DockerInDockerContainerName,
 		Image: DockerInDockerImage,
@@ -954,8 +966,9 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev
 		},
 		Resources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse(DefaultDockerInDockerCPURequest),
-				corev1.ResourceMemory: resource.MustParse(DefaultDockerInDockerMemoryRequest),
+				corev1.ResourceCPU:              cpuRequest,
+				corev1.ResourceMemory:           memoryRequest,
+				corev1.ResourceEphemeralStorage: resource.MustParse(DefaultDockerInDockerEphemeralStorageRequest),
 			},
 			Limits: limits,
 		},

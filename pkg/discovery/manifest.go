@@ -299,6 +299,9 @@ func validateManifestTaskSets(taskSets []v1alpha1.ManifestTaskSet, prebuilds map
 				return nil, fmt.Errorf("taskSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", taskSet.Name, *taskSet.ResetTimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
 			}
 		}
+		if taskSet.MaxSandboxes != nil && *taskSet.MaxSandboxes < 1 {
+			return nil, fmt.Errorf("taskSet %q has invalid maxSandboxes %d: must be >= 1", taskSet.Name, *taskSet.MaxSandboxes)
+		}
 		for _, nestedTask := range taskSet.Tasks {
 			if nestedTask.TaskSet != "" && nestedTask.TaskSet != taskSet.Name {
 				return nil, fmt.Errorf("task %q in taskSet %q has mismatched taskSet %q", nestedTask.ID, taskSet.Name, nestedTask.TaskSet)

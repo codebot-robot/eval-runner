@@ -1652,8 +1652,9 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 			t.Errorf("expected sidecar TCP readiness probe on port %d, got %+v", DockerInDockerPort, sidecarContainer.ReadinessProbe)
 		}
 
-		expectedCPURequest := resource.MustParse("500m")
-		expectedMemoryRequest := resource.MustParse("1Gi")
+		expectedCPURequest := resource.MustParse(DefaultDockerInDockerCPURequest)
+		expectedMemoryRequest := resource.MustParse(DefaultDockerInDockerMemoryRequest)
+		expectedEphemeralStorageRequest := resource.MustParse(DefaultDockerInDockerEphemeralStorageRequest)
 		expectedCPULimit := resource.MustParse("4")
 		expectedMemoryLimit := resource.MustParse("8Gi")
 
@@ -1662,6 +1663,9 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 		}
 		if sidecarContainer.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
 			t.Errorf("sidecar Memory request = %v, want %v", sidecarContainer.Resources.Requests.Memory(), expectedMemoryRequest)
+		}
+		if sidecarContainer.Resources.Requests.StorageEphemeral().Cmp(expectedEphemeralStorageRequest) != 0 {
+			t.Errorf("sidecar EphemeralStorage request = %v, want %v", sidecarContainer.Resources.Requests.StorageEphemeral(), expectedEphemeralStorageRequest)
 		}
 		if sidecarContainer.Resources.Limits.Cpu().Cmp(expectedCPULimit) != 0 {
 			t.Errorf("sidecar CPU limit = %v, want %v", sidecarContainer.Resources.Limits.Cpu(), expectedCPULimit)
@@ -1673,10 +1677,12 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 
 	t.Run("kind-cluster honors custom limits and falls back to defaults for omitted keys", func(t *testing.T) {
 		testCases := []struct {
-			name                string
-			kindClusterLimits   corev1.ResourceList
-			expectedCPULimit    string
-			expectedMemoryLimit string
+			name                  string
+			kindClusterLimits     corev1.ResourceList
+			expectedCPURequest    string
+			expectedMemoryRequest string
+			expectedCPULimit      string
+			expectedMemoryLimit   string
 		}{
 			{
 				name: "custom cpu and memory",
@@ -1684,29 +1690,45 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 					corev1.ResourceCPU:    resource.MustParse("8"),
 					corev1.ResourceMemory: resource.MustParse("16Gi"),
 				},
-				expectedCPULimit:    "8",
-				expectedMemoryLimit: "16Gi",
+				expectedCPURequest:    DefaultDockerInDockerCPURequest,
+				expectedMemoryRequest: DefaultDockerInDockerMemoryRequest,
+				expectedCPULimit:      "8",
+				expectedMemoryLimit:   "16Gi",
 			},
 			{
 				name: "custom cpu only falls back to default memory",
 				kindClusterLimits: corev1.ResourceList{
 					corev1.ResourceCPU: resource.MustParse("6"),
 				},
-				expectedCPULimit:    "6",
-				expectedMemoryLimit: DefaultDockerInDockerMemoryLimit,
+				expectedCPURequest:    DefaultDockerInDockerCPURequest,
+				expectedMemoryRequest: DefaultDockerInDockerMemoryRequest,
+				expectedCPULimit:      "6",
+				expectedMemoryLimit:   DefaultDockerInDockerMemoryLimit,
 			},
 			{
 				name: "custom memory only falls back to default cpu",
 				kindClusterLimits: corev1.ResourceList{
 					corev1.ResourceMemory: resource.MustParse("12Gi"),
 				},
-				expectedCPULimit:    DefaultDockerInDockerCPULimit,
-				expectedMemoryLimit: "12Gi",
+				expectedCPURequest:    DefaultDockerInDockerCPURequest,
+				expectedMemoryRequest: DefaultDockerInDockerMemoryRequest,
+				expectedCPULimit:      DefaultDockerInDockerCPULimit,
+				expectedMemoryLimit:   "12Gi",
+			},
+			{
+				name: "custom limits smaller than default requests clamp requests to limits",
+				kindClusterLimits: corev1.ResourceList{
+					corev1.ResourceCPU:    resource.MustParse("1"),
+					corev1.ResourceMemory: resource.MustParse("2Gi"),
+				},
+				expectedCPURequest:    "1",
+				expectedMemoryRequest: "2Gi",
+				expectedCPULimit:      "1",
+				expectedMemoryLimit:   "2Gi",
 			},
 		}
 
-		expectedCPURequest := resource.MustParse(DefaultDockerInDockerCPURequest)
-		expectedMemoryRequest := resource.MustParse(DefaultDockerInDockerMemoryRequest)
+		expectedEphemeralStorageRequest := resource.MustParse(DefaultDockerInDockerEphemeralStorageRequest)
 		taskLimits := corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("2"),
 			corev1.ResourceMemory: resource.MustParse("4Gi"),
@@ -1738,11 +1760,14 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 				}
 
 				sidecarContainer := containers[1]
-				if sidecarContainer.Resources.Requests.Cpu().Cmp(expectedCPURequest) != 0 {
-					t.Errorf("sidecar CPU request = %v, want %v", sidecarContainer.Resources.Requests.Cpu(), expectedCPURequest)
+				if sidecarContainer.Resources.Requests.Cpu().Cmp(resource.MustParse(testCase.expectedCPURequest)) != 0 {
+					t.Errorf("sidecar CPU request = %v, want %s", sidecarContainer.Resources.Requests.Cpu(), testCase.expectedCPURequest)
 				}
-				if sidecarContainer.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
-					t.Errorf("sidecar Memory request = %v, want %v", sidecarContainer.Resources.Requests.Memory(), expectedMemoryRequest)
+				if sidecarContainer.Resources.Requests.Memory().Cmp(resource.MustParse(testCase.expectedMemoryRequest)) != 0 {
+					t.Errorf("sidecar Memory request = %v, want %s", sidecarContainer.Resources.Requests.Memory(), testCase.expectedMemoryRequest)
+				}
+				if sidecarContainer.Resources.Requests.StorageEphemeral().Cmp(expectedEphemeralStorageRequest) != 0 {
+					t.Errorf("sidecar EphemeralStorage request = %v, want %v", sidecarContainer.Resources.Requests.StorageEphemeral(), expectedEphemeralStorageRequest)
 				}
 				if sidecarContainer.Resources.Limits.Cpu().Cmp(resource.MustParse(testCase.expectedCPULimit)) != 0 {
 					t.Errorf("sidecar CPU limit = %v, want %s", sidecarContainer.Resources.Limits.Cpu(), testCase.expectedCPULimit)
