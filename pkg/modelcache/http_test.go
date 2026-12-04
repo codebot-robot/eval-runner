@@ -246,15 +246,13 @@ func TestHTTPHandler_OffAndNonRecordableResponses(t *testing.T) {
 		defer upstream.Close()
 
 		upstreamURL, _ := url.Parse(upstream.URL)
-		proxy := httptest.NewServer(NewHTTPHandler(HTTPOptions{
+		handler := NewHTTPHandler(HTTPOptions{
 			Mode:        ModeRecord,
 			Store:       store,
 			UpstreamURL: upstreamURL,
-			Retry: RetryOptions{
-				MaxRetries:     1,
-				InitialBackoff: time.Millisecond,
-			},
-		}))
+		})
+		handler.retryBaseBackoff = time.Millisecond
+		proxy := httptest.NewServer(handler)
 		defer proxy.Close()
 
 		errResp, err := http.Post(proxy.URL+"/error", "application/json", strings.NewReader(`{"model":"gpt-4o"}`))

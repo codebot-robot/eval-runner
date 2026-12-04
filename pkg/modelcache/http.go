@@ -146,14 +146,12 @@ func parseProviderRunToken(headerName string, value string) (string, bool) {
 	return runName, true
 }
 
-// Stats holds atomic cache, retry, and pacing counters observed by HTTPHandler.
+// Stats holds atomic cache and retry counters observed by HTTPHandler.
 type Stats struct {
-	Hits             int64
-	Misses           int64
-	Records          int64
-	Retries          int64
-	PacingWaits      int64
-	RetriesExhausted int64
+	Hits    int64
+	Misses  int64
+	Records int64
+	Retries int64
 }
 
 // HTTPOptions configures HTTPHandler.
@@ -167,7 +165,6 @@ type HTTPOptions struct {
 	Logger            logr.Logger
 	InjectCredentials func(ctx context.Context, runName string, req *http.Request) error
 	ResolveMode       func(ctx context.Context, runName string) Mode
-	Retry             RetryOptions
 }
 
 // HTTPHandler is a minimal caching reverse proxy for LLM JSON APIs, designed to
@@ -185,15 +182,12 @@ type HTTPHandler struct {
 	logger            logr.Logger
 	injectCredentials func(ctx context.Context, runName string, req *http.Request) error
 	resolveMode       func(ctx context.Context, runName string) Mode
-	retry             retryConfig
-	pacer             *hostPacer
+	retryBaseBackoff  time.Duration
 
-	hits             atomic.Int64
-	misses           atomic.Int64
-	records          atomic.Int64
-	retries          atomic.Int64
-	pacingWaits      atomic.Int64
-	retriesExhausted atomic.Int64
+	hits    atomic.Int64
+	misses  atomic.Int64
+	records atomic.Int64
+	retries atomic.Int64
 }
 
 // NewHTTPHandler constructs an HTTPHandler from the provided options.
@@ -223,12 +217,10 @@ func NewHTTPHandler(options HTTPOptions) *HTTPHandler {
 		copied := *options.UpstreamURL
 		upstreamCopy = &copied
 	}
-	retry := normalizeRetryOptions(options.Retry)
 	return &HTTPHandler{
 		mode: mode, store: options.Store, normalizer: normalizer,
 		upstreamURL: upstreamCopy, transport: transport, maxBodyBytes: maxBodyBytes,
 		logger: logger, injectCredentials: options.InjectCredentials, resolveMode: options.ResolveMode,
-		retry: retry, pacer: newHostPacer(retry),
 	}
 }
 
@@ -249,15 +241,13 @@ func (handler *HTTPHandler) SetMode(mode Mode) {
 	handler.mu.Unlock()
 }
 
-// Stats returns a snapshot of the handler's cache, retry, and pacing counters.
+// Stats returns a snapshot of the handler's cache and retry counters.
 func (handler *HTTPHandler) Stats() Stats {
 	return Stats{
-		Hits:             handler.hits.Load(),
-		Misses:           handler.misses.Load(),
-		Records:          handler.records.Load(),
-		Retries:          handler.retries.Load(),
-		PacingWaits:      handler.pacingWaits.Load(),
-		RetriesExhausted: handler.retriesExhausted.Load(),
+		Hits:    handler.hits.Load(),
+		Misses:  handler.misses.Load(),
+		Records: handler.records.Load(),
+		Retries: handler.retries.Load(),
 	}
 }
 
@@ -396,7 +386,7 @@ func (handler *HTTPHandler) proxyAndRecord(
 		true,
 	)
 	if err != nil {
-		writeUpstreamError(writer, err)
+		http.Error(writer, "upstream request failed", http.StatusBadGateway)
 		return
 	}
 	defer func() {
@@ -452,7 +442,7 @@ func (handler *HTTPHandler) proxyDirect(writer http.ResponseWriter, incoming *ht
 	}
 	upstreamResponse, err := handler.doUpstreamWithRetry(incoming, targetURL, body, false)
 	if err != nil {
-		writeUpstreamError(writer, err)
+		http.Error(writer, "upstream request failed", http.StatusBadGateway)
 		return
 	}
 	defer func() {
@@ -465,110 +455,6 @@ func (handler *HTTPHandler) proxyDirect(writer http.ResponseWriter, incoming *ht
 	writer.WriteHeader(upstreamResponse.StatusCode)
 	if _, copyErr := io.Copy(writer, upstreamResponse.Body); copyErr != nil {
 		handler.logger.Error(copyErr, "modelcache: copy upstream response body failed")
-	}
-}
-
-func writeUpstreamError(writer http.ResponseWriter, err error) {
-	if errors.Is(err, context.DeadlineExceeded) {
-		http.Error(writer, "upstream request timed out", http.StatusGatewayTimeout)
-		return
-	}
-	http.Error(writer, "upstream request failed", http.StatusBadGateway)
-}
-
-func (handler *HTTPHandler) doUpstreamWithRetry(
-	incoming *http.Request,
-	targetURL *url.URL,
-	body upstreamBody,
-	stripAcceptEncoding bool,
-) (*http.Response, error) {
-	ctx := incoming.Context()
-	runName := ExtractRunName(incoming.Header)
-	hostKey := normalizeHostKey(targetURL.Host)
-	proxyDeadline := time.Now().Add(handler.retry.maxRetryDuration)
-	effectiveDeadline := proxyDeadline
-	if ctxDeadline, hasDeadline := ctx.Deadline(); hasDeadline && ctxDeadline.Before(effectiveDeadline) {
-		effectiveDeadline = ctxDeadline
-	}
-
-	for attempt := 0; ; attempt++ {
-		if pacingWait := handler.pacer.acquire(hostKey, time.Now()); pacingWait > 0 {
-			remainingProxyBudget := time.Until(proxyDeadline)
-			actualWait := min(pacingWait, max(remainingProxyBudget, 0))
-			if actualWait > 0 {
-				handler.pacingWaits.Add(1)
-				logPacingEvent(handler.logger, hostKey, attempt, actualWait, runName)
-				if err := sleepWithContext(ctx, actualWait); err != nil {
-					return nil, err
-				}
-			} else if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-		}
-
-		upstreamResponse, err := handler.doUpstream(incoming, targetURL, body.reader(incoming.Method), stripAcceptEncoding)
-		if err != nil {
-			return nil, err
-		}
-
-		if upstreamResponse.StatusCode >= 200 && upstreamResponse.StatusCode < 300 {
-			handler.pacer.recordSuccess(hostKey, time.Now())
-			return upstreamResponse, nil
-		}
-
-		if !isRetryableStatus(upstreamResponse.StatusCode) {
-			return upstreamResponse, nil
-		}
-
-		now := time.Now()
-		retryDelay, delaySource, hasExplicitDelay := extractRetryDelay(upstreamResponse, now, handler.retry.maxBackoff)
-
-		var waitDuration time.Duration
-		if hasExplicitDelay {
-			waitDuration = retryDelay
-		} else {
-			capDuration := exponentialBackoffCap(handler.retry.initialBackoff, handler.retry.maxBackoff, attempt)
-			waitDuration = fullJitter(capDuration)
-			delaySource = "backoff"
-		}
-
-		if upstreamResponse.StatusCode == http.StatusTooManyRequests || hasExplicitDelay {
-			cooldownDuration := waitDuration
-			if (!body.replayable || attempt >= handler.retry.maxRetries) && !hasExplicitDelay {
-				cooldownDuration = exponentialBackoffCap(handler.retry.initialBackoff, handler.retry.maxBackoff, attempt)
-			}
-			activeCooldown := handler.pacer.recordRateLimit(hostKey, now, cooldownDuration, hasExplicitDelay)
-			if activeCooldown > waitDuration {
-				waitDuration = activeCooldown
-			}
-		}
-
-		if !body.replayable {
-			return upstreamResponse, nil
-		}
-
-		if attempt >= handler.retry.maxRetries {
-			if handler.retry.maxRetries > 0 {
-				handler.retriesExhausted.Add(1)
-				logRetryExhaustedEvent(handler.logger, hostKey, upstreamResponse.StatusCode, attempt+1, "max-retries", runName)
-			}
-			return upstreamResponse, nil
-		}
-
-		remaining := effectiveDeadline.Sub(now)
-		if waitDuration > remaining || remaining <= 0 {
-			handler.retriesExhausted.Add(1)
-			logRetryExhaustedEvent(handler.logger, hostKey, upstreamResponse.StatusCode, attempt+1, "budget-exceeded", runName)
-			return upstreamResponse, nil
-		}
-
-		handler.retries.Add(1)
-		logRetryEvent(handler.logger, hostKey, upstreamResponse.StatusCode, attempt+1, handler.retry.maxRetries, waitDuration, delaySource, runName)
-		drainAndClose(upstreamResponse.Body, handler.logger)
-
-		if err := sleepWithContext(ctx, waitDuration); err != nil {
-			return nil, err
-		}
 	}
 }
 
