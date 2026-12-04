@@ -86,6 +86,8 @@ spec:
           containerPort: 5000
           protocol: TCP
         env:
+        - name: REGISTRY_HTTP_RELATIVEURLS
+          value: "true"
         - name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY
           value: /var/lib/registry
         - name: REGISTRY_STORAGE_DELETE_ENABLED

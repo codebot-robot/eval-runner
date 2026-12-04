@@ -264,6 +264,17 @@ func TestRegistryServicePortalManifest_DurableAndEvictionProtected(t *testing.T)
 		t.Errorf("expected container securityContext.readOnlyRootFilesystem=true")
 	}
 
+	relativeURLsSet := false
+	for _, environmentVariable := range container.Env {
+		if environmentVariable.Name == "REGISTRY_HTTP_RELATIVEURLS" && environmentVariable.Value == "true" {
+			relativeURLsSet = true
+			break
+		}
+	}
+	if !relativeURLsSet {
+		t.Errorf("expected registry container env to set REGISTRY_HTTP_RELATIVEURLS=\"true\", got %+v", container.Env)
+	}
+
 	var registryVolumeName string
 	for _, mount := range container.VolumeMounts {
 		if mount.MountPath == "/var/lib/registry" {
