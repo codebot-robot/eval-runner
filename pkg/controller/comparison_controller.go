@@ -284,13 +284,13 @@ func (r *ComparisonReconciler) controllerNamespace() string {
 func (r *ComparisonReconciler) gitHubTokenSecret() string {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	return r.GitHub.TokenSecret
+	return r.GitHub.GithubTokenSecret
 }
 
 func (r *ComparisonReconciler) gitHubAppSecret() string {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	return r.GitHub.AppSecret
+	return r.GitHub.GithubAppSecret
 }
 
 func (r *ComparisonReconciler) uiBaseURL() string {

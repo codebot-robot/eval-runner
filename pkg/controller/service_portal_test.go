@@ -112,7 +112,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 	t.Run("enabled with default namespace forwards proxy.golang.org when not in AllowedHosts", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                []string{"github.com", "*.googleapis.com"},
-			GoProxyServicePortalEnabled: true,
+			GoproxyServicePortalEnabled: true,
 		}
 		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
 		if err := policy.Validate(); err != nil {
@@ -163,7 +163,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			t.Run(testCase.name, func(t *testing.T) {
 				options := ServicePortalOptions{
 					AllowedHosts:                testCase.allowedHosts,
-					GoProxyServicePortalEnabled: true,
+					GoproxyServicePortalEnabled: true,
 				}
 				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
 				if err := policy.Validate(); err != nil {
@@ -183,7 +183,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 	t.Run("enabled respects custom ServicePortalsNamespace", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                []string{"github.com", "proxy.golang.org"},
-			GoProxyServicePortalEnabled: true,
+			GoproxyServicePortalEnabled: true,
 			ServicePortalsNamespace:     "custom-service-portals",
 		}
 		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
@@ -204,7 +204,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 	t.Run("disabled leaves behavior unchanged", func(t *testing.T) {
 		optionsWithHost := ServicePortalOptions{
 			AllowedHosts:                []string{"github.com", "proxy.golang.org"},
-			GoProxyServicePortalEnabled: false,
+			GoproxyServicePortalEnabled: false,
 		}
 		policyWithHost := BuildServicePortalEgressPolicyWithCredentials(optionsWithHost, nil, false)
 		if err := policyWithHost.Validate(); err != nil {
@@ -215,12 +215,12 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			t.Fatalf("expected plain HTTPS rule matching proxy.golang.org, got %v", goProxyRule)
 		}
 		if goProxyRule.GetHttps().GetEffects() != nil {
-			t.Fatalf("expected no effects when GoProxyServicePortalEnabled is false, got %+v", goProxyRule.GetHttps().GetEffects())
+			t.Fatalf("expected no effects when GoproxyServicePortalEnabled is false, got %+v", goProxyRule.GetHttps().GetEffects())
 		}
 
 		optionsWithoutHost := ServicePortalOptions{
 			AllowedHosts:                []string{"github.com"},
-			GoProxyServicePortalEnabled: false,
+			GoproxyServicePortalEnabled: false,
 		}
 		policyWithoutHost := BuildServicePortalEgressPolicyWithCredentials(optionsWithoutHost, nil, false)
 		if err := policyWithoutHost.Validate(); err != nil {
@@ -239,7 +239,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                append([]string{"proxy.golang.org"}, DefaultServicePortalAllowedHosts...),
 			AllowedHTTPHosts:            DefaultServicePortalAllowedHTTPHosts,
-			GoProxyServicePortalEnabled: true,
+			GoproxyServicePortalEnabled: true,
 			ServicePortalsNamespace:     "eval-runner-service-portals",
 		}
 		policy := BuildServicePortalEgressPolicyWithCredentials(options, &credential, true)
@@ -421,7 +421,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts:                 append([]string{"proxy.golang.org", defaultRegistryHost}, DefaultServicePortalAllowedHosts...),
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
-			GoProxyServicePortalEnabled:  true,
+			GoproxyServicePortalEnabled:  true,
 			RegistryServicePortalEnabled: true,
 			ServicePortalsNamespace:      "eval-runner-service-portals",
 		}
@@ -816,7 +816,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 			DefaultServicePortalAllowedHosts...,
 		),
 		AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
-		GoProxyServicePortalEnabled:   true,
+		GoproxyServicePortalEnabled:   true,
 		RegistryServicePortalEnabled:  true,
 		HTTPCacheServicePortalEnabled: true,
 		OCICacheServicePortalEnabled:  true,

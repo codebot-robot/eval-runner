@@ -113,64 +113,139 @@ var DefaultServicePortalAllowedHTTPHosts = []string{
 	"*.ubuntu.com",
 }
 
-// ServicePortalOptions configures settings for the Service Portal Controller and allowed egress hosts.
-type ServicePortalOptions struct {
+// ServicePortalControllerOptions configures the Service Portal Controller connection,
+// allowed egress host lists, and model endpoint routing.
+// When nested under a field named ServicePortal, pkg/options binds its fields with the
+// servicePortal / --service-portal- / EVALRUNNER_SERVICE_PORTAL_ prefix.
+type ServicePortalControllerOptions struct {
 	// ControllerAddress is the host:port address of the Service Portal Controller.
-	ControllerAddress string
+	ControllerAddress string `desc:"Address of the Service Portal Controller (host:port)"`
 
-	// CAFile is the file path to the CA certificate verifying the controller's TLS certificate.
-	CAFile string
+	// ControllerCAFile is the file path to the CA certificate verifying the controller's TLS certificate.
+	ControllerCAFile string `desc:"Path to CA certificate file for verifying Service Portal Controller TLS certificate"`
 
 	// TokenFile is the file path to the projected service account token.
-	TokenFile string
+	TokenFile string `desc:"Path to projected service account token file for authenticating with Service Portal Controller"`
 
 	// AllowedHosts is the list of allowed FQDN egress hostnames for the service portal.
-	AllowedHosts []string
+	AllowedHosts []string `desc:"Comma-separated allowed HTTPS egress hostnames for the service portal"`
 
 	// AllowedHTTPHosts is the list of allowed cleartext HTTP egress hostnames for the service portal.
-	AllowedHTTPHosts []string
+	AllowedHTTPHosts []string `desc:"Comma-separated allowed cleartext HTTP egress hostnames for the service portal"`
 
 	// ModelBaseURL optionally overrides the model API base URL for sample-runner tasks
 	// and targets the service portal credential replacement rule at that endpoint.
-	ModelBaseURL string
+	ModelBaseURL string `desc:"Optional custom model API base URL routed through the service portal"`
 
 	// ModelCacheBackendURL optionally sets Effects.BackendUrl on the model credential rule
 	// so matching LLM API traffic is forwarded (with injected credentials) through a modelcache HTTPHandler.
-	ModelCacheBackendURL string
+	ModelCacheBackendURL string `desc:"Optional model cache HTTP reverse-proxy backend URL routed via service-portals BackendUrl"`
+}
 
-	// GoProxyServicePortalEnabled forwards proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
-	GoProxyServicePortalEnabled bool
+var _ options.Defaulter = (*ServicePortalControllerOptions)(nil)
+
+// InitDefaults populates non-zero built-in default values for service portal controller options.
+func (servicePortalOptions *ServicePortalControllerOptions) InitDefaults() {
+	servicePortalOptions.AllowedHosts = append([]string(nil), DefaultServicePortalAllowedHosts...)
+	servicePortalOptions.AllowedHTTPHosts = append([]string(nil), DefaultServicePortalAllowedHTTPHosts...)
+}
+
+// Normalize trims strings, applies disabled sentinels, and normalizes host lists.
+func (servicePortalOptions *ServicePortalControllerOptions) Normalize() {
+	servicePortalOptions.ControllerAddress = strings.TrimSpace(servicePortalOptions.ControllerAddress)
+	servicePortalOptions.ControllerCAFile = strings.TrimSpace(servicePortalOptions.ControllerCAFile)
+	servicePortalOptions.TokenFile = strings.TrimSpace(servicePortalOptions.TokenFile)
+	servicePortalOptions.AllowedHosts = normalizeHostList(servicePortalOptions.AllowedHosts)
+	servicePortalOptions.AllowedHTTPHosts = normalizeHostList(servicePortalOptions.AllowedHTTPHosts)
+	servicePortalOptions.ModelBaseURL = normalizeServicePortalString(servicePortalOptions.ModelBaseURL)
+	servicePortalOptions.ModelCacheBackendURL = normalizeServicePortalString(servicePortalOptions.ModelCacheBackendURL)
+}
+
+// Validate reports an error if the service portal controller configuration is invalid.
+func (servicePortalOptions ServicePortalControllerOptions) Validate() error {
+	if servicePortalOptions.ControllerAddress != "" {
+		if servicePortalOptions.ControllerCAFile == "" {
+			return errors.New("service portal CA file is required when controller address is set")
+		}
+		if servicePortalOptions.TokenFile == "" {
+			return errors.New("service portal token file is required when controller address is set")
+		}
+	}
+	if strings.TrimSpace(servicePortalOptions.ModelBaseURL) != "" {
+		if _, _, _, err := parseServicePortalModelBaseURL(servicePortalOptions.ModelBaseURL); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(servicePortalOptions.ModelCacheBackendURL) != "" {
+		if _, _, _, err := parseServicePortalModelBaseURL(servicePortalOptions.ModelCacheBackendURL); err != nil {
+			return fmt.Errorf("invalid %s: %w", configkeys.ConfigMapKeyServicePortalModelCacheBackendURL, err)
+		}
+	}
+	return nil
+}
+
+// Clone returns an independent copy of ServicePortalControllerOptions.
+func (servicePortalOptions ServicePortalControllerOptions) Clone() ServicePortalControllerOptions {
+	servicePortalOptions.AllowedHosts = cloneStringSlice(servicePortalOptions.AllowedHosts)
+	servicePortalOptions.AllowedHTTPHosts = cloneStringSlice(servicePortalOptions.AllowedHTTPHosts)
+	return servicePortalOptions
+}
+
+// CachingServicePortalOptions configures in-cluster ecosystem caching service portals.
+// Embedded without a prefix so pkg/options binds its fields directly.
+type CachingServicePortalOptions struct {
+	// GoproxyServicePortalEnabled forwards proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
+	GoproxyServicePortalEnabled bool `desc:"Enable forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal"`
 
 	// RegistryServicePortalEnabled enables the in-cluster OCI registry service portal for task sandboxes.
-	RegistryServicePortalEnabled bool
+	RegistryServicePortalEnabled bool `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
 
 	// HTTPCacheServicePortalEnabled forwards package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal.
-	HTTPCacheServicePortalEnabled bool
+	HTTPCacheServicePortalEnabled bool `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
 
 	// OCICacheServicePortalEnabled forwards OCI container registry HTTPS traffic to the in-cluster OCI cache service portal.
-	OCICacheServicePortalEnabled bool
+	OCICacheServicePortalEnabled bool `desc:"Enable forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal"`
 
 	// ServicePortalsNamespace is the Kubernetes namespace where ecosystem caching service portals run.
 	// Defaults to DefaultServicePortalsNamespace when empty.
-	ServicePortalsNamespace string
+	ServicePortalsNamespace string `desc:"Namespace where ecosystem caching service portals run"`
+}
+
+var _ options.Defaulter = (*CachingServicePortalOptions)(nil)
+
+// InitDefaults populates non-zero built-in default values for caching service portal options.
+func (cachingOptions *CachingServicePortalOptions) InitDefaults() {
+	cachingOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
+}
+
+// Normalize restores the default namespace when whitespace-only.
+func (cachingOptions *CachingServicePortalOptions) Normalize() {
+	cachingOptions.ServicePortalsNamespace = normalizeRequiredString(cachingOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+}
+
+// Validate reports an error if the caching service portal configuration is invalid.
+func (cachingOptions CachingServicePortalOptions) Validate() error {
+	if trimmedNamespace := strings.TrimSpace(cachingOptions.ServicePortalsNamespace); trimmedNamespace != "" {
+		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
+			return fmt.Errorf("invalid %s %q: %s", configkeys.ConfigMapKeyServicePortalsNamespace, cachingOptions.ServicePortalsNamespace, strings.Join(errs, ", "))
+		}
+	}
+	return nil
+}
+
+// ServicePortalOptions configures settings for the Service Portal Controller, allowed egress
+// hosts, and in-cluster ecosystem caching service portals.
+type ServicePortalOptions struct {
+	ServicePortalControllerOptions
+	CachingServicePortalOptions
 }
 
 var _ options.Defaulter = (*ServicePortalOptions)(nil)
 
 // InitDefaults populates built-in default values for service portal options.
 func (servicePortalOptions *ServicePortalOptions) InitDefaults() {
-	servicePortalOptions.ControllerAddress = ""
-	servicePortalOptions.CAFile = ""
-	servicePortalOptions.TokenFile = ""
-	servicePortalOptions.AllowedHosts = append([]string(nil), DefaultServicePortalAllowedHosts...)
-	servicePortalOptions.AllowedHTTPHosts = append([]string(nil), DefaultServicePortalAllowedHTTPHosts...)
-	servicePortalOptions.ModelBaseURL = ""
-	servicePortalOptions.ModelCacheBackendURL = ""
-	servicePortalOptions.GoProxyServicePortalEnabled = false
-	servicePortalOptions.RegistryServicePortalEnabled = false
-	servicePortalOptions.HTTPCacheServicePortalEnabled = false
-	servicePortalOptions.OCICacheServicePortalEnabled = false
-	servicePortalOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
+	servicePortalOptions.ServicePortalControllerOptions.InitDefaults()
+	servicePortalOptions.CachingServicePortalOptions.InitDefaults()
 }
 
 // EffectiveServicePortalsNamespace returns the normalized Kubernetes namespace where
@@ -204,7 +279,7 @@ type cachingServicePortal struct {
 var builtInCachingServicePortals = []cachingServicePortal{
 	{
 		enabled: func(options ServicePortalOptions) bool {
-			return options.GoProxyServicePortalEnabled
+			return options.GoproxyServicePortalEnabled
 		},
 		httpsHostnames: func(_ ServicePortalOptions) []string {
 			return []string{"proxy.golang.org"}
@@ -389,37 +464,17 @@ func ModelCredentialForModel(model string, modelBaseURL string) (ServicePortalMo
 func (options ServicePortalOptions) ClientOptions() serviceportalclient.Options {
 	return serviceportalclient.Options{
 		ControllerAddr: options.ControllerAddress,
-		CAFile:         options.CAFile,
+		CAFile:         options.ControllerCAFile,
 		TokenFile:      options.TokenFile,
 	}
 }
 
 // Validate reports an error if the service portal configuration is invalid.
 func (options ServicePortalOptions) Validate() error {
-	if options.ControllerAddress != "" {
-		if options.CAFile == "" {
-			return errors.New("service portal CA file is required when controller address is set")
-		}
-		if options.TokenFile == "" {
-			return errors.New("service portal token file is required when controller address is set")
-		}
+	if err := options.ServicePortalControllerOptions.Validate(); err != nil {
+		return err
 	}
-	if strings.TrimSpace(options.ModelBaseURL) != "" {
-		if _, _, _, err := parseServicePortalModelBaseURL(options.ModelBaseURL); err != nil {
-			return err
-		}
-	}
-	if strings.TrimSpace(options.ModelCacheBackendURL) != "" {
-		if _, _, _, err := parseServicePortalModelBaseURL(options.ModelCacheBackendURL); err != nil {
-			return fmt.Errorf("invalid %s: %w", configkeys.ConfigMapKeyServicePortalModelCacheBackendURL, err)
-		}
-	}
-	if trimmedNamespace := strings.TrimSpace(options.ServicePortalsNamespace); trimmedNamespace != "" {
-		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", configkeys.ConfigMapKeyServicePortalsNamespace, options.ServicePortalsNamespace, strings.Join(errs, ", "))
-		}
-	}
-	return nil
+	return options.CachingServicePortalOptions.Validate()
 }
 
 // BuildServicePortalEgressPolicy constructs an EgressPolicy proto for the given service portal options.

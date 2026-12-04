@@ -1718,11 +1718,11 @@ func TestDefaultModelConfig(t *testing.T) {
 
 func TestDefaultGitHubConfig(t *testing.T) {
 	cfg := DefaultGitHubConfig()
-	if cfg.TokenSecret != DefaultGitHubTokenSecret {
-		t.Errorf("TokenSecret = %q, want %q", cfg.TokenSecret, DefaultGitHubTokenSecret)
+	if cfg.GithubTokenSecret != DefaultGitHubTokenSecret {
+		t.Errorf("GithubTokenSecret = %q, want %q", cfg.GithubTokenSecret, DefaultGitHubTokenSecret)
 	}
-	if cfg.AppSecret != "" {
-		t.Errorf("AppSecret = %q, want empty", cfg.AppSecret)
+	if cfg.GithubAppSecret != "" {
+		t.Errorf("GithubAppSecret = %q, want empty", cfg.GithubAppSecret)
 	}
 	if cfg.InconclusivePolicy != DefaultInconclusivePolicy {
 		t.Errorf("InconclusivePolicy = %q, want %q", cfg.InconclusivePolicy, DefaultInconclusivePolicy)
@@ -1919,6 +1919,7 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 			ConfigMapKeyGitHubTokenSecret:                    "gh-token",
 			configkeys.ConfigMapKeyDefaultModel:              "google/gemini-2.5-pro",
 			configkeys.ConfigMapKeyServicePortalAllowedHosts: "github.com",
+			ConfigMapKeyGoProxyServicePortalEnabled:          "true",
 		},
 	}
 
@@ -1947,14 +1948,17 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 	if resolved.ModelCacheMode != modelcache.ModeRecord {
 		t.Errorf("ModelCacheMode = %q, want record", resolved.ModelCacheMode)
 	}
-	if resolved.GitHub.TokenSecret != "gh-token" {
-		t.Errorf("GitHub.TokenSecret = %q, want gh-token", resolved.GitHub.TokenSecret)
+	if resolved.GitHub.GithubTokenSecret != "gh-token" {
+		t.Errorf("GitHub.GithubTokenSecret = %q, want gh-token", resolved.GitHub.GithubTokenSecret)
 	}
 	if resolved.Model.DefaultModel != "google/gemini-2.5-pro" {
 		t.Errorf("Model.DefaultModel = %q, want google/gemini-2.5-pro", resolved.Model.DefaultModel)
 	}
 	if !reflect.DeepEqual(resolved.ServicePortal.AllowedHosts, []string{"github.com"}) {
 		t.Errorf("ServicePortal.AllowedHosts = %v, want [github.com]", resolved.ServicePortal.AllowedHosts)
+	}
+	if !resolved.ServicePortal.GoproxyServicePortalEnabled {
+		t.Errorf("ServicePortal.GoproxyServicePortalEnabled = false, want true")
 	}
 }
 

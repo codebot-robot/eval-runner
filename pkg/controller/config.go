@@ -205,22 +205,30 @@ type ModelPrice struct {
 	OutputPer1M float64 `json:"outputPer1M"`
 }
 
+// ModelOptions holds CLI/env/ConfigMap-bound model defaults.
+type ModelOptions struct {
+	DefaultModel string `desc:"Default model identifier for created Runs"`
+}
+
+// Normalize trims whitespace on model option fields.
+func (modelOptions *ModelOptions) Normalize() {
+	modelOptions.DefaultModel = strings.TrimSpace(modelOptions.DefaultModel)
+}
+
 // ModelConfig groups model defaults and pricing settings.
 type ModelConfig struct {
-	Prices         map[string]ModelPrice
-	PriceSources   map[string]v1alpha1.CostSource
-	PricesDisabled bool
-	DefaultModel   string
+	ModelOptions
+	Prices         map[string]ModelPrice          `options:"-"`
+	PriceSources   map[string]v1alpha1.CostSource `options:"-"`
+	PricesDisabled bool                           `options:"-"`
 }
 
 var _ options.Defaulter = (*ModelConfig)(nil)
 
-// InitDefaults populates built-in default values for model configuration.
+// InitDefaults populates non-zero built-in default values for model configuration.
 func (modelConfig *ModelConfig) InitDefaults() {
 	modelConfig.Prices = DefaultModelPrices()
 	modelConfig.PriceSources = DefaultModelPriceSources()
-	modelConfig.PricesDisabled = false
-	modelConfig.DefaultModel = ""
 }
 
 // DefaultModelConfig returns a ModelConfig populated with built-in model pricing defaults.
@@ -230,27 +238,66 @@ func DefaultModelConfig() ModelConfig {
 	return cfg
 }
 
-// GitHubConfig groups GitHub authentication, check-run reporting, command authorization,
-// and API rate-limit settings.
-type GitHubConfig struct {
-	TokenSecret           string
-	AppSecret             string
-	InconclusivePolicy    string
-	UIBaseURL             string
-	CommandUsers          []string
-	RateLimitFloorPercent int
+// GitHubOptions groups GitHub authentication, check-run reporting, command authorization,
+// and API rate-limit settings bound directly through pkg/options.
+type GitHubOptions struct {
+	GithubTokenSecret     string   `desc:"Name of Secret in controller namespace containing GitHub token"`
+	GithubAppSecret       string   `desc:"Name of Secret in controller namespace containing GitHub App credentials"`
+	InconclusivePolicy    string   `desc:"Check-run conclusion policy for inconclusive verdicts: neutral (default) or failure"`
+	UIBaseURL             string   `desc:"Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)"`
+	CommandUsers          []string `desc:"Comma-separated allow-list of GitHub usernames permitted to execute comment commands without checking GitHub permissions"`
+	RateLimitFloorPercent int      `desc:"Minimum percentage of GitHub rate limit quota remaining before REST API calls are suppressed"`
 }
 
-var _ options.Defaulter = (*GitHubConfig)(nil)
+// GitHubConfig is an alias for GitHubOptions.
+type GitHubConfig = GitHubOptions
 
-// InitDefaults populates built-in default values for GitHub configuration.
-func (gitHubConfig *GitHubConfig) InitDefaults() {
-	gitHubConfig.TokenSecret = DefaultGitHubTokenSecret
-	gitHubConfig.AppSecret = ""
-	gitHubConfig.InconclusivePolicy = DefaultInconclusivePolicy
-	gitHubConfig.UIBaseURL = ""
-	gitHubConfig.CommandUsers = nil
-	gitHubConfig.RateLimitFloorPercent = syncer.DefaultRateFloorPercent
+var _ options.Defaulter = (*GitHubOptions)(nil)
+
+// InitDefaults populates non-zero built-in default values for GitHub configuration.
+func (gitHubOptions *GitHubOptions) InitDefaults() {
+	gitHubOptions.GithubTokenSecret = DefaultGitHubTokenSecret
+	gitHubOptions.InconclusivePolicy = DefaultInconclusivePolicy
+	gitHubOptions.RateLimitFloorPercent = syncer.DefaultRateFloorPercent
+}
+
+// NormalizeAndValidate normalizes and validates GitHub options.
+func (gitHubOptions *GitHubOptions) NormalizeAndValidate() error {
+	gitHubOptions.GithubTokenSecret = normalizeDisableableString(gitHubOptions.GithubTokenSecret)
+	gitHubOptions.GithubAppSecret = normalizeDisableableString(gitHubOptions.GithubAppSecret)
+	gitHubOptions.UIBaseURL = strings.TrimRight(normalizeDisableableString(gitHubOptions.UIBaseURL), "/")
+	gitHubOptions.InconclusivePolicy = strings.ToLower(strings.TrimSpace(gitHubOptions.InconclusivePolicy))
+	gitHubOptions.CommandUsers = normalizeStringList(gitHubOptions.CommandUsers)
+
+	if gitHubOptions.GithubTokenSecret != "" {
+		if errs := validation.IsDNS1123Subdomain(gitHubOptions.GithubTokenSecret); len(errs) > 0 {
+			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubTokenSecret, gitHubOptions.GithubTokenSecret, strings.Join(errs, ", "))
+		}
+	}
+	if gitHubOptions.GithubAppSecret != "" {
+		if errs := validation.IsDNS1123Subdomain(gitHubOptions.GithubAppSecret); len(errs) > 0 {
+			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubAppSecret, gitHubOptions.GithubAppSecret, strings.Join(errs, ", "))
+		}
+	}
+	if gitHubOptions.UIBaseURL != "" {
+		if !strings.HasPrefix(gitHubOptions.UIBaseURL, "http://") && !strings.HasPrefix(gitHubOptions.UIBaseURL, "https://") {
+			return fmt.Errorf("invalid %s %q: must begin with http:// or https://", ConfigMapKeyUIBaseURL, gitHubOptions.UIBaseURL)
+		}
+	}
+	if gitHubOptions.InconclusivePolicy != configkeys.InconclusivePolicyNeutral && gitHubOptions.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
+		return fmt.Errorf("invalid %s %q: must be %q or %q",
+			ConfigMapKeyInconclusivePolicy, gitHubOptions.InconclusivePolicy, configkeys.InconclusivePolicyNeutral, configkeys.InconclusivePolicyFailure)
+	}
+	if gitHubOptions.RateLimitFloorPercent <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyRateLimitFloorPercent, gitHubOptions.RateLimitFloorPercent)
+	}
+	return nil
+}
+
+// Clone returns an independent copy of GitHubOptions.
+func (gitHubOptions GitHubOptions) Clone() GitHubOptions {
+	gitHubOptions.CommandUsers = cloneStringSlice(gitHubOptions.CommandUsers)
+	return gitHubOptions
 }
 
 // DefaultGitHubConfig returns a GitHubConfig populated with built-in defaults.
@@ -303,36 +350,27 @@ type ClusterConfig struct {
 
 var _ options.Defaulter = (*ClusterConfig)(nil)
 
-// InitDefaults populates built-in default values for ClusterConfig and all embedded/nested configs.
+// InitDefaults populates non-zero built-in default values for ClusterConfig and all embedded/nested configs.
 func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.Config.InitDefaults()
 	clusterConfig.DiscoveryDeadline = DefaultDiscoveryDeadline
 	clusterConfig.ExecutionDeadline = DefaultExecutionDeadline
 	clusterConfig.GitHub.InitDefaults()
 	clusterConfig.MaxParallelTasks = DefaultMaxParallelTasks
-	clusterConfig.MaxParallelKindSandboxes = 0
 	clusterConfig.Model.InitDefaults()
 	clusterConfig.PollProgressInterval = DefaultPollProgressInterval
 	clusterConfig.SandboxdImage = discovery.SandboxdImage
 	clusterConfig.TaskGracePeriod = DefaultTaskGracePeriod
-	clusterConfig.ComparisonTTL = 0
 	clusterConfig.AffinityMode = configkeys.AffinityModeOrder
 	clusterConfig.SandboxEgressHosts = discovery.CloneSandboxEgressHosts(discovery.DefaultSandboxEgressHosts)
-	clusterConfig.Repositories = nil
 	clusterConfig.DefaultCohort = DefaultCohort
 	clusterConfig.DefaultBatchSize = DefaultBatchSize
 	clusterConfig.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
-	clusterConfig.DefaultBudgetUSD = nil
-	clusterConfig.HeadTopUpInterval = 0
 	clusterConfig.HeadTargetCIHalfWidth = DefaultHeadTargetCIHalfWidth
 	clusterConfig.HeadMaxSamplesPerTask = DefaultMaxSamplesPerTask
 	clusterConfig.LsRemoteInterval = syncer.DefaultLsRemoteInterval
 	clusterConfig.FullReconcileInterval = syncer.DefaultFullReconcileInterval
-	clusterConfig.GCPProjectParentFolderID = ""
-	clusterConfig.GCPProjectBillingAccountID = ""
-	clusterConfig.GCPProjectPool = nil
 	clusterConfig.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
-	clusterConfig.GKEClusterPool = nil
 	clusterConfig.ModelCacheMode = modelcache.ModeOff
 	clusterConfig.ServicePortal.InitDefaults()
 }
@@ -351,12 +389,18 @@ func DefaultClusterConfig() ClusterConfig {
 
 // Options holds the configurable cluster-wide controller settings bound through pkg/options.
 //
-// Standard option fields are promoted from the embedded ClusterConfig. Only fields that
-// require custom option types (e.g. DisableableDuration, OptionalBudgetUSD, OptionalPositiveInt),
-// flat key projections into nested structs (GitHub, Model, ServicePortal), or startup-only
-// flags (StrictConfig) are declared directly here.
+// Standard option fields are composed directly from ClusterConfig, GitHubOptions,
+// ModelOptions, ServicePortalControllerOptions (prefixed with servicePortal via its
+// ServicePortal field name), and CachingServicePortalOptions. Only fields that require
+// custom pkg/options types (DisableableDuration, OptionalBudgetUSD, OptionalPositiveInt)
+// or startup-only flags (StrictConfig) are declared directly here.
 type Options struct {
 	ClusterConfig
+	GitHubOptions
+	ModelOptions
+
+	ServicePortal ServicePortalControllerOptions
+	CachingServicePortalOptions
 
 	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
@@ -364,65 +408,7 @@ type Options struct {
 	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
 	HeadMaxSamplesPerTask    options.OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
 
-	GithubTokenSecret     string   `desc:"Name of Secret in controller namespace containing GitHub token"`
-	GithubAppSecret       string   `desc:"Name of Secret in controller namespace containing GitHub App credentials"`
-	UIBaseURL             string   `desc:"Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)"`
-	InconclusivePolicy    string   `desc:"Check-run conclusion policy for inconclusive verdicts: neutral (default) or failure"`
-	CommandUsers          []string `desc:"Comma-separated allow-list of GitHub usernames permitted to execute comment commands without checking GitHub permissions"`
-	RateLimitFloorPercent int      `desc:"Minimum percentage of GitHub rate limit quota remaining before REST API calls are suppressed"`
-	DefaultModel          string   `desc:"Default model identifier for created Runs"`
-
-	ServicePortalControllerAddress    string   `desc:"Address of the Service Portal Controller (host:port)"`
-	ServicePortalControllerCAFile     string   `desc:"Path to CA certificate file for verifying Service Portal Controller TLS certificate"`
-	ServicePortalTokenFile            string   `desc:"Path to projected service account token file for authenticating with Service Portal Controller"`
-	ServicePortalAllowedHosts         []string `desc:"Comma-separated allowed HTTPS egress hostnames for the service portal"`
-	ServicePortalAllowedHTTPHosts     []string `desc:"Comma-separated allowed cleartext HTTP egress hostnames for the service portal"`
-	ServicePortalModelBaseURL         string   `desc:"Optional custom model API base URL routed through the service portal"`
-	ServicePortalModelCacheBackendURL string   `desc:"Optional model cache HTTP reverse-proxy backend URL routed via service-portals BackendUrl"`
-	GoproxyServicePortalEnabled       bool     `desc:"Enable forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal"`
-	RegistryServicePortalEnabled      bool     `desc:"Enable the in-cluster OCI registry service portal for task sandboxes"`
-	HTTPCacheServicePortalEnabled     bool     `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
-	OCICacheServicePortalEnabled      bool     `desc:"Enable forwarding OCI container registry HTTPS traffic to the in-cluster OCI cache service portal"`
-	ServicePortalsNamespace           string   `desc:"Namespace where ecosystem caching service portals run"`
-
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
-}
-
-var _ options.Defaulter = (*Options)(nil)
-
-// InitDefaults populates built-in defaults for all controller options by initializing the
-// embedded ClusterConfig and projecting nested struct defaults onto flat option bindings.
-func (controllerOptions *Options) InitDefaults() {
-	controllerOptions.ClusterConfig.InitDefaults()
-
-	controllerOptions.MaxParallelKindSandboxes = options.OptionalPositiveInt{}
-	controllerOptions.ComparisonTTL = options.DisableableDuration{}
-	controllerOptions.DefaultBudgetUSD = options.OptionalBudgetUSD{}
-	controllerOptions.HeadTopUpInterval = options.DisableableDuration{}
-	controllerOptions.HeadMaxSamplesPerTask = options.OptionalPositiveInt{}
-
-	controllerOptions.GithubTokenSecret = controllerOptions.GitHub.TokenSecret
-	controllerOptions.GithubAppSecret = controllerOptions.GitHub.AppSecret
-	controllerOptions.UIBaseURL = controllerOptions.GitHub.UIBaseURL
-	controllerOptions.InconclusivePolicy = controllerOptions.GitHub.InconclusivePolicy
-	controllerOptions.CommandUsers = cloneStringSlice(controllerOptions.GitHub.CommandUsers)
-	controllerOptions.RateLimitFloorPercent = controllerOptions.GitHub.RateLimitFloorPercent
-	controllerOptions.DefaultModel = controllerOptions.Model.DefaultModel
-
-	controllerOptions.ServicePortalControllerAddress = controllerOptions.ServicePortal.ControllerAddress
-	controllerOptions.ServicePortalControllerCAFile = controllerOptions.ServicePortal.CAFile
-	controllerOptions.ServicePortalTokenFile = controllerOptions.ServicePortal.TokenFile
-	controllerOptions.ServicePortalAllowedHosts = cloneStringSlice(controllerOptions.ServicePortal.AllowedHosts)
-	controllerOptions.ServicePortalAllowedHTTPHosts = cloneStringSlice(controllerOptions.ServicePortal.AllowedHTTPHosts)
-	controllerOptions.ServicePortalModelBaseURL = controllerOptions.ServicePortal.ModelBaseURL
-	controllerOptions.ServicePortalModelCacheBackendURL = controllerOptions.ServicePortal.ModelCacheBackendURL
-	controllerOptions.GoproxyServicePortalEnabled = controllerOptions.ServicePortal.GoProxyServicePortalEnabled
-	controllerOptions.RegistryServicePortalEnabled = controllerOptions.ServicePortal.RegistryServicePortalEnabled
-	controllerOptions.HTTPCacheServicePortalEnabled = controllerOptions.ServicePortal.HTTPCacheServicePortalEnabled
-	controllerOptions.OCICacheServicePortalEnabled = controllerOptions.ServicePortal.OCICacheServicePortalEnabled
-	controllerOptions.ServicePortalsNamespace = controllerOptions.ServicePortal.ServicePortalsNamespace
-
-	controllerOptions.StrictConfig = false
 }
 
 // NormalizeAndValidate trims strings, applies disabled sentinels ("none" / "disabled"),
@@ -432,16 +418,16 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if err := controllerOptions.Config.NormalizeAndValidate(); err != nil {
 		return err
 	}
+	if err := controllerOptions.GitHubOptions.NormalizeAndValidate(); err != nil {
+		return err
+	}
+	controllerOptions.ModelOptions.Normalize()
+	controllerOptions.ServicePortal.Normalize()
+	controllerOptions.CachingServicePortalOptions.Normalize()
 
-	controllerOptions.GithubTokenSecret = normalizeDisableableString(controllerOptions.GithubTokenSecret)
-	controllerOptions.GithubAppSecret = normalizeDisableableString(controllerOptions.GithubAppSecret)
-	controllerOptions.UIBaseURL = strings.TrimRight(normalizeDisableableString(controllerOptions.UIBaseURL), "/")
-	controllerOptions.InconclusivePolicy = strings.ToLower(strings.TrimSpace(controllerOptions.InconclusivePolicy))
-	controllerOptions.CommandUsers = normalizeStringList(controllerOptions.CommandUsers)
 	controllerOptions.SandboxdImage = strings.TrimSpace(controllerOptions.SandboxdImage)
 	controllerOptions.AffinityMode = strings.ToLower(strings.TrimSpace(controllerOptions.AffinityMode))
 	controllerOptions.SandboxEgressHosts = normalizeHostList(controllerOptions.SandboxEgressHosts)
-	controllerOptions.DefaultModel = strings.TrimSpace(controllerOptions.DefaultModel)
 	controllerOptions.DefaultCohort = normalizeRequiredString(controllerOptions.DefaultCohort, DefaultCohort)
 	controllerOptions.GCPProjectParentFolderID = normalizeDisableableString(controllerOptions.GCPProjectParentFolderID)
 	controllerOptions.GCPProjectBillingAccountID = normalizeDisableableString(controllerOptions.GCPProjectBillingAccountID)
@@ -451,15 +437,6 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if _, err := ParseGKEClusterPool(controllerOptions.GKEClusterPool); err != nil {
 		return fmt.Errorf("invalid %s: %w", ConfigMapKeyGKEClusterPool, err)
 	}
-
-	controllerOptions.ServicePortalControllerAddress = strings.TrimSpace(controllerOptions.ServicePortalControllerAddress)
-	controllerOptions.ServicePortalControllerCAFile = strings.TrimSpace(controllerOptions.ServicePortalControllerCAFile)
-	controllerOptions.ServicePortalTokenFile = strings.TrimSpace(controllerOptions.ServicePortalTokenFile)
-	controllerOptions.ServicePortalAllowedHosts = normalizeHostList(controllerOptions.ServicePortalAllowedHosts)
-	controllerOptions.ServicePortalAllowedHTTPHosts = normalizeHostList(controllerOptions.ServicePortalAllowedHTTPHosts)
-	controllerOptions.ServicePortalModelBaseURL = normalizeServicePortalString(controllerOptions.ServicePortalModelBaseURL)
-	controllerOptions.ServicePortalModelCacheBackendURL = normalizeServicePortalString(controllerOptions.ServicePortalModelCacheBackendURL)
-	controllerOptions.ServicePortalsNamespace = normalizeRequiredString(controllerOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
 
 	parsedModelCacheMode, err := modelcache.ParseMode(string(controllerOptions.ModelCacheMode))
 	if err != nil {
@@ -490,25 +467,6 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if strings.EqualFold(controllerOptions.SandboxdImage, ConfigSentinelDisabled) {
 		return fmt.Errorf("invalid %s %q: %s cannot be disabled", ConfigMapKeySandboxdImage, controllerOptions.SandboxdImage, ConfigMapKeySandboxdImage)
 	}
-	if controllerOptions.GithubTokenSecret != "" {
-		if errs := validation.IsDNS1123Subdomain(controllerOptions.GithubTokenSecret); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubTokenSecret, controllerOptions.GithubTokenSecret, strings.Join(errs, ", "))
-		}
-	}
-	if controllerOptions.GithubAppSecret != "" {
-		if errs := validation.IsDNS1123Subdomain(controllerOptions.GithubAppSecret); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubAppSecret, controllerOptions.GithubAppSecret, strings.Join(errs, ", "))
-		}
-	}
-	if controllerOptions.UIBaseURL != "" {
-		if !strings.HasPrefix(controllerOptions.UIBaseURL, "http://") && !strings.HasPrefix(controllerOptions.UIBaseURL, "https://") {
-			return fmt.Errorf("invalid %s %q: must begin with http:// or https://", ConfigMapKeyUIBaseURL, controllerOptions.UIBaseURL)
-		}
-	}
-	if controllerOptions.InconclusivePolicy != configkeys.InconclusivePolicyNeutral && controllerOptions.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-		return fmt.Errorf("invalid %s %q: must be %q or %q",
-			ConfigMapKeyInconclusivePolicy, controllerOptions.InconclusivePolicy, configkeys.InconclusivePolicyNeutral, configkeys.InconclusivePolicyFailure)
-	}
 	if controllerOptions.AffinityMode != configkeys.AffinityModeOrder && controllerOptions.AffinityMode != configkeys.AffinityModePrune {
 		return fmt.Errorf("invalid %s %q: must be %q or %q",
 			ConfigMapKeyAffinityMode, controllerOptions.AffinityMode, configkeys.AffinityModeOrder, configkeys.AffinityModePrune)
@@ -528,9 +486,6 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.FullReconcileInterval <= 0 {
 		return fmt.Errorf("invalid %s %v: duration must be positive", configkeys.ConfigMapKeyFullReconcileInterval, controllerOptions.FullReconcileInterval)
 	}
-	if controllerOptions.RateLimitFloorPercent <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyRateLimitFloorPercent, controllerOptions.RateLimitFloorPercent)
-	}
 	if controllerOptions.HeadTopUpInterval.Value < 0 {
 		return fmt.Errorf("invalid %s %v: duration cannot be negative", configkeys.ConfigMapKeyHeadTopUpInterval, controllerOptions.HeadTopUpInterval.Value)
 	}
@@ -540,27 +495,13 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.HeadMaxSamplesPerTask.Value != nil && *controllerOptions.HeadMaxSamplesPerTask.Value <= 0 {
 		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerTask, *controllerOptions.HeadMaxSamplesPerTask.Value)
 	}
-	if err := controllerOptions.servicePortalOptions().Validate(); err != nil {
+	if err := controllerOptions.ServicePortal.Validate(); err != nil {
+		return err
+	}
+	if err := controllerOptions.CachingServicePortalOptions.Validate(); err != nil {
 		return err
 	}
 	return nil
-}
-
-func (controllerOptions Options) servicePortalOptions() ServicePortalOptions {
-	return ServicePortalOptions{
-		ControllerAddress:             controllerOptions.ServicePortalControllerAddress,
-		CAFile:                        controllerOptions.ServicePortalControllerCAFile,
-		TokenFile:                     controllerOptions.ServicePortalTokenFile,
-		AllowedHosts:                  cloneStringSlice(controllerOptions.ServicePortalAllowedHosts),
-		AllowedHTTPHosts:              cloneStringSlice(controllerOptions.ServicePortalAllowedHTTPHosts),
-		ModelBaseURL:                  controllerOptions.ServicePortalModelBaseURL,
-		ModelCacheBackendURL:          controllerOptions.ServicePortalModelCacheBackendURL,
-		GoProxyServicePortalEnabled:   controllerOptions.GoproxyServicePortalEnabled,
-		RegistryServicePortalEnabled:  controllerOptions.RegistryServicePortalEnabled,
-		HTTPCacheServicePortalEnabled: controllerOptions.HTTPCacheServicePortalEnabled,
-		OCICacheServicePortalEnabled:  controllerOptions.OCICacheServicePortalEnabled,
-		ServicePortalsNamespace:       controllerOptions.ServicePortalsNamespace,
-	}
 }
 
 // ToClusterConfig converts normalized and validated Options into a runtime ClusterConfig.
@@ -585,16 +526,12 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	}
 
 	cfg.Model = DefaultModelConfig()
-	cfg.Model.DefaultModel = controllerOptions.DefaultModel
-	cfg.GitHub = GitHubConfig{
-		TokenSecret:           controllerOptions.GithubTokenSecret,
-		AppSecret:             controllerOptions.GithubAppSecret,
-		InconclusivePolicy:    controllerOptions.InconclusivePolicy,
-		UIBaseURL:             controllerOptions.UIBaseURL,
-		CommandUsers:          cloneStringSlice(controllerOptions.CommandUsers),
-		RateLimitFloorPercent: controllerOptions.RateLimitFloorPercent,
+	cfg.Model.ModelOptions = controllerOptions.ModelOptions
+	cfg.GitHub = controllerOptions.GitHubOptions.Clone()
+	cfg.ServicePortal = ServicePortalOptions{
+		ServicePortalControllerOptions: controllerOptions.ServicePortal.Clone(),
+		CachingServicePortalOptions:    controllerOptions.CachingServicePortalOptions,
 	}
-	cfg.ServicePortal = controllerOptions.servicePortalOptions()
 	return cfg
 }
 
@@ -907,7 +844,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"comparisonTTL", resolved.ComparisonTTL,
 		"discoveryDeadline", resolved.DiscoveryDeadline,
 		"executionDeadline", resolved.ExecutionDeadline,
-		"githubTokenSecret", resolved.GitHub.TokenSecret,
+		"githubTokenSecret", resolved.GitHub.GithubTokenSecret,
 		"maxParallelTasks", resolved.MaxParallelTasks,
 		"maxParallelKindSandboxes", resolved.MaxParallelKindSandboxes,
 		"pollProgressInterval", resolved.PollProgressInterval,
@@ -922,7 +859,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"modelCacheMode", resolved.ModelCacheMode,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
-		"goproxyServicePortalEnabled", resolved.ServicePortal.GoProxyServicePortalEnabled,
+		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,
 		"registryServicePortalEnabled", resolved.ServicePortal.RegistryServicePortalEnabled,
 		"httpCacheServicePortalEnabled", resolved.ServicePortal.HTTPCacheServicePortalEnabled,
 		"ociCacheServicePortalEnabled", resolved.ServicePortal.OCICacheServicePortalEnabled,
