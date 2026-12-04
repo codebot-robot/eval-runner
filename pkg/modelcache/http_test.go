@@ -27,6 +27,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr/funcr"
 )
@@ -249,6 +250,10 @@ func TestHTTPHandler_OffAndNonRecordableResponses(t *testing.T) {
 			Mode:        ModeRecord,
 			Store:       store,
 			UpstreamURL: upstreamURL,
+			Retry: RetryOptions{
+				MaxRetries:     1,
+				InitialBackoff: time.Millisecond,
+			},
 		}))
 		defer proxy.Close()
 
