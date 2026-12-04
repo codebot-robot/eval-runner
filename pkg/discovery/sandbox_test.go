@@ -29,7 +29,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
 
 func TestSandboxNameForRun(t *testing.T) {
@@ -2340,69 +2339,6 @@ func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
 				if volume.Name == kindbootstrap.VolumeName {
 					t.Errorf("expected %s volume to be absent", kindbootstrap.VolumeName)
 				}
-			}
-		}
-	})
-}
-
-func TestBuildWorkloadSandbox_PrebuildKey(t *testing.T) {
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-prebuild-key-run",
-			Namespace: "eval-runner",
-		},
-		Spec: v1alpha1.RunSpec{
-			Repo: v1alpha1.RepoSpec{
-				URL:    "https://github.com/example/repo.git",
-				Commit: "abcdef123456",
-			},
-		},
-	}
-	digest := AuthTokenDigest("token-prebuild-key")
-	wantKey := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-
-	findPrebuildKey := func(sandbox *sandboxv1beta1.Sandbox) (string, bool) {
-		for _, environmentVariable := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
-			if environmentVariable.Name == EvalPrebuildKeyEnvironmentVariable {
-				return environmentVariable.Value, true
-			}
-		}
-		return "", false
-	}
-
-	t.Run("injects EVAL_PREBUILD_KEY into prebuild, task, and taskSet sandboxes", func(t *testing.T) {
-		cfg := TaskSandboxConfig{
-			Image:           "builder:v1",
-			AuthTokenDigest: digest,
-			SandboxTask:     true,
-			PrebuildKey:     wantKey,
-		}
-		sandboxes := map[string]*sandboxv1beta1.Sandbox{
-			"prebuild": BuildPrebuildSandbox(run, "kind-images", cfg),
-			"task":     BuildTaskSandbox(run, "suite/task-1", cfg),
-			"taskSet":  BuildTaskSetSandbox(run, "kind-suite", "1", cfg),
-		}
-		for role, sandbox := range sandboxes {
-			gotKey, found := findPrebuildKey(sandbox)
-			if !found || gotKey != wantKey {
-				t.Errorf("%s sandbox: %s = (%q, found=%v), want (%q, true)", role, EvalPrebuildKeyEnvironmentVariable, gotKey, found, wantKey)
-			}
-		}
-	})
-
-	t.Run("omits EVAL_PREBUILD_KEY when PrebuildKey is empty", func(t *testing.T) {
-		cfg := TaskSandboxConfig{
-			Image:           "builder:v1",
-			AuthTokenDigest: digest,
-			SandboxTask:     true,
-		}
-		for role, sandbox := range map[string]*sandboxv1beta1.Sandbox{
-			"prebuild": BuildPrebuildSandbox(run, "kind-images", cfg),
-			"task":     BuildTaskSandbox(run, "suite/task-1", cfg),
-			"taskSet":  BuildTaskSetSandbox(run, "kind-suite", "1", cfg),
-		} {
-			if gotKey, found := findPrebuildKey(sandbox); found {
-				t.Errorf("%s sandbox: expected %s to be absent, got %q", role, EvalPrebuildKeyEnvironmentVariable, gotKey)
 			}
 		}
 	})

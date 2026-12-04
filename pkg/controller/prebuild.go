@@ -15,11 +15,7 @@
 package controller
 
 import (
-	"bytes"
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +25,6 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/affinity"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
@@ -38,7 +33,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -178,282 +172,6 @@ func prebuildPhaseByName(prebuilds []v1alpha1.PrebuildStatus) map[string]v1alpha
 		phases[prebuild.Name] = prebuild.Phase
 	}
 	return phases
-}
-
-const prebuildCacheKeyVersion = 1
-
-type gitTreeEntry struct {
-	Path   string `json:"path"`
-	Mode   string `json:"mode"`
-	Type   string `json:"type"`
-	Object string `json:"object"`
-}
-
-type normalizedPrebuildResource struct {
-	Type      string            `json:"type"`
-	Limits    map[string]string `json:"limits,omitempty"`
-	limitsKey string
-}
-
-type prebuildCacheKeyInput struct {
-	Version   int                          `json:"version"`
-	RepoURL   string                       `json:"repoURL"`
-	Name      string                       `json:"name"`
-	Image     string                       `json:"image"`
-	Command   []string                     `json:"command"`
-	Resources []normalizedPrebuildResource `json:"resources,omitempty"`
-	Files     []gitTreeEntry               `json:"files"`
-}
-
-func normalizeRepositoryURL(repositoryURL string) string {
-	normalized := strings.TrimSpace(repositoryURL)
-	normalized = strings.TrimRight(normalized, "/")
-	normalized = strings.TrimSuffix(normalized, ".git")
-	return strings.TrimRight(normalized, "/")
-}
-
-func prebuildCacheKey(run *v1alpha1.Run, prebuildStatus v1alpha1.PrebuildStatus) string {
-	if cacheKey := strings.TrimSpace(prebuildStatus.CacheKey); cacheKey != "" {
-		return cacheKey
-	}
-	if run == nil {
-		return ""
-	}
-	return strings.TrimSpace(run.Spec.Repo.Commit)
-}
-
-func prebuildCacheKeyForName(run *v1alpha1.Run, prebuildName string) string {
-	if run == nil || strings.TrimSpace(prebuildName) == "" {
-		return ""
-	}
-	for _, prebuildStatus := range run.Status.Prebuilds {
-		if prebuildStatus.Name == prebuildName {
-			return prebuildCacheKey(run, prebuildStatus)
-		}
-	}
-	return strings.TrimSpace(run.Spec.Repo.Commit)
-}
-
-func setDefaultPrebuildCacheKeys(prebuilds []v1alpha1.PrebuildStatus, commit string) {
-	trimmedCommit := strings.TrimSpace(commit)
-	if trimmedCommit == "" {
-		return
-	}
-	for i := range prebuilds {
-		if prebuilds[i].Phase == v1alpha1.PrebuildPhasePending && strings.TrimSpace(prebuilds[i].CacheKey) == "" {
-			prebuilds[i].CacheKey = trimmedCommit
-		}
-	}
-}
-
-func parseGitTreeEntries(raw []byte) ([]gitTreeEntry, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	records := bytes.Split(raw, []byte{0})
-	entries := make([]gitTreeEntry, 0, len(records))
-	for _, record := range records {
-		if len(record) == 0 {
-			continue
-		}
-		tabIndex := bytes.IndexByte(record, '\t')
-		if tabIndex < 0 {
-			return nil, fmt.Errorf("malformed git ls-tree record %q: missing tab delimiter", string(record))
-		}
-		headerFields := strings.Fields(string(record[:tabIndex]))
-		if len(headerFields) != 3 {
-			return nil, fmt.Errorf("malformed git ls-tree header %q: expected 3 fields, got %d", string(record[:tabIndex]), len(headerFields))
-		}
-		entryPath := affinity.Normalize(string(record[tabIndex+1:]))
-		if entryPath == "" {
-			return nil, fmt.Errorf("malformed git ls-tree record: empty path")
-		}
-		entries = append(entries, gitTreeEntry{
-			Path:   entryPath,
-			Mode:   headerFields[0],
-			Type:   headerFields[1],
-			Object: headerFields[2],
-		})
-	}
-	return entries, nil
-}
-
-func canonicalResourceQuantity(quantity resource.Quantity) string {
-	mantissa, exponent := quantity.AsCanonicalBytes(nil)
-	return fmt.Sprintf("%se%d", mantissa, exponent)
-}
-
-func normalizePrebuildResources(resources []v1alpha1.ManifestResource) ([]normalizedPrebuildResource, error) {
-	if len(resources) == 0 {
-		return nil, nil
-	}
-	normalized := make([]normalizedPrebuildResource, 0, len(resources))
-	for _, manifestResource := range resources {
-		entry := normalizedPrebuildResource{
-			Type: manifestResource.Type,
-		}
-		if len(manifestResource.Limits) > 0 {
-			entry.Limits = make(map[string]string, len(manifestResource.Limits))
-			for resourceName, quantity := range manifestResource.Limits {
-				entry.Limits[string(resourceName)] = canonicalResourceQuantity(quantity)
-			}
-			limitsJSON, err := json.Marshal(entry.Limits)
-			if err != nil {
-				return nil, fmt.Errorf("marshal normalized resource limits: %w", err)
-			}
-			entry.limitsKey = string(limitsJSON)
-		}
-		normalized = append(normalized, entry)
-	}
-	slices.SortFunc(normalized, func(left, right normalizedPrebuildResource) int {
-		return cmp.Or(
-			strings.Compare(left.Type, right.Type),
-			strings.Compare(left.limitsKey, right.limitsKey),
-		)
-	})
-	return normalized, nil
-}
-
-func computePrebuildCacheKey(repositoryURL, prebuildName string, prebuild v1alpha1.ManifestPrebuild, entries []gitTreeEntry) (string, error) {
-	if len(prebuild.Paths) == 0 {
-		return "", nil
-	}
-	matched := make([]gitTreeEntry, 0)
-	for _, entry := range entries {
-		for _, pattern := range prebuild.Paths {
-			isMatch, err := affinity.Match(pattern, entry.Path)
-			if err != nil {
-				return "", fmt.Errorf("match prebuild %q path %q against %q: %w", prebuildName, pattern, entry.Path, err)
-			}
-			if isMatch {
-				matched = append(matched, entry)
-				break
-			}
-		}
-	}
-	if len(matched) == 0 {
-		return "", nil
-	}
-	slices.SortFunc(matched, func(left, right gitTreeEntry) int {
-		return cmp.Or(
-			strings.Compare(left.Path, right.Path),
-			strings.Compare(left.Mode, right.Mode),
-			strings.Compare(left.Type, right.Type),
-			strings.Compare(left.Object, right.Object),
-		)
-	})
-	matched = slices.Compact(matched)
-
-	normalizedResources, err := normalizePrebuildResources(prebuild.Resources)
-	if err != nil {
-		return "", fmt.Errorf("normalize prebuild %q resources: %w", prebuildName, err)
-	}
-
-	input := prebuildCacheKeyInput{
-		Version:   prebuildCacheKeyVersion,
-		RepoURL:   normalizeRepositoryURL(repositoryURL),
-		Name:      prebuildName,
-		Image:     prebuild.Image,
-		Command:   prebuild.Command,
-		Resources: normalizedResources,
-		Files:     matched,
-	}
-	payload, err := json.Marshal(input)
-	if err != nil {
-		return "", fmt.Errorf("marshal prebuild %q cache key input: %w", prebuildName, err)
-	}
-	digest := sha256.Sum256(payload)
-	return hex.EncodeToString(digest[:]), nil
-}
-
-func (r *RunReconciler) readRepositoryGitTree(
-	ctx context.Context,
-	run *v1alpha1.Run,
-	sandboxClient sandboxclient.Client,
-) ([]gitTreeEntry, error) {
-	writeContext, writeCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
-	writeResult, writeErr := executeSandboxWithTimeout(writeContext, sandboxClient, sandboxclient.ProcessConfig{
-		Command: []string{"sh", "-c", discovery.DiscoveryPrebuildTreeCommand},
-		Cwd:     "repo",
-	})
-	writeCancel()
-	if writeErr != nil {
-		return nil, fmt.Errorf("git ls-tree failed: %w", writeErr)
-	}
-	if writeResult == nil || writeResult.ExitCode != 0 {
-		exitCode := 0
-		stderrTail := ""
-		if writeResult != nil {
-			exitCode = writeResult.ExitCode
-			stderrTail = extractStderrTail(writeResult.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
-		}
-		return nil, fmt.Errorf("git ls-tree exited with code %d: %s", exitCode, stderrTail)
-	}
-
-	readContext, readCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
-	treeBytes, readErr := readFileWithTimeout(readContext, sandboxClient, discovery.DiscoveryPrebuildTreeReadPath)
-	readCancel()
-	if readErr != nil {
-		return nil, fmt.Errorf("read repository git tree file: %w", readErr)
-	}
-	return parseGitTreeEntries(treeBytes)
-}
-
-func (r *RunReconciler) populatePrebuildCacheKeys(
-	ctx context.Context,
-	run *v1alpha1.Run,
-	manifest *v1alpha1.Manifest,
-	prebuilds []v1alpha1.PrebuildStatus,
-	sandboxClient sandboxclient.Client,
-) {
-	if len(prebuilds) == 0 {
-		return
-	}
-	setDefaultPrebuildCacheKeys(prebuilds, run.Spec.Repo.Commit)
-	if manifest == nil || sandboxClient == nil {
-		return
-	}
-
-	needsGitTree := false
-	for _, prebuildStatus := range prebuilds {
-		if prebuildStatus.Phase != v1alpha1.PrebuildPhasePending {
-			continue
-		}
-		if manifestPrebuild, exists := manifest.Prebuilds[prebuildStatus.Name]; exists && len(manifestPrebuild.Paths) > 0 {
-			needsGitTree = true
-			break
-		}
-	}
-	if !needsGitTree {
-		return
-	}
-
-	logger := log.FromContext(ctx).WithValues("run", run.Name)
-	treeEntries, err := r.readRepositoryGitTree(ctx, run, sandboxClient)
-	if err != nil {
-		logger.Error(err, "Failed to read repository git tree for prebuild content hashing; falling back to commit SHA", "commit", run.Spec.Repo.Commit)
-		return
-	}
-
-	for i := range prebuilds {
-		if prebuilds[i].Phase != v1alpha1.PrebuildPhasePending {
-			continue
-		}
-		manifestPrebuild, exists := manifest.Prebuilds[prebuilds[i].Name]
-		if !exists || len(manifestPrebuild.Paths) == 0 {
-			continue
-		}
-		cacheKey, hashErr := computePrebuildCacheKey(run.Spec.Repo.URL, prebuilds[i].Name, manifestPrebuild, treeEntries)
-		if hashErr != nil {
-			logger.Error(hashErr, "Failed to compute content-addressed prebuild cache key; falling back to commit SHA", "prebuild", prebuilds[i].Name, "commit", run.Spec.Repo.Commit)
-			continue
-		}
-		if cacheKey == "" {
-			logger.Info("Prebuild paths matched no repository files; falling back to commit SHA", "prebuild", prebuilds[i].Name, "paths", manifestPrebuild.Paths, "commit", run.Spec.Repo.Commit)
-			continue
-		}
-		prebuilds[i].CacheKey = cacheKey
-	}
 }
 
 func taskPrebuildByID(manifest *v1alpha1.Manifest) map[string]string {
@@ -619,7 +337,6 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          registryHost,
 		BuildKitCache:          buildKitCacheScope,
-		PrebuildKey:            prebuildCacheKeyForName(run, prebuildName),
 	})
 }
 
@@ -655,16 +372,16 @@ func (r *RunReconciler) newPrebuildSandboxClient(
 	return sandboxClient, nil
 }
 
-func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildStatus v1alpha1.PrebuildStatus) (bool, error) {
-	cacheKey := prebuildCacheKey(run, prebuildStatus)
-	if cacheKey == "" {
+func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName string) (bool, error) {
+	commit := strings.TrimSpace(run.Spec.Repo.Commit)
+	if commit == "" {
 		return false, nil
 	}
 	sink := r.artifactSink()
-	if sink.ArtifactPrefix(cacheKey) == "" {
+	if sink.ArtifactPrefix(commit) == "" {
 		return false, nil
 	}
-	markerPath := artifacts.PrebuildMarkerTarget(sink, cacheKey, prebuildStatus.Name)
+	markerPath := artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)
 	if markerPath == "" {
 		return false, nil
 	}
@@ -686,28 +403,23 @@ func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1
 	if err := json.Unmarshal(markerBytes, &marker); err != nil {
 		return false, fmt.Errorf("unmarshal prebuild completion marker %s: %w", markerPath, err)
 	}
-	if marker.CacheKey != "" {
-		if marker.CacheKey != cacheKey {
-			return false, fmt.Errorf("prebuild completion marker %s cacheKey %q does not match %q", markerPath, marker.CacheKey, cacheKey)
-		}
-	} else if marker.Commit != "" && marker.Commit != cacheKey {
-		return false, fmt.Errorf("prebuild completion marker %s commit %q does not match %q", markerPath, marker.Commit, cacheKey)
+	if marker.Commit != "" && marker.Commit != commit {
+		return false, fmt.Errorf("prebuild completion marker %s commit %q does not match %q", markerPath, marker.Commit, commit)
 	}
-	if marker.PrebuildName != "" && marker.PrebuildName != prebuildStatus.Name {
-		return false, fmt.Errorf("prebuild completion marker %s prebuildName %q does not match %q", markerPath, marker.PrebuildName, prebuildStatus.Name)
+	if marker.PrebuildName != "" && marker.PrebuildName != prebuildName {
+		return false, fmt.Errorf("prebuild completion marker %s prebuildName %q does not match %q", markerPath, marker.PrebuildName, prebuildName)
 	}
 	return true, nil
 }
 
-func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildStatus v1alpha1.PrebuildStatus, completedAt time.Time) error {
-	cacheKey := prebuildCacheKey(run, prebuildStatus)
-	if cacheKey == "" {
+func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName string, completedAt time.Time) error {
+	commit := strings.TrimSpace(run.Spec.Repo.Commit)
+	if commit == "" {
 		return nil
 	}
 	marker := artifacts.PrebuildCompletionMarker{
-		Commit:       strings.TrimSpace(run.Spec.Repo.Commit),
-		CacheKey:     cacheKey,
-		PrebuildName: prebuildStatus.Name,
+		Commit:       commit,
+		PrebuildName: prebuildName,
 		CompletedAt:  completedAt.UTC(),
 	}
 	markerBytes, err := json.MarshalIndent(marker, "", "  ")
@@ -718,7 +430,7 @@ func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *
 
 	storeContext, storeCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
 	defer storeCancel()
-	_, err = artifacts.StorePrebuildMarkerWithTimeout(storeContext, r.artifactSink(), cacheKey, prebuildStatus.Name, markerBytes)
+	_, err = artifacts.StorePrebuildMarkerWithTimeout(storeContext, r.artifactSink(), commit, prebuildName, markerBytes)
 	return err
 }
 
@@ -869,13 +581,12 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		return outcome
 	}
 
-	// 1. Check cache marker in the artifact store before launching a sandbox.
-	cacheKey := prebuildCacheKey(run, prebuildStatus)
-	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus)
+	// 1. Check per-commit cache marker in the artifact store before launching a sandbox.
+	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
 	if cacheErr != nil {
-		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild", "cacheKey", cacheKey)
+		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
 	} else if cached {
-		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit, "cacheKey", cacheKey)
+		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit)
 		return setUpdate(prebuildUpdate{
 			phase:                       v1alpha1.PrebuildPhaseCompleted,
 			finishedAt:                  &statusNow,
@@ -1222,11 +933,10 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		}
 
 		// Prebuild exited 0: persist completion marker to artifact store and mark Completed.
-		cacheKey := prebuildCacheKey(run, prebuildStatus)
-		if markerErr := r.writePrebuildCompletionMarker(ctx, run, prebuildStatus, statusNow.Time); markerErr != nil {
-			logger.Error(markerErr, "Failed to store prebuild completion marker in artifact store", "commit", run.Spec.Repo.Commit, "cacheKey", cacheKey)
+		if markerErr := r.writePrebuildCompletionMarker(ctx, run, prebuildStatus.Name, statusNow.Time); markerErr != nil {
+			logger.Error(markerErr, "Failed to store prebuild completion marker in artifact store", "commit", run.Spec.Repo.Commit)
 		}
-		logger.Info("Prebuild completed successfully", "commit", run.Spec.Repo.Commit, "cacheKey", cacheKey)
+		logger.Info("Prebuild completed successfully", "commit", run.Spec.Repo.Commit)
 		outcome.update = &prebuildUpdate{
 			phase:                       v1alpha1.PrebuildPhaseCompleted,
 			finishedAt:                  &statusNow,

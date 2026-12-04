@@ -266,14 +266,6 @@ spec:
                   description: PrebuildStatus records the execution status of a named
                     manifest prebuild for a Run.
                   properties:
-                    cacheKey:
-                      description: |-
-                        CacheKey is the cache key used for this prebuild's completion marker and injected
-                        as EVAL_PREBUILD_KEY into prebuild and dependent task sandboxes. When the prebuild
-                        declares paths, this is a deterministic content hash over matching git tree entries
-                        and the normalized prebuild definition; when paths is empty, it falls back to the
-                        Run's commit SHA.
-                      type: string
                     executionID:
                       description: |-
                         ExecutionID identifies the in-flight async process running inside the prebuild sandbox.
