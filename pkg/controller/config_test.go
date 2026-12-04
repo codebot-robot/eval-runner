@@ -1687,6 +1687,74 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 			t.Errorf("RegistryServicePortalHost() = %q, want %q", got, wantHost)
 		}
 	})
+
+	t.Run("named ServicePortal struct binds flags, env vars, and ConfigMap keys with servicePortal prefix", func(t *testing.T) {
+		want := ServicePortalControllerOptions{
+			ControllerAddress:    "127.0.0.1:8443",
+			ControllerCAFile:     "/etc/service-portal/ca.crt",
+			TokenFile:            "/var/run/secrets/service-portal/token",
+			AllowedHosts:         []string{"github.com", "api.openai.com"},
+			AllowedHTTPHosts:     []string{"deb.debian.org"},
+			ModelBaseURL:         "https://models.example.com/v1",
+			ModelCacheBackendURL: "http://model-cache.eval-runner.svc:8090",
+		}
+
+		fromFlags, err := resolveWithFlags(t, nil,
+			"--service-portal-controller-address="+want.ControllerAddress,
+			"--service-portal-controller-ca-file="+want.ControllerCAFile,
+			"--service-portal-token-file="+want.TokenFile,
+			"--service-portal-allowed-hosts=github.com,api.openai.com",
+			"--service-portal-allowed-http-hosts=deb.debian.org",
+			"--service-portal-model-base-url="+want.ModelBaseURL,
+			"--service-portal-model-cache-backend-url="+want.ModelCacheBackendURL,
+		)
+		if err != nil {
+			t.Fatalf("resolveWithFlags failed: %v", err)
+		}
+		if !reflect.DeepEqual(fromFlags.ServicePortal.ServicePortalControllerOptions, want) {
+			t.Errorf("fromFlags ServicePortalControllerOptions = %+v, want %+v", fromFlags.ServicePortal.ServicePortalControllerOptions, want)
+		}
+
+		envValues := map[string]string{
+			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_ADDRESS":      want.ControllerAddress,
+			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_CA_FILE":      want.ControllerCAFile,
+			"EVALRUNNER_SERVICE_PORTAL_TOKEN_FILE":              want.TokenFile,
+			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HOSTS":           "github.com,api.openai.com",
+			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HTTP_HOSTS":      "deb.debian.org",
+			"EVALRUNNER_SERVICE_PORTAL_MODEL_BASE_URL":          want.ModelBaseURL,
+			"EVALRUNNER_SERVICE_PORTAL_MODEL_CACHE_BACKEND_URL": want.ModelCacheBackendURL,
+		}
+		fromEnv, err := Resolve(nil, options.WithLookupEnv(func(key string) (string, bool) {
+			value, ok := envValues[key]
+			return value, ok
+		}))
+		if err != nil {
+			t.Fatalf("Resolve(env) failed: %v", err)
+		}
+		if !reflect.DeepEqual(fromEnv.ServicePortal.ServicePortalControllerOptions, want) {
+			t.Errorf("fromEnv ServicePortalControllerOptions = %+v, want %+v", fromEnv.ServicePortal.ServicePortalControllerOptions, want)
+		}
+
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyServicePortalControllerAddress:    want.ControllerAddress,
+				configkeys.ConfigMapKeyServicePortalControllerCAFile:     want.ControllerCAFile,
+				configkeys.ConfigMapKeyServicePortalTokenFile:            want.TokenFile,
+				configkeys.ConfigMapKeyServicePortalAllowedHosts:         "github.com,api.openai.com",
+				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts:     "deb.debian.org",
+				configkeys.ConfigMapKeyServicePortalModelBaseURL:         want.ModelBaseURL,
+				configkeys.ConfigMapKeyServicePortalModelCacheBackendURL: want.ModelCacheBackendURL,
+			},
+		}
+		fromMap, err := Resolve(cm, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve(ConfigMap) failed: %v", err)
+		}
+		if !reflect.DeepEqual(fromMap.ServicePortal.ServicePortalControllerOptions, want) {
+			t.Errorf("fromMap ServicePortalControllerOptions = %+v, want %+v", fromMap.ServicePortal.ServicePortalControllerOptions, want)
+		}
+	})
 }
 
 func TestDefaultModelConfig(t *testing.T) {

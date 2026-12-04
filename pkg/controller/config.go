@@ -205,22 +205,12 @@ type ModelPrice struct {
 	OutputPer1M float64 `json:"outputPer1M"`
 }
 
-// ModelOptions holds CLI/env/ConfigMap-bound model defaults.
-type ModelOptions struct {
-	DefaultModel string `desc:"Default model identifier for created Runs"`
-}
-
-// Normalize trims whitespace on model option fields.
-func (modelOptions *ModelOptions) Normalize() {
-	modelOptions.DefaultModel = strings.TrimSpace(modelOptions.DefaultModel)
-}
-
 // ModelConfig groups model defaults and pricing settings.
 type ModelConfig struct {
-	ModelOptions
-	Prices         map[string]ModelPrice          `options:"-"`
-	PriceSources   map[string]v1alpha1.CostSource `options:"-"`
-	PricesDisabled bool                           `options:"-"`
+	Prices         map[string]ModelPrice
+	PriceSources   map[string]v1alpha1.CostSource
+	PricesDisabled bool
+	DefaultModel   string
 }
 
 var _ options.Defaulter = (*ModelConfig)(nil)
@@ -390,17 +380,19 @@ func DefaultClusterConfig() ClusterConfig {
 // Options holds the configurable cluster-wide controller settings bound through pkg/options.
 //
 // Standard option fields are composed directly from ClusterConfig, GitHubOptions,
-// ModelOptions, ServicePortalControllerOptions (prefixed with servicePortal via its
-// ServicePortal field name), and CachingServicePortalOptions. Only fields that require
-// custom pkg/options types (DisableableDuration, OptionalBudgetUSD, OptionalPositiveInt)
-// or startup-only flags (StrictConfig) are declared directly here.
+// ServicePortalControllerOptions (prefixed with servicePortal via its ServicePortal
+// field name), and CachingServicePortalOptions. Only fields that require custom
+// pkg/options types (DisableableDuration, OptionalBudgetUSD, OptionalPositiveInt),
+// DefaultModel (stored in ModelConfig), or startup-only flags (StrictConfig) are
+// declared directly here.
 type Options struct {
 	ClusterConfig
 	GitHubOptions
-	ModelOptions
 
 	ServicePortal ServicePortalControllerOptions
 	CachingServicePortalOptions
+
+	DefaultModel string `desc:"Default model identifier for created Runs"`
 
 	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
@@ -421,7 +413,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if err := controllerOptions.GitHubOptions.NormalizeAndValidate(); err != nil {
 		return err
 	}
-	controllerOptions.ModelOptions.Normalize()
+	controllerOptions.DefaultModel = strings.TrimSpace(controllerOptions.DefaultModel)
 	controllerOptions.ServicePortal.Normalize()
 	controllerOptions.CachingServicePortalOptions.Normalize()
 
@@ -526,7 +518,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	}
 
 	cfg.Model = DefaultModelConfig()
-	cfg.Model.ModelOptions = controllerOptions.ModelOptions
+	cfg.Model.DefaultModel = controllerOptions.DefaultModel
 	cfg.GitHub = controllerOptions.GitHubOptions.Clone()
 	cfg.ServicePortal = ServicePortalOptions{
 		ServicePortalControllerOptions: controllerOptions.ServicePortal.Clone(),
