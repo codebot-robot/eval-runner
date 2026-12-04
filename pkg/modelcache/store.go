@@ -19,6 +19,7 @@ package modelcache
 
 import (
 	"context"
+	"encoding"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -31,6 +32,11 @@ import (
 
 // Mode controls how the content-addressed LLM response cache operates.
 type Mode string
+
+var (
+	_ encoding.TextUnmarshaler = (*Mode)(nil)
+	_ encoding.TextMarshaler   = Mode("")
+)
 
 const (
 	// ModeOff passes all requests directly to upstream with no cache reads or writes.
@@ -53,6 +59,24 @@ func ParseMode(raw string) (Mode, error) {
 	default:
 		return "", fmt.Errorf("invalid model cache mode %q: must be one of %q, %q, or %q", raw, ModeOff, ModeRecord, ModeReplay)
 	}
+}
+
+// UnmarshalText parses a model cache mode string using ParseMode.
+func (mode *Mode) UnmarshalText(text []byte) error {
+	parsed, err := ParseMode(string(text))
+	if err != nil {
+		return err
+	}
+	*mode = parsed
+	return nil
+}
+
+// MarshalText formats the model cache mode, defaulting empty values to ModeOff.
+func (mode Mode) MarshalText() ([]byte, error) {
+	if mode == "" {
+		return []byte(ModeOff), nil
+	}
+	return []byte(mode), nil
 }
 
 // Store persists and retrieves content-addressed cache entries by relative key.

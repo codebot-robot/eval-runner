@@ -16,11 +16,8 @@ package webhook
 
 import (
 	"context"
-	"encoding"
 	"flag"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -100,100 +97,6 @@ const (
 	ConfigSentinelDisabled = configkeys.ConfigSentinelDisabled
 )
 
-// OptionalLimit represents an optional positive sample limit where nil means unlimited.
-// Both "0" and the "none" sentinel (case-insensitive) clear the limit to nil.
-type OptionalLimit struct {
-	Value *int
-}
-
-var (
-	_ encoding.TextUnmarshaler = (*OptionalLimit)(nil)
-	_ encoding.TextMarshaler   = OptionalLimit{}
-)
-
-// UnmarshalText parses a non-negative integer sample limit or the "none" sentinel.
-func (limit *OptionalLimit) UnmarshalText(text []byte) error {
-	trimmed := strings.TrimSpace(string(text))
-	if trimmed == "" || strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		limit.Value = nil
-		return nil
-	}
-	parsed, err := strconv.Atoi(trimmed)
-	if err != nil || parsed < 0 {
-		return fmt.Errorf("must be a non-negative integer or %q, got %q", ConfigSentinelDisabled, string(text))
-	}
-	if parsed == 0 {
-		limit.Value = nil
-		return nil
-	}
-	limit.Value = &parsed
-	return nil
-}
-
-// MarshalText formats the sample limit for display, using "0" when unlimited.
-func (limit OptionalLimit) MarshalText() ([]byte, error) {
-	if limit.Value == nil {
-		return []byte("0"), nil
-	}
-	return []byte(strconv.Itoa(*limit.Value)), nil
-}
-
-// Clone returns an independent copy of the underlying *int pointer.
-func (limit OptionalLimit) Clone() *int {
-	if limit.Value == nil {
-		return nil
-	}
-	copied := *limit.Value
-	return &copied
-}
-
-// OptionalBudgetUSD represents an optional positive comparison budget in USD where nil means unlimited.
-// Both "0" and the "none" sentinel (case-insensitive) clear the budget to nil.
-type OptionalBudgetUSD struct {
-	Value *float64
-}
-
-var (
-	_ encoding.TextUnmarshaler = (*OptionalBudgetUSD)(nil)
-	_ encoding.TextMarshaler   = OptionalBudgetUSD{}
-)
-
-// UnmarshalText parses a non-negative floating-point USD budget or the "none" sentinel.
-func (budget *OptionalBudgetUSD) UnmarshalText(text []byte) error {
-	trimmed := strings.TrimSpace(string(text))
-	if trimmed == "" || strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		budget.Value = nil
-		return nil
-	}
-	parsed, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) || parsed < 0 {
-		return fmt.Errorf("must be a non-negative number or %q, got %q", ConfigSentinelDisabled, string(text))
-	}
-	if parsed == 0 {
-		budget.Value = nil
-		return nil
-	}
-	budget.Value = &parsed
-	return nil
-}
-
-// MarshalText formats the USD budget for display, using "0" when unlimited.
-func (budget OptionalBudgetUSD) MarshalText() ([]byte, error) {
-	if budget.Value == nil {
-		return []byte("0"), nil
-	}
-	return []byte(strconv.FormatFloat(*budget.Value, 'f', -1, 64)), nil
-}
-
-// Clone returns an independent copy of the underlying *float64 pointer.
-func (budget OptionalBudgetUSD) Clone() *float64 {
-	if budget.Value == nil {
-		return nil
-	}
-	copied := *budget.Value
-	return &copied
-}
-
 // Options holds the configurable webhook settings bound through pkg/options.
 //
 // Field names map deterministically through pkg/options:
@@ -213,21 +116,21 @@ func (budget OptionalBudgetUSD) Clone() *float64 {
 //   - Workers:                  --workers, EVALRUNNER_WORKERS, workers
 //   - QueueSize:                --queue-size, EVALRUNNER_QUEUE_SIZE, queueSize
 type Options struct {
-	Namespace                string            `desc:"Kubernetes namespace to manage Runs and Comparisons in"`
-	ConfigmapName            string            `desc:"Name of ConfigMap containing cluster settings"`
-	ListenAddr               string            `desc:"TCP address for HTTP webhook server to listen on"`
-	GithubWebhookSecret      string            `desc:"Name of Secret containing GitHub webhook secret"`
-	GithubAppSecret          string            `desc:"Name of Secret containing GitHub App credentials"`
-	DefaultModel             string            `desc:"Default model identifier for created Runs (e.g. mockllm/model)"`
-	DefaultCohort            string            `desc:"Default cohort identifier for created Runs"`
-	DefaultLimit             OptionalLimit     `desc:"Default sample limit for created Runs (0 = unlimited)"`
-	DefaultBatchSize         int               `desc:"Default batch size for paired adaptive sampling"`
-	DefaultMaxSamplesPerTask int               `desc:"Default maximum samples per task across batches"`
-	DefaultBudgetUSD         OptionalBudgetUSD `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
-	WebhookRepositories      []string          `desc:"Comma-separated allow-list of repositories (owner/repo)"`
-	AllowedCloneHosts        []string          `desc:"Comma-separated allow-list of clone URL hosts (empty defaults to github.com)"`
-	Workers                  int               `desc:"Number of concurrent worker goroutines"`
-	QueueSize                int               `desc:"Queue buffer size for incoming webhook events"`
+	Namespace                string                    `desc:"Kubernetes namespace to manage Runs and Comparisons in"`
+	ConfigmapName            string                    `desc:"Name of ConfigMap containing cluster settings"`
+	ListenAddr               string                    `desc:"TCP address for HTTP webhook server to listen on"`
+	GithubWebhookSecret      string                    `desc:"Name of Secret containing GitHub webhook secret"`
+	GithubAppSecret          string                    `desc:"Name of Secret containing GitHub App credentials"`
+	DefaultModel             string                    `desc:"Default model identifier for created Runs (e.g. mockllm/model)"`
+	DefaultCohort            string                    `desc:"Default cohort identifier for created Runs"`
+	DefaultLimit             options.OptionalLimit     `desc:"Default sample limit for created Runs (0 = unlimited)"`
+	DefaultBatchSize         int                       `desc:"Default batch size for paired adaptive sampling"`
+	DefaultMaxSamplesPerTask int                       `desc:"Default maximum samples per task across batches"`
+	DefaultBudgetUSD         options.OptionalBudgetUSD `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
+	WebhookRepositories      []string                  `desc:"Comma-separated allow-list of repositories (owner/repo)"`
+	AllowedCloneHosts        []string                  `desc:"Comma-separated allow-list of clone URL hosts (empty defaults to github.com)"`
+	Workers                  int                       `desc:"Number of concurrent worker goroutines"`
+	QueueSize                int                       `desc:"Queue buffer size for incoming webhook events"`
 }
 
 var (
@@ -244,10 +147,10 @@ func (webhookOptions *Options) InitDefaults() {
 	webhookOptions.GithubAppSecret = DefaultGitHubAppSecret
 	webhookOptions.DefaultModel = ""
 	webhookOptions.DefaultCohort = ""
-	webhookOptions.DefaultLimit = OptionalLimit{}
+	webhookOptions.DefaultLimit = options.OptionalLimit{}
 	webhookOptions.DefaultBatchSize = DefaultBatchSize
 	webhookOptions.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
-	webhookOptions.DefaultBudgetUSD = OptionalBudgetUSD{}
+	webhookOptions.DefaultBudgetUSD = options.OptionalBudgetUSD{}
 	webhookOptions.WebhookRepositories = nil
 	webhookOptions.AllowedCloneHosts = []string{DefaultAllowedCloneHosts}
 	webhookOptions.Workers = DefaultWorkers
