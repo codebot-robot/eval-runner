@@ -124,10 +124,8 @@ func (runnerStartup *startupOptions) InitDefaults() {
 	runnerStartup.MaxStdoutBytes = discovery.MaxStdoutBytes
 	runnerStartup.MaxStderrBytes = discovery.MaxStderrBytes
 	runnerStartup.MaxDiscoveryAttempts = controller.DefaultMaxDiscoveryAttempts
-	runnerStartup.SampleRunnerImage = ""
 	runnerStartup.LeaderElect = true
 	runnerStartup.ForgeDB = "/tmp/forge.db"
-	runnerStartup.ModelCacheBindAddress = ""
 }
 
 func (runnerStartup *startupOptions) NormalizeAndValidate() error {
@@ -539,8 +537,8 @@ func main() {
 	credCtx, credCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer credCancel()
 
-	if clusterConfig.GitHub.AppSecret != "" {
-		sec, err := kubeClient.CoreV1().Secrets(evalRunnerNamespace).Get(credCtx, clusterConfig.GitHub.AppSecret, metav1.GetOptions{})
+	if clusterConfig.GitHub.GithubAppSecret != "" {
+		sec, err := kubeClient.CoreV1().Secrets(evalRunnerNamespace).Get(credCtx, clusterConfig.GitHub.GithubAppSecret, metav1.GetOptions{})
 		if err == nil && sec != nil {
 			appIDStr := string(sec.Data["app-id"])
 			instIDStr := string(sec.Data["installation-id"])
@@ -565,12 +563,12 @@ func main() {
 				}
 			}
 		} else {
-			setupLog.Info("GitHub App secret not found at startup; checking fallback", "secret", clusterConfig.GitHub.AppSecret)
+			setupLog.Info("GitHub App secret not found at startup; checking fallback", "secret", clusterConfig.GitHub.GithubAppSecret)
 		}
 	}
 
-	if ghClient == nil && clusterConfig.GitHub.TokenSecret != "" {
-		sec, err := kubeClient.CoreV1().Secrets(evalRunnerNamespace).Get(credCtx, clusterConfig.GitHub.TokenSecret, metav1.GetOptions{})
+	if ghClient == nil && clusterConfig.GitHub.GithubTokenSecret != "" {
+		sec, err := kubeClient.CoreV1().Secrets(evalRunnerNamespace).Get(credCtx, clusterConfig.GitHub.GithubTokenSecret, metav1.GetOptions{})
 		if err == nil && sec != nil {
 			tok := string(sec.Data["token"])
 			if strings.TrimSpace(tok) != "" {
@@ -579,10 +577,10 @@ func main() {
 					RateLimitFloorPercent: clusterConfig.GitHub.RateLimitFloorPercent,
 				})
 				hasCreds = true
-				setupLog.Info("resolved GitHub plain token credentials at startup", "secret", clusterConfig.GitHub.TokenSecret)
+				setupLog.Info("resolved GitHub plain token credentials at startup", "secret", clusterConfig.GitHub.GithubTokenSecret)
 			}
 		} else {
-			setupLog.Info("GitHub token secret not found at startup; checking fallback", "secret", clusterConfig.GitHub.TokenSecret)
+			setupLog.Info("GitHub token secret not found at startup; checking fallback", "secret", clusterConfig.GitHub.GithubTokenSecret)
 		}
 	}
 
@@ -760,7 +758,7 @@ func newServicePortalClient(options controller.ServicePortalOptions, logger logr
 		logger.Info("Service Portal disabled (no controller address configured)")
 		return nil, func() {}, nil
 	}
-	logger.Info("Service Portal enabled", "controllerAddress", options.ControllerAddress, "caFile", options.CAFile, "tokenFile", options.TokenFile)
+	logger.Info("Service Portal enabled", "controllerAddress", options.ControllerAddress, "caFile", options.ControllerCAFile, "tokenFile", options.TokenFile)
 	servicePortalClient, err := serviceportalclient.New(options.ClientOptions())
 	if err != nil {
 		return nil, nil, err

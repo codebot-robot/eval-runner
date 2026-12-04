@@ -463,7 +463,7 @@ func TestBranchHeadReporting_GitHubAppSecretConfigured(t *testing.T) {
 		SandboxClient:       &sandboxclient.FakeClient{},
 		SandboxNamespace:    "eval-runner-sandbox",
 		ControllerNamespace: "eval-runner",
-		Config:              ClusterConfig{GitHub: GitHubConfig{AppSecret: "github-app", UIBaseURL: "https://dotevals.com"}},
+		Config:              ClusterConfig{GitHub: GitHubConfig{GithubAppSecret: "github-app", UIBaseURL: "https://dotevals.com"}},
 		GitHubBaseURL:       ghServer.URL(),
 		Now:                 func() time.Time { return now },
 	}

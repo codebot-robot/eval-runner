@@ -1055,7 +1055,7 @@ func TestComparisonReconciler_UnreadableArtifacts_PrefixMismatch_CompletesInconc
 		ComparisonTTL:       ttl,
 		Now:                 func() time.Time { return now },
 		ControllerNamespace: "eval-runner",
-		GitHub:              GitHubConfig{TokenSecret: "github-token"},
+		GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 		GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 			return server.Client(creds.Token)
 		},
@@ -1232,7 +1232,7 @@ func TestComparisonReconciler_UnreadableArtifacts_NotFound_CompletesInconclusive
 		ComparisonTTL:       ttl,
 		Now:                 func() time.Time { return now },
 		ControllerNamespace: "eval-runner",
-		GitHub:              GitHubConfig{TokenSecret: "github-token"},
+		GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 		GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 			return server.Client(creds.Token)
 		},
@@ -1381,7 +1381,7 @@ func TestComparisonReconciler_UnreadableArtifacts_TransientSinkError_Retries(t *
 		ComparisonTTL:       ttl,
 		Now:                 func() time.Time { return now },
 		ControllerNamespace: "eval-runner",
-		GitHub:              GitHubConfig{TokenSecret: "github-token"},
+		GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 		GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 			return server.Client(creds.Token)
 		},
@@ -1690,7 +1690,7 @@ func TestComparisonReconciler_UnreadableArtifacts_InconclusivePolicyFailure(t *t
 		Scheme:              scheme,
 		ArtifactSink:        sink,
 		ComparisonTTL:       ttl,
-		GitHub:              GitHubConfig{TokenSecret: "github-token", InconclusivePolicy: configkeys.InconclusivePolicyFailure},
+		GitHub:              GitHubConfig{GithubTokenSecret: "github-token", InconclusivePolicy: configkeys.InconclusivePolicyFailure},
 		Now:                 func() time.Time { return now },
 		ControllerNamespace: "eval-runner",
 		GitHubClientFactory: func(creds GitHubCredentials) github.Client {
@@ -1836,7 +1836,7 @@ func TestComparisonReconciler_TerminalComparison_NotFound_PreservesVerdict(t *te
 		ArtifactSink:        sink,
 		ComparisonTTL:       ttl,
 		ControllerNamespace: "eval-runner",
-		GitHub:              GitHubConfig{TokenSecret: "github-token"},
+		GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 		GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 			return server.Client(creds.Token)
 		},
@@ -2525,7 +2525,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"}, // Secret does not exist
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"}, // Secret does not exist
 		}
 
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "comp-no-token"}}
@@ -2574,7 +2574,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -2759,7 +2759,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -2829,7 +2829,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -2974,7 +2974,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3012,7 +3012,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3061,7 +3061,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3099,7 +3099,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3160,7 +3160,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: ""}, // Explicitly disabled
+			GitHub:              GitHubConfig{GithubTokenSecret: ""}, // Explicitly disabled
 		}
 
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "comp-disabled"}}
@@ -3217,7 +3217,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				factoryCalled = true
 				if creds.AppID != "12345" || creds.InstallationID != "67890" || creds.AppAuth == nil {
@@ -3272,7 +3272,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token", UIBaseURL: "https://eval-ui.example.com"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token", UIBaseURL: "https://eval-ui.example.com"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3323,7 +3323,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token", InconclusivePolicy: "failure"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token", InconclusivePolicy: "failure"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -3368,7 +3368,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -3461,7 +3461,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubBaseURL:       server.URL(),
 		}
 
@@ -3567,7 +3567,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubBaseURL:       server.URL(),
 		}
 
@@ -3631,7 +3631,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubBaseURL:       server.URL(),
 			Now:                 func() time.Time { return testNow },
 		}
@@ -3786,7 +3786,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubBaseURL:       server.URL(),
 			Now:                 func() time.Time { return testNow },
 		}
@@ -3922,7 +3922,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -5505,7 +5505,7 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(credentials GitHubCredentials) github.Client {
 				return server.Client(credentials.Token)
 			},
@@ -11213,7 +11213,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			ComparisonTTL:       ttl,
 			Now:                 func() time.Time { return now },
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -11604,7 +11604,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -11841,7 +11841,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -12014,7 +12014,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -12500,7 +12500,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -12743,7 +12743,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -13065,7 +13065,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -13271,7 +13271,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			ArtifactSink:        sink,
 			ComparisonTTL:       ttl,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -13508,7 +13508,7 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 				ArtifactSink:        sink,
 				ComparisonTTL:       ttl,
 				ControllerNamespace: "eval-runner",
-				GitHub:              GitHubConfig{TokenSecret: "github-token"},
+				GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 				GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 					return server.Client(creds.Token)
 				},
@@ -13840,7 +13840,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -13954,7 +13954,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -14016,7 +14016,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token", CommandUsers: []string{"ALICE"}},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token", CommandUsers: []string{"ALICE"}},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -14070,7 +14070,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -14129,7 +14129,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -14273,7 +14273,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -14351,7 +14351,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			Now:                 func() time.Time { return testNow },
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -14420,7 +14420,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{AppSecret: "github-app"},
+			GitHub:              GitHubConfig{GithubAppSecret: "github-app"},
 			Now:                 func() time.Time { return testNow },
 		}
 
@@ -14548,7 +14548,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -14710,7 +14710,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			Client:              cl,
 			Scheme:              scheme,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
 			},
@@ -16403,7 +16403,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			Scheme:              scheme,
 			ArtifactSink:        sink,
 			ControllerNamespace: "eval-runner",
-			GitHub:              GitHubConfig{TokenSecret: "github-token"},
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
 			AffinityMode:        affinityMode,
 			GitHubClientFactory: func(creds GitHubCredentials) github.Client {
 				return server.Client(creds.Token)
@@ -18359,7 +18359,7 @@ func newHeadMoveFixture(t *testing.T, withGitHub bool, interceptorFuncs ...inter
 			},
 		}
 		builder.WithObjects(appSecret)
-		reconciler.GitHub.TokenSecret = "github-token"
+		reconciler.GitHub.GithubTokenSecret = "github-token"
 		reconciler.GitHubClientFactory = func(creds GitHubCredentials) github.Client {
 			return server.Client("app-inst-token")
 		}

@@ -457,7 +457,7 @@ func TestNewServicePortalClient_Enabled(t *testing.T) {
 
 	servicePortalClient, closeServicePortalClient, err := newServicePortalClient(controller.ServicePortalOptions{
 		ControllerAddress: "127.0.0.1:8443",
-		CAFile:            caFilePath,
+		ControllerCAFile:  caFilePath,
 		TokenFile:         tokenFilePath,
 	}, logger)
 	if err != nil {
@@ -487,7 +487,7 @@ func TestNewServicePortalClient_InvalidOptions(t *testing.T) {
 
 	servicePortalClient, closeServicePortalClient, err := newServicePortalClient(controller.ServicePortalOptions{
 		ControllerAddress: "127.0.0.1:8443",
-		CAFile:            "/nonexistent/ca.crt",
+		ControllerCAFile:  "/nonexistent/ca.crt",
 		TokenFile:         "/nonexistent/token",
 	}, logger)
 	if err == nil {

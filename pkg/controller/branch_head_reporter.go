@@ -38,13 +38,13 @@ import (
 func (r *RunReconciler) gitHubAppSecret() string {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	return r.Config.GitHub.AppSecret
+	return r.Config.GitHub.GithubAppSecret
 }
 
 func (r *RunReconciler) gitHubTokenSecret() string {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	return r.Config.GitHub.TokenSecret
+	return r.Config.GitHub.GithubTokenSecret
 }
 
 func (r *RunReconciler) uiBaseURL() string {
