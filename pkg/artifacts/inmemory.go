@@ -138,9 +138,9 @@ func (s *InMemorySink) StoreTaskFile(ctx context.Context, meta RunMetadata, file
 }
 
 // StorePrebuildMarker implements PrebuildMarkerStorer for InMemorySink, writing
-// runs/<commit>/prebuilds/<prebuildName>/done.json.
-func (s *InMemorySink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
-	if err := ValidateSafeComponent("commit", commit); err != nil {
+// runs/<cacheKey>/prebuilds/<prebuildName>/done.json.
+func (s *InMemorySink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
+	if err := ValidateSafeComponent("cacheKey", cacheKey); err != nil {
 		return "", err
 	}
 	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
@@ -155,7 +155,7 @@ func (s *InMemorySink) StorePrebuildMarker(ctx context.Context, commit, prebuild
 		return "", fmt.Errorf("prebuild marker size %d exceeds maximum allowed size of %d bytes", len(data), limit)
 	}
 
-	objectKey := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, PrebuildMarkerFilename)
+	objectKey := fmt.Sprintf("runs/%s/prebuilds/%s/%s", cacheKey, prebuildName, PrebuildMarkerFilename)
 	uri := fmt.Sprintf("mem://%s", objectKey)
 
 	copied := make([]byte, len(data))
@@ -165,7 +165,7 @@ func (s *InMemorySink) StorePrebuildMarker(ctx context.Context, commit, prebuild
 	defer s.mu.Unlock()
 	s.objects[objectKey] = copied
 	s.metadata[objectKey] = map[string]string{
-		"commit":       commit,
+		"cacheKey":     cacheKey,
 		"prebuildName": prebuildName,
 	}
 

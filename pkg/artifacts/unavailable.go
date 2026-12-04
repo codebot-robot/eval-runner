@@ -62,7 +62,7 @@ func (s *UnavailableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, f
 }
 
 // StorePrebuildMarker implements PrebuildMarkerStorer, failing immediately with the unavailability error.
-func (s *UnavailableSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
+func (s *UnavailableSink) StorePrebuildMarker(ctx context.Context, cacheKey, prebuildName string, data []byte) (string, error) {
 	return "", fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
 }
 
