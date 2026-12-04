@@ -149,6 +149,12 @@ const (
 	// sandboxes pointing at the in-cluster OCI registry service portal hostname when enabled.
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
 
+	// EvalPrebuildKeyEnvironmentVariable is the environment variable injected into prebuild
+	// sandboxes and dependent task/taskSet sandboxes holding the resolved prebuild cache key
+	// (a content hash over prebuild.paths + normalized prebuild spec, or the commit SHA when
+	// prebuild.paths is empty).
+	EvalPrebuildKeyEnvironmentVariable = "EVAL_PREBUILD_KEY"
+
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
 	DefaultDockerInDockerCPURequest = "2"
 
@@ -370,6 +376,7 @@ type TaskSandboxConfig struct {
 	ServicePortalIntercept bool
 	ImageRegistry          string
 	BuildKitCache          *buildkitcache.Scope
+	PrebuildKey            string
 }
 
 // BuildTaskSandbox constructs the Sandbox CR for executing an eval task for a Run.
@@ -724,6 +731,13 @@ fi
 		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
 			Name:  EvalImageRegistryEnvironmentVariable,
 			Value: imageRegistry,
+		})
+	}
+	prebuildKey := strings.TrimSpace(cfg.PrebuildKey)
+	if prebuildKey != "" {
+		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalPrebuildKeyEnvironmentVariable,
+			Value: prebuildKey,
 		})
 	}
 

@@ -63,6 +63,14 @@ const (
 
 	// DiscoveryCommand is the shell command used to discover tasks and write the manifest file.
 	DiscoveryCommand = "mkdir -p /workspace/out && ./.evals/list > /workspace/out/manifest.json"
+
+	// DiscoveryPrebuildTreeReadPath is the relative path from sandboxd's root-dir (/workspace)
+	// used by REST ReadFile to retrieve git ls-tree output for content-addressed prebuild caching.
+	DiscoveryPrebuildTreeReadPath = "/out/prebuild-tree"
+
+	// DiscoveryPrebuildTreeCommand is the shell command used during discovery to capture
+	// git ls-tree output to /workspace/out/prebuild-tree for content-addressed prebuild caching.
+	DiscoveryPrebuildTreeCommand = "mkdir -p /workspace/out && git ls-tree -r -z HEAD > /workspace/out/prebuild-tree"
 )
 
 // ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any taskSets.
