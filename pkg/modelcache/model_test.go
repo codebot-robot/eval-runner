@@ -77,6 +77,28 @@ func TestParseMode(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("ParseMode(%q) = %q, want %q", tc.input, got, tc.want)
 		}
+
+		var unmarshaled Mode
+		if err := unmarshaled.UnmarshalText([]byte(tc.input)); err != nil {
+			t.Errorf("UnmarshalText(%q) unexpected error: %v", tc.input, err)
+		} else if unmarshaled != tc.want {
+			t.Errorf("UnmarshalText(%q) = %q, want %q", tc.input, unmarshaled, tc.want)
+		}
+		marshaled, err := unmarshaled.MarshalText()
+		if err != nil {
+			t.Errorf("MarshalText(%q) unexpected error: %v", unmarshaled, err)
+		} else if string(marshaled) != string(tc.want) {
+			t.Errorf("MarshalText(%q) = %q, want %q", unmarshaled, string(marshaled), tc.want)
+		}
+	}
+
+	var empty Mode
+	if marshaled, err := empty.MarshalText(); err != nil || string(marshaled) != string(ModeOff) {
+		t.Errorf("empty Mode.MarshalText() = (%q, %v), want (%q, nil)", string(marshaled), err, ModeOff)
+	}
+	var bad Mode
+	if err := bad.UnmarshalText([]byte("invalid")); err == nil {
+		t.Errorf("UnmarshalText(invalid) = nil, want error")
 	}
 }
 

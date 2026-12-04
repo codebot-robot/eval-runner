@@ -16,14 +16,12 @@ package controller
 
 import (
 	"context"
-	"encoding"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"math"
 	"reflect"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -262,37 +260,42 @@ func DefaultGitHubConfig() GitHubConfig {
 
 // ClusterConfig holds the resolved cluster-wide controller configuration.
 // Precedence: explicit CLI flags > environment variables > ConfigMap > InitDefaults().
+//
+// Standard option fields on ClusterConfig are bound directly by pkg/options via
+// embedding in Options; adding a new standard option only requires adding the field
+// here (with a desc tag), setting its default in InitDefaults, and registering its
+// ConfigMap key.
 type ClusterConfig struct {
 	sinkconfig.Config
 
-	DiscoveryDeadline          time.Duration
-	ExecutionDeadline          time.Duration
-	GitHub                     GitHubConfig
-	MaxParallelTasks           int
-	MaxParallelKindSandboxes   int
-	Model                      ModelConfig
-	PollProgressInterval       time.Duration
-	SandboxdImage              string
-	TaskGracePeriod            time.Duration
-	ComparisonTTL              time.Duration
-	AffinityMode               string
-	SandboxEgressHosts         []string
-	Repositories               []syncer.RepoConfig
-	DefaultCohort              string
-	DefaultBatchSize           int
-	DefaultMaxSamplesPerTask   int
-	DefaultBudgetUSD           *float64
-	HeadTopUpInterval          time.Duration
-	HeadTargetCIHalfWidth      float64
-	HeadMaxSamplesPerTask      int
-	LsRemoteInterval           time.Duration
-	FullReconcileInterval      time.Duration
-	GCPProjectParentFolderID   string
-	GCPProjectBillingAccountID string
-	GCPProjectPool             []string
-	GCPProjectTaskRoles        []string
-	ModelCacheMode             modelcache.Mode
-	ServicePortal              ServicePortalOptions
+	DiscoveryDeadline          time.Duration        `desc:"Overall deadline for discovery to complete"`
+	ExecutionDeadline          time.Duration        `desc:"Overall deadline for sample execution to complete"`
+	GitHub                     GitHubConfig         `options:"-"`
+	MaxParallelTasks           int                  `desc:"Maximum number of task sandboxes to run concurrently"`
+	MaxParallelKindSandboxes   int                  `options:"-"`
+	Model                      ModelConfig          `options:"-"`
+	PollProgressInterval       time.Duration        `desc:"Interval between task progress polling attempts (minimum 1s)"`
+	SandboxdImage              string               `desc:"Container image used for sandboxd init container"`
+	TaskGracePeriod            time.Duration        `desc:"Grace period before failing a Running task whose sandbox is missing"`
+	ComparisonTTL              time.Duration        `options:"-"`
+	AffinityMode               string               `desc:"Changed-file task affinity mode (order or prune)"`
+	SandboxEgressHosts         []string             `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
+	Repositories               []syncer.RepoConfig  `options:"-"`
+	DefaultCohort              string               `desc:"Default cohort identifier for created Runs"`
+	DefaultBatchSize           int                  `desc:"Default batch size for paired adaptive sampling"`
+	DefaultMaxSamplesPerTask   int                  `desc:"Default maximum samples per task across batches"`
+	DefaultBudgetUSD           *float64             `options:"-"`
+	HeadTopUpInterval          time.Duration        `options:"-"`
+	HeadTargetCIHalfWidth      float64              `desc:"Target 95% confidence interval half-width for head top-ups"`
+	HeadMaxSamplesPerTask      int                  `options:"-"`
+	LsRemoteInterval           time.Duration        `desc:"Interval between forge ls-remote polls"`
+	FullReconcileInterval      time.Duration        `desc:"Interval between full forge reconciliations"`
+	GCPProjectParentFolderID   string               `desc:"GCP parent folder ID under which per-task ephemeral projects are created"`
+	GCPProjectBillingAccountID string               `desc:"GCP billing account ID linked to per-task ephemeral projects"`
+	GCPProjectPool             []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks"`
+	GCPProjectTaskRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project task service accounts"`
+	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
+	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
 var _ options.Defaulter = (*ClusterConfig)(nil)
@@ -342,152 +345,28 @@ func DefaultClusterConfig() ClusterConfig {
 	return cfg
 }
 
-// DisableableDuration parses a non-negative duration that can also be disabled with "0", "0s", or "none".
-type DisableableDuration struct {
-	Value time.Duration
-}
-
-var (
-	_ encoding.TextUnmarshaler = (*DisableableDuration)(nil)
-	_ encoding.TextMarshaler   = DisableableDuration{}
-)
-
-// UnmarshalText parses a non-negative Go duration or the "none"/"0" disabled sentinel.
-func (duration *DisableableDuration) UnmarshalText(text []byte) error {
-	trimmed := strings.TrimSpace(string(text))
-	if trimmed == "" || trimmed == "0" || strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		duration.Value = 0
-		return nil
-	}
-	parsed, err := time.ParseDuration(trimmed)
-	if err != nil {
-		return err
-	}
-	if parsed < 0 {
-		return fmt.Errorf("duration cannot be negative, got %s", trimmed)
-	}
-	duration.Value = parsed
-	return nil
-}
-
-// MarshalText formats the duration for flag defaults and text serialization.
-func (duration DisableableDuration) MarshalText() ([]byte, error) {
-	return []byte(duration.Value.String()), nil
-}
-
-// OptionalBudgetUSD represents an optional positive USD budget cap.
-// Empty string, "0", and case-insensitive "none" represent an unlimited budget (nil).
-type OptionalBudgetUSD struct {
-	Value *float64
-}
-
-var (
-	_ encoding.TextUnmarshaler = (*OptionalBudgetUSD)(nil)
-	_ encoding.TextMarshaler   = OptionalBudgetUSD{}
-)
-
-// UnmarshalText parses an optional USD budget.
-func (budget *OptionalBudgetUSD) UnmarshalText(text []byte) error {
-	trimmed := strings.TrimSpace(string(text))
-	if trimmed == "" || strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		budget.Value = nil
-		return nil
-	}
-	parsed, err := strconv.ParseFloat(trimmed, 64)
-	if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-		return fmt.Errorf("must be a non-negative number or %q, got %q", ConfigSentinelDisabled, trimmed)
-	}
-	if parsed < 0 {
-		return fmt.Errorf("must be non-negative, got %q", trimmed)
-	}
-	if parsed == 0 {
-		budget.Value = nil
-		return nil
-	}
-	budget.Value = &parsed
-	return nil
-}
-
-// MarshalText formats the optional budget for flag defaults and text serialization.
-func (budget OptionalBudgetUSD) MarshalText() ([]byte, error) {
-	if budget.Value == nil {
-		return []byte("0"), nil
-	}
-	return []byte(strconv.FormatFloat(*budget.Value, 'f', -1, 64)), nil
-}
-
-// OptionalPositiveInt represents an optional positive integer override.
-// When unset (Value == nil), callers may inherit another field's resolved value.
-type OptionalPositiveInt struct {
-	Value *int
-}
-
-var (
-	_ encoding.TextUnmarshaler = (*OptionalPositiveInt)(nil)
-	_ encoding.TextMarshaler   = OptionalPositiveInt{}
-)
-
-// UnmarshalText parses a positive integer override or empty string (unset).
-func (optionalInt *OptionalPositiveInt) UnmarshalText(text []byte) error {
-	trimmed := strings.TrimSpace(string(text))
-	if trimmed == "" {
-		optionalInt.Value = nil
-		return nil
-	}
-	parsed, err := strconv.Atoi(trimmed)
-	if err != nil || parsed <= 0 {
-		return fmt.Errorf("must be a positive integer, got %q", trimmed)
-	}
-	optionalInt.Value = &parsed
-	return nil
-}
-
-// MarshalText formats the optional positive integer for flag defaults and text serialization.
-func (optionalInt OptionalPositiveInt) MarshalText() ([]byte, error) {
-	if optionalInt.Value == nil {
-		return []byte(""), nil
-	}
-	return []byte(strconv.Itoa(*optionalInt.Value)), nil
-}
-
 // Options holds the configurable cluster-wide controller settings bound through pkg/options.
 //
-// Field names map deterministically through pkg/options to CLI flags (--foo-bar),
-// environment variables (EVALRUNNER_FOO_BAR), and lowerCamelCase ConfigMap keys (fooBar).
+// Standard option fields are promoted from the embedded ClusterConfig. Only fields that
+// require custom option types (e.g. DisableableDuration, OptionalBudgetUSD, OptionalPositiveInt),
+// flat key projections into nested structs (GitHub, Model, ServicePortal), or startup-only
+// flags (StrictConfig) are declared directly here.
 type Options struct {
-	sinkconfig.Config
+	ClusterConfig
 
-	DiscoveryDeadline          time.Duration       `desc:"Overall deadline for discovery to complete"`
-	ExecutionDeadline          time.Duration       `desc:"Overall deadline for sample execution to complete"`
-	TaskGracePeriod            time.Duration       `desc:"Grace period before failing a Running task whose sandbox is missing"`
-	PollProgressInterval       time.Duration       `desc:"Interval between task progress polling attempts (minimum 1s)"`
-	MaxParallelTasks           int                 `desc:"Maximum number of task sandboxes to run concurrently"`
-	MaxParallelKindSandboxes   OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
-	GithubTokenSecret          string              `desc:"Name of Secret in controller namespace containing GitHub token"`
-	GithubAppSecret            string              `desc:"Name of Secret in controller namespace containing GitHub App credentials"`
-	UIBaseURL                  string              `desc:"Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)"`
-	InconclusivePolicy         string              `desc:"Check-run conclusion policy for inconclusive verdicts: neutral (default) or failure"`
-	CommandUsers               []string            `desc:"Comma-separated allow-list of GitHub usernames permitted to execute comment commands without checking GitHub permissions"`
-	RateLimitFloorPercent      int                 `desc:"Minimum percentage of GitHub rate limit quota remaining before REST API calls are suppressed"`
-	SandboxdImage              string              `desc:"Container image used for sandboxd init container"`
-	ComparisonTTL              DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
-	AffinityMode               string              `desc:"Changed-file task affinity mode (order or prune)"`
-	SandboxEgressHosts         []string            `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
-	DefaultModel               string              `desc:"Default model identifier for created Runs"`
-	DefaultCohort              string              `desc:"Default cohort identifier for created Runs"`
-	DefaultBatchSize           int                 `desc:"Default batch size for paired adaptive sampling"`
-	DefaultMaxSamplesPerTask   int                 `desc:"Default maximum samples per task across batches"`
-	DefaultBudgetUSD           OptionalBudgetUSD   `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
-	HeadTopUpInterval          DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
-	HeadTargetCIHalfWidth      float64             `desc:"Target 95% confidence interval half-width for head top-ups"`
-	HeadMaxSamplesPerTask      OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
-	LsRemoteInterval           time.Duration       `desc:"Interval between forge ls-remote polls"`
-	FullReconcileInterval      time.Duration       `desc:"Interval between full forge reconciliations"`
-	GCPProjectParentFolderID   string              `desc:"GCP parent folder ID under which per-task ephemeral projects are created"`
-	GCPProjectBillingAccountID string              `desc:"GCP billing account ID linked to per-task ephemeral projects"`
-	GCPProjectPool             []string            `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks"`
-	GCPProjectTaskRoles        []string            `desc:"Comma-separated project-level IAM roles granted to per-project task service accounts"`
-	ModelCacheMode             string              `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
+	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
+	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
+	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
+	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
+	HeadMaxSamplesPerTask    options.OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
+
+	GithubTokenSecret     string   `desc:"Name of Secret in controller namespace containing GitHub token"`
+	GithubAppSecret       string   `desc:"Name of Secret in controller namespace containing GitHub App credentials"`
+	UIBaseURL             string   `desc:"Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)"`
+	InconclusivePolicy    string   `desc:"Check-run conclusion policy for inconclusive verdicts: neutral (default) or failure"`
+	CommandUsers          []string `desc:"Comma-separated allow-list of GitHub usernames permitted to execute comment commands without checking GitHub permissions"`
+	RateLimitFloorPercent int      `desc:"Minimum percentage of GitHub rate limit quota remaining before REST API calls are suppressed"`
+	DefaultModel          string   `desc:"Default model identifier for created Runs"`
 
 	ServicePortalControllerAddress    string   `desc:"Address of the Service Portal Controller (host:port)"`
 	ServicePortalControllerCAFile     string   `desc:"Path to CA certificate file for verifying Service Portal Controller TLS certificate"`
@@ -507,61 +386,37 @@ type Options struct {
 
 var _ options.Defaulter = (*Options)(nil)
 
-// InitDefaults populates built-in defaults for all controller options, including embedded
-// sinkconfig.Config and ServicePortalOptions defaults.
+// InitDefaults populates built-in defaults for all controller options by initializing the
+// embedded ClusterConfig and projecting nested struct defaults onto flat option bindings.
 func (controllerOptions *Options) InitDefaults() {
-	controllerOptions.Config.InitDefaults()
+	controllerOptions.ClusterConfig.InitDefaults()
 
-	var defaultGitHub GitHubConfig
-	defaultGitHub.InitDefaults()
+	controllerOptions.MaxParallelKindSandboxes = options.OptionalPositiveInt{}
+	controllerOptions.ComparisonTTL = options.DisableableDuration{}
+	controllerOptions.DefaultBudgetUSD = options.OptionalBudgetUSD{}
+	controllerOptions.HeadTopUpInterval = options.DisableableDuration{}
+	controllerOptions.HeadMaxSamplesPerTask = options.OptionalPositiveInt{}
 
-	var defaultServicePortal ServicePortalOptions
-	defaultServicePortal.InitDefaults()
+	controllerOptions.GithubTokenSecret = controllerOptions.GitHub.TokenSecret
+	controllerOptions.GithubAppSecret = controllerOptions.GitHub.AppSecret
+	controllerOptions.UIBaseURL = controllerOptions.GitHub.UIBaseURL
+	controllerOptions.InconclusivePolicy = controllerOptions.GitHub.InconclusivePolicy
+	controllerOptions.CommandUsers = cloneStringSlice(controllerOptions.GitHub.CommandUsers)
+	controllerOptions.RateLimitFloorPercent = controllerOptions.GitHub.RateLimitFloorPercent
+	controllerOptions.DefaultModel = controllerOptions.Model.DefaultModel
 
-	controllerOptions.DiscoveryDeadline = DefaultDiscoveryDeadline
-	controllerOptions.ExecutionDeadline = DefaultExecutionDeadline
-	controllerOptions.TaskGracePeriod = DefaultTaskGracePeriod
-	controllerOptions.PollProgressInterval = DefaultPollProgressInterval
-	controllerOptions.MaxParallelTasks = DefaultMaxParallelTasks
-	controllerOptions.MaxParallelKindSandboxes = OptionalPositiveInt{}
-	controllerOptions.GithubTokenSecret = defaultGitHub.TokenSecret
-	controllerOptions.GithubAppSecret = defaultGitHub.AppSecret
-	controllerOptions.UIBaseURL = defaultGitHub.UIBaseURL
-	controllerOptions.InconclusivePolicy = defaultGitHub.InconclusivePolicy
-	controllerOptions.CommandUsers = nil
-	controllerOptions.RateLimitFloorPercent = defaultGitHub.RateLimitFloorPercent
-	controllerOptions.SandboxdImage = discovery.SandboxdImage
-	controllerOptions.ComparisonTTL = DisableableDuration{Value: 0}
-	controllerOptions.AffinityMode = configkeys.AffinityModeOrder
-	controllerOptions.SandboxEgressHosts = discovery.CloneSandboxEgressHosts(discovery.DefaultSandboxEgressHosts)
-	controllerOptions.DefaultModel = ""
-	controllerOptions.DefaultCohort = DefaultCohort
-	controllerOptions.DefaultBatchSize = DefaultBatchSize
-	controllerOptions.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
-	controllerOptions.DefaultBudgetUSD = OptionalBudgetUSD{}
-	controllerOptions.HeadTopUpInterval = DisableableDuration{Value: 0}
-	controllerOptions.HeadTargetCIHalfWidth = DefaultHeadTargetCIHalfWidth
-	controllerOptions.HeadMaxSamplesPerTask = OptionalPositiveInt{}
-	controllerOptions.LsRemoteInterval = syncer.DefaultLsRemoteInterval
-	controllerOptions.FullReconcileInterval = syncer.DefaultFullReconcileInterval
-	controllerOptions.GCPProjectParentFolderID = ""
-	controllerOptions.GCPProjectBillingAccountID = ""
-	controllerOptions.GCPProjectPool = nil
-	controllerOptions.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
-	controllerOptions.ModelCacheMode = string(modelcache.ModeOff)
-
-	controllerOptions.ServicePortalControllerAddress = defaultServicePortal.ControllerAddress
-	controllerOptions.ServicePortalControllerCAFile = defaultServicePortal.CAFile
-	controllerOptions.ServicePortalTokenFile = defaultServicePortal.TokenFile
-	controllerOptions.ServicePortalAllowedHosts = defaultServicePortal.AllowedHosts
-	controllerOptions.ServicePortalAllowedHTTPHosts = defaultServicePortal.AllowedHTTPHosts
-	controllerOptions.ServicePortalModelBaseURL = defaultServicePortal.ModelBaseURL
-	controllerOptions.ServicePortalModelCacheBackendURL = defaultServicePortal.ModelCacheBackendURL
-	controllerOptions.GoproxyServicePortalEnabled = defaultServicePortal.GoProxyServicePortalEnabled
-	controllerOptions.RegistryServicePortalEnabled = defaultServicePortal.RegistryServicePortalEnabled
-	controllerOptions.HTTPCacheServicePortalEnabled = defaultServicePortal.HTTPCacheServicePortalEnabled
-	controllerOptions.OCICacheServicePortalEnabled = defaultServicePortal.OCICacheServicePortalEnabled
-	controllerOptions.ServicePortalsNamespace = defaultServicePortal.ServicePortalsNamespace
+	controllerOptions.ServicePortalControllerAddress = controllerOptions.ServicePortal.ControllerAddress
+	controllerOptions.ServicePortalControllerCAFile = controllerOptions.ServicePortal.CAFile
+	controllerOptions.ServicePortalTokenFile = controllerOptions.ServicePortal.TokenFile
+	controllerOptions.ServicePortalAllowedHosts = cloneStringSlice(controllerOptions.ServicePortal.AllowedHosts)
+	controllerOptions.ServicePortalAllowedHTTPHosts = cloneStringSlice(controllerOptions.ServicePortal.AllowedHTTPHosts)
+	controllerOptions.ServicePortalModelBaseURL = controllerOptions.ServicePortal.ModelBaseURL
+	controllerOptions.ServicePortalModelCacheBackendURL = controllerOptions.ServicePortal.ModelCacheBackendURL
+	controllerOptions.GoproxyServicePortalEnabled = controllerOptions.ServicePortal.GoProxyServicePortalEnabled
+	controllerOptions.RegistryServicePortalEnabled = controllerOptions.ServicePortal.RegistryServicePortalEnabled
+	controllerOptions.HTTPCacheServicePortalEnabled = controllerOptions.ServicePortal.HTTPCacheServicePortalEnabled
+	controllerOptions.OCICacheServicePortalEnabled = controllerOptions.ServicePortal.OCICacheServicePortalEnabled
+	controllerOptions.ServicePortalsNamespace = controllerOptions.ServicePortal.ServicePortalsNamespace
 
 	controllerOptions.StrictConfig = false
 }
@@ -598,11 +453,11 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.ServicePortalModelCacheBackendURL = normalizeServicePortalString(controllerOptions.ServicePortalModelCacheBackendURL)
 	controllerOptions.ServicePortalsNamespace = normalizeRequiredString(controllerOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
 
-	parsedModelCacheMode, err := modelcache.ParseMode(controllerOptions.ModelCacheMode)
+	parsedModelCacheMode, err := modelcache.ParseMode(string(controllerOptions.ModelCacheMode))
 	if err != nil {
 		return fmt.Errorf("invalid %s: %w", ConfigMapKeyModelCacheMode, err)
 	}
-	controllerOptions.ModelCacheMode = string(parsedModelCacheMode)
+	controllerOptions.ModelCacheMode = parsedModelCacheMode
 
 	if controllerOptions.ArtifactBucket != "" {
 		if err := gcs.ValidateBucket(controllerOptions.ArtifactBucket); err != nil {
@@ -702,63 +557,36 @@ func (controllerOptions Options) servicePortalOptions() ServicePortalOptions {
 
 // ToClusterConfig converts normalized and validated Options into a runtime ClusterConfig.
 func (controllerOptions Options) ToClusterConfig() ClusterConfig {
-	modelConfig := DefaultModelConfig()
-	modelConfig.DefaultModel = controllerOptions.DefaultModel
+	cfg := controllerOptions.ClusterConfig
+	cfg.SandboxEgressHosts = cloneStringSlice(cfg.SandboxEgressHosts)
+	cfg.GCPProjectPool = cloneStringSlice(cfg.GCPProjectPool)
+	cfg.GCPProjectTaskRoles = cloneStringSlice(cfg.GCPProjectTaskRoles)
+	cfg.Repositories = nil
 
-	headMaxSamplesPerTask := controllerOptions.DefaultMaxSamplesPerTask
-	if controllerOptions.HeadMaxSamplesPerTask.Value != nil {
-		headMaxSamplesPerTask = *controllerOptions.HeadMaxSamplesPerTask.Value
-	}
-
-	var defaultBudgetUSD *float64
-	if controllerOptions.DefaultBudgetUSD.Value != nil {
-		copiedBudget := *controllerOptions.DefaultBudgetUSD.Value
-		defaultBudgetUSD = &copiedBudget
-	}
-
-	maxParallelKindSandboxes := 0
+	cfg.MaxParallelKindSandboxes = 0
 	if controllerOptions.MaxParallelKindSandboxes.Value != nil {
-		maxParallelKindSandboxes = *controllerOptions.MaxParallelKindSandboxes.Value
+		cfg.MaxParallelKindSandboxes = *controllerOptions.MaxParallelKindSandboxes.Value
+	}
+	cfg.ComparisonTTL = controllerOptions.ComparisonTTL.Value
+	cfg.DefaultBudgetUSD = controllerOptions.DefaultBudgetUSD.Clone()
+	cfg.HeadTopUpInterval = controllerOptions.HeadTopUpInterval.Value
+	cfg.HeadMaxSamplesPerTask = cfg.DefaultMaxSamplesPerTask
+	if controllerOptions.HeadMaxSamplesPerTask.Value != nil {
+		cfg.HeadMaxSamplesPerTask = *controllerOptions.HeadMaxSamplesPerTask.Value
 	}
 
-	return ClusterConfig{
-		Config:            controllerOptions.Config,
-		DiscoveryDeadline: controllerOptions.DiscoveryDeadline,
-		ExecutionDeadline: controllerOptions.ExecutionDeadline,
-		GitHub: GitHubConfig{
-			TokenSecret:           controllerOptions.GithubTokenSecret,
-			AppSecret:             controllerOptions.GithubAppSecret,
-			InconclusivePolicy:    controllerOptions.InconclusivePolicy,
-			UIBaseURL:             controllerOptions.UIBaseURL,
-			CommandUsers:          cloneStringSlice(controllerOptions.CommandUsers),
-			RateLimitFloorPercent: controllerOptions.RateLimitFloorPercent,
-		},
-		MaxParallelTasks:           controllerOptions.MaxParallelTasks,
-		MaxParallelKindSandboxes:   maxParallelKindSandboxes,
-		Model:                      modelConfig,
-		PollProgressInterval:       controllerOptions.PollProgressInterval,
-		SandboxdImage:              controllerOptions.SandboxdImage,
-		TaskGracePeriod:            controllerOptions.TaskGracePeriod,
-		ComparisonTTL:              controllerOptions.ComparisonTTL.Value,
-		AffinityMode:               controllerOptions.AffinityMode,
-		SandboxEgressHosts:         cloneStringSlice(controllerOptions.SandboxEgressHosts),
-		Repositories:               nil,
-		DefaultCohort:              controllerOptions.DefaultCohort,
-		DefaultBatchSize:           controllerOptions.DefaultBatchSize,
-		DefaultMaxSamplesPerTask:   controllerOptions.DefaultMaxSamplesPerTask,
-		DefaultBudgetUSD:           defaultBudgetUSD,
-		HeadTopUpInterval:          controllerOptions.HeadTopUpInterval.Value,
-		HeadTargetCIHalfWidth:      controllerOptions.HeadTargetCIHalfWidth,
-		HeadMaxSamplesPerTask:      headMaxSamplesPerTask,
-		LsRemoteInterval:           controllerOptions.LsRemoteInterval,
-		FullReconcileInterval:      controllerOptions.FullReconcileInterval,
-		GCPProjectParentFolderID:   controllerOptions.GCPProjectParentFolderID,
-		GCPProjectBillingAccountID: controllerOptions.GCPProjectBillingAccountID,
-		GCPProjectPool:             cloneStringSlice(controllerOptions.GCPProjectPool),
-		GCPProjectTaskRoles:        cloneStringSlice(controllerOptions.GCPProjectTaskRoles),
-		ModelCacheMode:             modelcache.Mode(controllerOptions.ModelCacheMode),
-		ServicePortal:              controllerOptions.servicePortalOptions(),
+	cfg.Model = DefaultModelConfig()
+	cfg.Model.DefaultModel = controllerOptions.DefaultModel
+	cfg.GitHub = GitHubConfig{
+		TokenSecret:           controllerOptions.GithubTokenSecret,
+		AppSecret:             controllerOptions.GithubAppSecret,
+		InconclusivePolicy:    controllerOptions.InconclusivePolicy,
+		UIBaseURL:             controllerOptions.UIBaseURL,
+		CommandUsers:          cloneStringSlice(controllerOptions.CommandUsers),
+		RateLimitFloorPercent: controllerOptions.RateLimitFloorPercent,
 	}
+	cfg.ServicePortal = controllerOptions.servicePortalOptions()
+	return cfg
 }
 
 // BindFlags initializes built-in defaults on target and registers all controller CLI flags

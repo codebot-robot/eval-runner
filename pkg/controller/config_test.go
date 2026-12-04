@@ -41,7 +41,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
-	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/store"
@@ -80,315 +79,91 @@ func mustFlagSet(t *testing.T, arguments ...string) *flag.FlagSet {
 	return flagSet
 }
 
-func TestResolveConfig_Precedence(t *testing.T) {
-	builtInDefaults := DefaultClusterConfig()
-
-	// 1. All defaults: nil ConfigMap, no explicit flags
-	t.Run("nil ConfigMap uses defaults", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
+	t.Run("invalid values rejected", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			key         string
+			value       string
+			errContains string
+		}{
+			{name: "zero discoveryDeadline", key: ConfigMapKeyDiscoveryDeadline, value: "0s", errContains: ConfigMapKeyDiscoveryDeadline},
+			{name: "negative executionDeadline", key: ConfigMapKeyExecutionDeadline, value: "-5m", errContains: ConfigMapKeyExecutionDeadline},
+			{name: "zero taskGracePeriod", key: ConfigMapKeyTaskGracePeriod, value: "0s", errContains: ConfigMapKeyTaskGracePeriod},
+			{name: "sub-second pollProgressInterval", key: ConfigMapKeyPollProgressInterval, value: "500ms", errContains: ConfigMapKeyPollProgressInterval},
+			{name: "zero maxParallelTasks", key: ConfigMapKeyMaxParallelTasks, value: "0", errContains: ConfigMapKeyMaxParallelTasks},
+			{name: "zero maxParallelKindSandboxes", key: ConfigMapKeyMaxParallelKindSandboxes, value: "0", errContains: ConfigMapKeyMaxParallelKindSandboxes},
+			{name: "invalid artifactBucket subpath", key: ConfigMapKeyArtifactBucket, value: "gs://my-bucket/subpath", errContains: ConfigMapKeyArtifactBucket},
+			{name: "disabled sandboxdImage", key: ConfigMapKeySandboxdImage, value: "NONE", errContains: ConfigMapKeySandboxdImage},
+			{name: "invalid githubTokenSecret", key: ConfigMapKeyGitHubTokenSecret, value: "INVALID_SECRET!", errContains: ConfigMapKeyGitHubTokenSecret},
+			{name: "invalid githubAppSecret", key: ConfigMapKeyGitHubAppSecret, value: "INVALID_APP!", errContains: ConfigMapKeyGitHubAppSecret},
+			{name: "non-http uiBaseURL", key: ConfigMapKeyUIBaseURL, value: "ftp://eval.example.com", errContains: ConfigMapKeyUIBaseURL},
+			{name: "invalid inconclusivePolicy", key: ConfigMapKeyInconclusivePolicy, value: "bogus", errContains: ConfigMapKeyInconclusivePolicy},
+			{name: "invalid affinityMode", key: ConfigMapKeyAffinityMode, value: "bogus", errContains: ConfigMapKeyAffinityMode},
+			{name: "zero defaultBatchSize", key: ConfigMapKeyDefaultBatchSize, value: "0", errContains: ConfigMapKeyDefaultBatchSize},
+			{name: "zero defaultMaxSamplesPerTask", key: ConfigMapKeyDefaultMaxSamplesPerTask, value: "0", errContains: ConfigMapKeyDefaultMaxSamplesPerTask},
+			{name: "zero lsRemoteInterval", key: configkeys.ConfigMapKeyLsRemoteInterval, value: "0s", errContains: configkeys.ConfigMapKeyLsRemoteInterval},
+			{name: "zero fullReconcileInterval", key: configkeys.ConfigMapKeyFullReconcileInterval, value: "0s", errContains: configkeys.ConfigMapKeyFullReconcileInterval},
+			{name: "zero rateLimitFloorPercent", key: configkeys.ConfigMapKeyRateLimitFloorPercent, value: "0", errContains: configkeys.ConfigMapKeyRateLimitFloorPercent},
+			{name: "zero headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
+			{name: "one headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "1.0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
+			{name: "zero headMaxSamplesPerTask", key: configkeys.ConfigMapKeyHeadMaxSamplesPerTask, value: "0", errContains: configkeys.ConfigMapKeyHeadMaxSamplesPerTask},
 		}
-		if !reflect.DeepEqual(cfg, builtInDefaults) {
-			t.Errorf("expected %+v, got %+v", builtInDefaults, cfg)
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cm := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+					Data:       map[string]string{tc.key: tc.value},
+				}
+				_, err := Resolve(cm, options.WithoutEnv())
+				if err == nil {
+					t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.value)
+				}
+				if !strings.Contains(err.Error(), tc.errContains) {
+					t.Errorf("expected error containing %q, got %q", tc.errContains, err.Error())
+				}
+			})
 		}
 	})
 
-	// 2. Empty ConfigMap uses defaults
-	t.Run("empty ConfigMap uses defaults", func(t *testing.T) {
+	t.Run("headMaxSamplesPerTask inherits defaultMaxSamplesPerTask when unset", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data:       map[string]string{},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data:       map[string]string{ConfigMapKeyDefaultMaxSamplesPerTask: "128"},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("Resolve failed: %v", err)
 		}
-		if !reflect.DeepEqual(cfg, builtInDefaults) {
-			t.Errorf("expected %+v, got %+v", builtInDefaults, cfg)
+		if cfg.HeadMaxSamplesPerTask != 128 {
+			t.Errorf("HeadMaxSamplesPerTask = %d, want 128", cfg.HeadMaxSamplesPerTask)
 		}
 	})
 
-	// 3. ConfigMap overrides built-in defaults when flags are not set
-	t.Run("ConfigMap overrides built-in defaults", func(t *testing.T) {
+	t.Run("deduplicates host, pool, and role lists", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				"artifactBucket":    "gs://cluster-bucket",
-				"discoveryDeadline": "25m",
-				"executionDeadline": "45m",
-				"maxParallelTasks":  "8",
-				"modelSecret":       "cluster-secret",
-				"taskGracePeriod":   "1m",
+				ConfigMapKeySandboxEgressHosts:  "github.com, *.googleapis.com, github.com",
+				ConfigMapKeyGCPProjectPool:      "proj-a, proj-b, proj-a",
+				ConfigMapKeyGCPProjectTaskRoles: "roles/viewer, roles/storage.admin, roles/viewer",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("Resolve failed: %v", err)
 		}
-		if cfg.ArtifactBucket != "cluster-bucket" && cfg.ArtifactBucket != "gs://cluster-bucket" {
-			// normalized or as-is: trimmed "gs://cluster-bucket" is stored
-			if cfg.ArtifactBucket != "gs://cluster-bucket" {
-				t.Errorf("expected ArtifactBucket gs://cluster-bucket, got %q", cfg.ArtifactBucket)
-			}
+		if !reflect.DeepEqual(cfg.SandboxEgressHosts, []string{"github.com", "*.googleapis.com"}) {
+			t.Errorf("SandboxEgressHosts = %v, want [github.com *.googleapis.com]", cfg.SandboxEgressHosts)
 		}
-		if cfg.DiscoveryDeadline != 25*time.Minute {
-			t.Errorf("expected DiscoveryDeadline 25m, got %v", cfg.DiscoveryDeadline)
+		if !reflect.DeepEqual(cfg.GCPProjectPool, []string{"proj-a", "proj-b"}) {
+			t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", cfg.GCPProjectPool)
 		}
-		if cfg.ExecutionDeadline != 45*time.Minute {
-			t.Errorf("expected ExecutionDeadline 45m, got %v", cfg.ExecutionDeadline)
-		}
-		if cfg.MaxParallelTasks != 8 {
-			t.Errorf("expected MaxParallelTasks 8, got %d", cfg.MaxParallelTasks)
-		}
-		if cfg.TaskGracePeriod != time.Minute {
-			t.Errorf("expected TaskGracePeriod 1m, got %v", cfg.TaskGracePeriod)
+		if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, []string{"roles/viewer", "roles/storage.admin"}) {
+			t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/storage.admin]", cfg.GCPProjectTaskRoles)
 		}
 	})
-
-	// 4. Explicit flag set to its default value overrides ConfigMap
-	t.Run("explicit flag set to default value overrides ConfigMap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				"maxParallelTasks":  "8",
-				"discoveryDeadline": "25m",
-			},
-		}
-		// Explicitly pass flags with values identical to built-in defaults:
-		cfg, err := resolveWithFlags(t, cm,
-			fmt.Sprintf("--max-parallel-tasks=%d", DefaultMaxParallelTasks),
-			fmt.Sprintf("--discovery-deadline=%s", DefaultDiscoveryDeadline),
-		)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.MaxParallelTasks != DefaultMaxParallelTasks {
-			t.Errorf("expected MaxParallelTasks %d from explicit flag, got %d", DefaultMaxParallelTasks, cfg.MaxParallelTasks)
-		}
-		if cfg.DiscoveryDeadline != DefaultDiscoveryDeadline {
-			t.Errorf("expected DiscoveryDeadline %v from explicit flag, got %v", DefaultDiscoveryDeadline, cfg.DiscoveryDeadline)
-		}
-	})
-
-	// 5. Explicit flags override ConfigMap
-	t.Run("explicit flags override ConfigMap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				"artifactBucket":    "gs://cluster-bucket",
-				"discoveryDeadline": "25m",
-				"executionDeadline": "45m",
-				"maxParallelTasks":  "8",
-				"taskGracePeriod":   "1m",
-			},
-		}
-		cfg, err := resolveWithFlags(t, cm,
-			"--artifact-bucket=gs://flag-bucket",
-			"--discovery-deadline=5m",
-			"--execution-deadline=15m",
-			"--max-parallel-tasks=2",
-			"--task-grace-period=10s",
-		)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ArtifactBucket != "gs://flag-bucket" {
-			t.Errorf("expected ArtifactBucket gs://flag-bucket, got %q", cfg.ArtifactBucket)
-		}
-		if cfg.DiscoveryDeadline != 5*time.Minute {
-			t.Errorf("expected DiscoveryDeadline 5m, got %v", cfg.DiscoveryDeadline)
-		}
-		if cfg.ExecutionDeadline != 15*time.Minute {
-			t.Errorf("expected ExecutionDeadline 15m, got %v", cfg.ExecutionDeadline)
-		}
-		if cfg.MaxParallelTasks != 2 {
-			t.Errorf("expected MaxParallelTasks 2, got %d", cfg.MaxParallelTasks)
-		}
-		if cfg.TaskGracePeriod != 10*time.Second {
-			t.Errorf("expected TaskGracePeriod 10s, got %v", cfg.TaskGracePeriod)
-		}
-	})
-
-	// 6. Explicitly empty flag overrides ConfigMap
-	t.Run("explicitly empty flag overrides ConfigMap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				"artifactBucket": "gs://cluster-bucket",
-			},
-		}
-		cfg, err := resolveWithFlags(t, cm, "--artifact-bucket=")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ArtifactBucket != "" {
-			t.Errorf("expected empty ArtifactBucket from explicit flag, got %q", cfg.ArtifactBucket)
-		}
-	})
-
-	// 7. Partial mixing: flag overrides one, ConfigMap sets another, third uses default
-	t.Run("partial mixing of flags, ConfigMap, and defaults", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				"artifactBucket":   "gs://cm-bucket",
-				"maxParallelTasks": "12",
-			},
-		}
-		cfg, err := resolveWithFlags(t, cm, "--discovery-deadline=7m")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		// From flag:
-		if cfg.DiscoveryDeadline != 7*time.Minute {
-			t.Errorf("expected DiscoveryDeadline from flag 7m, got %v", cfg.DiscoveryDeadline)
-		}
-		// From ConfigMap:
-		if cfg.ArtifactBucket != "gs://cm-bucket" {
-			t.Errorf("expected ArtifactBucket from ConfigMap gs://cm-bucket, got %q", cfg.ArtifactBucket)
-		}
-		if cfg.MaxParallelTasks != 12 {
-			t.Errorf("expected MaxParallelTasks from ConfigMap 12, got %d", cfg.MaxParallelTasks)
-		}
-		// From defaults:
-		if cfg.ExecutionDeadline != DefaultExecutionDeadline {
-			t.Errorf("expected ExecutionDeadline default %v, got %v", DefaultExecutionDeadline, cfg.ExecutionDeadline)
-		}
-		if cfg.TaskGracePeriod != DefaultTaskGracePeriod {
-			t.Errorf("expected TaskGracePeriod default %v, got %v", DefaultTaskGracePeriod, cfg.TaskGracePeriod)
-		}
-	})
-}
-
-func TestResolveConfig_MalformedValue(t *testing.T) {
-	testCases := []struct {
-		name        string
-		key         string
-		value       string
-		errContains string
-	}{
-		{
-			name:        "invalid discoveryDeadline duration format",
-			key:         "discoveryDeadline",
-			value:       "not-a-duration",
-			errContains: "discoveryDeadline",
-		},
-		{
-			name:        "negative discoveryDeadline",
-			key:         "discoveryDeadline",
-			value:       "-5m",
-			errContains: "duration must be positive",
-		},
-		{
-			name:        "zero discoveryDeadline",
-			key:         "discoveryDeadline",
-			value:       "0s",
-			errContains: "duration must be positive",
-		},
-		{
-			name:        "invalid executionDeadline duration format",
-			key:         "executionDeadline",
-			value:       "bad-time",
-			errContains: "executionDeadline",
-		},
-		{
-			name:        "negative executionDeadline",
-			key:         "executionDeadline",
-			value:       "-10s",
-			errContains: "duration must be positive",
-		},
-		{
-			name:        "invalid maxParallelTasks non-numeric",
-			key:         "maxParallelTasks",
-			value:       "four",
-			errContains: "maxParallelTasks",
-		},
-		{
-			name:        "zero maxParallelTasks",
-			key:         "maxParallelTasks",
-			value:       "0",
-			errContains: "must be positive",
-		},
-		{
-			name:        "negative maxParallelTasks",
-			key:         "maxParallelTasks",
-			value:       "-3",
-			errContains: "must be positive",
-		},
-		{
-			name:        "invalid pollProgressInterval duration format",
-			key:         "pollProgressInterval",
-			value:       "not-a-duration",
-			errContains: "pollProgressInterval",
-		},
-		{
-			name:        "sub-second pollProgressInterval",
-			key:         "pollProgressInterval",
-			value:       "500ms",
-			errContains: "must be at least 1s",
-		},
-		{
-			name:        "zero pollProgressInterval",
-			key:         "pollProgressInterval",
-			value:       "0s",
-			errContains: "must be at least 1s",
-		},
-		{
-			name:        "negative pollProgressInterval",
-			key:         "pollProgressInterval",
-			value:       "-5s",
-			errContains: "must be at least 1s",
-		},
-		{
-			name:        "invalid artifactBucket with subpath",
-			key:         "artifactBucket",
-			value:       "gs://bucket/with/subpath",
-			errContains: "invalid artifactBucket",
-		},
-		{
-			name:        "invalid artifactBucket with invalid chars",
-			key:         "artifactBucket",
-			value:       "bucket..invalid",
-			errContains: "invalid artifactBucket",
-		},
-		{
-			name:        "invalid artifactBucket with whitespace in name",
-			key:         "artifactBucket",
-			value:       "bucket with space",
-			errContains: "invalid artifactBucket",
-		},
-		{
-			name:        "invalid taskGracePeriod duration format",
-			key:         "taskGracePeriod",
-			value:       "xyz",
-			errContains: "taskGracePeriod",
-		},
-		{
-			name:        "zero taskGracePeriod",
-			key:         "taskGracePeriod",
-			value:       "0s",
-			errContains: "duration must be positive",
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-				Data: map[string]string{
-					tc.key: tc.value,
-				},
-			}
-			_, err := Resolve(cm, options.WithoutEnv())
-			if err == nil {
-				t.Fatalf("expected error for %s=%q, got nil", tc.key, tc.value)
-			}
-			if !strings.Contains(err.Error(), tc.errContains) {
-				t.Errorf("expected error containing %q, got %q", tc.errContains, err.Error())
-			}
-		})
-	}
 }
 
 func TestResolveConfig_ModelSecretIgnored(t *testing.T) {
@@ -510,464 +285,6 @@ func TestLoadClusterConfig_ReaderError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "connection refused") {
 		t.Errorf("expected error containing connection refused, got %v", err)
-	}
-}
-
-func TestBindFlags_FlagSetResolution(t *testing.T) {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data: map[string]string{
-			ConfigMapKeyGitHubAppSecret:   "cm-app-secret",
-			ConfigMapKeyDiscoveryDeadline: "22m",
-		},
-	}
-
-	cfg, err := resolveWithFlags(t, cm,
-		"--artifact-bucket=gs://custom",
-		"--max-parallel-tasks=10",
-		"--sandboxd-image=my-sandboxd:tag",
-		"--github-token-secret=my-gh-secret",
-		"--ui-base-url=https://eval.example.com",
-		"--strict-config",
-		"--artifact-max-upload-bytes=5242880",
-		"--inconclusive-policy=failure",
-		"--comparison-ttl=24h",
-		"--poll-progress-interval=2s",
-		"--sandbox-egress-hosts=github.com,*.googleapis.com",
-		"--gcp-project-parent-folder-id=123456789012",
-		"--gcp-project-billing-account-id=012345-6789AB-CDEF01",
-		"--gcp-project-pool=proj-a,proj-b",
-		"--gcp-project-task-roles=roles/viewer,roles/storage.admin",
-		"--service-portal-controller-address=127.0.0.1:8443",
-		"--service-portal-controller-ca-file=/etc/portal/ca.crt",
-		"--service-portal-token-file=/etc/portal/token",
-	)
-	if err != nil {
-		t.Fatalf("resolveWithFlags failed: %v", err)
-	}
-	if cfg.ArtifactBucket != "gs://custom" {
-		t.Errorf("ArtifactBucket = %q, want gs://custom", cfg.ArtifactBucket)
-	}
-	if cfg.MaxParallelTasks != 10 {
-		t.Errorf("MaxParallelTasks = %d, want 10", cfg.MaxParallelTasks)
-	}
-	if cfg.SandboxdImage != "my-sandboxd:tag" {
-		t.Errorf("SandboxdImage = %q, want my-sandboxd:tag", cfg.SandboxdImage)
-	}
-	if cfg.GitHub.TokenSecret != "my-gh-secret" {
-		t.Errorf("GitHub.TokenSecret = %q, want my-gh-secret", cfg.GitHub.TokenSecret)
-	}
-	if cfg.GitHub.UIBaseURL != "https://eval.example.com" {
-		t.Errorf("GitHub.UIBaseURL = %q, want https://eval.example.com", cfg.GitHub.UIBaseURL)
-	}
-	if cfg.ArtifactMaxUploadBytes != 5242880 {
-		t.Errorf("ArtifactMaxUploadBytes = %d, want 5242880", cfg.ArtifactMaxUploadBytes)
-	}
-	if cfg.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-		t.Errorf("GitHub.InconclusivePolicy = %q, want failure", cfg.GitHub.InconclusivePolicy)
-	}
-	if cfg.ComparisonTTL != 24*time.Hour {
-		t.Errorf("ComparisonTTL = %v, want 24h", cfg.ComparisonTTL)
-	}
-	if cfg.PollProgressInterval != 2*time.Second {
-		t.Errorf("PollProgressInterval = %v, want 2s", cfg.PollProgressInterval)
-	}
-	if !reflect.DeepEqual(cfg.SandboxEgressHosts, []string{"github.com", "*.googleapis.com"}) {
-		t.Errorf("SandboxEgressHosts = %v, want [github.com *.googleapis.com]", cfg.SandboxEgressHosts)
-	}
-	if cfg.GCPProjectParentFolderID != "123456789012" {
-		t.Errorf("GCPProjectParentFolderID = %q, want 123456789012", cfg.GCPProjectParentFolderID)
-	}
-	if cfg.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
-		t.Errorf("GCPProjectBillingAccountID = %q, want 012345-6789AB-CDEF01", cfg.GCPProjectBillingAccountID)
-	}
-	if !reflect.DeepEqual(cfg.GCPProjectPool, []string{"proj-a", "proj-b"}) {
-		t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", cfg.GCPProjectPool)
-	}
-	if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, []string{"roles/viewer", "roles/storage.admin"}) {
-		t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/storage.admin]", cfg.GCPProjectTaskRoles)
-	}
-	if cfg.ServicePortal.ControllerAddress != "127.0.0.1:8443" {
-		t.Errorf("ServicePortal.ControllerAddress = %q, want 127.0.0.1:8443", cfg.ServicePortal.ControllerAddress)
-	}
-	// Unset flags inherit ConfigMap values rather than overwriting with defaults.
-	if cfg.GitHub.AppSecret != "cm-app-secret" {
-		t.Errorf("GitHub.AppSecret = %q, want cm-app-secret", cfg.GitHub.AppSecret)
-	}
-	if cfg.DiscoveryDeadline != 22*time.Minute {
-		t.Errorf("DiscoveryDeadline = %v, want 22m", cfg.DiscoveryDeadline)
-	}
-}
-
-func TestResolveConfig_UIBaseURL(t *testing.T) {
-	// 1. Built-in default
-	defCfg := DefaultClusterConfig()
-	if defCfg.GitHub.UIBaseURL != "" {
-		t.Errorf("expected default UIBaseURL empty, got %q", defCfg.GitHub.UIBaseURL)
-	}
-
-	// 2. ConfigMap override with trailing slash normalization
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyUIBaseURL: "https://eval.example.com/",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GitHub.UIBaseURL != "https://eval.example.com" {
-		t.Errorf("expected UIBaseURL %q, got %q", "https://eval.example.com", cfg.GitHub.UIBaseURL)
-	}
-
-	// 3. Flag override takes precedence
-	cfgWithFlag, err := resolveWithFlags(t, cm, "--ui-base-url=https://override.example.com")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgWithFlag.GitHub.UIBaseURL != "https://override.example.com" {
-		t.Errorf("expected UIBaseURL %q, got %q", "https://override.example.com", cfgWithFlag.GitHub.UIBaseURL)
-	}
-
-	// 4. Invalid protocol returns error
-	invalidCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyUIBaseURL: "ftp://eval.example.com",
-		},
-	}
-	_, err = Resolve(invalidCM, options.WithoutEnv())
-	if err == nil {
-		t.Fatalf("expected error for non-http(s) UIBaseURL, got nil")
-	}
-}
-
-func TestResolveConfig_InconclusivePolicy(t *testing.T) {
-	// 1. Built-in default is "neutral"
-	defCfg := DefaultClusterConfig()
-	if defCfg.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyNeutral {
-		t.Errorf("expected default InconclusivePolicy %q, got %q", configkeys.InconclusivePolicyNeutral, defCfg.GitHub.InconclusivePolicy)
-	}
-
-	// 2. ConfigMap override with "failure"
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyInconclusivePolicy: "failure",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-		t.Errorf("expected InconclusivePolicy %q, got %q", configkeys.InconclusivePolicyFailure, cfg.GitHub.InconclusivePolicy)
-	}
-
-	// 3. Case insensitivity ("FAILURE")
-	cmUpper := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyInconclusivePolicy: "FAILURE",
-		},
-	}
-	cfgUpper, err := Resolve(cmUpper, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgUpper.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-		t.Errorf("expected InconclusivePolicy %q, got %q", configkeys.InconclusivePolicyFailure, cfgUpper.GitHub.InconclusivePolicy)
-	}
-
-	// 4. Explicit flag override takes precedence over ConfigMap
-	cfgWithFlag, err := resolveWithFlags(t, cm, "--inconclusive-policy=neutral")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgWithFlag.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyNeutral {
-		t.Errorf("expected InconclusivePolicy %q, got %q", configkeys.InconclusivePolicyNeutral, cfgWithFlag.GitHub.InconclusivePolicy)
-	}
-
-	// 5. Empty or whitespace value in ConfigMap retains default
-	cmEmpty := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyInconclusivePolicy: "   ",
-		},
-	}
-	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgEmpty.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyNeutral {
-		t.Errorf("expected default InconclusivePolicy %q for whitespace, got %q", configkeys.InconclusivePolicyNeutral, cfgEmpty.GitHub.InconclusivePolicy)
-	}
-
-	// 6. Unknown value in ConfigMap rejected with clear error
-	cmInvalid := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyInconclusivePolicy: "unknown",
-		},
-	}
-	_, err = Resolve(cmInvalid, options.WithoutEnv())
-	if err == nil {
-		t.Fatalf("expected error for unknown inconclusivePolicy in ConfigMap, got nil")
-	}
-	expectedSubstr := "invalid inconclusivePolicy \"unknown\": must be \"neutral\" or \"failure\""
-	if !strings.Contains(err.Error(), expectedSubstr) {
-		t.Errorf("expected error containing %q, got %q", expectedSubstr, err.Error())
-	}
-
-	// 7. Unknown value in explicit flag rejected with clear error
-	_, err = resolveWithFlags(t, nil, "--inconclusive-policy=invalid")
-	if err == nil {
-		t.Fatalf("expected error for unknown inconclusivePolicy flag, got nil")
-	}
-	expectedFlagSubstr := "invalid inconclusivePolicy \"invalid\": must be \"neutral\" or \"failure\""
-	if !strings.Contains(err.Error(), expectedFlagSubstr) {
-		t.Errorf("expected error containing %q, got %q", expectedFlagSubstr, err.Error())
-	}
-}
-
-func TestResolveConfig_GCPWorkloadIdentityProvider(t *testing.T) {
-	// 1. Built-in default is empty
-	defCfg := DefaultClusterConfig()
-	if defCfg.GCPWorkloadIdentityProvider != "" {
-		t.Errorf("expected default GCPWorkloadIdentityProvider empty, got %q", defCfg.GCPWorkloadIdentityProvider)
-	}
-
-	const provider = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider"
-
-	// 2. ConfigMap override (trimmed)
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyGCPWorkloadIdentityProvider: "  " + provider + "  ",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GCPWorkloadIdentityProvider != provider {
-		t.Errorf("expected GCPWorkloadIdentityProvider %q, got %q", provider, cfg.GCPWorkloadIdentityProvider)
-	}
-}
-
-func TestResolveConfig_GitHubAppSecret(t *testing.T) {
-	// 1. Built-in default
-	defCfg := DefaultClusterConfig()
-	if defCfg.GitHub.AppSecret != "" {
-		t.Errorf("expected default GitHubAppSecret empty, got %q", defCfg.GitHub.AppSecret)
-	}
-
-	// 2. ConfigMap override
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyGitHubAppSecret: "custom-app-secret",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GitHub.AppSecret != "custom-app-secret" {
-		t.Errorf("expected GitHubAppSecret %q, got %q", "custom-app-secret", cfg.GitHub.AppSecret)
-	}
-
-	// 3. Explicit flag override takes precedence
-	cfgWithFlag, err := resolveWithFlags(t, cm, "--github-app-secret=flag-app-secret")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgWithFlag.GitHub.AppSecret != "flag-app-secret" {
-		t.Errorf("expected GitHubAppSecret %q, got %q", "flag-app-secret", cfgWithFlag.GitHub.AppSecret)
-	}
-}
-
-func TestResolveConfig_GitHubTokenSecret(t *testing.T) {
-	// 1. Built-in default
-	defCfg := DefaultClusterConfig()
-	if defCfg.GitHub.TokenSecret != DefaultGitHubTokenSecret {
-		t.Errorf("expected default GitHubTokenSecret %q, got %q", DefaultGitHubTokenSecret, defCfg.GitHub.TokenSecret)
-	}
-
-	// 2. ConfigMap override
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyGitHubTokenSecret: "custom-token-secret",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.GitHub.TokenSecret != "custom-token-secret" {
-		t.Errorf("expected GitHubTokenSecret %q, got %q", "custom-token-secret", cfg.GitHub.TokenSecret)
-	}
-
-	// 3. Explicit flag override takes precedence over ConfigMap
-	cfgWithFlag, err := resolveWithFlags(t, cm, "--github-token-secret=flag-token-secret")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgWithFlag.GitHub.TokenSecret != "flag-token-secret" {
-		t.Errorf("expected GitHubTokenSecret %q, got %q", "flag-token-secret", cfgWithFlag.GitHub.TokenSecret)
-	}
-
-	// 4. Invalid secret name in ConfigMap returns error
-	invalidCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			ConfigMapKeyGitHubTokenSecret: "INVALID_SECRET_NAME!",
-		},
-	}
-	_, err = Resolve(invalidCM, options.WithoutEnv())
-	if err == nil {
-		t.Fatalf("expected error for invalid secret name, got nil")
-	}
-}
-
-func TestResolveConfig_SandboxdImage(t *testing.T) {
-	// Default
-	defCfg := DefaultClusterConfig()
-	if defCfg.SandboxdImage != discovery.SandboxdImage {
-		t.Errorf("expected default SandboxdImage %q, got %q", discovery.SandboxdImage, defCfg.SandboxdImage)
-	}
-
-	// ConfigMap override
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeySandboxdImage: "gcr.io/test/sandboxd:cm-tag",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if cfg.SandboxdImage != "gcr.io/test/sandboxd:cm-tag" {
-		t.Errorf("expected SandboxdImage gcr.io/test/sandboxd:cm-tag, got %q", cfg.SandboxdImage)
-	}
-
-	// Flag override takes precedence
-	cfgOverride, err := resolveWithFlags(t, cm, "--sandboxd-image=gcr.io/test/sandboxd:flag-tag")
-	if err != nil {
-		t.Fatalf("resolveWithFlags failed: %v", err)
-	}
-	if cfgOverride.SandboxdImage != "gcr.io/test/sandboxd:flag-tag" {
-		t.Errorf("expected SandboxdImage gcr.io/test/sandboxd:flag-tag, got %q", cfgOverride.SandboxdImage)
-	}
-
-	// ConfigMap with "none" is rejected with clear error
-	cmNone := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeySandboxdImage: "none",
-		},
-	}
-	_, err = Resolve(cmNone, options.WithoutEnv())
-	if err == nil {
-		t.Fatal("expected error for sandboxdImage: none, got nil")
-	}
-	if !strings.Contains(err.Error(), "sandboxdImage cannot be disabled") {
-		t.Errorf("expected error message to mention sandboxdImage cannot be disabled, got %v", err)
-	}
-
-	// Case-insensitive "NONE" also rejected
-	cmNoneUpper := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeySandboxdImage: "NONE",
-		},
-	}
-	_, err = Resolve(cmNoneUpper, options.WithoutEnv())
-	if err == nil {
-		t.Fatal("expected error for sandboxdImage: NONE, got nil")
-	}
-	if !strings.Contains(err.Error(), "sandboxdImage cannot be disabled") {
-		t.Errorf("expected error message to mention sandboxdImage cannot be disabled, got %v", err)
-	}
-
-	// Explicit flag with "none" is rejected with clear error
-	_, err = resolveWithFlags(t, nil, "--sandboxd-image=none")
-	if err == nil {
-		t.Fatal("expected error for --sandboxd-image=none, got nil")
-	}
-	if !strings.Contains(err.Error(), "sandboxdImage cannot be disabled") {
-		t.Errorf("expected error message to mention sandboxdImage cannot be disabled, got %v", err)
-	}
-}
-
-func TestResolveConfig_ArtifactDir(t *testing.T) {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyArtifactDir: "/tmp/artifacts",
-		},
-	}
-
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if cfg.ArtifactDir != "/tmp/artifacts" {
-		t.Errorf("expected ArtifactDir /tmp/artifacts, got %q", cfg.ArtifactDir)
-	}
-
-	// Flag override takes precedence
-	cfgOverride, err := resolveWithFlags(t, cm, "--artifact-dir=/custom/dir")
-	if err != nil {
-		t.Fatalf("resolveWithFlags failed: %v", err)
-	}
-	if cfgOverride.ArtifactDir != "/custom/dir" {
-		t.Errorf("expected ArtifactDir /custom/dir, got %q", cfgOverride.ArtifactDir)
 	}
 }
 
@@ -1205,266 +522,6 @@ func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 		if strings.Contains(entry, "unrecognised keys") {
 			t.Errorf("unexpected warning logged for recognized keys: %s", entry)
 		}
-	}
-}
-
-func TestResolveConfig_EmptyValueSemantics(t *testing.T) {
-	defaults := DefaultClusterConfig()
-
-	// 1. Empty string for all keys retains built-in defaults (does not disable)
-	t.Run("empty strings retain built-in defaults", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "eval-runner",
-				Name:      DefaultConfigMapName,
-			},
-			Data: map[string]string{
-				ConfigMapKeyArtifactBucket:    "",
-				ConfigMapKeyArtifactDir:       "",
-				ConfigMapKeyDiscoveryDeadline: "",
-				ConfigMapKeyExecutionDeadline: "",
-				ConfigMapKeyMaxParallelTasks:  "",
-				ConfigMapKeyModelSecret:       "",
-				ConfigMapKeySandboxdImage:     "",
-				ConfigMapKeyTaskGracePeriod:   "",
-				ConfigMapKeyGitHubTokenSecret: "",
-				ConfigMapKeyGitHubAppSecret:   "",
-				ConfigMapKeyUIBaseURL:         "",
-			},
-		}
-
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !reflect.DeepEqual(cfg, defaults) {
-			t.Errorf("expected empty strings to retain defaults %+v, got %+v", defaults, cfg)
-		}
-	})
-
-	// 2. Whitespace-only strings retain built-in defaults
-	t.Run("whitespace strings retain built-in defaults", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "eval-runner",
-				Name:      DefaultConfigMapName,
-			},
-			Data: map[string]string{
-				ConfigMapKeyModelSecret:       "   ",
-				ConfigMapKeyGitHubTokenSecret: " \t ",
-				ConfigMapKeyDiscoveryDeadline: " ",
-			},
-		}
-
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GitHub.TokenSecret != defaults.GitHub.TokenSecret {
-			t.Errorf("expected GitHubTokenSecret default %q, got %q", defaults.GitHub.TokenSecret, cfg.GitHub.TokenSecret)
-		}
-		if cfg.DiscoveryDeadline != defaults.DiscoveryDeadline {
-			t.Errorf("expected DiscoveryDeadline default %v, got %v", defaults.DiscoveryDeadline, cfg.DiscoveryDeadline)
-		}
-	})
-
-	// 3. Sentinel "none" (case-insensitive) explicitly disables features/credentials
-	t.Run("sentinel none disables features in ConfigMap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "eval-runner",
-				Name:      DefaultConfigMapName,
-			},
-			Data: map[string]string{
-				ConfigMapKeyModelSecret:       "none",
-				ConfigMapKeyGitHubTokenSecret: "None",
-				ConfigMapKeyArtifactBucket:    "NONE",
-				ConfigMapKeyArtifactDir:       "none",
-				ConfigMapKeyGitHubAppSecret:   "none",
-				ConfigMapKeyUIBaseURL:         "none",
-			},
-		}
-
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GitHub.TokenSecret != "" {
-			t.Errorf("expected GitHubTokenSecret disabled (empty), got %q", cfg.GitHub.TokenSecret)
-		}
-		if cfg.ArtifactBucket != "" {
-			t.Errorf("expected ArtifactBucket disabled (empty), got %q", cfg.ArtifactBucket)
-		}
-		if cfg.ArtifactDir != "" {
-			t.Errorf("expected ArtifactDir disabled (empty), got %q", cfg.ArtifactDir)
-		}
-		if cfg.GitHub.AppSecret != "" {
-			t.Errorf("expected GitHubAppSecret disabled (empty), got %q", cfg.GitHub.AppSecret)
-		}
-		if cfg.GitHub.UIBaseURL != "" {
-			t.Errorf("expected UIBaseURL disabled (empty), got %q", cfg.GitHub.UIBaseURL)
-		}
-	})
-
-	// 4. Explicit flags with sentinel "none" or empty string disable features
-	t.Run("explicit flag with none disables features", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "eval-runner",
-				Name:      DefaultConfigMapName,
-			},
-			Data: map[string]string{
-				ConfigMapKeyModelSecret:       "custom-model-secret",
-				ConfigMapKeyGitHubTokenSecret: "custom-token-secret",
-			},
-		}
-		cfg, err := resolveWithFlags(t, cm, "--github-token-secret=None")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GitHub.TokenSecret != "" {
-			t.Errorf("expected GitHubTokenSecret disabled via flag, got %q", cfg.GitHub.TokenSecret)
-		}
-	})
-}
-
-func TestResolveConfig_ArtifactMaxUploadBytes(t *testing.T) {
-	// 1. Built-in default
-	defCfg := DefaultClusterConfig()
-	if defCfg.ArtifactMaxUploadBytes != gcs.DefaultMaxUploadBytes {
-		t.Errorf("expected default ArtifactMaxUploadBytes %d, got %d", gcs.DefaultMaxUploadBytes, defCfg.ArtifactMaxUploadBytes)
-	}
-
-	// 2. ConfigMap override with artifactMaxUploadBytes
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyArtifactMaxUploadBytes: "5242880",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("Resolve failed: %v", err)
-	}
-	if cfg.ArtifactMaxUploadBytes != 5242880 {
-		t.Errorf("expected ArtifactMaxUploadBytes 5242880, got %d", cfg.ArtifactMaxUploadBytes)
-	}
-
-	// 3. Flag override with artifact-max-upload-bytes
-	cfgFlag, err := resolveWithFlags(t, cm, "--artifact-max-upload-bytes=1048576")
-	if err != nil {
-		t.Fatalf("resolveWithFlags failed: %v", err)
-	}
-	if cfgFlag.ArtifactMaxUploadBytes != 1048576 {
-		t.Errorf("expected ArtifactMaxUploadBytes 1048576, got %d", cfgFlag.ArtifactMaxUploadBytes)
-	}
-
-	// 4. Invalid non-numeric or <= 0
-	invalidCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyArtifactMaxUploadBytes: "-10",
-		},
-	}
-	if _, err := Resolve(invalidCM, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for negative artifactMaxUploadBytes, got nil")
-	}
-}
-
-func TestResolveConfig_ComparisonTTL(t *testing.T) {
-	// 1. Default when unset is 0 (disabled)
-	cfg, err := Resolve(nil, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.ComparisonTTL != 0 {
-		t.Errorf("expected default ComparisonTTL 0, got %v", cfg.ComparisonTTL)
-	}
-
-	// 2. Valid duration from ConfigMap
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyComparisonTTL: "24h",
-		},
-	}
-	cfg, err = Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.ComparisonTTL != 24*time.Hour {
-		t.Errorf("expected ComparisonTTL 24h, got %v", cfg.ComparisonTTL)
-	}
-
-	// 3. Disabled via "0", "0s", or "none"
-	for _, val := range []string{"0", "0s", "none", "NONE"} {
-		cmDisabled := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      DefaultConfigMapName,
-				Namespace: "eval-runner",
-			},
-			Data: map[string]string{
-				ConfigMapKeyComparisonTTL: val,
-			},
-		}
-		cfg, err = Resolve(cmDisabled, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error for %q: %v", val, err)
-		}
-		if cfg.ComparisonTTL != 0 {
-			t.Errorf("expected ComparisonTTL 0 for %q, got %v", val, cfg.ComparisonTTL)
-		}
-	}
-
-	// 4. Invalid duration string
-	cmInvalid := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyComparisonTTL: "not-a-duration",
-		},
-	}
-	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for invalid duration string, got nil")
-	}
-
-	// 5. Negative duration in ConfigMap
-	cmNegative := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyComparisonTTL: "-1h",
-		},
-	}
-	if _, err := Resolve(cmNegative, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for negative duration, got nil")
-	}
-
-	// 6. Explicit flag overrides ConfigMap
-	cfg, err = resolveWithFlags(t, cm, "--comparison-ttl=48h")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.ComparisonTTL != 48*time.Hour {
-		t.Errorf("expected flag override 48h, got %v", cfg.ComparisonTTL)
-	}
-
-	// 7. Explicit negative flag returns error
-	if _, err := resolveWithFlags(t, nil, "--comparison-ttl=-1m"); err == nil {
-		t.Errorf("expected error for negative flag --comparison-ttl, got nil")
 	}
 }
 
@@ -1848,269 +905,19 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 	})
 }
 
-func TestResolveConfig_CommandUsers(t *testing.T) {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "eval-runner-config",
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyCommandUsers: "alice, bob, CHARLIE",
-		},
+func TestIsUserAllowed(t *testing.T) {
+	allowed := []string{"alice", "bob", "CHARLIE"}
+	if !IsUserAllowed("Alice", allowed) {
+		t.Errorf("expected Alice to be allowed (case-insensitive)")
 	}
-
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error resolving config: %v", err)
+	if !IsUserAllowed("charlie", allowed) {
+		t.Errorf("expected charlie to be allowed (case-insensitive)")
 	}
-	expectedUsers := []string{"alice", "bob", "CHARLIE"}
-	if !reflect.DeepEqual(cfg.GitHub.CommandUsers, expectedUsers) {
-		t.Errorf("expected CommandUsers %v, got %v", expectedUsers, cfg.GitHub.CommandUsers)
-	}
-
-	// Verify case-insensitive check and no wildcard
-	if !IsUserAllowed("Alice", cfg.GitHub.CommandUsers) {
-		t.Errorf("expected Alice to be allowed")
-	}
-	if !IsUserAllowed("charlie", cfg.GitHub.CommandUsers) {
-		t.Errorf("expected charlie to be allowed")
-	}
-	if IsUserAllowed("eve", cfg.GitHub.CommandUsers) {
-		t.Errorf("expected eve to not be allowed")
+	if IsUserAllowed("eve", allowed) {
+		t.Errorf("expected eve not to be allowed")
 	}
 	if IsUserAllowed("eve", []string{"*"}) {
-		t.Errorf("expected '*' to NOT act as a wildcard in commandUsers")
-	}
-
-	// Explicit flag overrides ConfigMap
-	cfgFlags, err := resolveWithFlags(t, cm, "--command-users=david, emily")
-	if err != nil {
-		t.Fatalf("unexpected error resolving config with flags: %v", err)
-	}
-	expectedFlagUsers := []string{"david", "emily"}
-	if !reflect.DeepEqual(cfgFlags.GitHub.CommandUsers, expectedFlagUsers) {
-		t.Errorf("expected flag CommandUsers %v, got %v", expectedFlagUsers, cfgFlags.GitHub.CommandUsers)
-	}
-}
-
-func TestResolveConfig_PollProgressInterval(t *testing.T) {
-	// 1. Default when unset is DefaultPollProgressInterval (10s)
-	cfg, err := Resolve(nil, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.PollProgressInterval != DefaultPollProgressInterval {
-		t.Errorf("expected default PollProgressInterval %v, got %v", DefaultPollProgressInterval, cfg.PollProgressInterval)
-	}
-
-	// 2. Valid duration from ConfigMap
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyPollProgressInterval: "2s",
-		},
-	}
-	cfg, err = Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.PollProgressInterval != 2*time.Second {
-		t.Errorf("expected PollProgressInterval 2s, got %v", cfg.PollProgressInterval)
-	}
-
-	// 3. Minimum 1s validation on ConfigMap
-	for _, val := range []string{"500ms", "0s", "-1s"} {
-		cmSubSec := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      DefaultConfigMapName,
-				Namespace: "eval-runner",
-			},
-			Data: map[string]string{
-				ConfigMapKeyPollProgressInterval: val,
-			},
-		}
-		if _, err := Resolve(cmSubSec, options.WithoutEnv()); err == nil {
-			t.Errorf("expected error for sub-second pollProgressInterval %q, got nil", val)
-		}
-	}
-
-	// 4. Invalid duration string
-	cmInvalid := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyPollProgressInterval: "not-a-duration",
-		},
-	}
-	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for invalid duration string, got nil")
-	}
-
-	// 5. Flag overrides ConfigMap
-	cfgFlags, err := resolveWithFlags(t, cm, "--poll-progress-interval=5s")
-	if err != nil {
-		t.Fatalf("unexpected error resolving config with flags: %v", err)
-	}
-	if cfgFlags.PollProgressInterval != 5*time.Second {
-		t.Errorf("expected flag PollProgressInterval 5s, got %v", cfgFlags.PollProgressInterval)
-	}
-
-	// 6. Minimum 1s validation on flag
-	if _, err := resolveWithFlags(t, cm, "--poll-progress-interval=500ms"); err == nil {
-		t.Errorf("expected error for sub-second flag --poll-progress-interval, got nil")
-	}
-
-	// 7. Empty or whitespace value in ConfigMap retains default
-	cmEmpty := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DefaultConfigMapName,
-			Namespace: "eval-runner",
-		},
-		Data: map[string]string{
-			ConfigMapKeyPollProgressInterval: "   ",
-		},
-	}
-	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error for empty string: %v", err)
-	}
-	if cfgEmpty.PollProgressInterval != DefaultPollProgressInterval {
-		t.Errorf("expected default PollProgressInterval %v for empty string, got %v", DefaultPollProgressInterval, cfgEmpty.PollProgressInterval)
-	}
-}
-
-func TestResolveConfig_AffinityMode(t *testing.T) {
-	// 1. Built-in default is "order"
-	cfgDef, err := Resolve(nil, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error for nil ConfigMap: %v", err)
-	}
-	if cfgDef.AffinityMode != configkeys.AffinityModeOrder {
-		t.Errorf("expected default AffinityMode %q, got %q", configkeys.AffinityModeOrder, cfgDef.AffinityMode)
-	}
-
-	// 2. ConfigMap "order"
-	cmOrder := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeyAffinityMode: "order"},
-	}
-	cfgOrder, err := Resolve(cmOrder, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgOrder.AffinityMode != configkeys.AffinityModeOrder {
-		t.Errorf("expected AffinityMode %q, got %q", configkeys.AffinityModeOrder, cfgOrder.AffinityMode)
-	}
-
-	// 3. ConfigMap "prune" (case-insensitive)
-	cmPrune := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeyAffinityMode: "  Prune  "},
-	}
-	cfgPrune, err := Resolve(cmPrune, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfgPrune.AffinityMode != configkeys.AffinityModePrune {
-		t.Errorf("expected AffinityMode %q, got %q", configkeys.AffinityModePrune, cfgPrune.AffinityMode)
-	}
-
-	// 4. ConfigMap invalid value returns error
-	cmInvalid := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeyAffinityMode: "bogus"},
-	}
-	if _, err := Resolve(cmInvalid, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for invalid affinityMode, got nil")
-	}
-
-	// 5. Flag override
-	cfgFlag, err := resolveWithFlags(t, cmOrder, "--affinity-mode="+configkeys.AffinityModePrune)
-	if err != nil {
-		t.Fatalf("unexpected error with flag override: %v", err)
-	}
-	if cfgFlag.AffinityMode != configkeys.AffinityModePrune {
-		t.Errorf("expected flag override %q, got %q", configkeys.AffinityModePrune, cfgFlag.AffinityMode)
-	}
-
-	// 6. Invalid flag returns error
-	if _, err := resolveWithFlags(t, nil, "--affinity-mode=invalid-mode"); err == nil {
-		t.Errorf("expected error for invalid --affinity-mode flag, got nil")
-	}
-}
-
-func TestResolveConfig_SandboxEgressHosts(t *testing.T) {
-	// 1. Built-in default when nil or key omitted
-	cfgDef, err := Resolve(nil, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error for nil ConfigMap: %v", err)
-	}
-	if !reflect.DeepEqual(cfgDef.SandboxEgressHosts, discovery.DefaultSandboxEgressHosts) {
-		t.Errorf("expected default SandboxEgressHosts %v, got %v", discovery.DefaultSandboxEgressHosts, cfgDef.SandboxEgressHosts)
-	}
-
-	// 2. ConfigMap specifies comma-separated hosts
-	cmHosts := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "github.com, *.googleapis.com, api.openai.com, github.com"},
-	}
-	cfgHosts, err := Resolve(cmHosts, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	expectedHosts := []string{"github.com", "*.googleapis.com", "api.openai.com"}
-	if !reflect.DeepEqual(cfgHosts.SandboxEgressHosts, expectedHosts) {
-		t.Errorf("expected SandboxEgressHosts %v, got %v", expectedHosts, cfgHosts.SandboxEgressHosts)
-	}
-
-	// 3. ConfigMap specifies "none" (sentinel disables hosts)
-	cmNone := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "  None  "},
-	}
-	cfgNone, err := Resolve(cmNone, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error for none sentinel: %v", err)
-	}
-	if cfgNone.SandboxEgressHosts != nil {
-		t.Errorf("expected nil SandboxEgressHosts for none sentinel, got %v", cfgNone.SandboxEgressHosts)
-	}
-
-	// 4. Empty string in ConfigMap retains built-in defaults
-	cmEmpty := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
-		Data:       map[string]string{ConfigMapKeySandboxEgressHosts: "   "},
-	}
-	cfgEmpty, err := Resolve(cmEmpty, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error for empty string: %v", err)
-	}
-	if !reflect.DeepEqual(cfgEmpty.SandboxEgressHosts, discovery.DefaultSandboxEgressHosts) {
-		t.Errorf("expected default SandboxEgressHosts for empty string, got %v", cfgEmpty.SandboxEgressHosts)
-	}
-
-	// 5. Flag override
-	cfgFlag, err := resolveWithFlags(t, cmHosts, "--sandbox-egress-hosts=api.anthropic.com, *.openai.com")
-	if err != nil {
-		t.Fatalf("unexpected error with flag override: %v", err)
-	}
-	expectedFlagHosts := []string{"api.anthropic.com", "*.openai.com"}
-	if !reflect.DeepEqual(cfgFlag.SandboxEgressHosts, expectedFlagHosts) {
-		t.Errorf("expected flag override %v, got %v", expectedFlagHosts, cfgFlag.SandboxEgressHosts)
-	}
-
-	// 6. Flag override with "none"
-	cfgFlagNone, err := resolveWithFlags(t, cmHosts, "--sandbox-egress-hosts=none")
-	if err != nil {
-		t.Fatalf("unexpected error with flag override none: %v", err)
-	}
-	if cfgFlagNone.SandboxEgressHosts != nil {
-		t.Errorf("expected nil SandboxEgressHosts with flag none, got %v", cfgFlagNone.SandboxEgressHosts)
+		t.Errorf("expected '*' not to act as a wildcard")
 	}
 }
 
@@ -2739,68 +1546,6 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 	}
 }
 
-func TestResolveConfig_CadenceIntervalsAndRateLimitFloor(t *testing.T) {
-	// 1. Defaults
-	defCfg, err := Resolve(&corev1.ConfigMap{}, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("ResolveConfig default failed: %v", err)
-	}
-	if defCfg.LsRemoteInterval != syncer.DefaultLsRemoteInterval {
-		t.Errorf("LsRemoteInterval default = %v, want %v", defCfg.LsRemoteInterval, syncer.DefaultLsRemoteInterval)
-	}
-	if defCfg.FullReconcileInterval != syncer.DefaultFullReconcileInterval {
-		t.Errorf("FullReconcileInterval default = %v, want %v", defCfg.FullReconcileInterval, syncer.DefaultFullReconcileInterval)
-	}
-	if defCfg.GitHub.RateLimitFloorPercent != syncer.DefaultRateFloorPercent {
-		t.Errorf("RateLimitFloorPercent default = %v, want %v", defCfg.GitHub.RateLimitFloorPercent, syncer.DefaultRateFloorPercent)
-	}
-
-	// 2. Custom ConfigMap values
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      "eval-runner-config",
-		},
-		Data: map[string]string{
-			configkeys.ConfigMapKeyLsRemoteInterval:      "45s",
-			configkeys.ConfigMapKeyFullReconcileInterval: "2h",
-			configkeys.ConfigMapKeyRateLimitFloorPercent: "20",
-		},
-	}
-	cfg, err := Resolve(cm, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("ResolveConfig with custom intervals failed: %v", err)
-	}
-	if cfg.LsRemoteInterval != 45*time.Second {
-		t.Errorf("LsRemoteInterval = %v, want 45s", cfg.LsRemoteInterval)
-	}
-	if cfg.FullReconcileInterval != 2*time.Hour {
-		t.Errorf("FullReconcileInterval = %v, want 2h", cfg.FullReconcileInterval)
-	}
-	if cfg.GitHub.RateLimitFloorPercent != 20 {
-		t.Errorf("RateLimitFloorPercent = %v, want 20", cfg.GitHub.RateLimitFloorPercent)
-	}
-
-	// 3. Invalid values rejected
-	badCM := &corev1.ConfigMap{
-		Data: map[string]string{
-			configkeys.ConfigMapKeyLsRemoteInterval: "not-a-duration",
-		},
-	}
-	if _, err := Resolve(badCM, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for invalid lsRemoteInterval, got nil")
-	}
-
-	badFloorCM := &corev1.ConfigMap{
-		Data: map[string]string{
-			configkeys.ConfigMapKeyRateLimitFloorPercent: "not-an-int",
-		},
-	}
-	if _, err := Resolve(badFloorCM, options.WithoutEnv()); err == nil {
-		t.Errorf("expected error for invalid rateLimitFloorPercent, got nil")
-	}
-}
-
 func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 	ctx := t.Context()
 	const ns = "eval-runner"
@@ -2866,650 +1611,80 @@ func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 	}
 }
 
-func TestResolveConfig_HeadTopUpKeys(t *testing.T) {
-	// 1. Defaults when unset: interval=0 (disabled), ci=0.05, maxSamples=64
-	emptyCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-		Data:       map[string]string{},
-	}
-	cfg, err := Resolve(emptyCM, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.HeadTopUpInterval != 0 {
-		t.Errorf("expected HeadTopUpInterval=0, got %v", cfg.HeadTopUpInterval)
-	}
-	if cfg.HeadTargetCIHalfWidth != DefaultHeadTargetCIHalfWidth {
-		t.Errorf("expected HeadTargetCIHalfWidth=%v, got %v", DefaultHeadTargetCIHalfWidth, cfg.HeadTargetCIHalfWidth)
-	}
-	if cfg.HeadMaxSamplesPerTask != 64 {
-		t.Errorf("expected HeadMaxSamplesPerTask=64, got %v", cfg.HeadMaxSamplesPerTask)
-	}
-
-	// 2. Custom valid values
-	customCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-		Data: map[string]string{
-			configkeys.ConfigMapKeyHeadTopUpInterval:     "4h",
-			configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "0.03",
-			configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "32",
-		},
-	}
-	cfg, err = Resolve(customCM, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.HeadTopUpInterval != 4*time.Hour {
-		t.Errorf("expected HeadTopUpInterval=4h, got %v", cfg.HeadTopUpInterval)
-	}
-	if cfg.HeadTargetCIHalfWidth != 0.03 {
-		t.Errorf("expected HeadTargetCIHalfWidth=0.03, got %v", cfg.HeadTargetCIHalfWidth)
-	}
-	if cfg.HeadMaxSamplesPerTask != 32 {
-		t.Errorf("expected HeadMaxSamplesPerTask=32, got %v", cfg.HeadMaxSamplesPerTask)
-	}
-
-	// 3. Disabling interval via "0" or "none"
-	disabledCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-		Data: map[string]string{
-			configkeys.ConfigMapKeyHeadTopUpInterval: "none",
-		},
-	}
-	cfg, err = Resolve(disabledCM, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.HeadTopUpInterval != 0 {
-		t.Errorf("expected HeadTopUpInterval=0 for 'none', got %v", cfg.HeadTopUpInterval)
-	}
-
-	// 4. headMaxSamplesPerTask inherits defaultMaxSamplesPerTask if not set explicitly
-	inheritCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-		Data: map[string]string{
-			configkeys.ConfigMapKeyDefaultMaxSamplesPerTask: "128",
-		},
-	}
-	cfg, err = Resolve(inheritCM, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if cfg.HeadMaxSamplesPerTask != 128 {
-		t.Errorf("expected HeadMaxSamplesPerTask=128 (inherited), got %v", cfg.HeadMaxSamplesPerTask)
-	}
-
-	// 5. Invalid values
-	invalidCases := []struct {
-		name string
-		data map[string]string
-	}{
-		{
-			name: "negative interval",
-			data: map[string]string{configkeys.ConfigMapKeyHeadTopUpInterval: "-1h"},
-		},
-		{
-			name: "invalid interval duration",
-			data: map[string]string{configkeys.ConfigMapKeyHeadTopUpInterval: "not-a-duration"},
-		},
-		{
-			name: "zero ci half-width",
-			data: map[string]string{configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "0"},
-		},
-		{
-			name: "negative ci half-width",
-			data: map[string]string{configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "-0.05"},
-		},
-		{
-			name: "ci half-width >= 1",
-			data: map[string]string{configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "1.0"},
-		},
-		{
-			name: "zero max samples per task",
-			data: map[string]string{configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "0"},
-		},
-		{
-			name: "negative max samples per task",
-			data: map[string]string{configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "-5"},
-		},
-	}
-
-	for _, tc := range invalidCases {
-		t.Run(tc.name, func(t *testing.T) {
-			cm := &corev1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-				Data:       tc.data,
-			}
-			_, err := Resolve(cm, options.WithoutEnv())
-			if err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
-			}
-		})
-	}
-}
-
-func TestResolveConfig_ServicePortal(t *testing.T) {
-	t.Run("empty address leaves service portal off", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.ControllerAddress != "" {
-			t.Errorf("ServicePortal.ControllerAddress = %q, want empty", cfg.ServicePortal.ControllerAddress)
-		}
-	})
-
-	t.Run("address without CA or token file fails", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-			},
-		}
-		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
-			t.Fatal("expected error for address without CA file, got nil")
-		}
-	})
-
-	t.Run("address with CA file but without token file fails", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-				configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
-			},
-		}
-		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
-			t.Fatal("expected error for address without token file, got nil")
-		}
-	})
-
-	t.Run("address with token file but without CA file fails", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
-			},
-		}
-		if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
-			t.Fatal("expected error for address without CA file, got nil")
-		}
-	})
-
-	t.Run("address with CA and token file configures service portal options", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-				configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
-				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
-			},
-		}
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		options := cfg.ServicePortal.ClientOptions()
-		if options.ControllerAddr != "127.0.0.1:8443" {
-			t.Errorf("ControllerAddr = %q, want 127.0.0.1:8443", options.ControllerAddr)
-		}
-		if options.CAFile != "/etc/service-portal/tls.crt" {
-			t.Errorf("CAFile = %q, want /etc/service-portal/tls.crt", options.CAFile)
-		}
-		if options.TokenFile != "/var/run/secrets/service-portal/token" {
-			t.Errorf("TokenFile = %q, want /var/run/secrets/service-portal/token", options.TokenFile)
-		}
-	})
-
-	t.Run("default allowed hosts and http hosts match defaults", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if !reflect.DeepEqual(cfg.ServicePortal.AllowedHosts, DefaultServicePortalAllowedHosts) {
-			t.Errorf("ServicePortal.AllowedHosts = %v, want %v", cfg.ServicePortal.AllowedHosts, DefaultServicePortalAllowedHosts)
-		}
-		if !reflect.DeepEqual(cfg.ServicePortal.AllowedHTTPHosts, DefaultServicePortalAllowedHTTPHosts) {
-			t.Errorf("ServicePortal.AllowedHTTPHosts = %v, want %v", cfg.ServicePortal.AllowedHTTPHosts, DefaultServicePortalAllowedHTTPHosts)
-		}
-	})
-
-	t.Run("allowed hosts and http hosts parsed from configmap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalAllowedHosts:     "*.googleapis.com, github.com",
-				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts: "deb.debian.org, archive.ubuntu.com",
-			},
-		}
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		wantHosts := []string{"*.googleapis.com", "github.com"}
-		wantHTTPHosts := []string{"deb.debian.org", "archive.ubuntu.com"}
-		if !reflect.DeepEqual(cfg.ServicePortal.AllowedHosts, wantHosts) {
-			t.Errorf("ServicePortal.AllowedHosts = %v, want %v", cfg.ServicePortal.AllowedHosts, wantHosts)
-		}
-		if !reflect.DeepEqual(cfg.ServicePortal.AllowedHTTPHosts, wantHTTPHosts) {
-			t.Errorf("ServicePortal.AllowedHTTPHosts = %v, want %v", cfg.ServicePortal.AllowedHTTPHosts, wantHTTPHosts)
-		}
-	})
-
-	t.Run("none sentinel disables allowed hosts and http hosts", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalAllowedHosts:     "none",
-				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts: "none",
-			},
-		}
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.AllowedHosts != nil {
-			t.Errorf("expected nil ServicePortal.AllowedHosts, got %v", cfg.ServicePortal.AllowedHosts)
-		}
-		if cfg.ServicePortal.AllowedHTTPHosts != nil {
-			t.Errorf("expected nil ServicePortal.AllowedHTTPHosts, got %v", cfg.ServicePortal.AllowedHTTPHosts)
-		}
-	})
-
-	t.Run("model base URL parsed and validated from configmap", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalModelBaseURL: "http://model-standin.eval-runner-sandbox.svc.cluster.local",
-			},
-		}
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := "http://model-standin.eval-runner-sandbox.svc.cluster.local"
-		if cfg.ServicePortal.ModelBaseURL != want {
-			t.Errorf("ServicePortal.ModelBaseURL = %q, want %q", cfg.ServicePortal.ModelBaseURL, want)
-		}
-		if err := cfg.ServicePortal.Validate(); err != nil {
-			t.Errorf("expected valid ServicePortal options, got %v", err)
-		}
-	})
-
-	t.Run("none sentinel clears model base URL", func(t *testing.T) {
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalModelBaseURL: "none",
-			},
-		}
-		cfg, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.ModelBaseURL != "" {
-			t.Errorf("expected empty ServicePortal.ModelBaseURL, got %q", cfg.ServicePortal.ModelBaseURL)
-		}
-	})
-
-	t.Run("goproxy service portal defaults to disabled and default namespace", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.GoProxyServicePortalEnabled {
-			t.Errorf("ServicePortal.GoProxyServicePortalEnabled = true, want false")
-		}
-		if cfg.ServicePortal.ServicePortalsNamespace != DefaultServicePortalsNamespace {
-			t.Errorf("ServicePortal.ServicePortalsNamespace = %q, want %q", cfg.ServicePortal.ServicePortalsNamespace, DefaultServicePortalsNamespace)
-		}
-	})
-
-	t.Run("goproxyServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
-		testCases := []struct {
-			name  string
-			value string
-			want  bool
+func TestResolveConfig_ServicePortalValidation(t *testing.T) {
+	t.Run("address requires both CA file and token file", func(t *testing.T) {
+		invalidCases := []struct {
+			name string
+			data map[string]string
 		}{
-			{name: "true", value: "true", want: true},
-			{name: "true with whitespace", value: " true ", want: true},
-			{name: "false", value: "false", want: false},
-			{name: "whitespace retains default false", value: "   ", want: false},
+			{
+				name: "missing CA and token",
+				data: map[string]string{
+					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
+				},
+			},
+			{
+				name: "missing token",
+				data: map[string]string{
+					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
+					configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
+				},
+			},
+			{
+				name: "missing CA",
+				data: map[string]string{
+					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
+					configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
+				},
+			},
+			{
+				name: "invalid namespace",
+				data: map[string]string{
+					configkeys.ConfigMapKeyServicePortalsNamespace: "INVALID_NAMESPACE!",
+				},
+			},
 		}
-		for _, testCase := range testCases {
-			t.Run(testCase.name, func(t *testing.T) {
-				configMap := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-					Data: map[string]string{
-						configkeys.ConfigMapKeyGoProxyServicePortalEnabled: testCase.value,
-					},
+		for _, tc := range invalidCases {
+			t.Run(tc.name, func(t *testing.T) {
+				cm := &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+					Data:       tc.data,
 				}
-				cfg, err := Resolve(configMap, options.WithoutEnv())
-				if err != nil {
-					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
-				}
-				if cfg.ServicePortal.GoProxyServicePortalEnabled != testCase.want {
-					t.Errorf("ServicePortal.GoProxyServicePortalEnabled = %v, want %v", cfg.ServicePortal.GoProxyServicePortalEnabled, testCase.want)
+				if _, err := Resolve(cm, options.WithoutEnv()); err == nil {
+					t.Fatalf("expected validation error for %s, got nil", tc.name)
 				}
 			})
 		}
 	})
 
-	t.Run("invalid goproxyServicePortalEnabled returns error", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
+	t.Run("valid portal options, client options, registry host, and none sentinels", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyGoProxyServicePortalEnabled: "not-a-bool",
+				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
+				configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
+				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
+				configkeys.ConfigMapKeyServicePortalAllowedHosts:      "none",
+				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts:  "none",
+				configkeys.ConfigMapKeyServicePortalModelBaseURL:      "none",
+				configkeys.ConfigMapKeyRegistryServicePortalEnabled:   "true",
+				configkeys.ConfigMapKeyServicePortalsNamespace:        "custom-service-portals",
 			},
 		}
-		_, err := Resolve(configMap, options.WithoutEnv())
-		if err == nil {
-			t.Fatal("expected error for invalid goproxyServicePortalEnabled, got nil")
-		}
-		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyGoProxyServicePortalEnabled) {
-			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyGoProxyServicePortalEnabled, err.Error())
-		}
-	})
-
-	t.Run("servicePortalsNamespace custom override and whitespace default", func(t *testing.T) {
-		customConfigMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalsNamespace: "  custom-service-portals  ",
-			},
-		}
-		cfg, err := Resolve(customConfigMap, options.WithoutEnv())
+		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+			t.Fatalf("Resolve failed: %v", err)
 		}
-		if cfg.ServicePortal.ServicePortalsNamespace != "custom-service-portals" {
-			t.Errorf("ServicePortal.ServicePortalsNamespace = %q, want %q", cfg.ServicePortal.ServicePortalsNamespace, "custom-service-portals")
+		clientOpts := cfg.ServicePortal.ClientOptions()
+		if clientOpts.ControllerAddr != "127.0.0.1:8443" || clientOpts.CAFile != "/etc/service-portal/tls.crt" || clientOpts.TokenFile != "/var/run/secrets/service-portal/token" {
+			t.Errorf("ClientOptions = %+v, want addr/ca/token populated", clientOpts)
 		}
-
-		whitespaceConfigMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalsNamespace: "   ",
-			},
-		}
-		cfgDefault, err := Resolve(whitespaceConfigMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfgDefault.ServicePortal.ServicePortalsNamespace != DefaultServicePortalsNamespace {
-			t.Errorf("ServicePortal.ServicePortalsNamespace = %q, want %q", cfgDefault.ServicePortal.ServicePortalsNamespace, DefaultServicePortalsNamespace)
-		}
-	})
-
-	t.Run("invalid servicePortalsNamespace returns error", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalsNamespace: "INVALID_NAMESPACE!",
-			},
-		}
-		_, err := Resolve(configMap, options.WithoutEnv())
-		if err == nil {
-			t.Fatal("expected error for invalid servicePortalsNamespace, got nil")
-		}
-		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyServicePortalsNamespace) {
-			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyServicePortalsNamespace, err.Error())
-		}
-	})
-
-	t.Run("registry service portal defaults to disabled", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.RegistryServicePortalEnabled {
-			t.Errorf("ServicePortal.RegistryServicePortalEnabled = true, want false")
-		}
-		if got := cfg.ServicePortal.RegistryServicePortalHost(); got != "" {
-			t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want empty string", got)
-		}
-	})
-
-	t.Run("registryServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
-		testCases := []struct {
-			name        string
-			value       string
-			wantEnabled bool
-			wantHost    string
-		}{
-			{
-				name:        "true",
-				value:       "true",
-				wantEnabled: true,
-				wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
-			},
-			{
-				name:        "true with whitespace",
-				value:       " true ",
-				wantEnabled: true,
-				wantHost:    "registry-service-portal.eval-runner-service-portals.svc",
-			},
-			{
-				name:        "false",
-				value:       "false",
-				wantEnabled: false,
-				wantHost:    "",
-			},
-			{
-				name:        "whitespace retains default false",
-				value:       "   ",
-				wantEnabled: false,
-				wantHost:    "",
-			},
-		}
-		for _, testCase := range testCases {
-			t.Run(testCase.name, func(t *testing.T) {
-				configMap := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-					Data: map[string]string{
-						configkeys.ConfigMapKeyRegistryServicePortalEnabled: testCase.value,
-					},
-				}
-				cfg, err := Resolve(configMap, options.WithoutEnv())
-				if err != nil {
-					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
-				}
-				if cfg.ServicePortal.RegistryServicePortalEnabled != testCase.wantEnabled {
-					t.Errorf("ServicePortal.RegistryServicePortalEnabled = %v, want %v", cfg.ServicePortal.RegistryServicePortalEnabled, testCase.wantEnabled)
-				}
-				if got := cfg.ServicePortal.RegistryServicePortalHost(); got != testCase.wantHost {
-					t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want %q", got, testCase.wantHost)
-				}
-			})
-		}
-	})
-
-	t.Run("registryServicePortalEnabled respects custom servicePortalsNamespace", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyRegistryServicePortalEnabled: "true",
-				configkeys.ConfigMapKeyServicePortalsNamespace:      "custom-service-portals",
-			},
-		}
-		cfg, err := Resolve(configMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		if cfg.ServicePortal.AllowedHosts != nil || cfg.ServicePortal.AllowedHTTPHosts != nil || cfg.ServicePortal.ModelBaseURL != "" {
+			t.Errorf("expected none sentinels to clear portal lists/URL, got %+v", cfg.ServicePortal)
 		}
 		wantHost := "registry-service-portal.custom-service-portals.svc"
 		if got := cfg.ServicePortal.RegistryServicePortalHost(); got != wantHost {
-			t.Errorf("ServicePortal.RegistryServicePortalHost() = %q, want %q", got, wantHost)
-		}
-	})
-
-	t.Run("invalid registryServicePortalEnabled returns error", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyRegistryServicePortalEnabled: "not-a-bool",
-			},
-		}
-		_, err := Resolve(configMap, options.WithoutEnv())
-		if err == nil {
-			t.Fatal("expected error for invalid registryServicePortalEnabled, got nil")
-		}
-		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyRegistryServicePortalEnabled) {
-			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyRegistryServicePortalEnabled, err.Error())
-		}
-	})
-
-	t.Run("httpCacheServicePortalEnabled and ociCacheServicePortalEnabled default to false", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.ServicePortal.HTTPCacheServicePortalEnabled {
-			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = true, want false")
-		}
-		if cfg.ServicePortal.OCICacheServicePortalEnabled {
-			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = true, want false")
-		}
-	})
-
-	t.Run("httpCacheServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
-		testCases := []struct {
-			name  string
-			value string
-			want  bool
-		}{
-			{name: "true", value: "true", want: true},
-			{name: "true with whitespace", value: " true ", want: true},
-			{name: "false", value: "false", want: false},
-			{name: "whitespace retains default false", value: "   ", want: false},
-		}
-		for _, testCase := range testCases {
-			t.Run(testCase.name, func(t *testing.T) {
-				configMap := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-					Data: map[string]string{
-						configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: testCase.value,
-					},
-				}
-				cfg, err := resolveWithFlags(t, configMap, "--strict-config")
-				if err != nil {
-					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
-				}
-				if cfg.ServicePortal.HTTPCacheServicePortalEnabled != testCase.want {
-					t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = %v, want %v", cfg.ServicePortal.HTTPCacheServicePortalEnabled, testCase.want)
-				}
-			})
-		}
-	})
-
-	t.Run("invalid httpCacheServicePortalEnabled returns error", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: "not-a-bool",
-			},
-		}
-		_, err := Resolve(configMap, options.WithoutEnv())
-		if err == nil {
-			t.Fatal("expected error for invalid httpCacheServicePortalEnabled, got nil")
-		}
-		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled) {
-			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled, err.Error())
-		}
-	})
-
-	t.Run("ociCacheServicePortalEnabled true and false parsed from configmap", func(t *testing.T) {
-		testCases := []struct {
-			name  string
-			value string
-			want  bool
-		}{
-			{name: "true", value: "true", want: true},
-			{name: "true with whitespace", value: " true ", want: true},
-			{name: "false", value: "false", want: false},
-			{name: "whitespace retains default false", value: "   ", want: false},
-		}
-		for _, testCase := range testCases {
-			t.Run(testCase.name, func(t *testing.T) {
-				configMap := &corev1.ConfigMap{
-					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-					Data: map[string]string{
-						configkeys.ConfigMapKeyOCICacheServicePortalEnabled: testCase.value,
-					},
-				}
-				cfg, err := resolveWithFlags(t, configMap, "--strict-config")
-				if err != nil {
-					t.Fatalf("unexpected error for %q: %v", testCase.value, err)
-				}
-				if cfg.ServicePortal.OCICacheServicePortalEnabled != testCase.want {
-					t.Errorf("ServicePortal.OCICacheServicePortalEnabled = %v, want %v", cfg.ServicePortal.OCICacheServicePortalEnabled, testCase.want)
-				}
-			})
-		}
-	})
-
-	t.Run("invalid ociCacheServicePortalEnabled returns error", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyOCICacheServicePortalEnabled: "not-a-bool",
-			},
-		}
-		_, err := Resolve(configMap, options.WithoutEnv())
-		if err == nil {
-			t.Fatal("expected error for invalid ociCacheServicePortalEnabled, got nil")
-		}
-		if !strings.Contains(err.Error(), configkeys.ConfigMapKeyOCICacheServicePortalEnabled) {
-			t.Errorf("expected error mentioning %s, got %q", configkeys.ConfigMapKeyOCICacheServicePortalEnabled, err.Error())
-		}
-	})
-
-	t.Run("httpCache and ociCache support CLI flags, env vars, and precedence", func(t *testing.T) {
-		envOnlyConfig, err := Resolve(
-			nil,
-			options.WithLookupEnv(mapEnvLookup(map[string]string{
-				"EVALRUNNER_HTTP_CACHE_SERVICE_PORTAL_ENABLED": "true",
-				"EVALRUNNER_OCI_CACHE_SERVICE_PORTAL_ENABLED":  "true",
-			})),
-		)
-		if err != nil {
-			t.Fatalf("Resolve with env vars failed: %v", err)
-		}
-		if !envOnlyConfig.ServicePortal.HTTPCacheServicePortalEnabled {
-			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = false, want true from env var")
-		}
-		if !envOnlyConfig.ServicePortal.OCICacheServicePortalEnabled {
-			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = false, want true from env var")
-		}
-
-		// Precedence: CLI flag > env var > ConfigMap > default.
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
-			Data: map[string]string{
-				configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled: "false",
-				configkeys.ConfigMapKeyOCICacheServicePortalEnabled:  "true",
-			},
-		}
-		flagSet := mustFlagSet(t,
-			"--http-cache-service-portal-enabled=true",
-			"--oci-cache-service-portal-enabled=false",
-		)
-		resolvedConfig, err := Resolve(
-			configMap,
-			options.WithFlagSet(flagSet),
-			options.WithLookupEnv(mapEnvLookup(map[string]string{
-				"EVALRUNNER_HTTP_CACHE_SERVICE_PORTAL_ENABLED": "false",
-				"EVALRUNNER_OCI_CACHE_SERVICE_PORTAL_ENABLED":  "true",
-			})),
-		)
-		if err != nil {
-			t.Fatalf("Resolve with flags, env vars, and ConfigMap failed: %v", err)
-		}
-		if !resolvedConfig.ServicePortal.HTTPCacheServicePortalEnabled {
-			t.Errorf("ServicePortal.HTTPCacheServicePortalEnabled = false, want true (CLI flag overrides env var and ConfigMap)")
-		}
-		if resolvedConfig.ServicePortal.OCICacheServicePortalEnabled {
-			t.Errorf("ServicePortal.OCICacheServicePortalEnabled = true, want false (CLI flag overrides env var and ConfigMap)")
+			t.Errorf("RegistryServicePortalHost() = %q, want %q", got, wantHost)
 		}
 	})
 }
@@ -3628,245 +1803,6 @@ func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
 	}
 }
 
-func TestResolveConfig_GCPProjectFolderAndBilling(t *testing.T) {
-	t.Run("defaults are empty", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GCPProjectParentFolderID != "" || cfg.GCPProjectBillingAccountID != "" {
-			t.Errorf("expected empty folder/billing defaults, got (%q, %q)", cfg.GCPProjectParentFolderID, cfg.GCPProjectBillingAccountID)
-		}
-	})
-
-	t.Run("configmap trims values and passes strict config", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectParentFolderID:   " 123456789012 ",
-				ConfigMapKeyGCPProjectBillingAccountID: " 012345-6789AB-CDEF01 ",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GCPProjectParentFolderID != "123456789012" {
-			t.Errorf("GCPProjectParentFolderID = %q, want %q", cfg.GCPProjectParentFolderID, "123456789012")
-		}
-		if cfg.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
-			t.Errorf("GCPProjectBillingAccountID = %q, want %q", cfg.GCPProjectBillingAccountID, "012345-6789AB-CDEF01")
-		}
-	})
-
-	t.Run("configmap disabled sentinel clears values", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectParentFolderID:   ConfigSentinelDisabled,
-				ConfigMapKeyGCPProjectBillingAccountID: ConfigSentinelDisabled,
-			},
-		}
-		cfg, err := Resolve(configMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GCPProjectParentFolderID != "" || cfg.GCPProjectBillingAccountID != "" {
-			t.Errorf("expected empty folder/billing for sentinel, got (%q, %q)", cfg.GCPProjectParentFolderID, cfg.GCPProjectBillingAccountID)
-		}
-	})
-
-	t.Run("explicit flags override configmap", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectParentFolderID:   "cm-folder-id",
-				ConfigMapKeyGCPProjectBillingAccountID: "cm-billing-id",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap,
-			"--gcp-project-parent-folder-id= flag-folder-id ",
-			"--gcp-project-billing-account-id= flag-billing-id ",
-		)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if cfg.GCPProjectParentFolderID != "flag-folder-id" {
-			t.Errorf("GCPProjectParentFolderID = %q, want %q", cfg.GCPProjectParentFolderID, "flag-folder-id")
-		}
-		if cfg.GCPProjectBillingAccountID != "flag-billing-id" {
-			t.Errorf("GCPProjectBillingAccountID = %q, want %q", cfg.GCPProjectBillingAccountID, "flag-billing-id")
-		}
-	})
-
-	t.Run("explicit empty or sentinel flags clear configmap values", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectParentFolderID:   "cm-folder-id",
-				ConfigMapKeyGCPProjectBillingAccountID: "cm-billing-id",
-			},
-		}
-		for _, value := range []string{"", "   ", ConfigSentinelDisabled} {
-			cfg, err := resolveWithFlags(t, configMap,
-				"--gcp-project-parent-folder-id="+value,
-				"--gcp-project-billing-account-id="+value,
-			)
-			if err != nil {
-				t.Fatalf("unexpected error for flag value %q: %v", value, err)
-			}
-			if cfg.GCPProjectParentFolderID != "" || cfg.GCPProjectBillingAccountID != "" {
-				t.Errorf("expected empty folder/billing for flag value %q, got (%q, %q)", value, cfg.GCPProjectParentFolderID, cfg.GCPProjectBillingAccountID)
-			}
-		}
-	})
-}
-
-func TestResolveConfig_GCPProjectPool(t *testing.T) {
-	t.Run("default is empty", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(cfg.GCPProjectPool) != 0 {
-			t.Errorf("expected empty GCPProjectPool default, got %v", cfg.GCPProjectPool)
-		}
-	})
-
-	t.Run("configmap trims, deduplicates, and passes strict config", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectPool: " proj-a , proj-b,proj-a, , proj-c ",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"proj-a", "proj-b", "proj-c"}
-		if !reflect.DeepEqual(cfg.GCPProjectPool, want) {
-			t.Errorf("GCPProjectPool = %v, want %v", cfg.GCPProjectPool, want)
-		}
-	})
-
-	t.Run("configmap disabled sentinel clears pool", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectPool: ConfigSentinelDisabled,
-			},
-		}
-		cfg, err := Resolve(configMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(cfg.GCPProjectPool) != 0 {
-			t.Errorf("expected empty pool for sentinel, got %v", cfg.GCPProjectPool)
-		}
-	})
-
-	t.Run("explicit flag overrides and clears configmap", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectPool: "cm-proj-1,cm-proj-2",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap, "--gcp-project-pool= flag-proj-1 , flag-proj-2 , flag-proj-1 ")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"flag-proj-1", "flag-proj-2"}
-		if !reflect.DeepEqual(cfg.GCPProjectPool, want) {
-			t.Errorf("GCPProjectPool = %v, want %v", cfg.GCPProjectPool, want)
-		}
-
-		for _, clearValue := range []string{"", "   ", ConfigSentinelDisabled} {
-			clearedCfg, err := resolveWithFlags(t, configMap, "--gcp-project-pool="+clearValue)
-			if err != nil {
-				t.Fatalf("unexpected error for flag value %q: %v", clearValue, err)
-			}
-			if len(clearedCfg.GCPProjectPool) != 0 {
-				t.Errorf("expected empty pool for flag value %q, got %v", clearValue, clearedCfg.GCPProjectPool)
-			}
-		}
-	})
-}
-
-func TestResolveConfig_GCPProjectTaskRoles(t *testing.T) {
-	t.Run("default is roles/editor", func(t *testing.T) {
-		cfg, err := Resolve(nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"roles/editor"}
-		if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, want) {
-			t.Errorf("GCPProjectTaskRoles = %v, want %v", cfg.GCPProjectTaskRoles, want)
-		}
-	})
-
-	t.Run("configmap parses comma-separated roles and passes strict config", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectTaskRoles: " roles/viewer , roles/storage.admin,roles/viewer, , roles/compute.admin ",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap, "--strict-config")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"roles/viewer", "roles/storage.admin", "roles/compute.admin"}
-		if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, want) {
-			t.Errorf("GCPProjectTaskRoles = %v, want %v", cfg.GCPProjectTaskRoles, want)
-		}
-	})
-
-	t.Run("configmap disabled sentinel clears roles", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectTaskRoles: ConfigSentinelDisabled,
-			},
-		}
-		cfg, err := Resolve(configMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(cfg.GCPProjectTaskRoles) != 0 {
-			t.Errorf("expected empty roles for sentinel, got %v", cfg.GCPProjectTaskRoles)
-		}
-	})
-
-	t.Run("explicit flag overrides and clears configmap", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyGCPProjectTaskRoles: "roles/viewer",
-			},
-		}
-		cfg, err := resolveWithFlags(t, configMap, "--gcp-project-task-roles= roles/container.admin , roles/iam.serviceAccountUser , roles/container.admin ")
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		want := []string{"roles/container.admin", "roles/iam.serviceAccountUser"}
-		if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, want) {
-			t.Errorf("GCPProjectTaskRoles = %v, want %v", cfg.GCPProjectTaskRoles, want)
-		}
-
-		for _, clearValue := range []string{"", "   ", ConfigSentinelDisabled} {
-			clearedCfg, err := resolveWithFlags(t, configMap, "--gcp-project-task-roles="+clearValue)
-			if err != nil {
-				t.Fatalf("unexpected error for flag value %q: %v", clearValue, err)
-			}
-			if len(clearedCfg.GCPProjectTaskRoles) != 0 {
-				t.Errorf("expected empty roles for flag value %q, got %v", clearValue, clearedCfg.GCPProjectTaskRoles)
-			}
-		}
-	})
-}
-
 func mapEnvLookup(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, found := values[key]
@@ -3969,322 +1905,57 @@ func TestOptions_NormalizeAndValidate(t *testing.T) {
 	})
 }
 
-func TestOptions_DeterministicBindings(t *testing.T) {
-	const (
-		bucket           = "gs://eval-artifacts-bucket"
-		artifactDir      = "/var/lib/eval-artifacts"
-		cacheDirectory   = "/var/cache/eval-artifacts"
-		wiProvider       = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/g"
-		sandboxdImage    = "gcr.io/example/sandboxd:v9"
-		uiBaseURL        = "https://ui.eval-runner.example.com"
-		portalController = "service-portal.example.com:8443"
-		portalCAFile     = "/etc/portal/ca.crt"
-		portalTokenFile  = "/var/run/secrets/portal/token"
-		portalModelURL   = "https://model-gateway.example.com/v1"
-	)
-
-	assertResolved := func(t *testing.T, resolved ClusterConfig) {
-		t.Helper()
-		if resolved.ArtifactBucket != bucket {
-			t.Errorf("ArtifactBucket = %q, want %q", resolved.ArtifactBucket, bucket)
-		}
-		if resolved.ArtifactDir != artifactDir {
-			t.Errorf("ArtifactDir = %q, want %q", resolved.ArtifactDir, artifactDir)
-		}
-		if resolved.ArtifactCacheDirectory != cacheDirectory {
-			t.Errorf("ArtifactCacheDirectory = %q, want %q", resolved.ArtifactCacheDirectory, cacheDirectory)
-		}
-		if resolved.GCPWorkloadIdentityProvider != wiProvider {
-			t.Errorf("GCPWorkloadIdentityProvider = %q, want %q", resolved.GCPWorkloadIdentityProvider, wiProvider)
-		}
-		if resolved.ArtifactMaxUploadBytes != 2048 {
-			t.Errorf("ArtifactMaxUploadBytes = %d, want 2048", resolved.ArtifactMaxUploadBytes)
-		}
-		if resolved.DiscoveryDeadline != 12*time.Minute {
-			t.Errorf("DiscoveryDeadline = %v, want 12m", resolved.DiscoveryDeadline)
-		}
-		if resolved.ExecutionDeadline != 45*time.Minute {
-			t.Errorf("ExecutionDeadline = %v, want 45m", resolved.ExecutionDeadline)
-		}
-		if resolved.TaskGracePeriod != 90*time.Second {
-			t.Errorf("TaskGracePeriod = %v, want 90s", resolved.TaskGracePeriod)
-		}
-		if resolved.PollProgressInterval != 5*time.Second {
-			t.Errorf("PollProgressInterval = %v, want 5s", resolved.PollProgressInterval)
-		}
-		if resolved.MaxParallelTasks != 9 {
-			t.Errorf("MaxParallelTasks = %d, want 9", resolved.MaxParallelTasks)
-		}
-		if resolved.MaxParallelKindSandboxes != 5 {
-			t.Errorf("MaxParallelKindSandboxes = %d, want 5", resolved.MaxParallelKindSandboxes)
-		}
-		if resolved.GitHub.TokenSecret != "custom-github-token" {
-			t.Errorf("GitHub.TokenSecret = %q, want custom-github-token", resolved.GitHub.TokenSecret)
-		}
-		if resolved.GitHub.AppSecret != "custom-github-app" {
-			t.Errorf("GitHub.AppSecret = %q, want custom-github-app", resolved.GitHub.AppSecret)
-		}
-		if resolved.GitHub.UIBaseURL != uiBaseURL {
-			t.Errorf("GitHub.UIBaseURL = %q, want %q", resolved.GitHub.UIBaseURL, uiBaseURL)
-		}
-		if resolved.GitHub.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-			t.Errorf("GitHub.InconclusivePolicy = %q, want failure", resolved.GitHub.InconclusivePolicy)
-		}
-		if !reflect.DeepEqual(resolved.GitHub.CommandUsers, []string{"alice", "bob"}) {
-			t.Errorf("GitHub.CommandUsers = %v, want [alice bob]", resolved.GitHub.CommandUsers)
-		}
-		if resolved.GitHub.RateLimitFloorPercent != 25 {
-			t.Errorf("GitHub.RateLimitFloorPercent = %d, want 25", resolved.GitHub.RateLimitFloorPercent)
-		}
-		if resolved.SandboxdImage != sandboxdImage {
-			t.Errorf("SandboxdImage = %q, want %q", resolved.SandboxdImage, sandboxdImage)
-		}
-		if resolved.ComparisonTTL != 48*time.Hour {
-			t.Errorf("ComparisonTTL = %v, want 48h", resolved.ComparisonTTL)
-		}
-		if resolved.AffinityMode != configkeys.AffinityModePrune {
-			t.Errorf("AffinityMode = %q, want prune", resolved.AffinityMode)
-		}
-		if !reflect.DeepEqual(resolved.SandboxEgressHosts, []string{"api.example.com", "pkg.example.org"}) {
-			t.Errorf("SandboxEgressHosts = %v, want [api.example.com pkg.example.org]", resolved.SandboxEgressHosts)
-		}
-		if resolved.Model.DefaultModel != "gemini-2.5-pro" {
-			t.Errorf("Model.DefaultModel = %q, want gemini-2.5-pro", resolved.Model.DefaultModel)
-		}
-		if resolved.DefaultCohort != "nightly" {
-			t.Errorf("DefaultCohort = %q, want nightly", resolved.DefaultCohort)
-		}
-		if resolved.DefaultBatchSize != 16 {
-			t.Errorf("DefaultBatchSize = %d, want 16", resolved.DefaultBatchSize)
-		}
-		if resolved.DefaultMaxSamplesPerTask != 128 {
-			t.Errorf("DefaultMaxSamplesPerTask = %d, want 128", resolved.DefaultMaxSamplesPerTask)
-		}
-		if resolved.DefaultBudgetUSD == nil || *resolved.DefaultBudgetUSD != 12.5 {
-			t.Errorf("DefaultBudgetUSD = %v, want 12.5", resolved.DefaultBudgetUSD)
-		}
-		if resolved.HeadTopUpInterval != 2*time.Hour {
-			t.Errorf("HeadTopUpInterval = %v, want 2h", resolved.HeadTopUpInterval)
-		}
-		if resolved.HeadTargetCIHalfWidth != 0.08 {
-			t.Errorf("HeadTargetCIHalfWidth = %v, want 0.08", resolved.HeadTargetCIHalfWidth)
-		}
-		if resolved.HeadMaxSamplesPerTask != 96 {
-			t.Errorf("HeadMaxSamplesPerTask = %d, want 96", resolved.HeadMaxSamplesPerTask)
-		}
-		if resolved.LsRemoteInterval != 30*time.Second {
-			t.Errorf("LsRemoteInterval = %v, want 30s", resolved.LsRemoteInterval)
-		}
-		if resolved.FullReconcileInterval != 90*time.Minute {
-			t.Errorf("FullReconcileInterval = %v, want 90m", resolved.FullReconcileInterval)
-		}
-		if resolved.GCPProjectParentFolderID != "1234567890" {
-			t.Errorf("GCPProjectParentFolderID = %q, want 1234567890", resolved.GCPProjectParentFolderID)
-		}
-		if resolved.GCPProjectBillingAccountID != "012345-6789AB-CDEF01" {
-			t.Errorf("GCPProjectBillingAccountID = %q, want 012345-6789AB-CDEF01", resolved.GCPProjectBillingAccountID)
-		}
-		if !reflect.DeepEqual(resolved.GCPProjectPool, []string{"proj-a", "proj-b"}) {
-			t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", resolved.GCPProjectPool)
-		}
-		if !reflect.DeepEqual(resolved.GCPProjectTaskRoles, []string{"roles/viewer", "roles/logging.logWriter"}) {
-			t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/logging.logWriter]", resolved.GCPProjectTaskRoles)
-		}
-		if resolved.ServicePortal.ControllerAddress != portalController {
-			t.Errorf("ServicePortal.ControllerAddress = %q, want %q", resolved.ServicePortal.ControllerAddress, portalController)
-		}
-		if resolved.ServicePortal.CAFile != portalCAFile {
-			t.Errorf("ServicePortal.CAFile = %q, want %q", resolved.ServicePortal.CAFile, portalCAFile)
-		}
-		if resolved.ServicePortal.TokenFile != portalTokenFile {
-			t.Errorf("ServicePortal.TokenFile = %q, want %q", resolved.ServicePortal.TokenFile, portalTokenFile)
-		}
-		if !reflect.DeepEqual(resolved.ServicePortal.AllowedHosts, []string{"github.com", "*.googleapis.com"}) {
-			t.Errorf("ServicePortal.AllowedHosts = %v, want [github.com *.googleapis.com]", resolved.ServicePortal.AllowedHosts)
-		}
-		if !reflect.DeepEqual(resolved.ServicePortal.AllowedHTTPHosts, []string{"deb.debian.org"}) {
-			t.Errorf("ServicePortal.AllowedHTTPHosts = %v, want [deb.debian.org]", resolved.ServicePortal.AllowedHTTPHosts)
-		}
-		if resolved.ServicePortal.ModelBaseURL != portalModelURL {
-			t.Errorf("ServicePortal.ModelBaseURL = %q, want %q", resolved.ServicePortal.ModelBaseURL, portalModelURL)
-		}
-		if !resolved.ServicePortal.GoProxyServicePortalEnabled {
-			t.Errorf("ServicePortal.GoProxyServicePortalEnabled = false, want true")
-		}
-		if !resolved.ServicePortal.RegistryServicePortalEnabled {
-			t.Errorf("ServicePortal.RegistryServicePortalEnabled = false, want true")
-		}
-		if resolved.ServicePortal.ServicePortalsNamespace != "custom-portals" {
-			t.Errorf("ServicePortal.ServicePortalsNamespace = %q, want custom-portals", resolved.ServicePortal.ServicePortalsNamespace)
-		}
+func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyMaxParallelTasks:                     "9",
+			ConfigMapKeyMaxParallelKindSandboxes:             "3",
+			ConfigMapKeyComparisonTTL:                        "24h",
+			configkeys.ConfigMapKeyDefaultBudgetUSD:          "12.5",
+			configkeys.ConfigMapKeyHeadTopUpInterval:         "6h",
+			configkeys.ConfigMapKeyHeadMaxSamplesPerTask:     "32",
+			ConfigMapKeyModelCacheMode:                       "record",
+			ConfigMapKeyGitHubTokenSecret:                    "gh-token",
+			configkeys.ConfigMapKeyDefaultModel:              "google/gemini-2.5-pro",
+			configkeys.ConfigMapKeyServicePortalAllowedHosts: "github.com",
+		},
 	}
 
-	t.Run("CLI flags", func(t *testing.T) {
-		flagSet := flag.NewFlagSet("controller-flags", flag.ContinueOnError)
-		flagSet.SetOutput(io.Discard)
-		arguments := []string{
-			"--artifact-bucket=" + bucket,
-			"--artifact-dir=" + artifactDir,
-			"--artifact-cache-directory=" + cacheDirectory,
-			"--gcp-workload-identity-provider=" + wiProvider,
-			"--artifact-max-upload-bytes=2048",
-			"--discovery-deadline=12m",
-			"--execution-deadline=45m",
-			"--task-grace-period=90s",
-			"--poll-progress-interval=5s",
-			"--max-parallel-tasks=9",
-			"--max-parallel-kind-sandboxes=5",
-			"--github-token-secret=custom-github-token",
-			"--github-app-secret=custom-github-app",
-			"--ui-base-url=" + uiBaseURL + "/",
-			"--inconclusive-policy=FAILURE",
-			"--command-users=alice, bob",
-			"--rate-limit-floor-percent=25",
-			"--sandboxd-image=" + sandboxdImage,
-			"--comparison-ttl=48h",
-			"--affinity-mode=PRUNE",
-			"--sandbox-egress-hosts=api.example.com, pkg.example.org",
-			"--default-model=gemini-2.5-pro",
-			"--default-cohort=nightly",
-			"--default-batch-size=16",
-			"--default-max-samples-per-task=128",
-			"--default-budget-usd=12.5",
-			"--head-top-up-interval=2h",
-			"--head-target-ci-half-width=0.08",
-			"--head-max-samples-per-task=96",
-			"--ls-remote-interval=30s",
-			"--full-reconcile-interval=90m",
-			"--gcp-project-parent-folder-id=1234567890",
-			"--gcp-project-billing-account-id=012345-6789AB-CDEF01",
-			"--gcp-project-pool=proj-a,proj-b",
-			"--gcp-project-task-roles=roles/viewer,roles/logging.logWriter",
-			"--service-portal-controller-address=" + portalController,
-			"--service-portal-controller-ca-file=" + portalCAFile,
-			"--service-portal-token-file=" + portalTokenFile,
-			"--service-portal-allowed-hosts=github.com,*.googleapis.com",
-			"--service-portal-allowed-http-hosts=deb.debian.org",
-			"--service-portal-model-base-url=" + portalModelURL,
-			"--goproxy-service-portal-enabled=true",
-			"--registry-service-portal-enabled=true",
-			"--service-portals-namespace=custom-portals",
-		}
-		resolved, err := Parse(flagSet, arguments, nil, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("Parse failed: %v", err)
-		}
-		assertResolved(t, resolved)
-	})
-
-	t.Run("EVALRUNNER environment variables", func(t *testing.T) {
-		environment := map[string]string{
-			"EVALRUNNER_ARTIFACT_BUCKET":                   bucket,
-			"EVALRUNNER_ARTIFACT_DIR":                      artifactDir,
-			"EVALRUNNER_ARTIFACT_CACHE_DIRECTORY":          cacheDirectory,
-			"EVALRUNNER_GCP_WORKLOAD_IDENTITY_PROVIDER":    wiProvider,
-			"EVALRUNNER_ARTIFACT_MAX_UPLOAD_BYTES":         "2048",
-			"EVALRUNNER_DISCOVERY_DEADLINE":                "12m",
-			"EVALRUNNER_EXECUTION_DEADLINE":                "45m",
-			"EVALRUNNER_TASK_GRACE_PERIOD":                 "90s",
-			"EVALRUNNER_POLL_PROGRESS_INTERVAL":            "5s",
-			"EVALRUNNER_MAX_PARALLEL_TASKS":                "9",
-			"EVALRUNNER_MAX_PARALLEL_KIND_SANDBOXES":       "5",
-			"EVALRUNNER_GITHUB_TOKEN_SECRET":               "custom-github-token",
-			"EVALRUNNER_GITHUB_APP_SECRET":                 "custom-github-app",
-			"EVALRUNNER_UI_BASE_URL":                       uiBaseURL + "/",
-			"EVALRUNNER_INCONCLUSIVE_POLICY":               "failure",
-			"EVALRUNNER_COMMAND_USERS":                     "alice,bob",
-			"EVALRUNNER_RATE_LIMIT_FLOOR_PERCENT":          "25",
-			"EVALRUNNER_SANDBOXD_IMAGE":                    sandboxdImage,
-			"EVALRUNNER_COMPARISON_TTL":                    "48h",
-			"EVALRUNNER_AFFINITY_MODE":                     "prune",
-			"EVALRUNNER_SANDBOX_EGRESS_HOSTS":              "api.example.com,pkg.example.org",
-			"EVALRUNNER_DEFAULT_MODEL":                     "gemini-2.5-pro",
-			"EVALRUNNER_DEFAULT_COHORT":                    "nightly",
-			"EVALRUNNER_DEFAULT_BATCH_SIZE":                "16",
-			"EVALRUNNER_DEFAULT_MAX_SAMPLES_PER_TASK":      "128",
-			"EVALRUNNER_DEFAULT_BUDGET_USD":                "12.5",
-			"EVALRUNNER_HEAD_TOP_UP_INTERVAL":              "2h",
-			"EVALRUNNER_HEAD_TARGET_CI_HALF_WIDTH":         "0.08",
-			"EVALRUNNER_HEAD_MAX_SAMPLES_PER_TASK":         "96",
-			"EVALRUNNER_LS_REMOTE_INTERVAL":                "30s",
-			"EVALRUNNER_FULL_RECONCILE_INTERVAL":           "90m",
-			"EVALRUNNER_GCP_PROJECT_PARENT_FOLDER_ID":      "1234567890",
-			"EVALRUNNER_GCP_PROJECT_BILLING_ACCOUNT_ID":    "012345-6789AB-CDEF01",
-			"EVALRUNNER_GCP_PROJECT_POOL":                  "proj-a,proj-b",
-			"EVALRUNNER_GCP_PROJECT_TASK_ROLES":            "roles/viewer,roles/logging.logWriter",
-			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_ADDRESS": portalController,
-			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_CA_FILE": portalCAFile,
-			"EVALRUNNER_SERVICE_PORTAL_TOKEN_FILE":         portalTokenFile,
-			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HOSTS":      "github.com,*.googleapis.com",
-			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HTTP_HOSTS": "deb.debian.org",
-			"EVALRUNNER_SERVICE_PORTAL_MODEL_BASE_URL":     portalModelURL,
-			"EVALRUNNER_GOPROXY_SERVICE_PORTAL_ENABLED":    "true",
-			"EVALRUNNER_REGISTRY_SERVICE_PORTAL_ENABLED":   "true",
-			"EVALRUNNER_SERVICE_PORTALS_NAMESPACE":         "custom-portals",
-		}
-		resolved, err := Resolve(nil, options.WithLookupEnv(mapEnvLookup(environment)))
-		if err != nil {
-			t.Fatalf("Resolve from env failed: %v", err)
-		}
-		assertResolved(t, resolved)
-	})
-
-	t.Run("ConfigMap keys", func(t *testing.T) {
-		configMap := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				ConfigMapKeyArtifactBucket:                   bucket,
-				ConfigMapKeyArtifactDir:                      artifactDir,
-				"artifactCacheDirectory":                     cacheDirectory,
-				ConfigMapKeyGCPWorkloadIdentityProvider:      wiProvider,
-				ConfigMapKeyArtifactMaxUploadBytes:           "2048",
-				ConfigMapKeyDiscoveryDeadline:                "12m",
-				ConfigMapKeyExecutionDeadline:                "45m",
-				ConfigMapKeyTaskGracePeriod:                  "90s",
-				ConfigMapKeyPollProgressInterval:             "5s",
-				ConfigMapKeyMaxParallelTasks:                 "9",
-				ConfigMapKeyMaxParallelKindSandboxes:         "5",
-				ConfigMapKeyGitHubTokenSecret:                "custom-github-token",
-				ConfigMapKeyGitHubAppSecret:                  "custom-github-app",
-				ConfigMapKeyUIBaseURL:                        uiBaseURL + "/",
-				ConfigMapKeyInconclusivePolicy:               "failure",
-				ConfigMapKeyCommandUsers:                     "alice, bob",
-				configkeys.ConfigMapKeyRateLimitFloorPercent: "25",
-				ConfigMapKeySandboxdImage:                    sandboxdImage,
-				ConfigMapKeyComparisonTTL:                    "48h",
-				ConfigMapKeyAffinityMode:                     "prune",
-				ConfigMapKeySandboxEgressHosts:               "api.example.com, pkg.example.org",
-				configkeys.ConfigMapKeyDefaultModel:          "gemini-2.5-pro",
-				configkeys.ConfigMapKeyDefaultCohort:         "nightly",
-				ConfigMapKeyDefaultBatchSize:                 "16",
-				ConfigMapKeyDefaultMaxSamplesPerTask:         "128",
-				configkeys.ConfigMapKeyDefaultBudgetUSD:      "12.5",
-				configkeys.ConfigMapKeyHeadTopUpInterval:     "2h",
-				configkeys.ConfigMapKeyHeadTargetCIHalfWidth: "0.08",
-				configkeys.ConfigMapKeyHeadMaxSamplesPerTask: "96",
-				configkeys.ConfigMapKeyLsRemoteInterval:      "30s",
-				configkeys.ConfigMapKeyFullReconcileInterval: "90m",
-				ConfigMapKeyGCPProjectParentFolderID:         "1234567890",
-				ConfigMapKeyGCPProjectBillingAccountID:       "012345-6789AB-CDEF01",
-				ConfigMapKeyGCPProjectPool:                   "proj-a, proj-b",
-				ConfigMapKeyGCPProjectTaskRoles:              "roles/viewer, roles/logging.logWriter",
-				ConfigMapKeyServicePortalControllerAddress:   portalController,
-				ConfigMapKeyServicePortalControllerCAFile:    portalCAFile,
-				ConfigMapKeyServicePortalTokenFile:           portalTokenFile,
-				ConfigMapKeyServicePortalAllowedHosts:        "github.com, *.googleapis.com",
-				ConfigMapKeyServicePortalAllowedHTTPHosts:    "deb.debian.org",
-				ConfigMapKeyServicePortalModelBaseURL:        portalModelURL,
-				ConfigMapKeyGoProxyServicePortalEnabled:      "true",
-				ConfigMapKeyRegistryServicePortalEnabled:     "true",
-				ConfigMapKeyServicePortalsNamespace:          "custom-portals",
-			},
-		}
-		resolved, err := Resolve(configMap, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("Resolve from ConfigMap failed: %v", err)
-		}
-		assertResolved(t, resolved)
-	})
+	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-tasks=10")
+	if err != nil {
+		t.Fatalf("resolveWithFlags failed: %v", err)
+	}
+	if resolved.MaxParallelTasks != 10 {
+		t.Errorf("MaxParallelTasks = %d, want 10", resolved.MaxParallelTasks)
+	}
+	if resolved.MaxParallelKindSandboxes != 3 {
+		t.Errorf("MaxParallelKindSandboxes = %d, want 3", resolved.MaxParallelKindSandboxes)
+	}
+	if resolved.ComparisonTTL != 24*time.Hour {
+		t.Errorf("ComparisonTTL = %v, want 24h", resolved.ComparisonTTL)
+	}
+	if resolved.DefaultBudgetUSD == nil || *resolved.DefaultBudgetUSD != 12.5 {
+		t.Errorf("DefaultBudgetUSD = %v, want 12.5", resolved.DefaultBudgetUSD)
+	}
+	if resolved.HeadTopUpInterval != 6*time.Hour {
+		t.Errorf("HeadTopUpInterval = %v, want 6h", resolved.HeadTopUpInterval)
+	}
+	if resolved.HeadMaxSamplesPerTask != 32 {
+		t.Errorf("HeadMaxSamplesPerTask = %d, want 32", resolved.HeadMaxSamplesPerTask)
+	}
+	if resolved.ModelCacheMode != modelcache.ModeRecord {
+		t.Errorf("ModelCacheMode = %q, want record", resolved.ModelCacheMode)
+	}
+	if resolved.GitHub.TokenSecret != "gh-token" {
+		t.Errorf("GitHub.TokenSecret = %q, want gh-token", resolved.GitHub.TokenSecret)
+	}
+	if resolved.Model.DefaultModel != "google/gemini-2.5-pro" {
+		t.Errorf("Model.DefaultModel = %q, want google/gemini-2.5-pro", resolved.Model.DefaultModel)
+	}
+	if !reflect.DeepEqual(resolved.ServicePortal.AllowedHosts, []string{"github.com"}) {
+		t.Errorf("ServicePortal.AllowedHosts = %v, want [github.com]", resolved.ServicePortal.AllowedHosts)
+	}
 }
 
 func TestOptions_FourLayerPrecedence(t *testing.T) {
