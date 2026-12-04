@@ -249,7 +249,7 @@ if [[ "${DRY_RUN}" == "true" ]]; then
 fi
 
 # Step 1: Ensure namespaces
-step "Ensuring namespaces eval-runner and eval-runner-sandbox"
+step "Ensuring namespaces eval-runner, eval-runner-sandbox, and eval-runner-service-portals"
 run_cmd kubectl apply -f "${REPO_ROOT}/k8s/00-namespaces.yaml"
 
 # Step 2: Install agent-sandbox at pinned release
@@ -544,6 +544,9 @@ else
     for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
       run_cmd kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    if [[ "${SKIP_SERVICE_PORTAL}" != "true" ]]; then
+      run_cmd kubectl -n eval-runner-service-portals rollout status deployment/registry-service-portal --timeout=300s
+    fi
     run_cmd kubectl -n eval-runner logs deployment/eval-runner-controller --since-time="${STARTED_TIME}"
   else
     "${REPO_ROOT}/dev/tasks/deploy" "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
@@ -562,6 +565,9 @@ else
     for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
       kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    if [[ "${SKIP_SERVICE_PORTAL}" != "true" ]]; then
+      kubectl -n eval-runner-service-portals rollout status deployment/registry-service-portal --timeout=300s
+    fi
 
     SINCE_ARG=""
     if [[ "${RESTART}" == "true" || "${CONTROLLER_NEEDS_RESTART}" == "true" ]]; then
