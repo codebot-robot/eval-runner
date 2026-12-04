@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	corev1 "k8s.io/api/core/v1"
@@ -368,6 +369,7 @@ type TaskSandboxConfig struct {
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
 	ImageRegistry          string
+	BuildKitCache          *buildkitcache.Scope
 }
 
 // BuildTaskSandbox constructs the Sandbox CR for executing an eval task for a Run.
@@ -704,6 +706,7 @@ fi
 	if cfg.ServicePortalIntercept {
 		taskEnvironmentVariables = append(taskEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
 	}
+	buildKitCacheEnabled := cfg.KindCluster && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
 	if cfg.KindCluster {
 		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
 			Name:  "DOCKER_HOST",
@@ -711,6 +714,9 @@ fi
 		})
 		if cfg.ServicePortalIntercept {
 			taskEnvironmentVariables = append(taskEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+		}
+		if buildKitCacheEnabled {
+			taskEnvironmentVariables = append(taskEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
 		}
 	}
 	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
@@ -860,6 +866,8 @@ fi
 		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
 		}
+		dindSidecar := buildDockerInDockerSidecarContainer(cfg.KindClusterLimits)
+		var kindBootstrapItems []corev1.KeyToPath
 		if cfg.ServicePortalIntercept {
 			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
 				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
@@ -869,6 +877,43 @@ fi
 					ReadOnly:  true,
 				},
 			)
+			kindBootstrapItems = append(kindBootstrapItems,
+				corev1.KeyToPath{
+					Key:  kindbootstrap.KindConfigKey,
+					Path: kindbootstrap.KindConfigKey,
+					Mode: ptr.To(int32(0444)),
+				},
+				corev1.KeyToPath{
+					Key:  kindbootstrap.ServicePortalCAPolicyKey,
+					Path: kindbootstrap.ServicePortalCAPolicyKey,
+					Mode: ptr.To(int32(0444)),
+				},
+				corev1.KeyToPath{
+					Key:  kindbootstrap.TrustServicePortalScriptKey,
+					Path: kindbootstrap.TrustServicePortalScriptKey,
+					Mode: ptr.To(int32(0555)),
+				},
+			)
+		}
+		if buildKitCacheEnabled {
+			dindSidecar.VolumeMounts = append(
+				dindSidecar.VolumeMounts,
+				corev1.VolumeMount{
+					Name:      kindbootstrap.VolumeName,
+					MountPath: kindbootstrap.DockerDaemonConfigMountPath,
+					SubPath:   kindbootstrap.DockerDaemonConfigKey,
+					ReadOnly:  true,
+				},
+			)
+			kindBootstrapItems = append(kindBootstrapItems,
+				corev1.KeyToPath{
+					Key:  kindbootstrap.DockerDaemonConfigKey,
+					Path: kindbootstrap.DockerDaemonConfigKey,
+					Mode: ptr.To(int32(0444)),
+				},
+			)
+		}
+		if len(kindBootstrapItems) > 0 {
 			sandbox.Spec.PodTemplate.Spec.Volumes = append(
 				sandbox.Spec.PodTemplate.Spec.Volumes,
 				corev1.Volume{
@@ -879,23 +924,7 @@ fi
 								Name: kindbootstrap.ConfigMapName,
 							},
 							DefaultMode: ptr.To(int32(0444)),
-							Items: []corev1.KeyToPath{
-								{
-									Key:  kindbootstrap.KindConfigKey,
-									Path: kindbootstrap.KindConfigKey,
-									Mode: ptr.To(int32(0444)),
-								},
-								{
-									Key:  kindbootstrap.ServicePortalCAPolicyKey,
-									Path: kindbootstrap.ServicePortalCAPolicyKey,
-									Mode: ptr.To(int32(0444)),
-								},
-								{
-									Key:  kindbootstrap.TrustServicePortalScriptKey,
-									Path: kindbootstrap.TrustServicePortalScriptKey,
-									Mode: ptr.To(int32(0555)),
-								},
-							},
+							Items:       kindBootstrapItems,
 						},
 					},
 				},
@@ -903,7 +932,7 @@ fi
 		}
 		sandbox.Spec.PodTemplate.Spec.Containers = append(
 			sandbox.Spec.PodTemplate.Spec.Containers,
-			buildDockerInDockerSidecarContainer(cfg.KindClusterLimits),
+			dindSidecar,
 		)
 	}
 

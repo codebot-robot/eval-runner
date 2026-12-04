@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -2263,4 +2264,82 @@ func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "prebuild-buildkit-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abcdef123456"},
+		},
+	}
+	digest := AuthTokenDigest("token-buildkit-cache")
+	scope := buildkitcache.Scope{
+		Repository: "registry-service-portal.eval-runner-service-portals.svc/buildkit-cache/gke-labs_kube-agents/kind-images",
+		Mode:       buildkitcache.ModeReadWrite,
+	}
+
+	t.Run("injects 3 BuildKit env vars and mounts daemon.json into DinD sidecar", func(t *testing.T) {
+		sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+			Namespace:              "eval-runner-sandbox",
+			Image:                  "builder:v1",
+			AuthTokenDigest:        digest,
+			KindCluster:            true,
+			ServicePortalIntercept: true,
+			BuildKitCache:          &scope,
+		})
+
+		podSpec := sandbox.Spec.PodTemplate.Spec
+		agentEnv := make(map[string]string, len(podSpec.Containers[0].Env))
+		for _, envVar := range podSpec.Containers[0].Env {
+			agentEnv[envVar.Name] = envVar.Value
+		}
+		if agentEnv[buildkitcache.DockerBuildKitEnvironmentVariable] != "1" ||
+			agentEnv[buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable] != scope.Repository ||
+			agentEnv[buildkitcache.EvalBuildKitCacheModeEnvironmentVariable] != string(buildkitcache.ModeReadWrite) {
+			t.Fatalf("unexpected BuildKit env vars: %+v", agentEnv)
+		}
+
+		var dindMount *corev1.VolumeMount
+		for i := range podSpec.Containers[1].VolumeMounts {
+			if podSpec.Containers[1].VolumeMounts[i].MountPath == kindbootstrap.DockerDaemonConfigMountPath {
+				dindMount = &podSpec.Containers[1].VolumeMounts[i]
+			}
+		}
+		if dindMount == nil ||
+			dindMount.Name != kindbootstrap.VolumeName ||
+			dindMount.SubPath != kindbootstrap.DockerDaemonConfigKey ||
+			!dindMount.ReadOnly {
+			t.Fatalf("expected read-only dind daemon.json mount from %s, got %+v", kindbootstrap.VolumeName, dindMount)
+		}
+
+		kindBootstrapVolumes := 0
+		for _, volume := range podSpec.Volumes {
+			if volume.Name == kindbootstrap.VolumeName && volume.ConfigMap != nil && volume.ConfigMap.Name == kindbootstrap.ConfigMapName {
+				kindBootstrapVolumes++
+			}
+		}
+		if kindBootstrapVolumes != 1 {
+			t.Errorf("expected exactly 1 %s ConfigMap volume, got %d", kindbootstrap.VolumeName, kindBootstrapVolumes)
+		}
+	})
+
+	t.Run("omits BuildKit wiring when scope is nil or non-kind", func(t *testing.T) {
+		for _, config := range []TaskSandboxConfig{
+			{Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, KindCluster: true},
+			{Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, KindCluster: false, BuildKitCache: &scope},
+		} {
+			sandbox := BuildPrebuildSandbox(run, "kind-images", config)
+			for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+				if envVar.Name == buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable {
+					t.Errorf("expected %s to be absent", envVar.Name)
+				}
+			}
+			for _, volume := range sandbox.Spec.PodTemplate.Spec.Volumes {
+				if volume.Name == kindbootstrap.VolumeName {
+					t.Errorf("expected %s volume to be absent", kindbootstrap.VolumeName)
+				}
+			}
+		}
+	})
 }

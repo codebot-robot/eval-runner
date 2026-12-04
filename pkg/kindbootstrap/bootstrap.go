@@ -51,6 +51,13 @@ const (
 	// TrustServicePortalScriptKey is the ConfigMap key for the POSIX sh bootstrap helper.
 	TrustServicePortalScriptKey = "trust-service-portal.sh"
 
+	// DockerDaemonConfigKey is the ConfigMap key for the Docker daemon configuration
+	// enabling the containerd image store on prebuild DinD sidecars.
+	DockerDaemonConfigKey = "daemon.json"
+
+	// DockerDaemonConfigMountPath is the mount path of daemon.json inside prebuild DinD sidecars.
+	DockerDaemonConfigMountPath = "/etc/docker/daemon.json"
+
 	// EvalKindConfigEnvironmentVariable is the env var pointing to kind-config.yaml.
 	EvalKindConfigEnvironmentVariable = "EVAL_KIND_CONFIG"
 
@@ -314,6 +321,19 @@ func EnvironmentVariables() []corev1.EnvVar {
 	}
 }
 
+const dockerDaemonConfigJSON = `{
+  "features": {
+    "containerd-snapshotter": true
+  }
+}
+`
+
+// DockerDaemonConfigJSON returns the daemon.json mounted into prebuild DinD
+// sidecars to enable the containerd image store required for registry mode=max caching.
+func DockerDaemonConfigJSON() string {
+	return dockerDaemonConfigJSON
+}
+
 // ConfigMap builds the desired eval-runner-kind-bootstrap ConfigMap in namespace.
 func ConfigMap(namespace string) *corev1.ConfigMap {
 	if namespace == "" {
@@ -328,6 +348,7 @@ func ConfigMap(namespace string) *corev1.ConfigMap {
 			KindConfigKey:               kindConfigYAML,
 			ServicePortalCAPolicyKey:    servicePortalCAPolicyYAML,
 			TrustServicePortalScriptKey: trustServicePortalScript,
+			DockerDaemonConfigKey:       dockerDaemonConfigJSON,
 		},
 	}
 }

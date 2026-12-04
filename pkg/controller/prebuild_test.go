@@ -33,7 +33,10 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 )
 
@@ -782,7 +785,8 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 
 		wantHost := "registry-service-portal.custom-service-portals.svc"
 		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
-		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry")
+		registryHost, buildKitCacheScope := reconciler.resolvePrebuildRegistryAndCache(run, "kind-images", true)
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry", registryHost, buildKitCacheScope)
 
 		podSpec := sandbox.Spec.PodTemplate.Spec
 		if len(podSpec.Containers) != 2 {
@@ -812,7 +816,8 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 		}
 
 		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
-		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-no-registry")
+		registryHost, buildKitCacheScope := reconciler.resolvePrebuildRegistryAndCache(run, "kind-images", true)
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-no-registry", registryHost, buildKitCacheScope)
 
 		for _, environmentVariable := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
 			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable {
@@ -820,4 +825,118 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
+	prebuild := v1alpha1.ManifestPrebuild{
+		Image:   "builder:v1",
+		Command: []string{"./scripts/build-images.sh"},
+		Resources: []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeKindCluster},
+		},
+	}
+	manifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{"kind-images": prebuild},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "kind-smoke",
+				Command:   []string{"echo", "ok"},
+				Image:     "task-image:v1",
+				Prebuild:  "kind-images",
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+		},
+	}
+
+	scheme := setupScheme(t)
+	baselineRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-kube-agents-abc1234",
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "gke-labs_kube-agents",
+				consumer.LabelBranch:     "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234567890"},
+			Model: "gemini-2.5-flash",
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baselineRun).WithStatusSubresource(baselineRun).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		SandboxNamespace: "eval-runner-sandbox",
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Config: ClusterConfig{
+			ServicePortal: ServicePortalOptions{RegistryServicePortalEnabled: true},
+		},
+	}
+	reconciler.SetCachedManifest(baselineRun.Namespace, baselineRun.Name, manifest)
+
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: baselineRun.Namespace, Name: baselineRun.Name},
+	}); err != nil {
+		t.Fatalf("Reconcile failed: %v", err)
+	}
+
+	var bootstrapConfigMap corev1.ConfigMap
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Namespace: "eval-runner-sandbox",
+		Name:      kindbootstrap.ConfigMapName,
+	}, &bootstrapConfigMap); err != nil {
+		t.Fatalf("expected %s ConfigMap to be reconciled: %v", kindbootstrap.ConfigMapName, err)
+	}
+	if bootstrapConfigMap.Data[kindbootstrap.DockerDaemonConfigKey] != kindbootstrap.DockerDaemonConfigJSON() {
+		t.Errorf("expected %s in %s ConfigMap", kindbootstrap.DockerDaemonConfigKey, kindbootstrap.ConfigMapName)
+	}
+
+	var createdSandbox sandboxv1beta1.Sandbox
+	sandboxName := discovery.PrebuildSandboxNameForRun(baselineRun.Name, "kind-images")
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{
+		Namespace: "eval-runner-sandbox",
+		Name:      sandboxName,
+	}, &createdSandbox); err != nil {
+		t.Fatalf("expected prebuild sandbox %s: %v", sandboxName, err)
+	}
+
+	forkPRRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pr-99-def5678",
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelPR:         "99",
+				consumer.LabelTargetRepo: "gke-labs_kube-agents",
+				consumer.LabelRepo:       "contributor_kube-agents",
+			},
+		},
+		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/contributor/kube-agents.git", Commit: "def5678901234"}},
+	}
+	forkRegistryHost, forkCacheScope := reconciler.resolvePrebuildRegistryAndCache(forkPRRun, "kind-images", true)
+	forkSandbox := reconciler.buildPrebuildSandbox(forkPRRun, "kind-images", prebuild, "sb-fork", "tok-1", forkRegistryHost, forkCacheScope)
+
+	envLookup := func(sandbox *sandboxv1beta1.Sandbox, name string) string {
+		for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+			if envVar.Name == name {
+				return envVar.Value
+			}
+		}
+		return ""
+	}
+	wantRepo := "registry-service-portal.eval-runner-service-portals.svc/buildkit-cache/gke-labs_kube-agents/kind-images"
+	if got := envLookup(&createdSandbox, buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable); got != wantRepo {
+		t.Errorf("baseline EVAL_BUILDKIT_CACHE_REPO = %q, want %q", got, wantRepo)
+	}
+	if got := envLookup(&createdSandbox, buildkitcache.EvalBuildKitCacheModeEnvironmentVariable); got != string(buildkitcache.ModeReadWrite) {
+		t.Errorf("baseline EVAL_BUILDKIT_CACHE_MODE = %q, want read-write", got)
+	}
+	if got := envLookup(forkSandbox, buildkitcache.EvalBuildKitCacheRepoEnvironmentVariable); got != wantRepo {
+		t.Errorf("fork PR EVAL_BUILDKIT_CACHE_REPO = %q, want %q", got, wantRepo)
+	}
+	if got := envLookup(forkSandbox, buildkitcache.EvalBuildKitCacheModeEnvironmentVariable); got != string(buildkitcache.ModeReadOnly) {
+		t.Errorf("fork PR EVAL_BUILDKIT_CACHE_MODE = %q, want read-only", got)
+	}
 }

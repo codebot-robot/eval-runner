@@ -595,6 +595,9 @@ func TestConfigMapAndEnsureConfigMap(t *testing.T) {
 	if created.Data[TrustServicePortalScriptKey] != TrustServicePortalScript() {
 		t.Errorf("ConfigMap[%q] mismatch", TrustServicePortalScriptKey)
 	}
+	if created.Data[DockerDaemonConfigKey] != DockerDaemonConfigJSON() {
+		t.Errorf("ConfigMap[%q] mismatch", DockerDaemonConfigKey)
+	}
 
 	// Second call is idempotent (no-op).
 	resourceVersionBefore := created.ResourceVersion

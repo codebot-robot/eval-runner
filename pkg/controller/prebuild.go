@@ -26,6 +26,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -285,22 +286,39 @@ func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespa
 	}
 }
 
+func (r *RunReconciler) resolvePrebuildRegistryAndCache(
+	run *v1alpha1.Run,
+	prebuildName string,
+	requiresKindCluster bool,
+) (string, *buildkitcache.Scope) {
+	r.cfgMu.RLock()
+	registryHost := r.Config.ServicePortal.RegistryServicePortalHost()
+	r.cfgMu.RUnlock()
+
+	if !requiresKindCluster {
+		return registryHost, nil
+	}
+	resolved := buildkitcache.ResolveScope(registryHost, run, prebuildName)
+	if !resolved.IsEnabled() {
+		return registryHost, nil
+	}
+	return registryHost, &resolved
+}
+
 func (r *RunReconciler) buildPrebuildSandbox(
 	run *v1alpha1.Run,
 	prebuildName string,
 	manifestPrebuild v1alpha1.ManifestPrebuild,
 	sandboxName string,
 	authToken string,
+	registryHost string,
+	buildKitCacheScope *buildkitcache.Scope,
 ) *sandboxv1beta1.Sandbox {
 	var kindClusterLimits corev1.ResourceList
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
 	if requiresKindCluster {
 		kindClusterLimits = discovery.PrebuildKindClusterResourceLimits(manifestPrebuild)
 	}
-
-	r.cfgMu.RLock()
-	servicePortalOptions := r.Config.ServicePortal
-	r.cfgMu.RUnlock()
 
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.TaskSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -317,7 +335,8 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		KindClusterLimits:      kindClusterLimits,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		ImageRegistry:          registryHost,
+		BuildKitCache:          buildKitCacheScope,
 	})
 }
 
@@ -646,7 +665,9 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	if prebuildRequiresKindCluster(manifestPrebuild) && r.ServicePortalClient != nil {
+	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
+	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, requiresKindCluster)
+	if requiresKindCluster && (r.ServicePortalClient != nil || buildKitCacheScope != nil) {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			logger.Error(err, "Failed to ensure kind bootstrap configmap")
 			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
@@ -659,7 +680,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken)
+	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken, registryHost, buildKitCacheScope)
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		logger.Error(err, "Failed to create prebuild sandbox", "sandbox", desiredSandbox.Name)
 		r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
