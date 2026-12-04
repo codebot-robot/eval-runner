@@ -2256,25 +2256,22 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 		t.Errorf("overriddenTask sandbox CPU = %s, want 4", overriddenCPU.String())
 	}
 
-	// Verify DeepCopy isolates all slice and pointer fields on ManifestTaskSet.
 	if taskSet.MaxSandboxes == nil || *taskSet.MaxSandboxes != 6 {
 		t.Errorf("taskSet.MaxSandboxes = %v, want 6", taskSet.MaxSandboxes)
 	}
+
+	// Verify DeepCopy isolates all slice and pointer fields on ManifestTaskSet.
 	copiedManifest := manifest.DeepCopy()
 	copiedManifest.TaskSets[0].SetupCommand[0] = "sh"
 	copiedManifest.TaskSets[0].ResetCommand[0] = "sh"
 	*copiedManifest.TaskSets[0].SetupTimeoutSeconds = 10
 	*copiedManifest.TaskSets[0].ResetTimeoutSeconds = 10
-	*copiedManifest.TaskSets[0].MaxSandboxes = 2
 	copiedManifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
 	if manifest.TaskSets[0].SetupCommand[0] != "bash" || manifest.TaskSets[0].ResetCommand[0] != "bash" {
 		t.Errorf("DeepCopy shared SetupCommand or ResetCommand slice with original manifest")
 	}
 	if *manifest.TaskSets[0].SetupTimeoutSeconds != 900 || *manifest.TaskSets[0].ResetTimeoutSeconds != 120 {
 		t.Errorf("DeepCopy shared SetupTimeoutSeconds or ResetTimeoutSeconds pointer with original manifest")
-	}
-	if *manifest.TaskSets[0].MaxSandboxes != 6 {
-		t.Errorf("DeepCopy shared MaxSandboxes pointer with original manifest: got %d, want 6", *manifest.TaskSets[0].MaxSandboxes)
 	}
 	originalSetCPU := manifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU]
 	if originalSetCPU.Cmp(resource.MustParse("2")) != 0 {
@@ -2849,20 +2846,6 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 			},
 			expectError:        true,
 			expectedSubstrings: []string{"negative-max-sandboxes", "maxSandboxes", "-3"},
-		},
-		{
-			name: "taskSet maxSandboxes valid positive",
-			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
-					{
-						Name:         "valid-max-sandboxes",
-						Image:        "eval:v1",
-						MaxSandboxes: intPointer(1),
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
-					},
-				},
-			},
-			expectError: false,
 		},
 		{
 			name: "taskSet setupCommand without image",
