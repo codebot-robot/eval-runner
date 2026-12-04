@@ -40,10 +40,12 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -63,6 +65,9 @@ func setupScheme(t *testing.T) *runtime.Scheme {
 	s := runtime.NewScheme()
 	if err := corev1.AddToScheme(s); err != nil {
 		t.Fatalf("failed to add corev1 scheme: %v", err)
+	}
+	if err := appsv1.AddToScheme(s); err != nil {
+		t.Fatalf("failed to add appsv1 scheme: %v", err)
 	}
 	if err := v1alpha1.AddToScheme(s); err != nil {
 		t.Fatalf("failed to add v1alpha1 scheme: %v", err)
@@ -14469,7 +14474,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			},
 		}
 
-		wantHost := "registry-service-portal.custom-service-portals.svc"
+		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		kindSandbox := registryReconciler.buildPendingTaskSandbox(
 			run,
 			v1alpha1.TaskStatus{ID: manifest.Tasks[0].ID},

@@ -949,6 +949,7 @@ type ConfigReloaderOptions struct {
 	TopUpRunner              *HeadTopUpRunner
 	InitialConfig            *ClusterConfig
 	FQDNSyncFunc             func(ctx context.Context, hosts []string) error
+	RegistrySyncFunc         func(ctx context.Context, cfg ClusterConfig) error
 	GitHubClient             *github.HTTPClient
 }
 
@@ -967,6 +968,7 @@ type ConfigReloader struct {
 	consumer                 *consumer.Consumer
 	topUpRunner              *HeadTopUpRunner
 	fqdnSyncFunc             func(ctx context.Context, hosts []string) error
+	registrySyncFunc         func(ctx context.Context, cfg ClusterConfig) error
 	gitHubClient             *github.HTTPClient
 	lastConfig               *ClusterConfig
 }
@@ -994,6 +996,7 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 		consumer:                 opts.Consumer,
 		topUpRunner:              opts.TopUpRunner,
 		fqdnSyncFunc:             opts.FQDNSyncFunc,
+		registrySyncFunc:         opts.RegistrySyncFunc,
 		gitHubClient:             opts.GitHubClient,
 	}
 	if opts.InitialConfig != nil {
@@ -1125,6 +1128,16 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 	if fqdnChanged && r.fqdnSyncFunc != nil {
 		if fqdnErr := r.fqdnSyncFunc(ctx, resolved.SandboxEgressHosts); fqdnErr != nil {
 			r.logger.Error(fqdnErr, "error updating sandbox FQDN network policy")
+		}
+	}
+
+	registryChanged := r.lastConfig == nil ||
+		r.lastConfig.ServicePortal.RegistryServicePortalEnabled != resolved.ServicePortal.RegistryServicePortalEnabled ||
+		r.lastConfig.ServicePortal.EffectiveServicePortalsNamespace() != resolved.ServicePortal.EffectiveServicePortalsNamespace() ||
+		!reflect.DeepEqual(r.lastConfig.Repositories, resolved.Repositories)
+	if registryChanged && r.registrySyncFunc != nil {
+		if registryErr := r.registrySyncFunc(ctx, resolved); registryErr != nil {
+			r.logger.Error(registryErr, "error reconciling per-repository registry service portals")
 		}
 	}
 

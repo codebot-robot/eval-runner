@@ -275,6 +275,10 @@ type RunReconciler struct {
 	// Defaults to DefaultServicePortalBindTimeout (10s) if <= 0.
 	ServicePortalBindTimeout time.Duration
 
+	// RegistryProxyImage is the container image used for the per-repository registry policy proxy sidecar.
+	// Defaults to registryportal.DefaultProxyImage when empty.
+	RegistryProxyImage string
+
 	// GCPProjectProvisioner provisions and deletes ephemeral per-task GCP projects.
 	// If nil, defaults to RESTGCPProjectProvisioner using GCPTokenSource or controller ADC/WIF credentials.
 	GCPProjectProvisioner GCPProjectProvisioner
@@ -3634,6 +3638,12 @@ func (r *RunReconciler) startPendingTask(
 		return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure server cert secret: %v", err)}
 	}
 
+	if err := r.ensureRepoRegistry(ctx, run); err != nil {
+		cleanupAcquiredResources()
+		logger.Error(err, "Failed to ensure per-repository registry service portal", "task", taskID)
+		return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to ensure per-repository registry: %v", err)}
+	}
+
 	if manifestTask != nil && isSandboxTask(*manifestTask) && taskRequiresKindCluster(*manifestTask) && r.ServicePortalClient != nil {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			cleanupAcquiredResources()
@@ -3728,7 +3738,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		ImageRegistry:          servicePortalOptions.RegistryServicePortalHostForRun(run),
 	})
 }
 

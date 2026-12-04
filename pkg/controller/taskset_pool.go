@@ -630,7 +630,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.TaskSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
-		ImageRegistry:          servicePortalOptions.RegistryServicePortalHost(),
+		ImageRegistry:          servicePortalOptions.RegistryServicePortalHostForRun(run),
 	})
 }
 
@@ -2605,6 +2605,15 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
 				pool.consecutiveSetupFailures++
 				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to ensure taskSet TLS server cert: %v", certErr), maxMessageBytes)
+				result.stateChanged = true
+				break
+			}
+			if registryErr := r.ensureRepoRegistry(ctx, run); registryErr != nil {
+				cleanupAcquiredResources(sandboxName)
+				logger.Error(registryErr, "Failed to ensure per-repository registry service portal for taskSet", "taskSet", taskSetName, "sandbox", sandboxName)
+				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, taskSetName, sandboxID, sandboxKey)
+				pool.consecutiveSetupFailures++
+				pool.lastSetupFailureMessage = truncateMessage(fmt.Sprintf("failed to ensure per-repository registry: %v", registryErr), maxMessageBytes)
 				result.stateChanged = true
 				break
 			}

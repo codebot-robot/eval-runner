@@ -45,6 +45,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/version"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -110,6 +111,7 @@ type startupOptions struct {
 	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
 	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
 	SampleRunnerImage      string `desc:"Container image used for sample execution sandboxes (derived from controller pod image if unset)"`
+	RegistryProxyImage     string `desc:"Container image used for per-repository registry policy proxy sidecars (defaults to controller pod image if unset)"`
 	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
 	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
 	ModelCacheBindAddress  string `desc:"Optional HTTP listen address for the model cache reverse proxy (empty = disabled)"`
@@ -125,6 +127,7 @@ func (runnerStartup *startupOptions) InitDefaults() {
 	runnerStartup.MaxStderrBytes = discovery.MaxStderrBytes
 	runnerStartup.MaxDiscoveryAttempts = controller.DefaultMaxDiscoveryAttempts
 	runnerStartup.SampleRunnerImage = ""
+	runnerStartup.RegistryProxyImage = ""
 	runnerStartup.LeaderElect = true
 	runnerStartup.ForgeDB = "/tmp/forge.db"
 	runnerStartup.ModelCacheBindAddress = ""
@@ -152,6 +155,7 @@ func (runnerStartup *startupOptions) NormalizeAndValidate() error {
 		runnerStartup.ForgeDB = strings.TrimSpace(runnerStartup.ForgeDB)
 	}
 	runnerStartup.SampleRunnerImage = strings.TrimSpace(runnerStartup.SampleRunnerImage)
+	runnerStartup.RegistryProxyImage = strings.TrimSpace(runnerStartup.RegistryProxyImage)
 	runnerStartup.ModelCacheBindAddress = strings.TrimSpace(runnerStartup.ModelCacheBindAddress)
 	return nil
 }
@@ -230,6 +234,7 @@ func main() {
 	maxStderrBytes := resolvedStartup.MaxStderrBytes
 	maxDiscoveryAttempts := resolvedStartup.MaxDiscoveryAttempts
 	sampleRunnerImage := resolvedStartup.SampleRunnerImage
+	registryProxyImage := resolvedStartup.RegistryProxyImage
 	leaderElect := resolvedStartup.LeaderElect
 	forgeDBPath := resolvedStartup.ForgeDB
 
@@ -247,9 +252,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	if sampleRunnerImage == "" {
-		podName := os.Getenv("POD_NAME")
-		podNamespace := os.Getenv("POD_NAMESPACE")
+	podName := os.Getenv("POD_NAME")
+	podNamespace := os.Getenv("POD_NAMESPACE")
+	if sampleRunnerImage == "" || (registryProxyImage == "" && podName != "" && podNamespace != "") {
 		if podName == "" || podNamespace == "" {
 			setupLog.Error(fmt.Errorf("POD_NAME and POD_NAMESPACE environment variables are required when --sample-runner-image is unset"), "cannot derive sample-runner image from controller pod")
 			os.Exit(1)
@@ -264,7 +269,7 @@ func main() {
 		})
 		cancel()
 		if err != nil {
-			setupLog.Error(err, "unable to get controller pod to derive sample-runner image", "pod", podName, "namespace", podNamespace)
+			setupLog.Error(err, "unable to get controller pod to derive container images", "pod", podName, "namespace", podNamespace)
 			os.Exit(1)
 		}
 
@@ -274,16 +279,25 @@ func main() {
 			os.Exit(1)
 		}
 
-		derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
-		if err != nil {
-			setupLog.Error(err, "failed to derive sample-runner image from controller image", "controllerImage", controllerImage)
-			os.Exit(1)
+		if sampleRunnerImage == "" {
+			derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
+			if err != nil {
+				setupLog.Error(err, "failed to derive sample-runner image from controller image", "controllerImage", controllerImage)
+				os.Exit(1)
+			}
+			sampleRunnerImage = derivedImage
+			setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
 		}
-
-		sampleRunnerImage = derivedImage
-		setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
-	} else {
+		if registryProxyImage == "" {
+			registryProxyImage = controllerImage
+			setupLog.Info("derived registry-proxy image from controller image", "image", registryProxyImage)
+		}
+	}
+	if resolvedStartup.SampleRunnerImage != "" {
 		setupLog.Info("using configured sample-runner image override", "image", sampleRunnerImage)
+	}
+	if resolvedStartup.RegistryProxyImage != "" {
+		setupLog.Info("using configured registry-proxy image override", "image", registryProxyImage)
 	}
 
 	// Pre-requisite check: Fail fast if agent-sandbox CRD is missing
@@ -435,6 +449,7 @@ func main() {
 		ArtifactSink:         reloadableSink,
 		ControllerVersion:    version.String(),
 		ServicePortalClient:  servicePortalClient,
+		RegistryProxyImage:   registryProxyImage,
 		InstanceID:           controller.NewProcessInstanceID(),
 	}
 
@@ -700,6 +715,15 @@ func main() {
 		setupLog.Error(err, "failed initial reconcile of sandbox egress network policies; continuing")
 	}
 
+	syncRepoRegistries := func(ctx context.Context, resolved controller.ClusterConfig) error {
+		return controller.ReconcileConfiguredRepoRegistries(ctx, mgr.GetClient(), resolved, registryProxyImage, setupLog)
+	}
+	registryCtx, registryCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer registryCancel()
+	if err := syncRepoRegistries(registryCtx, clusterConfig); err != nil {
+		setupLog.Error(err, "failed initial reconcile of per-repository registry service portals; continuing")
+	}
+
 	topUpRunner := controller.NewHeadTopUpRunner(controller.HeadTopUpRunnerOptions{
 		Client:    mgr.GetClient(),
 		Namespace: evalRunnerNamespace,
@@ -725,6 +749,7 @@ func main() {
 		TopUpRunner:              topUpRunner,
 		InitialConfig:            &clusterConfig,
 		FQDNSyncFunc:             egressController.SyncHosts,
+		RegistrySyncFunc:         syncRepoRegistries,
 		GitHubClient:             ghClient,
 	})
 
@@ -783,6 +808,9 @@ func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leade
 					&corev1.Secret{},
 					&corev1.ConfigMap{},
 					&networkingv1.NetworkPolicy{},
+					&corev1.PersistentVolumeClaim{},
+					&corev1.Service{},
+					&appsv1.Deployment{},
 				},
 			},
 		},
