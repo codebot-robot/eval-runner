@@ -703,6 +703,11 @@ func (in *ManifestTaskSet) DeepCopyInto(out *ManifestTaskSet) {
 		*out = new(int)
 		**out = **in
 	}
+	if in.MaxSandboxes != nil {
+		in, out := &in.MaxSandboxes, &out.MaxSandboxes
+		*out = new(int)
+		**out = **in
+	}
 	if in.Tasks != nil {
 		in, out := &in.Tasks, &out.Tasks
 		*out = make([]ManifestTask, len(*in))

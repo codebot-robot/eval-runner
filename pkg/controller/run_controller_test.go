@@ -14370,11 +14370,14 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			t.Fatalf("expected 2 containers with %q sidecar, got %d containers", discovery.DockerInDockerContainerName, len(kindPodSpec.Containers))
 		}
 		defaultSidecar := kindPodSpec.Containers[1]
-		if defaultSidecar.Resources.Requests.Cpu().Cmp(resource.MustParse("500m")) != 0 {
-			t.Errorf("default dind CPU request = %v, want 500m", defaultSidecar.Resources.Requests.Cpu())
+		if defaultSidecar.Resources.Requests.Cpu().Cmp(resource.MustParse(discovery.DefaultDockerInDockerCPURequest)) != 0 {
+			t.Errorf("default dind CPU request = %v, want %s", defaultSidecar.Resources.Requests.Cpu(), discovery.DefaultDockerInDockerCPURequest)
 		}
-		if defaultSidecar.Resources.Requests.Memory().Cmp(resource.MustParse("1Gi")) != 0 {
-			t.Errorf("default dind Memory request = %v, want 1Gi", defaultSidecar.Resources.Requests.Memory())
+		if defaultSidecar.Resources.Requests.Memory().Cmp(resource.MustParse(discovery.DefaultDockerInDockerMemoryRequest)) != 0 {
+			t.Errorf("default dind Memory request = %v, want %s", defaultSidecar.Resources.Requests.Memory(), discovery.DefaultDockerInDockerMemoryRequest)
+		}
+		if defaultSidecar.Resources.Requests.StorageEphemeral().Cmp(resource.MustParse(discovery.DefaultDockerInDockerEphemeralStorageRequest)) != 0 {
+			t.Errorf("default dind EphemeralStorage request = %v, want %s", defaultSidecar.Resources.Requests.StorageEphemeral(), discovery.DefaultDockerInDockerEphemeralStorageRequest)
 		}
 		if defaultSidecar.Resources.Limits.Cpu().Cmp(resource.MustParse("4")) != 0 {
 			t.Errorf("default dind CPU limit = %v, want 4", defaultSidecar.Resources.Limits.Cpu())
@@ -14408,8 +14411,15 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			t.Errorf("custom kind task container limits = %v, want 2 CPU / 4Gi memory", customTaskContainer.Resources.Limits)
 		}
 		customSidecar := customKindPodSpec.Containers[1]
-		if customSidecar.Resources.Requests.Cpu().Cmp(resource.MustParse("500m")) != 0 || customSidecar.Resources.Requests.Memory().Cmp(resource.MustParse("1Gi")) != 0 {
-			t.Errorf("custom dind requests = %v, want 500m CPU / 1Gi memory", customSidecar.Resources.Requests)
+		if customSidecar.Resources.Requests.Cpu().Cmp(resource.MustParse(discovery.DefaultDockerInDockerCPURequest)) != 0 ||
+			customSidecar.Resources.Requests.Memory().Cmp(resource.MustParse(discovery.DefaultDockerInDockerMemoryRequest)) != 0 ||
+			customSidecar.Resources.Requests.StorageEphemeral().Cmp(resource.MustParse(discovery.DefaultDockerInDockerEphemeralStorageRequest)) != 0 {
+			t.Errorf("custom dind requests = %v, want %s CPU / %s memory / %s ephemeral-storage",
+				customSidecar.Resources.Requests,
+				discovery.DefaultDockerInDockerCPURequest,
+				discovery.DefaultDockerInDockerMemoryRequest,
+				discovery.DefaultDockerInDockerEphemeralStorageRequest,
+			)
 		}
 		if customSidecar.Resources.Limits.Cpu().Cmp(resource.MustParse("8")) != 0 || customSidecar.Resources.Limits.Memory().Cmp(resource.MustParse("16Gi")) != 0 {
 			t.Errorf("custom dind limits = %v, want 8 CPU / 16Gi memory", customSidecar.Resources.Limits)

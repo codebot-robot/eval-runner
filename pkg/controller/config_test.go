@@ -1007,6 +1007,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			ConfigMapKeyDiscoveryDeadline:                   "10m",
 			ConfigMapKeyExecutionDeadline:                   "30m",
 			ConfigMapKeyMaxParallelTasks:                    "4",
+			ConfigMapKeyMaxParallelKindSandboxes:            "6",
 			ConfigMapKeyModelSecret:                         "sec",
 			ConfigMapKeySandboxdImage:                       "img:tag",
 			ConfigMapKeyTaskGracePeriod:                     "30s",
@@ -4014,6 +4015,9 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 		if resolved.MaxParallelTasks != 9 {
 			t.Errorf("MaxParallelTasks = %d, want 9", resolved.MaxParallelTasks)
 		}
+		if resolved.MaxParallelKindSandboxes != 5 {
+			t.Errorf("MaxParallelKindSandboxes = %d, want 5", resolved.MaxParallelKindSandboxes)
+		}
 		if resolved.GitHub.TokenSecret != "custom-github-token" {
 			t.Errorf("GitHub.TokenSecret = %q, want custom-github-token", resolved.GitHub.TokenSecret)
 		}
@@ -4129,6 +4133,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 			"--task-grace-period=90s",
 			"--poll-progress-interval=5s",
 			"--max-parallel-tasks=9",
+			"--max-parallel-kind-sandboxes=5",
 			"--github-token-secret=custom-github-token",
 			"--github-app-secret=custom-github-app",
 			"--ui-base-url=" + uiBaseURL + "/",
@@ -4182,6 +4187,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 			"EVALRUNNER_TASK_GRACE_PERIOD":                 "90s",
 			"EVALRUNNER_POLL_PROGRESS_INTERVAL":            "5s",
 			"EVALRUNNER_MAX_PARALLEL_TASKS":                "9",
+			"EVALRUNNER_MAX_PARALLEL_KIND_SANDBOXES":       "5",
 			"EVALRUNNER_GITHUB_TOKEN_SECRET":               "custom-github-token",
 			"EVALRUNNER_GITHUB_APP_SECRET":                 "custom-github-app",
 			"EVALRUNNER_UI_BASE_URL":                       uiBaseURL + "/",
@@ -4237,6 +4243,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 				ConfigMapKeyTaskGracePeriod:                  "90s",
 				ConfigMapKeyPollProgressInterval:             "5s",
 				ConfigMapKeyMaxParallelTasks:                 "9",
+				ConfigMapKeyMaxParallelKindSandboxes:         "5",
 				ConfigMapKeyGitHubTokenSecret:                "custom-github-token",
 				ConfigMapKeyGitHubAppSecret:                  "custom-github-app",
 				ConfigMapKeyUIBaseURL:                        uiBaseURL + "/",

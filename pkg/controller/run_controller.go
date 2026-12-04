@@ -876,6 +876,15 @@ func (r *RunReconciler) maxParallelTasks() int {
 	return DefaultMaxParallelTasks
 }
 
+func (r *RunReconciler) maxParallelKindSandboxes() int {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	if r.Config.MaxParallelKindSandboxes > 0 {
+		return r.Config.MaxParallelKindSandboxes
+	}
+	return 0
+}
+
 func (r *RunReconciler) pollProgressInterval() time.Duration {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
@@ -2206,6 +2215,54 @@ func taskRequiresKindCluster(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
+func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[string]v1alpha1.ManifestTask) bool {
+	for _, task := range tasks {
+		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
+			return true
+		}
+	}
+	return false
+}
+
+func capPendingKindTasks(
+	tasks []v1alpha1.TaskStatus,
+	manifestTasksByID map[string]v1alpha1.ManifestTask,
+	prebuildPhases map[string]v1alpha1.PrebuildPhase,
+	maxKindTasks int,
+) []v1alpha1.TaskStatus {
+	filtered := make([]v1alpha1.TaskStatus, 0, len(tasks))
+	keptKind := 0
+	for _, task := range tasks {
+		manifestTask := manifestTasksByID[task.ID]
+		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTask) {
+			if manifestTask.Prebuild != "" && prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
+				continue
+			}
+			if keptKind >= maxKindTasks {
+				continue
+			}
+			keptKind++
+		}
+		filtered = append(filtered, task)
+	}
+	return filtered
+}
+
+func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
+	var allSandboxes sandboxv1beta1.SandboxList
+	if err := r.List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range allSandboxes.Items {
+		sandbox := &allSandboxes.Items[i]
+		if sandbox.DeletionTimestamp == nil && sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true" {
+			count++
+		}
+	}
+	return count, nil
+}
+
 type gcpProjectConfig struct {
 	pool             []string
 	parentFolderID   string
@@ -2752,28 +2809,43 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks.
+	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks
+	// (and MaxParallelKindSandboxes for kind-cluster sandboxes).
 	availableSlots := r.maxParallelTasks() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
-		standaloneSlots, taskSetBoots := r.planSlotAllocations(run, taskSetPlan, availableSlots)
-		if len(taskSetBoots) > 0 {
-			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, taskSetBoots, &taskSetResult); bootErr != nil {
+		availableKindSlots := availableSlots
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Tasks, taskSetPlan.manifestTasksByID) {
+			activeKindSandboxes, countErr := r.countActiveKindSandboxes(ctx)
+			if countErr != nil {
+				return ctrl.Result{}, countErr
+			}
+			availableKindSlots = min(availableSlots, max(0, maxKindSandboxes-activeKindSandboxes))
+		}
+
+		allocations := r.planSlotAllocations(run, taskSetPlan, availableSlots, availableKindSlots)
+		if len(allocations.taskSetBoots) > 0 {
+			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, allocations.taskSetBoots, &taskSetResult); bootErr != nil {
 				return ctrl.Result{}, bootErr
 			}
 		}
-		if standaloneSlots > 0 {
+		if allocations.standaloneSlots > 0 {
 			pendingObservations, err := r.observePendingTasks(ctx, run, standaloneTasks, sandboxesByTask)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
+			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
+			candidateStandaloneTasks := standaloneTasks
+			if allocations.standaloneKindSlots < allocations.standaloneSlots {
+				candidateStandaloneTasks = capPendingKindTasks(standaloneTasks, taskSetPlan.manifestTasksByID, prebuildPhases, allocations.standaloneKindSlots)
+			}
 			pendingDecisions := decidePendingTasks(
-				standaloneTasks,
+				candidateStandaloneTasks,
 				pendingObservations,
-				standaloneSlots,
+				allocations.standaloneSlots,
 				r.InstanceID,
 				taskPrebuildByID(manifest),
-				prebuildPhaseByName(run.Status.Prebuilds),
+				prebuildPhases,
 			)
 
 			var startOutcomes map[string]pendingTaskStartOutcome

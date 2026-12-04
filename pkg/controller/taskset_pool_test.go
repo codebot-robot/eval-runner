@@ -3733,3 +3733,207 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		}
 	})
 }
+
+func TestPlanSlotAllocations_ConcurrencyCaps(t *testing.T) {
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	reconciler := &RunReconciler{}
+
+	testCases := []struct {
+		name               string
+		kindMaxSandboxes   *int
+		existingKindActive int
+		availableSlots     int
+		availableKindSlots int
+		includeMixed       bool
+		wantKindBoots      int
+		wantPlainBoots     int
+		wantStandalone     int
+		wantStandaloneKind int
+	}{
+		{
+			name:               "maxSandboxes caps below availableSlots",
+			kindMaxSandboxes:   ptr.To(2),
+			availableSlots:     8,
+			availableKindSlots: 8,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "maxSandboxes subtracts existing active warm sandboxes",
+			kindMaxSandboxes:   ptr.To(2),
+			existingKindActive: 1,
+			availableSlots:     8,
+			availableKindSlots: 8,
+			wantKindBoots:      1,
+		},
+		{
+			name:               "maxSandboxes above availableSlots is capped by availableSlots",
+			kindMaxSandboxes:   ptr.To(10),
+			availableSlots:     3,
+			availableKindSlots: 3,
+			wantKindBoots:      3,
+		},
+		{
+			name:               "availableKindSlots caps kind taskSet without maxSandboxes",
+			availableSlots:     8,
+			availableKindSlots: 2,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "stricter maxSandboxes beats availableKindSlots",
+			kindMaxSandboxes:   ptr.To(1),
+			availableSlots:     8,
+			availableKindSlots: 4,
+			wantKindBoots:      1,
+		},
+		{
+			name:               "stricter availableKindSlots beats maxSandboxes",
+			kindMaxSandboxes:   ptr.To(5),
+			availableSlots:     8,
+			availableKindSlots: 2,
+			wantKindBoots:      2,
+		},
+		{
+			name:               "mixed kind and plain pools plus standalone tasks do not starve plain slots",
+			availableSlots:     4,
+			availableKindSlots: 1,
+			includeMixed:       true,
+			wantKindBoots:      1,
+			wantPlainBoots:     2,
+			wantStandalone:     1,
+			wantStandaloneKind: 0,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest := &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{Name: "kind-set", Image: "kind:v1", Resources: kindResources, MaxSandboxes: testCase.kindMaxSandboxes},
+				},
+				Tasks: []v1alpha1.ManifestTask{
+					{ID: "k1", Spec: "e@1", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k2", Spec: "e@2", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k3", Spec: "e@3", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+					{ID: "k4", Spec: "e@4", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+				},
+			}
+			if testCase.includeMixed {
+				manifest.TaskSets = append(manifest.TaskSets, v1alpha1.ManifestTaskSet{
+					Name: "plain-set", Image: "plain:v1", Resources: plainResources,
+				})
+				manifest.Tasks = append(manifest.Tasks,
+					v1alpha1.ManifestTask{ID: "p1", Spec: "e@p1", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
+					v1alpha1.ManifestTask{ID: "p2", Spec: "e@p2", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
+					v1alpha1.ManifestTask{ID: "standalone-kind", Spec: "e@sk", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources},
+					v1alpha1.ManifestTask{ID: "standalone-plain", Spec: "e@sp", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources},
+				)
+			}
+
+			run := &v1alpha1.Run{}
+			for _, task := range manifest.Tasks {
+				run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+			}
+			if testCase.existingKindActive > 0 {
+				var sandboxes []v1alpha1.TaskSetSandboxStatus
+				for i := 0; i < testCase.existingKindActive; i++ {
+					sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
+						SandboxID: strconv.Itoa(i + 1),
+						State:     v1alpha1.TaskSetSandboxStateBusy,
+					})
+				}
+				run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{{Name: "kind-set", Sandboxes: sandboxes}}
+			}
+
+			allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots)
+			if allocations.taskSetBoots["kind-set"] != testCase.wantKindBoots ||
+				allocations.taskSetBoots["plain-set"] != testCase.wantPlainBoots ||
+				allocations.standaloneSlots != testCase.wantStandalone ||
+				allocations.standaloneKindSlots != testCase.wantStandaloneKind {
+				t.Fatalf("allocations = %+v, want kindBoots=%d plainBoots=%d standalone=%d standaloneKind=%d",
+					allocations, testCase.wantKindBoots, testCase.wantPlainBoots, testCase.wantStandalone, testCase.wantStandaloneKind)
+			}
+		})
+	}
+}
+
+func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+
+	otherKindSandbox := func(name string) *sandboxv1beta1.Sandbox {
+		return &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "eval-runner-sandbox",
+				Labels:    map[string]string{discovery.LabelRunName: "other-run", discovery.LabelRunNamespace: "eval-runner", discovery.LabelRole: discovery.RoleTaskSet},
+			},
+			Spec: sandboxv1beta1.SandboxSpec{
+				SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
+					PodTemplate: sandboxv1beta1.PodTemplate{
+						Spec: corev1.PodSpec{NodeSelector: map[string]string{discovery.KindNodeSelectorLabel: "true"}},
+					},
+				},
+			},
+		}
+	}
+
+	other1, other2 := otherKindSandbox("other-kind-1"), otherKindSandbox("other-kind-2")
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-kind-cross", Namespace: "eval-runner", UID: "uid-kind-cross"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, other1, other2).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    &sandboxclient.FakeClient{},
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config:           ClusterConfig{MaxParallelTasks: 8, MaxParallelKindSandboxes: 3},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{{Name: "kind-set", Image: "kube-agents:v1", Resources: kindResources}},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "k1", Spec: "e@1", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k2", Spec: "e@2", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k3", Spec: "e@3", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+			{ID: "k4", Spec: "e@4", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+		},
+	})
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	countOwnWarmSandboxes := func() int {
+		var list sandboxv1beta1.SandboxList
+		if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+			discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRole: discovery.RoleTaskSet,
+		}); err != nil {
+			t.Fatalf("list own sandboxes: %v", err)
+		}
+		return len(list.Items)
+	}
+
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 1: %v", err)
+	}
+	if got := countOwnWarmSandboxes(); got != 1 {
+		t.Fatalf("own warm kind sandboxes = %d, want 1 (cap=3, otherRun=2)", got)
+	}
+
+	if err := kubeClient.Delete(t.Context(), other1); err != nil {
+		t.Fatalf("delete other1: %v", err)
+	}
+	if err := kubeClient.Delete(t.Context(), other2); err != nil {
+		t.Fatalf("delete other2: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 2: %v", err)
+	}
+	if got := countOwnWarmSandboxes(); got != 3 {
+		t.Fatalf("own warm kind sandboxes after release = %d, want 3", got)
+	}
+}

@@ -665,6 +665,13 @@ type ManifestTaskSet struct {
 	// +optional
 	ResetTimeoutSeconds *int `json:"resetTimeoutSeconds,omitempty"`
 
+	// MaxSandboxes is the optional maximum number of concurrent warm sandboxes
+	// for this task set (capped by the cluster's maxParallelTasks and, for
+	// kind-cluster task sets, maxParallelKindSandboxes).
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxSandboxes *int `json:"maxSandboxes,omitempty"`
+
 	// Tasks lists the eval tasks belonging to this task set.
 	// Cleared after normalization flattens them into Manifest.Tasks.
 	// +optional
