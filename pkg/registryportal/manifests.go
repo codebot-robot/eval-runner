@@ -73,33 +73,12 @@ func RenderPVC(repoKey string, namespace string) *corev1.PersistentVolumeClaim {
 	}
 }
 
-// RenderDeployment builds the desired Deployment for a repository's dedicated OCI registry
-// and access-policy sidecar.
-func RenderDeployment(repoKey string, namespace string, sidecarImage string) *appsv1.Deployment {
+// RenderDeployment builds the desired Deployment for a repository's dedicated registry:2 instance.
+func RenderDeployment(repoKey string, namespace string) *appsv1.Deployment {
 	serviceName := ServiceName(repoKey)
 	effectiveNamespace := EffectiveNamespace(namespace)
-	effectiveSidecarImage := strings.TrimSpace(sidecarImage)
-	if effectiveSidecarImage == "" {
-		effectiveSidecarImage = DefaultSidecarImage
-	}
-
 	labels := resourceLabels(repoKey, serviceName)
-	selectorLabels := map[string]string{
-		"app": serviceName,
-	}
 	tmpSizeLimit := resource.MustParse("256Mi")
-
-	containerSecurityContext := &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr.To(false),
-		ReadOnlyRootFilesystem:   ptr.To(true),
-		RunAsNonRoot:             ptr.To(true),
-		Capabilities: &corev1.Capabilities{
-			Drop: []corev1.Capability{"ALL"},
-		},
-		SeccompProfile: &corev1.SeccompProfile{
-			Type: corev1.SeccompProfileTypeRuntimeDefault,
-		},
-	}
 
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
@@ -114,7 +93,7 @@ func RenderDeployment(repoKey string, namespace string, sidecarImage string) *ap
 				Type: appsv1.RecreateDeploymentStrategyType,
 			},
 			Selector: &metav1.LabelSelector{
-				MatchLabels: selectorLabels,
+				MatchLabels: map[string]string{"app": serviceName},
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
@@ -158,10 +137,17 @@ func RenderDeployment(repoKey string, namespace string, sidecarImage string) *ap
 							Name:            "registry",
 							Image:           DefaultRegistryImage,
 							ImagePullPolicy: corev1.PullIfNotPresent,
+							Ports: []corev1.ContainerPort{
+								{
+									Name:          "http",
+									ContainerPort: Port,
+									Protocol:      corev1.ProtocolTCP,
+								},
+							},
 							Env: []corev1.EnvVar{
 								{
 									Name:  "REGISTRY_HTTP_ADDR",
-									Value: fmt.Sprintf("127.0.0.1:%d", UpstreamRegistryPort),
+									Value: fmt.Sprintf(":%d", Port),
 								},
 								{
 									Name:  "REGISTRY_HTTP_RELATIVEURLS",
@@ -186,51 +172,11 @@ func RenderDeployment(repoKey string, namespace string, sidecarImage string) *ap
 									MountPath: "/tmp",
 								},
 							},
-							SecurityContext: containerSecurityContext.DeepCopy(),
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("100m"),
-									corev1.ResourceMemory: resource.MustParse("256Mi"),
-								},
-								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("1"),
-									corev1.ResourceMemory: resource.MustParse("1Gi"),
-								},
-							},
-						},
-						{
-							Name:            SidecarSubcommand,
-							Image:           effectiveSidecarImage,
-							ImagePullPolicy: corev1.PullIfNotPresent,
-							Command:         []string{"/eval-runner", SidecarSubcommand},
-							Args: []string{
-								fmt.Sprintf("--upstream=http://127.0.0.1:%d", UpstreamRegistryPort),
-								fmt.Sprintf("--read-write-address=:%d", PortReadWrite),
-								fmt.Sprintf("--read-only-address=:%d", PortReadOnly),
-								fmt.Sprintf("--pull-request-prebuild-address=:%d", PortPullRequestPrebuild),
-							},
-							Ports: []corev1.ContainerPort{
-								{
-									Name:          "http",
-									ContainerPort: PortReadWrite,
-									Protocol:      corev1.ProtocolTCP,
-								},
-								{
-									Name:          "http-readonly",
-									ContainerPort: PortReadOnly,
-									Protocol:      corev1.ProtocolTCP,
-								},
-								{
-									Name:          "http-pr-prebuild",
-									ContainerPort: PortPullRequestPrebuild,
-									Protocol:      corev1.ProtocolTCP,
-								},
-							},
 							LivenessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
 										Path: "/v2/",
-										Port: intstr.FromInt32(PortReadOnly),
+										Port: intstr.FromInt32(Port),
 									},
 								},
 								InitialDelaySeconds: 5,
@@ -240,21 +186,31 @@ func RenderDeployment(repoKey string, namespace string, sidecarImage string) *ap
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
 										Path: "/v2/",
-										Port: intstr.FromInt32(PortReadOnly),
+										Port: intstr.FromInt32(Port),
 									},
 								},
 								InitialDelaySeconds: 2,
 								PeriodSeconds:       10,
 							},
-							SecurityContext: containerSecurityContext.DeepCopy(),
+							SecurityContext: &corev1.SecurityContext{
+								AllowPrivilegeEscalation: ptr.To(false),
+								ReadOnlyRootFilesystem:   ptr.To(true),
+								RunAsNonRoot:             ptr.To(true),
+								Capabilities: &corev1.Capabilities{
+									Drop: []corev1.Capability{"ALL"},
+								},
+								SeccompProfile: &corev1.SeccompProfile{
+									Type: corev1.SeccompProfileTypeRuntimeDefault,
+								},
+							},
 							Resources: corev1.ResourceRequirements{
 								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("50m"),
-									corev1.ResourceMemory: resource.MustParse("64Mi"),
+									corev1.ResourceCPU:    resource.MustParse("100m"),
+									corev1.ResourceMemory: resource.MustParse("256Mi"),
 								},
 								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("500m"),
-									corev1.ResourceMemory: resource.MustParse("256Mi"),
+									corev1.ResourceCPU:    resource.MustParse("1"),
+									corev1.ResourceMemory: resource.MustParse("1Gi"),
 								},
 							},
 						},
@@ -283,8 +239,7 @@ func RenderDeployment(repoKey string, namespace string, sidecarImage string) *ap
 	}
 }
 
-// RenderService builds the desired ClusterIP Service exposing the read-write,
-// strict read-only, and PR-prebuild endpoints for a repository's dedicated OCI registry.
+// RenderService builds the desired ClusterIP Service exposing port 5000 for a repository's OCI registry.
 func RenderService(repoKey string, namespace string) *corev1.Service {
 	serviceName := ServiceName(repoKey)
 	effectiveNamespace := EffectiveNamespace(namespace)
@@ -302,20 +257,8 @@ func RenderService(repoKey string, namespace string) *corev1.Service {
 			Ports: []corev1.ServicePort{
 				{
 					Name:       "http",
-					Port:       PortReadWrite,
-					TargetPort: intstr.FromInt32(PortReadWrite),
-					Protocol:   corev1.ProtocolTCP,
-				},
-				{
-					Name:       "http-readonly",
-					Port:       PortReadOnly,
-					TargetPort: intstr.FromInt32(PortReadOnly),
-					Protocol:   corev1.ProtocolTCP,
-				},
-				{
-					Name:       "http-pr-prebuild",
-					Port:       PortPullRequestPrebuild,
-					TargetPort: intstr.FromInt32(PortPullRequestPrebuild),
+					Port:       Port,
+					TargetPort: intstr.FromInt32(Port),
 					Protocol:   corev1.ProtocolTCP,
 				},
 			},

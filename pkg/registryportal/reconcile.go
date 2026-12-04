@@ -38,7 +38,6 @@ func ReconcileRepoRegistry(
 	kubeClient client.Client,
 	repoKey string,
 	namespace string,
-	sidecarImage string,
 	logger logr.Logger,
 ) (bool, error) {
 	if kubeClient == nil {
@@ -55,7 +54,7 @@ func ReconcileRepoRegistry(
 		return false, fmt.Errorf("failed to reconcile registry PVC %s: %w", key, err)
 	}
 
-	desiredDeployment := RenderDeployment(repoKey, effectiveNamespace, sidecarImage)
+	desiredDeployment := RenderDeployment(repoKey, effectiveNamespace)
 	actualDeployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: serviceName, Namespace: effectiveNamespace}}
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		result, reconcileErr := controllerutil.CreateOrUpdate(ctx, kubeClient, actualDeployment, func() error {

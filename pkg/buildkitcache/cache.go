@@ -23,7 +23,6 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -76,43 +75,16 @@ func (scope Scope) EnvironmentVariables() []corev1.EnvVar {
 	}
 }
 
-// IsPullRequestCandidateRun reports whether run represents an untrusted pull request
-// candidate Run (pr label set without a baseline branch label).
-func IsPullRequestCandidateRun(run *v1alpha1.Run) bool {
-	if run == nil {
-		return false
-	}
-	return strings.TrimSpace(run.Labels[consumer.LabelPR]) != "" && strings.TrimSpace(run.Labels[consumer.LabelBranch]) == ""
-}
-
 // DefaultModeForRun returns ModeReadOnly for pull request candidate Runs and
 // ModeReadWrite for baseline, branch, and manual Runs.
 func DefaultModeForRun(run *v1alpha1.Run) Mode {
 	if run == nil {
 		return ""
 	}
-	if IsPullRequestCandidateRun(run) {
+	if strings.TrimSpace(run.Labels[consumer.LabelPR]) != "" && strings.TrimSpace(run.Labels[consumer.LabelBranch]) == "" {
 		return ModeReadOnly
 	}
 	return ModeReadWrite
-}
-
-// RepoKeyForRepoRef returns the canonical, OCI-repository-safe repository key for a forge.RepoRef,
-// matching the key derived by RepoKey(run) for Runs targeting the same repository.
-func RepoKeyForRepoRef(ref forge.RepoRef) string {
-	if !ref.IsValid() {
-		return ""
-	}
-	var rawIdentifier string
-	switch {
-	case strings.EqualFold(ref.Host, "github.com") || ref.Host == "":
-		rawIdentifier = fmt.Sprintf("%s/%s", ref.Owner, ref.Name)
-	case ref.Owner == "-":
-		rawIdentifier = fmt.Sprintf("%s/%s", ref.Host, ref.Name)
-	default:
-		rawIdentifier = fmt.Sprintf("%s/%s/%s", ref.Host, ref.Owner, ref.Name)
-	}
-	return sanitizeOCIComponent(consumer.SanitizeLabelValue(rawIdentifier), maxRepoKeyLength)
 }
 
 // RepoKey returns a deterministic, OCI-repository-safe namespace slug for the

@@ -25,57 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func TestRenderDeploymentAndService_SecurityInvariants(t *testing.T) {
-	const repoKey = "gke-labs_kube-agents"
-	const namespace = "eval-runner-service-portals"
-	const sidecarImage = "us-docker.pkg.dev/demo/eval-runner:v1"
-
-	deployment := RenderDeployment(repoKey, namespace, sidecarImage)
-	podSpec := deployment.Spec.Template.Spec
-	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
-		t.Errorf("expected automountServiceAccountToken=false")
-	}
-	if len(podSpec.Containers) != 2 {
-		t.Fatalf("expected 2 containers (registry + sidecar), got %d", len(podSpec.Containers))
-	}
-
-	// Upstream registry:2 must bind only to loopback so callers cannot bypass the policy sidecar.
-	foundLoopbackAddr := false
-	for _, envVar := range podSpec.Containers[0].Env {
-		if envVar.Name == "REGISTRY_HTTP_ADDR" && envVar.Value == "127.0.0.1:5000" {
-			foundLoopbackAddr = true
-		}
-	}
-	if !foundLoopbackAddr {
-		t.Errorf("expected registry container REGISTRY_HTTP_ADDR=127.0.0.1:5000, got %+v", podSpec.Containers[0].Env)
-	}
-
-	// Sidecar must run via /eval-runner subcommand rather than a separate binary.
-	sidecar := podSpec.Containers[1]
-	if sidecar.Image != sidecarImage || len(sidecar.Command) != 2 || sidecar.Command[0] != "/eval-runner" || sidecar.Command[1] != SidecarSubcommand {
-		t.Errorf("unexpected sidecar container image=%q command=%v", sidecar.Image, sidecar.Command)
-	}
-
-	// Both containers must satisfy the restricted Pod Security Standard enforced on eval-runner-service-portals.
-	for _, container := range podSpec.Containers {
-		securityContext := container.SecurityContext
-		if securityContext == nil || securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation ||
-			securityContext.ReadOnlyRootFilesystem == nil || !*securityContext.ReadOnlyRootFilesystem ||
-			securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
-			t.Errorf("container %q securityContext does not meet restricted PSA requirements: %+v", container.Name, securityContext)
-		}
-	}
-
-	service := RenderService(repoKey, namespace)
-	if len(service.Spec.Ports) != 3 ||
-		service.Spec.Ports[0].Port != PortReadWrite ||
-		service.Spec.Ports[1].Port != PortReadOnly ||
-		service.Spec.Ports[2].Port != PortPullRequestPrebuild {
-		t.Errorf("unexpected Service ports: %+v", service.Spec.Ports)
-	}
-}
-
-func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
+func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme corev1: %v", err)
@@ -90,8 +40,9 @@ func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
 	const namespace = "eval-runner-service-portals"
 	key := types.NamespacedName{Namespace: namespace, Name: ServiceName(repoKey)}
 
-	// First reconcile creates PVC, Deployment, and Service, and reports not ready until Deployment has ReadyReplicas >= 1.
-	ready, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard())
+	// First reconcile creates PVC, single-container registry:2 Deployment, and port-5000 Service;
+	// reports ready=false until ReadyReplicas >= 1.
+	ready, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, logr.Discard())
 	if err != nil {
 		t.Fatalf("first ReconcileRepoRegistry failed: %v", err)
 	}
@@ -107,12 +58,25 @@ func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
 	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
 		t.Fatalf("expected Deployment %s: %v", key, err)
 	}
+	if len(deployment.Spec.Template.Spec.Containers) != 1 || deployment.Spec.Template.Spec.Containers[0].Image != DefaultRegistryImage {
+		t.Errorf("expected single %s container, got %+v", DefaultRegistryImage, deployment.Spec.Template.Spec.Containers)
+	}
+	securityContext := deployment.Spec.Template.Spec.Containers[0].SecurityContext
+	if securityContext == nil || securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation ||
+		securityContext.ReadOnlyRootFilesystem == nil || !*securityContext.ReadOnlyRootFilesystem ||
+		securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
+		t.Errorf("registry container securityContext does not meet restricted PSA requirements: %+v", securityContext)
+	}
+
 	var service corev1.Service
 	if err := kubeClient.Get(ctx, key, &service); err != nil {
 		t.Fatalf("expected Service %s: %v", key, err)
 	}
+	if len(service.Spec.Ports) != 1 || service.Spec.Ports[0].Port != Port {
+		t.Errorf("expected single port %d on Service, got %+v", Port, service.Spec.Ports)
+	}
 
-	// Mark Deployment ready and verify ReconcileRepoRegistry reports ready=true without modifying existing resources.
+	// Mark Deployment ready and verify idempotent no-op reconcile reports ready=true.
 	deployment.Status.ReadyReplicas = 1
 	if err := kubeClient.Status().Update(ctx, &deployment); err != nil {
 		t.Fatalf("status update failed: %v", err)
@@ -123,7 +87,7 @@ func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
 	deploymentResourceVersion := deployment.ResourceVersion
 	serviceResourceVersion := service.ResourceVersion
 
-	ready, err = ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v1", logr.Discard())
+	ready, err = ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, logr.Discard())
 	if err != nil {
 		t.Fatalf("second ReconcileRepoRegistry failed: %v", err)
 	}
@@ -141,16 +105,5 @@ func TestReconcileRepoRegistry_CreatesReadinessAndUpgrades(t *testing.T) {
 	}
 	if service.ResourceVersion != serviceResourceVersion {
 		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceResourceVersion, service.ResourceVersion)
-	}
-
-	// Sidecar image upgrade updates Deployment spec while keeping PVC untouched.
-	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "example.com/eval-runner:v2", logr.Discard()); err != nil {
-		t.Fatalf("upgrade ReconcileRepoRegistry failed: %v", err)
-	}
-	if err := kubeClient.Get(ctx, key, &deployment); err != nil {
-		t.Fatalf("get Deployment after upgrade: %v", err)
-	}
-	if got := deployment.Spec.Template.Spec.Containers[1].Image; got != "example.com/eval-runner:v2" {
-		t.Errorf("upgraded sidecar image = %q, want example.com/eval-runner:v2", got)
 	}
 }
