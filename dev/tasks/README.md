@@ -75,18 +75,3 @@ The principal subject format depends on the pool:
 - GKE pools (`<project>.svc.id.goog`): `ns/<namespace>/sa/<name>`
 - Other pools: `system:serviceaccount:<namespace>:<name>`
 
-## Service Portal Eviction Protection (`configure-service-portals`)
-
-`./dev/tasks/configure-service-portals` idempotently hardens existing shared caching service-portal Deployments (`registry-service-portal`, `ocicache-service-portal`, `goproxy-service-portal`, `httpcache-service-portal`) in `eval-runner-service-portals` (or `--namespace <ns>`) so DinD `kind-cluster` disk pressure cannot evict them:
-
-- Ensures the `eval-runner-service-portal` `PriorityClass` exists and sets `priorityClassName: eval-runner-service-portal`.
-- Sets pod annotation `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`.
-- Adds required `nodeAffinity` excluding `eval-runner.gke-labs.dev/kind=true`.
-- Ensures every container sets explicit CPU and memory requests/limits (avoiding `BestEffort` QoS) without overwriting custom values.
-
-`./dev/tasks/deploy-to-kube` runs this script automatically after deploying manifests when service portals are enabled.
-
-```bash
-./dev/tasks/configure-service-portals [--namespace eval-runner-service-portals] [--dry-run]
-```
-

@@ -576,19 +576,6 @@ else
     wait_for_effective_settings "${ARTIFACT_BUCKET}" "${SINCE_ARG}"
   fi
 
-  if [[ "${SKIP_SERVICE_PORTAL}" != "true" ]]; then
-    SERVICE_PORTALS_NAMESPACE="$(kubectl -n eval-runner get configmap eval-runner-config -o jsonpath='{.data.servicePortalsNamespace}' 2>/dev/null || echo "")"
-    if [[ -z "${SERVICE_PORTALS_NAMESPACE}" ]]; then
-      SERVICE_PORTALS_NAMESPACE="eval-runner-service-portals"
-    fi
-    step "Protect caching service-portal deployments in ${SERVICE_PORTALS_NAMESPACE}"
-    CONFIGURE_SERVICE_PORTALS_ARGS=(--namespace "${SERVICE_PORTALS_NAMESPACE}")
-    if [[ "${DRY_RUN}" == "true" ]]; then
-      CONFIGURE_SERVICE_PORTALS_ARGS+=(--dry-run)
-    fi
-    "${REPO_ROOT}/dev/tasks/configure-service-portals" "${CONFIGURE_SERVICE_PORTALS_ARGS[@]}"
-  fi
-
   if [[ "${GATEWAY_NAME}" != "hello-gw" || "${GATEWAY_NAMESPACE}" != "default" ]]; then
     step "Apply parameterized HTTPRoute (${GATEWAY_NAMESPACE}/${GATEWAY_NAME})"
     CUSTOM_ROUTE="apiVersion: gateway.networking.k8s.io/v1
