@@ -38,8 +38,8 @@ type fakeOCIRegistry struct {
 func newFakeOCIRegistry() *fakeOCIRegistry {
 	return &fakeOCIRegistry{
 		manifests: map[string][]byte{
-			"my-app:baseline-sha":                         []byte(`{"schemaVersion":2,"tag":"baseline"}`),
-			"my-app:latest":                               []byte(`{"schemaVersion":2,"tag":"latest"}`),
+			"my-app:baseline-sha": []byte(`{"schemaVersion":2,"tag":"baseline"}`),
+			"my-app:latest":       []byte(`{"schemaVersion":2,"tag":"latest"}`),
 			"buildkit-cache/gke-labs_app/prebuild:worker": []byte(`{"schemaVersion":2,"cache":"baseline"}`),
 		},
 		uploads: map[string][]byte{},
