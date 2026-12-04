@@ -330,11 +330,11 @@ func TestServicePortalOptions_RegistryServicePortalHost(t *testing.T) {
 		},
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/fork/kube-agents.git"}},
 	}
-	opts := ServicePortalOptions{RegistryServicePortalEnabled: true}
-	if got := opts.RegistryServicePortalHostForRun(run); got != defaultHost {
+	options := ServicePortalOptions{RegistryServicePortalEnabled: true}
+	if got := options.RegistryServicePortalHostForRun(run); got != defaultHost {
 		t.Errorf("RegistryServicePortalHostForRun(fork PR) = %q, want %q", got, defaultHost)
 	}
-	if got := opts.RegistryServicePortalHostForRun(nil); got != "" {
+	if got := options.RegistryServicePortalHostForRun(nil); got != "" {
 		t.Errorf("RegistryServicePortalHostForRun(nil) = %q, want empty", got)
 	}
 }
@@ -455,12 +455,12 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 	})
 
 	t.Run("disabled or unbound fails closed without registry forwarding rule", func(t *testing.T) {
-		disabledOpts := ServicePortalOptions{
+		disabledOptions := ServicePortalOptions{
 			AllowedHosts:                 DefaultServicePortalAllowedHosts,
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
 			RegistryServicePortalEnabled: false,
 		}
-		disabledPolicy := BuildServicePortalEgressPolicyForBindings(disabledOpts, ServicePortalEgressBindings{
+		disabledPolicy := BuildServicePortalEgressPolicyForBindings(disabledOptions, ServicePortalEgressBindings{
 			RegistryRepoKey: repoAKey,
 		})
 		if err := disabledPolicy.Validate(); err != nil {

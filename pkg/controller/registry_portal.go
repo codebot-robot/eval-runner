@@ -37,7 +37,7 @@ func taskNeedsRegistry(manifestTask *v1alpha1.ManifestTask) bool {
 }
 
 func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestTaskSet) bool {
-	if taskSetRequiresKindCluster(taskSet) {
+	if strings.TrimSpace(taskSet.Prebuild) != "" || taskSetRequiresKindCluster(taskSet) {
 		return true
 	}
 	if plan == nil {
