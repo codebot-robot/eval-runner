@@ -1007,6 +1007,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			ConfigMapKeyDiscoveryDeadline:                   "10m",
 			ConfigMapKeyExecutionDeadline:                   "30m",
 			ConfigMapKeyMaxParallelTasks:                    "4",
+			ConfigMapKeyMaxParallelKindSandboxes:            "6",
 			ConfigMapKeyModelSecret:                         "sec",
 			ConfigMapKeySandboxdImage:                       "img:tag",
 			ConfigMapKeyTaskGracePeriod:                     "30s",
@@ -4014,6 +4015,9 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 		if resolved.MaxParallelTasks != 9 {
 			t.Errorf("MaxParallelTasks = %d, want 9", resolved.MaxParallelTasks)
 		}
+		if resolved.MaxParallelKindSandboxes != 5 {
+			t.Errorf("MaxParallelKindSandboxes = %d, want 5", resolved.MaxParallelKindSandboxes)
+		}
 		if resolved.GitHub.TokenSecret != "custom-github-token" {
 			t.Errorf("GitHub.TokenSecret = %q, want custom-github-token", resolved.GitHub.TokenSecret)
 		}
@@ -4129,6 +4133,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 			"--task-grace-period=90s",
 			"--poll-progress-interval=5s",
 			"--max-parallel-tasks=9",
+			"--max-parallel-kind-sandboxes=5",
 			"--github-token-secret=custom-github-token",
 			"--github-app-secret=custom-github-app",
 			"--ui-base-url=" + uiBaseURL + "/",
@@ -4182,6 +4187,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 			"EVALRUNNER_TASK_GRACE_PERIOD":                 "90s",
 			"EVALRUNNER_POLL_PROGRESS_INTERVAL":            "5s",
 			"EVALRUNNER_MAX_PARALLEL_TASKS":                "9",
+			"EVALRUNNER_MAX_PARALLEL_KIND_SANDBOXES":       "5",
 			"EVALRUNNER_GITHUB_TOKEN_SECRET":               "custom-github-token",
 			"EVALRUNNER_GITHUB_APP_SECRET":                 "custom-github-app",
 			"EVALRUNNER_UI_BASE_URL":                       uiBaseURL + "/",
@@ -4237,6 +4243,7 @@ func TestOptions_DeterministicBindings(t *testing.T) {
 				ConfigMapKeyTaskGracePeriod:                  "90s",
 				ConfigMapKeyPollProgressInterval:             "5s",
 				ConfigMapKeyMaxParallelTasks:                 "9",
+				ConfigMapKeyMaxParallelKindSandboxes:         "5",
 				ConfigMapKeyGitHubTokenSecret:                "custom-github-token",
 				ConfigMapKeyGitHubAppSecret:                  "custom-github-app",
 				ConfigMapKeyUIBaseURL:                        uiBaseURL + "/",
@@ -4524,5 +4531,71 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 	}
 	if httpHandler.Mode() != modelcache.ModeReplay {
 		t.Errorf("HTTPHandler mode = %q, want replay", httpHandler.Mode())
+	}
+}
+
+func TestResolveConfig_MaxParallelKindSandboxes(t *testing.T) {
+	defaults, err := Resolve(nil, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(nil) failed: %v", err)
+	}
+	if defaults.MaxParallelKindSandboxes != 0 {
+		t.Fatalf("default MaxParallelKindSandboxes = %d, want 0 (unset)", defaults.MaxParallelKindSandboxes)
+	}
+
+	customCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyMaxParallelTasks:         "32",
+			ConfigMapKeyMaxParallelKindSandboxes: "6",
+		},
+	}
+	resolved, err := Resolve(customCM, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(customCM) failed: %v", err)
+	}
+	if resolved.MaxParallelKindSandboxes != 6 {
+		t.Errorf("MaxParallelKindSandboxes = %d, want 6", resolved.MaxParallelKindSandboxes)
+	}
+
+	emptyCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			ConfigMapKeyMaxParallelKindSandboxes: "  ",
+		},
+	}
+	resolvedEmpty, err := Resolve(emptyCM, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(emptyCM) failed: %v", err)
+	}
+	if resolvedEmpty.MaxParallelKindSandboxes != 0 {
+		t.Errorf("MaxParallelKindSandboxes for empty string = %d, want 0", resolvedEmpty.MaxParallelKindSandboxes)
+	}
+
+	for _, invalidValue := range []string{"0", "-2", "not-a-number"} {
+		t.Run("invalid_"+invalidValue, func(t *testing.T) {
+			invalidCM := &corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+				Data: map[string]string{
+					ConfigMapKeyMaxParallelKindSandboxes: invalidValue,
+				},
+			}
+			if _, err := Resolve(invalidCM, options.WithoutEnv()); err == nil {
+				t.Fatalf("expected error for maxParallelKindSandboxes=%q, got nil", invalidValue)
+			}
+		})
+	}
+
+	runReconciler := &RunReconciler{Config: defaults}
+	reloader := NewConfigReloader(ConfigReloaderOptions{
+		Logger:        logr.Discard(),
+		RunReconciler: runReconciler,
+		InitialConfig: &defaults,
+	})
+	if err := reloader.ReloadWait(t.Context(), customCM); err != nil {
+		t.Fatalf("ReloadWait failed: %v", err)
+	}
+	if runReconciler.maxParallelKindSandboxes() != 6 {
+		t.Errorf("reloaded maxParallelKindSandboxes() = %d, want 6", runReconciler.maxParallelKindSandboxes())
 	}
 }

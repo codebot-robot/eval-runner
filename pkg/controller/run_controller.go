@@ -876,6 +876,15 @@ func (r *RunReconciler) maxParallelTasks() int {
 	return DefaultMaxParallelTasks
 }
 
+func (r *RunReconciler) maxParallelKindSandboxes() int {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	if r.Config.MaxParallelKindSandboxes > 0 {
+		return r.Config.MaxParallelKindSandboxes
+	}
+	return 0
+}
+
 func (r *RunReconciler) pollProgressInterval() time.Duration {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
@@ -2206,6 +2215,64 @@ func taskRequiresKindCluster(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
+func taskKindClusterByID(manifest *v1alpha1.Manifest) map[string]bool {
+	if manifest == nil {
+		return nil
+	}
+	kindTasks := make(map[string]bool)
+	for _, task := range manifest.Tasks {
+		if taskRequiresKindCluster(task) {
+			kindTasks[task.ID] = true
+		}
+	}
+	return kindTasks
+}
+
+func hasPendingKindTask(tasks []v1alpha1.TaskStatus, kindTasksByID map[string]bool) bool {
+	if len(kindTasksByID) == 0 {
+		return false
+	}
+	for _, task := range tasks {
+		if task.Phase == v1alpha1.TaskPhasePending && kindTasksByID[task.ID] {
+			return true
+		}
+	}
+	return false
+}
+
+func isKindClusterSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
+	if sandbox == nil {
+		return false
+	}
+	return sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true"
+}
+
+// countOtherActiveKindSandboxes counts non-deleting kind-cluster sandboxes in the sandbox
+// namespace that are not already accounted for by the current Run's standalone or taskSet pools.
+func (r *RunReconciler) countOtherActiveKindSandboxes(ctx context.Context, run *v1alpha1.Run) (int, error) {
+	var allSandboxes sandboxv1beta1.SandboxList
+	if err := r.List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range allSandboxes.Items {
+		sandbox := &allSandboxes.Items[i]
+		if sandbox.DeletionTimestamp != nil {
+			continue
+		}
+		isCurrentRunTaskOrPoolSandbox := sandbox.Labels[discovery.LabelRunName] == run.Name &&
+			sandbox.Labels[discovery.LabelRunNamespace] == run.Namespace &&
+			(sandbox.Labels[discovery.LabelRole] == discovery.RoleSample || sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet)
+		if isCurrentRunTaskOrPoolSandbox {
+			continue
+		}
+		if isKindClusterSandbox(sandbox) {
+			count++
+		}
+	}
+	return count, nil
+}
+
 type gcpProjectConfig struct {
 	pool             []string
 	parentFolderID   string
@@ -2731,7 +2798,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	// Count active running standalone tasks (pooled taskSet tasks are accounted for by activeWarmSandboxCount).
+	kindTasksByID := taskKindClusterByID(manifest)
 	runningStandaloneCount := 0
+	runningStandaloneKindCount := 0
 	standaloneTasks := run.Status.Tasks
 	if taskSetPlan.hasPooledTasks() {
 		standaloneTasks = make([]v1alpha1.TaskStatus, 0, len(run.Status.Tasks))
@@ -2742,27 +2811,50 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			standaloneTasks = append(standaloneTasks, t)
 			if t.Phase == v1alpha1.TaskPhaseRunning {
 				runningStandaloneCount++
+				if kindTasksByID[t.ID] {
+					runningStandaloneKindCount++
+				}
 			}
 		}
 	} else {
 		for _, t := range run.Status.Tasks {
 			if t.Phase == v1alpha1.TaskPhaseRunning {
 				runningStandaloneCount++
+				if kindTasksByID[t.ID] {
+					runningStandaloneKindCount++
+				}
 			}
 		}
 	}
 
-	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks.
+	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks
+	// (and MaxParallelKindSandboxes for kind-cluster sandboxes).
 	availableSlots := r.maxParallelTasks() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
-		standaloneSlots, taskSetBoots := r.planSlotAllocations(run, taskSetPlan, availableSlots)
-		if len(taskSetBoots) > 0 {
-			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, taskSetBoots, &taskSetResult); bootErr != nil {
+		availableKindSlots := availableSlots
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Tasks, kindTasksByID) {
+			runActiveKind := runningStandaloneKindCount + taskSetPoolsFromStatus(run.Status.TaskSetPools).activeKindSandboxCount(taskSetPlan)
+			otherActiveKind, countErr := r.countOtherActiveKindSandboxes(ctx, run)
+			if countErr != nil {
+				return ctrl.Result{}, countErr
+			}
+			availableKindSlots = maxKindSandboxes - runActiveKind - otherActiveKind
+			if availableKindSlots < 0 {
+				availableKindSlots = 0
+			}
+			if availableKindSlots > availableSlots {
+				availableKindSlots = availableSlots
+			}
+		}
+
+		allocations := r.planSlotAllocations(run, taskSetPlan, availableSlots, availableKindSlots)
+		if len(allocations.taskSetBoots) > 0 {
+			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, allocations.taskSetBoots, &taskSetResult); bootErr != nil {
 				return ctrl.Result{}, bootErr
 			}
 		}
-		if standaloneSlots > 0 {
+		if allocations.standaloneSlots > 0 {
 			pendingObservations, err := r.observePendingTasks(ctx, run, standaloneTasks, sandboxesByTask)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -2770,10 +2862,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			pendingDecisions := decidePendingTasks(
 				standaloneTasks,
 				pendingObservations,
-				standaloneSlots,
+				allocations.standaloneSlots,
+				allocations.standaloneKindSlots,
 				r.InstanceID,
 				taskPrebuildByID(manifest),
 				prebuildPhaseByName(run.Status.Prebuilds),
+				kindTasksByID,
 			)
 
 			var startOutcomes map[string]pendingTaskStartOutcome
@@ -3131,14 +3225,20 @@ func decidePendingTasks(
 	tasks []v1alpha1.TaskStatus,
 	observations map[string]pendingTaskObservation,
 	availableSlots int,
+	availableKindSlots int,
 	controllerInstance string,
 	prebuildsByTask map[string]string,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
+	kindTasks map[string]bool,
 ) []pendingTaskDecision {
 	if availableSlots <= 0 {
 		return nil
 	}
 	remainingSlots := availableSlots
+	remainingKindSlots := availableKindSlots
+	if remainingKindSlots < 0 {
+		remainingKindSlots = 0
+	}
 	var decisions []pendingTaskDecision
 	for _, task := range tasks {
 		if task.Phase != v1alpha1.TaskPhasePending {
@@ -3151,6 +3251,10 @@ func decidePendingTasks(
 		}
 		if remainingSlots <= 0 {
 			break
+		}
+		isKindTask := kindTasks[task.ID]
+		if isKindTask && remainingKindSlots <= 0 {
+			continue
 		}
 		observation := observations[task.ID]
 		if observation.sandbox != nil {
@@ -3176,6 +3280,9 @@ func decidePendingTasks(
 			action: pendingTaskActionStart,
 		})
 		remainingSlots--
+		if isKindTask {
+			remainingKindSlots--
+		}
 	}
 	return decisions
 }

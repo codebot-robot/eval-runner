@@ -75,6 +75,7 @@ const (
 	ConfigMapKeyDiscoveryDeadline                 = configkeys.ConfigMapKeyDiscoveryDeadline
 	ConfigMapKeyExecutionDeadline                 = configkeys.ConfigMapKeyExecutionDeadline
 	ConfigMapKeyMaxParallelTasks                  = configkeys.ConfigMapKeyMaxParallelTasks
+	ConfigMapKeyMaxParallelKindSandboxes          = configkeys.ConfigMapKeyMaxParallelKindSandboxes
 	ConfigMapKeyModelSecret                       = configkeys.ConfigMapKeyModelSecret
 	ConfigMapKeySandboxdImage                     = configkeys.ConfigMapKeySandboxdImage
 	ConfigMapKeyTaskGracePeriod                   = configkeys.ConfigMapKeyTaskGracePeriod
@@ -127,6 +128,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyDiscoveryDeadline:                 {},
 	ConfigMapKeyExecutionDeadline:                 {},
 	ConfigMapKeyMaxParallelTasks:                  {},
+	ConfigMapKeyMaxParallelKindSandboxes:          {},
 	ConfigMapKeyModelSecret:                       {},
 	ConfigMapKeySandboxdImage:                     {},
 	ConfigMapKeyTaskGracePeriod:                   {},
@@ -267,6 +269,7 @@ type ClusterConfig struct {
 	ExecutionDeadline          time.Duration
 	GitHub                     GitHubConfig
 	MaxParallelTasks           int
+	MaxParallelKindSandboxes   int
 	Model                      ModelConfig
 	PollProgressInterval       time.Duration
 	SandboxdImage              string
@@ -301,6 +304,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.ExecutionDeadline = DefaultExecutionDeadline
 	clusterConfig.GitHub.InitDefaults()
 	clusterConfig.MaxParallelTasks = DefaultMaxParallelTasks
+	clusterConfig.MaxParallelKindSandboxes = 0
 	clusterConfig.Model.InitDefaults()
 	clusterConfig.PollProgressInterval = DefaultPollProgressInterval
 	clusterConfig.SandboxdImage = discovery.SandboxdImage
@@ -458,6 +462,7 @@ type Options struct {
 	TaskGracePeriod            time.Duration       `desc:"Grace period before failing a Running task whose sandbox is missing"`
 	PollProgressInterval       time.Duration       `desc:"Interval between task progress polling attempts (minimum 1s)"`
 	MaxParallelTasks           int                 `desc:"Maximum number of task sandboxes to run concurrently"`
+	MaxParallelKindSandboxes   OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
 	GithubTokenSecret          string              `desc:"Name of Secret in controller namespace containing GitHub token"`
 	GithubAppSecret            string              `desc:"Name of Secret in controller namespace containing GitHub App credentials"`
 	UIBaseURL                  string              `desc:"Base URL for the eval-runner UI (e.g. https://eval-runner.example.com)"`
@@ -518,6 +523,7 @@ func (controllerOptions *Options) InitDefaults() {
 	controllerOptions.TaskGracePeriod = DefaultTaskGracePeriod
 	controllerOptions.PollProgressInterval = DefaultPollProgressInterval
 	controllerOptions.MaxParallelTasks = DefaultMaxParallelTasks
+	controllerOptions.MaxParallelKindSandboxes = OptionalPositiveInt{}
 	controllerOptions.GithubTokenSecret = defaultGitHub.TokenSecret
 	controllerOptions.GithubAppSecret = defaultGitHub.AppSecret
 	controllerOptions.UIBaseURL = defaultGitHub.UIBaseURL
@@ -618,6 +624,9 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.MaxParallelTasks <= 0 {
 		return fmt.Errorf("invalid %s %d: must be positive", ConfigMapKeyMaxParallelTasks, controllerOptions.MaxParallelTasks)
 	}
+	if controllerOptions.MaxParallelKindSandboxes.Value != nil && *controllerOptions.MaxParallelKindSandboxes.Value <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyMaxParallelKindSandboxes, *controllerOptions.MaxParallelKindSandboxes.Value)
+	}
 	if strings.EqualFold(controllerOptions.SandboxdImage, ConfigSentinelDisabled) {
 		return fmt.Errorf("invalid %s %q: %s cannot be disabled", ConfigMapKeySandboxdImage, controllerOptions.SandboxdImage, ConfigMapKeySandboxdImage)
 	}
@@ -710,6 +719,11 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 		defaultBudgetUSD = &copiedBudget
 	}
 
+	maxParallelKindSandboxes := 0
+	if controllerOptions.MaxParallelKindSandboxes.Value != nil {
+		maxParallelKindSandboxes = *controllerOptions.MaxParallelKindSandboxes.Value
+	}
+
 	return ClusterConfig{
 		Config:            controllerOptions.Config,
 		DiscoveryDeadline: controllerOptions.DiscoveryDeadline,
@@ -723,6 +737,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 			RateLimitFloorPercent: controllerOptions.RateLimitFloorPercent,
 		},
 		MaxParallelTasks:           controllerOptions.MaxParallelTasks,
+		MaxParallelKindSandboxes:   maxParallelKindSandboxes,
 		Model:                      modelConfig,
 		PollProgressInterval:       controllerOptions.PollProgressInterval,
 		SandboxdImage:              controllerOptions.SandboxdImage,
@@ -1060,6 +1075,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"executionDeadline", resolved.ExecutionDeadline,
 		"githubTokenSecret", resolved.GitHub.TokenSecret,
 		"maxParallelTasks", resolved.MaxParallelTasks,
+		"maxParallelKindSandboxes", resolved.MaxParallelKindSandboxes,
 		"pollProgressInterval", resolved.PollProgressInterval,
 		"sandboxdImage", resolved.SandboxdImage,
 		"taskGracePeriod", resolved.TaskGracePeriod,

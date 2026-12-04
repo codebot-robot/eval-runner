@@ -55,6 +55,8 @@ const (
 	ConfigMapKeyExecutionDeadline = "executionDeadline"
 	// ConfigMapKeyMaxParallelTasks is the ConfigMap key for maximum parallel task sandboxes.
 	ConfigMapKeyMaxParallelTasks = "maxParallelTasks"
+	// ConfigMapKeyMaxParallelKindSandboxes is the ConfigMap key for maximum parallel kind-cluster sandboxes.
+	ConfigMapKeyMaxParallelKindSandboxes = "maxParallelKindSandboxes"
 	// ConfigMapKeyPollProgressInterval is the ConfigMap key for task progress polling interval.
 	ConfigMapKeyPollProgressInterval = "pollProgressInterval"
 	// ConfigMapKeyModelSecret is the legacy ConfigMap key for default model credentials Secret name.

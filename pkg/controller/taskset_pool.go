@@ -391,13 +391,33 @@ func (runPools *runTaskSetPools) getOrCreatePool(taskSetName string) *taskSetPoo
 func (runPools *runTaskSetPools) activeSandboxCount() int {
 	total := 0
 	for _, pool := range runPools.pools {
-		for _, sandbox := range pool.sandboxes {
-			if sandbox.state != v1alpha1.TaskSetSandboxStateDeleting && sandbox.state != v1alpha1.TaskSetSandboxStateUnhealthy {
-				total++
-			}
+		total += pool.activeSandboxCount()
+	}
+	return total
+}
+
+func (runPools *runTaskSetPools) activeKindSandboxCount(plan *taskSetPlan) int {
+	if plan == nil {
+		return 0
+	}
+	total := 0
+	for taskSetName, pool := range runPools.pools {
+		taskSet, exists := plan.taskSetsByName[taskSetName]
+		if exists && taskSetRequiresKindCluster(taskSet) {
+			total += pool.activeSandboxCount()
 		}
 	}
 	return total
+}
+
+func (pool *taskSetPool) activeSandboxCount() int {
+	count := 0
+	for _, sandbox := range pool.sandboxes {
+		if sandbox.state != v1alpha1.TaskSetSandboxStateDeleting && sandbox.state != v1alpha1.TaskSetSandboxStateUnhealthy {
+			count++
+		}
+	}
+	return count
 }
 
 func (pool *taskSetPool) nonBusySandboxCount() int {
@@ -2245,16 +2265,32 @@ func applyTaskSetTaskStartUpdates(status *v1alpha1.RunStatus, updates map[string
 	status.Summary = ComputeRunSummary(status.Tasks)
 }
 
+type slotAllocationPlan struct {
+	standaloneSlots     int
+	standaloneKindSlots int
+	taskSetBoots        map[string]int
+}
+
 func (r *RunReconciler) planSlotAllocations(
 	run *v1alpha1.Run,
 	plan *taskSetPlan,
 	availableSlots int,
-) (int, map[string]int) {
+	availableKindSlots int,
+) slotAllocationPlan {
 	if availableSlots <= 0 {
-		return 0, nil
+		return slotAllocationPlan{}
+	}
+	if availableKindSlots < 0 {
+		availableKindSlots = 0
+	}
+	if availableKindSlots > availableSlots {
+		availableKindSlots = availableSlots
 	}
 	if !plan.hasPooledTasks() {
-		return availableSlots, nil
+		return slotAllocationPlan{
+			standaloneSlots:     availableSlots,
+			standaloneKindSlots: availableKindSlots,
+		}
 	}
 
 	runPools := taskSetPoolsFromStatus(run.Status.TaskSetPools)
@@ -2271,6 +2307,15 @@ func (r *RunReconciler) planSlotAllocations(
 		needed := pendingCount - pool.nonBusySandboxCount()
 		if needed <= 0 {
 			continue
+		}
+		if taskSet, exists := plan.taskSetsByName[taskSetName]; exists && taskSet.MaxSandboxes != nil && *taskSet.MaxSandboxes > 0 {
+			remainingPoolCap := *taskSet.MaxSandboxes - pool.activeSandboxCount()
+			if remainingPoolCap <= 0 {
+				continue
+			}
+			if needed > remainingPoolCap {
+				needed = remainingPoolCap
+			}
 		}
 		// While recovering from consecutive setup failures, probe with at most one
 		// booting/setting-up sandbox at a time up to the remaining retry budget.
@@ -2289,8 +2334,10 @@ func (r *RunReconciler) planSlotAllocations(
 	}
 
 	standaloneSlots := 0
+	standaloneKindSlots := 0
 	taskSetBoots := make(map[string]int)
 	remainingSlots := availableSlots
+	remainingKindSlots := availableKindSlots
 
 	for _, task := range run.Status.Tasks {
 		if remainingSlots <= 0 {
@@ -2301,22 +2348,40 @@ func (r *RunReconciler) planSlotAllocations(
 		}
 		if taskSetName, pooled := plan.pooledTaskSetByTaskID[task.ID]; pooled {
 			if neededByTaskSet[taskSetName] > 0 {
+				if taskSet, exists := plan.taskSetsByName[taskSetName]; exists && taskSetRequiresKindCluster(taskSet) {
+					if remainingKindSlots <= 0 {
+						continue
+					}
+					remainingKindSlots--
+				}
 				taskSetBoots[taskSetName]++
 				neededByTaskSet[taskSetName]--
 				remainingSlots--
 			}
 			continue
 		}
-		if manifestTask, exists := plan.manifestTasksByID[task.ID]; exists && manifestTask.Prebuild != "" {
+		manifestTask, exists := plan.manifestTasksByID[task.ID]
+		if exists && manifestTask.Prebuild != "" {
 			if prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
 				continue
 			}
+		}
+		if exists && taskRequiresKindCluster(manifestTask) {
+			if remainingKindSlots <= 0 {
+				continue
+			}
+			standaloneKindSlots++
+			remainingKindSlots--
 		}
 		standaloneSlots++
 		remainingSlots--
 	}
 
-	return standaloneSlots, taskSetBoots
+	return slotAllocationPlan{
+		standaloneSlots:     standaloneSlots,
+		standaloneKindSlots: standaloneKindSlots,
+		taskSetBoots:        taskSetBoots,
+	}
 }
 
 type pendingTaskSetSandboxBoot struct {
