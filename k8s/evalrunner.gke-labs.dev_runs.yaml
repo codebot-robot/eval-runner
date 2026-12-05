@@ -452,6 +452,12 @@ spec:
                               ServicePortalBoundPodUID records the UID of the warm sandbox pod that has already
                               had its service portal egress policy bound.
                             type: string
+                          servicePortalTokenBoundAt:
+                            description: |-
+                              ServicePortalTokenBoundAt records the timestamp when a short-lived GCP or GKE OAuth2
+                              access token was last bound to the warm sandbox pod via the service portal.
+                            format: date-time
+                            type: string
                           state:
                             description: State is the current lifecycle state of this
                               warm sandbox.
@@ -673,6 +679,12 @@ spec:
                       description: |-
                         ServicePortalBoundPodUID records the UID of the task pod that has already
                         had its service portal egress policy bound.
+                      type: string
+                    servicePortalTokenBoundAt:
+                      description: |-
+                        ServicePortalTokenBoundAt records the timestamp when a short-lived GCP or GKE OAuth2
+                        access token was last bound to the task pod via the service portal.
+                      format: date-time
                       type: string
                     sessionName:
                       description: SessionName is the name of the Session resource
