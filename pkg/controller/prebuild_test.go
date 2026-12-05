@@ -19,9 +19,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -31,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -1001,5 +1004,130 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 	otherRepoHost := registryportal.ServiceHost("gke-labs_other-repo", DefaultServicePortalsNamespace)
 	if matchedOther := forkPolicy.Match(portalsv1.ProtocolHTTPS, otherRepoHost, 443); matchedOther != nil {
 		t.Errorf("expected fork PR prebuild policy to block other repo registry %s, got %v", otherRepoHost, matchedOther)
+	}
+}
+
+func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{
+			"images": {
+				Image:   "builder:v1",
+				Command: []string{"./scripts/build-images.sh"},
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "task-dep-1",
+				Spec:      "eval.py@dep1",
+				Image:     "task-image:v1",
+				Command:   []string{"run-task", "dep1"},
+				Prebuild:  "images",
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-prebuild-stdout-fallback", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "commit-stdout-1"},
+			Model: "mockllm/model",
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	var stdoutLines []string
+	for i := 1; i <= discovery.MaxStderrLines+4; i++ {
+		stdoutLines = append(stdoutLines, fmt.Sprintf("prebuild-stdout-line-%02d", i))
+	}
+	stdoutLines = append(stdoutLines, "build step failed on stdout")
+	fullStdout := strings.Join(stdoutLines, "\n") + "\n"
+
+	fakeSandboxClient := &sandboxclient.FakeClient{
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{
+				State:    sandboxclient.AsyncTaskCompleted,
+				ExitCode: 2,
+				Stdout:   fullStdout,
+				Stderr:   "   \n",
+			}, nil
+		},
+	}
+
+	var logMu sync.Mutex
+	var logLines []string
+	captureLogger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+	ctx := log.IntoContext(t.Context(), captureLogger)
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    fakeSandboxClient,
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Turn 1: create prebuild sandbox.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+	prebuildSandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "images")
+	createReadySandboxPodWithNode(t, kubeClient, prebuildSandboxName, "prebuild-stdout-uid", "node-1", "10.244.0.40")
+
+	// Turn 2: start async prebuild command.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	// Turn 3: poll non-zero exit with empty stderr and populated stdout.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 3 error: %v", err)
+	}
+	// Turn 4: finalize Run phase.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 4 error: %v", err)
+	}
+
+	var finalRun v1alpha1.Run
+	if err := kubeClient.Get(ctx, req.NamespacedName, &finalRun); err != nil {
+		t.Fatalf("get final run: %v", err)
+	}
+	if finalRun.Status.Phase != v1alpha1.RunPhaseFailed {
+		t.Fatalf("Run phase = %s, want Failed", finalRun.Status.Phase)
+	}
+	if len(finalRun.Status.Prebuilds) != 1 || finalRun.Status.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseFailed {
+		t.Fatalf("expected prebuild Failed, got %+v", finalRun.Status.Prebuilds)
+	}
+	prebuildMessage := finalRun.Status.Prebuilds[0].Message
+	if !strings.Contains(prebuildMessage, "exited with code 2") || !strings.Contains(prebuildMessage, "build step failed on stdout") {
+		t.Errorf("prebuild message = %q, want exit code and stdout fallback tail", prebuildMessage)
+	}
+	if strings.Contains(prebuildMessage, "prebuild-stdout-line-01") {
+		t.Errorf("prebuild message = %q, expected early stdout line to be truncated", prebuildMessage)
+	}
+	if !strings.Contains(finalRun.Status.Tasks[0].Message, "build step failed on stdout") {
+		t.Errorf("dependent task message = %q, want stdout fallback tail", finalRun.Status.Tasks[0].Message)
+	}
+
+	foundPrebuildLog := false
+	for _, line := range logLines {
+		if strings.Contains(line, "Prebuild command failed") && strings.Contains(line, "build step failed on stdout") {
+			foundPrebuildLog = true
+			break
+		}
+	}
+	if !foundPrebuildLog {
+		t.Errorf("expected controller log line for prebuild failure with stdout tail; got logs: %v", logLines)
 	}
 }

@@ -6834,6 +6834,13 @@ func extractStderrTail(stderr string, maxLines int, maxBytes int) string {
 	return strings.TrimSpace(res)
 }
 
+func extractFailureOutputTail(stderr string, stdout string, maxLines int, maxBytes int) string {
+	if tail := extractStderrTail(stderr, maxLines, maxBytes); tail != "" {
+		return tail
+	}
+	return extractStderrTail(stdout, maxLines, maxBytes)
+}
+
 func truncateMessage(msg string, maxBytes int) string {
 	if maxBytes <= 0 || len(msg) <= maxBytes {
 		return msg
