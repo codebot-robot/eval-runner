@@ -331,6 +331,7 @@ var builtInCachingServicePortals = []cachingServicePortal{
 				"registry.k8s.io",
 				"gcr.io",
 				"quay.io",
+				"*.pkg.dev",
 			}
 		},
 		serviceName: "ocicache-service-portal",
