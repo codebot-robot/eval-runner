@@ -403,28 +403,17 @@ func (r *RunReconciler) persistTaskSetPoolsStatus(
 	run *v1alpha1.Run,
 	runPools *runTaskSetPools,
 ) error {
-	_, err := r.persistTaskSetPoolsStatusWithResourceVersion(ctx, runKey, run, runPools)
-	return err
-}
-
-func (r *RunReconciler) persistTaskSetPoolsStatusWithResourceVersion(
-	ctx context.Context,
-	runKey types.NamespacedName,
-	run *v1alpha1.Run,
-	runPools *runTaskSetPools,
-) (string, error) {
 	desired := runPools.toStatus()
 	if equality.Semantic.DeepEqual(run.Status.TaskSetPools, desired) {
-		return "", nil
+		return nil
 	}
-	resourceVersion, err := r.updateRunStatusWithResourceVersion(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
+	if err := r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
 		status.TaskSetPools = cloneTaskSetPoolStatuses(desired)
-	})
-	if err != nil {
-		return "", err
+	}); err != nil {
+		return err
 	}
 	run.Status.TaskSetPools = desired
-	return resourceVersion, nil
+	return nil
 }
 
 func (runPools *runTaskSetPools) getOrCreatePool(taskSetName string) *taskSetPool {
@@ -2514,16 +2503,6 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 			}
 		}
 	}
-	commitPendingInFlightLeases := func(boots []pendingTaskSetSandboxBoot, runKey types.NamespacedName, resourceVersion string) {
-		for _, boot := range boots {
-			if boot.leasedGCPProject && boot.gcpProject != "" {
-				r.commitInFlightGCPProjectLease(boot.gcpProject, runKey, resourceVersion)
-			}
-			if boot.leasedGKECluster && boot.gkeCluster != "" {
-				r.commitInFlightGKEClusterLease(boot.gkeCluster, runKey, resourceVersion)
-			}
-		}
-	}
 
 	for _, taskSetName := range taskSetNames {
 		count := bootsByTaskSet[taskSetName]
@@ -2726,9 +2705,9 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 	// Write-ahead persist reserved Booting sandbox entries before creating Sandbox CRs so
 	// watch-triggered reconciles cannot observe a newly-created RoleTaskSet Sandbox before it is tracked.
 	if len(pendingBoots) > 0 {
-		resourceVersion, persistErr := r.persistTaskSetPoolsStatusWithResourceVersion(ctx, req.NamespacedName, run, runPools)
+		persistErr := r.persistTaskSetPoolsStatus(ctx, req.NamespacedName, run, runPools)
+		releasePendingInFlightLeases(pendingBoots)
 		if persistErr != nil {
-			releasePendingInFlightLeases(pendingBoots)
 			for _, boot := range pendingBoots {
 				r.cleanupTaskSetAuthToken(ctx, run.Namespace, run.Name, boot.taskSetName, boot.sandboxID, boot.sandboxKey)
 				if boot.createdGCPProject && boot.gcpProject != "" {
@@ -2737,7 +2716,6 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 			}
 			return persistErr
 		}
-		commitPendingInFlightLeases(pendingBoots, req.NamespacedName, resourceVersion)
 
 		failedTaskSets := make(map[string]bool)
 		for _, boot := range pendingBoots {
