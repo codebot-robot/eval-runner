@@ -64,6 +64,12 @@ const (
 	gkeAccessTokenCredentialName = "gke-access-token"
 )
 
+var gcpAccessTokenHosts = []string{
+	gcpAccessTokenHost,
+	"*.gke.goog",
+	"*.pkg.dev",
+}
+
 // ServicePortalClient binds egress policies and companion secrets to sandbox pods.
 type ServicePortalClient interface {
 	Bind(ctx context.Context, podUID string, policy *portalsv1.EgressPolicy, secrets map[string][]byte) error
@@ -498,7 +504,8 @@ type ServicePortalEgressBindings struct {
 }
 
 // BuildServicePortalEgressPolicyWithCredentials constructs an EgressPolicy proto for the given service portal options,
-// optional exact-host model credential rule, and optional *.googleapis.com GCP OAuth2 Bearer credential rule.
+// optional exact-host model credential rule, and optional GCP OAuth2 Bearer credential rule
+// (*.googleapis.com, *.gke.goog, *.pkg.dev).
 func BuildServicePortalEgressPolicyWithCredentials(
 	options ServicePortalOptions,
 	modelCredential *ServicePortalModelCredential,
@@ -511,8 +518,8 @@ func BuildServicePortalEgressPolicyWithCredentials(
 }
 
 // BuildServicePortalEgressPolicyForBindings constructs an EgressPolicy proto for the given service portal options
-// and per-pod bindings (model API keys, *.googleapis.com GCP access token, exact-host GKE cluster token,
-// and isolated per-repository OCI registry routing).
+// and per-pod bindings (model API keys, GCP access token on *.googleapis.com / *.gke.goog / *.pkg.dev,
+// exact-host GKE cluster token, and isolated per-repository OCI registry routing).
 func BuildServicePortalEgressPolicyForBindings(
 	options ServicePortalOptions,
 	bindings ServicePortalEgressBindings,
@@ -547,6 +554,11 @@ func BuildServicePortalEgressPolicyForBindings(
 		}
 		if cachingServicePortal.httpsHostnames != nil {
 			httpsRuleHostnames := cachingServicePortal.httpsHostnames(options)
+			if includeGCPAccessToken {
+				for _, gcpHost := range gcpAccessTokenHosts {
+					httpsRuleHostnames = filterOutHostname(httpsRuleHostnames, gcpHost)
+				}
+			}
 			if len(httpsRuleHostnames) > 0 {
 				for _, hostname := range httpsRuleHostnames {
 					normalizedHostname := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(hostname)), ".")
@@ -583,10 +595,12 @@ func BuildServicePortalEgressPolicyForBindings(
 
 	var gcpCredentialRule *portalsv1.EgressRule
 	if includeGCPAccessToken {
-		httpsHosts = filterOutHostname(httpsHosts, gcpAccessTokenHost)
+		for _, gcpHost := range gcpAccessTokenHosts {
+			httpsHosts = filterOutHostname(httpsHosts, gcpHost)
+		}
 		gcpCredentialRule = &portalsv1.EgressRule{
 			Https: &portalsv1.HttpsRule{
-				Hostnames: []string{gcpAccessTokenHost},
+				Hostnames: append([]string(nil), gcpAccessTokenHosts...),
 				Effects: &portalsv1.HttpRuleEffects{
 					ReplaceHeaders: []*portalsv1.CredentialHeader{
 						{

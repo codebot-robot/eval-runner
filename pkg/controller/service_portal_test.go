@@ -975,7 +975,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 			t.Errorf("HTTP %s BackendUrl = %q, want %q", hostname, got, wantHTTPCacheBackend)
 		}
 	}
-	for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io", "us-central1-docker.pkg.dev"} {
+	for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io"} {
 		if got := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443).GetHttps().GetEffects().GetBackendUrl(); got != wantOCICacheBackend {
 			t.Errorf("HTTPS %s BackendUrl = %q, want %q", hostname, got, wantOCICacheBackend)
 		}
@@ -989,10 +989,143 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 	if modelRule == nil || len(modelRule.GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
 		t.Errorf("expected model credential rule, got %v", modelRule)
 	}
-	gcpRule := policy.Match(portalsv1.ProtocolHTTPS, "storage.googleapis.com", 443)
-	if gcpRule == nil || len(gcpRule.GetHttps().GetEffects().GetReplaceHeaders()) != 1 {
-		t.Errorf("expected GCP credential rule, got %v", gcpRule)
+	for _, hostname := range []string{"storage.googleapis.com", "gke-cluster.gke.goog", "us-central1-docker.pkg.dev"} {
+		gcpRule := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+		if gcpRule == nil || gcpRule.GetHttps().GetEffects() == nil {
+			t.Fatalf("expected GCP credential rule for %s, got %v", hostname, gcpRule)
+		}
+		if gotBackend := gcpRule.GetHttps().GetEffects().GetBackendUrl(); gotBackend != "" {
+			t.Errorf("HTTPS %s BackendUrl = %q, want empty (direct with gcp-access-token)", hostname, gotBackend)
+		}
+		headers := gcpRule.GetHttps().GetEffects().GetReplaceHeaders()
+		if len(headers) != 1 || headers[0].CredentialUri != "secret://gcp-access-token" {
+			t.Errorf("HTTPS %s ReplaceHeaders = %+v, want secret://gcp-access-token", hostname, headers)
+		}
 	}
+}
+
+func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
+	assertGCPTokenRule := func(t *testing.T, policy *portalsv1.EgressPolicy, hostname string) {
+		t.Helper()
+		matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+		if matched == nil || matched.GetHttps() == nil || matched.GetHttps().GetEffects() == nil {
+			t.Fatalf("expected HTTPS rule with effects matching %s, got %v", hostname, matched)
+		}
+		effects := matched.GetHttps().GetEffects()
+		if effects.GetBackendUrl() != "" {
+			t.Errorf("%s BackendUrl = %q, want empty", hostname, effects.GetBackendUrl())
+		}
+		headers := effects.GetReplaceHeaders()
+		if len(headers) != 1 ||
+			headers[0].Header != "Authorization" ||
+			headers[0].Prefix != "Bearer " ||
+			headers[0].CredentialUri != "secret://gcp-access-token" {
+			t.Errorf("%s ReplaceHeaders = %+v, want Authorization Bearer secret://gcp-access-token", hostname, headers)
+		}
+	}
+
+	t.Run("matches googleapis, gke.goog, and pkg.dev and deduplicates from AllowedHosts", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHosts: []string{
+				"github.com",
+				"*.GOOGLEAPIS.COM.",
+				"*.GKE.GOOG.",
+				"*.PKG.DEV.",
+			},
+		}
+		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
+			IncludeGCPAccessToken: true,
+		})
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy.Validate() failed: %v", err)
+		}
+		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, []string{
+			"*.googleapis.com",
+			"*.gke.goog",
+			"*.pkg.dev",
+		})
+		for _, hostname := range []string{
+			"storage.googleapis.com",
+			"gke-abc123.gke.goog",
+			"us-central1-docker.pkg.dev",
+		} {
+			assertGCPTokenRule(t, policy, hostname)
+		}
+		for _, apex := range []string{"googleapis.com", "gke.goog", "pkg.dev"} {
+			if matched := policy.Match(portalsv1.ProtocolHTTPS, apex, 443); matched != nil {
+				t.Errorf("expected apex %s not to match wildcard rule, got %v", apex, matched)
+			}
+		}
+	})
+
+	t.Run("coexists with OCICacheServicePortalEnabled and exact-host GKEClusterEndpointURL", func(t *testing.T) {
+		credential, ok, err := ModelCredentialForModel("google/gemini-2.5-flash", "")
+		if err != nil || !ok {
+			t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
+		}
+		options := ServicePortalOptions{
+			AllowedHosts:                 []string{"github.com", "*.googleapis.com", "*.gke.goog", "*.pkg.dev", "gke-seeded-1.gke.goog"},
+			OCICacheServicePortalEnabled: true,
+		}
+		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
+			ModelCredential:       &credential,
+			IncludeGCPAccessToken: true,
+			GKEClusterEndpointURL: "https://gke-seeded-1.gke.goog",
+		})
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy.Validate() failed: %v", err)
+		}
+
+		// GCP wildcard hosts inject gcp-access-token directly (including *.pkg.dev bypassing ocicache).
+		for _, hostname := range []string{
+			"cloudresourcemanager.googleapis.com",
+			"gke-leased-cluster.gke.goog",
+			"us-central1-docker.pkg.dev",
+		} {
+			assertGCPTokenRule(t, policy, hostname)
+		}
+
+		// Non-pkg.dev OCI registries continue routing through ocicache-service-portal.
+		const wantOCICacheBackend = "http://ocicache-service-portal.eval-runner-service-portals.svc:8080"
+		for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io"} {
+			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
+			if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != wantOCICacheBackend {
+				t.Errorf("HTTPS %s: expected BackendUrl %q, got %v", hostname, wantOCICacheBackend, matched)
+			}
+		}
+
+		// Exact-host GKE cluster endpoint beats *.gke.goog and injects gke-access-token.
+		gkeRule := policy.Match(portalsv1.ProtocolHTTPS, "gke-seeded-1.gke.goog", 443)
+		if gkeRule == nil || gkeRule.GetHttps().GetEffects() == nil {
+			t.Fatalf("expected exact-host GKE rule, got %v", gkeRule)
+		}
+		gkeHeaders := gkeRule.GetHttps().GetEffects().GetReplaceHeaders()
+		if len(gkeHeaders) != 1 || gkeHeaders[0].CredentialUri != "secret://gke-access-token" {
+			t.Errorf("gke-seeded-1.gke.goog ReplaceHeaders = %+v, want secret://gke-access-token", gkeHeaders)
+		}
+
+		// Exact-host model endpoint beats *.googleapis.com and injects gemini-api-key.
+		modelRule := policy.Match(portalsv1.ProtocolHTTPS, "generativelanguage.googleapis.com", 443)
+		if modelRule == nil || modelRule.GetHttps().GetEffects() == nil {
+			t.Fatalf("expected exact-host model rule, got %v", modelRule)
+		}
+		modelHeaders := modelRule.GetHttps().GetEffects().GetReplaceHeaders()
+		if len(modelHeaders) != 1 || modelHeaders[0].CredentialUri != "secret://gemini-api-key" {
+			t.Errorf("generativelanguage.googleapis.com ReplaceHeaders = %+v, want secret://gemini-api-key", modelHeaders)
+		}
+
+		// Non-gcp-project sandboxes continue routing *.pkg.dev through ocicache-service-portal.
+		nonGCPPolicy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
+			IncludeGCPAccessToken: false,
+		})
+		if err := nonGCPPolicy.Validate(); err != nil {
+			t.Fatalf("non-GCP policy.Validate() failed: %v", err)
+		}
+		pkgDevRule := nonGCPPolicy.Match(portalsv1.ProtocolHTTPS, "us-central1-docker.pkg.dev", 443)
+		if pkgDevRule == nil || pkgDevRule.GetHttps().GetEffects().GetBackendUrl() != wantOCICacheBackend {
+			t.Errorf("non-GCP us-central1-docker.pkg.dev: expected BackendUrl %q, got %v", wantOCICacheBackend, pkgDevRule)
+		}
+	})
 }
 
 func TestModelCredentialForModel(t *testing.T) {
