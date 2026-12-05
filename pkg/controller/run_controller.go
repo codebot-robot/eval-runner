@@ -275,6 +275,11 @@ type RunReconciler struct {
 	// Defaults to DefaultServicePortalBindTimeout (10s) if <= 0.
 	ServicePortalBindTimeout time.Duration
 
+	// ServicePortalTokenRefreshInterval overrides the age at which short-lived GCP/GKE OAuth2
+	// access tokens bound to a sandbox pod are proactively re-minted and re-bound.
+	// Defaults to defaultServicePortalTokenRefreshInterval (45m) if <= 0.
+	ServicePortalTokenRefreshInterval time.Duration
+
 	// GCPProjectProvisioner provisions and deletes ephemeral per-task GCP projects.
 	// If nil, defaults to RESTGCPProjectProvisioner using GCPTokenSource or controller ADC/WIF credentials.
 	GCPProjectProvisioner GCPProjectProvisioner
@@ -3110,7 +3115,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		go func(index int, targetTask v1alpha1.TaskStatus) {
 			defer standaloneWaitGroup.Done()
 			outcome := standaloneTaskOutcome{task: targetTask}
-			observation, observeErr := r.observeRunningTask(ctx, run, targetTask, sandboxesByTask, now, gracePeriod)
+			requiresOAuthToken := taskRequiresServicePortalOAuthToken(findManifestTask(manifest, targetTask.ID))
+			observation, observeErr := r.observeRunningTask(ctx, run, targetTask, requiresOAuthToken, sandboxesByTask, now, gracePeriod)
 			if observeErr != nil {
 				outcome.reconcileErr = fmt.Errorf("observe task %q: %w", targetTask.ID, observeErr)
 				standaloneOutcomes[index] = outcome
@@ -3130,6 +3136,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				}
 			}
 			newlyBoundPodUID := decision.servicePortalBoundPodUID
+			newlyBoundTokenAt := decision.servicePortalTokenBoundAt
 
 			if decision.action == runningTaskActionExecute {
 				manifestTask := findManifestTask(manifest, targetTask.ID)
@@ -3154,17 +3161,23 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					}
 					if asyncDecision == nil {
 						outcome.pollingAsync = true
-						if newlyBoundPodUID != "" {
+						if newlyBoundPodUID != "" || newlyBoundTokenAt != nil {
 							outcome.decision = &runningTaskDecision{
-								action:                   runningTaskActionWait,
-								servicePortalBoundPodUID: newlyBoundPodUID,
+								action:                    runningTaskActionWait,
+								servicePortalBoundPodUID:  newlyBoundPodUID,
+								servicePortalTokenBoundAt: newlyBoundTokenAt,
 							}
 						}
 						standaloneOutcomes[index] = outcome
 						return
 					}
-					if newlyBoundPodUID != "" && !asyncDecision.cleansUpSandbox() {
-						asyncDecision.servicePortalBoundPodUID = newlyBoundPodUID
+					if !asyncDecision.cleansUpSandbox() {
+						if newlyBoundPodUID != "" {
+							asyncDecision.servicePortalBoundPodUID = newlyBoundPodUID
+						}
+						if newlyBoundTokenAt != nil {
+							asyncDecision.servicePortalTokenBoundAt = newlyBoundTokenAt
+						}
 					}
 					outcome.decision = asyncDecision
 					standaloneOutcomes[index] = outcome
@@ -3209,7 +3222,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		decisions[outcome.task.ID] = decision
 		switch decision.action {
 		case runningTaskActionWait:
-			if decision.servicePortalBoundPodUID != "" {
+			if decision.servicePortalBoundPodUID != "" || decision.servicePortalTokenBoundAt != nil {
 				hasStatusUpdates = true
 			}
 			if decision.graceRemaining > 0 {
@@ -3222,7 +3235,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				waitingForPod = true
 			}
 		case runningTaskActionExecute:
-			if decision.servicePortalBoundPodUID != "" {
+			if decision.servicePortalBoundPodUID != "" || decision.servicePortalTokenBoundAt != nil {
 				hasStatusUpdates = true
 			}
 			readyTasks = append(readyTasks, readyTaskItem{
@@ -3290,15 +3303,20 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		if taskSetResult.minGraceRemaining > 0 && (combinedMinGraceRemaining == 0 || taskSetResult.minGraceRemaining < combinedMinGraceRemaining) {
 			combinedMinGraceRemaining = taskSetResult.minGraceRemaining
 		}
+		var requeueAfter time.Duration
 		if combinedPollingAsync && !combinedWaitingInGracePeriod && !combinedWaitingForPod {
-			return ctrl.Result{RequeueAfter: r.pollProgressInterval()}, nil
-		}
-		requeueAfter := 1 * time.Second
-		if combinedWaitingInGracePeriod && combinedMinGraceRemaining > 0 && combinedMinGraceRemaining < requeueAfter {
-			requeueAfter = combinedMinGraceRemaining
-		}
-		if combinedPollingAsync && r.pollProgressInterval() < requeueAfter {
 			requeueAfter = r.pollProgressInterval()
+		} else {
+			requeueAfter = 1 * time.Second
+			if combinedWaitingInGracePeriod && combinedMinGraceRemaining > 0 && combinedMinGraceRemaining < requeueAfter {
+				requeueAfter = combinedMinGraceRemaining
+			}
+			if combinedPollingAsync && r.pollProgressInterval() < requeueAfter {
+				requeueAfter = r.pollProgressInterval()
+			}
+		}
+		if refreshDelay, ok := r.nextServicePortalTokenRefreshDelay(run, manifest, taskSetPlan, r.now()); ok && refreshDelay < requeueAfter {
+			requeueAfter = refreshDelay
 		}
 		return ctrl.Result{RequeueAfter: requeueAfter}, nil
 	}
@@ -3819,31 +3837,33 @@ const (
 )
 
 type runningTaskObservation struct {
-	sandbox              *sandboxv1beta1.Sandbox
-	sandboxDirty         bool
-	startedAt            time.Time
-	rescued              *rescuedTaskInfo
-	pod                  *corev1.Pod
-	podUsable            bool
-	servicePortalEnabled bool
-	servicePortalBound   bool
+	sandbox                         *sandboxv1beta1.Sandbox
+	sandboxDirty                    bool
+	startedAt                       time.Time
+	rescued                         *rescuedTaskInfo
+	pod                             *corev1.Pod
+	podUsable                       bool
+	servicePortalEnabled            bool
+	servicePortalBound              bool
+	servicePortalTokenRefreshNeeded bool
 }
 
 type runningTaskDecision struct {
-	action                   runningTaskAction
-	executionID              string
-	sessionName              string
-	servicePortalBoundPodUID string
-	samplesDone              int
-	samplesPlanned           int
-	lastProgressAt           *metav1.Time
-	message                  string
-	restartReason            string
-	countsAsFailure          bool
-	graceRemaining           time.Duration
-	rescued                  *rescuedTaskInfo
-	sandbox                  *sandboxv1beta1.Sandbox
-	pod                      *corev1.Pod
+	action                    runningTaskAction
+	executionID               string
+	sessionName               string
+	servicePortalBoundPodUID  string
+	servicePortalTokenBoundAt *metav1.Time
+	samplesDone               int
+	samplesPlanned            int
+	lastProgressAt            *metav1.Time
+	message                   string
+	restartReason             string
+	countsAsFailure           bool
+	graceRemaining            time.Duration
+	rescued                   *rescuedTaskInfo
+	sandbox                   *sandboxv1beta1.Sandbox
+	pod                       *corev1.Pod
 }
 
 // isOldTaskSandbox reports whether sandbox belongs to an earlier attempt or controller process
@@ -3868,7 +3888,8 @@ func (decision runningTaskDecision) updatesStatus() bool {
 		decision.action == runningTaskActionRecordExecution ||
 		decision.action == runningTaskActionRecordSession ||
 		decision.action == runningTaskActionUpdateProgress ||
-		decision.servicePortalBoundPodUID != ""
+		decision.servicePortalBoundPodUID != "" ||
+		decision.servicePortalTokenBoundAt != nil
 }
 
 func (decision runningTaskDecision) cleansUpSandbox() bool {
@@ -3891,6 +3912,7 @@ func (r *RunReconciler) observeRunningTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	task v1alpha1.TaskStatus,
+	requiresOAuthToken bool,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 	gracePeriod time.Duration,
@@ -3936,6 +3958,14 @@ func (r *RunReconciler) observeRunningTask(
 	if pod != nil && usable {
 		observation.servicePortalEnabled = r.ServicePortalClient != nil
 		observation.servicePortalBound = isServicePortalPodBound(task.ServicePortalBoundPodUID, pod)
+		if observation.servicePortalEnabled && observation.servicePortalBound {
+			observation.servicePortalTokenRefreshNeeded = needsServicePortalTokenRefresh(
+				requiresOAuthToken,
+				task.ServicePortalTokenBoundAt,
+				now,
+				r.servicePortalTokenRefreshInterval(),
+			)
+		}
 	}
 	return observation, nil
 }
@@ -4096,7 +4126,7 @@ func decideRunningTask(
 		return decideInfrastructureFailure(task, fmt.Sprintf("task sandbox finished: %s", finishedCondition.Message), observation.sandbox, observation.pod, maxMessageBytes)
 	}
 
-	if observation.servicePortalEnabled && !observation.servicePortalBound {
+	if observation.servicePortalEnabled && (!observation.servicePortalBound || observation.servicePortalTokenRefreshNeeded) {
 		if !isPodReadyForServicePortalBind(observation.pod) {
 			return runningTaskDecision{action: runningTaskActionWait}
 		}
@@ -4128,8 +4158,13 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 	bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
 	defer bindCancel()
 
+	isRefresh := observation.servicePortalBound && observation.servicePortalTokenRefreshNeeded
 	policy, secrets, modelCredential, prepareError := r.prepareServicePortalBinding(bindContext, run, manifest, task.ID, servicePortalOptions)
 	if prepareError != nil {
+		if isRefresh {
+			logger.Error(prepareError, "Failed to refresh service portal binding; will retry", "task", task.ID, "podUID", observation.pod.UID)
+			return runningTaskDecision{action: runningTaskActionWait}, fmt.Errorf("task %q: %w", task.ID, prepareError)
+		}
 		logger.Error(prepareError, "Failed to prepare service portal binding", "task", task.ID, "podUID", observation.pod.UID)
 		return decideInfrastructureFailure(task, prepareError.Error(), observation.sandbox, observation.pod, maxMessageBytes), nil
 	}
@@ -4142,22 +4177,77 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 		"httpsHosts", truncateHostList(servicePortalOptions.AllowedHosts, 5),
 		"httpHosts", truncateHostList(servicePortalOptions.AllowedHTTPHosts, 5),
 		"modelCredentialInjected", modelCredential != nil,
+		"tokenRefresh", isRefresh,
 	}
 	if modelCredential != nil {
 		logFields = append(logFields, "modelHost", modelCredential.Host, "modelHeader", modelCredential.Header)
 	}
 	logger.Info("Binding service portal policy", logFields...)
 	if bindError := r.bindServicePortalPolicy(bindContext, string(observation.pod.UID), policy, secrets, modelCredential); bindError != nil {
-		logger.Error(bindError, "Failed to bind service portal policy; will retry", "task", task.ID, "podUID", observation.pod.UID)
+		logger.Error(bindError, "Failed to bind service portal policy; will retry", "task", task.ID, "podUID", observation.pod.UID, "tokenRefresh", isRefresh)
 		return runningTaskDecision{action: runningTaskActionWait}, fmt.Errorf("task %q: %w", task.ID, bindError)
 	}
-	logger.Info("Successfully bound service portal policy", "task", task.ID, "podUID", observation.pod.UID, "modelCredentialInjected", modelCredential != nil)
+	logger.Info("Successfully bound service portal policy", "task", task.ID, "podUID", observation.pod.UID, "modelCredentialInjected", modelCredential != nil, "tokenRefresh", isRefresh)
 	observation.servicePortalBound = true
+	observation.servicePortalTokenRefreshNeeded = false
 	decision := decideRunningTask(task, observation, now, gracePeriod, maxMessageBytes)
 	if !decision.cleansUpSandbox() {
 		decision.servicePortalBoundPodUID = string(observation.pod.UID)
+		if taskRequiresServicePortalOAuthToken(findManifestTask(manifest, task.ID)) {
+			boundAt := metav1.NewTime(r.now())
+			decision.servicePortalTokenBoundAt = &boundAt
+		}
 	}
 	return decision, nil
+}
+
+func (r *RunReconciler) nextServicePortalTokenRefreshDelay(
+	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
+	plan *taskSetPlan,
+	now time.Time,
+) (time.Duration, bool) {
+	if r.ServicePortalClient == nil || run == nil {
+		return 0, false
+	}
+	refreshInterval := r.servicePortalTokenRefreshInterval()
+	var minRemaining time.Duration
+	found := false
+	consider := func(boundPodUID string, boundAt *metav1.Time) {
+		if boundPodUID == "" || boundAt == nil || boundAt.IsZero() {
+			return
+		}
+		remaining := boundAt.Add(refreshInterval).Sub(now)
+		if remaining <= 0 {
+			remaining = time.Second
+		}
+		if !found || remaining < minRemaining {
+			minRemaining = remaining
+			found = true
+		}
+	}
+	for _, pool := range run.Status.TaskSetPools {
+		taskSet, exists := plan.taskSetsByName[pool.Name]
+		if !exists || !taskSetRequiresServicePortalOAuthToken(taskSet) {
+			continue
+		}
+		for _, sandbox := range pool.Sandboxes {
+			if sandbox.State == v1alpha1.TaskSetSandboxStateDeleting || sandbox.State == v1alpha1.TaskSetSandboxStateUnhealthy {
+				continue
+			}
+			consider(sandbox.ServicePortalBoundPodUID, sandbox.ServicePortalTokenBoundAt)
+		}
+	}
+	for _, task := range run.Status.Tasks {
+		if task.Phase != v1alpha1.TaskPhaseRunning || plan.isPooledTask(task.ID) {
+			continue
+		}
+		if !taskRequiresServicePortalOAuthToken(findManifestTask(manifest, task.ID)) {
+			continue
+		}
+		consider(task.ServicePortalBoundPodUID, task.ServicePortalTokenBoundAt)
+	}
+	return minRemaining, found
 }
 
 func applyRunningTaskDecisions(status *v1alpha1.RunStatus, decisions map[string]runningTaskDecision, now metav1.Time) {
@@ -4176,8 +4266,13 @@ func applyRunningTaskDecisions(status *v1alpha1.RunStatus, decisions map[string]
 }
 
 func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDecision, now metav1.Time) {
-	if decision.servicePortalBoundPodUID != "" && !decision.cleansUpSandbox() {
-		task.ServicePortalBoundPodUID = decision.servicePortalBoundPodUID
+	if !decision.cleansUpSandbox() {
+		if decision.servicePortalBoundPodUID != "" {
+			task.ServicePortalBoundPodUID = decision.servicePortalBoundPodUID
+		}
+		if decision.servicePortalTokenBoundAt != nil {
+			task.ServicePortalTokenBoundAt = decision.servicePortalTokenBoundAt.DeepCopy()
+		}
 	}
 	switch decision.action {
 	case runningTaskActionRecordExecution:
@@ -4200,6 +4295,7 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 		task.FinishedAt = &now
 		task.ExecutionID = ""
 		task.ServicePortalBoundPodUID = ""
+		task.ServicePortalTokenBoundAt = nil
 		task.GCPProject = ""
 		task.GKECluster = ""
 		task.GKEClusterEndpoint = ""
@@ -4222,6 +4318,7 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 		task.ExecutionID = ""
 		task.SessionName = ""
 		task.ServicePortalBoundPodUID = ""
+		task.ServicePortalTokenBoundAt = nil
 		task.SamplesDone = 0
 		task.LastProgressAt = nil
 		task.GCPProject = ""
@@ -4234,6 +4331,7 @@ func applyRescuedTaskStatus(task *v1alpha1.TaskStatus, rescued *rescuedTaskInfo)
 	task.Phase = v1alpha1.TaskPhaseCompleted
 	task.ExecutionID = ""
 	task.ServicePortalBoundPodUID = ""
+	task.ServicePortalTokenBoundAt = nil
 	task.GCPProject = ""
 	task.GKECluster = ""
 	task.GKEClusterEndpoint = ""
@@ -4497,6 +4595,7 @@ func applyTaskExecutionResult(
 	if result.phase == v1alpha1.TaskPhaseCompleted || result.phase == v1alpha1.TaskPhaseFailed || result.phase == v1alpha1.TaskPhaseSkipped {
 		task.ExecutionID = ""
 		task.ServicePortalBoundPodUID = ""
+		task.ServicePortalTokenBoundAt = nil
 		task.GCPProject = ""
 		task.GKECluster = ""
 		task.GKEClusterEndpoint = ""
@@ -4728,6 +4827,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.Phase = v1alpha1.TaskPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
+			task.ServicePortalTokenBoundAt = nil
 			task.GCPProject = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
@@ -4744,6 +4844,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.Phase = v1alpha1.TaskPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
+			task.ServicePortalTokenBoundAt = nil
 			task.GCPProject = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
@@ -4758,6 +4859,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.Phase = v1alpha1.TaskPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
+			task.ServicePortalTokenBoundAt = nil
 			task.GCPProject = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
