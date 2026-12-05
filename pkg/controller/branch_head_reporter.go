@@ -229,12 +229,29 @@ func isTrackedBranchRun(run *v1alpha1.Run) bool {
 		run.Labels[consumer.LabelBranch] != ""
 }
 
+func isBranchHeadReportingSkipped(run *v1alpha1.Run) bool {
+	return run != nil && run.Status.Reporting != nil && run.Status.Reporting.Message != ""
+}
+
+func (r *RunReconciler) recordBranchHeadReportingSkipped(ctx context.Context, run *v1alpha1.Run, message string) error {
+	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, gen int64) {
+		if status.Reporting == nil {
+			status.Reporting = &v1alpha1.RunReportingStatus{}
+		}
+		status.Reporting.Message = message
+	})
+}
+
 func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1alpha1.Run) error {
 	if !isTrackedBranchRun(run) {
 		return nil
 	}
 	// Only seed run creates in_progress check run
 	if run.Labels != nil && run.Labels[consumer.LabelTopUp] != "" {
+		return nil
+	}
+	if isBranchHeadReportingSkipped(run) {
 		return nil
 	}
 	if run.Status.Reporting != nil && run.Status.Reporting.CheckRunID != 0 {
@@ -260,6 +277,19 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 	rep := github.NewReporter(ghClient, github.ReporterOptions{UIBaseURL: r.uiBaseURL()})
 	checkRunID, hash, err := rep.ReportBranchHead(ctx, repoRef, commitSHA, state, 0)
 	if err != nil {
+		if github.IsPermanent(err) {
+			reason := err.Error()
+			logf.FromContext(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
+				"run", run.Name,
+				"repository", fmt.Sprintf("%s/%s", repoRef.Owner, repoRef.Name),
+				"branch", branch,
+				"reason", reason,
+			)
+			if err := r.recordBranchHeadReportingSkipped(ctx, run, reason); err != nil {
+				return fmt.Errorf("recording skipped branch head reporting status: %w", err)
+			}
+			return nil
+		}
 		return fmt.Errorf("reporting branch head in_progress: %w", err)
 	}
 
@@ -289,6 +319,9 @@ func (r *RunReconciler) branchLock(repoRef forge.RepoRef, branch string) *sync.M
 
 func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alpha1.Run) error {
 	if !isTrackedBranchRun(run) {
+		return nil
+	}
+	if isBranchHeadReportingSkipped(run) {
 		return nil
 	}
 
@@ -425,6 +458,15 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 	seedRun = &freshSeed
 
+	if isBranchHeadReportingSkipped(seedRun) {
+		if run.Name != seedRun.Name {
+			if err := r.recordBranchHeadReportingSkipped(ctx, run, seedRun.Status.Reporting.Message); err != nil {
+				return fmt.Errorf("recording skipped run reporting status: %w", err)
+			}
+		}
+		return nil
+	}
+
 	checkRunID := int64(0)
 	if seedRun.Status.Reporting != nil {
 		checkRunID = seedRun.Status.Reporting.CheckRunID
@@ -442,6 +484,24 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	rep := github.NewReporter(ghClient, github.ReporterOptions{UIBaseURL: r.uiBaseURL()})
 	newCheckRunID, postedHash, err := rep.ReportBranchHead(ctx, repoRef, headCommitSHA, state, checkRunID)
 	if err != nil {
+		if github.IsPermanent(err) {
+			reason := err.Error()
+			logf.FromContext(ctx).Info("skipping branch-head check-run reporting due to permanent GitHub error",
+				"run", run.Name,
+				"repository", fmt.Sprintf("%s/%s", repoRef.Owner, repoRef.Name),
+				"branch", branch,
+				"reason", reason,
+			)
+			if err := r.recordBranchHeadReportingSkipped(ctx, seedRun, reason); err != nil {
+				return fmt.Errorf("recording skipped seed run reporting status: %w", err)
+			}
+			if run.Name != seedRun.Name {
+				if err := r.recordBranchHeadReportingSkipped(ctx, run, reason); err != nil {
+					return fmt.Errorf("recording skipped run reporting status: %w", err)
+				}
+			}
+			return nil
+		}
 		return fmt.Errorf("reporting branch head check run: %w", err)
 	}
 
@@ -594,13 +654,13 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 		seedRun = &freshSeed
 
-		if seedRun.Status.Reporting != nil && seedRun.Status.Reporting.CheckRunID != 0 {
+		if (seedRun.Status.Reporting != nil && seedRun.Status.Reporting.CheckRunID != 0) || isBranchHeadReportingSkipped(seedRun) {
 			continue
 		}
 
 		alreadyReported := false
 		for _, hr := range headRuns {
-			if hr.Status.Reporting != nil && hr.Status.Reporting.CheckRunID != 0 {
+			if (hr.Status.Reporting != nil && hr.Status.Reporting.CheckRunID != 0) || isBranchHeadReportingSkipped(hr) {
 				alreadyReported = true
 				break
 			}

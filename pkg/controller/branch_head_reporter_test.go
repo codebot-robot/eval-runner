@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +31,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -38,6 +40,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 func TestBranchHeadReporting_Lifecycle(t *testing.T) {
@@ -1187,4 +1190,465 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 	if headCheckRuns != 1 {
 		t.Fatalf("expected exactly 1 check run for head SHA %s, got %d (all check runs: %d)", headSHA, headCheckRuns, len(ghServer.CheckRuns()))
 	}
+}
+
+func TestBranchHeadReporting_Permanent403InProgressStopsRetrying(t *testing.T) {
+	scheme := setupScheme(t)
+	ghServer := github.NewFakeGitHubServer()
+	defer ghServer.Close()
+
+	ghServer.InjectPathError(
+		http.MethodPost,
+		"/repos/external-user/fork-repo/check-runs",
+		http.StatusForbidden,
+		`{"message":"Resource not accessible by integration"}`,
+	)
+
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "base-fork-403",
+			Namespace:  "eval-runner",
+			Finalizers: []string{v1alpha1.FinalizerDiscoverySandbox},
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "external-user_fork-repo",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    "fork403sha1",
+			},
+			Annotations: map[string]string{
+				consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/external-user/fork-repo.git",
+				Commit: "fork403sha1",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhasePending,
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(run).
+		WithStatusSubresource(run).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		SandboxClient:       &sandboxclient.FakeClient{},
+		SandboxNamespace:    "eval-runner-sandbox",
+		ControllerNamespace: "eval-runner",
+		GitHubClient:        ghServer.Client("test-token"),
+		Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+		Now:                 func() time.Time { return now },
+	}
+
+	sink := &testLogSink{}
+	ctx := logf.IntoContext(t.Context(), logr.New(sink))
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-fork-403"}}
+
+	// First reconcile hits 403, persists skipped message, logs concise INFO (no ERROR).
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("first reconcile error: %v", err)
+	}
+
+	requestsAfterFirst := len(ghServer.RequestLog())
+	if requestsAfterFirst == 0 {
+		t.Fatalf("expected GitHub API calls on first reconcile")
+	}
+
+	var updated v1alpha1.Run
+	if err := kubeClient.Get(ctx, req.NamespacedName, &updated); err != nil {
+		t.Fatalf("failed to get updated run: %v", err)
+	}
+	if updated.Status.Reporting == nil || !strings.Contains(updated.Status.Reporting.Message, "403") {
+		t.Fatalf("expected status.reporting.message to record 403 error, got %+v", updated.Status.Reporting)
+	}
+
+	infoSkipLogs := 0
+	for _, entry := range sink.entries {
+		if strings.HasPrefix(entry, "ERROR:") && strings.Contains(entry, "branch head") {
+			t.Errorf("unexpected error log on permanent 403: %s", entry)
+		}
+		if strings.Contains(entry, "skipping branch-head check-run reporting") {
+			infoSkipLogs++
+		}
+	}
+	if infoSkipLogs != 1 {
+		t.Fatalf("expected exactly 1 INFO skip log, got %d (entries: %v)", infoSkipLogs, sink.entries)
+	}
+
+	// Second reconcile on the same reconciler must not call GitHub again.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("second reconcile error: %v", err)
+	}
+	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
+		t.Fatalf("expected no additional GitHub requests on second reconcile, got %d (was %d): %v", got, requestsAfterFirst, ghServer.RequestLog())
+	}
+
+	// Simulate controller restart with a brand new reconciler instance.
+	restartedReconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		SandboxClient:       &sandboxclient.FakeClient{},
+		SandboxNamespace:    "eval-runner-sandbox",
+		ControllerNamespace: "eval-runner",
+		GitHubClient:        ghServer.Client("test-token"),
+		Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+		Now:                 func() time.Time { return now },
+	}
+	if _, err := restartedReconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("restarted reconcile error: %v", err)
+	}
+	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
+		t.Fatalf("expected no additional GitHub requests after restart, got %d (was %d): %v", got, requestsAfterFirst, ghServer.RequestLog())
+	}
+
+	// Transition to Completed: terminal reporting and backfill must also stay skipped.
+	updated.Status.Phase = v1alpha1.RunPhaseCompleted
+	if err := kubeClient.Status().Update(ctx, &updated); err != nil {
+		t.Fatalf("failed to update run to completed: %v", err)
+	}
+	if _, err := restartedReconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("terminal reconcile error: %v", err)
+	}
+	if count, err := restartedReconciler.BackfillBranchHeadCheckRuns(ctx); err != nil || count != 0 {
+		t.Fatalf("BackfillBranchHeadCheckRuns() = (%d, %v), want (0, nil)", count, err)
+	}
+	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
+		t.Fatalf("expected no additional GitHub requests on terminal/backfill, got %d (was %d): %v", got, requestsAfterFirst, ghServer.RequestLog())
+	}
+}
+
+func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
+	scheme := setupScheme(t)
+	ghServer := github.NewFakeGitHubServer()
+	defer ghServer.Close()
+
+	ghServer.InjectPathError(
+		http.MethodGet,
+		"/repos/external-user/fork-repo/commits/",
+		http.StatusForbidden,
+		`{"message":"Resource not accessible by integration"}`,
+	)
+
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	rate := 1.0
+	seedRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-terminal-403",
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "external-user_fork-repo",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    "term403sha1",
+			},
+			Annotations: map[string]string{
+				consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/external-user/fork-repo.git",
+				Commit: "term403sha1",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{
+					ID:          "task-1",
+					Phase:       v1alpha1.TaskPhaseCompleted,
+					Samples:     8,
+					Successes:   8,
+					SuccessRate: &rate,
+				},
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(seedRun).
+		WithStatusSubresource(seedRun).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		SandboxClient:       &sandboxclient.FakeClient{},
+		SandboxNamespace:    "eval-runner-sandbox",
+		ControllerNamespace: "eval-runner",
+		GitHubClient:        ghServer.Client("test-token"),
+		Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+		Now:                 func() time.Time { return now },
+	}
+
+	sink := &testLogSink{}
+	ctx := logf.IntoContext(t.Context(), logr.New(sink))
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-terminal-403"}}
+
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("first terminal reconcile error: %v", err)
+	}
+
+	requestsAfterFirst := len(ghServer.RequestLog())
+	if requestsAfterFirst != 1 {
+		t.Fatalf("expected 1 GitHub request before 403 stopped reporting, got %d: %v", requestsAfterFirst, ghServer.RequestLog())
+	}
+
+	var updatedSeed v1alpha1.Run
+	if err := kubeClient.Get(ctx, req.NamespacedName, &updatedSeed); err != nil {
+		t.Fatalf("failed to get seed run: %v", err)
+	}
+	if updatedSeed.Status.Reporting == nil || !strings.Contains(updatedSeed.Status.Reporting.Message, "403") {
+		t.Fatalf("expected seed status.reporting.message to record 403, got %+v", updatedSeed.Status.Reporting)
+	}
+
+	infoSkipLogs := 0
+	for _, entry := range sink.entries {
+		if strings.HasPrefix(entry, "ERROR:") {
+			t.Errorf("unexpected error log on terminal permanent 403: %s", entry)
+		}
+		if strings.Contains(entry, "skipping branch-head check-run reporting") {
+			infoSkipLogs++
+		}
+	}
+	if infoSkipLogs != 1 {
+		t.Fatalf("expected 1 INFO skip log, got %d (entries: %v)", infoSkipLogs, sink.entries)
+	}
+
+	// Second reconcile and backfill make no further GitHub calls.
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("second terminal reconcile error: %v", err)
+	}
+	if count, err := reconciler.BackfillBranchHeadCheckRuns(ctx); err != nil || count != 0 {
+		t.Fatalf("BackfillBranchHeadCheckRuns() = (%d, %v), want (0, nil)", count, err)
+	}
+
+	// A top-up Run completing for the same commit also skips GitHub reporting.
+	topUpRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-terminal-403-2",
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "external-user_fork-repo",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    "term403sha1",
+				consumer.LabelTopUp:      "2",
+			},
+			Annotations: map[string]string{
+				consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+			},
+		},
+		Spec: seedRun.Spec,
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: seedRun.Status.Tasks,
+		},
+	}
+	if err := kubeClient.Create(ctx, topUpRun); err != nil {
+		t.Fatalf("failed to create top-up run: %v", err)
+	}
+	topUpReq := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-terminal-403-2"}}
+	if _, err := reconciler.Reconcile(ctx, topUpReq); err != nil {
+		t.Fatalf("top-up reconcile error: %v", err)
+	}
+
+	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
+		t.Fatalf("expected no additional GitHub requests on subsequent terminal/backfill/top-up reconciles, got %d (was %d): %v", got, requestsAfterFirst, ghServer.RequestLog())
+	}
+}
+
+func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("in_progress_500_retries_and_succeeds", func(t *testing.T) {
+		scheme := setupScheme(t)
+		ghServer := github.NewFakeGitHubServer()
+		defer ghServer.Close()
+
+		ghServer.InjectPathError(
+			http.MethodPost,
+			"/repos/gke-labs/eval-runner/check-runs",
+			http.StatusInternalServerError,
+			`{"message":"internal server error"}`,
+		)
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "base-transient-500",
+				Namespace:  "eval-runner",
+				Finalizers: []string{v1alpha1.FinalizerDiscoverySandbox},
+				Labels: map[string]string{
+					consumer.LabelTargetRepo: "gke-labs_eval-runner",
+					consumer.LabelBranch:     "main",
+					consumer.LabelHeadSHA:    "transient500sha",
+				},
+				Annotations: map[string]string{
+					consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    "https://github.com/gke-labs/eval-runner.git",
+					Commit: "transient500sha",
+				},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhasePending,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			Scheme:              scheme,
+			SandboxClient:       &sandboxclient.FakeClient{},
+			SandboxNamespace:    "eval-runner-sandbox",
+			ControllerNamespace: "eval-runner",
+			GitHubClient:        ghServer.Client("test-token"),
+			Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+			Now:                 func() time.Time { return now },
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-transient-500"}}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("first reconcile error: %v", err)
+		}
+
+		var afterFirst v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterFirst); err != nil {
+			t.Fatalf("failed to get run after first reconcile: %v", err)
+		}
+		if afterFirst.Status.Reporting != nil && afterFirst.Status.Reporting.Message != "" {
+			t.Fatalf("transient 500 must not persist reporting skip message, got %+v", afterFirst.Status.Reporting)
+		}
+		if len(ghServer.CheckRuns()) != 0 {
+			t.Fatalf("expected 0 check runs after 500, got %d", len(ghServer.CheckRuns()))
+		}
+
+		// Second reconcile retries and succeeds.
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("second reconcile error: %v", err)
+		}
+		if len(ghServer.CheckRuns()) != 1 {
+			t.Fatalf("expected 1 check run after retry succeeded, got %d", len(ghServer.CheckRuns()))
+		}
+	})
+
+	t.Run("terminal_rate_limit_retries_and_succeeds", func(t *testing.T) {
+		scheme := setupScheme(t)
+		ghServer := github.NewFakeGitHubServer()
+		defer ghServer.Close()
+
+		// 403 secondary rate limit and 429 are transient RateLimitErrors, not permanent errors.
+		ghServer.InjectPathError(
+			http.MethodPost,
+			"/repos/gke-labs/eval-runner/check-runs",
+			http.StatusForbidden,
+			`{"message":"You have exceeded a secondary rate limit"}`,
+		)
+		ghServer.InjectPathError(
+			http.MethodPost,
+			"/repos/gke-labs/eval-runner/check-runs",
+			http.StatusTooManyRequests,
+			`{"message":"rate limit exceeded"}`,
+		)
+
+		rate := 1.0
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "base-transient-ratelimit",
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					consumer.LabelTargetRepo: "gke-labs_eval-runner",
+					consumer.LabelBranch:     "main",
+					consumer.LabelHeadSHA:    "ratelimitsha1",
+				},
+				Annotations: map[string]string{
+					consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    "https://github.com/gke-labs/eval-runner.git",
+					Commit: "ratelimitsha1",
+				},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Tasks: []v1alpha1.TaskStatus{
+					{
+						ID:          "task-1",
+						Phase:       v1alpha1.TaskPhaseCompleted,
+						Samples:     8,
+						Successes:   8,
+						SuccessRate: &rate,
+					},
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			Scheme:              scheme,
+			SandboxClient:       &sandboxclient.FakeClient{},
+			SandboxNamespace:    "eval-runner-sandbox",
+			ControllerNamespace: "eval-runner",
+			GitHubClient:        ghServer.Client("test-token"),
+			Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+			Now:                 func() time.Time { return now },
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-transient-ratelimit"}}
+
+		// Attempt 1: 403 secondary rate limit -> not marked skipped.
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("first reconcile error: %v", err)
+		}
+		// Attempt 2: 429 rate limit -> not marked skipped.
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("second reconcile error: %v", err)
+		}
+
+		var mid v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &mid); err != nil {
+			t.Fatalf("failed to get run after rate limits: %v", err)
+		}
+		if mid.Status.Reporting != nil && mid.Status.Reporting.Message != "" {
+			t.Fatalf("rate limit errors must not persist reporting skip message, got %+v", mid.Status.Reporting)
+		}
+
+		// Attempt 3: succeeds.
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("third reconcile error: %v", err)
+		}
+		if len(ghServer.CheckRuns()) != 1 {
+			t.Fatalf("expected 1 check run after rate limit recovery, got %d", len(ghServer.CheckRuns()))
+		}
+
+		var finalRun v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
+			t.Fatalf("failed to get final run: %v", err)
+		}
+		if finalRun.Status.Reporting == nil || finalRun.Status.Reporting.CheckRunID == 0 {
+			t.Fatalf("expected non-zero CheckRunID after recovery, got %+v", finalRun.Status.Reporting)
+		}
+	})
 }
