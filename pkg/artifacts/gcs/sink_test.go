@@ -15,6 +15,7 @@
 package gcs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/internal/fakes"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 )
 
@@ -979,6 +981,29 @@ func TestBuildClientOptions(t *testing.T) {
 			t.Errorf("Close failed: %v", closeErr)
 		}
 	}()
+}
+
+func TestDetachedTokenSourceContext(t *testing.T) {
+	type key struct{}
+	callerContext, cancel := context.WithTimeout(context.WithValue(t.Context(), key{}, "val"), time.Second)
+	detached := DetachedTokenSourceContext(callerContext)
+	cancel()
+
+	if detached.Err() != nil {
+		t.Fatalf("detached context canceled after caller cancel: %v", detached.Err())
+	}
+	if detached.Value(key{}) != "val" {
+		t.Fatalf("detached context value = %v, want %q", detached.Value(key{}), "val")
+	}
+	if client, _ := detached.Value(oauth2.HTTPClient).(*http.Client); client != defaultTokenSourceHTTPClient {
+		t.Fatalf("default oauth2.HTTPClient = %v, want defaultTokenSourceHTTPClient", client)
+	}
+
+	customClient := &http.Client{}
+	withCustom := DetachedTokenSourceContext(context.WithValue(t.Context(), oauth2.HTTPClient, customClient))
+	if client, _ := withCustom.Value(oauth2.HTTPClient).(*http.Client); client != customClient {
+		t.Fatalf("existing oauth2.HTTPClient = %v, want customClient", client)
+	}
 }
 
 func TestStoreTaskFile_SetsMetadataSHA256(t *testing.T) {

@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -64,8 +65,9 @@ type GCPAccessTokenMinter interface {
 // NewGCPTokenSource returns an OAuth2 TokenSource scoped to cloud-platform,
 // using Workload Identity Federation when workloadIdentityProvider is set or Google ADC otherwise.
 func NewGCPTokenSource(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error) {
+	tokenContext := gcs.DetachedTokenSourceContext(ctx)
 	if provider := strings.TrimSpace(workloadIdentityProvider); provider != "" {
-		return externalaccount.NewTokenSource(ctx, externalaccount.Config{
+		return externalaccount.NewTokenSource(tokenContext, externalaccount.Config{
 			Audience:         provider,
 			SubjectTokenType: "urn:ietf:params:oauth:token-type:jwt",
 			TokenURL:         "https://sts.googleapis.com/v1/token",
@@ -73,7 +75,7 @@ func NewGCPTokenSource(ctx context.Context, workloadIdentityProvider string) (oa
 			Scopes:           []string{gcpCloudPlatformScope},
 		})
 	}
-	return google.DefaultTokenSource(ctx, gcpCloudPlatformScope)
+	return google.DefaultTokenSource(tokenContext, gcpCloudPlatformScope)
 }
 
 // RESTGCPProjectProvisioner provisions and deletes GCP projects and mints impersonated

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"cloud.google.com/go/storage"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google/externalaccount"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
@@ -44,7 +46,11 @@ const (
 
 	// DefaultMaxRetryDuration is the maximum duration for retrying GCS operations (60s).
 	DefaultMaxRetryDuration = 60 * time.Second
+
+	defaultTokenSourceHTTPTimeout = 30 * time.Second
 )
+
+var defaultTokenSourceHTTPClient = &http.Client{Timeout: defaultTokenSourceHTTPTimeout}
 
 // StorageClient defines the interface for interacting with GCS.
 type StorageClient interface {
@@ -182,6 +188,22 @@ func workloadIdentityConfig(provider string) externalaccount.Config {
 	}
 }
 
+// DetachedTokenSourceContext returns a context that preserves values from ctx
+// while detaching cancellation and deadlines so long-lived OAuth2 TokenSources
+// keep refreshing after the caller's context ends, attaching a default bounded
+// HTTP client when oauth2.HTTPClient is unset.
+func DetachedTokenSourceContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		ctx = context.WithoutCancel(ctx)
+	}
+	if ctx.Value(oauth2.HTTPClient) == nil {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, defaultTokenSourceHTTPClient)
+	}
+	return ctx
+}
+
 // BuildClientOptions constructs google client options for GCS client initialization.
 // When workloadIdentityProvider is empty, no option is returned (falling back to Application Default Credentials).
 // When workloadIdentityProvider is non-empty, an external account TokenSource is constructed
@@ -191,7 +213,7 @@ func BuildClientOptions(ctx context.Context, workloadIdentityProvider string) ([
 	if provider == "" {
 		return nil, nil
 	}
-	tokenSource, err := externalaccount.NewTokenSource(ctx, workloadIdentityConfig(provider))
+	tokenSource, err := externalaccount.NewTokenSource(DetachedTokenSourceContext(ctx), workloadIdentityConfig(provider))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workload identity federation token source: %w", err)
 	}
@@ -222,11 +244,12 @@ func New(ctx context.Context, bucket string, opts ...Option) (*GCSSink, error) {
 	}
 
 	if sink.client == nil {
-		clientOpts, err := BuildClientOptions(ctx, sink.workloadIdentityProvider)
+		tokenContext := DetachedTokenSourceContext(ctx)
+		clientOpts, err := BuildClientOptions(tokenContext, sink.workloadIdentityProvider)
 		if err != nil {
 			return nil, fmt.Errorf("failed to configure GCS credentials: %w", err)
 		}
-		sc, err := storage.NewClient(ctx, clientOpts...)
+		sc, err := storage.NewClient(tokenContext, clientOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create GCS client: %w", err)
 		}
