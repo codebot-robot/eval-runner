@@ -230,17 +230,17 @@ func isTrackedBranchRun(run *v1alpha1.Run) bool {
 }
 
 func hasPermanentCheckRunError(run *v1alpha1.Run) bool {
-	return run != nil && run.Status.CheckRun != nil && run.Status.CheckRun.PermanentError
+	return run != nil && run.Status.GitHubCheckRun != nil && run.Status.GitHubCheckRun.PermanentError
 }
 
 func (r *RunReconciler) recordPermanentCheckRunError(ctx context.Context, run *v1alpha1.Run, message string) error {
 	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
-		if status.CheckRun == nil {
-			status.CheckRun = &v1alpha1.RunCheckRunStatus{}
+		if status.GitHubCheckRun == nil {
+			status.GitHubCheckRun = &v1alpha1.RunGitHubCheckRunStatus{}
 		}
-		status.CheckRun.PermanentError = true
-		status.CheckRun.Message = message
+		status.GitHubCheckRun.PermanentError = true
+		status.GitHubCheckRun.Message = message
 	})
 }
 
@@ -255,7 +255,7 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 	if hasPermanentCheckRunError(run) {
 		return nil
 	}
-	if run.Status.CheckRun != nil && run.Status.CheckRun.ID != 0 {
+	if run.Status.GitHubCheckRun != nil && run.Status.GitHubCheckRun.ID != 0 {
 		return nil
 	}
 
@@ -296,7 +296,7 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 
 	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
-		status.CheckRun = &v1alpha1.RunCheckRunStatus{
+		status.GitHubCheckRun = &v1alpha1.RunGitHubCheckRunStatus{
 			ID:             checkRunID,
 			LastPostedHash: hash,
 		}
@@ -461,7 +461,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 
 	if hasPermanentCheckRunError(seedRun) {
 		if run.Name != seedRun.Name {
-			if err := r.recordPermanentCheckRunError(ctx, run, seedRun.Status.CheckRun.Message); err != nil {
+			if err := r.recordPermanentCheckRunError(ctx, run, seedRun.Status.GitHubCheckRun.Message); err != nil {
 				return fmt.Errorf("recording permanent run check-run error: %w", err)
 			}
 		}
@@ -469,15 +469,15 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 
 	checkRunID := int64(0)
-	if seedRun.Status.CheckRun != nil {
-		checkRunID = seedRun.Status.CheckRun.ID
+	if seedRun.Status.GitHubCheckRun != nil {
+		checkRunID = seedRun.Status.GitHubCheckRun.ID
 	}
-	if checkRunID == 0 && run.Status.CheckRun != nil {
-		checkRunID = run.Status.CheckRun.ID
+	if checkRunID == 0 && run.Status.GitHubCheckRun != nil {
+		checkRunID = run.Status.GitHubCheckRun.ID
 	}
 
 	hash := github.HashCheckRunState(state)
-	if checkRunID != 0 && seedRun.Status.CheckRun != nil && seedRun.Status.CheckRun.LastPostedHash == hash {
+	if checkRunID != 0 && seedRun.Status.GitHubCheckRun != nil && seedRun.Status.GitHubCheckRun.LastPostedHash == hash {
 		// Content unchanged, skip update
 		return nil
 	}
@@ -507,7 +507,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 
 	if err := r.updateRunStatus(ctx, seedKey, func(status *v1alpha1.RunStatus, generation int64) {
-		status.CheckRun = &v1alpha1.RunCheckRunStatus{
+		status.GitHubCheckRun = &v1alpha1.RunGitHubCheckRunStatus{
 			ID:             newCheckRunID,
 			LastPostedHash: postedHash,
 		}
@@ -518,7 +518,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	if run.Name != seedRun.Name {
 		runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 		if err := r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
-			status.CheckRun = &v1alpha1.RunCheckRunStatus{
+			status.GitHubCheckRun = &v1alpha1.RunGitHubCheckRunStatus{
 				ID:             newCheckRunID,
 				LastPostedHash: postedHash,
 			}
@@ -531,7 +531,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 }
 
 // BackfillBranchHeadCheckRuns runs a single backfill pass over all tracked repository x branch targets.
-// For the newest head commit on each branch only, if the seed Run is terminal and status.checkRun.id
+// For the newest head commit on each branch only, if the seed Run is terminal and status.githubCheckRun.id
 // is unset, it posts a check run to GitHub and updates the Run status.
 // Bounding to the newest head per branch ensures a controller restart does not post check runs for historical commits.
 // Returns the count of backfilled check runs.
@@ -655,13 +655,13 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 		seedRun = &freshSeed
 
-		if (seedRun.Status.CheckRun != nil && seedRun.Status.CheckRun.ID != 0) || hasPermanentCheckRunError(seedRun) {
+		if (seedRun.Status.GitHubCheckRun != nil && seedRun.Status.GitHubCheckRun.ID != 0) || hasPermanentCheckRunError(seedRun) {
 			continue
 		}
 
 		alreadyReported := false
 		for _, headRun := range headRuns {
-			if (headRun.Status.CheckRun != nil && headRun.Status.CheckRun.ID != 0) || hasPermanentCheckRunError(headRun) {
+			if (headRun.Status.GitHubCheckRun != nil && headRun.Status.GitHubCheckRun.ID != 0) || hasPermanentCheckRunError(headRun) {
 				alreadyReported = true
 				break
 			}
@@ -684,8 +684,8 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 			logf.FromContext(ctx).Error(err, "failed getting post-reporting seed run for backfill", "seed", seedKey)
 			continue
 		}
-		if postSeed.Status.CheckRun != nil && postSeed.Status.CheckRun.ID != 0 &&
-			(freshSeed.Status.CheckRun == nil || postSeed.Status.CheckRun.ID != freshSeed.Status.CheckRun.ID) {
+		if postSeed.Status.GitHubCheckRun != nil && postSeed.Status.GitHubCheckRun.ID != 0 &&
+			(freshSeed.Status.GitHubCheckRun == nil || postSeed.Status.GitHubCheckRun.ID != freshSeed.Status.GitHubCheckRun.ID) {
 			count++
 		}
 	}

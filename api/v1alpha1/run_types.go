@@ -917,13 +917,13 @@ type RunStatus struct {
 	// +optional
 	CostUSD *float64 `json:"costUSD,omitempty"`
 
-	// CheckRun records the status of the GitHub check run posted for this Run.
+	// GitHubCheckRun records the status of the GitHub check run posted for this Run.
 	// +optional
-	CheckRun *RunCheckRunStatus `json:"checkRun,omitempty"`
+	GitHubCheckRun *RunGitHubCheckRunStatus `json:"githubCheckRun,omitempty"`
 }
 
-// RunCheckRunStatus records the status of the GitHub check run posted for a branch-head Run.
-type RunCheckRunStatus struct {
+// RunGitHubCheckRunStatus records the status of the GitHub check run posted for a branch-head Run.
+type RunGitHubCheckRunStatus struct {
 	// ID is the ID of the posted GitHub check run.
 	// +optional
 	ID int64 `json:"id,omitempty"`

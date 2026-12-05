@@ -206,13 +206,13 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedSeed); err != nil {
 		t.Fatalf("failed to get updated seed run: %v", err)
 	}
-	if updatedSeed.Status.CheckRun == nil || updatedSeed.Status.CheckRun.ID == 0 {
-		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updatedSeed.Status.CheckRun)
+	if updatedSeed.Status.GitHubCheckRun == nil || updatedSeed.Status.GitHubCheckRun.ID == 0 {
+		t.Fatalf("expected non-zero githubCheckRun.id on seed run status, got %+v", updatedSeed.Status.GitHubCheckRun)
 	}
-	if updatedSeed.Status.CheckRun.LastPostedHash == "" {
+	if updatedSeed.Status.GitHubCheckRun.LastPostedHash == "" {
 		t.Errorf("expected LastPostedHash to be set on seed run status")
 	}
-	initialCheckRunID := updatedSeed.Status.CheckRun.ID
+	initialCheckRunID := updatedSeed.Status.GitHubCheckRun.ID
 
 	// 2. A top-up Run completes -> same check run updated (no second check run)
 	topUpRate := 10.0 / 16.0
@@ -868,8 +868,8 @@ func TestBranchHeadReporting_Backfill(t *testing.T) {
 	if err := cl.Get(t.Context(), seedKey, &updatedSeed); err != nil {
 		t.Fatalf("failed to get updated seed run: %v", err)
 	}
-	if updatedSeed.Status.CheckRun == nil || updatedSeed.Status.CheckRun.ID == 0 {
-		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updatedSeed.Status.CheckRun)
+	if updatedSeed.Status.GitHubCheckRun == nil || updatedSeed.Status.GitHubCheckRun.ID == 0 {
+		t.Fatalf("expected non-zero githubCheckRun.id on seed run status, got %+v", updatedSeed.Status.GitHubCheckRun)
 	}
 
 	// Older parent Run must NOT have check-run status
@@ -878,8 +878,8 @@ func TestBranchHeadReporting_Backfill(t *testing.T) {
 	if err := cl.Get(t.Context(), parentKey, &updatedParent); err != nil {
 		t.Fatalf("failed to get updated parent run: %v", err)
 	}
-	if updatedParent.Status.CheckRun != nil && updatedParent.Status.CheckRun.ID != 0 {
-		t.Errorf("unexpected checkRun.id on older parent run: %+v", updatedParent.Status.CheckRun)
+	if updatedParent.Status.GitHubCheckRun != nil && updatedParent.Status.GitHubCheckRun.ID != 0 {
+		t.Errorf("unexpected githubCheckRun.id on older parent run: %+v", updatedParent.Status.GitHubCheckRun)
 	}
 
 	// Second backfill pass must be a no-op (idempotent; 0 backfilled)
@@ -975,8 +975,8 @@ func TestBranchHeadReporting_BackfillFailedSeed(t *testing.T) {
 	if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "base-failhead"}, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 {
-		t.Fatalf("expected non-zero checkRun.id on failed seed run status, got %+v", updated.Status.CheckRun)
+	if updated.Status.GitHubCheckRun == nil || updated.Status.GitHubCheckRun.ID == 0 {
+		t.Fatalf("expected non-zero githubCheckRun.id on failed seed run status, got %+v", updated.Status.GitHubCheckRun)
 	}
 }
 
@@ -1084,8 +1084,8 @@ func TestBranchHeadReporting_BackfillConcurrentWithReconcile(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 {
-		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updated.Status.CheckRun)
+	if updated.Status.GitHubCheckRun == nil || updated.Status.GitHubCheckRun.ID == 0 {
+		t.Fatalf("expected non-zero githubCheckRun.id on seed run status, got %+v", updated.Status.GitHubCheckRun)
 	}
 }
 
@@ -1163,7 +1163,7 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-conflict111"}}
 	// First reconcile: ReportBranchHead creates check run, but status update returns conflict error.
-	// Terminal reporting logs the status update error and returns nil, leaving status.checkRun.id as 0 in storage.
+	// Terminal reporting logs the status update error and returns nil, leaving status.githubCheckRun.id as 0 in storage.
 	_, _ = reconciler.Reconcile(t.Context(), req)
 
 	// Verify status write was rejected by the conflict interceptor
@@ -1171,8 +1171,8 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 	if err := cl.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
 		t.Fatalf("failed to get run after first reconcile: %v", err)
 	}
-	if midRun.Status.CheckRun != nil && midRun.Status.CheckRun.ID != 0 {
-		t.Fatalf("expected checkRun.id to remain 0 after injected conflict, got %d", midRun.Status.CheckRun.ID)
+	if midRun.Status.GitHubCheckRun != nil && midRun.Status.GitHubCheckRun.ID != 0 {
+		t.Fatalf("expected githubCheckRun.id to remain 0 after injected conflict, got %d", midRun.Status.GitHubCheckRun.ID)
 	}
 
 	// Disable conflict injection for next reconcile
@@ -1265,8 +1265,8 @@ func TestBranchHeadReporting_Permanent403InProgressStopsRetrying(t *testing.T) {
 	if err := kubeClient.Get(ctx, req.NamespacedName, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.CheckRun == nil || !updated.Status.CheckRun.PermanentError || !strings.Contains(updated.Status.CheckRun.Message, "403") {
-		t.Fatalf("expected status.checkRun.permanentError=true with 403 message, got %+v", updated.Status.CheckRun)
+	if updated.Status.GitHubCheckRun == nil || !updated.Status.GitHubCheckRun.PermanentError || !strings.Contains(updated.Status.GitHubCheckRun.Message, "403") {
+		t.Fatalf("expected status.githubCheckRun.permanentError=true with 403 message, got %+v", updated.Status.GitHubCheckRun)
 	}
 
 	infoSkipLogs := 0
@@ -1405,8 +1405,8 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 	if err := kubeClient.Get(ctx, req.NamespacedName, &updatedSeed); err != nil {
 		t.Fatalf("failed to get seed run: %v", err)
 	}
-	if updatedSeed.Status.CheckRun == nil || !updatedSeed.Status.CheckRun.PermanentError || !strings.Contains(updatedSeed.Status.CheckRun.Message, "403") {
-		t.Fatalf("expected seed status.checkRun.permanentError=true with 403 message, got %+v", updatedSeed.Status.CheckRun)
+	if updatedSeed.Status.GitHubCheckRun == nil || !updatedSeed.Status.GitHubCheckRun.PermanentError || !strings.Contains(updatedSeed.Status.GitHubCheckRun.Message, "403") {
+		t.Fatalf("expected seed status.githubCheckRun.permanentError=true with 403 message, got %+v", updatedSeed.Status.GitHubCheckRun)
 	}
 
 	infoSkipLogs := 0
@@ -1463,8 +1463,8 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 	if err := kubeClient.Get(ctx, topUpReq.NamespacedName, &updatedTopUp); err != nil {
 		t.Fatalf("failed to get top-up run: %v", err)
 	}
-	if updatedTopUp.Status.CheckRun == nil || !updatedTopUp.Status.CheckRun.PermanentError || !strings.Contains(updatedTopUp.Status.CheckRun.Message, "403") {
-		t.Fatalf("expected top-up status.checkRun.permanentError=true with 403 message, got %+v", updatedTopUp.Status.CheckRun)
+	if updatedTopUp.Status.GitHubCheckRun == nil || !updatedTopUp.Status.GitHubCheckRun.PermanentError || !strings.Contains(updatedTopUp.Status.GitHubCheckRun.Message, "403") {
+		t.Fatalf("expected top-up status.githubCheckRun.permanentError=true with 403 message, got %+v", updatedTopUp.Status.GitHubCheckRun)
 	}
 
 	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
@@ -1511,7 +1511,7 @@ func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
 						SuccessRate: &rate,
 					},
 				},
-				CheckRun: &v1alpha1.RunCheckRunStatus{
+				GitHubCheckRun: &v1alpha1.RunGitHubCheckRunStatus{
 					PermanentError: false,
 					Message:        "transient diagnostic detail",
 				},
@@ -1547,8 +1547,8 @@ func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 			t.Fatalf("failed to get updated run: %v", err)
 		}
-		if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 || updated.Status.CheckRun.PermanentError {
-			t.Fatalf("expected posted checkRun with PermanentError=false, got %+v", updated.Status.CheckRun)
+		if updated.Status.GitHubCheckRun == nil || updated.Status.GitHubCheckRun.ID == 0 || updated.Status.GitHubCheckRun.PermanentError {
+			t.Fatalf("expected posted githubCheckRun with PermanentError=false, got %+v", updated.Status.GitHubCheckRun)
 		}
 	})
 
@@ -1588,7 +1588,7 @@ func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
 						SuccessRate: &rate,
 					},
 				},
-				CheckRun: &v1alpha1.RunCheckRunStatus{
+				GitHubCheckRun: &v1alpha1.RunGitHubCheckRunStatus{
 					PermanentError: true,
 				},
 			},
@@ -1690,8 +1690,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterFirst); err != nil {
 			t.Fatalf("failed to get run after first reconcile: %v", err)
 		}
-		if afterFirst.Status.CheckRun != nil && (afterFirst.Status.CheckRun.PermanentError || afterFirst.Status.CheckRun.Message != "") {
-			t.Fatalf("transient 500 must not persist permanent check-run error, got %+v", afterFirst.Status.CheckRun)
+		if afterFirst.Status.GitHubCheckRun != nil && (afterFirst.Status.GitHubCheckRun.PermanentError || afterFirst.Status.GitHubCheckRun.Message != "") {
+			t.Fatalf("transient 500 must not persist permanent check-run error, got %+v", afterFirst.Status.GitHubCheckRun)
 		}
 		if len(ghServer.CheckRuns()) != 0 {
 			t.Fatalf("expected 0 check runs after 500, got %d", len(ghServer.CheckRuns()))
@@ -1791,8 +1791,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &mid); err != nil {
 			t.Fatalf("failed to get run after rate limits: %v", err)
 		}
-		if mid.Status.CheckRun != nil && (mid.Status.CheckRun.PermanentError || mid.Status.CheckRun.Message != "") {
-			t.Fatalf("rate limit errors must not persist permanent check-run error, got %+v", mid.Status.CheckRun)
+		if mid.Status.GitHubCheckRun != nil && (mid.Status.GitHubCheckRun.PermanentError || mid.Status.GitHubCheckRun.Message != "") {
+			t.Fatalf("rate limit errors must not persist permanent check-run error, got %+v", mid.Status.GitHubCheckRun)
 		}
 
 		// Attempt 3: succeeds.
@@ -1807,8 +1807,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
 			t.Fatalf("failed to get final run: %v", err)
 		}
-		if finalRun.Status.CheckRun == nil || finalRun.Status.CheckRun.ID == 0 {
-			t.Fatalf("expected non-zero checkRun.id after recovery, got %+v", finalRun.Status.CheckRun)
+		if finalRun.Status.GitHubCheckRun == nil || finalRun.Status.GitHubCheckRun.ID == 0 {
+			t.Fatalf("expected non-zero githubCheckRun.id after recovery, got %+v", finalRun.Status.GitHubCheckRun)
 		}
 	})
 }
