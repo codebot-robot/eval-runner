@@ -485,53 +485,36 @@ func (options ServicePortalOptions) Validate() error {
 	return options.CachingServicePortalOptions.Validate()
 }
 
-// BuildServicePortalEgressPolicy constructs an EgressPolicy proto for the given service portal options.
-// The HTTP rule is populated with options.AllowedHTTPHosts; the HTTPS rule is populated with options.AllowedHosts.
-func BuildServicePortalEgressPolicy(options ServicePortalOptions) *portalsv1.EgressPolicy {
-	return BuildServicePortalEgressPolicyWithCredential(options, nil)
+type leasedSandboxResources struct {
+	gcpProject         string
+	gkeCluster         string
+	gkeClusterEndpoint string
 }
 
-// BuildServicePortalEgressPolicyWithCredential constructs an EgressPolicy proto for the given service portal options
-// and optional model credential rule replacing the provider's API key header from per-pod injected secrets.
-func BuildServicePortalEgressPolicyWithCredential(
+func resourcesRequire(resources []v1alpha1.ManifestResource, resourceType string) bool {
+	for _, resource := range resources {
+		if resource.Type == resourceType {
+			return true
+		}
+	}
+	return false
+}
+
+// buildServicePortalEgressPolicy constructs an EgressPolicy proto for the given service portal options,
+// optional Run (for isolated per-repository OCI registry routing), optional model credential rule,
+// and optional leased GCP/GKE sandbox resources.
+func buildServicePortalEgressPolicy(
 	options ServicePortalOptions,
+	run *v1alpha1.Run,
 	modelCredential *ServicePortalModelCredential,
+	leased *leasedSandboxResources,
 ) *portalsv1.EgressPolicy {
-	return BuildServicePortalEgressPolicyWithCredentials(options, modelCredential, false)
-}
-
-// ServicePortalEgressBindings specifies per-pod credential injection and per-repository
-// registry routing rules bound into a Service Portal EgressPolicy.
-type ServicePortalEgressBindings struct {
-	ModelCredential       *ServicePortalModelCredential
-	IncludeGCPAccessToken bool
-	GKEClusterEndpointURL string
-	RegistryRepoKey       string
-}
-
-// BuildServicePortalEgressPolicyWithCredentials constructs an EgressPolicy proto for the given service portal options,
-// optional exact-host model credential rule, and optional GCP OAuth2 Bearer credential rule
-// (*.googleapis.com, *.gke.goog, *.pkg.dev).
-func BuildServicePortalEgressPolicyWithCredentials(
-	options ServicePortalOptions,
-	modelCredential *ServicePortalModelCredential,
-	includeGCPAccessToken bool,
-) *portalsv1.EgressPolicy {
-	return BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-		ModelCredential:       modelCredential,
-		IncludeGCPAccessToken: includeGCPAccessToken,
-	})
-}
-
-// BuildServicePortalEgressPolicyForBindings constructs an EgressPolicy proto for the given service portal options
-// and per-pod bindings (model API keys, GCP access token on *.googleapis.com / *.gke.goog / *.pkg.dev,
-// exact-host GKE cluster token, and isolated per-repository OCI registry routing).
-func BuildServicePortalEgressPolicyForBindings(
-	options ServicePortalOptions,
-	bindings ServicePortalEgressBindings,
-) *portalsv1.EgressPolicy {
-	modelCredential := bindings.ModelCredential
-	includeGCPAccessToken := bindings.IncludeGCPAccessToken
+	var gcpProject, gkeClusterEndpoint string
+	if leased != nil {
+		gcpProject = strings.TrimSpace(leased.gcpProject)
+		gkeClusterEndpoint = strings.TrimSpace(leased.gkeClusterEndpoint)
+	}
+	hasGCPAccessToken := gcpProject != ""
 	httpHosts := append([]string(nil), options.AllowedHTTPHosts...)
 	httpsHosts := append([]string(nil), options.AllowedHosts...)
 
@@ -560,7 +543,7 @@ func BuildServicePortalEgressPolicyForBindings(
 		}
 		if cachingServicePortal.httpsHostnames != nil {
 			httpsRuleHostnames := cachingServicePortal.httpsHostnames(options)
-			if includeGCPAccessToken {
+			if hasGCPAccessToken {
 				for _, gcpHost := range gcpAccessTokenHosts {
 					httpsRuleHostnames = filterOutHostname(httpsRuleHostnames, gcpHost)
 				}
@@ -582,25 +565,22 @@ func BuildServicePortalEgressPolicyForBindings(
 		}
 	}
 
-	if options.RegistryServicePortalEnabled && strings.TrimSpace(bindings.RegistryRepoKey) != "" {
-		registryHost := registryportal.ServiceHost(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
-		registryBackendURL := registryportal.BackendURL(bindings.RegistryRepoKey, options.EffectiveServicePortalsNamespace())
-		if registryHost != "" && registryBackendURL != "" {
-			normalizedRegistryHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(registryHost)), ".")
-			httpsHosts = filterOutHostname(httpsHosts, normalizedRegistryHost)
-			cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
-				Https: &portalsv1.HttpsRule{
-					Hostnames: []string{registryHost},
-					Effects: &portalsv1.HttpRuleEffects{
-						BackendUrl: registryBackendURL,
-					},
+	if registryHost := options.RegistryServicePortalHostForRun(run); registryHost != "" {
+		registryBackendURL := registryportal.BackendURL(buildkitcache.RepoKey(run), options.EffectiveServicePortalsNamespace())
+		normalizedRegistryHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(registryHost)), ".")
+		httpsHosts = filterOutHostname(httpsHosts, normalizedRegistryHost)
+		cachingServicePortalRules = append(cachingServicePortalRules, &portalsv1.EgressRule{
+			Https: &portalsv1.HttpsRule{
+				Hostnames: []string{registryHost},
+				Effects: &portalsv1.HttpRuleEffects{
+					BackendUrl: registryBackendURL,
 				},
-			})
-		}
+			},
+		})
 	}
 
 	var gcpCredentialRule *portalsv1.EgressRule
-	if includeGCPAccessToken {
+	if hasGCPAccessToken {
 		for _, gcpHost := range gcpAccessTokenHosts {
 			httpsHosts = filterOutHostname(httpsHosts, gcpHost)
 		}
@@ -621,8 +601,8 @@ func BuildServicePortalEgressPolicyForBindings(
 	}
 
 	var gkeCredentialRule *portalsv1.EgressRule
-	if strings.TrimSpace(bindings.GKEClusterEndpointURL) != "" {
-		if _, gkeHost, gkePort, parseErr := parseGKEClusterEndpoint(bindings.GKEClusterEndpointURL); parseErr == nil && gkeHost != "" {
+	if gkeClusterEndpoint != "" {
+		if _, gkeHost, gkePort, parseErr := parseGKEClusterEndpoint(gkeClusterEndpoint); parseErr == nil && gkeHost != "" {
 			if gkePort == 0 || gkePort == 443 {
 				httpsHosts = filterOutHostname(httpsHosts, gkeHost)
 			}
@@ -835,85 +815,29 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 func (r *RunReconciler) prepareServicePortalBinding(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	manifest *v1alpha1.Manifest,
-	taskID string,
-	options ServicePortalOptions,
-) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
-	manifestTask := findManifestTask(manifest, taskID)
-	needsGCPAccessToken := manifestTask != nil && taskRequiresGCPProject(*manifestTask)
-	needsGKEAccessToken := manifestTask != nil && taskRequiresGKECluster(*manifestTask)
-
-	var gcpProjectID, gkeClusterResourceName, gkeClusterEndpoint string
-	if needsGCPAccessToken {
-		gcpProjectID = strings.TrimSpace(taskGCPProject(run, taskID))
-	}
-	if needsGKEAccessToken {
-		gkeClusterResourceName, gkeClusterEndpoint = taskGKECluster(run, taskID)
-	}
-	return r.prepareServicePortalBindingWithResources(
-		ctx,
-		run,
-		fmt.Sprintf("task %q", taskID),
-		options,
-		needsGCPAccessToken,
-		gcpProjectID,
-		needsGKEAccessToken,
-		gkeClusterResourceName,
-		gkeClusterEndpoint,
-	)
-}
-
-func (r *RunReconciler) prepareServicePortalBindingForTaskSet(
-	ctx context.Context,
-	run *v1alpha1.Run,
-	taskSet v1alpha1.ManifestTaskSet,
-	warm *warmSandbox,
-	options ServicePortalOptions,
-) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
-	needsGCPAccessToken := taskSetRequiresGCPProject(taskSet)
-	needsGKEAccessToken := taskSetRequiresGKECluster(taskSet)
-	var gcpProjectID, gkeClusterResourceName, gkeClusterEndpoint string
-	if warm != nil {
-		gcpProjectID = strings.TrimSpace(warm.gcpProject)
-		gkeClusterResourceName = strings.TrimSpace(warm.gkeCluster)
-		gkeClusterEndpoint = strings.TrimSpace(warm.gkeClusterEndpoint)
-	}
-	return r.prepareServicePortalBindingWithResources(
-		ctx,
-		run,
-		fmt.Sprintf("taskSet %q", taskSet.Name),
-		options,
-		needsGCPAccessToken,
-		gcpProjectID,
-		needsGKEAccessToken,
-		gkeClusterResourceName,
-		gkeClusterEndpoint,
-	)
-}
-
-func (r *RunReconciler) prepareServicePortalBindingWithResources(
-	ctx context.Context,
-	run *v1alpha1.Run,
 	subject string,
 	options ServicePortalOptions,
-	needsGCPAccessToken bool,
-	gcpProjectID string,
-	needsGKEAccessToken bool,
-	gkeClusterResourceName string,
-	gkeClusterEndpoint string,
+	requiredResources []v1alpha1.ManifestResource,
+	leased *leasedSandboxResources,
 ) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
 	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
 	if err != nil {
 		return nil, nil, activeModelCredential, err
 	}
 
-	var mintedGCPProject string
+	var leasedResources leasedSandboxResources
+	if leased != nil {
+		leasedResources = *leased
+	}
+
+	var bound leasedSandboxResources
 	var mintedGCPToken []byte
-	if needsGCPAccessToken {
-		if gcpProjectID == "" {
+	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGCPProject) {
+		gcpProject := strings.TrimSpace(leasedResources.gcpProject)
+		if gcpProject == "" {
 			return nil, nil, activeModelCredential, fmt.Errorf("failed to mint gcp access token for %s: no assigned gcp project", subject)
 		}
-		accessToken, err := r.mintGCPAccessToken(ctx, gcpProjectID)
+		accessToken, err := r.mintGCPAccessToken(ctx, gcpProject)
 		if err != nil {
 			return nil, nil, activeModelCredential, err
 		}
@@ -921,21 +845,22 @@ func (r *RunReconciler) prepareServicePortalBindingWithResources(
 			secrets = make(map[string][]byte, 2)
 		}
 		secrets[gcpAccessTokenCredentialName] = accessToken
-		mintedGCPProject = gcpProjectID
+		bound.gcpProject = gcpProject
 		mintedGCPToken = accessToken
 	}
 
-	var boundGKEEndpoint string
-	if needsGKEAccessToken {
-		if gkeClusterResourceName == "" || gkeClusterEndpoint == "" {
+	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGKECluster) {
+		gkeCluster := strings.TrimSpace(leasedResources.gkeCluster)
+		gkeClusterEndpoint := strings.TrimSpace(leasedResources.gkeClusterEndpoint)
+		if gkeCluster == "" || gkeClusterEndpoint == "" {
 			return nil, nil, activeModelCredential, fmt.Errorf("failed to mint gke access token for %s: no assigned gke cluster", subject)
 		}
-		entry, parseErr := ParseGKEClusterPoolEntry(gkeClusterResourceName)
+		entry, parseErr := ParseGKEClusterPoolEntry(gkeCluster)
 		if parseErr != nil {
 			return nil, nil, activeModelCredential, fmt.Errorf("failed to parse assigned gke cluster for %s: %w", subject, parseErr)
 		}
 		var gkeToken []byte
-		if mintedGCPProject != "" && mintedGCPProject == entry.Project {
+		if bound.gcpProject != "" && bound.gcpProject == entry.Project {
 			gkeToken = mintedGCPToken
 		} else {
 			gkeToken, err = r.mintGCPAccessToken(ctx, entry.Project)
@@ -947,15 +872,11 @@ func (r *RunReconciler) prepareServicePortalBindingWithResources(
 			secrets = make(map[string][]byte, 1)
 		}
 		secrets[gkeAccessTokenCredentialName] = gkeToken
-		boundGKEEndpoint = gkeClusterEndpoint
+		bound.gkeCluster = gkeCluster
+		bound.gkeClusterEndpoint = gkeClusterEndpoint
 	}
 
-	policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-		ModelCredential:       activeModelCredential,
-		IncludeGCPAccessToken: needsGCPAccessToken,
-		GKEClusterEndpointURL: boundGKEEndpoint,
-		RegistryRepoKey:       buildkitcache.RepoKey(run),
-	})
+	policy := buildServicePortalEgressPolicy(options, run, activeModelCredential, &bound)
 	return policy, secrets, activeModelCredential, nil
 }
 
@@ -963,9 +884,7 @@ func (r *RunReconciler) servicePortalPolicyForPrebuild(run *v1alpha1.Run) *porta
 	r.cfgMu.RLock()
 	servicePortal := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
-	return BuildServicePortalEgressPolicyForBindings(servicePortal, ServicePortalEgressBindings{
-		RegistryRepoKey: buildkitcache.RepoKey(run),
-	})
+	return buildServicePortalEgressPolicy(servicePortal, run, nil, nil)
 }
 
 func (r *RunReconciler) resolveServicePortalModelCredential(
@@ -1009,7 +928,7 @@ func (r *RunReconciler) servicePortalPolicy() *portalsv1.EgressPolicy {
 	r.cfgMu.RLock()
 	servicePortal := r.Config.ServicePortal
 	r.cfgMu.RUnlock()
-	return BuildServicePortalEgressPolicy(servicePortal)
+	return buildServicePortalEgressPolicy(servicePortal, nil, nil, nil)
 }
 
 // ServicePortalModelBaseURL returns the active servicePortalModelBaseURL override.

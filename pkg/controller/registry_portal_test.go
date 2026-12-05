@@ -191,11 +191,7 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 		},
 	}
 
-	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "smoke", Image: "task:v1", Command: []string{"echo", "ok"}},
-		},
-	}
+	task := v1alpha1.ManifestTask{ID: "smoke", Image: "task:v1", Command: []string{"echo", "ok"}}
 	taskSet := v1alpha1.ManifestTaskSet{
 		Name:  "suite",
 		Image: "task:v1",
@@ -216,7 +212,7 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 	repoAHost := registryportal.ServiceHost("gke-labs_repo-a", DefaultServicePortalsNamespace)
 	repoBHost := registryportal.ServiceHost("gke-labs_repo-b", DefaultServicePortalsNamespace)
 
-	taskPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoARun, manifest, "smoke", reconciler.Config.ServicePortal)
+	taskPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoARun, `task "smoke"`, reconciler.Config.ServicePortal, task.Resources, nil)
 	if err != nil {
 		t.Fatalf("prepareServicePortalBinding failed: %v", err)
 	}
@@ -227,9 +223,9 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 		t.Errorf("repo A task policy must not allow repo B registry %s, got %v", repoBHost, rule)
 	}
 
-	taskSetPolicy, _, _, err := reconciler.prepareServicePortalBindingForTaskSet(t.Context(), repoARun, taskSet, nil, reconciler.Config.ServicePortal)
+	taskSetPolicy, _, _, err := reconciler.prepareServicePortalBinding(t.Context(), repoARun, `taskSet "suite"`, reconciler.Config.ServicePortal, taskSet.Resources, nil)
 	if err != nil {
-		t.Fatalf("prepareServicePortalBindingForTaskSet failed: %v", err)
+		t.Fatalf("prepareServicePortalBinding for taskSet failed: %v", err)
 	}
 	if rule := taskSetPolicy.Match(portalsv1.ProtocolHTTPS, repoAHost, 443); rule == nil || rule.GetHttps().GetEffects().GetBackendUrl() != "http://"+repoAHost+":5000" {
 		t.Errorf("repo A taskSet registry rule = %v, want BackendUrl http://%s:5000", rule, repoAHost)

@@ -406,7 +406,7 @@ func TestRESTGKEClusterResolver_ResolveClusterEndpoint(t *testing.T) {
 	})
 }
 
-func TestBuildServicePortalEgressPolicyForBindings_GKECluster(t *testing.T) {
+func TestBuildServicePortalEgressPolicy_GKECluster(t *testing.T) {
 	options := ServicePortalOptions{
 		AllowedHosts: []string{"github.com", "*.googleapis.com", "gke-seeded-1.us-central1.gke.goog"},
 	}
@@ -416,10 +416,9 @@ func TestBuildServicePortalEgressPolicyForBindings_GKECluster(t *testing.T) {
 		CredentialName: "gemini-api-key",
 	}
 
-	policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-		ModelCredential:       modelCredential,
-		IncludeGCPAccessToken: true,
-		GKEClusterEndpointURL: "https://gke-seeded-1.us-central1.gke.goog",
+	policy := buildServicePortalEgressPolicy(options, nil, modelCredential, &leasedSandboxResources{
+		gcpProject:         "eval-proj-1",
+		gkeClusterEndpoint: "https://gke-seeded-1.us-central1.gke.goog",
 	})
 	if err := policy.Validate(); err != nil {
 		t.Fatalf("policy.Validate() failed: %v", err)
@@ -446,10 +445,9 @@ func TestBuildServicePortalEgressPolicyForBindings_GKECluster(t *testing.T) {
 		t.Errorf("unexpected GKE ReplaceHeaders: %+v", headers)
 	}
 
-	connectPolicy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-		ModelCredential:       modelCredential,
-		IncludeGCPAccessToken: true,
-		GKEClusterEndpointURL: "https://connectgateway.googleapis.com/v1/projects/123456/locations/us-central1/gkeMemberships/seeded-1",
+	connectPolicy := buildServicePortalEgressPolicy(options, nil, modelCredential, &leasedSandboxResources{
+		gcpProject:         "eval-proj-1",
+		gkeClusterEndpoint: "https://connectgateway.googleapis.com/v1/projects/123456/locations/us-central1/gkeMemberships/seeded-1",
 	})
 	if err := connectPolicy.Validate(); err != nil {
 		t.Fatalf("Connect Gateway policy.Validate() failed: %v", err)

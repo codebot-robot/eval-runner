@@ -459,7 +459,7 @@ func TestRESTGCPProjectProvisioner_MintAccessToken(t *testing.T) {
 	})
 }
 
-func TestBuildServicePortalEgressPolicyWithCredentials_GCPAndExactModelRule(t *testing.T) {
+func TestBuildServicePortalEgressPolicy_GCPAndExactModelRule(t *testing.T) {
 	options := ServicePortalOptions{
 		AllowedHosts: append([]string(nil), DefaultServicePortalAllowedHosts...),
 	}
@@ -468,7 +468,9 @@ func TestBuildServicePortalEgressPolicyWithCredentials_GCPAndExactModelRule(t *t
 		t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
 	}
 
-	policy := BuildServicePortalEgressPolicyWithCredentials(options, &geminiCredential, true)
+	policy := buildServicePortalEgressPolicy(options, nil, &geminiCredential, &leasedSandboxResources{
+		gcpProject: "eval-proj-1",
+	})
 	if err := policy.Validate(); err != nil {
 		t.Fatalf("EgressPolicy.Validate() failed with both GCP wildcard and exact model rule: %v", err)
 	}

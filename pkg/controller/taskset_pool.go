@@ -752,7 +752,18 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	r.cfgMu.RUnlock()
 
 	bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
-	policy, secrets, modelCredential, prepareErr := r.prepareServicePortalBindingForTaskSet(bindContext, run, taskSet, warm, servicePortalOptions)
+	policy, secrets, modelCredential, prepareErr := r.prepareServicePortalBinding(
+		bindContext,
+		run,
+		fmt.Sprintf("taskSet %q", taskSet.Name),
+		servicePortalOptions,
+		taskSet.Resources,
+		&leasedSandboxResources{
+			gcpProject:         warm.gcpProject,
+			gkeCluster:         warm.gkeCluster,
+			gkeClusterEndpoint: warm.gkeClusterEndpoint,
+		},
+	)
 	if prepareErr != nil {
 		bindCancel()
 		return false, prepareErr
