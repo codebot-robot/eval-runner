@@ -318,7 +318,6 @@ type RunReconciler struct {
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
-	newGCPTokenSource    func(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error)
 
 	// PooledResourceAcquireGracePeriod overrides the grace period before an unpersisted
 	// in-flight PooledResource lease (Pending task or unpersisted warm sandbox) can be reclaimed.
@@ -2389,11 +2388,7 @@ func (r *RunReconciler) gcpTokenSource(ctx context.Context) (oauth2.TokenSource,
 	if r.cachedGCPTokenSource != nil && r.cachedGCPWIFProvider == provider {
 		return r.cachedGCPTokenSource, nil
 	}
-	constructor := r.newGCPTokenSource
-	if constructor == nil {
-		constructor = NewGCPTokenSource
-	}
-	tokenSource, err := constructor(ctx, provider)
+	tokenSource, err := NewGCPTokenSource(ctx, provider)
 	if err != nil {
 		return nil, err
 	}

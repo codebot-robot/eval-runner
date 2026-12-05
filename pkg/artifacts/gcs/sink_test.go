@@ -26,7 +26,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -984,69 +983,26 @@ func TestBuildClientOptions(t *testing.T) {
 	}()
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
+func TestDetachedTokenSourceContext(t *testing.T) {
+	type key struct{}
+	callerContext, cancel := context.WithTimeout(context.WithValue(t.Context(), key{}, "val"), time.Second)
+	detached := DetachedTokenSourceContext(callerContext)
+	cancel()
 
-func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return fn(request)
-}
-
-func TestWorkloadIdentityTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
-	const provider = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider"
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte("projected-k8s-jwt"), 0o600); err != nil {
-		t.Fatalf("write subject token file: %v", err)
+	if detached.Err() != nil {
+		t.Fatalf("detached context canceled after caller cancel: %v", detached.Err())
+	}
+	if detached.Value(key{}) != "val" {
+		t.Fatalf("detached context value = %v, want %q", detached.Value(key{}), "val")
+	}
+	if client, _ := detached.Value(oauth2.HTTPClient).(*http.Client); client != defaultTokenSourceHTTPClient {
+		t.Fatalf("default oauth2.HTTPClient = %v, want defaultTokenSourceHTTPClient", client)
 	}
 
-	var stsRequests atomic.Int32
-	stsClient := &http.Client{
-		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			if err := request.Context().Err(); err != nil {
-				return nil, err
-			}
-			count := stsRequests.Add(1)
-			body := fmt.Sprintf(`{"access_token":"ya29.gcs-token-%d","token_type":"Bearer","expires_in":1}`, count)
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(body)),
-				Request:    request,
-			}, nil
-		}),
-	}
-
-	callerContext, cancelCaller := context.WithTimeout(t.Context(), 10*time.Second)
-	callerContext = context.WithValue(callerContext, oauth2.HTTPClient, stsClient)
-
-	config := workloadIdentityConfig(provider)
-	config.CredentialSource.File = tokenFile
-
-	tokenSource, err := newWorkloadIdentityTokenSource(callerContext, config)
-	if err != nil {
-		cancelCaller()
-		t.Fatalf("newWorkloadIdentityTokenSource: %v", err)
-	}
-
-	firstToken, err := tokenSource.Token()
-	if err != nil {
-		cancelCaller()
-		t.Fatalf("initial Token(): %v", err)
-	}
-	if firstToken.AccessToken != "ya29.gcs-token-1" {
-		cancelCaller()
-		t.Fatalf("initial token = %q, want ya29.gcs-token-1", firstToken.AccessToken)
-	}
-
-	cancelCaller()
-
-	refreshedToken, err := tokenSource.Token()
-	if err != nil {
-		t.Fatalf("refreshed Token() after caller cancel failed: %v", err)
-	}
-	if refreshedToken.AccessToken != "ya29.gcs-token-2" {
-		t.Fatalf("refreshed token = %q, want ya29.gcs-token-2", refreshedToken.AccessToken)
-	}
-	if got := stsRequests.Load(); got != 2 {
-		t.Fatalf("STS request count = %d, want 2", got)
+	customClient := &http.Client{}
+	withCustom := DetachedTokenSourceContext(context.WithValue(t.Context(), oauth2.HTTPClient, customClient))
+	if client, _ := withCustom.Value(oauth2.HTTPClient).(*http.Client); client != customClient {
+		t.Fatalf("existing oauth2.HTTPClient = %v, want customClient", client)
 	}
 }
 

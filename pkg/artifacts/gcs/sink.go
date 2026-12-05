@@ -47,10 +47,10 @@ const (
 	// DefaultMaxRetryDuration is the maximum duration for retrying GCS operations (60s).
 	DefaultMaxRetryDuration = 60 * time.Second
 
-	defaultWorkloadIdentityHTTPTimeout = 30 * time.Second
+	defaultTokenSourceHTTPTimeout = 30 * time.Second
 )
 
-var defaultWorkloadIdentityHTTPClient = &http.Client{Timeout: defaultWorkloadIdentityHTTPTimeout}
+var defaultTokenSourceHTTPClient = &http.Client{Timeout: defaultTokenSourceHTTPTimeout}
 
 // StorageClient defines the interface for interacting with GCS.
 type StorageClient interface {
@@ -188,18 +188,18 @@ func workloadIdentityConfig(provider string) externalaccount.Config {
 	}
 }
 
-func newWorkloadIdentityTokenSource(ctx context.Context, config externalaccount.Config) (oauth2.TokenSource, error) {
-	return externalaccount.NewTokenSource(detachedTokenSourceContext(ctx), config)
-}
-
-func detachedTokenSourceContext(ctx context.Context) context.Context {
+// DetachedTokenSourceContext returns a context that preserves values from ctx
+// while detaching cancellation and deadlines so long-lived OAuth2 TokenSources
+// keep refreshing after the caller's context ends, attaching a default bounded
+// HTTP client when oauth2.HTTPClient is unset.
+func DetachedTokenSourceContext(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	} else {
 		ctx = context.WithoutCancel(ctx)
 	}
 	if ctx.Value(oauth2.HTTPClient) == nil {
-		ctx = context.WithValue(ctx, oauth2.HTTPClient, defaultWorkloadIdentityHTTPClient)
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, defaultTokenSourceHTTPClient)
 	}
 	return ctx
 }
@@ -208,14 +208,12 @@ func detachedTokenSourceContext(ctx context.Context) context.Context {
 // When workloadIdentityProvider is empty, no option is returned (falling back to Application Default Credentials).
 // When workloadIdentityProvider is non-empty, an external account TokenSource is constructed
 // using the provider resource name as the audience and returned as an option.WithTokenSource.
-// Cancellation and deadlines on ctx are detached so token refreshes keep succeeding
-// after the caller's context ends.
 func BuildClientOptions(ctx context.Context, workloadIdentityProvider string) ([]option.ClientOption, error) {
 	provider := strings.TrimSpace(workloadIdentityProvider)
 	if provider == "" {
 		return nil, nil
 	}
-	tokenSource, err := newWorkloadIdentityTokenSource(ctx, workloadIdentityConfig(provider))
+	tokenSource, err := externalaccount.NewTokenSource(DetachedTokenSourceContext(ctx), workloadIdentityConfig(provider))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workload identity federation token source: %w", err)
 	}
@@ -246,11 +244,12 @@ func New(ctx context.Context, bucket string, opts ...Option) (*GCSSink, error) {
 	}
 
 	if sink.client == nil {
-		clientOpts, err := BuildClientOptions(ctx, sink.workloadIdentityProvider)
+		tokenContext := DetachedTokenSourceContext(ctx)
+		clientOpts, err := BuildClientOptions(tokenContext, sink.workloadIdentityProvider)
 		if err != nil {
 			return nil, fmt.Errorf("failed to configure GCS credentials: %w", err)
 		}
-		sc, err := storage.NewClient(ctx, clientOpts...)
+		sc, err := storage.NewClient(tokenContext, clientOpts...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create GCS client: %w", err)
 		}
