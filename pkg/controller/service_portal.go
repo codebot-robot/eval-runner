@@ -34,6 +34,7 @@ import (
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -51,6 +52,11 @@ const (
 	// DefaultServicePortalBindTimeout is the bounded per-reconcile timeout for a single
 	// ServicePortalClient.Bind RPC so one slow pod does not stall a reconcile worker.
 	DefaultServicePortalBindTimeout = 10 * time.Second
+
+	// defaultServicePortalTokenRefreshInterval is the age at which a short-lived GCP or GKE
+	// OAuth2 access token bound to a sandbox pod via the service portal is proactively refreshed
+	// (well under the 60-minute GCP impersonated OAuth2 token lifetime).
+	defaultServicePortalTokenRefreshInterval = 45 * time.Minute
 
 	servicePortalCredentialURIScheme = "secret://"
 
@@ -1028,6 +1034,38 @@ func (r *RunReconciler) servicePortalBindTimeout() time.Duration {
 		return r.ServicePortalBindTimeout
 	}
 	return DefaultServicePortalBindTimeout
+}
+
+func (r *RunReconciler) servicePortalTokenRefreshInterval() time.Duration {
+	if r.ServicePortalTokenRefreshInterval > 0 {
+		return r.ServicePortalTokenRefreshInterval
+	}
+	return defaultServicePortalTokenRefreshInterval
+}
+
+func taskRequiresServicePortalOAuthToken(manifestTask *v1alpha1.ManifestTask) bool {
+	return manifestTask != nil && (taskRequiresGCPProject(*manifestTask) || taskRequiresGKECluster(*manifestTask))
+}
+
+func taskSetRequiresServicePortalOAuthToken(taskSet v1alpha1.ManifestTaskSet) bool {
+	return taskSetRequiresGCPProject(taskSet) || taskSetRequiresGKECluster(taskSet)
+}
+
+// needsServicePortalTokenRefresh reports whether an already-bound pod holding a short-lived
+// GCP or GKE OAuth2 access token has reached or exceeded the refresh interval.
+func needsServicePortalTokenRefresh(
+	requiresOAuthToken bool,
+	boundAt *metav1.Time,
+	now time.Time,
+	refreshInterval time.Duration,
+) bool {
+	if !requiresOAuthToken {
+		return false
+	}
+	if boundAt == nil || boundAt.IsZero() {
+		return true
+	}
+	return !now.Before(boundAt.Add(refreshInterval))
 }
 
 // isServicePortalPodBound reports whether the given pod UID matches the CRD-persisted bound pod UID.
