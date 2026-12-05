@@ -2376,7 +2376,7 @@ func (r *RunReconciler) leaseGCPProject(ctx context.Context, owner pooledResourc
 	return strings.TrimSpace(claimed.Spec.ResourceName), true, nil
 }
 
-func (r *RunReconciler) gcpTokenSource() (oauth2.TokenSource, error) {
+func (r *RunReconciler) gcpTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
 	if r.GCPTokenSource != nil {
 		return r.GCPTokenSource, nil
 	}
@@ -2393,9 +2393,7 @@ func (r *RunReconciler) gcpTokenSource() (oauth2.TokenSource, error) {
 	if constructor == nil {
 		constructor = NewGCPTokenSource
 	}
-	// Cached token sources outlive any single reconcile or bind timeout, so bind them
-	// to a process-lifetime context rather than a caller's request-scoped context.
-	tokenSource, err := constructor(context.Background(), provider)
+	tokenSource, err := constructor(ctx, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -2404,22 +2402,22 @@ func (r *RunReconciler) gcpTokenSource() (oauth2.TokenSource, error) {
 	return tokenSource, nil
 }
 
-func (r *RunReconciler) gcpProjectProvisioner() (GCPProjectProvisioner, error) {
+func (r *RunReconciler) gcpProjectProvisioner(ctx context.Context) (GCPProjectProvisioner, error) {
 	if r.GCPProjectProvisioner != nil {
 		return r.GCPProjectProvisioner, nil
 	}
-	tokenSource, err := r.gcpTokenSource()
+	tokenSource, err := r.gcpTokenSource(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return &RESTGCPProjectProvisioner{TokenSource: tokenSource}, nil
 }
 
-func (r *RunReconciler) gcpAccessTokenMinter() (GCPAccessTokenMinter, error) {
+func (r *RunReconciler) gcpAccessTokenMinter(ctx context.Context) (GCPAccessTokenMinter, error) {
 	if r.GCPAccessTokenMinter != nil {
 		return r.GCPAccessTokenMinter, nil
 	}
-	tokenSource, err := r.gcpTokenSource()
+	tokenSource, err := r.gcpTokenSource(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2477,7 +2475,7 @@ func (r *RunReconciler) deleteTaskGCPProject(ctx context.Context, runName, taskI
 			taskID:  taskID,
 		})
 	}
-	provisioner, err := r.gcpProjectProvisioner()
+	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "task", taskID, "gcpProject", projectID)
 		return err
@@ -2504,7 +2502,7 @@ func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName
 			sandboxName: sandboxName,
 		})
 	}
-	provisioner, err := r.gcpProjectProvisioner()
+	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for warm sandbox cleanup", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
 		return err
@@ -2517,7 +2515,7 @@ func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName
 }
 
 func (r *RunReconciler) deleteEphemeralGCPProject(ctx context.Context, runName, ownerLabel, projectID string) error {
-	provisioner, err := r.gcpProjectProvisioner()
+	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
 		return err
@@ -2637,11 +2635,11 @@ func (r *RunReconciler) leaseGKECluster(ctx context.Context, owner pooledResourc
 	return entry, true, nil
 }
 
-func (r *RunReconciler) gkeClusterResolver() (GKEClusterResolver, error) {
+func (r *RunReconciler) gkeClusterResolver(ctx context.Context) (GKEClusterResolver, error) {
 	if r.GKEClusterResolver != nil {
 		return r.GKEClusterResolver, nil
 	}
-	tokenSource, err := r.gcpTokenSource()
+	tokenSource, err := r.gcpTokenSource(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -2653,7 +2651,7 @@ func (r *RunReconciler) resolveGKEClusterEndpoint(ctx context.Context, deadline 
 		normalizedURL, _, _, err := parseGKEClusterEndpoint(entry.Endpoint)
 		return normalizedURL, err
 	}
-	resolver, err := r.gkeClusterResolver()
+	resolver, err := r.gkeClusterResolver(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to initialize gke cluster resolver: %w", err)
 	}
@@ -3666,7 +3664,7 @@ func (r *RunReconciler) startPendingTask(
 			gcpProject = projectID
 			leasedGCPProject = true
 		} else {
-			provisioner, err := r.gcpProjectProvisioner()
+			provisioner, err := r.gcpProjectProvisioner(ctx)
 			if err != nil {
 				logger.Error(err, "Failed to create gcp project provisioner", "task", taskID)
 				return pendingTaskStartOutcome{failureMessage: fmt.Sprintf("failed to initialize gcp project provisioner: %v", err)}

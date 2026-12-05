@@ -1422,11 +1422,21 @@ func TestGCPTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
 		}
 	})
 
-	t.Run("RunReconciler caches TokenSource bound to uncanceled context across reconciles", func(t *testing.T) {
-		var stsRequests atomic.Int32
-		stsClient := newFakeSTSClient(t, &stsRequests)
-		var constructorCalls int
+	t.Run("RunReconciler caches TokenSource preserving context values while detaching cancellation", func(t *testing.T) {
+		type contextKey struct{}
+		const traceValue = "otel-trace-context"
 
+		var stsRequests atomic.Int32
+		var observedTraceValues []any
+		baseClient := newFakeSTSClient(t, &stsRequests)
+		stsClient := &http.Client{
+			Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				observedTraceValues = append(observedTraceValues, request.Context().Value(contextKey{}))
+				return baseClient.Transport.RoundTrip(request)
+			}),
+		}
+
+		var constructorCalls int
 		reconciler := &RunReconciler{
 			Config: ClusterConfig{
 				Config: sinkconfig.Config{
@@ -1435,29 +1445,32 @@ func TestGCPTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
 			},
 			newGCPTokenSource: func(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error) {
 				constructorCalls++
-				if ctx.Done() != nil {
-					t.Errorf("cached GCP TokenSource constructor received cancelable context")
-				}
-				if _, hasDeadline := ctx.Deadline(); hasDeadline {
-					t.Errorf("cached GCP TokenSource constructor received context with deadline")
-				}
-				return newGCPTokenSource(context.WithValue(ctx, oauth2.HTTPClient, stsClient), workloadIdentityProvider, tokenFile)
+				return newGCPTokenSource(ctx, workloadIdentityProvider, tokenFile)
 			},
 		}
 
-		firstSource, err := reconciler.gcpTokenSource()
+		callerContext, cancelCaller := context.WithTimeout(t.Context(), 10*time.Second)
+		callerContext = context.WithValue(callerContext, contextKey{}, traceValue)
+		callerContext = context.WithValue(callerContext, oauth2.HTTPClient, stsClient)
+
+		firstSource, err := reconciler.gcpTokenSource(callerContext)
 		if err != nil {
+			cancelCaller()
 			t.Fatalf("first gcpTokenSource(): %v", err)
 		}
 		firstToken, err := firstSource.Token()
 		if err != nil {
+			cancelCaller()
 			t.Fatalf("initial cached Token(): %v", err)
 		}
 		if firstToken.AccessToken != "ya29.sts-token-1" {
+			cancelCaller()
 			t.Fatalf("initial token = %q, want ya29.sts-token-1", firstToken.AccessToken)
 		}
 
-		secondSource, err := reconciler.gcpTokenSource()
+		cancelCaller()
+
+		secondSource, err := reconciler.gcpTokenSource(t.Context())
 		if err != nil {
 			t.Fatalf("second gcpTokenSource(): %v", err)
 		}
@@ -1466,15 +1479,18 @@ func TestGCPTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
 		}
 		refreshedToken, err := secondSource.Token()
 		if err != nil {
-			t.Fatalf("refreshed cached Token(): %v", err)
+			t.Fatalf("refreshed cached Token() after caller cancel failed: %v", err)
 		}
 		if refreshedToken.AccessToken != "ya29.sts-token-2" {
 			t.Fatalf("refreshed token = %q, want ya29.sts-token-2", refreshedToken.AccessToken)
 		}
+		if len(observedTraceValues) != 2 || observedTraceValues[0] != traceValue || observedTraceValues[1] != traceValue {
+			t.Fatalf("observed context values across STS refreshes = %v, want [%q %q]", observedTraceValues, traceValue, traceValue)
+		}
 
 		// Changing the configured provider invalidates the cached TokenSource.
 		reconciler.Config.GCPWorkloadIdentityProvider = provider + "-v2"
-		if _, err := reconciler.gcpTokenSource(); err != nil {
+		if _, err := reconciler.gcpTokenSource(t.Context()); err != nil {
 			t.Fatalf("gcpTokenSource() after provider change: %v", err)
 		}
 		if constructorCalls != 2 {
