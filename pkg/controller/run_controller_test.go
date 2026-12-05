@@ -40,6 +40,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
+	"github.com/gke-labs/eval-runner/pkg/readwrites"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/stats"
@@ -15611,4 +15612,261 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+type failingListReader struct {
+	client.Reader
+	listCalls int
+	mu        sync.Mutex
+}
+
+func (reader *failingListReader) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	reader.mu.Lock()
+	reader.listCalls++
+	reader.mu.Unlock()
+	return errors.New("unexpected uncached APIReader.List call")
+}
+
+func TestLeasePooledResource_CachedClientConcurrencyAndTerminalRuns(t *testing.T) {
+	clusterOne, err := ParseGKEClusterPoolEntry("projects/eval-fleet/locations/us-central1/clusters/seeded-1")
+	if err != nil {
+		t.Fatalf("ParseGKEClusterPoolEntry clusterOne: %v", err)
+	}
+	clusterTwo, err := ParseGKEClusterPoolEntry("projects/eval-fleet/locations/us-central1/clusters/seeded-2")
+	if err != nil {
+		t.Fatalf("ParseGKEClusterPoolEntry clusterTwo: %v", err)
+	}
+	clusterThree, err := ParseGKEClusterPoolEntry("projects/eval-fleet/locations/us-central1/clusters/seeded-3")
+	if err != nil {
+		t.Fatalf("ParseGKEClusterPoolEntry clusterThree: %v", err)
+	}
+
+	t.Run("uses cached client, skips completed and failed runs, and prevents concurrent double-leasing", func(t *testing.T) {
+		scheme := setupScheme(t)
+		activeRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseRunning,
+				Tasks: []v1alpha1.TaskStatus{{
+					ID:         "active-task",
+					Phase:      v1alpha1.TaskPhaseRunning,
+					GCPProject: "pool-proj-1",
+					GKECluster: clusterOne.ResourceName,
+				}},
+			},
+		}
+		completedRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-completed", Namespace: "eval-runner"},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Tasks: []v1alpha1.TaskStatus{{
+					ID:         "completed-task",
+					Phase:      v1alpha1.TaskPhaseRunning,
+					GCPProject: "pool-proj-2",
+					GKECluster: clusterTwo.ResourceName,
+				}},
+			},
+		}
+		failedRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-failed", Namespace: "eval-runner"},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseFailed,
+				TaskSetPools: []v1alpha1.TaskSetPoolStatus{{
+					Name: "pool-a",
+					Sandboxes: []v1alpha1.TaskSetSandboxStatus{{
+						SandboxID:   "1",
+						SandboxName: "sb-failed",
+						State:       v1alpha1.TaskSetSandboxStateIdle,
+						GCPProject:  "pool-proj-3",
+						GKECluster:  clusterThree.ResourceName,
+					}},
+				}},
+			},
+		}
+
+		cachedClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(activeRun, completedRun, failedRun).
+			WithStatusSubresource(activeRun, completedRun, failedRun).
+			Build()
+		uncachedReader := &failingListReader{Reader: cachedClient}
+
+		reconciler := &RunReconciler{
+			Client:              cachedClient,
+			APIReader:           uncachedReader,
+			Scheme:              scheme,
+			ControllerNamespace: "eval-runner",
+		}
+
+		projectPool := []string{"pool-proj-1", "pool-proj-2", "pool-proj-3"}
+		const workers = 8
+		startBarrier := make(chan struct{})
+		var waitGroup sync.WaitGroup
+		var resultsMu sync.Mutex
+		leasedProjects := make(map[string]int)
+		var leaseErrors []error
+
+		for i := 0; i < workers; i++ {
+			waitGroup.Add(1)
+			go func() {
+				defer waitGroup.Done()
+				<-startBarrier
+				projectID, leased, leaseErr := reconciler.leaseGCPProject(t.Context(), projectPool)
+				resultsMu.Lock()
+				defer resultsMu.Unlock()
+				if leaseErr != nil {
+					leaseErrors = append(leaseErrors, leaseErr)
+					return
+				}
+				if leased {
+					leasedProjects[projectID]++
+				}
+			}()
+		}
+		close(startBarrier)
+		waitGroup.Wait()
+
+		if len(leaseErrors) > 0 {
+			t.Fatalf("unexpected leaseGCPProject errors: %v", leaseErrors)
+		}
+		if uncachedReader.listCalls != 0 {
+			t.Fatalf("APIReader.List calls = %d, want 0", uncachedReader.listCalls)
+		}
+		wantProjects := map[string]int{"pool-proj-2": 1, "pool-proj-3": 1}
+		if !reflect.DeepEqual(leasedProjects, wantProjects) {
+			t.Fatalf("leasedProjects = %v, want %v", leasedProjects, wantProjects)
+		}
+
+		clusterPool := []GKEClusterPoolEntry{clusterOne, clusterTwo, clusterThree}
+		clusterStartBarrier := make(chan struct{})
+		leasedClusters := make(map[string]int)
+		for i := 0; i < workers; i++ {
+			waitGroup.Add(1)
+			go func() {
+				defer waitGroup.Done()
+				<-clusterStartBarrier
+				entry, leased, leaseErr := reconciler.leaseGKECluster(t.Context(), clusterPool)
+				resultsMu.Lock()
+				defer resultsMu.Unlock()
+				if leaseErr != nil {
+					leaseErrors = append(leaseErrors, leaseErr)
+					return
+				}
+				if leased {
+					leasedClusters[entry.ResourceName]++
+				}
+			}()
+		}
+		close(clusterStartBarrier)
+		waitGroup.Wait()
+
+		if len(leaseErrors) > 0 {
+			t.Fatalf("unexpected leaseGKECluster errors: %v", leaseErrors)
+		}
+		if uncachedReader.listCalls != 0 {
+			t.Fatalf("APIReader.List calls = %d, want 0", uncachedReader.listCalls)
+		}
+		wantClusters := map[string]int{clusterTwo.ResourceName: 1, clusterThree.ResourceName: 1}
+		if !reflect.DeepEqual(leasedClusters, wantClusters) {
+			t.Fatalf("leasedClusters = %v, want %v", leasedClusters, wantClusters)
+		}
+	})
+
+	t.Run("committed in-flight lease blocks double-leasing while informer cache lags and releases once caught up or expired", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		staleRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            "run-holder",
+				Namespace:       "eval-runner",
+				ResourceVersion: "10",
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseRunning,
+				Tasks: []v1alpha1.TaskStatus{{
+					ID:    "task-1",
+					Phase: v1alpha1.TaskPhasePending,
+				}},
+			},
+		}
+
+		var currentListRun *v1alpha1.Run = staleRun.DeepCopy()
+		cachedClient := interceptor.NewClient(
+			fake.NewClientBuilder().WithScheme(scheme).Build(),
+			interceptor.Funcs{
+				List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, _ ...client.ListOption) error {
+					runList, ok := list.(*v1alpha1.RunList)
+					if !ok {
+						return nil
+					}
+					if currentListRun != nil {
+						runList.Items = []v1alpha1.Run{*currentListRun.DeepCopy()}
+					}
+					return nil
+				},
+			},
+		)
+
+		reconciler := &RunReconciler{
+			Client:              cachedClient,
+			APIReader:           &failingListReader{},
+			Scheme:              scheme,
+			ControllerNamespace: "eval-runner",
+			Now:                 func() time.Time { return now },
+		}
+
+		projectID, leased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1"})
+		if err != nil || !leased || projectID != "pool-proj-1" {
+			t.Fatalf("initial leaseGCPProject = (%q, %v, %v), want (pool-proj-1, true, nil)", projectID, leased, err)
+		}
+
+		// Commit the lease at ResourceVersion 11 while the cached list still serves ResourceVersion 10.
+		runKey := types.NamespacedName{Namespace: "eval-runner", Name: "run-holder"}
+		reconciler.commitInFlightGCPProjectLease(projectID, runKey, "11")
+
+		// Another worker calling leaseGCPProject while cache is still at RV 10 must not double-lease.
+		_, secondLeased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1"})
+		if err != nil {
+			t.Fatalf("stale-cache leaseGCPProject error: %v", err)
+		}
+		if secondLeased {
+			t.Fatalf("expected committed in-flight lease to prevent double-leasing while cache lags at RV 10")
+		}
+
+		// Once the cached Run reaches RV 11 with the Running task, the committed entry is pruned
+		// while the cached Run itself keeps pool-proj-1 reserved.
+		currentListRun.ResourceVersion = "11"
+		currentListRun.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+		currentListRun.Status.Tasks[0].GCPProject = "pool-proj-1"
+
+		_, thirdLeased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1"})
+		if err != nil {
+			t.Fatalf("caught-up busy leaseGCPProject error: %v", err)
+		}
+		if thirdLeased {
+			t.Fatalf("expected pool-proj-1 to remain busy from cached Run at RV 11")
+		}
+		if len(reconciler.inFlightGCPProjectLeases) != 0 {
+			t.Fatalf("expected committed lease entry to be pruned once cache reached RV 11, got %+v", reconciler.inFlightGCPProjectLeases)
+		}
+
+		// Once the cached Run transitions to Completed, pool-proj-1 can be leased again.
+		currentListRun.ResourceVersion = "12"
+		currentListRun.Status.Phase = v1alpha1.RunPhaseCompleted
+		currentListRun.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+		currentListRun.Status.Tasks[0].GCPProject = ""
+
+		reacquiredID, reacquired, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1"})
+		if err != nil || !reacquired || reacquiredID != "pool-proj-1" {
+			t.Fatalf("reacquired leaseGCPProject = (%q, %v, %v), want (pool-proj-1, true, nil)", reacquiredID, reacquired, err)
+		}
+
+		// Verify fallback timeout also releases a committed lease if a watch event were ever lost.
+		reconciler.commitInFlightGCPProjectLease(reacquiredID, runKey, "13")
+		now = now.Add(readwrites.DefaultFallbackTimeout)
+		afterTimeoutID, afterTimeoutLeased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1"})
+		if err != nil || !afterTimeoutLeased || afterTimeoutID != "pool-proj-1" {
+			t.Fatalf("post-fallback leaseGCPProject = (%q, %v, %v), want (pool-proj-1, true, nil)", afterTimeoutID, afterTimeoutLeased, err)
+		}
+	})
 }

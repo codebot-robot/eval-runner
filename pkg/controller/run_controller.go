@@ -319,10 +319,10 @@ type RunReconciler struct {
 	cachedGCPWIFProvider string
 
 	gcpProjectPoolMu         sync.Mutex
-	inFlightGCPProjectLeases map[string]struct{}
+	inFlightGCPProjectLeases map[string]inFlightPoolLease
 
 	gkeClusterPoolMu         sync.Mutex
-	inFlightGKEClusterLeases map[string]struct{}
+	inFlightGKEClusterLeases map[string]inFlightPoolLease
 
 	noCredsLoggedMu sync.Mutex
 	noCredsLogged   bool
@@ -2336,12 +2336,40 @@ func (r *RunReconciler) isPooledGCPProject(projectID string) bool {
 	return false
 }
 
+type inFlightPoolLease struct {
+	runKey          types.NamespacedName
+	resourceVersion string
+	committedAt     time.Time
+}
+
+func parsePoolLeaseNumericResourceVersion(resourceVersion string) (uint64, bool) {
+	value, err := strconv.ParseUint(resourceVersion, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return value, true
+}
+
+func isPoolLeaseResourceVersionCaughtUp(cachedResourceVersion, expectedResourceVersion string) bool {
+	if expectedResourceVersion == "" {
+		return true
+	}
+	if expectedNumeric, expectedIsNumeric := parsePoolLeaseNumericResourceVersion(expectedResourceVersion); expectedIsNumeric {
+		if cachedNumeric, cachedIsNumeric := parsePoolLeaseNumericResourceVersion(cachedResourceVersion); cachedIsNumeric {
+			return cachedNumeric >= expectedNumeric
+		}
+		return false
+	}
+	return cachedResourceVersion == expectedResourceVersion
+}
+
 func leasePooledResource[T any](
 	ctx context.Context,
 	reader client.Reader,
 	namespace string,
+	now time.Time,
 	mu *sync.Mutex,
-	inFlight *map[string]struct{},
+	inFlight *map[string]inFlightPoolLease,
 	pool []T,
 	keyOf func(T) string,
 	taskKey func(v1alpha1.TaskStatus) string,
@@ -2357,12 +2385,32 @@ func leasePooledResource[T any](
 		return zero, false, fmt.Errorf("failed to list runs for %s pool leasing: %w", resourceLabel, err)
 	}
 
-	inUse := make(map[string]struct{}, len(*inFlight))
-	for leasedKey := range *inFlight {
-		inUse[leasedKey] = struct{}{}
+	type cachedRunVersion struct {
+		found           bool
+		resourceVersion string
 	}
+	var trackedRuns map[types.NamespacedName]cachedRunVersion
+	for _, lease := range *inFlight {
+		if lease.resourceVersion != "" {
+			if trackedRuns == nil {
+				trackedRuns = make(map[types.NamespacedName]cachedRunVersion)
+			}
+			trackedRuns[lease.runKey] = cachedRunVersion{}
+		}
+	}
+
+	inUse := make(map[string]struct{}, len(*inFlight))
 	for i := range runList.Items {
 		existingRun := &runList.Items[i]
+		if trackedRuns != nil {
+			runKey := types.NamespacedName{Namespace: existingRun.Namespace, Name: existingRun.Name}
+			if _, tracked := trackedRuns[runKey]; tracked {
+				trackedRuns[runKey] = cachedRunVersion{
+					found:           true,
+					resourceVersion: existingRun.ResourceVersion,
+				}
+			}
+		}
 		if existingRun.Status.Phase == v1alpha1.RunPhaseCompleted || existingRun.Status.Phase == v1alpha1.RunPhaseFailed {
 			continue
 		}
@@ -2382,21 +2430,36 @@ func leasePooledResource[T any](
 		}
 	}
 
+	for leasedKey, lease := range *inFlight {
+		if lease.resourceVersion == "" {
+			inUse[leasedKey] = struct{}{}
+			continue
+		}
+		cachedRun := trackedRuns[lease.runKey]
+		if !cachedRun.found ||
+			isPoolLeaseResourceVersionCaughtUp(cachedRun.resourceVersion, lease.resourceVersion) ||
+			now.Sub(lease.committedAt) >= readwrites.DefaultFallbackTimeout {
+			delete(*inFlight, leasedKey)
+			continue
+		}
+		inUse[leasedKey] = struct{}{}
+	}
+
 	for _, candidate := range pool {
 		candidateKey := keyOf(candidate)
 		if _, busy := inUse[candidateKey]; busy {
 			continue
 		}
 		if *inFlight == nil {
-			*inFlight = make(map[string]struct{})
+			*inFlight = make(map[string]inFlightPoolLease)
 		}
-		(*inFlight)[candidateKey] = struct{}{}
+		(*inFlight)[candidateKey] = inFlightPoolLease{}
 		return candidate, true, nil
 	}
 	return zero, false, nil
 }
 
-func releaseInFlightPoolLease(mu *sync.Mutex, inFlight map[string]struct{}, key string) {
+func releaseInFlightPoolLease(mu *sync.Mutex, inFlight map[string]inFlightPoolLease, key string) {
 	if key == "" {
 		return
 	}
@@ -2405,11 +2468,39 @@ func releaseInFlightPoolLease(mu *sync.Mutex, inFlight map[string]struct{}, key 
 	delete(inFlight, key)
 }
 
+func commitInFlightPoolLease(
+	mu *sync.Mutex,
+	inFlight map[string]inFlightPoolLease,
+	key string,
+	runKey types.NamespacedName,
+	resourceVersion string,
+	committedAt time.Time,
+) {
+	if key == "" {
+		return
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if resourceVersion == "" {
+		delete(inFlight, key)
+		return
+	}
+	if _, exists := inFlight[key]; !exists {
+		return
+	}
+	inFlight[key] = inFlightPoolLease{
+		runKey:          runKey,
+		resourceVersion: resourceVersion,
+		committedAt:     committedAt,
+	}
+}
+
 func (r *RunReconciler) leaseGCPProject(ctx context.Context, pool []string) (string, bool, error) {
 	return leasePooledResource(
 		ctx,
-		r.uncachedReader(),
+		r.Client,
 		r.controllerNamespace(),
+		r.now(),
 		&r.gcpProjectPoolMu,
 		&r.inFlightGCPProjectLeases,
 		pool,
@@ -2424,12 +2515,38 @@ func (r *RunReconciler) releaseInFlightGCPProjectLease(projectID string) {
 	releaseInFlightPoolLease(&r.gcpProjectPoolMu, r.inFlightGCPProjectLeases, projectID)
 }
 
+func (r *RunReconciler) commitInFlightGCPProjectLease(projectID string, runKey types.NamespacedName, resourceVersion string) {
+	commitInFlightPoolLease(&r.gcpProjectPoolMu, r.inFlightGCPProjectLeases, projectID, runKey, resourceVersion, r.now())
+}
+
 func (r *RunReconciler) releaseInFlightGCPProjectLeases(outcomes map[string]pendingTaskStartOutcome) {
 	r.gcpProjectPoolMu.Lock()
 	defer r.gcpProjectPoolMu.Unlock()
 	for _, outcome := range outcomes {
 		if outcome.leasedGCPProject && outcome.gcpProject != "" {
 			delete(r.inFlightGCPProjectLeases, outcome.gcpProject)
+		}
+	}
+}
+
+func (r *RunReconciler) commitInFlightGCPProjectLeases(outcomes map[string]pendingTaskStartOutcome, runKey types.NamespacedName, resourceVersion string) {
+	r.gcpProjectPoolMu.Lock()
+	defer r.gcpProjectPoolMu.Unlock()
+	committedAt := r.now()
+	for _, outcome := range outcomes {
+		if !outcome.leasedGCPProject || outcome.gcpProject == "" {
+			continue
+		}
+		if !outcome.started || resourceVersion == "" {
+			delete(r.inFlightGCPProjectLeases, outcome.gcpProject)
+			continue
+		}
+		if _, exists := r.inFlightGCPProjectLeases[outcome.gcpProject]; exists {
+			r.inFlightGCPProjectLeases[outcome.gcpProject] = inFlightPoolLease{
+				runKey:          runKey,
+				resourceVersion: resourceVersion,
+				committedAt:     committedAt,
+			}
 		}
 	}
 }
@@ -2556,8 +2673,9 @@ func (r *RunReconciler) validateGKEClusterConfig() (gkeClusterConfig, error) {
 func (r *RunReconciler) leaseGKECluster(ctx context.Context, pool []GKEClusterPoolEntry) (GKEClusterPoolEntry, bool, error) {
 	return leasePooledResource(
 		ctx,
-		r.uncachedReader(),
+		r.Client,
 		r.controllerNamespace(),
+		r.now(),
 		&r.gkeClusterPoolMu,
 		&r.inFlightGKEClusterLeases,
 		pool,
@@ -2572,12 +2690,38 @@ func (r *RunReconciler) releaseInFlightGKEClusterLease(clusterResourceName strin
 	releaseInFlightPoolLease(&r.gkeClusterPoolMu, r.inFlightGKEClusterLeases, clusterResourceName)
 }
 
+func (r *RunReconciler) commitInFlightGKEClusterLease(clusterResourceName string, runKey types.NamespacedName, resourceVersion string) {
+	commitInFlightPoolLease(&r.gkeClusterPoolMu, r.inFlightGKEClusterLeases, clusterResourceName, runKey, resourceVersion, r.now())
+}
+
 func (r *RunReconciler) releaseInFlightGKEClusterLeases(outcomes map[string]pendingTaskStartOutcome) {
 	r.gkeClusterPoolMu.Lock()
 	defer r.gkeClusterPoolMu.Unlock()
 	for _, outcome := range outcomes {
 		if outcome.leasedGKECluster && outcome.gkeCluster != "" {
 			delete(r.inFlightGKEClusterLeases, outcome.gkeCluster)
+		}
+	}
+}
+
+func (r *RunReconciler) commitInFlightGKEClusterLeases(outcomes map[string]pendingTaskStartOutcome, runKey types.NamespacedName, resourceVersion string) {
+	r.gkeClusterPoolMu.Lock()
+	defer r.gkeClusterPoolMu.Unlock()
+	committedAt := r.now()
+	for _, outcome := range outcomes {
+		if !outcome.leasedGKECluster || outcome.gkeCluster == "" {
+			continue
+		}
+		if !outcome.started || resourceVersion == "" {
+			delete(r.inFlightGKEClusterLeases, outcome.gkeCluster)
+			continue
+		}
+		if _, exists := r.inFlightGKEClusterLeases[outcome.gkeCluster]; exists {
+			r.inFlightGKEClusterLeases[outcome.gkeCluster] = inFlightPoolLease{
+				runKey:          runKey,
+				resourceVersion: resourceVersion,
+				committedAt:     committedAt,
+			}
 		}
 	}
 }
@@ -3061,12 +3205,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			waitingForOldSandbox = waitingForOldSandbox || waitingForOldTaskSandbox
 			if len(startOutcomes) > 0 {
 				statusNow := metav1.NewTime(r.now())
-				err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				resourceVersion, err := r.updateRunStatusWithResourceVersion(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 					applyPendingTaskStartOutcomes(status, startOutcomes, statusNow)
 				})
-				r.releaseInFlightGCPProjectLeases(startOutcomes)
-				r.releaseInFlightGKEClusterLeases(startOutcomes)
 				if err != nil {
+					r.releaseInFlightGCPProjectLeases(startOutcomes)
+					r.releaseInFlightGKEClusterLeases(startOutcomes)
 					for taskID, outcome := range startOutcomes {
 						if outcome.createdGCPProject {
 							r.cleanupTaskGCPProject(ctx, run.Name, taskID, outcome.gcpProject)
@@ -3081,6 +3225,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					}
 					return ctrl.Result{}, err
 				}
+				r.commitInFlightGCPProjectLeases(startOutcomes, req.NamespacedName, resourceVersion)
+				r.commitInFlightGKEClusterLeases(startOutcomes, req.NamespacedName, resourceVersion)
 				applyPendingTaskStartOutcomes(&run.Status, startOutcomes, statusNow)
 				if !hasStartedPendingTask(startOutcomes) {
 					return ctrl.Result{Requeue: true}, nil
@@ -6577,7 +6723,13 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 }
 
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	_, err := r.updateRunStatusWithResourceVersion(ctx, key, mutate)
+	return err
+}
+
+func (r *RunReconciler) updateRunStatusWithResourceVersion(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) (string, error) {
+	var resourceVersion string
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
 		if err := r.Get(ctx, key, &latest); err != nil {
 			return err
@@ -6586,9 +6738,11 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 		if err := r.Status().Update(ctx, &latest); err != nil {
 			return err
 		}
+		resourceVersion = latest.ResourceVersion
 		r.readWriteTracker().Record(key, latest.ResourceVersion)
 		return nil
 	})
+	return resourceVersion, err
 }
 
 func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, message string) (ctrl.Result, error) {
