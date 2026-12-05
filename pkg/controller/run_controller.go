@@ -2339,6 +2339,7 @@ func (r *RunReconciler) isPooledGCPProject(projectID string) bool {
 func leasePooledResource[T any](
 	ctx context.Context,
 	reader client.Reader,
+	namespace string,
 	mu *sync.Mutex,
 	inFlight *map[string]struct{},
 	pool []T,
@@ -2352,7 +2353,7 @@ func leasePooledResource[T any](
 	defer mu.Unlock()
 
 	var runList v1alpha1.RunList
-	if err := reader.List(ctx, &runList); err != nil {
+	if err := reader.List(ctx, &runList, client.InNamespace(namespace)); err != nil {
 		return zero, false, fmt.Errorf("failed to list runs for %s pool leasing: %w", resourceLabel, err)
 	}
 
@@ -2408,6 +2409,7 @@ func (r *RunReconciler) leaseGCPProject(ctx context.Context, pool []string) (str
 	return leasePooledResource(
 		ctx,
 		r.uncachedReader(),
+		r.controllerNamespace(),
 		&r.gcpProjectPoolMu,
 		&r.inFlightGCPProjectLeases,
 		pool,
@@ -2555,6 +2557,7 @@ func (r *RunReconciler) leaseGKECluster(ctx context.Context, pool []GKEClusterPo
 	return leasePooledResource(
 		ctx,
 		r.uncachedReader(),
+		r.controllerNamespace(),
 		&r.gkeClusterPoolMu,
 		&r.inFlightGKEClusterLeases,
 		pool,
@@ -6981,7 +6984,7 @@ func FormatRatesSummary(tasks []v1alpha1.TaskStatus, maxLen int) string {
 // It returns the number of expired runs that were failed.
 func (r *RunReconciler) CheckDiscoveryDeadlines(ctx context.Context) (int, error) {
 	var runList v1alpha1.RunList
-	if err := r.List(ctx, &runList); err != nil {
+	if err := r.List(ctx, &runList, client.InNamespace(r.controllerNamespace())); err != nil {
 		return 0, fmt.Errorf("failed to list runs for watchdog: %w", err)
 	}
 

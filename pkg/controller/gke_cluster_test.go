@@ -577,14 +577,14 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 		}
 	})
 
-	t.Run("execution deadline releases leased GKE cluster for another Run across namespaces", func(t *testing.T) {
+	t.Run("execution deadline releases leased GKE cluster for another Run", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
 			Tasks: []v1alpha1.ManifestTask{
 				{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources},
 			},
 		}
-		run1 := newPendingTestRun("run-deadline-1", "namespace-a", "t1")
-		run2 := newPendingTestRun("run-deadline-2", "namespace-b", "t1")
+		run1 := newPendingTestRun("run-deadline-1", "eval-runner", "t1")
+		run2 := newPendingTestRun("run-deadline-2", "eval-runner", "t1")
 
 		config := DefaultClusterConfig()
 		config.GKEClusterPool = []string{clusterResourceName}
@@ -601,14 +601,14 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 		key1 := types.NamespacedName{Namespace: run1.Namespace, Name: run1.Name}
 		key2 := types.NamespacedName{Namespace: run2.Namespace, Name: run2.Name}
 
-		// Run1 leases the cluster; Run2 in another namespace must wait because pool leasing is controller-global.
+		// Run1 leases the cluster; Run2 must wait while the single pooled cluster is held.
 		currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
 		if currentRun1.Status.Tasks[0].GKECluster != clusterResourceName {
 			t.Fatalf("expected run1 to lease cluster, got %+v", currentRun1.Status.Tasks[0])
 		}
 		currentRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
 		if currentRun2.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending || currentRun2.Status.Tasks[0].GKECluster != "" {
-			t.Fatalf("expected cross-namespace run2 to stay Pending while cluster is leased, got %+v", currentRun2.Status.Tasks[0])
+			t.Fatalf("expected run2 to stay Pending while cluster is leased, got %+v", currentRun2.Status.Tasks[0])
 		}
 
 		// Advance clock past Run1's execution deadline: Run1 fails and clears GKECluster/GKEClusterEndpoint.

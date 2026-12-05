@@ -15444,3 +15444,171 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 		}
 	})
 }
+
+type namespaceScopedListClient struct {
+	client.Client
+	mu                sync.Mutex
+	runListNamespaces []string
+}
+
+func (c *namespaceScopedListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	var listOptions client.ListOptions
+	listOptions.ApplyOptions(opts)
+	if listOptions.Namespace == "" {
+		return fmt.Errorf("cluster-scoped list forbidden for %T: missing client.InNamespace", list)
+	}
+	if _, isRunList := list.(*v1alpha1.RunList); isRunList {
+		c.mu.Lock()
+		c.runListNamespaces = append(c.runListNamespaces, listOptions.Namespace)
+		c.mu.Unlock()
+	}
+	return c.Client.List(ctx, list, opts...)
+}
+
+func (c *namespaceScopedListClient) takeRunListNamespaces() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	recorded := append([]string(nil), c.runListNamespaces...)
+	c.runListNamespaces = nil
+	return recorded
+}
+
+func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
+	clusterOne, err := ParseGKEClusterPoolEntry("projects/eval-fleet/locations/us-central1/clusters/seeded-1")
+	if err != nil {
+		t.Fatalf("parse clusterOne: %v", err)
+	}
+	clusterTwo, err := ParseGKEClusterPoolEntry("projects/eval-fleet/locations/us-central1/clusters/seeded-2")
+	if err != nil {
+		t.Fatalf("parse clusterTwo: %v", err)
+	}
+
+	testCases := []struct {
+		name                string
+		controllerNamespace string
+		expectedNamespace   string
+	}{
+		{
+			name:                "defaults to eval-runner namespace",
+			controllerNamespace: "",
+			expectedNamespace:   discovery.DefaultControllerNamespace,
+		},
+		{
+			name:                "uses configured controller namespace",
+			controllerNamespace: "custom-eval-runner",
+			expectedNamespace:   "custom-eval-runner",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := setupScheme(t)
+			now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+			pastDeadline := metav1.NewTime(now.Add(-5 * time.Minute))
+
+			activeInNamespace := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "run-active-in-ns", Namespace: testCase.expectedNamespace},
+				Status: v1alpha1.RunStatus{
+					Phase: v1alpha1.RunPhaseRunning,
+					Tasks: []v1alpha1.TaskStatus{{
+						ID:         "task-1",
+						Phase:      v1alpha1.TaskPhaseRunning,
+						GCPProject: "pool-proj-1",
+						GKECluster: clusterOne.ResourceName,
+					}},
+				},
+			}
+			activeOtherNamespace := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "run-active-other-ns", Namespace: "other-namespace"},
+				Status: v1alpha1.RunStatus{
+					Phase: v1alpha1.RunPhaseRunning,
+					Tasks: []v1alpha1.TaskStatus{{
+						ID:         "task-2",
+						Phase:      v1alpha1.TaskPhaseRunning,
+						GCPProject: "pool-proj-2",
+						GKECluster: clusterTwo.ResourceName,
+					}},
+				},
+			}
+			expiredInNamespace := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "run-expired-in-ns", Namespace: testCase.expectedNamespace},
+				Status: v1alpha1.RunStatus{
+					Phase:             v1alpha1.RunPhaseDiscovering,
+					DiscoveryDeadline: &pastDeadline,
+				},
+			}
+			expiredOtherNamespace := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "run-expired-other-ns", Namespace: "other-namespace"},
+				Status: v1alpha1.RunStatus{
+					Phase:             v1alpha1.RunPhaseDiscovering,
+					DiscoveryDeadline: &pastDeadline,
+				},
+			}
+
+			baseClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(activeInNamespace, activeOtherNamespace, expiredInNamespace, expiredOtherNamespace).
+				WithStatusSubresource(activeInNamespace, activeOtherNamespace, expiredInNamespace, expiredOtherNamespace).
+				Build()
+			scopedClient := &namespaceScopedListClient{Client: baseClient}
+
+			reconciler := &RunReconciler{
+				Client:              scopedClient,
+				APIReader:           scopedClient,
+				Scheme:              scheme,
+				ControllerNamespace: testCase.controllerNamespace,
+				SandboxNamespace:    "eval-runner-sandbox",
+				Now:                 func() time.Time { return now },
+			}
+
+			projectID, leased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1", "pool-proj-2"})
+			if err != nil {
+				t.Fatalf("leaseGCPProject failed: %v", err)
+			}
+			if !leased || projectID != "pool-proj-2" {
+				t.Fatalf("leaseGCPProject = (%q, %v), want (%q, true)", projectID, leased, "pool-proj-2")
+			}
+			if got := scopedClient.takeRunListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
+				t.Fatalf("leaseGCPProject RunList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
+			}
+
+			clusterEntry, leased, err := reconciler.leaseGKECluster(t.Context(), []GKEClusterPoolEntry{clusterOne, clusterTwo})
+			if err != nil {
+				t.Fatalf("leaseGKECluster failed: %v", err)
+			}
+			if !leased || clusterEntry.ResourceName != clusterTwo.ResourceName {
+				t.Fatalf("leaseGKECluster = (%q, %v), want (%q, true)", clusterEntry.ResourceName, leased, clusterTwo.ResourceName)
+			}
+			if got := scopedClient.takeRunListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
+				t.Fatalf("leaseGKECluster RunList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
+			}
+
+			failedCount, err := reconciler.CheckDiscoveryDeadlines(t.Context())
+			if err != nil {
+				t.Fatalf("CheckDiscoveryDeadlines failed: %v", err)
+			}
+			if failedCount != 1 {
+				t.Fatalf("CheckDiscoveryDeadlines failedCount = %d, want 1", failedCount)
+			}
+			if got := scopedClient.takeRunListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
+				t.Fatalf("CheckDiscoveryDeadlines RunList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
+			}
+
+			var updatedInNamespace v1alpha1.Run
+			if err := baseClient.Get(t.Context(), types.NamespacedName{Namespace: testCase.expectedNamespace, Name: expiredInNamespace.Name}, &updatedInNamespace); err != nil {
+				t.Fatalf("get expiredInNamespace: %v", err)
+			}
+			if updatedInNamespace.Status.Phase != v1alpha1.RunPhaseFailed {
+				t.Errorf("expiredInNamespace phase = %s, want Failed", updatedInNamespace.Status.Phase)
+			}
+
+			var updatedOtherNamespace v1alpha1.Run
+			if err := baseClient.Get(t.Context(), types.NamespacedName{Namespace: "other-namespace", Name: expiredOtherNamespace.Name}, &updatedOtherNamespace); err != nil {
+				t.Fatalf("get expiredOtherNamespace: %v", err)
+			}
+			if updatedOtherNamespace.Status.Phase != v1alpha1.RunPhaseDiscovering {
+				t.Errorf("expiredOtherNamespace phase = %s, want Discovering", updatedOtherNamespace.Status.Phase)
+			}
+		})
+	}
+}
