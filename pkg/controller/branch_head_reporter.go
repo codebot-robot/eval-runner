@@ -229,17 +229,18 @@ func isTrackedBranchRun(run *v1alpha1.Run) bool {
 		run.Labels[consumer.LabelBranch] != ""
 }
 
-func isBranchHeadReportingSkipped(run *v1alpha1.Run) bool {
-	return run != nil && run.Status.Reporting != nil && run.Status.Reporting.Message != ""
+func hasPermanentCheckRunError(run *v1alpha1.Run) bool {
+	return run != nil && run.Status.CheckRun != nil && run.Status.CheckRun.PermanentError
 }
 
-func (r *RunReconciler) recordBranchHeadReportingSkipped(ctx context.Context, run *v1alpha1.Run, message string) error {
+func (r *RunReconciler) recordPermanentCheckRunError(ctx context.Context, run *v1alpha1.Run, message string) error {
 	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
-	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, gen int64) {
-		if status.Reporting == nil {
-			status.Reporting = &v1alpha1.RunReportingStatus{}
+	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
+		if status.CheckRun == nil {
+			status.CheckRun = &v1alpha1.RunCheckRunStatus{}
 		}
-		status.Reporting.Message = message
+		status.CheckRun.PermanentError = true
+		status.CheckRun.Message = message
 	})
 }
 
@@ -251,10 +252,10 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 	if run.Labels != nil && run.Labels[consumer.LabelTopUp] != "" {
 		return nil
 	}
-	if isBranchHeadReportingSkipped(run) {
+	if hasPermanentCheckRunError(run) {
 		return nil
 	}
-	if run.Status.Reporting != nil && run.Status.Reporting.CheckRunID != 0 {
+	if run.Status.CheckRun != nil && run.Status.CheckRun.ID != 0 {
 		return nil
 	}
 
@@ -285,8 +286,8 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 				"branch", branch,
 				"reason", reason,
 			)
-			if err := r.recordBranchHeadReportingSkipped(ctx, run, reason); err != nil {
-				return fmt.Errorf("recording skipped branch head reporting status: %w", err)
+			if err := r.recordPermanentCheckRunError(ctx, run, reason); err != nil {
+				return fmt.Errorf("recording permanent branch head check-run error: %w", err)
 			}
 			return nil
 		}
@@ -294,9 +295,9 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 	}
 
 	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
-	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, gen int64) {
-		status.Reporting = &v1alpha1.RunReportingStatus{
-			CheckRunID:     checkRunID,
+	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
+		status.CheckRun = &v1alpha1.RunCheckRunStatus{
+			ID:             checkRunID,
 			LastPostedHash: hash,
 		}
 	})
@@ -321,7 +322,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	if !isTrackedBranchRun(run) {
 		return nil
 	}
-	if isBranchHeadReportingSkipped(run) {
+	if hasPermanentCheckRunError(run) {
 		return nil
 	}
 
@@ -458,25 +459,25 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 	seedRun = &freshSeed
 
-	if isBranchHeadReportingSkipped(seedRun) {
+	if hasPermanentCheckRunError(seedRun) {
 		if run.Name != seedRun.Name {
-			if err := r.recordBranchHeadReportingSkipped(ctx, run, seedRun.Status.Reporting.Message); err != nil {
-				return fmt.Errorf("recording skipped run reporting status: %w", err)
+			if err := r.recordPermanentCheckRunError(ctx, run, seedRun.Status.CheckRun.Message); err != nil {
+				return fmt.Errorf("recording permanent run check-run error: %w", err)
 			}
 		}
 		return nil
 	}
 
 	checkRunID := int64(0)
-	if seedRun.Status.Reporting != nil {
-		checkRunID = seedRun.Status.Reporting.CheckRunID
+	if seedRun.Status.CheckRun != nil {
+		checkRunID = seedRun.Status.CheckRun.ID
 	}
-	if checkRunID == 0 && run.Status.Reporting != nil {
-		checkRunID = run.Status.Reporting.CheckRunID
+	if checkRunID == 0 && run.Status.CheckRun != nil {
+		checkRunID = run.Status.CheckRun.ID
 	}
 
 	hash := github.HashCheckRunState(state)
-	if checkRunID != 0 && seedRun.Status.Reporting != nil && seedRun.Status.Reporting.LastPostedHash == hash {
+	if checkRunID != 0 && seedRun.Status.CheckRun != nil && seedRun.Status.CheckRun.LastPostedHash == hash {
 		// Content unchanged, skip update
 		return nil
 	}
@@ -492,12 +493,12 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 				"branch", branch,
 				"reason", reason,
 			)
-			if err := r.recordBranchHeadReportingSkipped(ctx, seedRun, reason); err != nil {
-				return fmt.Errorf("recording skipped seed run reporting status: %w", err)
+			if err := r.recordPermanentCheckRunError(ctx, seedRun, reason); err != nil {
+				return fmt.Errorf("recording permanent seed run check-run error: %w", err)
 			}
 			if run.Name != seedRun.Name {
-				if err := r.recordBranchHeadReportingSkipped(ctx, run, reason); err != nil {
-					return fmt.Errorf("recording skipped run reporting status: %w", err)
+				if err := r.recordPermanentCheckRunError(ctx, run, reason); err != nil {
+					return fmt.Errorf("recording permanent run check-run error: %w", err)
 				}
 			}
 			return nil
@@ -505,24 +506,24 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 		return fmt.Errorf("reporting branch head check run: %w", err)
 	}
 
-	if err := r.updateRunStatus(ctx, seedKey, func(status *v1alpha1.RunStatus, gen int64) {
-		status.Reporting = &v1alpha1.RunReportingStatus{
-			CheckRunID:     newCheckRunID,
+	if err := r.updateRunStatus(ctx, seedKey, func(status *v1alpha1.RunStatus, generation int64) {
+		status.CheckRun = &v1alpha1.RunCheckRunStatus{
+			ID:             newCheckRunID,
 			LastPostedHash: postedHash,
 		}
 	}); err != nil {
-		return fmt.Errorf("updating seed run reporting status: %w", err)
+		return fmt.Errorf("updating seed run check-run status: %w", err)
 	}
 
 	if run.Name != seedRun.Name {
 		runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
-		if err := r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, gen int64) {
-			status.Reporting = &v1alpha1.RunReportingStatus{
-				CheckRunID:     newCheckRunID,
+		if err := r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
+			status.CheckRun = &v1alpha1.RunCheckRunStatus{
+				ID:             newCheckRunID,
 				LastPostedHash: postedHash,
 			}
 		}); err != nil {
-			return fmt.Errorf("updating run reporting status: %w", err)
+			return fmt.Errorf("updating run check-run status: %w", err)
 		}
 	}
 
@@ -530,7 +531,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 }
 
 // BackfillBranchHeadCheckRuns runs a single backfill pass over all tracked repository x branch targets.
-// For the newest head commit on each branch only, if the seed Run is terminal and status.reporting.checkRunID
+// For the newest head commit on each branch only, if the seed Run is terminal and status.checkRun.id
 // is unset, it posts a check run to GitHub and updates the Run status.
 // Bounding to the newest head per branch ensures a controller restart does not post check runs for historical commits.
 // Returns the count of backfilled check runs.
@@ -654,13 +655,13 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 		seedRun = &freshSeed
 
-		if (seedRun.Status.Reporting != nil && seedRun.Status.Reporting.CheckRunID != 0) || isBranchHeadReportingSkipped(seedRun) {
+		if (seedRun.Status.CheckRun != nil && seedRun.Status.CheckRun.ID != 0) || hasPermanentCheckRunError(seedRun) {
 			continue
 		}
 
 		alreadyReported := false
-		for _, hr := range headRuns {
-			if (hr.Status.Reporting != nil && hr.Status.Reporting.CheckRunID != 0) || isBranchHeadReportingSkipped(hr) {
+		for _, headRun := range headRuns {
+			if (headRun.Status.CheckRun != nil && headRun.Status.CheckRun.ID != 0) || hasPermanentCheckRunError(headRun) {
 				alreadyReported = true
 				break
 			}
@@ -683,8 +684,8 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 			logf.FromContext(ctx).Error(err, "failed getting post-reporting seed run for backfill", "seed", seedKey)
 			continue
 		}
-		if postSeed.Status.Reporting != nil && postSeed.Status.Reporting.CheckRunID != 0 &&
-			(freshSeed.Status.Reporting == nil || postSeed.Status.Reporting.CheckRunID != freshSeed.Status.Reporting.CheckRunID) {
+		if postSeed.Status.CheckRun != nil && postSeed.Status.CheckRun.ID != 0 &&
+			(freshSeed.Status.CheckRun == nil || postSeed.Status.CheckRun.ID != freshSeed.Status.CheckRun.ID) {
 			count++
 		}
 	}

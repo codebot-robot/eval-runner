@@ -201,18 +201,18 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 		t.Errorf("cr.Images[0].Caption = %q, want 'main, last 20 commits'", cr.Images[0].Caption)
 	}
 
-	// Verify seed Run's status has reporting information
+	// Verify seed Run's status has check-run information
 	var updatedSeed v1alpha1.Run
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedSeed); err != nil {
 		t.Fatalf("failed to get updated seed run: %v", err)
 	}
-	if updatedSeed.Status.Reporting == nil || updatedSeed.Status.Reporting.CheckRunID == 0 {
-		t.Fatalf("expected non-zero CheckRunID on seed run status, got %+v", updatedSeed.Status.Reporting)
+	if updatedSeed.Status.CheckRun == nil || updatedSeed.Status.CheckRun.ID == 0 {
+		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updatedSeed.Status.CheckRun)
 	}
-	if updatedSeed.Status.Reporting.LastPostedHash == "" {
+	if updatedSeed.Status.CheckRun.LastPostedHash == "" {
 		t.Errorf("expected LastPostedHash to be set on seed run status")
 	}
-	initialCheckRunID := updatedSeed.Status.Reporting.CheckRunID
+	initialCheckRunID := updatedSeed.Status.CheckRun.ID
 
 	// 2. A top-up Run completes -> same check run updated (no second check run)
 	topUpRate := 10.0 / 16.0
@@ -862,24 +862,24 @@ func TestBranchHeadReporting_Backfill(t *testing.T) {
 		t.Fatalf("expected 1 sparkline image, got %d", len(cr.Images))
 	}
 
-	// Verify seed Run's status has reporting information updated
+	// Verify seed Run's status has check-run information updated
 	var updatedSeed v1alpha1.Run
 	seedKey := types.NamespacedName{Namespace: "eval-runner", Name: "base-head999"}
 	if err := cl.Get(t.Context(), seedKey, &updatedSeed); err != nil {
 		t.Fatalf("failed to get updated seed run: %v", err)
 	}
-	if updatedSeed.Status.Reporting == nil || updatedSeed.Status.Reporting.CheckRunID == 0 {
-		t.Fatalf("expected non-zero CheckRunID on seed run status, got %+v", updatedSeed.Status.Reporting)
+	if updatedSeed.Status.CheckRun == nil || updatedSeed.Status.CheckRun.ID == 0 {
+		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updatedSeed.Status.CheckRun)
 	}
 
-	// Older parent Run must NOT have reporting status
+	// Older parent Run must NOT have check-run status
 	var updatedParent v1alpha1.Run
 	parentKey := types.NamespacedName{Namespace: "eval-runner", Name: "base-parent888"}
 	if err := cl.Get(t.Context(), parentKey, &updatedParent); err != nil {
 		t.Fatalf("failed to get updated parent run: %v", err)
 	}
-	if updatedParent.Status.Reporting != nil && updatedParent.Status.Reporting.CheckRunID != 0 {
-		t.Errorf("unexpected checkRunID on older parent run: %+v", updatedParent.Status.Reporting)
+	if updatedParent.Status.CheckRun != nil && updatedParent.Status.CheckRun.ID != 0 {
+		t.Errorf("unexpected checkRun.id on older parent run: %+v", updatedParent.Status.CheckRun)
 	}
 
 	// Second backfill pass must be a no-op (idempotent; 0 backfilled)
@@ -975,8 +975,8 @@ func TestBranchHeadReporting_BackfillFailedSeed(t *testing.T) {
 	if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "base-failhead"}, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.Reporting == nil || updated.Status.Reporting.CheckRunID == 0 {
-		t.Fatalf("expected non-zero CheckRunID on failed seed run status, got %+v", updated.Status.Reporting)
+	if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 {
+		t.Fatalf("expected non-zero checkRun.id on failed seed run status, got %+v", updated.Status.CheckRun)
 	}
 }
 
@@ -1084,8 +1084,8 @@ func TestBranchHeadReporting_BackfillConcurrentWithReconcile(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.Reporting == nil || updated.Status.Reporting.CheckRunID == 0 {
-		t.Fatalf("expected non-zero CheckRunID on seed run status, got %+v", updated.Status.Reporting)
+	if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 {
+		t.Fatalf("expected non-zero checkRun.id on seed run status, got %+v", updated.Status.CheckRun)
 	}
 }
 
@@ -1163,7 +1163,7 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-conflict111"}}
 	// First reconcile: ReportBranchHead creates check run, but status update returns conflict error.
-	// Terminal reporting logs the status update error and returns nil, leaving status.reporting.checkRunID as 0 in storage.
+	// Terminal reporting logs the status update error and returns nil, leaving status.checkRun.id as 0 in storage.
 	_, _ = reconciler.Reconcile(t.Context(), req)
 
 	// Verify status write was rejected by the conflict interceptor
@@ -1171,8 +1171,8 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 	if err := cl.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
 		t.Fatalf("failed to get run after first reconcile: %v", err)
 	}
-	if midRun.Status.Reporting != nil && midRun.Status.Reporting.CheckRunID != 0 {
-		t.Fatalf("expected CheckRunID to remain 0 after injected conflict, got %d", midRun.Status.Reporting.CheckRunID)
+	if midRun.Status.CheckRun != nil && midRun.Status.CheckRun.ID != 0 {
+		t.Fatalf("expected checkRun.id to remain 0 after injected conflict, got %d", midRun.Status.CheckRun.ID)
 	}
 
 	// Disable conflict injection for next reconcile
@@ -1265,8 +1265,8 @@ func TestBranchHeadReporting_Permanent403InProgressStopsRetrying(t *testing.T) {
 	if err := kubeClient.Get(ctx, req.NamespacedName, &updated); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	if updated.Status.Reporting == nil || !strings.Contains(updated.Status.Reporting.Message, "403") {
-		t.Fatalf("expected status.reporting.message to record 403 error, got %+v", updated.Status.Reporting)
+	if updated.Status.CheckRun == nil || !updated.Status.CheckRun.PermanentError || !strings.Contains(updated.Status.CheckRun.Message, "403") {
+		t.Fatalf("expected status.checkRun.permanentError=true with 403 message, got %+v", updated.Status.CheckRun)
 	}
 
 	infoSkipLogs := 0
@@ -1405,8 +1405,8 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 	if err := kubeClient.Get(ctx, req.NamespacedName, &updatedSeed); err != nil {
 		t.Fatalf("failed to get seed run: %v", err)
 	}
-	if updatedSeed.Status.Reporting == nil || !strings.Contains(updatedSeed.Status.Reporting.Message, "403") {
-		t.Fatalf("expected seed status.reporting.message to record 403, got %+v", updatedSeed.Status.Reporting)
+	if updatedSeed.Status.CheckRun == nil || !updatedSeed.Status.CheckRun.PermanentError || !strings.Contains(updatedSeed.Status.CheckRun.Message, "403") {
+		t.Fatalf("expected seed status.checkRun.permanentError=true with 403 message, got %+v", updatedSeed.Status.CheckRun)
 	}
 
 	infoSkipLogs := 0
@@ -1459,9 +1459,169 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 		t.Fatalf("top-up reconcile error: %v", err)
 	}
 
+	var updatedTopUp v1alpha1.Run
+	if err := kubeClient.Get(ctx, topUpReq.NamespacedName, &updatedTopUp); err != nil {
+		t.Fatalf("failed to get top-up run: %v", err)
+	}
+	if updatedTopUp.Status.CheckRun == nil || !updatedTopUp.Status.CheckRun.PermanentError || !strings.Contains(updatedTopUp.Status.CheckRun.Message, "403") {
+		t.Fatalf("expected top-up status.checkRun.permanentError=true with 403 message, got %+v", updatedTopUp.Status.CheckRun)
+	}
+
 	if got := len(ghServer.RequestLog()); got != requestsAfterFirst {
 		t.Fatalf("expected no additional GitHub requests on subsequent terminal/backfill/top-up reconciles, got %d (was %d): %v", got, requestsAfterFirst, ghServer.RequestLog())
 	}
+}
+
+func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+
+	t.Run("message_without_permanent_error_does_not_skip", func(t *testing.T) {
+		scheme := setupScheme(t)
+		ghServer := github.NewFakeGitHubServer()
+		defer ghServer.Close()
+
+		rate := 1.0
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "base-message-only",
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					consumer.LabelTargetRepo: "gke-labs_eval-runner",
+					consumer.LabelBranch:     "main",
+					consumer.LabelHeadSHA:    "msgonlysha1",
+				},
+				Annotations: map[string]string{
+					consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    "https://github.com/gke-labs/eval-runner.git",
+					Commit: "msgonlysha1",
+				},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Tasks: []v1alpha1.TaskStatus{
+					{
+						ID:          "task-1",
+						Phase:       v1alpha1.TaskPhaseCompleted,
+						Samples:     8,
+						Successes:   8,
+						SuccessRate: &rate,
+					},
+				},
+				CheckRun: &v1alpha1.RunCheckRunStatus{
+					PermanentError: false,
+					Message:        "transient diagnostic detail",
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			Scheme:              scheme,
+			SandboxClient:       &sandboxclient.FakeClient{},
+			SandboxNamespace:    "eval-runner-sandbox",
+			ControllerNamespace: "eval-runner",
+			GitHubClient:        ghServer.Client("test-token"),
+			Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+			Now:                 func() time.Time { return now },
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-message-only"}}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("reconcile error: %v", err)
+		}
+		if len(ghServer.CheckRuns()) != 1 {
+			t.Fatalf("expected check run to be posted when Message is set but PermanentError is false, got %d", len(ghServer.CheckRuns()))
+		}
+
+		var updated v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("failed to get updated run: %v", err)
+		}
+		if updated.Status.CheckRun == nil || updated.Status.CheckRun.ID == 0 || updated.Status.CheckRun.PermanentError {
+			t.Fatalf("expected posted checkRun with PermanentError=false, got %+v", updated.Status.CheckRun)
+		}
+	})
+
+	t.Run("permanent_error_without_message_still_skips", func(t *testing.T) {
+		scheme := setupScheme(t)
+		ghServer := github.NewFakeGitHubServer()
+		defer ghServer.Close()
+
+		rate := 1.0
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "base-perm-no-msg",
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					consumer.LabelTargetRepo: "gke-labs_eval-runner",
+					consumer.LabelBranch:     "main",
+					consumer.LabelHeadSHA:    "permnomsg1",
+				},
+				Annotations: map[string]string{
+					consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    "https://github.com/gke-labs/eval-runner.git",
+					Commit: "permnomsg1",
+				},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Tasks: []v1alpha1.TaskStatus{
+					{
+						ID:          "task-1",
+						Phase:       v1alpha1.TaskPhaseCompleted,
+						Samples:     8,
+						Successes:   8,
+						SuccessRate: &rate,
+					},
+				},
+				CheckRun: &v1alpha1.RunCheckRunStatus{
+					PermanentError: true,
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run).
+			WithStatusSubresource(run).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			Scheme:              scheme,
+			SandboxClient:       &sandboxclient.FakeClient{},
+			SandboxNamespace:    "eval-runner-sandbox",
+			ControllerNamespace: "eval-runner",
+			GitHubClient:        ghServer.Client("test-token"),
+			Config:              ClusterConfig{GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"}},
+			Now:                 func() time.Time { return now },
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-perm-no-msg"}}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("reconcile error: %v", err)
+		}
+		if count, err := reconciler.BackfillBranchHeadCheckRuns(t.Context()); err != nil || count != 0 {
+			t.Fatalf("BackfillBranchHeadCheckRuns() = (%d, %v), want (0, nil)", count, err)
+		}
+		if got := len(ghServer.RequestLog()); got != 0 {
+			t.Fatalf("expected 0 GitHub requests when PermanentError=true even with empty Message, got %d: %v", got, ghServer.RequestLog())
+		}
+	})
 }
 
 func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
@@ -1530,8 +1690,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterFirst); err != nil {
 			t.Fatalf("failed to get run after first reconcile: %v", err)
 		}
-		if afterFirst.Status.Reporting != nil && afterFirst.Status.Reporting.Message != "" {
-			t.Fatalf("transient 500 must not persist reporting skip message, got %+v", afterFirst.Status.Reporting)
+		if afterFirst.Status.CheckRun != nil && (afterFirst.Status.CheckRun.PermanentError || afterFirst.Status.CheckRun.Message != "") {
+			t.Fatalf("transient 500 must not persist permanent check-run error, got %+v", afterFirst.Status.CheckRun)
 		}
 		if len(ghServer.CheckRuns()) != 0 {
 			t.Fatalf("expected 0 check runs after 500, got %d", len(ghServer.CheckRuns()))
@@ -1618,11 +1778,11 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "base-transient-ratelimit"}}
 
-		// Attempt 1: 403 secondary rate limit -> not marked skipped.
+		// Attempt 1: 403 secondary rate limit -> not marked permanent error.
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("first reconcile error: %v", err)
 		}
-		// Attempt 2: 429 rate limit -> not marked skipped.
+		// Attempt 2: 429 rate limit -> not marked permanent error.
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("second reconcile error: %v", err)
 		}
@@ -1631,8 +1791,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &mid); err != nil {
 			t.Fatalf("failed to get run after rate limits: %v", err)
 		}
-		if mid.Status.Reporting != nil && mid.Status.Reporting.Message != "" {
-			t.Fatalf("rate limit errors must not persist reporting skip message, got %+v", mid.Status.Reporting)
+		if mid.Status.CheckRun != nil && (mid.Status.CheckRun.PermanentError || mid.Status.CheckRun.Message != "") {
+			t.Fatalf("rate limit errors must not persist permanent check-run error, got %+v", mid.Status.CheckRun)
 		}
 
 		// Attempt 3: succeeds.
@@ -1647,8 +1807,8 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &finalRun); err != nil {
 			t.Fatalf("failed to get final run: %v", err)
 		}
-		if finalRun.Status.Reporting == nil || finalRun.Status.Reporting.CheckRunID == 0 {
-			t.Fatalf("expected non-zero CheckRunID after recovery, got %+v", finalRun.Status.Reporting)
+		if finalRun.Status.CheckRun == nil || finalRun.Status.CheckRun.ID == 0 {
+			t.Fatalf("expected non-zero checkRun.id after recovery, got %+v", finalRun.Status.CheckRun)
 		}
 	})
 }
