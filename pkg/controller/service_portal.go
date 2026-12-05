@@ -73,6 +73,13 @@ const (
 var gcpAccessTokenHosts = []string{
 	gcpAccessTokenHost,
 	"*.gke.goog",
+	"*.us-central1.gke.goog",
+	"*.us-east1.gke.goog",
+	"*.us-east4.gke.goog",
+	"*.us-west1.gke.goog",
+	"*.europe-west1.gke.goog",
+	"*.europe-west4.gke.goog",
+	"*.asia-east1.gke.goog",
 	"*.pkg.dev",
 }
 
@@ -581,12 +588,28 @@ func buildServicePortalEgressPolicy(
 
 	var gcpCredentialRule *portalsv1.EgressRule
 	if hasGCPAccessToken {
-		for _, gcpHost := range gcpAccessTokenHosts {
-			httpsHosts = filterOutHostname(httpsHosts, gcpHost)
+		gcpHosts := append([]string(nil), gcpAccessTokenHosts...)
+		seenGCPHosts := make(map[string]struct{}, len(gcpHosts))
+		for _, gcpHost := range gcpHosts {
+			seenGCPHosts[gcpHost] = struct{}{}
 		}
+		var remainingHTTPSHosts []string
+		for _, host := range httpsHosts {
+			normalizedHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+			if _, exists := seenGCPHosts[normalizedHost]; exists {
+				continue
+			}
+			if isGKELocationWildcardHost(normalizedHost) {
+				seenGCPHosts[normalizedHost] = struct{}{}
+				gcpHosts = append(gcpHosts, normalizedHost)
+				continue
+			}
+			remainingHTTPSHosts = append(remainingHTTPSHosts, host)
+		}
+		httpsHosts = remainingHTTPSHosts
 		gcpCredentialRule = &portalsv1.EgressRule{
 			Https: &portalsv1.HttpsRule{
-				Hostnames: append([]string(nil), gcpAccessTokenHosts...),
+				Hostnames: gcpHosts,
 				Effects: &portalsv1.HttpRuleEffects{
 					ReplaceHeaders: []*portalsv1.CredentialHeader{
 						{
@@ -712,6 +735,15 @@ func buildServicePortalEgressPolicy(
 	return &portalsv1.EgressPolicy{
 		Rules: rules,
 	}
+}
+
+func isGKELocationWildcardHost(normalizedHost string) bool {
+	location, ok := strings.CutPrefix(normalizedHost, "*.")
+	if !ok {
+		return false
+	}
+	location, ok = strings.CutSuffix(location, ".gke.goog")
+	return ok && location != "" && !strings.ContainsAny(location, ".*")
 }
 
 func filterOutHostname(hosts []string, target string) []string {
