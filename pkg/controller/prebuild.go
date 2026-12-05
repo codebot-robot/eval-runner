@@ -941,11 +941,12 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		return failPrebuild(fmt.Sprintf("async prebuild %q execution %q not found in sandbox", prebuildStatus.Name, prebuildStatus.ExecutionID), sandboxPointer)
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
-			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			outputTail := extractFailureOutputTail(pollStatus.Stderr, pollStatus.Stdout, r.maxStderrLines(), discovery.MaxStderrTailBytes)
 			failureMessage := fmt.Sprintf("prebuild %q exited with code %d", prebuildStatus.Name, pollStatus.ExitCode)
-			if stderrTail != "" {
-				failureMessage = fmt.Sprintf("%s: %s", failureMessage, stderrTail)
+			if outputTail != "" {
+				failureMessage = fmt.Sprintf("%s: %s", failureMessage, outputTail)
 			}
+			logger.Info("Prebuild command failed", "exitCode", pollStatus.ExitCode, "output", outputTail)
 			return failPrebuild(failureMessage, sandboxPointer)
 		}
 

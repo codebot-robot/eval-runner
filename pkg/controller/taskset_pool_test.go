@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -36,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
@@ -4174,5 +4176,345 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 	reconciledRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
 	if len(reconciledRun2.Status.TaskSetPools) != 1 || reconciledRun2.Status.TaskSetPools[0].Sandboxes[0].GKECluster != clusterResourceName {
 		t.Fatalf("expected run2 to lease released GKE cluster, got %+v", reconciledRun2.Status.TaskSetPools)
+	}
+}
+
+func TestExtractFailureOutputTail(t *testing.T) {
+	tests := []struct {
+		name     string
+		stderr   string
+		stdout   string
+		maxLines int
+		maxBytes int
+		want     string
+	}{
+		{
+			name:     "prefers stderr when both are present",
+			stderr:   "stderr error\n",
+			stdout:   "stdout details\n",
+			maxLines: 10,
+			maxBytes: 1024,
+			want:     "stderr error",
+		},
+		{
+			name:     "falls back to stdout when stderr is empty",
+			stderr:   "",
+			stdout:   "stdout error\n",
+			maxLines: 10,
+			maxBytes: 1024,
+			want:     "stdout error",
+		},
+		{
+			name:     "falls back to stdout when stderr is whitespace only",
+			stderr:   "   \n\t ",
+			stdout:   "line1\nline2\nline3\n",
+			maxLines: 2,
+			maxBytes: 1024,
+			want:     "line2\nline3",
+		},
+		{
+			name:     "applies byte bound to stdout fallback",
+			stderr:   "",
+			stdout:   "first-long-line\nsecond-line\nlast\n",
+			maxLines: 10,
+			maxBytes: 16,
+			want:     "last",
+		},
+		{
+			name:     "returns empty when both streams are empty",
+			stderr:   " \n ",
+			stdout:   " \t ",
+			maxLines: 10,
+			maxBytes: 1024,
+			want:     "",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := extractFailureOutputTail(testCase.stderr, testCase.stdout, testCase.maxLines, testCase.maxBytes)
+			if got != testCase.want {
+				t.Errorf("extractFailureOutputTail() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "stdout-setup",
+				Image:        "suite-runner:v1",
+				Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				SetupCommand: []string{"./setup.sh"},
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "task-a",
+				Spec:      "eval.py@a",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run-a.sh"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "stdout-setup",
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-setup-stdout-fallback", Namespace: "eval-runner", UID: "uid-setup-stdout"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	var stdoutLines []string
+	for i := 1; i <= discovery.MaxStderrLines+4; i++ {
+		stdoutLines = append(stdoutLines, fmt.Sprintf("setup-stdout-line-%02d", i))
+	}
+	stdoutLines = append(stdoutLines, "bootstrap failed on stdout")
+	fullStdout := strings.Join(stdoutLines, "\n") + "\n"
+
+	podClient := &sandboxclient.FakeClient{
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{
+				State:    sandboxclient.AsyncTaskCompleted,
+				ExitCode: 1,
+				Stdout:   fullStdout,
+				Stderr:   "",
+			}, nil
+		},
+	}
+
+	var logMu sync.Mutex
+	var logLines []string
+	captureLogger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+	ctx := log.IntoContext(t.Context(), captureLogger)
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:                  kubeClient,
+		Scheme:                  scheme,
+		InstanceID:              "controller-1",
+		SandboxNamespace:        "eval-runner-sandbox",
+		SandboxClient:           podClient,
+		ArtifactSink:            artifacts.NewInMemorySink(),
+		MaxTaskSetSetupFailures: 1,
+		Now:                     func() time.Time { return now },
+		Config:                  ClusterConfig{MaxParallelTasks: 1},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	createdPods := map[string]bool{}
+	for turn := 1; turn <= 10; turn++ {
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("turn %d reconcile: %v", turn, err)
+		}
+		for i, sandbox := range listTaskSetSandboxes(t, kubeClient) {
+			if !createdPods[sandbox.Name] {
+				createdPods[sandbox.Name] = true
+				createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-uid-%d-%d", turn, i), "node-1", fmt.Sprintf("10.0.10.%d", len(createdPods)))
+			}
+		}
+		var updated v1alpha1.Run
+		if err := kubeClient.Get(ctx, req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if updated.Status.Phase == v1alpha1.RunPhaseFailed {
+			break
+		}
+	}
+
+	var finalRun v1alpha1.Run
+	if err := kubeClient.Get(ctx, req.NamespacedName, &finalRun); err != nil {
+		t.Fatalf("get final run: %v", err)
+	}
+	if finalRun.Status.Phase != v1alpha1.RunPhaseFailed {
+		t.Fatalf("Run phase = %s, want Failed", finalRun.Status.Phase)
+	}
+	if len(finalRun.Status.TaskSetPools) != 1 {
+		t.Fatalf("expected 1 TaskSetPoolStatus, got %+v", finalRun.Status.TaskSetPools)
+	}
+	poolMessage := finalRun.Status.TaskSetPools[0].LastSetupFailureMessage
+	if !strings.Contains(poolMessage, "bootstrap failed on stdout") {
+		t.Errorf("LastSetupFailureMessage = %q, want stdout fallback tail", poolMessage)
+	}
+	if strings.Contains(poolMessage, "setup-stdout-line-01") {
+		t.Errorf("LastSetupFailureMessage = %q, expected early stdout line to be truncated", poolMessage)
+	}
+	taskMessage := finalRun.Status.Tasks[0].Message
+	if !strings.Contains(taskMessage, "bootstrap failed on stdout") {
+		t.Errorf("task message = %q, want stdout fallback tail", taskMessage)
+	}
+
+	foundSetupLog := false
+	for _, line := range logLines {
+		if strings.Contains(line, "Warm taskSet sandbox setupCommand failed") && strings.Contains(line, "bootstrap failed on stdout") {
+			foundSetupLog = true
+			if strings.Contains(line, "setup-stdout-line-01") {
+				t.Errorf("setup failure log line = %q, expected bounded tail", line)
+			}
+			break
+		}
+	}
+	if !foundSetupLog {
+		t.Errorf("expected controller log line for setupCommand failure with stdout tail; got logs: %v", logLines)
+	}
+}
+
+func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "stdout-reset",
+				Image:        "suite-runner:v1",
+				Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				SetupCommand: []string{"./setup.sh"},
+				ResetCommand: []string{"./reset.sh"},
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{
+				ID:        "task-1",
+				Spec:      "eval.py@1",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "task-1"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "stdout-reset",
+			},
+			{
+				ID:        "task-2",
+				Spec:      "eval.py@2",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "task-2"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				TaskSet:   "stdout-reset",
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-reset-stdout-fallback", Namespace: "eval-runner", UID: "uid-reset-stdout"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	var stdoutLines []string
+	for i := 1; i <= discovery.MaxStderrLines+4; i++ {
+		stdoutLines = append(stdoutLines, fmt.Sprintf("reset-stdout-line-%02d", i))
+	}
+	stdoutLines = append(stdoutLines, "reset failed on stdout")
+	fullResetStdout := strings.Join(stdoutLines, "\n") + "\n"
+
+	factory := &perPodSandboxClientFactory{
+		onNew: func(podIP string) *sandboxclient.FakeClient {
+			clientInstance := &sandboxclient.FakeClient{}
+			clientInstance.ReadFileFn = func(ctx context.Context, filePath string) ([]byte, error) {
+				if filePath == "/out/results.json" {
+					return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+				}
+				return nil, fmt.Errorf("not found: %s", filePath)
+			}
+			clientInstance.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+				switch {
+				case slices.Equal(cfg.Command, []string{"./reset.sh"}) && podIP == "10.0.11.1":
+					clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
+						State:    sandboxclient.AsyncTaskCompleted,
+						ExitCode: 1,
+						Stdout:   fullResetStdout,
+						Stderr:   "",
+					})
+				default:
+					clientInstance.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
+						State:    sandboxclient.AsyncTaskCompleted,
+						ExitCode: 0,
+					})
+				}
+				return nil
+			}
+			return clientInstance
+		},
+	}
+
+	var logMu sync.Mutex
+	var logLines []string
+	captureLogger := funcr.New(func(prefix, args string) {
+		logMu.Lock()
+		logLines = append(logLines, prefix+" "+args)
+		logMu.Unlock()
+	}, funcr.Options{})
+	ctx := log.IntoContext(t.Context(), captureLogger)
+
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		ClientFactory:    factory,
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config:           ClusterConfig{MaxParallelTasks: 1},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	seenSandboxes := map[string]bool{}
+	nextIP := 1
+	for turn := 1; turn <= 20; turn++ {
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatalf("turn %d reconcile: %v", turn, err)
+		}
+		for _, sandbox := range listTaskSetSandboxes(t, kubeClient) {
+			if !seenSandboxes[sandbox.Name] {
+				seenSandboxes[sandbox.Name] = true
+				podIP := fmt.Sprintf("10.0.11.%d", nextIP)
+				nextIP++
+				createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-uid-reset-%d", nextIP), "node-1", podIP)
+			}
+		}
+		var updated v1alpha1.Run
+		if err := kubeClient.Get(ctx, req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if updated.Status.Phase == v1alpha1.RunPhaseCompleted || updated.Status.Phase == v1alpha1.RunPhaseFailed {
+			break
+		}
+	}
+
+	var finalRun v1alpha1.Run
+	if err := kubeClient.Get(ctx, req.NamespacedName, &finalRun); err != nil {
+		t.Fatalf("get final run: %v", err)
+	}
+	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+	}
+	if len(seenSandboxes) != 2 {
+		t.Errorf("expected 2 warm sandboxes (original + replacement), got %d", len(seenSandboxes))
+	}
+
+	foundResetLog := false
+	for _, line := range logLines {
+		if strings.Contains(line, "Warm taskSet sandbox resetCommand failed; tearing down for replacement") && strings.Contains(line, "reset failed on stdout") {
+			foundResetLog = true
+			if strings.Contains(line, "reset-stdout-line-01") {
+				t.Errorf("reset failure log line = %q, expected bounded tail", line)
+			}
+			break
+		}
+	}
+	if !foundResetLog {
+		t.Errorf("expected controller log line for resetCommand failure with stdout tail; got logs: %v", logLines)
 	}
 }

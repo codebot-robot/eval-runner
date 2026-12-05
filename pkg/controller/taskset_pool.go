@@ -1525,12 +1525,12 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 		outcome.result.pollingAsync = true
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
-			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			outputTail := extractFailureOutputTail(pollStatus.Stderr, pollStatus.Stdout, r.maxStderrLines(), discovery.MaxStderrTailBytes)
 			failureMessage := fmt.Sprintf("taskSet %q setupCommand exited with code %d", taskSet.Name, pollStatus.ExitCode)
-			if stderrTail != "" {
-				failureMessage = fmt.Sprintf("%s: %s", failureMessage, stderrTail)
+			if outputTail != "" {
+				failureMessage = fmt.Sprintf("%s: %s", failureMessage, outputTail)
 			}
-			logger.Info("Warm taskSet sandbox setupCommand failed", "exitCode", pollStatus.ExitCode)
+			logger.Info("Warm taskSet sandbox setupCommand failed", "exitCode", pollStatus.ExitCode, "output", outputTail)
 			return failSetup(kubernetesSandbox, failureMessage)
 		}
 		logger.Info("Warm taskSet sandbox setupCommand completed successfully")
@@ -1913,8 +1913,8 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 		outcome.result.pollingAsync = true
 	case sandboxclient.AsyncTaskCompleted:
 		if pollStatus.ExitCode != 0 {
-			stderrTail := extractStderrTail(pollStatus.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
-			logger.Info("Warm taskSet sandbox resetCommand failed; tearing down for replacement", "exitCode", pollStatus.ExitCode, "stderr", stderrTail)
+			outputTail := extractFailureOutputTail(pollStatus.Stderr, pollStatus.Stdout, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			logger.Info("Warm taskSet sandbox resetCommand failed; tearing down for replacement", "exitCode", pollStatus.ExitCode, "output", outputTail)
 			return teardown()
 		}
 		logger.Info("Warm taskSet sandbox resetCommand completed successfully")
