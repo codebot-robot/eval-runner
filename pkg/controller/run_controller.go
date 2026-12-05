@@ -4162,7 +4162,23 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 	defer bindCancel()
 
 	isRefresh := observation.servicePortalBound && observation.servicePortalTokenRefreshNeeded
-	policy, secrets, modelCredential, prepareError := r.prepareServicePortalBinding(bindContext, run, manifest, task.ID, servicePortalOptions)
+	manifestTask := findManifestTask(manifest, task.ID)
+	var requiredResources []v1alpha1.ManifestResource
+	if manifestTask != nil {
+		requiredResources = manifestTask.Resources
+	}
+	policy, secrets, modelCredential, prepareError := r.prepareServicePortalBinding(
+		bindContext,
+		run,
+		fmt.Sprintf("task %q", task.ID),
+		servicePortalOptions,
+		requiredResources,
+		&leasedSandboxResources{
+			gcpProject:         task.GCPProject,
+			gkeCluster:         task.GKECluster,
+			gkeClusterEndpoint: task.GKEClusterEndpoint,
+		},
+	)
 	if prepareError != nil {
 		if isRefresh {
 			logger.Error(prepareError, "Failed to refresh service portal binding; will retry", "task", task.ID, "podUID", observation.pod.UID)
@@ -4196,7 +4212,7 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 	decision := decideRunningTask(task, observation, now, gracePeriod, maxMessageBytes)
 	if !decision.cleansUpSandbox() {
 		decision.servicePortalBoundPodUID = string(observation.pod.UID)
-		if taskRequiresServicePortalOAuthToken(findManifestTask(manifest, task.ID)) {
+		if taskRequiresServicePortalOAuthToken(manifestTask) {
 			boundAt := metav1.NewTime(r.now())
 			decision.servicePortalTokenBoundAt = &boundAt
 		}

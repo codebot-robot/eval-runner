@@ -84,7 +84,7 @@ func TestBuildServicePortalEgressPolicy(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			policy := BuildServicePortalEgressPolicy(tc.options)
+			policy := buildServicePortalEgressPolicy(tc.options, nil, nil, nil)
 			if err := policy.Validate(); err != nil {
 				t.Fatalf("policy failed validation: %v", err)
 			}
@@ -116,7 +116,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			AllowedHosts:                []string{"github.com", "*.googleapis.com"},
 			GoproxyServicePortalEnabled: true,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 					AllowedHosts:                testCase.allowedHosts,
 					GoproxyServicePortalEnabled: true,
 				}
-				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 				if err := policy.Validate(); err != nil {
 					t.Fatalf("policy failed validation: %v", err)
 				}
@@ -188,7 +188,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			GoproxyServicePortalEnabled: true,
 			ServicePortalsNamespace:     "custom-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -208,7 +208,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			AllowedHosts:                []string{"github.com", "proxy.golang.org"},
 			GoproxyServicePortalEnabled: false,
 		}
-		policyWithHost := BuildServicePortalEgressPolicyWithCredentials(optionsWithHost, nil, false)
+		policyWithHost := buildServicePortalEgressPolicy(optionsWithHost, nil, nil, nil)
 		if err := policyWithHost.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -224,7 +224,7 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			AllowedHosts:                []string{"github.com"},
 			GoproxyServicePortalEnabled: false,
 		}
-		policyWithoutHost := BuildServicePortalEgressPolicyWithCredentials(optionsWithoutHost, nil, false)
+		policyWithoutHost := buildServicePortalEgressPolicy(optionsWithoutHost, nil, nil, nil)
 		if err := policyWithoutHost.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -244,7 +244,9 @@ func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
 			GoproxyServicePortalEnabled: true,
 			ServicePortalsNamespace:     "eval-runner-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, &credential, true)
+		policy := buildServicePortalEgressPolicy(options, nil, &credential, &leasedSandboxResources{
+			gcpProject: "eval-proj-1",
+		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -342,6 +344,11 @@ func TestServicePortalOptions_RegistryServicePortalHost(t *testing.T) {
 func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 	const repoAKey = "gke-labs_repo-a"
 	const repoBKey = "gke-labs_repo-b"
+	repoARun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{consumer.LabelTargetRepo: repoAKey},
+		},
+	}
 	repoAHost := registryportal.ServiceHost(repoAKey, DefaultServicePortalsNamespace)
 	repoBHost := registryportal.ServiceHost(repoBKey, DefaultServicePortalsNamespace)
 	repoABackend := registryportal.BackendURL(repoAKey, DefaultServicePortalsNamespace)
@@ -353,9 +360,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			RegistryServicePortalEnabled: true,
 			OCICacheServicePortalEnabled: true,
 		}
-		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			RegistryRepoKey: repoAKey,
-		})
+		policy := buildServicePortalEgressPolicy(options, repoARun, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -413,9 +418,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 					AllowedHosts:                 testCase.allowedHosts,
 					RegistryServicePortalEnabled: true,
 				}
-				policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-					RegistryRepoKey: repoAKey,
-				})
+				policy := buildServicePortalEgressPolicy(options, repoARun, nil, nil)
 				if err := policy.Validate(); err != nil {
 					t.Fatalf("policy failed validation: %v", err)
 				}
@@ -433,9 +436,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			RegistryServicePortalEnabled: true,
 			ServicePortalsNamespace:      "custom-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			RegistryRepoKey: repoAKey,
-		})
+		policy := buildServicePortalEgressPolicy(options, repoARun, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -460,9 +461,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
 			RegistryServicePortalEnabled: false,
 		}
-		disabledPolicy := BuildServicePortalEgressPolicyForBindings(disabledOptions, ServicePortalEgressBindings{
-			RegistryRepoKey: repoAKey,
-		})
+		disabledPolicy := buildServicePortalEgressPolicy(disabledOptions, repoARun, nil, nil)
 		if err := disabledPolicy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -475,7 +474,7 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
 			RegistryServicePortalEnabled: true,
 		}
-		unboundPolicy := BuildServicePortalEgressPolicyForBindings(enabledWithoutBinding, ServicePortalEgressBindings{})
+		unboundPolicy := buildServicePortalEgressPolicy(enabledWithoutBinding, nil, nil, nil)
 		if err := unboundPolicy.Validate(); err != nil {
 			t.Fatalf("unbound policy failed validation: %v", err)
 		}
@@ -496,10 +495,8 @@ func TestBuildServicePortalEgressPolicy_RegistryServicePortal(t *testing.T) {
 			RegistryServicePortalEnabled: true,
 			ServicePortalsNamespace:      "eval-runner-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			ModelCredential:       &credential,
-			IncludeGCPAccessToken: true,
-			RegistryRepoKey:       repoAKey,
+		policy := buildServicePortalEgressPolicy(options, repoARun, &credential, &leasedSandboxResources{
+			gcpProject: "eval-proj-1",
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
@@ -584,7 +581,7 @@ func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
 			AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
 			HTTPCacheServicePortalEnabled: false,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -622,7 +619,7 @@ func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
 			AllowedHTTPHosts:              DefaultServicePortalAllowedHTTPHosts,
 			HTTPCacheServicePortalEnabled: true,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -698,7 +695,7 @@ func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
 					AllowedHTTPHosts:              testCase.allowedHTTPHosts,
 					HTTPCacheServicePortalEnabled: true,
 				}
-				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 				if err := policy.Validate(); err != nil {
 					t.Fatalf("policy failed validation: %v", err)
 				}
@@ -728,7 +725,7 @@ func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
 			HTTPCacheServicePortalEnabled: true,
 			ServicePortalsNamespace:       "custom-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -771,7 +768,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 			AllowedHosts:                 []string{"github.com", "ghcr.io"},
 			OCICacheServicePortalEnabled: false,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -796,7 +793,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 			AllowedHTTPHosts:             DefaultServicePortalAllowedHTTPHosts,
 			OCICacheServicePortalEnabled: true,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -851,7 +848,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 					AllowedHosts:                 testCase.allowedHosts,
 					OCICacheServicePortalEnabled: true,
 				}
-				policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+				policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 				if err := policy.Validate(); err != nil {
 					t.Fatalf("policy failed validation: %v", err)
 				}
@@ -872,7 +869,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 			OCICacheServicePortalEnabled: true,
 			ServicePortalsNamespace:      "custom-service-portals",
 		}
-		policy := BuildServicePortalEgressPolicyWithCredentials(options, nil, false)
+		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed validation: %v", err)
 		}
@@ -890,6 +887,11 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *testing.T) {
 	const customNamespace = "custom-service-portals"
 	const repoKey = "gke-labs_eval-runner"
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{consumer.LabelTargetRepo: repoKey},
+		},
+	}
 	registryHost := registryportal.ServiceHost(repoKey, customNamespace)
 
 	credential, ok, err := ModelCredentialForModel("google/gemini-2.5-flash", "")
@@ -917,10 +919,8 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 		ServicePortalsNamespace:       customNamespace,
 	}
 
-	policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-		ModelCredential:       &credential,
-		IncludeGCPAccessToken: true,
-		RegistryRepoKey:       repoKey,
+	policy := buildServicePortalEgressPolicy(options, run, &credential, &leasedSandboxResources{
+		gcpProject: "eval-proj-1",
 	})
 	if err := policy.Validate(); err != nil {
 		t.Fatalf("policy failed validation: %v", err)
@@ -1033,8 +1033,8 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 				"*.PKG.DEV.",
 			},
 		}
-		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			IncludeGCPAccessToken: true,
+		policy := buildServicePortalEgressPolicy(options, nil, nil, &leasedSandboxResources{
+			gcpProject: "eval-proj-1",
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy.Validate() failed: %v", err)
@@ -1067,10 +1067,9 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 			AllowedHosts:                 []string{"github.com", "*.googleapis.com", "*.gke.goog", "*.pkg.dev", "gke-seeded-1.gke.goog"},
 			OCICacheServicePortalEnabled: true,
 		}
-		policy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			ModelCredential:       &credential,
-			IncludeGCPAccessToken: true,
-			GKEClusterEndpointURL: "https://gke-seeded-1.gke.goog",
+		policy := buildServicePortalEgressPolicy(options, nil, &credential, &leasedSandboxResources{
+			gcpProject:         "eval-proj-1",
+			gkeClusterEndpoint: "https://gke-seeded-1.gke.goog",
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy.Validate() failed: %v", err)
@@ -1115,9 +1114,7 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		}
 
 		// Non-gcp-project sandboxes continue routing *.pkg.dev through ocicache-service-portal.
-		nonGCPPolicy := BuildServicePortalEgressPolicyForBindings(options, ServicePortalEgressBindings{
-			IncludeGCPAccessToken: false,
-		})
+		nonGCPPolicy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := nonGCPPolicy.Validate(); err != nil {
 			t.Fatalf("non-GCP policy.Validate() failed: %v", err)
 		}
@@ -1228,7 +1225,7 @@ func TestModelCredentialForModel(t *testing.T) {
 	}
 }
 
-func TestBuildServicePortalEgressPolicyWithCredential(t *testing.T) {
+func TestBuildServicePortalEgressPolicy_ModelCredential(t *testing.T) {
 	realKey := "super-secret-model-api-key"
 	resolveSecret := func(name string) ([]byte, error) {
 		if name == "gemini-api-key" || name == "openai-api-key" {
@@ -1246,7 +1243,7 @@ func TestBuildServicePortalEgressPolicyWithCredential(t *testing.T) {
 			AllowedHosts:     append([]string{"generativelanguage.googleapis.com"}, DefaultServicePortalAllowedHosts...),
 			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
 		}
-		policy := BuildServicePortalEgressPolicyWithCredential(options, &credential)
+		policy := buildServicePortalEgressPolicy(options, nil, &credential, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed upstream validation (tie check): %v", err)
 		}
@@ -1292,9 +1289,9 @@ func TestBuildServicePortalEgressPolicyWithCredential(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
 		}
-		policy := BuildServicePortalEgressPolicyWithCredential(ServicePortalOptions{
+		policy := buildServicePortalEgressPolicy(ServicePortalOptions{
 			AllowedHosts: DefaultServicePortalAllowedHosts,
-		}, &credential)
+		}, nil, &credential, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed upstream validation: %v", err)
 		}
@@ -1319,7 +1316,7 @@ func TestBuildServicePortalEgressPolicyWithCredential(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHTTPHosts: []string{"model-standin.eval-runner-sandbox.svc.cluster.local", "other-standin.eval-runner-sandbox.svc.cluster.local"},
 		}
-		policy := BuildServicePortalEgressPolicyWithCredential(options, &credential)
+		policy := buildServicePortalEgressPolicy(options, nil, &credential, nil)
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy failed upstream validation: %v", err)
 		}
@@ -1378,10 +1375,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "run-1", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{ID: "docs/comprehension", Spec: "evals/docs.py"}},
-		}
-		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, manifest, "docs/comprehension", options)
+		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1401,17 +1395,8 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "run-2", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{
-					ID: "terminal-bench/task",
-					Resources: []v1alpha1.ManifestResource{
-						{Type: v1alpha1.ResourceTypeSandbox},
-					},
-				},
-			},
-		}
-		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, manifest, "terminal-bench/task", options)
+		sandboxResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, `task "terminal-bench/task"`, options, sandboxResources, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1444,24 +1429,19 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-gcp-model", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
-			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "kube-agents/kind-cluster", GCPProject: "pool-proj-1"},
-				},
-			},
 		}
-		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{
-					ID: "kube-agents/kind-cluster",
-					Resources: []v1alpha1.ManifestResource{
-						{Type: v1alpha1.ResourceTypeSandbox},
-						{Type: v1alpha1.ResourceTypeGCPProject},
-					},
-				},
-			},
+		gcpResources := []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeGCPProject},
 		}
-		policy, secrets, credential, err := gcpReconciler.prepareServicePortalBinding(t.Context(), run, manifest, "kube-agents/kind-cluster", options)
+		policy, secrets, credential, err := gcpReconciler.prepareServicePortalBinding(
+			t.Context(),
+			run,
+			`task "kube-agents/kind-cluster"`,
+			options,
+			gcpResources,
+			&leasedSandboxResources{gcpProject: "pool-proj-1"},
+		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1519,24 +1499,19 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-gcp-empty-project", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
-			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "kube-agents/kind-cluster", GCPProject: ""},
-				},
-			},
 		}
-		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{
-					ID: "kube-agents/kind-cluster",
-					Resources: []v1alpha1.ManifestResource{
-						{Type: v1alpha1.ResourceTypeSandbox},
-						{Type: v1alpha1.ResourceTypeGCPProject},
-					},
-				},
-			},
+		gcpResources := []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeGCPProject},
 		}
-		policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(t.Context(), run, manifest, "kube-agents/kind-cluster", options)
+		policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(
+			t.Context(),
+			run,
+			`task "kube-agents/kind-cluster"`,
+			options,
+			gcpResources,
+			nil,
+		)
 		if err == nil {
 			t.Fatal("expected error when task GCPProject is empty")
 		}
@@ -1563,24 +1538,19 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-gcp-impersonation-fail", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
-			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "kube-agents/kind-cluster", GCPProject: "pool-proj-1"},
-				},
-			},
 		}
-		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{
-					ID: "kube-agents/kind-cluster",
-					Resources: []v1alpha1.ManifestResource{
-						{Type: v1alpha1.ResourceTypeSandbox},
-						{Type: v1alpha1.ResourceTypeGCPProject},
-					},
-				},
-			},
+		gcpResources := []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeGCPProject},
 		}
-		policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(t.Context(), run, manifest, "kube-agents/kind-cluster", options)
+		policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(
+			t.Context(),
+			run,
+			`task "kube-agents/kind-cluster"`,
+			options,
+			gcpResources,
+			&leasedSandboxResources{gcpProject: "pool-proj-1"},
+		)
 		if err == nil {
 			t.Fatal("expected error when impersonation fails")
 		}
@@ -1600,7 +1570,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "run-3", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 		}
-		_, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		_, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1620,7 +1590,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "run-4", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		policy, secrets, credential, err := emptyReconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		policy, secrets, credential, err := emptyReconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1653,7 +1623,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: "run-5", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		_, _, _, err := badReconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		_, _, _, err := badReconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err == nil {
 			t.Fatalf("expected error for invalid header characters")
 		}
@@ -1691,7 +1661,7 @@ func TestBuildServicePortalEgressPolicy_ModelCacheBackendURL(t *testing.T) {
 	if err := options.Validate(); err != nil {
 		t.Fatalf("Validate failed: %v", err)
 	}
-	policy := BuildServicePortalEgressPolicyWithCredential(options, &credential)
+	policy := buildServicePortalEgressPolicy(options, nil, &credential, nil)
 	if err := policy.Validate(); err != nil {
 		t.Fatalf("policy.Validate failed: %v", err)
 	}
@@ -1750,7 +1720,7 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 			ObjectMeta: metav1.ObjectMeta{Name: "run-cache-1", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		policy, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1792,7 +1762,7 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 			ObjectMeta: metav1.ObjectMeta{Name: "run-replay-only", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "openai/gpt-4o"},
 		}
-		_, secrets, credential, err := emptyReconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		_, secrets, credential, err := emptyReconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -1810,7 +1780,7 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 			ObjectMeta: metav1.ObjectMeta{Name: "run-direct-1", Namespace: "eval-runner"},
 			Spec:       v1alpha1.RunSpec{Model: "google/gemini-2.5-flash"},
 		}
-		_, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, nil, "docs/comprehension", options)
+		_, secrets, credential, err := reconciler.prepareServicePortalBinding(t.Context(), run, `task "docs/comprehension"`, options, nil, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
