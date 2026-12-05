@@ -754,6 +754,16 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 		"registry.k8s.io",
 		"gcr.io",
 		"quay.io",
+		"*.pkg.dev",
+	}
+	expectedMatchedHTTPSHostnames := []string{
+		"ghcr.io",
+		"registry-1.docker.io",
+		"registry.k8s.io",
+		"gcr.io",
+		"quay.io",
+		"us-central1-docker.pkg.dev",
+		"us-docker.pkg.dev",
 	}
 
 	t.Run("disabled produces no extra ocicache rules", func(t *testing.T) {
@@ -775,6 +785,9 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 		if matched := policy.Match(portalsv1.ProtocolHTTPS, "registry.k8s.io", 443); matched != nil {
 			t.Fatalf("expected registry.k8s.io not to match when disabled and absent from AllowedHosts, got %v", matched)
 		}
+		if matched := policy.Match(portalsv1.ProtocolHTTPS, "us-central1-docker.pkg.dev", 443); matched != nil {
+			t.Fatalf("expected us-central1-docker.pkg.dev not to match when disabled and absent from AllowedHosts, got %v", matched)
+		}
 	})
 
 	t.Run("enabled routes OCI registry HTTPS hostnames to ocicache backend", func(t *testing.T) {
@@ -790,7 +803,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 
 		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
 
-		for _, hostname := range expectedHTTPSHostnames {
+		for _, hostname := range expectedMatchedHTTPSHostnames {
 			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
 			if matched == nil || matched.GetHttps() == nil {
 				t.Fatalf("expected HTTPS rule matching %s, got %v", hostname, matched)
@@ -801,6 +814,10 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 			if matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, hostname, 80); matchedHTTP != nil {
 				t.Fatalf("expected plain HTTP %s:80 not to match, got %v", hostname, matchedHTTP)
 			}
+		}
+
+		if matchedApex := policy.Match(portalsv1.ProtocolHTTPS, "pkg.dev", 443); matchedApex != nil {
+			t.Fatalf("expected apex pkg.dev not to match *.pkg.dev rule, got %v", matchedApex)
 		}
 
 		githubRule := policy.Match(portalsv1.ProtocolHTTPS, "github.com", 443)
@@ -816,7 +833,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 		}{
 			{
 				name:         "uppercase with trailing dots",
-				allowedHosts: []string{"github.com", "GHCR.IO.", "REGISTRY-1.DOCKER.IO.", "quay.io"},
+				allowedHosts: []string{"github.com", "GHCR.IO.", "REGISTRY-1.DOCKER.IO.", "quay.io", "*.PKG.DEV."},
 			},
 			{
 				name:         "only OCI hostnames in AllowedHosts",
@@ -839,7 +856,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 					t.Fatalf("policy failed validation: %v", err)
 				}
 				assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, expectedHTTPSHostnames)
-				for _, hostname := range expectedHTTPSHostnames {
+				for _, hostname := range expectedMatchedHTTPSHostnames {
 					matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
 					if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != defaultOCICacheBackendURL {
 						t.Fatalf("HTTPS %s: expected BackendUrl %q, got %v", hostname, defaultOCICacheBackendURL, matched)
@@ -851,7 +868,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 
 	t.Run("enabled respects custom ServicePortalsNamespace", func(t *testing.T) {
 		options := ServicePortalOptions{
-			AllowedHosts:                 []string{"github.com", "ghcr.io"},
+			AllowedHosts:                 []string{"github.com", "ghcr.io", "*.pkg.dev"},
 			OCICacheServicePortalEnabled: true,
 			ServicePortalsNamespace:      "custom-service-portals",
 		}
@@ -861,7 +878,7 @@ func TestBuildServicePortalEgressPolicy_OCICacheServicePortal(t *testing.T) {
 		}
 
 		wantBackendURL := "http://ocicache-service-portal.custom-service-portals.svc:8080"
-		for _, hostname := range expectedHTTPSHostnames {
+		for _, hostname := range expectedMatchedHTTPSHostnames {
 			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
 			if matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != wantBackendURL {
 				t.Fatalf("HTTPS %s: expected BackendUrl %q, got %v", hostname, wantBackendURL, matched)
@@ -888,6 +905,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 				"dl.k8s.io",
 				"ghcr.io",
 				"registry.k8s.io",
+				"*.pkg.dev",
 			},
 			DefaultServicePortalAllowedHosts...,
 		),
@@ -925,6 +943,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 		"registry.k8s.io",
 		"gcr.io",
 		"quay.io",
+		"*.pkg.dev",
 	}
 	allCachedHTTPHostnames := []string{
 		"deb.debian.org",
@@ -956,7 +975,7 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 			t.Errorf("HTTP %s BackendUrl = %q, want %q", hostname, got, wantHTTPCacheBackend)
 		}
 	}
-	for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io"} {
+	for _, hostname := range []string{"ghcr.io", "registry-1.docker.io", "registry.k8s.io", "gcr.io", "quay.io", "us-central1-docker.pkg.dev"} {
 		if got := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443).GetHttps().GetEffects().GetBackendUrl(); got != wantOCICacheBackend {
 			t.Errorf("HTTPS %s BackendUrl = %q, want %q", hostname, got, wantOCICacheBackend)
 		}
