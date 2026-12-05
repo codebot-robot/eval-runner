@@ -1007,6 +1007,9 @@ func TestBuildServicePortalEgressPolicy_AllCachingServicePortalsCombined(t *test
 func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 	assertGCPTokenRule := func(t *testing.T, policy *portalsv1.EgressPolicy, hostname string) {
 		t.Helper()
+		if !policy.CouldMatch(portalsv1.ProtocolHTTPS, hostname) {
+			t.Errorf("expected CouldMatch(HTTPS, %s) to be true", hostname)
+		}
 		matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
 		if matched == nil || matched.GetHttps() == nil || matched.GetHttps().GetEffects() == nil {
 			t.Fatalf("expected HTTPS rule with effects matching %s, got %v", hostname, matched)
@@ -1024,12 +1027,16 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		}
 	}
 
-	t.Run("matches googleapis, gke.goog, and pkg.dev and deduplicates from AllowedHosts", func(t *testing.T) {
+	t.Run("matches googleapis, regional gke.goog, custom location wildcards, and pkg.dev and deduplicates from AllowedHosts", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHosts: []string{
 				"github.com",
 				"*.GOOGLEAPIS.COM.",
 				"*.GKE.GOOG.",
+				"*.US-CENTRAL1.GKE.GOOG.",
+				"*.ME-WEST1.GKE.GOOG.",
+				"*.me-west1.gke.goog",
+				"*.us-central1-a.gke.goog",
 				"*.PKG.DEV.",
 			},
 		}
@@ -1042,18 +1049,33 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTPS, []string{
 			"*.googleapis.com",
 			"*.gke.goog",
+			"*.us-central1.gke.goog",
+			"*.me-west1.gke.goog",
+			"*.us-central1-a.gke.goog",
 			"*.pkg.dev",
 		})
 		for _, hostname := range []string{
 			"storage.googleapis.com",
 			"gke-abc123.gke.goog",
+			"gke-abc123-772114902664.us-central1.gke.goog",
+			"gke-abc123-772114902664.europe-west1.gke.goog",
+			"gke-xyz.me-west1.gke.goog",
+			"gke-zonal.us-central1-a.gke.goog",
 			"us-central1-docker.pkg.dev",
 		} {
 			assertGCPTokenRule(t, policy, hostname)
 		}
-		for _, apex := range []string{"googleapis.com", "gke.goog", "pkg.dev"} {
-			if matched := policy.Match(portalsv1.ProtocolHTTPS, apex, 443); matched != nil {
-				t.Errorf("expected apex %s not to match wildcard rule, got %v", apex, matched)
+		for _, unmatched := range []string{
+			"googleapis.com",
+			"gke.goog",
+			"pkg.dev",
+			"gke-xyz.australia-southeast1.gke.goog",
+		} {
+			if policy.CouldMatch(portalsv1.ProtocolHTTPS, unmatched) {
+				t.Errorf("expected CouldMatch(HTTPS, %s) to be false", unmatched)
+			}
+			if matched := policy.Match(portalsv1.ProtocolHTTPS, unmatched, 443); matched != nil {
+				t.Errorf("expected %s not to match wildcard rule, got %v", unmatched, matched)
 			}
 		}
 	})
@@ -1063,13 +1085,22 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("ModelCredentialForModel failed: ok=%v err=%v", ok, err)
 		}
+		const exactGKEHost = "gke-seeded-1-772114902664.us-central1.gke.goog"
 		options := ServicePortalOptions{
-			AllowedHosts:                 []string{"github.com", "*.googleapis.com", "*.gke.goog", "*.pkg.dev", "gke-seeded-1.gke.goog"},
+			AllowedHosts: []string{
+				"github.com",
+				"*.googleapis.com",
+				"*.gke.goog",
+				"*.us-central1.gke.goog",
+				"*.me-west1.gke.goog",
+				"*.pkg.dev",
+				exactGKEHost,
+			},
 			OCICacheServicePortalEnabled: true,
 		}
 		policy := buildServicePortalEgressPolicy(options, nil, &credential, &leasedSandboxResources{
 			gcpProject:         "eval-proj-1",
-			gkeClusterEndpoint: "https://gke-seeded-1.gke.goog",
+			gkeClusterEndpoint: "https://" + exactGKEHost,
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy.Validate() failed: %v", err)
@@ -1078,7 +1109,8 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		// GCP wildcard hosts inject gcp-access-token directly (including *.pkg.dev bypassing ocicache).
 		for _, hostname := range []string{
 			"cloudresourcemanager.googleapis.com",
-			"gke-leased-cluster.gke.goog",
+			"gke-leased-cluster-772114902664.us-central1.gke.goog",
+			"gke-leased-cluster-772114902664.me-west1.gke.goog",
 			"us-central1-docker.pkg.dev",
 		} {
 			assertGCPTokenRule(t, policy, hostname)
@@ -1093,14 +1125,17 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 			}
 		}
 
-		// Exact-host GKE cluster endpoint beats *.gke.goog and injects gke-access-token.
-		gkeRule := policy.Match(portalsv1.ProtocolHTTPS, "gke-seeded-1.gke.goog", 443)
+		// Exact-host GKE cluster endpoint beats *.us-central1.gke.goog and injects gke-access-token.
+		if !policy.CouldMatch(portalsv1.ProtocolHTTPS, exactGKEHost) {
+			t.Errorf("expected CouldMatch(HTTPS, %s) to be true", exactGKEHost)
+		}
+		gkeRule := policy.Match(portalsv1.ProtocolHTTPS, exactGKEHost, 443)
 		if gkeRule == nil || gkeRule.GetHttps().GetEffects() == nil {
 			t.Fatalf("expected exact-host GKE rule, got %v", gkeRule)
 		}
 		gkeHeaders := gkeRule.GetHttps().GetEffects().GetReplaceHeaders()
 		if len(gkeHeaders) != 1 || gkeHeaders[0].CredentialUri != "secret://gke-access-token" {
-			t.Errorf("gke-seeded-1.gke.goog ReplaceHeaders = %+v, want secret://gke-access-token", gkeHeaders)
+			t.Errorf("%s ReplaceHeaders = %+v, want secret://gke-access-token", exactGKEHost, gkeHeaders)
 		}
 
 		// Exact-host model endpoint beats *.googleapis.com and injects gemini-api-key.
@@ -1113,7 +1148,8 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 			t.Errorf("generativelanguage.googleapis.com ReplaceHeaders = %+v, want secret://gemini-api-key", modelHeaders)
 		}
 
-		// Non-gcp-project sandboxes continue routing *.pkg.dev through ocicache-service-portal.
+		// Non-gcp-project sandboxes continue routing *.pkg.dev through ocicache-service-portal
+		// and leave custom *.me-west1.gke.goog hostnames as plain passthrough without credentials.
 		nonGCPPolicy := buildServicePortalEgressPolicy(options, nil, nil, nil)
 		if err := nonGCPPolicy.Validate(); err != nil {
 			t.Fatalf("non-GCP policy.Validate() failed: %v", err)
@@ -1121,6 +1157,10 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 		pkgDevRule := nonGCPPolicy.Match(portalsv1.ProtocolHTTPS, "us-central1-docker.pkg.dev", 443)
 		if pkgDevRule == nil || pkgDevRule.GetHttps().GetEffects().GetBackendUrl() != wantOCICacheBackend {
 			t.Errorf("non-GCP us-central1-docker.pkg.dev: expected BackendUrl %q, got %v", wantOCICacheBackend, pkgDevRule)
+		}
+		nonGCPGKERule := nonGCPPolicy.Match(portalsv1.ProtocolHTTPS, "gke-xyz.me-west1.gke.goog", 443)
+		if nonGCPGKERule == nil || nonGCPGKERule.GetHttps().GetEffects() != nil {
+			t.Errorf("non-GCP gke-xyz.me-west1.gke.goog: expected plain passthrough rule, got %v", nonGCPGKERule)
 		}
 	})
 }
