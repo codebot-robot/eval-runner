@@ -245,6 +245,28 @@ spec:
                   must complete.
                 format: date-time
                 type: string
+              githubCheckRun:
+                description: GitHubCheckRun records the status of the GitHub check
+                  run posted for this Run.
+                properties:
+                  id:
+                    description: ID is the ID of the posted GitHub check run.
+                    format: int64
+                    type: integer
+                  lastPostedHash:
+                    description: LastPostedHash is the hash of the check run state
+                      when last posted.
+                    type: string
+                  message:
+                    description: Message is human-readable detail on check-run status
+                      or failure.
+                    type: string
+                  permanentError:
+                    description: |-
+                      PermanentError indicates that check-run reporting encountered a non-retryable GitHub error
+                      (such as 403 or 404) and will not be retried for this Run.
+                    type: boolean
+                type: object
               message:
                 description: Message is human-readable detail on failure or current
                   status.
@@ -305,22 +327,6 @@ spec:
                   - name
                   type: object
                 type: array
-              reporting:
-                description: Reporting records the status of GitHub check run reporting.
-                properties:
-                  checkRunID:
-                    description: CheckRunID is the ID of the posted GitHub check run.
-                    format: int64
-                    type: integer
-                  lastPostedHash:
-                    description: LastPostedHash is the hash of the check run state
-                      when last posted.
-                    type: string
-                  message:
-                    description: Message is human-readable detail on reporting failure
-                      (e.g. 403, 404).
-                    type: string
-                type: object
               summary:
                 description: Summary provides aggregate statistics across tasks in
                   the Run.

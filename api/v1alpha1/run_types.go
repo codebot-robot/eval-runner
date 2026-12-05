@@ -917,20 +917,27 @@ type RunStatus struct {
 	// +optional
 	CostUSD *float64 `json:"costUSD,omitempty"`
 
-	// Reporting records the status of GitHub check run reporting.
+	// GitHubCheckRun records the status of the GitHub check run posted for this Run.
 	// +optional
-	Reporting *RunReportingStatus `json:"reporting,omitempty"`
+	GitHubCheckRun *RunGitHubCheckRunStatus `json:"githubCheckRun,omitempty"`
 }
 
-// RunReportingStatus records the status of external reporting (e.g. GitHub check runs).
-type RunReportingStatus struct {
-	// CheckRunID is the ID of the posted GitHub check run.
-	CheckRunID int64 `json:"checkRunID,omitempty"`
+// RunGitHubCheckRunStatus records the status of the GitHub check run posted for a branch-head Run.
+type RunGitHubCheckRunStatus struct {
+	// ID is the ID of the posted GitHub check run.
+	// +optional
+	ID int64 `json:"id,omitempty"`
 
 	// LastPostedHash is the hash of the check run state when last posted.
+	// +optional
 	LastPostedHash string `json:"lastPostedHash,omitempty"`
 
-	// Message is human-readable detail on reporting failure (e.g. 403, 404).
+	// PermanentError indicates that check-run reporting encountered a non-retryable GitHub error
+	// (such as 403 or 404) and will not be retried for this Run.
+	// +optional
+	PermanentError bool `json:"permanentError,omitempty"`
+
+	// Message is human-readable detail on check-run status or failure.
 	// +optional
 	Message string `json:"message,omitempty"`
 }

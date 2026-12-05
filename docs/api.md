@@ -132,6 +132,7 @@ status:
 | `artifacts` | `string` | Storage base URI or prefix where artifacts for this Run are persisted (e.g. `gs://<bucket>/runs/<commit>/`). |
 | `summary` | `*RunSummary` | Aggregate execution counts and success rate range across tasks. See [Summary](#runsummary). |
 | `costUSD` | `*float64` | Total estimated evaluation cost in USD for this Run from model prices when known (omitted otherwise). |
+| `githubCheckRun` | `*RunGitHubCheckRunStatus` | Status of the GitHub check run posted for this Run. See [RunGitHubCheckRunStatus](#rungithubcheckrunstatus-statusgithubcheckrun). |
 
 ### Phases
 
@@ -217,6 +218,15 @@ status:
 | `meanSuccessRate` | `*float64` | Simple arithmetic mean of task success rates across completed tasks. |
 | `successRateRange` | `*ScoreRange` | Min and max task success rates across completed tasks (`{min, max}`). |
 | `rates` | `string` | Compact per-task rates and confidence intervals `id=rate [lo,hi]` capped at 120 chars. Displayed in `kubectl get runs -o wide` under `RATES`. |
+
+### RunGitHubCheckRunStatus (`status.githubCheckRun`)
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `int64` | ID of the posted GitHub check run. |
+| `lastPostedHash` | `string` | Hash of the check run state when last posted. |
+| `permanentError` | `bool` | Indicates that check-run reporting encountered a non-retryable GitHub error (such as 403 or 404) and will not be retried for this Run. |
+| `message` | `string` | Human-readable detail on check-run status or failure. |
 
 ### Printer Columns
 
