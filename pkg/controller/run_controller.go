@@ -2350,11 +2350,12 @@ func (r *RunReconciler) isPooledGCPProject(ctx context.Context, projectID string
 		}
 	}
 	r.cfgMu.RUnlock()
-	if r.Client == nil && r.APIReader == nil {
+	reader := r.cachedReader()
+	if reader == nil {
 		return false, nil
 	}
 	var list v1alpha1.PooledResourceList
-	if err := r.uncachedReader().List(ctx, &list, client.InNamespace(r.controllerNamespace())); err != nil {
+	if err := reader.List(ctx, &list, client.InNamespace(r.controllerNamespace())); err != nil {
 		return false, fmt.Errorf("failed to check PooledResources for gcp project %q: %w", projectID, err)
 	}
 	for i := range list.Items {
@@ -2508,39 +2509,85 @@ func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName
 	return nil
 }
 
-func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1alpha1.Run) error {
-	var firstErr error
-	if err := r.releaseAllPooledResourcesForRun(ctx, run.Name); err != nil && firstErr == nil {
-		firstErr = err
+func (r *RunReconciler) deleteEphemeralGCPProject(ctx context.Context, runName, ownerLabel, projectID string) error {
+	provisioner, err := r.gcpProjectProvisioner(ctx)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for cleanup", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
+		return err
 	}
+	if err := provisioner.DeleteProject(ctx, projectID); err != nil {
+		log.FromContext(ctx).Error(err, "failed to delete ephemeral gcp project", "run", runName, "owner", ownerLabel, "gcpProject", projectID)
+		return err
+	}
+	return nil
+}
+
+func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1alpha1.Run) error {
+	pooledGCPProjects, releaseErr := r.releaseAllPooledResourcesForRun(ctx, run.Name)
+
+	type projectTarget struct {
+		ownerLabel string
+		projectID  string
+	}
+	var targets []projectTarget
 	seen := make(map[string]struct{})
 	for _, task := range run.Status.Tasks {
-		if task.GCPProject == "" {
+		projectID := strings.TrimSpace(task.GCPProject)
+		if projectID == "" {
 			continue
 		}
-		if _, alreadyDeleted := seen[task.GCPProject]; alreadyDeleted {
+		if _, alreadySeen := seen[projectID]; alreadySeen {
 			continue
 		}
-		seen[task.GCPProject] = struct{}{}
-		if err := r.deleteTaskGCPProject(ctx, run.Name, task.ID, task.GCPProject); err != nil && firstErr == nil {
-			firstErr = err
-		}
+		seen[projectID] = struct{}{}
+		targets = append(targets, projectTarget{ownerLabel: task.ID, projectID: projectID})
 	}
 	for _, pool := range run.Status.TaskSetPools {
 		for _, warmSandbox := range pool.Sandboxes {
-			if warmSandbox.GCPProject == "" {
+			projectID := strings.TrimSpace(warmSandbox.GCPProject)
+			if projectID == "" {
 				continue
 			}
-			if _, alreadyDeleted := seen[warmSandbox.GCPProject]; alreadyDeleted {
+			if _, alreadySeen := seen[projectID]; alreadySeen {
 				continue
 			}
-			seen[warmSandbox.GCPProject] = struct{}{}
-			if err := r.deleteWarmSandboxGCPProject(ctx, run.Name, pool.Name, warmSandbox.SandboxName, warmSandbox.GCPProject); err != nil && firstErr == nil {
-				firstErr = err
-			}
+			seen[projectID] = struct{}{}
+			targets = append(targets, projectTarget{ownerLabel: warmSandbox.SandboxName, projectID: projectID})
 		}
 	}
-	return firstErr
+	if len(targets) == 0 {
+		return releaseErr
+	}
+	// Fail closed if PooledResource listing failed so we never delete a pooled GCP project.
+	if pooledGCPProjects == nil && (r.Client != nil || r.APIReader != nil) {
+		return releaseErr
+	}
+
+	configuredPool := make(map[string]struct{})
+	r.cfgMu.RLock()
+	for _, pooledProject := range r.Config.GCPProjectPool {
+		if trimmed := strings.TrimSpace(pooledProject); trimmed != "" {
+			configuredPool[trimmed] = struct{}{}
+		}
+	}
+	r.cfgMu.RUnlock()
+
+	var errs []error
+	if releaseErr != nil {
+		errs = append(errs, releaseErr)
+	}
+	for _, target := range targets {
+		if _, inConfigPool := configuredPool[target.projectID]; inConfigPool {
+			continue
+		}
+		if _, inPooledResources := pooledGCPProjects[target.projectID]; inPooledResources {
+			continue
+		}
+		if err := r.deleteEphemeralGCPProject(ctx, run.Name, target.ownerLabel, target.projectID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 type gkeClusterConfig struct{}

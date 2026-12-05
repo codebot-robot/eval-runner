@@ -43,29 +43,65 @@ type conflictInjectingStatusWriter struct {
 	conflictNames map[string]int
 }
 
-func (w *conflictInjectingStatusWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-	w.mu.Lock()
-	remaining := w.conflictNames[obj.GetName()]
+func (writer *conflictInjectingStatusWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+	writer.mu.Lock()
+	remaining := writer.conflictNames[obj.GetName()]
 	if remaining > 0 {
-		w.conflictNames[obj.GetName()] = remaining - 1
-		w.mu.Unlock()
+		writer.conflictNames[obj.GetName()] = remaining - 1
+		writer.mu.Unlock()
 		return apierrors.NewConflict(
 			schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "pooledresources"},
 			obj.GetName(),
 			fmt.Errorf("simulated resourceVersion conflict"),
 		)
 	}
-	w.mu.Unlock()
-	return w.SubResourceWriter.Update(ctx, obj, opts...)
+	writer.mu.Unlock()
+	return writer.SubResourceWriter.Update(ctx, obj, opts...)
 }
 
 type conflictInjectingClient struct {
 	client.Client
-	statusWriter *conflictInjectingStatusWriter
+	mu                  sync.Mutex
+	updateConflictNames map[string]int
+	statusWriter        *conflictInjectingStatusWriter
 }
 
-func (c *conflictInjectingClient) Status() client.SubResourceWriter {
-	return c.statusWriter
+func (wrapped *conflictInjectingClient) Status() client.SubResourceWriter {
+	if wrapped.statusWriter != nil {
+		return wrapped.statusWriter
+	}
+	return wrapped.Client.Status()
+}
+
+func (wrapped *conflictInjectingClient) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	wrapped.mu.Lock()
+	remaining := wrapped.updateConflictNames[obj.GetName()]
+	if remaining > 0 {
+		wrapped.updateConflictNames[obj.GetName()] = remaining - 1
+		wrapped.mu.Unlock()
+		return apierrors.NewConflict(
+			schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "pooledresources"},
+			obj.GetName(),
+			fmt.Errorf("simulated spec update conflict"),
+		)
+	}
+	wrapped.mu.Unlock()
+	return wrapped.Client.Update(ctx, obj, opts...)
+}
+
+type countingListClient struct {
+	client.Client
+	mu                      sync.Mutex
+	pooledResourceListCalls int
+}
+
+func (counting *countingListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, isPooledResourceList := list.(*v1alpha1.PooledResourceList); isPooledResourceList {
+		counting.mu.Lock()
+		counting.pooledResourceListCalls++
+		counting.mu.Unlock()
+	}
+	return counting.Client.List(ctx, list, opts...)
 }
 
 func TestPooledResource_AcquireAndConflictFallback(t *testing.T) {
@@ -219,37 +255,41 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			t.Fatalf("create manualGKE: %v", err)
 		}
 
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-		if _, err := harness.reconciler.Reconcile(t.Context(), req); err != nil {
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+		if _, err := harness.reconciler.Reconcile(t.Context(), request); err != nil {
 			t.Fatalf("start reconcile: %v", err)
 		}
 
 		// Verify both PooledResources are now Leased to run-manual-cr / dual-task.
 		for _, name := range []string{manualGCP.Name, manualGKE.Name} {
-			var pr v1alpha1.PooledResource
-			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pr); err != nil {
+			var pooledResource v1alpha1.PooledResource
+			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pooledResource); err != nil {
 				t.Fatalf("get %s: %v", name, err)
 			}
-			if pr.Status.State != v1alpha1.PooledResourceStateLeased || pr.Status.RunName != run.Name || pr.Status.TaskID != "dual-task" {
-				t.Fatalf("expected %s Leased to (%s, dual-task), got %+v", name, run.Name, pr.Status)
+			if pooledResource.Status.State != v1alpha1.PooledResourceStateLeased || pooledResource.Status.RunName != run.Name || pooledResource.Status.TaskID != "dual-task" {
+				t.Fatalf("expected %s Leased to (%s, dual-task), got %+v", name, run.Name, pooledResource.Status)
 			}
 		}
 
 		// Mark sandbox Ready and complete the task.
 		sandboxName := discovery.TaskSandboxNameForRun(run.Name, "dual-task")
 		harness.createReadyPod(t, sandboxName, "pod-uid-manual", "10.0.0.10")
-		harness.reconcileUntil(t, req.NamespacedName, 6, func(updated *v1alpha1.Run) bool {
+		harness.reconcileUntil(t, request.NamespacedName, 6, func(updated *v1alpha1.Run) bool {
 			return updated.Status.Phase == v1alpha1.RunPhaseCompleted
 		})
 
 		// Verify both PooledResources returned to Available with owner fields cleared.
 		for _, name := range []string{manualGCP.Name, manualGKE.Name} {
-			var pr v1alpha1.PooledResource
-			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pr); err != nil {
+			var pooledResource v1alpha1.PooledResource
+			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pooledResource); err != nil {
 				t.Fatalf("get %s after completion: %v", name, err)
 			}
-			if pr.Status.State != v1alpha1.PooledResourceStateAvailable || pr.Status.RunName != "" || pr.Status.TaskID != "" || pr.Status.SandboxName != "" || pr.Status.LeasedAt != nil {
-				t.Fatalf("expected %s Available with cleared status after completion, got %+v", name, pr.Status)
+			if pooledResource.Status.State != v1alpha1.PooledResourceStateAvailable ||
+				pooledResource.Status.RunName != "" ||
+				pooledResource.Status.TaskID != "" ||
+				pooledResource.Status.SandboxName != "" ||
+				pooledResource.Status.LeasedAt != nil {
+				t.Fatalf("expected %s Available with cleared status after completion, got %+v", name, pooledResource.Status)
 			}
 		}
 		if len(harness.provisioner.deleted) != 0 {
@@ -288,8 +328,8 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 		harness.minter.tokensByProject["warm-proj-1"] = "ya29.warm-proj-1"
 		harness.minter.tokensByProject["eval-fleet"] = "ya29.eval-fleet"
 
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-		if _, err := harness.reconciler.Reconcile(t.Context(), req); err != nil {
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+		if _, err := harness.reconciler.Reconcile(t.Context(), request); err != nil {
 			t.Fatalf("boot reconcile: %v", err)
 		}
 
@@ -299,35 +339,183 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 		}
 		warmSandboxName := warmSandboxes[0].Name
 
-		gcpPRName := PooledResourceName(v1alpha1.ResourceTypeGCPProject, "warm-proj-1")
-		gkePRName := PooledResourceName(v1alpha1.ResourceTypeGKECluster, clusterResourceName)
-		for _, name := range []string{gcpPRName, gkePRName} {
-			var pr v1alpha1.PooledResource
-			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pr); err != nil {
+		gcpPooledResourceName := PooledResourceName(v1alpha1.ResourceTypeGCPProject, "warm-proj-1")
+		gkePooledResourceName := PooledResourceName(v1alpha1.ResourceTypeGKECluster, clusterResourceName)
+		for _, name := range []string{gcpPooledResourceName, gkePooledResourceName} {
+			var pooledResource v1alpha1.PooledResource
+			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pooledResource); err != nil {
 				t.Fatalf("get %s after boot: %v", name, err)
 			}
-			if pr.Status.State != v1alpha1.PooledResourceStateLeased ||
-				pr.Status.RunName != run.Name ||
-				pr.Status.TaskSetName != "fleet-set" ||
-				pr.Status.SandboxName != warmSandboxName {
-				t.Fatalf("expected %s Leased to warm sandbox (%s, fleet-set, %s), got %+v", name, run.Name, warmSandboxName, pr.Status)
+			if pooledResource.Status.State != v1alpha1.PooledResourceStateLeased ||
+				pooledResource.Status.RunName != run.Name ||
+				pooledResource.Status.TaskSetName != "fleet-set" ||
+				pooledResource.Status.SandboxName != warmSandboxName {
+				t.Fatalf("expected %s Leased to warm sandbox (%s, fleet-set, %s), got %+v", name, run.Name, warmSandboxName, pooledResource.Status)
 			}
 		}
 
 		// Make warm sandbox Ready, run task to completion, and let warm sandbox drain/delete.
 		harness.createReadyPod(t, warmSandboxName, "pod-uid-warm", "10.0.0.20")
-		harness.reconcileUntil(t, req.NamespacedName, 10, func(updated *v1alpha1.Run) bool {
+		harness.reconcileUntil(t, request.NamespacedName, 10, func(updated *v1alpha1.Run) bool {
 			return updated.Status.Phase == v1alpha1.RunPhaseCompleted
 		})
 
-		for _, name := range []string{gcpPRName, gkePRName} {
-			var pr v1alpha1.PooledResource
-			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pr); err != nil {
+		for _, name := range []string{gcpPooledResourceName, gkePooledResourceName} {
+			var pooledResource v1alpha1.PooledResource
+			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pooledResource); err != nil {
 				t.Fatalf("get %s after drain: %v", name, err)
 			}
-			if pr.Status.State != v1alpha1.PooledResourceStateAvailable || pr.Status.RunName != "" || pr.Status.TaskSetName != "" || pr.Status.SandboxName != "" {
-				t.Fatalf("expected %s Available after warm sandbox teardown, got %+v", name, pr.Status)
+			if pooledResource.Status.State != v1alpha1.PooledResourceStateAvailable ||
+				pooledResource.Status.RunName != "" ||
+				pooledResource.Status.TaskSetName != "" ||
+				pooledResource.Status.SandboxName != "" {
+				t.Fatalf("expected %s Available after warm sandbox teardown, got %+v", name, pooledResource.Status)
 			}
+		}
+	})
+}
+
+func TestPooledResource_OwnerMatchingFailsClosed(t *testing.T) {
+	leasedStatus := v1alpha1.PooledResourceStatus{
+		State:       v1alpha1.PooledResourceStateLeased,
+		RunName:     "run-1",
+		TaskID:      "task-1",
+		SandboxName: "eval-run-1-task-1",
+	}
+
+	if ownerMatchesForRelease(leasedStatus, pooledResourceLeaseOwner{}) {
+		t.Fatal("empty owner must not match for release")
+	}
+	if ownerMatchesForRelease(leasedStatus, pooledResourceLeaseOwner{runName: "run-1"}) {
+		t.Fatal("owner without taskID/taskSetName/sandboxName must not match for release")
+	}
+	if ownerMatchesForRelease(leasedStatus, pooledResourceLeaseOwner{taskID: "task-1"}) {
+		t.Fatal("owner without runName must not match for release")
+	}
+	if !ownerMatchesForRelease(leasedStatus, pooledResourceLeaseOwner{runName: "run-1", taskID: "task-1"}) {
+		t.Fatal("matching runName and taskID must match for release")
+	}
+}
+
+func TestPooledResource_RemovedConfigManagedCRDeletedOnReleaseAndReclaim(t *testing.T) {
+	t.Run("deleted on explicit release instead of returning to Available", func(t *testing.T) {
+		scheme := setupScheme(t)
+		leasedAt := metav1.Now()
+		removedCR := &v1alpha1.PooledResource{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      PooledResourceName(v1alpha1.ResourceTypeGCPProject, "retired-proj"),
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					v1alpha1.LabelPooledResourceManagedBy: v1alpha1.PooledResourceManagedByConfigMap,
+					v1alpha1.LabelPooledResourceType:      v1alpha1.ResourceTypeGCPProject,
+				},
+			},
+			Spec: v1alpha1.PooledResourceSpec{
+				Type:         v1alpha1.ResourceTypeGCPProject,
+				ResourceName: "retired-proj",
+			},
+			Status: v1alpha1.PooledResourceStatus{
+				State:    v1alpha1.PooledResourceStateLeased,
+				RunName:  "run-1",
+				TaskID:   "task-1",
+				LeasedAt: &leasedAt,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(removedCR).
+			WithStatusSubresource(&v1alpha1.PooledResource{}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			APIReader:           kubeClient,
+			Scheme:              scheme,
+			ControllerNamespace: "eval-runner",
+			Config: ClusterConfig{
+				// retired-proj has been removed from gcpProjectPool.
+				GCPProjectPool: []string{"active-proj"},
+			},
+		}
+
+		err := reconciler.releasePooledResource(t.Context(), v1alpha1.ResourceTypeGCPProject, "retired-proj", pooledResourceLeaseOwner{
+			runName: "run-1",
+			taskID:  "task-1",
+		})
+		if err != nil {
+			t.Fatalf("releasePooledResource failed: %v", err)
+		}
+
+		var fetched v1alpha1.PooledResource
+		getErr := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: removedCR.Name}, &fetched)
+		if !apierrors.IsNotFound(getErr) {
+			t.Fatalf("expected removed config-managed PooledResource to be deleted on release, got err=%v object=%+v", getErr, fetched)
+		}
+	})
+
+	t.Run("deleted on orphan reclamation instead of being re-leased", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
+		leasedAt := metav1.NewTime(now.Add(-1 * time.Minute))
+
+		completedRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-done", Namespace: "eval-runner"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted},
+		}
+		removedCR := &v1alpha1.PooledResource{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      PooledResourceName(v1alpha1.ResourceTypeGCPProject, "retired-proj"),
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					v1alpha1.LabelPooledResourceManagedBy: v1alpha1.PooledResourceManagedByConfigMap,
+					v1alpha1.LabelPooledResourceType:      v1alpha1.ResourceTypeGCPProject,
+				},
+			},
+			Spec: v1alpha1.PooledResourceSpec{
+				Type:         v1alpha1.ResourceTypeGCPProject,
+				ResourceName: "retired-proj",
+			},
+			Status: v1alpha1.PooledResourceStatus{
+				State:    v1alpha1.PooledResourceStateLeased,
+				RunName:  completedRun.Name,
+				TaskID:   "task-1",
+				LeasedAt: &leasedAt,
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(completedRun, removedCR).
+			WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.PooledResource{}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:              kubeClient,
+			APIReader:           kubeClient,
+			Scheme:              scheme,
+			ControllerNamespace: "eval-runner",
+			Now:                 func() time.Time { return now },
+			Config: ClusterConfig{
+				GCPProjectPool: nil,
+			},
+		}
+
+		projectID, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+			runName: "run-waiter",
+			taskID:  "task-waiter",
+		})
+		if err != nil {
+			t.Fatalf("leaseGCPProject failed: %v", err)
+		}
+		if leased || projectID != "" {
+			t.Fatalf("removed config-managed PooledResource must not be re-leased, got (%q, %v)", projectID, leased)
+		}
+
+		var fetched v1alpha1.PooledResource
+		getErr := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: removedCR.Name}, &fetched)
+		if !apierrors.IsNotFound(getErr) {
+			t.Fatalf("expected orphaned removed config-managed PooledResource to be deleted, got err=%v object=%+v", getErr, fetched)
 		}
 	})
 }
@@ -598,7 +786,7 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 		},
 	}
 
-	kubeClient := fake.NewClientBuilder().
+	baseClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(manualCR).
 		WithStatusSubresource(&v1alpha1.PooledResource{}).
@@ -606,8 +794,8 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 
 	err := SyncPooledResourcesFromConfig(
 		t.Context(),
-		kubeClient,
-		kubeClient,
+		baseClient,
+		baseClient,
 		"eval-runner",
 		[]string{"pool-proj-1", "pool-proj-2", "manual-proj-1"},
 		[]string{clusterOne + "=" + endpointOne, clusterTwo},
@@ -618,7 +806,7 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 	}
 
 	var list v1alpha1.PooledResourceList
-	if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner")); err != nil {
+	if err := baseClient.List(t.Context(), &list, client.InNamespace("eval-runner")); err != nil {
 		t.Fatalf("list PooledResources: %v", err)
 	}
 	// Expect 5 total: manual-proj-1 (not duplicated), pool-proj-1, pool-proj-2, clusterOne, clusterTwo.
@@ -632,15 +820,15 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 	}
 
 	// Verify deterministic names, managed-by labels, endpoints, and initial Available state.
-	projOne := byResourceName["pool-proj-1"]
-	if projOne.Name != "gcp-project-pool-proj-1" {
-		t.Errorf("pool-proj-1 name = %q, want gcp-project-pool-proj-1", projOne.Name)
+	projectOne := byResourceName["pool-proj-1"]
+	if projectOne.Name != "gcp-project-pool-proj-1" {
+		t.Errorf("pool-proj-1 name = %q, want gcp-project-pool-proj-1", projectOne.Name)
 	}
-	if projOne.Labels[v1alpha1.LabelPooledResourceManagedBy] != v1alpha1.PooledResourceManagedByConfigMap {
-		t.Errorf("pool-proj-1 managed-by label = %q, want %q", projOne.Labels[v1alpha1.LabelPooledResourceManagedBy], v1alpha1.PooledResourceManagedByConfigMap)
+	if projectOne.Labels[v1alpha1.LabelPooledResourceManagedBy] != v1alpha1.PooledResourceManagedByConfigMap {
+		t.Errorf("pool-proj-1 managed-by label = %q, want %q", projectOne.Labels[v1alpha1.LabelPooledResourceManagedBy], v1alpha1.PooledResourceManagedByConfigMap)
 	}
-	if projOne.Status.State != v1alpha1.PooledResourceStateAvailable {
-		t.Errorf("pool-proj-1 status.state = %q, want Available", projOne.Status.State)
+	if projectOne.Status.State != v1alpha1.PooledResourceStateAvailable {
+		t.Errorf("pool-proj-1 status.state = %q, want Available", projectOne.Status.State)
 	}
 
 	gkeOne := byResourceName[clusterOne]
@@ -656,23 +844,32 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 
 	// Mark pool-proj-2 as Leased so removing it from ConfigMap does not delete an active lease.
 	leasedAt := metav1.Now()
-	projTwo := byResourceName["pool-proj-2"]
-	projTwo.Status = v1alpha1.PooledResourceStatus{
+	projectTwo := byResourceName["pool-proj-2"]
+	projectTwo.Status = v1alpha1.PooledResourceStatus{
 		State:    v1alpha1.PooledResourceStateLeased,
 		RunName:  "run-active",
 		TaskID:   "t1",
 		LeasedAt: &leasedAt,
 	}
-	if err := kubeClient.Status().Update(t.Context(), &projTwo); err != nil {
+	if err := baseClient.Status().Update(t.Context(), &projectTwo); err != nil {
 		t.Fatalf("mark pool-proj-2 Leased: %v", err)
 	}
 
+	// Inject a 409 Conflict on spec update for gkeOne to verify RetryOnConflict retries cleanly.
+	conflictClient := &conflictInjectingClient{
+		Client: baseClient,
+		updateConflictNames: map[string]int{
+			gkeOne.Name: 1,
+		},
+	}
+
 	// Re-sync: remove pool-proj-1 (Available -> deleted), remove pool-proj-2 (Leased -> kept),
-	// remove clusterTwo (Available -> deleted), update clusterOne endpoint, omit manual-proj-1 (manual -> kept).
+	// remove clusterTwo (Available -> deleted), update clusterOne endpoint (with 409 retry),
+	// omit manual-proj-1 (manual -> kept).
 	err = SyncPooledResourcesFromConfig(
 		t.Context(),
-		kubeClient,
-		kubeClient,
+		conflictClient,
+		conflictClient,
 		"eval-runner",
 		nil,
 		[]string{clusterOne + "=" + endpointOneUpdated},
@@ -683,7 +880,7 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 	}
 
 	list = v1alpha1.PooledResourceList{}
-	if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner")); err != nil {
+	if err := baseClient.List(t.Context(), &list, client.InNamespace("eval-runner")); err != nil {
 		t.Fatalf("list PooledResources after re-sync: %v", err)
 	}
 	if len(list.Items) != 3 {
@@ -705,47 +902,136 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 }
 
 func TestConfigReloader_TriggersPooledResourceSyncOnPoolChange(t *testing.T) {
-	var syncedGCP [][]string
-	var syncedGKE [][]string
+	scheme := setupScheme(t)
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.PooledResource{}).
+		Build()
 
 	initial := DefaultClusterConfig()
 	reconciler := &RunReconciler{
-		Config:       initial,
-		ArtifactSink: artifacts.NewInMemorySink(),
+		Client:              kubeClient,
+		APIReader:           kubeClient,
+		Scheme:              scheme,
+		ControllerNamespace: "eval-runner",
+		Config:              initial,
+		ArtifactSink:        artifacts.NewInMemorySink(),
 	}
+
+	syncCalls := 0
 	reloader := NewConfigReloader(ConfigReloaderOptions{
 		Logger:        logr.Discard(),
 		RunReconciler: reconciler,
 		InitialConfig: &initial,
-		PooledResourceSyncFunc: func(_ context.Context, gcpPool, gkePool []string) error {
-			syncedGCP = append(syncedGCP, append([]string(nil), gcpPool...))
-			syncedGKE = append(syncedGKE, append([]string(nil), gkePool...))
-			return nil
+		PooledResourceSyncFunc: func(ctx context.Context) error {
+			syncCalls++
+			return reconciler.SyncPooledResourcesFromConfig(ctx)
 		},
 	})
 
-	cm := &corev1.ConfigMap{
+	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data: map[string]string{
 			"gcpProjectPool": "proj-a,proj-b",
 			"gkeClusterPool": "projects/p/locations/us-central1/clusters/c1",
 		},
 	}
-	if err := reloader.Reload(t.Context(), cm); err != nil {
+	if err := reloader.Reload(t.Context(), configMap); err != nil {
 		t.Fatalf("reload 1 failed: %v", err)
 	}
-	if len(syncedGCP) != 1 || len(syncedGCP[0]) != 2 || syncedGCP[0][0] != "proj-a" || syncedGCP[0][1] != "proj-b" {
-		t.Fatalf("unexpected syncedGCP: %+v", syncedGCP)
+	if syncCalls != 1 {
+		t.Fatalf("syncCalls = %d, want 1", syncCalls)
 	}
-	if len(syncedGKE) != 1 || len(syncedGKE[0]) != 1 || syncedGKE[0][0] != "projects/p/locations/us-central1/clusters/c1" {
-		t.Fatalf("unexpected syncedGKE: %+v", syncedGKE)
+	reconciler.pooledResourceSyncMu.Lock()
+	synced := reconciler.pooledResourcesSynced
+	reconciler.pooledResourceSyncMu.Unlock()
+	if !synced {
+		t.Fatalf("expected reconciler.pooledResourcesSynced == true after reload")
+	}
+
+	var list v1alpha1.PooledResourceList
+	if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("list PooledResources: %v", err)
+	}
+	if len(list.Items) != 3 {
+		t.Fatalf("expected 3 synced PooledResources, got %d", len(list.Items))
 	}
 
 	// Reloading unchanged pool settings should not trigger another sync.
-	if err := reloader.Reload(t.Context(), cm); err != nil {
+	if err := reloader.Reload(t.Context(), configMap); err != nil {
 		t.Fatalf("reload 2 failed: %v", err)
 	}
-	if len(syncedGCP) != 1 {
-		t.Fatalf("expected no duplicate sync when pool settings unchanged, got %d calls", len(syncedGCP))
+	if syncCalls != 1 {
+		t.Fatalf("expected no duplicate sync when pool settings unchanged, got %d calls", syncCalls)
+	}
+}
+
+func TestPooledResource_CachedReadsForInitializeTasksAndTerminalRuns(t *testing.T) {
+	scheme := setupScheme(t)
+	pooledProject := &v1alpha1.PooledResource{
+		ObjectMeta: metav1.ObjectMeta{Name: "manual-gcp-1", Namespace: "eval-runner"},
+		Spec: v1alpha1.PooledResourceSpec{
+			Type:         v1alpha1.ResourceTypeGCPProject,
+			ResourceName: "manual-proj-1",
+		},
+		Status: v1alpha1.PooledResourceStatus{State: v1alpha1.PooledResourceStateAvailable},
+	}
+
+	baseClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(pooledProject).
+		WithStatusSubresource(&v1alpha1.PooledResource{}).
+		Build()
+
+	cachedClient := &countingListClient{Client: baseClient}
+	uncachedReader := &countingListClient{Client: baseClient}
+	provisioner := &fakeGCPProjectProvisioner{}
+
+	reconciler := &RunReconciler{
+		Client:                cachedClient,
+		APIReader:             uncachedReader,
+		Scheme:                scheme,
+		ControllerNamespace:   "eval-runner",
+		ServicePortalClient:   &fakeServicePortalClient{},
+		GCPProjectProvisioner: provisioner,
+	}
+
+	// hasPooledResources (used during initializeTasks) must use cached Client, not uncached APIReader.
+	hasGCP, err := reconciler.hasPooledResources(t.Context(), v1alpha1.ResourceTypeGCPProject)
+	if err != nil || !hasGCP {
+		t.Fatalf("hasPooledResources = (%v, %v), want (true, nil)", hasGCP, err)
+	}
+	if uncachedReader.pooledResourceListCalls != 0 {
+		t.Fatalf("hasPooledResources called uncached APIReader.List %d times, want 0", uncachedReader.pooledResourceListCalls)
+	}
+	if cachedClient.pooledResourceListCalls != 1 {
+		t.Fatalf("hasPooledResources called cached Client.List %d times, want 1", cachedClient.pooledResourceListCalls)
+	}
+
+	// deleteAllGCPProjectsForRun must list PooledResources once from cache even with multiple tasks,
+	// skip pooled projects, and delete only ephemeral projects.
+	cachedClient.pooledResourceListCalls = 0
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-terminal", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Tasks: []v1alpha1.TaskStatus{
+				{ID: "t1", GCPProject: "manual-proj-1"},
+				{ID: "t2", GCPProject: "ephemeral-proj-1"},
+				{ID: "t3", GCPProject: "ephemeral-proj-2"},
+			},
+		},
+	}
+	if err := reconciler.deleteAllGCPProjectsForRun(t.Context(), run); err != nil {
+		t.Fatalf("deleteAllGCPProjectsForRun failed: %v", err)
+	}
+	if uncachedReader.pooledResourceListCalls != 0 {
+		t.Fatalf("deleteAllGCPProjectsForRun called uncached APIReader.List %d times, want 0", uncachedReader.pooledResourceListCalls)
+	}
+	if cachedClient.pooledResourceListCalls != 1 {
+		t.Fatalf("deleteAllGCPProjectsForRun called cached Client.List %d times, want 1", cachedClient.pooledResourceListCalls)
+	}
+	if len(provisioner.deleted) != 2 || provisioner.deleted[0] != "ephemeral-proj-1" || provisioner.deleted[1] != "ephemeral-proj-2" {
+		t.Fatalf("expected only ephemeral projects deleted, got %v", provisioner.deleted)
 	}
 }

@@ -878,7 +878,7 @@ type ConfigReloaderOptions struct {
 	TopUpRunner              *HeadTopUpRunner
 	InitialConfig            *ClusterConfig
 	FQDNSyncFunc             func(ctx context.Context, hosts []string) error
-	PooledResourceSyncFunc   func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error
+	PooledResourceSyncFunc   func(ctx context.Context) error
 	GitHubClient             *github.HTTPClient
 }
 
@@ -897,7 +897,7 @@ type ConfigReloader struct {
 	consumer                 *consumer.Consumer
 	topUpRunner              *HeadTopUpRunner
 	fqdnSyncFunc             func(ctx context.Context, hosts []string) error
-	pooledResourceSyncFunc   func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error
+	pooledResourceSyncFunc   func(ctx context.Context) error
 	gitHubClient             *github.HTTPClient
 	lastConfig               *ClusterConfig
 }
@@ -1064,7 +1064,7 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 		!reflect.DeepEqual(r.lastConfig.GCPProjectPool, resolved.GCPProjectPool) ||
 		!reflect.DeepEqual(r.lastConfig.GKEClusterPool, resolved.GKEClusterPool)
 	if pooledResourcesChanged && r.pooledResourceSyncFunc != nil {
-		if poolErr := r.pooledResourceSyncFunc(ctx, resolved.GCPProjectPool, resolved.GKEClusterPool); poolErr != nil {
+		if poolErr := r.pooledResourceSyncFunc(ctx); poolErr != nil {
 			r.logger.Error(poolErr, "error syncing PooledResources from cluster configuration")
 		}
 	}

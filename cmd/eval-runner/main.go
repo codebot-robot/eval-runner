@@ -729,18 +729,8 @@ func main() {
 		TopUpRunner:              topUpRunner,
 		InitialConfig:            &clusterConfig,
 		FQDNSyncFunc:             egressController.SyncHosts,
-		PooledResourceSyncFunc: func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error {
-			return controller.SyncPooledResourcesFromConfig(
-				ctx,
-				mgr.GetClient(),
-				mgr.GetAPIReader(),
-				evalRunnerNamespace,
-				gcpProjectPool,
-				gkeClusterPool,
-				setupLog.WithName("pooled-resource-sync"),
-			)
-		},
-		GitHubClient: ghClient,
+		PooledResourceSyncFunc:   reconciler.SyncPooledResourcesFromConfig,
+		GitHubClient:             ghClient,
 	})
 
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
