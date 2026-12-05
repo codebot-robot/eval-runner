@@ -3512,7 +3512,7 @@ func TestTaskEligibilityAndFiltering(t *testing.T) {
 	reconciler := &RunReconciler{}
 
 	// Case 1: spec.Tasks empty -> all tasks considered
-	tasks1 := reconciler.initializeTasks(v1alpha1.RunSpec{}, manifest)
+	tasks1 := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
 	if len(tasks1) != 5 {
 		t.Fatalf("Expected 5 tasks, got %d", len(tasks1))
 	}
@@ -3533,7 +3533,7 @@ func TestTaskEligibilityAndFiltering(t *testing.T) {
 	}
 
 	// Case 2: spec.Tasks allow-list
-	tasks2 := reconciler.initializeTasks(v1alpha1.RunSpec{
+	tasks2 := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
 		Tasks: []string{"task-eligible-1", "nonexistent-task", "task-with-resources", "task-sandbox", "task-mixed"},
 	}, manifest)
 	if len(tasks2) != 5 {
@@ -5606,7 +5606,7 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 	}
 
 	r := &RunReconciler{}
-	initTasks := r.initializeTasks(v1alpha1.RunSpec{}, manifest)
+	initTasks := r.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
 	if len(initTasks) != 2 {
 		t.Fatalf("Expected 2 initialized tasks, got %d", len(initTasks))
 	}
@@ -14158,7 +14158,7 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 			},
 		}
 		reconciler := &RunReconciler{}
-		tasks := reconciler.initializeTasks(v1alpha1.RunSpec{}, manifest)
+		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
 		if tasks[0].Phase != v1alpha1.TaskPhaseFailed || tasks[0].Message != "resources not supported yet" {
 			t.Errorf("task %q = (%q, %q), want (Failed, \"resources not supported yet\")", tasks[0].ID, tasks[0].Phase, tasks[0].Message)
 		}
@@ -14258,7 +14258,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 	reconciler := &RunReconciler{}
 
 	t.Run("initializeTasks accepts sandbox + kind-cluster and rejects unsupported combinations", func(t *testing.T) {
-		tasks := reconciler.initializeTasks(v1alpha1.RunSpec{}, manifest)
+		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
 		if len(tasks) != len(manifest.Tasks) {
 			t.Fatalf("len(tasks) = %d, want %d", len(tasks), len(manifest.Tasks))
 		}
@@ -14317,7 +14317,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 				GCPProjectBillingAccountID: "012345-6789AB-CDEF01",
 			},
 		}
-		tasks := configuredReconciler.initializeTasks(v1alpha1.RunSpec{
+		tasks := configuredReconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
 			Tasks: []string{"task-sandbox-kind-gcp"},
 		}, manifest)
 		if len(tasks) != 1 {
@@ -14329,7 +14329,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 	})
 
 	t.Run("initializeTasks allow-list accepts sandbox + kind-cluster", func(t *testing.T) {
-		tasks := reconciler.initializeTasks(v1alpha1.RunSpec{
+		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
 			Tasks: []string{"task-sandbox-and-kind", "task-kind-only"},
 		}, manifest)
 		if len(tasks) != 2 {
@@ -15447,8 +15447,9 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 
 type namespaceScopedListClient struct {
 	client.Client
-	mu                sync.Mutex
-	runListNamespaces []string
+	mu                           sync.Mutex
+	runListNamespaces            []string
+	pooledResourceListNamespaces []string
 }
 
 func (c *namespaceScopedListClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -15457,11 +15458,14 @@ func (c *namespaceScopedListClient) List(ctx context.Context, list client.Object
 	if listOptions.Namespace == "" {
 		return fmt.Errorf("cluster-scoped list forbidden for %T: missing client.InNamespace", list)
 	}
-	if _, isRunList := list.(*v1alpha1.RunList); isRunList {
-		c.mu.Lock()
+	c.mu.Lock()
+	switch list.(type) {
+	case *v1alpha1.RunList:
 		c.runListNamespaces = append(c.runListNamespaces, listOptions.Namespace)
-		c.mu.Unlock()
+	case *v1alpha1.PooledResourceList:
+		c.pooledResourceListNamespaces = append(c.pooledResourceListNamespaces, listOptions.Namespace)
 	}
+	c.mu.Unlock()
 	return c.Client.List(ctx, list, opts...)
 }
 
@@ -15470,6 +15474,14 @@ func (c *namespaceScopedListClient) takeRunListNamespaces() []string {
 	defer c.mu.Unlock()
 	recorded := append([]string(nil), c.runListNamespaces...)
 	c.runListNamespaces = nil
+	return recorded
+}
+
+func (c *namespaceScopedListClient) takePooledResourceListNamespaces() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	recorded := append([]string(nil), c.pooledResourceListNamespaces...)
+	c.pooledResourceListNamespaces = nil
 	return recorded
 }
 
@@ -15504,6 +15516,7 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			scheme := setupScheme(t)
 			now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+			leasedAt := metav1.NewTime(now)
 			pastDeadline := metav1.NewTime(now.Add(-5 * time.Minute))
 
 			activeInNamespace := &v1alpha1.Run{
@@ -15515,18 +15528,6 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 						Phase:      v1alpha1.TaskPhaseRunning,
 						GCPProject: "pool-proj-1",
 						GKECluster: clusterOne.ResourceName,
-					}},
-				},
-			}
-			activeOtherNamespace := &v1alpha1.Run{
-				ObjectMeta: metav1.ObjectMeta{Name: "run-active-other-ns", Namespace: "other-namespace"},
-				Status: v1alpha1.RunStatus{
-					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{
-						ID:         "task-2",
-						Phase:      v1alpha1.TaskPhaseRunning,
-						GCPProject: "pool-proj-2",
-						GKECluster: clusterTwo.ResourceName,
 					}},
 				},
 			}
@@ -15545,10 +15546,79 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				},
 			}
 
+			pooledProjectOne := &v1alpha1.PooledResource{
+				ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(v1alpha1.ResourceTypeGCPProject, "pool-proj-1"), Namespace: testCase.expectedNamespace},
+				Spec: v1alpha1.PooledResourceSpec{
+					Type:         v1alpha1.ResourceTypeGCPProject,
+					ResourceName: "pool-proj-1",
+				},
+				Status: v1alpha1.PooledResourceStatus{
+					State:    v1alpha1.PooledResourceStateLeased,
+					RunName:  activeInNamespace.Name,
+					TaskID:   "task-1",
+					LeasedAt: &leasedAt,
+				},
+			}
+			pooledProjectTwo := &v1alpha1.PooledResource{
+				ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(v1alpha1.ResourceTypeGCPProject, "pool-proj-2"), Namespace: testCase.expectedNamespace},
+				Spec: v1alpha1.PooledResourceSpec{
+					Type:         v1alpha1.ResourceTypeGCPProject,
+					ResourceName: "pool-proj-2",
+				},
+				Status: v1alpha1.PooledResourceStatus{
+					State: v1alpha1.PooledResourceStateAvailable,
+				},
+			}
+			pooledProjectOtherNamespace := &v1alpha1.PooledResource{
+				ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(v1alpha1.ResourceTypeGCPProject, "pool-proj-0"), Namespace: "other-namespace"},
+				Spec: v1alpha1.PooledResourceSpec{
+					Type:         v1alpha1.ResourceTypeGCPProject,
+					ResourceName: "pool-proj-0",
+				},
+				Status: v1alpha1.PooledResourceStatus{
+					State: v1alpha1.PooledResourceStateAvailable,
+				},
+			}
+			pooledClusterOne := &v1alpha1.PooledResource{
+				ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(v1alpha1.ResourceTypeGKECluster, clusterOne.ResourceName), Namespace: testCase.expectedNamespace},
+				Spec: v1alpha1.PooledResourceSpec{
+					Type:         v1alpha1.ResourceTypeGKECluster,
+					ResourceName: clusterOne.ResourceName,
+				},
+				Status: v1alpha1.PooledResourceStatus{
+					State:    v1alpha1.PooledResourceStateLeased,
+					RunName:  activeInNamespace.Name,
+					TaskID:   "task-1",
+					LeasedAt: &leasedAt,
+				},
+			}
+			pooledClusterTwo := &v1alpha1.PooledResource{
+				ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(v1alpha1.ResourceTypeGKECluster, clusterTwo.ResourceName), Namespace: testCase.expectedNamespace},
+				Spec: v1alpha1.PooledResourceSpec{
+					Type:         v1alpha1.ResourceTypeGKECluster,
+					ResourceName: clusterTwo.ResourceName,
+				},
+				Status: v1alpha1.PooledResourceStatus{
+					State: v1alpha1.PooledResourceStateAvailable,
+				},
+			}
+
 			baseClient := fake.NewClientBuilder().
 				WithScheme(scheme).
-				WithObjects(activeInNamespace, activeOtherNamespace, expiredInNamespace, expiredOtherNamespace).
-				WithStatusSubresource(activeInNamespace, activeOtherNamespace, expiredInNamespace, expiredOtherNamespace).
+				WithObjects(
+					activeInNamespace,
+					expiredInNamespace,
+					expiredOtherNamespace,
+					pooledProjectOne,
+					pooledProjectTwo,
+					pooledProjectOtherNamespace,
+					pooledClusterOne,
+					pooledClusterTwo,
+				).
+				WithStatusSubresource(
+					&v1alpha1.Run{},
+					&v1alpha1.PooledResource{},
+				).
 				Build()
 			scopedClient := &namespaceScopedListClient{Client: baseClient}
 
@@ -15561,26 +15631,38 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				Now:                 func() time.Time { return now },
 			}
 
-			projectID, leased, err := reconciler.leaseGCPProject(t.Context(), []string{"pool-proj-1", "pool-proj-2"})
+			projectID, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+				runName: "run-new",
+				taskID:  "task-new",
+			})
 			if err != nil {
 				t.Fatalf("leaseGCPProject failed: %v", err)
 			}
 			if !leased || projectID != "pool-proj-2" {
 				t.Fatalf("leaseGCPProject = (%q, %v), want (%q, true)", projectID, leased, "pool-proj-2")
 			}
-			if got := scopedClient.takeRunListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
-				t.Fatalf("leaseGCPProject RunList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
+			if got := scopedClient.takeRunListNamespaces(); len(got) != 0 {
+				t.Fatalf("leaseGCPProject should not list Runs, got %v", got)
+			}
+			if got := scopedClient.takePooledResourceListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
+				t.Fatalf("leaseGCPProject PooledResourceList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
 			}
 
-			clusterEntry, leased, err := reconciler.leaseGKECluster(t.Context(), []GKEClusterPoolEntry{clusterOne, clusterTwo})
+			clusterEntry, leased, err := reconciler.leaseGKECluster(t.Context(), pooledResourceLeaseOwner{
+				runName: "run-new",
+				taskID:  "task-new",
+			})
 			if err != nil {
 				t.Fatalf("leaseGKECluster failed: %v", err)
 			}
 			if !leased || clusterEntry.ResourceName != clusterTwo.ResourceName {
 				t.Fatalf("leaseGKECluster = (%q, %v), want (%q, true)", clusterEntry.ResourceName, leased, clusterTwo.ResourceName)
 			}
-			if got := scopedClient.takeRunListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
-				t.Fatalf("leaseGKECluster RunList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
+			if got := scopedClient.takeRunListNamespaces(); len(got) != 0 {
+				t.Fatalf("leaseGKECluster should not list Runs, got %v", got)
+			}
+			if got := scopedClient.takePooledResourceListNamespaces(); !reflect.DeepEqual(got, []string{testCase.expectedNamespace}) {
+				t.Fatalf("leaseGKECluster PooledResourceList namespaces = %v, want [%s]", got, testCase.expectedNamespace)
 			}
 
 			failedCount, err := reconciler.CheckDiscoveryDeadlines(t.Context())

@@ -34,6 +34,7 @@ rules:
   - runs
   - sessions
   - sessionmessages
+  - pooledresources
   verbs:
   - get
   - list
@@ -49,6 +50,7 @@ rules:
   - comparisons/status
   - sessions/status
   - sessionmessages/status
+  - pooledresources/status
   verbs:
   - get
   - list

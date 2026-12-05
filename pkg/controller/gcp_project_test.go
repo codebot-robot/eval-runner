@@ -889,7 +889,7 @@ func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 			reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
 			// 1. initializeTasks fails closed.
-			initialized := reconciler.initializeTasks(run.Spec, manifest)
+			initialized := reconciler.initializeTasks(t.Context(), run.Spec, manifest)
 			if len(initialized) != 1 || initialized[0].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(initialized[0].Message, testCase.wantMessagePart) {
 				t.Fatalf("initializeTasks = %+v, want Failed containing %q", initialized, testCase.wantMessagePart)
 			}
@@ -956,7 +956,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			tokensByProject: map[string]string{"pool-proj-1": realAccessToken},
 		}
 		portalClient := &fakeServicePortalClient{}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(modelSecret, run).WithStatusSubresource(run).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(modelSecret, run).WithStatusSubresource(run, &v1alpha1.PooledResource{}).Build()
 		reconciler := &RunReconciler{
 			Client:                kubeClient,
 			APIReader:             kubeClient,
@@ -1087,7 +1087,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			},
 		}
 		provisioner := &fakeGCPProjectProvisioner{}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(restartRun, cutoffRun).WithStatusSubresource(restartRun, cutoffRun).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(restartRun, cutoffRun).WithStatusSubresource(restartRun, cutoffRun, &v1alpha1.PooledResource{}).Build()
 		reconciler := &RunReconciler{
 			Client:                kubeClient,
 			APIReader:             kubeClient,
@@ -1161,8 +1161,29 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 				}},
 			},
 		}
+		leasedAt := metav1.Now()
+		leasedPooledProject := &v1alpha1.PooledResource{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      PooledResourceName(v1alpha1.ResourceTypeGCPProject, "pool-proj-1"),
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					v1alpha1.LabelPooledResourceManagedBy: v1alpha1.PooledResourceManagedByConfigMap,
+					v1alpha1.LabelPooledResourceType:      v1alpha1.ResourceTypeGCPProject,
+				},
+			},
+			Spec: v1alpha1.PooledResourceSpec{
+				Type:         v1alpha1.ResourceTypeGCPProject,
+				ResourceName: "pool-proj-1",
+			},
+			Status: v1alpha1.PooledResourceStatus{
+				State:    v1alpha1.PooledResourceStateLeased,
+				RunName:  activeRun.Name,
+				TaskID:   "kube-agents/kind-cluster",
+				LeasedAt: &leasedAt,
+			},
+		}
 		provisioner := &fakeGCPProjectProvisioner{}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(activeRun, waitingRun).WithStatusSubresource(activeRun, waitingRun).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(activeRun, waitingRun, leasedPooledProject).WithStatusSubresource(activeRun, waitingRun, &v1alpha1.PooledResource{}).Build()
 		reconciler := &RunReconciler{
 			Client:                kubeClient,
 			APIReader:             kubeClient,
@@ -1248,7 +1269,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
 		}
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.PooledResource{}).Build()
 		reconciler := &RunReconciler{
 			Client:                kubeClient,
 			APIReader:             kubeClient,

@@ -1,0 +1,131 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.21.0
+  name: pooledresources.evalrunner.gke-labs.dev
+spec:
+  group: evalrunner.gke-labs.dev
+  names:
+    kind: PooledResource
+    listKind: PooledResourceList
+    plural: pooledresources
+    singular: pooledresource
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.type
+      name: Type
+      type: string
+    - jsonPath: .spec.resourceName
+      name: ResourceName
+      type: string
+    - jsonPath: .status.state
+      name: State
+      type: string
+    - jsonPath: .status.runName
+      name: Run
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: PooledResource is the Schema for the pooledresources API.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: PooledResourceSpec defines the identity and optional connection
+              metadata of a pooled external resource.
+            properties:
+              endpoint:
+                description: Endpoint is optional resource endpoint metadata (e.g.
+                  GKE API server URL for gke-cluster).
+                type: string
+              resourceName:
+                description: |-
+                  ResourceName is the canonical identifier (GCP project ID for gcp-project;
+                  "projects/<project>/locations/<location>/clusters/<cluster>" for gke-cluster).
+                minLength: 1
+                type: string
+              type:
+                description: 'Type is the resource type: "gcp-project" or "gke-cluster".'
+                enum:
+                - gcp-project
+                - gke-cluster
+                type: string
+            required:
+            - resourceName
+            - type
+            type: object
+          status:
+            description: PooledResourceStatus records the current lease state and
+              owner of a PooledResource.
+            properties:
+              leasedAt:
+                description: LeasedAt is the timestamp when the current lease was
+                  acquired.
+                format: date-time
+                type: string
+              runName:
+                description: RunName is the name of the Run currently holding the
+                  lease.
+                type: string
+              sandboxName:
+                description: SandboxName is the Sandbox resource name currently holding
+                  the lease.
+                type: string
+              state:
+                description: |-
+                  State is the current lease state ("Available" or "Leased").
+                  An empty state is treated identically to Available.
+                enum:
+                - Available
+                - Leased
+                type: string
+              taskID:
+                description: TaskID is the standalone task ID currently holding the
+                  lease, if leased by a standalone task.
+                type: string
+              taskSetName:
+                description: TaskSetName is the taskSet name currently holding the
+                  lease, if leased by a warm taskSet sandbox.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
