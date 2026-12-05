@@ -3303,19 +3303,17 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		if taskSetResult.minGraceRemaining > 0 && (combinedMinGraceRemaining == 0 || taskSetResult.minGraceRemaining < combinedMinGraceRemaining) {
 			combinedMinGraceRemaining = taskSetResult.minGraceRemaining
 		}
+		var requeueAfter time.Duration
 		if combinedPollingAsync && !combinedWaitingInGracePeriod && !combinedWaitingForPod {
-			requeueAfter := r.pollProgressInterval()
-			if refreshDelay, ok := r.nextServicePortalTokenRefreshDelay(run, manifest, taskSetPlan, r.now()); ok && refreshDelay < requeueAfter {
-				requeueAfter = refreshDelay
-			}
-			return ctrl.Result{RequeueAfter: requeueAfter}, nil
-		}
-		requeueAfter := 1 * time.Second
-		if combinedWaitingInGracePeriod && combinedMinGraceRemaining > 0 && combinedMinGraceRemaining < requeueAfter {
-			requeueAfter = combinedMinGraceRemaining
-		}
-		if combinedPollingAsync && r.pollProgressInterval() < requeueAfter {
 			requeueAfter = r.pollProgressInterval()
+		} else {
+			requeueAfter = 1 * time.Second
+			if combinedWaitingInGracePeriod && combinedMinGraceRemaining > 0 && combinedMinGraceRemaining < requeueAfter {
+				requeueAfter = combinedMinGraceRemaining
+			}
+			if combinedPollingAsync && r.pollProgressInterval() < requeueAfter {
+				requeueAfter = r.pollProgressInterval()
+			}
 		}
 		if refreshDelay, ok := r.nextServicePortalTokenRefreshDelay(run, manifest, taskSetPlan, r.now()); ok && refreshDelay < requeueAfter {
 			requeueAfter = refreshDelay
