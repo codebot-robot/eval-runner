@@ -27,6 +27,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -318,11 +319,13 @@ type RunReconciler struct {
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
 
-	gcpProjectPoolMu         sync.Mutex
-	inFlightGCPProjectLeases map[string]struct{}
+	// PooledResourceAcquireGracePeriod overrides the grace period before an unpersisted
+	// in-flight PooledResource lease (Pending task or unpersisted warm sandbox) can be reclaimed.
+	PooledResourceAcquireGracePeriod time.Duration
 
-	gkeClusterPoolMu         sync.Mutex
-	inFlightGKEClusterLeases map[string]struct{}
+	pooledResourceSyncMu           sync.Mutex
+	pooledResourcesSynced          bool
+	pooledResourcesSyncedSignature string
 
 	noCredsLoggedMu sync.Mutex
 	noCredsLogged   bool
@@ -927,10 +930,15 @@ func (r *RunReconciler) UpdateConfig(cfg ClusterConfig) {
 	r.cfgMu.Lock()
 	registryConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
 		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace()
+	poolConfigChanged := !slices.Equal(r.Config.GCPProjectPool, cfg.GCPProjectPool) ||
+		!slices.Equal(r.Config.GKEClusterPool, cfg.GKEClusterPool)
 	r.Config = cfg
 	r.cfgMu.Unlock()
 	if registryConfigChanged {
 		r.resetReadyRepoRegistries()
+	}
+	if poolConfigChanged {
+		r.resetPooledResourcesSynced()
 	}
 }
 
@@ -1293,7 +1301,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return r.failRun(ctx, &run, nil, fmt.Sprintf("failed to load manifest: %v", loadErr))
 		}
 
-		initialTasks := r.initializeTasks(run.Spec, manifest)
+		initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
 		dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseRunning
@@ -1987,7 +1995,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, nil
 	}
 
-	initialTasks := r.initializeTasks(run.Spec, manifest)
+	initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
 	initialPrebuilds := initializePrebuilds(initialTasks, manifest)
 	dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 	err = r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
@@ -2293,13 +2301,13 @@ func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, erro
 }
 
 type gcpProjectConfig struct {
-	pool             []string
+	usePool          bool
 	parentFolderID   string
 	billingAccountID string
 	taskRoles        []string
 }
 
-func (r *RunReconciler) validateGCPProjectConfig() (gcpProjectConfig, error) {
+func (r *RunReconciler) validateGCPProjectConfig(ctx context.Context) (gcpProjectConfig, error) {
 	if r.ServicePortalClient == nil {
 		return gcpProjectConfig{}, errors.New("gcp-project resource requires service portal to be configured")
 	}
@@ -2310,10 +2318,17 @@ func (r *RunReconciler) validateGCPProjectConfig() (gcpProjectConfig, error) {
 	taskRoles := append([]string(nil), r.Config.GCPProjectTaskRoles...)
 	r.cfgMu.RUnlock()
 	if len(pool) > 0 {
-		return gcpProjectConfig{pool: pool}, nil
+		return gcpProjectConfig{usePool: true}, nil
+	}
+	hasCRs, err := r.hasPooledResources(ctx, v1alpha1.ResourceTypeGCPProject)
+	if err != nil {
+		return gcpProjectConfig{}, fmt.Errorf("failed to check PooledResources for gcp-project: %w", err)
+	}
+	if hasCRs {
+		return gcpProjectConfig{usePool: true}, nil
 	}
 	if parentFolderID == "" || billingAccountID == "" {
-		return gcpProjectConfig{}, errors.New("gcp-project resource requires gcpProjectPool or both gcpProjectParentFolderID and gcpProjectBillingAccountID to be configured")
+		return gcpProjectConfig{}, errors.New("gcp-project resource requires gcpProjectPool, PooledResource CRs, or both gcpProjectParentFolderID and gcpProjectBillingAccountID to be configured")
 	}
 	return gcpProjectConfig{
 		parentFolderID:   parentFolderID,
@@ -2322,116 +2337,41 @@ func (r *RunReconciler) validateGCPProjectConfig() (gcpProjectConfig, error) {
 	}, nil
 }
 
-func (r *RunReconciler) isPooledGCPProject(projectID string) bool {
+func (r *RunReconciler) isPooledGCPProject(ctx context.Context, projectID string) (bool, error) {
+	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
-		return false
+		return false, nil
 	}
 	r.cfgMu.RLock()
-	defer r.cfgMu.RUnlock()
 	for _, pooledProject := range r.Config.GCPProjectPool {
-		if pooledProject == projectID {
-			return true
+		if strings.TrimSpace(pooledProject) == projectID {
+			r.cfgMu.RUnlock()
+			return true, nil
 		}
 	}
-	return false
+	r.cfgMu.RUnlock()
+	if r.Client == nil && r.APIReader == nil {
+		return false, nil
+	}
+	var list v1alpha1.PooledResourceList
+	if err := r.uncachedReader().List(ctx, &list, client.InNamespace(r.controllerNamespace())); err != nil {
+		return false, fmt.Errorf("failed to check PooledResources for gcp project %q: %w", projectID, err)
+	}
+	for i := range list.Items {
+		item := &list.Items[i]
+		if item.Spec.Type == v1alpha1.ResourceTypeGCPProject && strings.TrimSpace(item.Spec.ResourceName) == projectID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-func leasePooledResource[T any](
-	ctx context.Context,
-	reader client.Reader,
-	namespace string,
-	mu *sync.Mutex,
-	inFlight *map[string]struct{},
-	pool []T,
-	keyOf func(T) string,
-	taskKey func(v1alpha1.TaskStatus) string,
-	warmSandboxKey func(v1alpha1.TaskSetSandboxStatus) string,
-	resourceLabel string,
-) (T, bool, error) {
-	var zero T
-	mu.Lock()
-	defer mu.Unlock()
-
-	var runList v1alpha1.RunList
-	if err := reader.List(ctx, &runList, client.InNamespace(namespace)); err != nil {
-		return zero, false, fmt.Errorf("failed to list runs for %s pool leasing: %w", resourceLabel, err)
+func (r *RunReconciler) leaseGCPProject(ctx context.Context, owner pooledResourceLeaseOwner) (string, bool, error) {
+	claimed, leased, err := r.acquirePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, owner)
+	if err != nil || !leased {
+		return "", false, err
 	}
-
-	inUse := make(map[string]struct{}, len(*inFlight))
-	for leasedKey := range *inFlight {
-		inUse[leasedKey] = struct{}{}
-	}
-	for i := range runList.Items {
-		existingRun := &runList.Items[i]
-		if existingRun.Status.Phase == v1alpha1.RunPhaseCompleted || existingRun.Status.Phase == v1alpha1.RunPhaseFailed {
-			continue
-		}
-		for _, existingTask := range existingRun.Status.Tasks {
-			if existingTask.Phase == v1alpha1.TaskPhaseRunning {
-				if key := taskKey(existingTask); key != "" {
-					inUse[key] = struct{}{}
-				}
-			}
-		}
-		for _, existingPool := range existingRun.Status.TaskSetPools {
-			for _, existingSandbox := range existingPool.Sandboxes {
-				if key := warmSandboxKey(existingSandbox); key != "" {
-					inUse[key] = struct{}{}
-				}
-			}
-		}
-	}
-
-	for _, candidate := range pool {
-		candidateKey := keyOf(candidate)
-		if _, busy := inUse[candidateKey]; busy {
-			continue
-		}
-		if *inFlight == nil {
-			*inFlight = make(map[string]struct{})
-		}
-		(*inFlight)[candidateKey] = struct{}{}
-		return candidate, true, nil
-	}
-	return zero, false, nil
-}
-
-func releaseInFlightPoolLease(mu *sync.Mutex, inFlight map[string]struct{}, key string) {
-	if key == "" {
-		return
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	delete(inFlight, key)
-}
-
-func (r *RunReconciler) leaseGCPProject(ctx context.Context, pool []string) (string, bool, error) {
-	return leasePooledResource(
-		ctx,
-		r.uncachedReader(),
-		r.controllerNamespace(),
-		&r.gcpProjectPoolMu,
-		&r.inFlightGCPProjectLeases,
-		pool,
-		func(projectID string) string { return projectID },
-		func(task v1alpha1.TaskStatus) string { return task.GCPProject },
-		func(sandbox v1alpha1.TaskSetSandboxStatus) string { return sandbox.GCPProject },
-		"gcp project",
-	)
-}
-
-func (r *RunReconciler) releaseInFlightGCPProjectLease(projectID string) {
-	releaseInFlightPoolLease(&r.gcpProjectPoolMu, r.inFlightGCPProjectLeases, projectID)
-}
-
-func (r *RunReconciler) releaseInFlightGCPProjectLeases(outcomes map[string]pendingTaskStartOutcome) {
-	r.gcpProjectPoolMu.Lock()
-	defer r.gcpProjectPoolMu.Unlock()
-	for _, outcome := range outcomes {
-		if outcome.leasedGCPProject && outcome.gcpProject != "" {
-			delete(r.inFlightGCPProjectLeases, outcome.gcpProject)
-		}
-	}
+	return strings.TrimSpace(claimed.Spec.ResourceName), true, nil
 }
 
 func (r *RunReconciler) gcpTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
@@ -2484,9 +2424,50 @@ func (r *RunReconciler) cleanupTaskGCPProject(ctx context.Context, runName, task
 	}
 }
 
+func (r *RunReconciler) cleanupWarmSandboxGCPProject(ctx context.Context, runName, taskSetName, sandboxName, projectID string) {
+	if err := r.deleteWarmSandboxGCPProject(ctx, runName, taskSetName, sandboxName, projectID); err != nil {
+		log.FromContext(ctx).V(1).Info("best-effort warm sandbox gcp project cleanup failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID, "error", err)
+	}
+}
+
+func (r *RunReconciler) cleanupTaskGKECluster(ctx context.Context, runName, taskID, clusterResourceName string) {
+	if clusterResourceName == "" {
+		return
+	}
+	if err := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGKECluster, clusterResourceName, pooledResourceLeaseOwner{
+		runName: runName,
+		taskID:  taskID,
+	}); err != nil {
+		log.FromContext(ctx).V(1).Info("best-effort gke cluster lease release failed", "run", runName, "task", taskID, "gkeCluster", clusterResourceName, "error", err)
+	}
+}
+
+func (r *RunReconciler) cleanupWarmSandboxGKECluster(ctx context.Context, runName, taskSetName, sandboxName, clusterResourceName string) {
+	if clusterResourceName == "" {
+		return
+	}
+	if err := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGKECluster, clusterResourceName, pooledResourceLeaseOwner{
+		runName:     runName,
+		taskSetName: taskSetName,
+		sandboxName: sandboxName,
+	}); err != nil {
+		log.FromContext(ctx).V(1).Info("best-effort warm sandbox gke cluster lease release failed", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gkeCluster", clusterResourceName, "error", err)
+	}
+}
+
 func (r *RunReconciler) deleteTaskGCPProject(ctx context.Context, runName, taskID, projectID string) error {
-	if projectID == "" || r.isPooledGCPProject(projectID) {
+	if projectID == "" {
 		return nil
+	}
+	pooled, err := r.isPooledGCPProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if pooled {
+		return r.releasePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, projectID, pooledResourceLeaseOwner{
+			runName: runName,
+			taskID:  taskID,
+		})
 	}
 	provisioner, err := r.gcpProjectProvisioner(ctx)
 	if err != nil {
@@ -2500,8 +2481,38 @@ func (r *RunReconciler) deleteTaskGCPProject(ctx context.Context, runName, taskI
 	return nil
 }
 
+func (r *RunReconciler) deleteWarmSandboxGCPProject(ctx context.Context, runName, taskSetName, sandboxName, projectID string) error {
+	if projectID == "" {
+		return nil
+	}
+	pooled, err := r.isPooledGCPProject(ctx, projectID)
+	if err != nil {
+		return err
+	}
+	if pooled {
+		return r.releasePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, projectID, pooledResourceLeaseOwner{
+			runName:     runName,
+			taskSetName: taskSetName,
+			sandboxName: sandboxName,
+		})
+	}
+	provisioner, err := r.gcpProjectProvisioner(ctx)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed to create gcp project provisioner for warm sandbox cleanup", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
+		return err
+	}
+	if err := provisioner.DeleteProject(ctx, projectID); err != nil {
+		log.FromContext(ctx).Error(err, "failed to delete ephemeral gcp project for warm sandbox", "run", runName, "taskSet", taskSetName, "sandbox", sandboxName, "gcpProject", projectID)
+		return err
+	}
+	return nil
+}
+
 func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1alpha1.Run) error {
 	var firstErr error
+	if err := r.releaseAllPooledResourcesForRun(ctx, run.Name); err != nil && firstErr == nil {
+		firstErr = err
+	}
 	seen := make(map[string]struct{})
 	for _, task := range run.Status.Tasks {
 		if task.GCPProject == "" {
@@ -2524,7 +2535,7 @@ func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1a
 				continue
 			}
 			seen[warmSandbox.GCPProject] = struct{}{}
-			if err := r.deleteTaskGCPProject(ctx, run.Name, warmSandbox.SandboxName, warmSandbox.GCPProject); err != nil && firstErr == nil {
+			if err := r.deleteWarmSandboxGCPProject(ctx, run.Name, pool.Name, warmSandbox.SandboxName, warmSandbox.GCPProject); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
@@ -2532,54 +2543,44 @@ func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1a
 	return firstErr
 }
 
-type gkeClusterConfig struct {
-	pool []GKEClusterPoolEntry
-}
+type gkeClusterConfig struct{}
 
-func (r *RunReconciler) validateGKEClusterConfig() (gkeClusterConfig, error) {
+func (r *RunReconciler) validateGKEClusterConfig(ctx context.Context) (gkeClusterConfig, error) {
 	if r.ServicePortalClient == nil {
 		return gkeClusterConfig{}, errors.New("gke-cluster resource requires service portal to be configured")
 	}
 	r.cfgMu.RLock()
 	rawPool := append([]string(nil), r.Config.GKEClusterPool...)
 	r.cfgMu.RUnlock()
-	if len(rawPool) == 0 {
-		return gkeClusterConfig{}, errors.New("gke-cluster resource requires gkeClusterPool to be configured")
-	}
-	parsedPool, err := ParseGKEClusterPool(rawPool)
-	if err != nil {
-		return gkeClusterConfig{}, fmt.Errorf("invalid gkeClusterPool: %w", err)
-	}
-	return gkeClusterConfig{pool: parsedPool}, nil
-}
-
-func (r *RunReconciler) leaseGKECluster(ctx context.Context, pool []GKEClusterPoolEntry) (GKEClusterPoolEntry, bool, error) {
-	return leasePooledResource(
-		ctx,
-		r.uncachedReader(),
-		r.controllerNamespace(),
-		&r.gkeClusterPoolMu,
-		&r.inFlightGKEClusterLeases,
-		pool,
-		func(entry GKEClusterPoolEntry) string { return entry.ResourceName },
-		func(task v1alpha1.TaskStatus) string { return task.GKECluster },
-		func(sandbox v1alpha1.TaskSetSandboxStatus) string { return sandbox.GKECluster },
-		"gke cluster",
-	)
-}
-
-func (r *RunReconciler) releaseInFlightGKEClusterLease(clusterResourceName string) {
-	releaseInFlightPoolLease(&r.gkeClusterPoolMu, r.inFlightGKEClusterLeases, clusterResourceName)
-}
-
-func (r *RunReconciler) releaseInFlightGKEClusterLeases(outcomes map[string]pendingTaskStartOutcome) {
-	r.gkeClusterPoolMu.Lock()
-	defer r.gkeClusterPoolMu.Unlock()
-	for _, outcome := range outcomes {
-		if outcome.leasedGKECluster && outcome.gkeCluster != "" {
-			delete(r.inFlightGKEClusterLeases, outcome.gkeCluster)
+	if len(rawPool) > 0 {
+		if _, err := ParseGKEClusterPool(rawPool); err != nil {
+			return gkeClusterConfig{}, fmt.Errorf("invalid gkeClusterPool: %w", err)
 		}
+		return gkeClusterConfig{}, nil
 	}
+	hasCRs, err := r.hasPooledResources(ctx, v1alpha1.ResourceTypeGKECluster)
+	if err != nil {
+		return gkeClusterConfig{}, fmt.Errorf("failed to check PooledResources for gke-cluster: %w", err)
+	}
+	if !hasCRs {
+		return gkeClusterConfig{}, errors.New("gke-cluster resource requires gkeClusterPool or PooledResource CRs to be configured")
+	}
+	return gkeClusterConfig{}, nil
+}
+
+func (r *RunReconciler) leaseGKECluster(ctx context.Context, owner pooledResourceLeaseOwner) (GKEClusterPoolEntry, bool, error) {
+	claimed, leased, err := r.acquirePooledResource(ctx, v1alpha1.ResourceTypeGKECluster, owner)
+	if err != nil || !leased {
+		return GKEClusterPoolEntry{}, false, err
+	}
+	entry, parseErr := parsePooledGKEClusterResource(claimed)
+	if parseErr != nil {
+		if releaseErr := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGKECluster, claimed.Spec.ResourceName, owner); releaseErr != nil {
+			log.FromContext(ctx).Error(releaseErr, "failed to release malformed gke-cluster PooledResource", "name", claimed.Name)
+		}
+		return GKEClusterPoolEntry{}, false, fmt.Errorf("invalid PooledResource %s/%s: %w", claimed.Namespace, claimed.Name, parseErr)
+	}
+	return entry, true, nil
 }
 
 func (r *RunReconciler) gkeClusterResolver(ctx context.Context) (GKEClusterResolver, error) {
@@ -2663,6 +2664,20 @@ func collectTaskGCPProjects(tasks []v1alpha1.TaskStatus) map[string]string {
 	return projects
 }
 
+func collectTaskGKEClusters(tasks []v1alpha1.TaskStatus) map[string]string {
+	var clusters map[string]string
+	for _, task := range tasks {
+		if task.GKECluster == "" {
+			continue
+		}
+		if clusters == nil {
+			clusters = make(map[string]string)
+		}
+		clusters[task.ID] = task.GKECluster
+	}
+	return clusters
+}
+
 func taskGCPProject(run *v1alpha1.Run, taskID string) string {
 	if run == nil {
 		return ""
@@ -2685,7 +2700,7 @@ func validateTaskTimeoutSeconds(task v1alpha1.ManifestTask) error {
 	return nil
 }
 
-func (r *RunReconciler) initializeTaskStatus(task v1alpha1.ManifestTask, effRange *v1alpha1.SampleRange, planned int) v1alpha1.TaskStatus {
+func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.ManifestTask, effRange *v1alpha1.SampleRange, planned int) v1alpha1.TaskStatus {
 	cohort := task.Cohort
 	if cohort == "" {
 		cohort = v1alpha1.DefaultCohort
@@ -2715,12 +2730,12 @@ func (r *RunReconciler) initializeTaskStatus(task v1alpha1.ManifestTask, effRang
 			return failTask(err.Error())
 		}
 		if taskRequiresGCPProject(task) {
-			if _, err := r.validateGCPProjectConfig(); err != nil {
+			if _, err := r.validateGCPProjectConfig(ctx); err != nil {
 				return failTask(err.Error())
 			}
 		}
 		if taskRequiresGKECluster(task) {
-			if _, err := r.validateGKEClusterConfig(); err != nil {
+			if _, err := r.validateGKEClusterConfig(ctx); err != nil {
 				return failTask(err.Error())
 			}
 		}
@@ -2738,7 +2753,7 @@ func (r *RunReconciler) initializeTaskStatus(task v1alpha1.ManifestTask, effRang
 	}
 }
 
-func (r *RunReconciler) initializeTasks(spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.TaskStatus {
+func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.TaskStatus {
 	var statuses []v1alpha1.TaskStatus
 	manifestMap := make(map[string]v1alpha1.ManifestTask)
 	if manifest != nil {
@@ -2763,11 +2778,11 @@ func (r *RunReconciler) initializeTasks(spec v1alpha1.RunSpec, manifest *v1alpha
 				})
 				continue
 			}
-			statuses = append(statuses, r.initializeTaskStatus(task, effRange, planned))
+			statuses = append(statuses, r.initializeTaskStatus(ctx, task, effRange, planned))
 		}
 	} else if manifest != nil {
 		for _, task := range manifest.Tasks {
-			statuses = append(statuses, r.initializeTaskStatus(task, effRange, planned))
+			statuses = append(statuses, r.initializeTaskStatus(ctx, task, effRange, planned))
 		}
 	}
 	return statuses
@@ -2907,7 +2922,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	if len(run.Status.Tasks) == 0 && manifest != nil {
-		initialTasks := r.initializeTasks(run.Spec, manifest)
+		initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
 		initialPrebuilds := initializePrebuilds(initialTasks, manifest)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Prebuilds = initialPrebuilds
@@ -3064,16 +3079,17 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 					applyPendingTaskStartOutcomes(status, startOutcomes, statusNow)
 				})
-				r.releaseInFlightGCPProjectLeases(startOutcomes)
-				r.releaseInFlightGKEClusterLeases(startOutcomes)
 				if err != nil {
 					for taskID, outcome := range startOutcomes {
-						if outcome.createdGCPProject {
+						if outcome.createdGCPProject || outcome.leasedGCPProject {
 							r.cleanupTaskGCPProject(ctx, run.Name, taskID, outcome.gcpProject)
 						}
-						if outcome.leasedGKECluster && outcome.createdSandbox != nil {
+						if outcome.leasedGKECluster {
+							r.cleanupTaskGKECluster(ctx, run.Name, taskID, outcome.gkeCluster)
+						}
+						if (outcome.leasedGCPProject || outcome.leasedGKECluster) && outcome.createdSandbox != nil {
 							if deleteErr := r.Delete(ctx, outcome.createdSandbox); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-								logger.Error(deleteErr, "failed to clean up gke-cluster sandbox after status update failure", "task", taskID, "sandbox", outcome.createdSandbox.Name)
+								logger.Error(deleteErr, "failed to clean up pooled-resource sandbox after status update failure", "task", taskID, "sandbox", outcome.createdSandbox.Name)
 							}
 							sandboxKey := types.NamespacedName{Namespace: outcome.createdSandbox.Namespace, Name: outcome.createdSandbox.Name}
 							r.cleanupAuthToken(ctx, run.Namespace, run.Name, sandboxKey)
@@ -3275,6 +3291,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	if hasStatusUpdates {
 		gcpProjectsByTask := collectTaskGCPProjects(run.Status.Tasks)
+		gkeClustersByTask := collectTaskGKEClusters(run.Status.Tasks)
 		statusNow := metav1.NewTime(r.now())
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 			applyRunningTaskDecisions(status, decisions, statusNow)
@@ -3283,7 +3300,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			return ctrl.Result{}, err
 		}
 		applyRunningTaskDecisions(&run.Status, decisions, statusNow)
-		r.cleanupDecidedTaskSandboxes(ctx, run, decisions, sandboxesByTask, gcpProjectsByTask)
+		r.cleanupDecidedTaskSandboxes(ctx, run, decisions, sandboxesByTask, gcpProjectsByTask, gkeClustersByTask)
 	}
 
 	if len(readyTasks) == 0 && len(asyncTaskResults) == 0 {
@@ -3564,19 +3581,26 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 
+	sandboxName := discovery.TaskSandboxNameForRun(run.Name, taskID)
+	leaseOwner := pooledResourceLeaseOwner{
+		runName:     run.Name,
+		taskID:      taskID,
+		sandboxName: sandboxName,
+	}
+
 	var gcpProject string
 	createdGCPProject := false
 	leasedGCPProject := false
 	if manifestTask != nil && taskRequiresGCPProject(*manifestTask) {
-		gcpConfig, err := r.validateGCPProjectConfig()
+		gcpConfig, err := r.validateGCPProjectConfig(ctx)
 		if err != nil {
 			logger.Info("Rejecting gcp-project task launch", "task", taskID, "message", err.Error())
 			return pendingTaskStartOutcome{failureMessage: err.Error()}
 		}
 		if task.GCPProject != "" {
 			gcpProject = task.GCPProject
-		} else if len(gcpConfig.pool) > 0 {
-			projectID, leased, err := r.leaseGCPProject(ctx, gcpConfig.pool)
+		} else if gcpConfig.usePool {
+			projectID, leased, err := r.leaseGCPProject(ctx, leaseOwner)
 			if err != nil {
 				logger.Error(err, "Failed to lease pooled gcp project; leaving task pending", "task", taskID)
 				return pendingTaskStartOutcome{waiting: true}
@@ -3612,20 +3636,16 @@ func (r *RunReconciler) startPendingTask(
 	var gkeClusterEndpoint string
 	leasedGKECluster := false
 	cleanupAcquiredResources := func() {
-		if createdGCPProject {
+		if createdGCPProject || leasedGCPProject {
 			r.cleanupTaskGCPProject(ctx, run.Name, taskID, gcpProject)
 		}
-		if leasedGCPProject {
-			r.releaseInFlightGCPProjectLease(gcpProject)
-		}
 		if leasedGKECluster {
-			r.releaseInFlightGKEClusterLease(gkeCluster)
+			r.cleanupTaskGKECluster(ctx, run.Name, taskID, gkeCluster)
 		}
 	}
 
 	if manifestTask != nil && taskRequiresGKECluster(*manifestTask) {
-		gkeConfig, err := r.validateGKEClusterConfig()
-		if err != nil {
+		if _, err := r.validateGKEClusterConfig(ctx); err != nil {
 			cleanupAcquiredResources()
 			logger.Info("Rejecting gke-cluster task launch", "task", taskID, "message", err.Error())
 			return pendingTaskStartOutcome{failureMessage: err.Error()}
@@ -3634,7 +3654,7 @@ func (r *RunReconciler) startPendingTask(
 			gkeCluster = task.GKECluster
 			gkeClusterEndpoint = task.GKEClusterEndpoint
 		} else {
-			entry, leased, err := r.leaseGKECluster(ctx, gkeConfig.pool)
+			entry, leased, err := r.leaseGKECluster(ctx, leaseOwner)
 			if err != nil {
 				cleanupAcquiredResources()
 				logger.Error(err, "Failed to lease pooled gke cluster; leaving task pending", "task", taskID)
@@ -3658,7 +3678,6 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 
-	sandboxName := discovery.TaskSandboxNameForRun(run.Name, taskID)
 	sandboxKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 	token, err := r.ensureTaskAuthToken(ctx, run, taskID, sandboxKey)
 	if err != nil {
@@ -4455,6 +4474,7 @@ func (r *RunReconciler) cleanupDecidedTaskSandboxes(
 	decisions map[string]runningTaskDecision,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 	gcpProjectsByTask map[string]string,
+	gkeClustersByTask map[string]string,
 ) {
 	logger := log.FromContext(ctx)
 	for _, task := range run.Status.Tasks {
@@ -4472,6 +4492,9 @@ func (r *RunReconciler) cleanupDecidedTaskSandboxes(
 		r.cleanupTaskAuthToken(ctx, run.Namespace, run.Name, task.ID, sandboxKey)
 		if projectID := gcpProjectsByTask[task.ID]; projectID != "" {
 			r.cleanupTaskGCPProject(ctx, run.Name, task.ID, projectID)
+		}
+		if clusterName := gkeClustersByTask[task.ID]; clusterName != "" {
+			r.cleanupTaskGKECluster(ctx, run.Name, task.ID, clusterName)
 		}
 	}
 }
@@ -4746,6 +4769,9 @@ func (r *RunReconciler) cleanupExecutedTaskSandboxes(
 		}
 		if task.GCPProject != "" {
 			r.cleanupTaskGCPProject(ctx, run.Name, task.ID, task.GCPProject)
+		}
+		if task.GKECluster != "" {
+			r.cleanupTaskGKECluster(ctx, run.Name, task.ID, task.GKECluster)
 		}
 	}
 }

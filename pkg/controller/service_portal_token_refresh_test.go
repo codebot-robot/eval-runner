@@ -88,7 +88,7 @@ func newTokenRefreshTestHarness(
 	objects := append([]client.Object{run}, extraObjects...)
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&v1alpha1.Run{}, &sandboxv1beta1.Sandbox{}, &corev1.Pod{}).
+		WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.PooledResource{}, &sandboxv1beta1.Sandbox{}, &corev1.Pod{}).
 		WithObjects(objects...).
 		Build()
 

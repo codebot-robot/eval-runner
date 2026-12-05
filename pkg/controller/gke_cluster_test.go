@@ -114,7 +114,7 @@ func newPooledResourceTestHarness(
 	}
 	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&v1alpha1.Run{}, &sandboxv1beta1.Sandbox{}).
+		WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.PooledResource{}, &sandboxv1beta1.Sandbox{}).
 		WithObjects(objects...).
 		Build()
 
@@ -550,13 +550,13 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 
 		reconcilerNoPortal := &RunReconciler{Config: DefaultClusterConfig()}
 		reconcilerNoPortal.Config.GKEClusterPool = []string{clusterResourceName}
-		statusNoPortal := reconcilerNoPortal.initializeTaskStatus(task, nil, 0)
+		statusNoPortal := reconcilerNoPortal.initializeTaskStatus(t.Context(), task, nil, 0)
 		if statusNoPortal.Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(statusNoPortal.Message, "service portal") {
 			t.Fatalf("expected discovery-time failure mentioning service portal, got %+v", statusNoPortal)
 		}
 
 		reconcilerNoPool := &RunReconciler{Config: DefaultClusterConfig(), ServicePortalClient: &fakeServicePortalClient{}}
-		statusNoPool := reconcilerNoPool.initializeTaskStatus(task, nil, 0)
+		statusNoPool := reconcilerNoPool.initializeTaskStatus(t.Context(), task, nil, 0)
 		if statusNoPool.Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(statusNoPool.Message, "gkeClusterPool") {
 			t.Fatalf("expected discovery-time failure mentioning gkeClusterPool, got %+v", statusNoPool)
 		}

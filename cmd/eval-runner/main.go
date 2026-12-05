@@ -322,6 +322,11 @@ func main() {
 					evalRunnerNamespace: {},
 				},
 			},
+			&v1alpha1.PooledResource{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
 			&sandboxv1beta1.Sandbox{}: {
 				Namespaces: map[string]cache.Config{
 					sandboxNamespace: {},
@@ -724,8 +729,26 @@ func main() {
 		TopUpRunner:              topUpRunner,
 		InitialConfig:            &clusterConfig,
 		FQDNSyncFunc:             egressController.SyncHosts,
-		GitHubClient:             ghClient,
+		PooledResourceSyncFunc: func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error {
+			return controller.SyncPooledResourcesFromConfig(
+				ctx,
+				mgr.GetClient(),
+				mgr.GetAPIReader(),
+				evalRunnerNamespace,
+				gcpProjectPool,
+				gkeClusterPool,
+				setupLog.WithName("pooled-resource-sync"),
+			)
+		},
+		GitHubClient: ghClient,
 	})
+
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		return reconciler.StartPooledResourceReclaimer(ctx, 0)
+	})); err != nil {
+		setupLog.Error(err, "unable to add pooled resource reclaimer runnable")
+		os.Exit(1)
+	}
 
 	if err := mgr.Add(egressController); err != nil {
 		setupLog.Error(err, "unable to add sandbox egress controller runnable")

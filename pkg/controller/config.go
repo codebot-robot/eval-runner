@@ -878,6 +878,7 @@ type ConfigReloaderOptions struct {
 	TopUpRunner              *HeadTopUpRunner
 	InitialConfig            *ClusterConfig
 	FQDNSyncFunc             func(ctx context.Context, hosts []string) error
+	PooledResourceSyncFunc   func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error
 	GitHubClient             *github.HTTPClient
 }
 
@@ -896,6 +897,7 @@ type ConfigReloader struct {
 	consumer                 *consumer.Consumer
 	topUpRunner              *HeadTopUpRunner
 	fqdnSyncFunc             func(ctx context.Context, hosts []string) error
+	pooledResourceSyncFunc   func(ctx context.Context, gcpProjectPool, gkeClusterPool []string) error
 	gitHubClient             *github.HTTPClient
 	lastConfig               *ClusterConfig
 }
@@ -923,6 +925,7 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 		consumer:                 opts.Consumer,
 		topUpRunner:              opts.TopUpRunner,
 		fqdnSyncFunc:             opts.FQDNSyncFunc,
+		pooledResourceSyncFunc:   opts.PooledResourceSyncFunc,
 		gitHubClient:             opts.GitHubClient,
 	}
 	if opts.InitialConfig != nil {
@@ -1054,6 +1057,15 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 	if fqdnChanged && r.fqdnSyncFunc != nil {
 		if fqdnErr := r.fqdnSyncFunc(ctx, resolved.SandboxEgressHosts); fqdnErr != nil {
 			r.logger.Error(fqdnErr, "error updating sandbox FQDN network policy")
+		}
+	}
+
+	pooledResourcesChanged := r.lastConfig == nil ||
+		!reflect.DeepEqual(r.lastConfig.GCPProjectPool, resolved.GCPProjectPool) ||
+		!reflect.DeepEqual(r.lastConfig.GKEClusterPool, resolved.GKEClusterPool)
+	if pooledResourcesChanged && r.pooledResourceSyncFunc != nil {
+		if poolErr := r.pooledResourceSyncFunc(ctx, resolved.GCPProjectPool, resolved.GKEClusterPool); poolErr != nil {
+			r.logger.Error(poolErr, "error syncing PooledResources from cluster configuration")
 		}
 	}
 

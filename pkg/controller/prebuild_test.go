@@ -88,7 +88,7 @@ func TestInitializePrebuilds_DeduplicatesAndRespectsTaskFilter(t *testing.T) {
 	}
 
 	reconciler := &RunReconciler{}
-	filteredTasks := reconciler.initializeTasks(v1alpha1.RunSpec{
+	filteredTasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
 		Model: "mockllm/model",
 		Tasks: []string{"task-1", "task-2", "task-4"},
 	}, manifest)
