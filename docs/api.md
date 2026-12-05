@@ -132,7 +132,7 @@ status:
 | `artifacts` | `string` | Storage base URI or prefix where artifacts for this Run are persisted (e.g. `gs://<bucket>/runs/<commit>/`). |
 | `summary` | `*RunSummary` | Aggregate execution counts and success rate range across tasks. See [Summary](#runsummary). |
 | `costUSD` | `*float64` | Total estimated evaluation cost in USD for this Run from model prices when known (omitted otherwise). |
-| `checkRun` | `*RunCheckRunStatus` | Status of the GitHub check run posted for this Run. See [RunCheckRunStatus](#runcheckrunstatus-statuscheckrun). |
+| `githubCheckRun` | `*RunGitHubCheckRunStatus` | Status of the GitHub check run posted for this Run. See [RunGitHubCheckRunStatus](#rungithubcheckrunstatus-statusgithubcheckrun). |
 
 ### Phases
 
@@ -219,7 +219,7 @@ status:
 | `successRateRange` | `*ScoreRange` | Min and max task success rates across completed tasks (`{min, max}`). |
 | `rates` | `string` | Compact per-task rates and confidence intervals `id=rate [lo,hi]` capped at 120 chars. Displayed in `kubectl get runs -o wide` under `RATES`. |
 
-### RunCheckRunStatus (`status.checkRun`)
+### RunGitHubCheckRunStatus (`status.githubCheckRun`)
 
 | Field | Type | Description |
 |---|---|---|
