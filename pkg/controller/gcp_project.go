@@ -41,13 +41,17 @@ const (
 	defaultIAMBaseURL             = "https://iam.googleapis.com"
 	defaultIAMCredentialsBaseURL  = "https://iamcredentials.googleapis.com"
 	defaultOperationPollInterval  = 2 * time.Second
+	defaultGCPTokenHTTPTimeout    = 30 * time.Second
 	gcpCloudPlatformScope         = "https://www.googleapis.com/auth/cloud-platform"
 	gcpTaskServiceAccountID       = "eval-task"
 	gcpAccessTokenPlaceholder     = "service-portal-placeholder"
 	maxGCPResponseBytes           = 64 * 1024
 )
 
-var gcpOAuthTokenPattern = regexp.MustCompile(`ya29\.[A-Za-z0-9._-]+`)
+var (
+	gcpOAuthTokenPattern      = regexp.MustCompile(`ya29\.[A-Za-z0-9._-]+`)
+	defaultGCPTokenHTTPClient = &http.Client{Timeout: defaultGCPTokenHTTPTimeout}
+)
 
 // GCPProjectProvisioner manages ephemeral GCP projects for eval tasks.
 type GCPProjectProvisioner interface {
@@ -63,17 +67,36 @@ type GCPAccessTokenMinter interface {
 
 // NewGCPTokenSource returns an OAuth2 TokenSource scoped to cloud-platform,
 // using Workload Identity Federation when workloadIdentityProvider is set or Google ADC otherwise.
+// Cancellation and deadlines on ctx are detached so token refreshes keep succeeding
+// after the caller's context ends.
 func NewGCPTokenSource(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error) {
+	return newGCPTokenSource(ctx, workloadIdentityProvider, configkeys.DefaultWorkloadIdentityTokenFile)
+}
+
+func newGCPTokenSource(ctx context.Context, workloadIdentityProvider, tokenFile string) (oauth2.TokenSource, error) {
+	tokenContext := detachedTokenSourceContext(ctx)
 	if provider := strings.TrimSpace(workloadIdentityProvider); provider != "" {
-		return externalaccount.NewTokenSource(ctx, externalaccount.Config{
+		return externalaccount.NewTokenSource(tokenContext, externalaccount.Config{
 			Audience:         provider,
 			SubjectTokenType: "urn:ietf:params:oauth:token-type:jwt",
 			TokenURL:         "https://sts.googleapis.com/v1/token",
-			CredentialSource: &externalaccount.CredentialSource{File: configkeys.DefaultWorkloadIdentityTokenFile},
+			CredentialSource: &externalaccount.CredentialSource{File: tokenFile},
 			Scopes:           []string{gcpCloudPlatformScope},
 		})
 	}
-	return google.DefaultTokenSource(ctx, gcpCloudPlatformScope)
+	return google.DefaultTokenSource(tokenContext, gcpCloudPlatformScope)
+}
+
+func detachedTokenSourceContext(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	} else {
+		ctx = context.WithoutCancel(ctx)
+	}
+	if ctx.Value(oauth2.HTTPClient) == nil {
+		ctx = context.WithValue(ctx, oauth2.HTTPClient, defaultGCPTokenHTTPClient)
+	}
+	return ctx
 }
 
 // RESTGCPProjectProvisioner provisions and deletes GCP projects and mints impersonated

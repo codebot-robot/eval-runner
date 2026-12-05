@@ -15,6 +15,7 @@
 package gcs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/internal/fakes"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/option"
 )
 
@@ -979,6 +982,72 @@ func TestBuildClientOptions(t *testing.T) {
 			t.Errorf("Close failed: %v", closeErr)
 		}
 	}()
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
+}
+
+func TestWorkloadIdentityTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
+	const provider = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/my-pool/providers/my-provider"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("projected-k8s-jwt"), 0o600); err != nil {
+		t.Fatalf("write subject token file: %v", err)
+	}
+
+	var stsRequests atomic.Int32
+	stsClient := &http.Client{
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if err := request.Context().Err(); err != nil {
+				return nil, err
+			}
+			count := stsRequests.Add(1)
+			body := fmt.Sprintf(`{"access_token":"ya29.gcs-token-%d","token_type":"Bearer","expires_in":1}`, count)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    request,
+			}, nil
+		}),
+	}
+
+	callerContext, cancelCaller := context.WithTimeout(t.Context(), 10*time.Second)
+	callerContext = context.WithValue(callerContext, oauth2.HTTPClient, stsClient)
+
+	config := workloadIdentityConfig(provider)
+	config.CredentialSource.File = tokenFile
+
+	tokenSource, err := newWorkloadIdentityTokenSource(callerContext, config)
+	if err != nil {
+		cancelCaller()
+		t.Fatalf("newWorkloadIdentityTokenSource: %v", err)
+	}
+
+	firstToken, err := tokenSource.Token()
+	if err != nil {
+		cancelCaller()
+		t.Fatalf("initial Token(): %v", err)
+	}
+	if firstToken.AccessToken != "ya29.gcs-token-1" {
+		cancelCaller()
+		t.Fatalf("initial token = %q, want ya29.gcs-token-1", firstToken.AccessToken)
+	}
+
+	cancelCaller()
+
+	refreshedToken, err := tokenSource.Token()
+	if err != nil {
+		t.Fatalf("refreshed Token() after caller cancel failed: %v", err)
+	}
+	if refreshedToken.AccessToken != "ya29.gcs-token-2" {
+		t.Fatalf("refreshed token = %q, want ya29.gcs-token-2", refreshedToken.AccessToken)
+	}
+	if got := stsRequests.Load(); got != 2 {
+		t.Fatalf("STS request count = %d, want 2", got)
+	}
 }
 
 func TestStoreTaskFile_SetsMetadataSHA256(t *testing.T) {

@@ -826,7 +826,7 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 	if trimmedProjectID == "" {
 		return nil, fmt.Errorf("failed to mint gcp access token for host %q header %q: task has no assigned gcp project", gcpAccessTokenHost, gcpAccessTokenHeader)
 	}
-	minter, err := r.gcpAccessTokenMinter(ctx)
+	minter, err := r.gcpAccessTokenMinter()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gcp access token minter for project %q host %q header %q: %s", trimmedProjectID, gcpAccessTokenHost, gcpAccessTokenHeader, redactGCPTokens(err.Error()))
 	}

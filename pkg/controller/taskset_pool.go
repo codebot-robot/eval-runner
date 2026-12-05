@@ -2569,7 +2569,7 @@ func (r *RunReconciler) bootTaskSetSandboxes(
 					gcpProject = projectID
 					leasedGCPProject = true
 				} else {
-					provisioner, provisionerErr := r.gcpProjectProvisioner(ctx)
+					provisioner, provisionerErr := r.gcpProjectProvisioner()
 					if provisionerErr != nil {
 						logger.Error(provisionerErr, "Failed to initialize gcp project provisioner for taskSet", "taskSet", taskSetName)
 						pool.consecutiveSetupFailures++

@@ -19,20 +19,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google/externalaccount"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -1302,6 +1308,177 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		}
 		if updatedRun.Status.Tasks[1].Phase != v1alpha1.TaskPhasePending || updatedRun.Status.Tasks[1].GCPProject != "" {
 			t.Fatalf("expected task-2 Pending with empty GCPProject, got %+v", updatedRun.Status.Tasks[1])
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return fn(request)
+}
+
+func newFakeSTSClient(t *testing.T, requestCount *atomic.Int32) *http.Client {
+	t.Helper()
+	return &http.Client{
+		Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			if err := request.Context().Err(); err != nil {
+				return nil, err
+			}
+			if request.URL.String() != "https://sts.googleapis.com/v1/token" {
+				return nil, fmt.Errorf("unexpected STS URL %q", request.URL.String())
+			}
+			count := requestCount.Add(1)
+			// expires_in=1 is below oauth2.ReuseTokenSource's 10s expiry delta,
+			// so the next Token() call immediately triggers a real STS refresh.
+			body := fmt.Sprintf(`{"access_token":"ya29.sts-token-%d","token_type":"Bearer","expires_in":1}`, count)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+				Request:    request,
+			}, nil
+		}),
+	}
+}
+
+func TestGCPTokenSource_RefreshesAfterCallerContextCanceled(t *testing.T) {
+	const provider = "//iam.googleapis.com/projects/123456789/locations/global/workloadIdentityPools/pool/providers/provider"
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("projected-k8s-jwt"), 0o600); err != nil {
+		t.Fatalf("write subject token file: %v", err)
+	}
+
+	t.Run("raw externalaccount.NewTokenSource reproduces canceled-context refresh failure", func(t *testing.T) {
+		var stsRequests atomic.Int32
+		stsClient := newFakeSTSClient(t, &stsRequests)
+
+		callerContext, cancelCaller := context.WithTimeout(t.Context(), 10*time.Second)
+		callerContext = context.WithValue(callerContext, oauth2.HTTPClient, stsClient)
+
+		rawSource, err := externalaccount.NewTokenSource(callerContext, externalaccount.Config{
+			Audience:         provider,
+			SubjectTokenType: "urn:ietf:params:oauth:token-type:jwt",
+			TokenURL:         "https://sts.googleapis.com/v1/token",
+			CredentialSource: &externalaccount.CredentialSource{File: tokenFile},
+			Scopes:           []string{gcpCloudPlatformScope},
+		})
+		if err != nil {
+			cancelCaller()
+			t.Fatalf("externalaccount.NewTokenSource: %v", err)
+		}
+
+		firstToken, err := rawSource.Token()
+		if err != nil {
+			cancelCaller()
+			t.Fatalf("initial Token(): %v", err)
+		}
+		if firstToken.AccessToken != "ya29.sts-token-1" {
+			cancelCaller()
+			t.Fatalf("initial token = %q, want ya29.sts-token-1", firstToken.AccessToken)
+		}
+
+		cancelCaller()
+
+		if _, err := rawSource.Token(); err == nil || !strings.Contains(err.Error(), context.Canceled.Error()) {
+			t.Fatalf("expected context canceled error on refresh after caller cancellation, got %v", err)
+		}
+	})
+
+	t.Run("newGCPTokenSource detaches caller cancellation and refreshes cleanly", func(t *testing.T) {
+		var stsRequests atomic.Int32
+		stsClient := newFakeSTSClient(t, &stsRequests)
+
+		callerContext, cancelCaller := context.WithTimeout(t.Context(), 10*time.Second)
+		callerContext = context.WithValue(callerContext, oauth2.HTTPClient, stsClient)
+
+		tokenSource, err := newGCPTokenSource(callerContext, provider, tokenFile)
+		if err != nil {
+			cancelCaller()
+			t.Fatalf("newGCPTokenSource: %v", err)
+		}
+
+		firstToken, err := tokenSource.Token()
+		if err != nil {
+			cancelCaller()
+			t.Fatalf("initial Token(): %v", err)
+		}
+		if firstToken.AccessToken != "ya29.sts-token-1" {
+			cancelCaller()
+			t.Fatalf("initial token = %q, want ya29.sts-token-1", firstToken.AccessToken)
+		}
+
+		cancelCaller()
+
+		refreshedToken, err := tokenSource.Token()
+		if err != nil {
+			t.Fatalf("refreshed Token() after caller cancel failed: %v", err)
+		}
+		if refreshedToken.AccessToken != "ya29.sts-token-2" {
+			t.Fatalf("refreshed token = %q, want ya29.sts-token-2", refreshedToken.AccessToken)
+		}
+		if got := stsRequests.Load(); got != 2 {
+			t.Fatalf("STS request count = %d, want 2", got)
+		}
+	})
+
+	t.Run("RunReconciler caches TokenSource bound to uncanceled context across reconciles", func(t *testing.T) {
+		var stsRequests atomic.Int32
+		stsClient := newFakeSTSClient(t, &stsRequests)
+		var constructorCalls int
+
+		reconciler := &RunReconciler{
+			Config: ClusterConfig{
+				Config: sinkconfig.Config{
+					GCPWorkloadIdentityProvider: provider,
+				},
+			},
+			newGCPTokenSource: func(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error) {
+				constructorCalls++
+				if ctx.Done() != nil {
+					t.Errorf("cached GCP TokenSource constructor received cancelable context")
+				}
+				if _, hasDeadline := ctx.Deadline(); hasDeadline {
+					t.Errorf("cached GCP TokenSource constructor received context with deadline")
+				}
+				return newGCPTokenSource(context.WithValue(ctx, oauth2.HTTPClient, stsClient), workloadIdentityProvider, tokenFile)
+			},
+		}
+
+		firstSource, err := reconciler.gcpTokenSource()
+		if err != nil {
+			t.Fatalf("first gcpTokenSource(): %v", err)
+		}
+		firstToken, err := firstSource.Token()
+		if err != nil {
+			t.Fatalf("initial cached Token(): %v", err)
+		}
+		if firstToken.AccessToken != "ya29.sts-token-1" {
+			t.Fatalf("initial token = %q, want ya29.sts-token-1", firstToken.AccessToken)
+		}
+
+		secondSource, err := reconciler.gcpTokenSource()
+		if err != nil {
+			t.Fatalf("second gcpTokenSource(): %v", err)
+		}
+		if constructorCalls != 1 {
+			t.Fatalf("constructorCalls = %d, want 1 (should reuse cached TokenSource)", constructorCalls)
+		}
+		refreshedToken, err := secondSource.Token()
+		if err != nil {
+			t.Fatalf("refreshed cached Token(): %v", err)
+		}
+		if refreshedToken.AccessToken != "ya29.sts-token-2" {
+			t.Fatalf("refreshed token = %q, want ya29.sts-token-2", refreshedToken.AccessToken)
+		}
+
+		// Changing the configured provider invalidates the cached TokenSource.
+		reconciler.Config.GCPWorkloadIdentityProvider = provider + "-v2"
+		if _, err := reconciler.gcpTokenSource(); err != nil {
+			t.Fatalf("gcpTokenSource() after provider change: %v", err)
+		}
+		if constructorCalls != 2 {
+			t.Fatalf("constructorCalls after provider change = %d, want 2", constructorCalls)
 		}
 	})
 }
