@@ -4518,3 +4518,481 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		t.Errorf("expected controller log line for resetCommand failure with stdout tail; got logs: %v", logLines)
 	}
 }
+
+func TestPlanSlotAllocations_RoundRobinAcrossTaskSets(t *testing.T) {
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	reconciler := &RunReconciler{}
+
+	makeTasks := func(taskSetName string, resources []v1alpha1.ManifestResource, count int) []v1alpha1.ManifestTask {
+		tasks := make([]v1alpha1.ManifestTask, 0, count)
+		for i := 1; i <= count; i++ {
+			tasks = append(tasks, v1alpha1.ManifestTask{
+				ID:        fmt.Sprintf("%s-task-%d", taskSetName, i),
+				Spec:      fmt.Sprintf("e@%s-%d", taskSetName, i),
+				Image:     "eval:v1",
+				Command:   []string{"./run"},
+				Resources: resources,
+				TaskSet:   taskSetName,
+			})
+		}
+		return tasks
+	}
+
+	t.Run("gives every ready taskSet one slot before scaling any taskSet past one", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{Name: "set-a", Image: "eval:v1", Resources: plainResources},
+				{Name: "set-b", Image: "eval:v1", Resources: plainResources},
+				{Name: "set-c", Image: "eval:v1", Resources: plainResources},
+			},
+		}
+		manifest.Tasks = append(manifest.Tasks, makeTasks("set-a", plainResources, 10)...)
+		manifest.Tasks = append(manifest.Tasks, makeTasks("set-b", plainResources, 10)...)
+		manifest.Tasks = append(manifest.Tasks, makeTasks("set-c", plainResources, 10)...)
+
+		run := &v1alpha1.Run{}
+		for _, task := range manifest.Tasks {
+			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+		}
+		plan := buildTaskSetPlan(manifest)
+
+		// With 3 slots, every taskSet gets exactly 1 slot.
+		threeSlots := reconciler.planSlotAllocations(run, plan, 3, 3)
+		wantThreeOrder := []string{"set-a", "set-b", "set-c"}
+		if !slices.Equal(threeSlots.taskSetBootOrder, wantThreeOrder) {
+			t.Fatalf("3-slot bootOrder = %v, want %v", threeSlots.taskSetBootOrder, wantThreeOrder)
+		}
+
+		// With 5 slots, round-robin continues to a second level: [a, b, c, a, b].
+		fiveSlots := reconciler.planSlotAllocations(run, plan, 5, 5)
+		wantFiveOrder := []string{"set-a", "set-b", "set-c", "set-a", "set-b"}
+		if !slices.Equal(fiveSlots.taskSetBootOrder, wantFiveOrder) {
+			t.Fatalf("5-slot bootOrder = %v, want %v", fiveSlots.taskSetBootOrder, wantFiveOrder)
+		}
+		if fiveSlots.taskSetBoots["set-a"] != 2 || fiveSlots.taskSetBoots["set-b"] != 2 || fiveSlots.taskSetBoots["set-c"] != 1 {
+			t.Fatalf("5-slot taskSetBoots = %+v, want a=2 b=2 c=1", fiveSlots.taskSetBoots)
+		}
+	})
+
+	t.Run("water-fills zero-active taskSet before scaling already-active taskSet", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{Name: "set-a", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
+				{Name: "set-b", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
+			},
+		}
+		manifest.Tasks = append(manifest.Tasks, makeTasks("set-a", plainResources, 10)...)
+		manifest.Tasks = append(manifest.Tasks, makeTasks("set-b", plainResources, 10)...)
+
+		run := &v1alpha1.Run{
+			Status: v1alpha1.RunStatus{
+				TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+					{
+						Name: "set-a",
+						Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+							{SandboxID: "1", State: v1alpha1.TaskSetSandboxStateBusy},
+							{SandboxID: "2", State: v1alpha1.TaskSetSandboxStateBusy},
+						},
+					},
+				},
+			},
+		}
+		for _, task := range manifest.Tasks {
+			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+		}
+
+		allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), 3, 3)
+		// set-b catches up from 0 -> 1 -> 2 before set-a scales from 2 -> 3.
+		wantOrder := []string{"set-b", "set-b", "set-a"}
+		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
+			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
+		}
+		if allocations.taskSetBoots["set-b"] != 2 || allocations.taskSetBoots["set-a"] != 1 {
+			t.Fatalf("taskSetBoots = %+v, want set-b=2 set-a=1", allocations.taskSetBoots)
+		}
+	})
+
+	t.Run("shares kind slots round-robin across kind taskSets without starving plain taskSets", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{Name: "kind-a", Image: "eval:v1", Resources: kindResources},
+				{Name: "kind-b", Image: "eval:v1", Resources: kindResources},
+				{Name: "plain-c", Image: "eval:v1", Resources: plainResources, MaxSandboxes: ptr.To(1)},
+			},
+		}
+		manifest.Tasks = append(manifest.Tasks, makeTasks("kind-a", kindResources, 5)...)
+		manifest.Tasks = append(manifest.Tasks, makeTasks("kind-b", kindResources, 5)...)
+		manifest.Tasks = append(manifest.Tasks, makeTasks("plain-c", plainResources, 5)...)
+		manifest.Tasks = append(manifest.Tasks, v1alpha1.ManifestTask{
+			ID: "standalone-plain", Spec: "e@sp", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources,
+		})
+
+		run := &v1alpha1.Run{}
+		for _, task := range manifest.Tasks {
+			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+		}
+
+		allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), 4, 2)
+		wantOrder := []string{"kind-a", "kind-b", "plain-c"}
+		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
+			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
+		}
+		if allocations.standaloneSlots != 1 || allocations.standaloneKindSlots != 0 {
+			t.Fatalf("standalone allocations = (%d, kind=%d), want (1, kind=0)", allocations.standaloneSlots, allocations.standaloneKindSlots)
+		}
+	})
+}
+
+func TestPlanSlotAllocations_AvoidsTailScaleOut(t *testing.T) {
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	reconciler := &RunReconciler{}
+
+	testCases := []struct {
+		name           string
+		setupCommand   []string
+		activeBusy     int
+		pendingTasks   int
+		availableSlots int
+		wantBoots      int
+	}{
+		{
+			name:           "with setupCommand and 1 active sandbox does not scale for 1 pending task",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     1,
+			pendingTasks:   1,
+			availableSlots: 4,
+			wantBoots:      0,
+		},
+		{
+			name:           "with setupCommand and 1 active sandbox does not scale for 3 pending tasks",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     1,
+			pendingTasks:   3,
+			availableSlots: 4,
+			wantBoots:      0,
+		},
+		{
+			name:           "with setupCommand and 1 active sandbox scales by 1 for 4 pending tasks",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     1,
+			pendingTasks:   4,
+			availableSlots: 4,
+			wantBoots:      1,
+		},
+		{
+			name:           "with setupCommand and 2 active sandboxes does not scale for 5 pending tasks",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     2,
+			pendingTasks:   5,
+			availableSlots: 4,
+			wantBoots:      0,
+		},
+		{
+			name:           "with setupCommand and 2 active sandboxes scales by 1 for 6 pending tasks",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     2,
+			pendingTasks:   6,
+			availableSlots: 4,
+			wantBoots:      1,
+		},
+		{
+			name:           "without setupCommand and 1 active sandbox does not scale for 1 pending task",
+			activeBusy:     1,
+			pendingTasks:   1,
+			availableSlots: 4,
+			wantBoots:      0,
+		},
+		{
+			name:           "without setupCommand and 1 active sandbox scales by 1 for 2 pending tasks",
+			activeBusy:     1,
+			pendingTasks:   2,
+			availableSlots: 4,
+			wantBoots:      1,
+		},
+		{
+			name:           "with setupCommand and 0 active sandboxes still boots 1 for single remaining task",
+			setupCommand:   []string{"./setup.sh"},
+			activeBusy:     0,
+			pendingTasks:   1,
+			availableSlots: 4,
+			wantBoots:      1,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest := &v1alpha1.Manifest{
+				TaskSets: []v1alpha1.ManifestTaskSet{
+					{Name: "set-a", Image: "eval:v1", Resources: plainResources, SetupCommand: testCase.setupCommand},
+				},
+			}
+			run := &v1alpha1.Run{}
+			for i := 1; i <= testCase.pendingTasks; i++ {
+				taskID := fmt.Sprintf("t%d", i)
+				manifest.Tasks = append(manifest.Tasks, v1alpha1.ManifestTask{
+					ID: taskID, Spec: "e@" + taskID, Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-a",
+				})
+				run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: taskID, Phase: v1alpha1.TaskPhasePending})
+			}
+			if testCase.activeBusy > 0 {
+				var sandboxes []v1alpha1.TaskSetSandboxStatus
+				for i := 1; i <= testCase.activeBusy; i++ {
+					sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
+						SandboxID: strconv.Itoa(i),
+						State:     v1alpha1.TaskSetSandboxStateBusy,
+					})
+				}
+				run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{{Name: "set-a", Sandboxes: sandboxes}}
+			}
+
+			allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), testCase.availableSlots, testCase.availableSlots)
+			if got := allocations.taskSetBoots["set-a"]; got != testCase.wantBoots {
+				t.Fatalf("taskSetBoots[set-a] = %d, want %d (allocations=%+v)", got, testCase.wantBoots, allocations)
+			}
+		})
+	}
+}
+
+func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(t *testing.T) {
+	gcpResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeGCPProject},
+	}
+
+	t.Run("bounded gcp-project pool gives each ready taskSet one project before scaling within one", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:      "gcp-fleet-noop",
+					Image:     "kube-agents:v1",
+					Resources: gcpResources,
+				},
+				{
+					Name:         "gcp-fleet-tofu",
+					Image:        "kube-agents-tofu:v1",
+					Resources:    gcpResources,
+					SetupCommand: []string{"tofu", "apply", "-auto-approve"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "noop-3", Spec: "noop@3", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "noop-4", Spec: "noop@4", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-4"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-4", Spec: "tofu@4", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-4"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+			},
+		}
+
+		run := newPendingTestRun("run-multi-pool", "eval-runner", "noop-1", "noop-2", "noop-3", "noop-4", "tofu-1", "tofu-2", "tofu-3", "tofu-4")
+		config := DefaultClusterConfig()
+		config.MaxParallelTasks = 8
+		config.GCPProjectPool = []string{"eval-pool-proj-1", "eval-pool-proj-2"}
+		config.ServicePortal.AllowedHosts = []string{"github.com"}
+
+		harness := newPooledResourceTestHarness(t, config, manifest, run)
+		harness.minter.tokensByProject["eval-pool-proj-1"] = "ya29.proj-1"
+		harness.minter.tokensByProject["eval-pool-proj-2"] = "ya29.proj-2"
+
+		key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+		current := harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
+
+		sandboxesByTaskSet := make(map[string][]v1alpha1.TaskSetSandboxStatus, len(current.Status.TaskSetPools))
+		leasedProjects := make(map[string]string)
+		for _, poolStatus := range current.Status.TaskSetPools {
+			sandboxesByTaskSet[poolStatus.Name] = poolStatus.Sandboxes
+			for _, sandboxStatus := range poolStatus.Sandboxes {
+				if sandboxStatus.GCPProject != "" {
+					leasedProjects[sandboxStatus.GCPProject] = poolStatus.Name
+				}
+			}
+		}
+
+		if len(sandboxesByTaskSet["gcp-fleet-noop"]) != 1 {
+			t.Fatalf("gcp-fleet-noop sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-noop"]), current.Status.TaskSetPools)
+		}
+		if len(sandboxesByTaskSet["gcp-fleet-tofu"]) != 1 {
+			t.Fatalf("gcp-fleet-tofu sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-tofu"]), current.Status.TaskSetPools)
+		}
+		if len(leasedProjects) != 2 {
+			t.Fatalf("expected 2 distinct leased GCP projects across both taskSets, got %v", leasedProjects)
+		}
+	})
+
+	t.Run("avoids booting extra cold sandbox for small remaining tail after peer taskSet drains", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{
+					Name:      "gcp-fleet-noop",
+					Image:     "kube-agents:v1",
+					Resources: gcpResources,
+				},
+				{
+					Name:         "gcp-fleet-tofu",
+					Image:        "kube-agents-tofu:v1",
+					Resources:    gcpResources,
+					SetupCommand: []string{"tofu", "apply", "-auto-approve"},
+				},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
+				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+				{ID: "tofu-4", Spec: "tofu@4", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-4"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+			},
+		}
+
+		run := newPendingTestRun("run-tail-guard", "eval-runner", "noop-1", "noop-2", "tofu-1", "tofu-2", "tofu-3", "tofu-4")
+		config := DefaultClusterConfig()
+		config.MaxParallelTasks = 8
+		config.GCPProjectPool = []string{"eval-tail-proj-1", "eval-tail-proj-2", "eval-tail-proj-3"}
+		config.ServicePortal.AllowedHosts = []string{"github.com"}
+
+		harness := newPooledResourceTestHarness(t, config, manifest, run)
+		harness.minter.tokensByProject["eval-tail-proj-1"] = "ya29.tail-1"
+		harness.minter.tokensByProject["eval-tail-proj-2"] = "ya29.tail-2"
+		harness.minter.tokensByProject["eval-tail-proj-3"] = "ya29.tail-3"
+
+		// Hold tofu-1 Running until gcp-fleet-noop has completely drained and freed its 2 projects.
+		var tofuTask1ExecutionID string
+		var holdMu sync.Mutex
+		releaseTofu1 := false
+		fakeClient := harness.reconciler.SandboxClient.(*sandboxclient.FakeClient)
+		origStart := fakeClient.StartAsyncFn
+		fakeClient.StartAsyncFn = func(ctx context.Context, executionID string, processConfig sandboxclient.ProcessConfig) error {
+			if err := origStart(ctx, executionID, processConfig); err != nil {
+				return err
+			}
+			if slices.Equal(processConfig.Command, []string{"./eval.sh", "tofu-1"}) {
+				holdMu.Lock()
+				tofuTask1ExecutionID = executionID
+				if !releaseTofu1 {
+					fakeClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
+				}
+				holdMu.Unlock()
+			}
+			return nil
+		}
+
+		key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+		// Turn 1: with 3 projects, round-robin gives noop 2 sandboxes and tofu 1 sandbox.
+		current := harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
+		podIndex := 1
+		createdPods := make(map[string]bool)
+		ensurePods := func(r *v1alpha1.Run) {
+			for _, poolStatus := range r.Status.TaskSetPools {
+				for _, sandboxStatus := range poolStatus.Sandboxes {
+					if !createdPods[sandboxStatus.SandboxName] {
+						createdPods[sandboxStatus.SandboxName] = true
+						harness.createReadyPod(t, sandboxStatus.SandboxName, fmt.Sprintf("pod-tail-%d", podIndex), fmt.Sprintf("10.0.20.%d", podIndex))
+						podIndex++
+					}
+				}
+			}
+		}
+		ensurePods(current)
+
+		// Advance until noop-1 and noop-2 are Completed (both noop sandboxes drained, 2 projects freed)
+		// while tofu-1 is still Running and tofu-2/tofu-3/tofu-4 (3-task tail) remain Pending.
+		current = harness.reconcileUntil(t, key, 10, func(r *v1alpha1.Run) bool {
+			ensurePods(r)
+			noopDone := 0
+			tofuRunning := false
+			for _, taskStatus := range r.Status.Tasks {
+				if strings.HasPrefix(taskStatus.ID, "noop-") && taskStatus.Phase == v1alpha1.TaskPhaseCompleted {
+					noopDone++
+				}
+				if taskStatus.ID == "tofu-1" && taskStatus.Phase == v1alpha1.TaskPhaseRunning {
+					tofuRunning = true
+				}
+			}
+			return noopDone == 2 && tofuRunning
+		})
+
+		// Run one more reconcile after projects are free to confirm tofu does not scale out for its 3-task tail.
+		current = harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
+		for _, poolStatus := range current.Status.TaskSetPools {
+			if poolStatus.Name == "gcp-fleet-tofu" {
+				if poolStatus.NextSandboxSequence != 1 || len(poolStatus.Sandboxes) != 1 {
+					t.Fatalf("expected gcp-fleet-tofu to keep 1 warm sandbox for 3-task tail, got %+v", poolStatus)
+				}
+			}
+		}
+
+		// Release tofu-1 and drive the Run to completion.
+		holdMu.Lock()
+		releaseTofu1 = true
+		fakeClient.SetAsyncTaskStatus(tofuTask1ExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+		holdMu.Unlock()
+
+		finalRun := harness.reconcileUntil(t, key, 20, func(r *v1alpha1.Run) bool {
+			ensurePods(r)
+			return r.Status.Phase == v1alpha1.RunPhaseCompleted
+		})
+		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
+		}
+
+		tofuSetupRuns := 0
+		for _, started := range harness.recordedStarts() {
+			if slices.Equal(started.command, []string{"tofu", "apply", "-auto-approve"}) {
+				tofuSetupRuns++
+			}
+		}
+		if tofuSetupRuns != 1 {
+			t.Errorf("expected tofu setupCommand to run exactly once, ran %d times", tofuSetupRuns)
+		}
+	})
+
+	t.Run("bounded maxParallelTasks gives each ready taskSet one slot before scaling within one", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+		plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+		manifest := &v1alpha1.Manifest{
+			TaskSets: []v1alpha1.ManifestTaskSet{
+				{Name: "set-alpha", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
+				{Name: "set-beta", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
+			},
+			Tasks: []v1alpha1.ManifestTask{
+				{ID: "a1", Spec: "e@a1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
+				{ID: "a2", Spec: "e@a2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
+				{ID: "a3", Spec: "e@a3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
+				{ID: "b1", Spec: "e@b1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
+				{ID: "b2", Spec: "e@b2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
+				{ID: "b3", Spec: "e@b3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
+			},
+		}
+		run := newPendingTestRun("run-slot-rr", "eval-runner", "a1", "a2", "a3", "b1", "b2", "b3")
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-1",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    &sandboxclient.FakeClient{},
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 2},
+		}
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+
+		countsByTaskSet := make(map[string]int)
+		for _, sandbox := range listTaskSetSandboxes(t, kubeClient) {
+			countsByTaskSet[sandbox.Annotations[discovery.AnnotationTaskSetName]]++
+		}
+		if countsByTaskSet["set-alpha"] != 1 || countsByTaskSet["set-beta"] != 1 {
+			t.Fatalf("booted sandboxes by taskSet = %v, want set-alpha=1 set-beta=1", countsByTaskSet)
+		}
+	})
+}

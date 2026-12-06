@@ -3093,8 +3093,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 
 		allocations := r.planSlotAllocations(run, taskSetPlan, availableSlots, availableKindSlots)
-		if len(allocations.taskSetBoots) > 0 {
-			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, allocations.taskSetBoots, &taskSetResult); bootErr != nil {
+		if len(allocations.taskSetBootOrder) > 0 {
+			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, allocations.taskSetBootOrder, &taskSetResult); bootErr != nil {
 				return ctrl.Result{}, bootErr
 			}
 		}
