@@ -51,8 +51,8 @@ const (
 	DefaultMaxTaskSetSetupFailures = 3
 
 	// minPendingTasksPerScaleOutSandboxWithSetup is the minimum number of remaining
-	// ready pending tasks per sandbox required to boot an additional warm sandbox for
-	// a taskSet that declares setupCommand and already has at least one active sandbox.
+	// ready pending tasks per sandbox required before booting additional warm
+	// sandboxes beyond the first for a taskSet that declares setupCommand.
 	minPendingTasksPerScaleOutSandboxWithSetup = 2
 
 	// clearWorkspaceOutScript removes all contents inside /workspace/out without
@@ -808,8 +808,9 @@ func countReadyPendingTasksByTaskSet(
 	tasks []v1alpha1.TaskStatus,
 	plan *taskSetPlan,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
-) map[string]int {
+) (map[string]int, []string) {
 	counts := make(map[string]int)
+	var order []string
 	for _, task := range tasks {
 		if task.Phase != v1alpha1.TaskPhasePending {
 			continue
@@ -821,9 +822,12 @@ func countReadyPendingTasksByTaskSet(
 		if !isTaskPrebuildReady(task.ID, taskSetName, plan, prebuildPhases) {
 			continue
 		}
+		if counts[taskSetName] == 0 {
+			order = append(order, taskSetName)
+		}
 		counts[taskSetName]++
 	}
-	return counts
+	return counts, order
 }
 
 func isTaskPrebuildReady(
@@ -1037,7 +1041,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
-	pendingReadyByTaskSet := countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
+	pendingReadyByTaskSet, _ := countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 	tasksByID := make(map[string]v1alpha1.TaskStatus, len(run.Status.Tasks))
 	for _, task := range run.Status.Tasks {
 		tasksByID[task.ID] = task
@@ -1153,7 +1157,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	// Recompute pending ready counts now that completed/restarted task statuses are persisted.
-	pendingReadyByTaskSet = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
+	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 
 	// 5. Transition sandboxes whose tasks just completed into Resetting, Idle, or Drained.
 	var resetTransitions []completedWarmTaskTransition
@@ -1209,7 +1213,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	// Recompute pending ready counts after failing exhausted taskSets.
-	pendingReadyByTaskSet = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
+	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 
 	// 7. Lease eligible ready pending tasks to Idle warm sandboxes, and drain excess Idle sandboxes.
 	if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
@@ -1219,7 +1223,7 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	// 8. Final drain sweep: delete any non-Busy warm sandboxes for taskSets with zero remaining ready pending tasks.
-	pendingReadyByTaskSet = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
+	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		if pendingReadyByTaskSet[taskSetName] > 0 {
 			continue
@@ -2383,7 +2387,6 @@ func applyTaskSetTaskStartUpdates(status *v1alpha1.RunStatus, updates map[string
 type slotAllocationPlan struct {
 	standaloneSlots     int
 	standaloneKindSlots int
-	taskSetBoots        map[string]int
 	taskSetBootOrder    []string
 }
 
@@ -2403,22 +2406,20 @@ func desiredAdditionalTaskSetSandboxes(
 		return 0
 	}
 
-	if activeCount > 0 {
-		// Avoid booting a cold sandbox for a small tail of remaining tasks when
-		// warm sandboxes are already active. Without setupCommand, never scale
-		// beyond pendingCount total sandboxes; with setupCommand, require enough
-		// remaining pending tasks per sandbox to amortize paying setupCommand again.
-		minPendingPerSandbox := 1
-		if len(taskSet.SetupCommand) > 0 {
-			minPendingPerSandbox = minPendingTasksPerScaleOutSandboxWithSetup
-		}
-		maxAdditionalForTail := pendingCount/minPendingPerSandbox - activeCount
-		if maxAdditionalForTail <= 0 {
-			return 0
-		}
-		if needed > maxAdditionalForTail {
-			needed = maxAdditionalForTail
-		}
+	// Avoid booting cold sandboxes when remaining pending work does not justify
+	// per-sandbox overhead, whether on initial boot or subsequent scale-out.
+	// Always allow at least 1 sandbox so the taskSet can make progress.
+	minPendingPerSandbox := 1
+	if len(taskSet.SetupCommand) > 0 {
+		minPendingPerSandbox = minPendingTasksPerScaleOutSandboxWithSetup
+	}
+	desiredTotal := max(1, pendingCount/minPendingPerSandbox)
+	maxAdditional := desiredTotal - activeCount
+	if maxAdditional <= 0 {
+		return 0
+	}
+	if needed > maxAdditional {
+		needed = maxAdditional
 	}
 
 	if taskSet.MaxSandboxes != nil && *taskSet.MaxSandboxes > 0 {
@@ -2472,24 +2473,7 @@ func (r *RunReconciler) planSlotAllocations(
 
 	runPools := taskSetPoolsFromStatus(run.Status.TaskSetPools)
 	prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
-	pendingReadyByTaskSet := make(map[string]int)
-	var readyTaskSetOrder []string
-	for _, task := range run.Status.Tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
-			continue
-		}
-		taskSetName, pooled := plan.pooledTaskSetByTaskID[task.ID]
-		if !pooled {
-			continue
-		}
-		if !isTaskPrebuildReady(task.ID, taskSetName, plan, prebuildPhases) {
-			continue
-		}
-		if pendingReadyByTaskSet[taskSetName] == 0 {
-			readyTaskSetOrder = append(readyTaskSetOrder, taskSetName)
-		}
-		pendingReadyByTaskSet[taskSetName]++
-	}
+	pendingReadyByTaskSet, readyTaskSetOrder := countReadyPendingTasksByTaskSet(run.Status.Tasks, plan, prebuildPhases)
 
 	type taskSetAllocationCandidate struct {
 		name            string
@@ -2518,14 +2502,65 @@ func (r *RunReconciler) planSlotAllocations(
 		})
 	}
 
-	taskSetBoots := make(map[string]int)
 	var taskSetBootOrder []string
 	remainingSlots := availableSlots
 	remainingKindSlots := availableKindSlots
 
-	// Allocate taskSet slots level-by-level (water-filling by active + planned sandboxes)
-	// so every ready taskSet receives a first sandbox before any taskSet scales past 1,
-	// and continue round-robin across taskSets that still need additional sandboxes.
+	// Phase 1: Give every 0-active ready taskSet its first sandbox before
+	// allocating standalone tasks or scaling any taskSet past 1.
+	for i := range candidates {
+		if remainingSlots <= 0 {
+			break
+		}
+		candidate := &candidates[i]
+		if candidate.remainingNeed <= 0 || candidate.effectiveActive != 0 {
+			continue
+		}
+		if candidate.requiresKind {
+			if remainingKindSlots <= 0 {
+				continue
+			}
+			remainingKindSlots--
+		}
+		taskSetBootOrder = append(taskSetBootOrder, candidate.name)
+		candidate.effectiveActive++
+		candidate.remainingNeed--
+		remainingSlots--
+	}
+
+	// Phase 2: Allocate slots to ready standalone tasks so they are not starved
+	// behind multi-sandbox scale-out within taskSets.
+	standaloneSlots := 0
+	standaloneKindSlots := 0
+	for _, task := range run.Status.Tasks {
+		if remainingSlots <= 0 {
+			break
+		}
+		if task.Phase != v1alpha1.TaskPhasePending {
+			continue
+		}
+		if plan.isPooledTask(task.ID) {
+			continue
+		}
+		manifestTask, exists := plan.manifestTasksByID[task.ID]
+		if exists && manifestTask.Prebuild != "" {
+			if prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
+				continue
+			}
+		}
+		if exists && taskRequiresKindCluster(manifestTask) {
+			if remainingKindSlots <= 0 {
+				continue
+			}
+			standaloneKindSlots++
+			remainingKindSlots--
+		}
+		standaloneSlots++
+		remainingSlots--
+	}
+
+	// Phase 3: Continue level-by-level water-filling across taskSets that still
+	// need additional sandboxes with any remaining slots.
 	for remainingSlots > 0 {
 		minEffective := -1
 		for i := range candidates {
@@ -2559,7 +2594,6 @@ func (r *RunReconciler) planSlotAllocations(
 				}
 				remainingKindSlots--
 			}
-			taskSetBoots[candidate.name]++
 			taskSetBootOrder = append(taskSetBootOrder, candidate.name)
 			candidate.effectiveActive++
 			candidate.remainingNeed--
@@ -2571,39 +2605,9 @@ func (r *RunReconciler) planSlotAllocations(
 		}
 	}
 
-	standaloneSlots := 0
-	standaloneKindSlots := 0
-	for _, task := range run.Status.Tasks {
-		if remainingSlots <= 0 {
-			break
-		}
-		if task.Phase != v1alpha1.TaskPhasePending {
-			continue
-		}
-		if plan.isPooledTask(task.ID) {
-			continue
-		}
-		manifestTask, exists := plan.manifestTasksByID[task.ID]
-		if exists && manifestTask.Prebuild != "" {
-			if prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
-				continue
-			}
-		}
-		if exists && taskRequiresKindCluster(manifestTask) {
-			if remainingKindSlots <= 0 {
-				continue
-			}
-			standaloneKindSlots++
-			remainingKindSlots--
-		}
-		standaloneSlots++
-		remainingSlots--
-	}
-
 	return slotAllocationPlan{
 		standaloneSlots:     standaloneSlots,
 		standaloneKindSlots: standaloneKindSlots,
-		taskSetBoots:        taskSetBoots,
 		taskSetBootOrder:    taskSetBootOrder,
 	}
 }
