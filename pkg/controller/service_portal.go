@@ -85,7 +85,7 @@ var gcpAccessTokenHosts = []string{
 
 // ServicePortalClient binds egress policies and companion secrets to sandbox pods.
 type ServicePortalClient interface {
-	Bind(ctx context.Context, podUID string, policy *portalsv1.EgressPolicy, secrets map[string][]byte) error
+	Bind(ctx context.Context, request *portalsv1.BindRequest) error
 }
 
 // DefaultServicePortalAllowedHosts defines the default allowed hostnames for task sandboxes behind the service portal:
@@ -985,7 +985,20 @@ func (r *RunReconciler) bindServicePortalPolicy(
 	if policy == nil {
 		policy = r.servicePortalPolicy()
 	}
-	if err := r.ServicePortalClient.Bind(ctx, podUID, policy, secrets); err != nil {
+	var portalSecrets map[string]*portalsv1.Secret
+	if len(secrets) > 0 {
+		portalSecrets = make(map[string]*portalsv1.Secret, len(secrets))
+		for key, value := range secrets {
+			portalSecrets[key] = &portalsv1.Secret{Value: value}
+		}
+	}
+	request := &portalsv1.BindRequest{
+		PodUid:  podUID,
+		Policy:  policy,
+		Secrets: portalSecrets,
+		Wait:    true,
+	}
+	if err := r.ServicePortalClient.Bind(ctx, request); err != nil {
 		message := redactSecrets(err.Error(), secrets)
 		if modelCredential != nil {
 			return fmt.Errorf("service portal bind failed for host %q header %q: %s", modelCredential.Host, modelCredential.Header, message)
