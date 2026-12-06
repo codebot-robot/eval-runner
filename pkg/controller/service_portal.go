@@ -32,9 +32,9 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	serviceportalclient "github.com/gke-labs/service-portals/pkg/client"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,13 +50,17 @@ const (
 	DefaultServicePortalsNamespace = "eval-runner-service-portals"
 
 	// DefaultServicePortalBindTimeout is the bounded per-reconcile timeout for a single
-	// ServicePortalClient.Bind RPC so one slow pod does not stall a reconcile worker.
+	// ServicePortalClient.Bind or Get RPC so one slow pod does not stall a reconcile worker.
 	DefaultServicePortalBindTimeout = 10 * time.Second
 
-	// defaultServicePortalTokenRefreshInterval is the age at which a short-lived GCP or GKE
-	// OAuth2 access token bound to a sandbox pod via the service portal is proactively refreshed
-	// (well under the 60-minute GCP impersonated OAuth2 token lifetime).
-	defaultServicePortalTokenRefreshInterval = 45 * time.Minute
+	// defaultGCPAccessTokenLifetime is the assumed lifetime of a short-lived GCP OAuth2
+	// access token when the minter does not return an explicit expiration timestamp.
+	defaultGCPAccessTokenLifetime = time.Hour
+
+	// defaultServicePortalTokenRefreshLeadTime is how far before a short-lived GCP or GKE
+	// OAuth2 secret's ExpiresAt timestamp the controller proactively re-mints and re-binds it
+	// (15 minutes before expiry => 45 minutes into a standard 60-minute GCP token).
+	defaultServicePortalTokenRefreshLeadTime = 15 * time.Minute
 
 	servicePortalCredentialURIScheme = "secret://"
 
@@ -83,9 +87,11 @@ var gcpAccessTokenHosts = []string{
 	"*.pkg.dev",
 }
 
-// ServicePortalClient binds egress policies and companion secrets to sandbox pods.
+// ServicePortalClient binds egress policies and companion secrets to sandbox pods
+// and reads persisted binding and secret metadata.
 type ServicePortalClient interface {
 	Bind(ctx context.Context, request *portalsv1.BindRequest) error
+	Get(ctx context.Context, podUID string) (*portalsv1.GetResponse, error)
 }
 
 // DefaultServicePortalAllowedHosts defines the default allowed hostnames for task sandboxes behind the service portal:
@@ -781,6 +787,17 @@ func redactSecrets(message string, secrets map[string][]byte) string {
 	return message
 }
 
+func redactPortalSecrets(message string, secrets map[string]*portalsv1.Secret) string {
+	for _, secret := range secrets {
+		secretBytes := secret.GetValue()
+		if len(secretBytes) == 0 {
+			continue
+		}
+		message = strings.ReplaceAll(message, string(secretBytes), "[REDACTED]")
+	}
+	return message
+}
+
 func (r *RunReconciler) readControllerModelCredential(
 	ctx context.Context,
 	credential ServicePortalModelCredential,
@@ -821,7 +838,7 @@ func readModelCredentialFromSecret(
 	return []byte(trimmed), true, nil
 }
 
-func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string) ([]byte, error) {
+func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string) (*portalsv1.Secret, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
 	if trimmedProjectID == "" {
 		return nil, fmt.Errorf("failed to mint gcp access token for host %q header %q: task has no assigned gcp project", gcpAccessTokenHost, gcpAccessTokenHeader)
@@ -830,18 +847,50 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 	if err != nil {
 		return nil, fmt.Errorf("failed to create gcp access token minter for project %q host %q header %q: %s", trimmedProjectID, gcpAccessTokenHost, gcpAccessTokenHeader, redactGCPTokens(err.Error()))
 	}
-	accessToken, err := minter.MintAccessToken(ctx, trimmedProjectID)
+	token, err := minter.MintAccessToken(ctx, trimmedProjectID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to mint gcp access token for project %q host %q header %q: %s", trimmedProjectID, gcpAccessTokenHost, gcpAccessTokenHeader, redactGCPTokens(err.Error()))
 	}
-	trimmed := strings.TrimSpace(accessToken)
+	trimmed := strings.TrimSpace(token.AccessToken)
 	if trimmed == "" {
 		return nil, fmt.Errorf("failed to mint gcp access token for project %q host %q header %q: token is empty", trimmedProjectID, gcpAccessTokenHost, gcpAccessTokenHeader)
 	}
 	if !isValidHTTPHeaderValue(trimmed) {
 		return nil, fmt.Errorf("invalid gcp access token for project %q host %q header %q: value contains invalid HTTP header characters", trimmedProjectID, gcpAccessTokenHost, gcpAccessTokenHeader)
 	}
-	return []byte(trimmed), nil
+	expiresAt := token.ExpiresAt
+	if expiresAt.IsZero() {
+		expiresAt = r.now().Add(defaultGCPAccessTokenLifetime)
+	}
+	return &portalsv1.Secret{
+		Value: []byte(trimmed),
+		Metadata: &portalsv1.SecretMetadata{
+			ExpiresAt: timestamppb.New(expiresAt.UTC()),
+		},
+	}, nil
+}
+
+func clonePortalSecret(secret *portalsv1.Secret) *portalsv1.Secret {
+	if secret == nil {
+		return nil
+	}
+	cloned := &portalsv1.Secret{
+		Value: append([]byte(nil), secret.GetValue()...),
+	}
+	if metadata := secret.GetMetadata(); metadata != nil {
+		clonedMetadata := &portalsv1.SecretMetadata{}
+		if expiresAt := metadata.GetExpiresAt(); expiresAt != nil {
+			clonedMetadata.ExpiresAt = timestamppb.New(expiresAt.AsTime())
+		}
+		if len(metadata.GetAnnotations()) > 0 {
+			clonedMetadata.Annotations = make(map[string]string, len(metadata.GetAnnotations()))
+			for key, value := range metadata.GetAnnotations() {
+				clonedMetadata.Annotations[key] = value
+			}
+		}
+		cloned.Metadata = clonedMetadata
+	}
+	return cloned
 }
 
 func (r *RunReconciler) prepareServicePortalBinding(
@@ -851,7 +900,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 	options ServicePortalOptions,
 	requiredResources []v1alpha1.ManifestResource,
 	leased *leasedSandboxResources,
-) (*portalsv1.EgressPolicy, map[string][]byte, *ServicePortalModelCredential, error) {
+) (*portalsv1.EgressPolicy, map[string]*portalsv1.Secret, *ServicePortalModelCredential, error) {
 	activeModelCredential, secrets, err := r.resolveServicePortalModelCredential(ctx, run, options)
 	if err != nil {
 		return nil, nil, activeModelCredential, err
@@ -863,22 +912,22 @@ func (r *RunReconciler) prepareServicePortalBinding(
 	}
 
 	var bound leasedSandboxResources
-	var mintedGCPToken []byte
+	var mintedGCPToken *portalsv1.Secret
 	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGCPProject) {
 		gcpProject := strings.TrimSpace(leasedResources.gcpProject)
 		if gcpProject == "" {
 			return nil, nil, activeModelCredential, fmt.Errorf("failed to mint gcp access token for %s: no assigned gcp project", subject)
 		}
-		accessToken, err := r.mintGCPAccessToken(ctx, gcpProject)
+		accessTokenSecret, err := r.mintGCPAccessToken(ctx, gcpProject)
 		if err != nil {
 			return nil, nil, activeModelCredential, err
 		}
 		if secrets == nil {
-			secrets = make(map[string][]byte, 2)
+			secrets = make(map[string]*portalsv1.Secret, 2)
 		}
-		secrets[gcpAccessTokenCredentialName] = accessToken
+		secrets[gcpAccessTokenCredentialName] = accessTokenSecret
 		bound.gcpProject = gcpProject
-		mintedGCPToken = accessToken
+		mintedGCPToken = accessTokenSecret
 	}
 
 	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGKECluster) {
@@ -891,9 +940,9 @@ func (r *RunReconciler) prepareServicePortalBinding(
 		if parseErr != nil {
 			return nil, nil, activeModelCredential, fmt.Errorf("failed to parse assigned gke cluster for %s: %w", subject, parseErr)
 		}
-		var gkeToken []byte
+		var gkeToken *portalsv1.Secret
 		if bound.gcpProject != "" && bound.gcpProject == entry.Project {
-			gkeToken = mintedGCPToken
+			gkeToken = clonePortalSecret(mintedGCPToken)
 		} else {
 			gkeToken, err = r.mintGCPAccessToken(ctx, entry.Project)
 			if err != nil {
@@ -901,7 +950,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 			}
 		}
 		if secrets == nil {
-			secrets = make(map[string][]byte, 1)
+			secrets = make(map[string]*portalsv1.Secret, 1)
 		}
 		secrets[gkeAccessTokenCredentialName] = gkeToken
 		bound.gkeCluster = gkeCluster
@@ -923,7 +972,7 @@ func (r *RunReconciler) resolveServicePortalModelCredential(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	options ServicePortalOptions,
-) (*ServicePortalModelCredential, map[string][]byte, error) {
+) (*ServicePortalModelCredential, map[string]*portalsv1.Secret, error) {
 	credential, hasCredential, err := ModelCredentialForModel(run.Spec.Model, options.ModelBaseURL)
 	if err != nil {
 		return nil, nil, err
@@ -940,8 +989,8 @@ func (r *RunReconciler) resolveServicePortalModelCredential(
 		if !isValidHTTPHeaderValue(runToken) {
 			return &credential, nil, fmt.Errorf("invalid service portal model cache token for host %q header %q: value contains invalid HTTP header characters", credential.Host, credential.Header)
 		}
-		return &credential, map[string][]byte{
-			credential.CredentialName: []byte(runToken),
+		return &credential, map[string]*portalsv1.Secret{
+			credential.CredentialName: {Value: []byte(runToken)},
 		}, nil
 	}
 	secretValue, found, err := r.readControllerModelCredential(ctx, credential)
@@ -951,8 +1000,8 @@ func (r *RunReconciler) resolveServicePortalModelCredential(
 	if !found {
 		return nil, nil, nil
 	}
-	return &credential, map[string][]byte{
-		credential.CredentialName: secretValue,
+	return &credential, map[string]*portalsv1.Secret{
+		credential.CredentialName: {Value: secretValue},
 	}, nil
 }
 
@@ -979,27 +1028,20 @@ func (r *RunReconciler) bindServicePortalPolicy(
 	ctx context.Context,
 	podUID string,
 	policy *portalsv1.EgressPolicy,
-	secrets map[string][]byte,
+	secrets map[string]*portalsv1.Secret,
 	modelCredential *ServicePortalModelCredential,
 ) error {
 	if policy == nil {
 		policy = r.servicePortalPolicy()
 	}
-	var portalSecrets map[string]*portalsv1.Secret
-	if len(secrets) > 0 {
-		portalSecrets = make(map[string]*portalsv1.Secret, len(secrets))
-		for key, value := range secrets {
-			portalSecrets[key] = &portalsv1.Secret{Value: value}
-		}
-	}
 	request := &portalsv1.BindRequest{
 		PodUid:  podUID,
 		Policy:  policy,
-		Secrets: portalSecrets,
+		Secrets: secrets,
 		Wait:    true,
 	}
 	if err := r.ServicePortalClient.Bind(ctx, request); err != nil {
-		message := redactSecrets(err.Error(), secrets)
+		message := redactPortalSecrets(err.Error(), secrets)
 		if modelCredential != nil {
 			return fmt.Errorf("service portal bind failed for host %q header %q: %s", modelCredential.Host, modelCredential.Header, message)
 		}
@@ -1015,36 +1057,133 @@ func (r *RunReconciler) servicePortalBindTimeout() time.Duration {
 	return DefaultServicePortalBindTimeout
 }
 
-func (r *RunReconciler) servicePortalTokenRefreshInterval() time.Duration {
-	if r.ServicePortalTokenRefreshInterval > 0 {
-		return r.ServicePortalTokenRefreshInterval
+func (r *RunReconciler) servicePortalTokenRefreshLeadTime() time.Duration {
+	if r.ServicePortalTokenRefreshLeadTime > 0 {
+		return r.ServicePortalTokenRefreshLeadTime
 	}
-	return defaultServicePortalTokenRefreshInterval
+	return defaultServicePortalTokenRefreshLeadTime
 }
 
-func taskRequiresServicePortalOAuthToken(manifestTask *v1alpha1.ManifestTask) bool {
-	return manifestTask != nil && (taskRequiresGCPProject(*manifestTask) || taskRequiresGKECluster(*manifestTask))
+func requiredServicePortalOAuthSecretNames(requiredResources []v1alpha1.ManifestResource) []string {
+	var names []string
+	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGCPProject) {
+		names = append(names, gcpAccessTokenCredentialName)
+	}
+	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGKECluster) {
+		names = append(names, gkeAccessTokenCredentialName)
+	}
+	return names
 }
 
-func taskSetRequiresServicePortalOAuthToken(taskSet v1alpha1.ManifestTaskSet) bool {
-	return taskSetRequiresGCPProject(taskSet) || taskSetRequiresGKECluster(taskSet)
+func taskRequiredServicePortalOAuthSecretNames(manifestTask *v1alpha1.ManifestTask) []string {
+	if manifestTask == nil {
+		return nil
+	}
+	return requiredServicePortalOAuthSecretNames(manifestTask.Resources)
 }
 
-// needsServicePortalTokenRefresh reports whether an already-bound pod holding a short-lived
-// GCP or GKE OAuth2 access token has reached or exceeded the refresh interval.
+func earliestSecretMetadataExpiresAt(
+	metadata map[string]*portalsv1.SecretMetadata,
+	secretNames []string,
+) (time.Time, bool) {
+	if len(secretNames) == 0 {
+		return time.Time{}, false
+	}
+	var earliest time.Time
+	for _, name := range secretNames {
+		secretMetadata, ok := metadata[name]
+		if !ok || secretMetadata == nil || secretMetadata.GetExpiresAt() == nil {
+			return time.Time{}, false
+		}
+		expiresAt := secretMetadata.GetExpiresAt().AsTime()
+		if expiresAt.IsZero() {
+			return time.Time{}, false
+		}
+		if earliest.IsZero() || expiresAt.Before(earliest) {
+			earliest = expiresAt
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
+func earliestBoundSecretExpiresAt(
+	secrets map[string]*portalsv1.Secret,
+	secretNames []string,
+) (time.Time, bool) {
+	if len(secretNames) == 0 {
+		return time.Time{}, false
+	}
+	var earliest time.Time
+	for _, name := range secretNames {
+		secret, ok := secrets[name]
+		if !ok || secret == nil || secret.GetMetadata() == nil || secret.GetMetadata().GetExpiresAt() == nil {
+			return time.Time{}, false
+		}
+		expiresAt := secret.GetMetadata().GetExpiresAt().AsTime()
+		if expiresAt.IsZero() {
+			return time.Time{}, false
+		}
+		if earliest.IsZero() || expiresAt.Before(earliest) {
+			earliest = expiresAt
+		}
+	}
+	return earliest, !earliest.IsZero()
+}
+
+// needsServicePortalTokenRefresh reports whether a pod's short-lived OAuth2 secret is missing
+// expiration metadata or is within leadTime of expiring.
 func needsServicePortalTokenRefresh(
-	requiresOAuthToken bool,
-	boundAt *metav1.Time,
+	expiresAt time.Time,
 	now time.Time,
-	refreshInterval time.Duration,
+	leadTime time.Duration,
 ) bool {
-	if !requiresOAuthToken {
-		return false
-	}
-	if boundAt == nil || boundAt.IsZero() {
+	if expiresAt.IsZero() {
 		return true
 	}
-	return !now.Before(boundAt.Add(refreshInterval))
+	return !now.Before(expiresAt.Add(-leadTime))
+}
+
+func servicePortalTokenRefreshDelay(
+	expiresAt time.Time,
+	now time.Time,
+	leadTime time.Duration,
+) (time.Duration, bool) {
+	if expiresAt.IsZero() {
+		return 0, false
+	}
+	remaining := expiresAt.Add(-leadTime).Sub(now)
+	if remaining <= 0 {
+		remaining = time.Second
+	}
+	return remaining, true
+}
+
+func (r *RunReconciler) inspectServicePortalOAuthTokenExpiry(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	podUID string,
+	requiredSecretNames []string,
+) (time.Time, bool, error) {
+	if len(requiredSecretNames) == 0 {
+		return time.Time{}, false, nil
+	}
+	getContext, getCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
+	defer getCancel()
+	response, err := r.ServicePortalClient.Get(getContext, podUID)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("service portal get failed: %w", err)
+	}
+	if response == nil || !response.GetBound() {
+		return time.Time{}, true, nil
+	}
+	earliestExpiresAt, ok := earliestSecretMetadataExpiresAt(response.GetSecretMetadata(), requiredSecretNames)
+	if !ok {
+		return time.Time{}, true, nil
+	}
+	if needsServicePortalTokenRefresh(earliestExpiresAt, r.now(), r.servicePortalTokenRefreshLeadTime()) {
+		return earliestExpiresAt, true, nil
+	}
+	return earliestExpiresAt, false, nil
 }
 
 // isServicePortalPodBound reports whether the given pod UID matches the CRD-persisted bound pod UID.

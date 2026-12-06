@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
@@ -1422,7 +1423,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		if credential == nil || credential.Host != "generativelanguage.googleapis.com" {
 			t.Fatalf("expected gemini credential, got %+v", credential)
 		}
-		if got := string(secrets["gemini-api-key"]); got != "real-controller-gemini-key" {
+		if got := string(secrets["gemini-api-key"].GetValue()); got != "real-controller-gemini-key" {
 			t.Fatalf("expected trimmed controller secret, got %q", got)
 		}
 		if err := policy.Validate(); err != nil {
@@ -1443,8 +1444,11 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		if credential == nil || credential.Host != "generativelanguage.googleapis.com" {
 			t.Fatalf("expected gemini credential for sandbox task, got %+v", credential)
 		}
-		if got := string(secrets["gemini-api-key"]); got != "real-controller-gemini-key" {
+		if got := string(secrets["gemini-api-key"].GetValue()); got != "real-controller-gemini-key" {
 			t.Fatalf("expected controller model secret, got %q", got)
+		}
+		if secrets["gemini-api-key"].GetMetadata() != nil {
+			t.Fatalf("expected static model secret to have nil metadata, got %+v", secrets["gemini-api-key"].GetMetadata())
 		}
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("generated policy invalid: %v", err)
@@ -1454,9 +1458,13 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 	t.Run("sandbox task with gcp-project emits both generativelanguage and wildcard googleapis rules using impersonated token", func(t *testing.T) {
 		const controllerToken = "controller-broad-oauth-token"
 		const impersonatedToken = "ya29.impersonated-pool-proj-1-token"
+		wantExpiry := time.Date(2026, 12, 6, 11, 0, 0, 0, time.UTC)
 		minter := &fakeGCPAccessTokenMinter{
 			tokensByProject: map[string]string{
 				"pool-proj-1": impersonatedToken,
+			},
+			expiresAtByProject: map[string]time.Time{
+				"pool-proj-1": wantExpiry,
 			},
 		}
 		gcpReconciler := &RunReconciler{
@@ -1491,14 +1499,18 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		if credential == nil || credential.Host != "generativelanguage.googleapis.com" {
 			t.Fatalf("expected gemini credential, got %+v", credential)
 		}
-		if got := string(secrets["gemini-api-key"]); got != "real-controller-gemini-key" {
+		if got := string(secrets["gemini-api-key"].GetValue()); got != "real-controller-gemini-key" {
 			t.Fatalf("gemini-api-key secret = %q, want real-controller-gemini-key", got)
 		}
-		if got := string(secrets["gcp-access-token"]); got != impersonatedToken {
+		if got := string(secrets["gcp-access-token"].GetValue()); got != impersonatedToken {
 			t.Fatalf("gcp-access-token secret = %q, want impersonated token %q", got, impersonatedToken)
 		}
-		if got := string(secrets["gcp-access-token"]); got == controllerToken {
+		if got := string(secrets["gcp-access-token"].GetValue()); got == controllerToken {
 			t.Fatalf("gcp-access-token must never use controller token")
+		}
+		gotExpiry := secrets["gcp-access-token"].GetMetadata().GetExpiresAt()
+		if gotExpiry == nil || !gotExpiry.AsTime().Equal(wantExpiry) {
+			t.Fatalf("gcp-access-token ExpiresAt = %v, want %v", gotExpiry, wantExpiry)
 		}
 		if !reflect.DeepEqual(minter.requestedProjects, []string{"pool-proj-1"}) {
 			t.Fatalf("minter requestedProjects = %v, want [pool-proj-1]", minter.requestedProjects)
@@ -1770,13 +1782,13 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 		if credential == nil || credential.CredentialName != "gemini-api-key" {
 			t.Fatalf("expected gemini credential, got %+v", credential)
 		}
-		gotToken := string(secrets[credential.CredentialName])
+		gotToken := string(secrets[credential.CredentialName].GetValue())
 		wantToken := modelcache.FormatRunToken("run-cache-1")
 		if gotToken != wantToken {
 			t.Errorf("bound secret %q = %q, want %q", credential.CredentialName, gotToken, wantToken)
 		}
-		for key, value := range secrets {
-			if strings.Contains(string(value), realGeminiKey) || strings.Contains(string(value), realOpenAIKey) {
+		for key, secret := range secrets {
+			if strings.Contains(string(secret.GetValue()), realGeminiKey) || strings.Contains(string(secret.GetValue()), realOpenAIKey) {
 				t.Errorf("bound secret %q leaked real API key", key)
 			}
 		}
@@ -1806,7 +1818,7 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if credential == nil || string(secrets["openai-api-key"]) != modelcache.FormatRunToken("run-replay-only") {
+		if credential == nil || string(secrets["openai-api-key"].GetValue()) != modelcache.FormatRunToken("run-replay-only") {
 			t.Fatalf("expected per-run token for openai-api-key, got credential=%+v secrets=%v", credential, secrets)
 		}
 	})
@@ -1824,8 +1836,8 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if credential == nil || string(secrets[credential.CredentialName]) != realGeminiKey {
-			t.Fatalf("expected real API key %q, got %q", realGeminiKey, string(secrets[credential.CredentialName]))
+		if credential == nil || string(secrets[credential.CredentialName].GetValue()) != realGeminiKey {
+			t.Fatalf("expected real API key %q, got %q", realGeminiKey, string(secrets[credential.CredentialName].GetValue()))
 		}
 	})
 }

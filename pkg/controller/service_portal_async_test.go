@@ -40,6 +40,7 @@ type funcServicePortalClient struct {
 	mu     sync.Mutex
 	binds  []string
 	bindFn func(ctx context.Context, request *portalsv1.BindRequest) error
+	getFn  func(ctx context.Context, podUID string) (*portalsv1.GetResponse, error)
 }
 
 func (portal *funcServicePortalClient) Bind(
@@ -54,6 +55,19 @@ func (portal *funcServicePortalClient) Bind(
 		return fn(ctx, request)
 	}
 	return nil
+}
+
+func (portal *funcServicePortalClient) Get(
+	ctx context.Context,
+	podUID string,
+) (*portalsv1.GetResponse, error) {
+	portal.mu.Lock()
+	fn := portal.getFn
+	portal.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, podUID)
+	}
+	return &portalsv1.GetResponse{PodUid: podUID, Bound: false}, nil
 }
 
 func (portal *funcServicePortalClient) bindCount() int {

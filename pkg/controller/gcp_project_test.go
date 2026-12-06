@@ -33,6 +33,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"golang.org/x/oauth2"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -87,56 +88,124 @@ func (provisioner *fakeGCPProjectProvisioner) DeleteProject(_ context.Context, p
 }
 
 type fakeGCPAccessTokenMinter struct {
-	mu                sync.Mutex
-	requestedProjects []string
-	tokensByProject   map[string]string
-	defaultToken      string
-	mintErr           error
+	mu                 sync.Mutex
+	requestedProjects  []string
+	tokensByProject    map[string]string
+	expiresAtByProject map[string]time.Time
+	defaultToken       string
+	defaultExpiresAt   time.Time
+	mintErr            error
 }
 
-func (minter *fakeGCPAccessTokenMinter) MintAccessToken(_ context.Context, projectID string) (string, error) {
+func (minter *fakeGCPAccessTokenMinter) MintAccessToken(_ context.Context, projectID string) (GCPAccessToken, error) {
 	minter.mu.Lock()
 	defer minter.mu.Unlock()
 	minter.requestedProjects = append(minter.requestedProjects, projectID)
 	if minter.mintErr != nil {
-		return "", minter.mintErr
+		return GCPAccessToken{}, minter.mintErr
+	}
+	expiresAt := minter.defaultExpiresAt
+	if projectExpiry, ok := minter.expiresAtByProject[projectID]; ok {
+		expiresAt = projectExpiry
 	}
 	if token, ok := minter.tokensByProject[projectID]; ok {
-		return token, nil
+		return GCPAccessToken{AccessToken: token, ExpiresAt: expiresAt}, nil
 	}
 	if minter.defaultToken != "" {
-		return minter.defaultToken, nil
+		return GCPAccessToken{AccessToken: minter.defaultToken, ExpiresAt: expiresAt}, nil
 	}
-	return "ya29.impersonated-" + projectID, nil
+	return GCPAccessToken{AccessToken: "ya29.impersonated-" + projectID, ExpiresAt: expiresAt}, nil
 }
 
 type recordedServicePortalBind struct {
-	podUID  string
-	policy  *portalsv1.EgressPolicy
-	secrets map[string][]byte
-	wait    bool
+	podUID         string
+	policy         *portalsv1.EgressPolicy
+	secrets        map[string][]byte
+	secretMetadata map[string]*portalsv1.SecretMetadata
+	wait           bool
 }
 
 type fakeServicePortalClient struct {
-	mu      sync.Mutex
-	binds   []recordedServicePortalBind
-	bindErr error
+	mu       sync.Mutex
+	binds    []recordedServicePortalBind
+	gets     []string
+	bindings map[string]map[string]*portalsv1.SecretMetadata
+	bindErr  error
+	getErr   error
+}
+
+func cloneSecretMetadata(metadata *portalsv1.SecretMetadata) *portalsv1.SecretMetadata {
+	if metadata == nil {
+		return nil
+	}
+	cloned := &portalsv1.SecretMetadata{}
+	if expiresAt := metadata.GetExpiresAt(); expiresAt != nil {
+		cloned.ExpiresAt = timestamppb.New(expiresAt.AsTime())
+	}
+	if len(metadata.GetAnnotations()) > 0 {
+		cloned.Annotations = make(map[string]string, len(metadata.GetAnnotations()))
+		for key, value := range metadata.GetAnnotations() {
+			cloned.Annotations[key] = value
+		}
+	}
+	return cloned
 }
 
 func (portal *fakeServicePortalClient) Bind(_ context.Context, request *portalsv1.BindRequest) error {
 	portal.mu.Lock()
 	defer portal.mu.Unlock()
 	copiedSecrets := make(map[string][]byte, len(request.GetSecrets()))
+	copiedMetadata := make(map[string]*portalsv1.SecretMetadata, len(request.GetSecrets()))
 	for key, secret := range request.GetSecrets() {
 		copiedSecrets[key] = append([]byte(nil), secret.GetValue()...)
+		if meta := cloneSecretMetadata(secret.GetMetadata()); meta != nil {
+			copiedMetadata[key] = meta
+		}
 	}
 	portal.binds = append(portal.binds, recordedServicePortalBind{
-		podUID:  request.GetPodUid(),
-		policy:  request.GetPolicy(),
-		secrets: copiedSecrets,
-		wait:    request.GetWait(),
+		podUID:         request.GetPodUid(),
+		policy:         request.GetPolicy(),
+		secrets:        copiedSecrets,
+		secretMetadata: copiedMetadata,
+		wait:           request.GetWait(),
 	})
-	return portal.bindErr
+	if portal.bindErr != nil {
+		return portal.bindErr
+	}
+	if portal.bindings == nil {
+		portal.bindings = make(map[string]map[string]*portalsv1.SecretMetadata)
+	}
+	storedMetadata := make(map[string]*portalsv1.SecretMetadata, len(copiedMetadata))
+	for key, meta := range copiedMetadata {
+		storedMetadata[key] = cloneSecretMetadata(meta)
+	}
+	portal.bindings[request.GetPodUid()] = storedMetadata
+	return nil
+}
+
+func (portal *fakeServicePortalClient) Get(_ context.Context, podUID string) (*portalsv1.GetResponse, error) {
+	portal.mu.Lock()
+	defer portal.mu.Unlock()
+	portal.gets = append(portal.gets, podUID)
+	if portal.getErr != nil {
+		return nil, portal.getErr
+	}
+	storedMetadata, ok := portal.bindings[podUID]
+	if !ok {
+		return &portalsv1.GetResponse{
+			PodUid: podUID,
+			Bound:  false,
+		}, nil
+	}
+	copiedMetadata := make(map[string]*portalsv1.SecretMetadata, len(storedMetadata))
+	for key, meta := range storedMetadata {
+		copiedMetadata[key] = cloneSecretMetadata(meta)
+	}
+	return &portalsv1.GetResponse{
+		PodUid:         podUID,
+		Bound:          true,
+		SecretMetadata: copiedMetadata,
+	}, nil
 }
 
 func createScheduledReadySandboxPod(t *testing.T, kubeClient client.Client, sandboxName, podUID, podIP string) {
@@ -388,6 +457,15 @@ func TestRESTGCPProjectProvisioner_MintAccessToken(t *testing.T) {
 				"accessToken": impersonatedToken,
 				"expireTime":  "2026-11-26T23:59:59Z",
 			})
+		case "/v1/projects/-/serviceAccounts/eval-task@eval-proj-no-expiry.iam.gserviceaccount.com:generateAccessToken":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"accessToken": impersonatedToken,
+			})
+		case "/v1/projects/-/serviceAccounts/eval-task@eval-proj-bad-expiry.iam.gserviceaccount.com:generateAccessToken":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"accessToken": impersonatedToken,
+				"expireTime":  "not-a-timestamp",
+			})
 		case "/v1/projects/-/serviceAccounts/eval-task@eval-proj-denied.iam.gserviceaccount.com:generateAccessToken":
 			http.Error(w, "denied for "+controllerToken+" and "+leakedResponseToken, http.StatusForbidden)
 		case "/v1/projects/-/serviceAccounts/eval-task@eval-proj-empty.iam.gserviceaccount.com:generateAccessToken":
@@ -406,13 +484,17 @@ func TestRESTGCPProjectProvisioner_MintAccessToken(t *testing.T) {
 		IAMCredentialsBaseURL: server.URL,
 	}
 
-	t.Run("mints project-scoped token with expected URL and scope body", func(t *testing.T) {
+	t.Run("mints project-scoped token with expected URL, scope body, and expireTime", func(t *testing.T) {
 		gotToken, err := provisioner.MintAccessToken(t.Context(), "eval-proj-1")
 		if err != nil {
 			t.Fatalf("MintAccessToken failed: %v", err)
 		}
-		if gotToken != impersonatedToken {
-			t.Fatalf("got token %q, want %q", gotToken, impersonatedToken)
+		if gotToken.AccessToken != impersonatedToken {
+			t.Fatalf("got token %q, want %q", gotToken.AccessToken, impersonatedToken)
+		}
+		wantExpiry := time.Date(2026, 11, 26, 23, 59, 59, 0, time.UTC)
+		if !gotToken.ExpiresAt.Equal(wantExpiry) {
+			t.Fatalf("got ExpiresAt=%v, want %v", gotToken.ExpiresAt, wantExpiry)
 		}
 		wantPath := "/v1/projects/-/serviceAccounts/eval-task@eval-proj-1.iam.gserviceaccount.com:generateAccessToken"
 		if receivedPath != wantPath {
@@ -421,6 +503,19 @@ func TestRESTGCPProjectProvisioner_MintAccessToken(t *testing.T) {
 		wantBody := map[string][]string{"scope": {gcpCloudPlatformScope}}
 		if !reflect.DeepEqual(receivedBody, wantBody) {
 			t.Errorf("request body = %+v, want %+v", receivedBody, wantBody)
+		}
+	})
+
+	t.Run("omitted expireTime returns zero ExpiresAt and malformed expireTime fails", func(t *testing.T) {
+		gotToken, err := provisioner.MintAccessToken(t.Context(), "eval-proj-no-expiry")
+		if err != nil {
+			t.Fatalf("MintAccessToken failed without expireTime: %v", err)
+		}
+		if gotToken.AccessToken != impersonatedToken || !gotToken.ExpiresAt.IsZero() {
+			t.Fatalf("got %+v, want token %q with zero ExpiresAt", gotToken, impersonatedToken)
+		}
+		if _, err := provisioner.MintAccessToken(t.Context(), "eval-proj-bad-expiry"); err == nil {
+			t.Fatal("expected error for malformed expireTime")
 		}
 	})
 

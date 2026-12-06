@@ -56,10 +56,16 @@ type GCPProjectProvisioner interface {
 	DeleteProject(ctx context.Context, projectID string) error
 }
 
+// GCPAccessToken holds a minted short-lived GCP OAuth2 access token and its expiration timestamp.
+type GCPAccessToken struct {
+	AccessToken string
+	ExpiresAt   time.Time
+}
+
 // GCPAccessTokenMinter mints short-lived project-scoped OAuth2 access tokens by
 // impersonating each project's eval-task service account.
 type GCPAccessTokenMinter interface {
-	MintAccessToken(ctx context.Context, projectID string) (string, error)
+	MintAccessToken(ctx context.Context, projectID string) (GCPAccessToken, error)
 }
 
 // NewGCPTokenSource returns an OAuth2 TokenSource scoped to cloud-platform,
@@ -280,10 +286,10 @@ func (provisioner *RESTGCPProjectProvisioner) bindTaskServiceAccountRoles(ctx co
 
 // MintAccessToken mints a short-lived project-scoped OAuth2 access token by impersonating
 // eval-task@<projectID>.iam.gserviceaccount.com via the IAM Credentials API.
-func (provisioner *RESTGCPProjectProvisioner) MintAccessToken(ctx context.Context, projectID string) (string, error) {
+func (provisioner *RESTGCPProjectProvisioner) MintAccessToken(ctx context.Context, projectID string) (GCPAccessToken, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
 	if trimmedProjectID == "" {
-		return "", fmt.Errorf("generate gcp access token: project id is empty")
+		return GCPAccessToken{}, fmt.Errorf("generate gcp access token: project id is empty")
 	}
 	serviceAccountEmail := gcpTaskServiceAccountEmail(trimmedProjectID)
 	iamCredentialsBaseURL := baseURLOrDefault(provisioner.IAMCredentialsBaseURL, defaultIAMCredentialsBaseURL)
@@ -294,26 +300,38 @@ func (provisioner *RESTGCPProjectProvisioner) MintAccessToken(ctx context.Contex
 
 	statusCode, responseBody, err := provisioner.doJSONRequest(ctx, http.MethodPost, requestURL, payload)
 	if err != nil {
-		return "", fmt.Errorf("generate gcp access token for %q: %s", serviceAccountEmail, redactGCPTokens(err.Error()))
+		return GCPAccessToken{}, fmt.Errorf("generate gcp access token for %q: %s", serviceAccountEmail, redactGCPTokens(err.Error()))
 	}
 	if statusCode < 200 || statusCode >= 300 {
-		return "", fmt.Errorf("generate gcp access token for %q failed (HTTP %d): %s", serviceAccountEmail, statusCode, redactGCPTokens(strings.TrimSpace(string(responseBody))))
+		return GCPAccessToken{}, fmt.Errorf("generate gcp access token for %q failed (HTTP %d): %s", serviceAccountEmail, statusCode, redactGCPTokens(strings.TrimSpace(string(responseBody))))
 	}
 
 	var tokenResponse struct {
 		AccessToken string `json:"accessToken"`
+		ExpireTime  string `json:"expireTime"`
 	}
 	if err := json.Unmarshal(responseBody, &tokenResponse); err != nil {
-		return "", fmt.Errorf("decode generate gcp access token response for %q: %s", serviceAccountEmail, redactGCPTokens(err.Error()))
+		return GCPAccessToken{}, fmt.Errorf("decode generate gcp access token response for %q: %s", serviceAccountEmail, redactGCPTokens(err.Error()))
 	}
 	accessToken := strings.TrimSpace(tokenResponse.AccessToken)
 	if accessToken == "" {
-		return "", fmt.Errorf("generate gcp access token for %q returned empty access token", serviceAccountEmail)
+		return GCPAccessToken{}, fmt.Errorf("generate gcp access token for %q returned empty access token", serviceAccountEmail)
 	}
 	if !isValidHTTPHeaderValue(accessToken) {
-		return "", fmt.Errorf("generate gcp access token for %q returned token with invalid HTTP header characters", serviceAccountEmail)
+		return GCPAccessToken{}, fmt.Errorf("generate gcp access token for %q returned token with invalid HTTP header characters", serviceAccountEmail)
 	}
-	return accessToken, nil
+	var expiresAt time.Time
+	if rawExpireTime := strings.TrimSpace(tokenResponse.ExpireTime); rawExpireTime != "" {
+		parsedExpireTime, parseErr := time.Parse(time.RFC3339Nano, rawExpireTime)
+		if parseErr != nil {
+			return GCPAccessToken{}, fmt.Errorf("decode generate gcp access token expireTime for %q: %s", serviceAccountEmail, redactGCPTokens(parseErr.Error()))
+		}
+		expiresAt = parsedExpireTime.UTC()
+	}
+	return GCPAccessToken{
+		AccessToken: accessToken,
+		ExpiresAt:   expiresAt,
+	}, nil
 }
 
 // DeleteProject deletes a GCP project, treating 404 or already-deleting responses as idempotent success.
