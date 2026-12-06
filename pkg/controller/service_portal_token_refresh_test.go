@@ -26,6 +26,8 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
+	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,28 +39,50 @@ import (
 )
 
 type sequencedGCPAccessTokenMinter struct {
-	mu      sync.Mutex
-	counts  map[string]int
-	mintErr error
+	mu                sync.Mutex
+	counts            map[string]int
+	lifetimeByProject map[string]time.Duration
+	now               func() time.Time
+	mintErr           error
 }
 
-func (minter *sequencedGCPAccessTokenMinter) MintAccessToken(_ context.Context, projectID string) (string, error) {
+func (minter *sequencedGCPAccessTokenMinter) MintAccessToken(_ context.Context, projectID string) (GCPAccessToken, error) {
 	minter.mu.Lock()
 	defer minter.mu.Unlock()
 	if minter.mintErr != nil {
-		return "", minter.mintErr
+		return GCPAccessToken{}, minter.mintErr
 	}
 	if minter.counts == nil {
 		minter.counts = make(map[string]int)
 	}
 	minter.counts[projectID]++
-	return fmt.Sprintf("ya29.%s-v%d", projectID, minter.counts[projectID]), nil
+	var expiresAt time.Time
+	if lifetime, ok := minter.lifetimeByProject[projectID]; ok && lifetime > 0 && minter.now != nil {
+		expiresAt = minter.now().Add(lifetime)
+	}
+	return GCPAccessToken{
+		AccessToken: fmt.Sprintf("ya29.%s-v%d", projectID, minter.counts[projectID]),
+		ExpiresAt:   expiresAt,
+	}, nil
 }
 
 func (minter *sequencedGCPAccessTokenMinter) setError(err error) {
 	minter.mu.Lock()
 	defer minter.mu.Unlock()
 	minter.mintErr = err
+}
+
+func (minter *sequencedGCPAccessTokenMinter) setLifetime(projectID string, lifetime time.Duration) {
+	minter.mu.Lock()
+	defer minter.mu.Unlock()
+	if minter.lifetimeByProject == nil {
+		minter.lifetimeByProject = make(map[string]time.Duration)
+	}
+	if lifetime <= 0 {
+		delete(minter.lifetimeByProject, projectID)
+		return
+	}
+	minter.lifetimeByProject[projectID] = lifetime
 }
 
 type tokenRefreshTestHarness struct {
@@ -92,14 +116,13 @@ func newTokenRefreshTestHarness(
 		WithObjects(objects...).
 		Build()
 
-	return &tokenRefreshTestHarness{
+	harness := &tokenRefreshTestHarness{
 		t:            t,
 		now:          now,
 		scheme:       scheme,
 		kubeClient:   kubeClient,
 		run:          run,
 		manifest:     manifest,
-		minter:       &sequencedGCPAccessTokenMinter{},
 		portalClient: &fakeServicePortalClient{},
 		resolver:     &fakeGKEClusterResolver{endpointsByName: map[string]string{}},
 		sandbox:      newRunningAsyncFakeSandboxClient(),
@@ -110,6 +133,10 @@ func newTokenRefreshTestHarness(
 		},
 		request: ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}},
 	}
+	harness.minter = &sequencedGCPAccessTokenMinter{
+		now: func() time.Time { return harness.now },
+	}
+	return harness
 }
 
 func (harness *tokenRefreshTestHarness) newReconciler(instanceID string) *RunReconciler {
@@ -138,6 +165,17 @@ func (harness *tokenRefreshTestHarness) getRun() v1alpha1.Run {
 		harness.t.Fatalf("get run: %v", err)
 	}
 	return updated
+}
+
+func assertBoundSecretExpiry(t *testing.T, bind recordedServicePortalBind, secretName string, want time.Time) {
+	t.Helper()
+	meta := bind.secretMetadata[secretName]
+	if meta == nil || meta.GetExpiresAt() == nil {
+		t.Fatalf("expected secret %q metadata.ExpiresAt=%v, got nil", secretName, want)
+	}
+	if got := meta.GetExpiresAt().AsTime(); !got.Equal(want) {
+		t.Fatalf("secret %q metadata.ExpiresAt = %v, want %v", secretName, got, want)
+	}
 }
 
 func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
@@ -172,6 +210,9 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	harness.config.GCPProjectPool = []string{"gcp-proj-1"}
 	harness.config.GKEClusterPool = []string{clusterName}
 	harness.resolver.endpointsByName[clusterName] = "https://gke-cluster-1.us-central1.gke.goog"
+	// Give the GCP token a shorter 30m lifetime than the 60m GKE token to verify earliest ExpiresAt drives refresh.
+	harness.minter.setLifetime("gcp-proj-1", 30*time.Minute)
+	harness.minter.setLifetime("gke-proj-1", 60*time.Minute)
 	reconciler := harness.newReconciler("controller-1")
 
 	// Turn 1: boots warm taskSet sandbox.
@@ -180,7 +221,7 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	}
 	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSetSandboxNameForRun(run.Name, "gcp-gke-suite", "1"), "pod-ts-1", "10.0.1.1")
 
-	// Turn 2: initial bind sets ServicePortalBoundPodUID + ServicePortalTokenBoundAt and leases task-1.
+	// Turn 2: initial bind sets ServicePortalBoundPodUID and persists SecretMetadata.ExpiresAt on both tokens.
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
@@ -193,40 +234,51 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	if got := string(harness.portalClient.binds[0].secrets[gkeAccessTokenCredentialName]); got != "ya29.gke-proj-1-v1" {
 		t.Fatalf("initial gke token = %q, want ya29.gke-proj-1-v1", got)
 	}
+	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gcpAccessTokenCredentialName, startTime.Add(30*time.Minute))
+	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gkeAccessTokenCredentialName, startTime.Add(60*time.Minute))
 	warmStatus := harness.getRun().Status.TaskSetPools[0].Sandboxes[0]
 	if warmStatus.ServicePortalBoundPodUID != "pod-ts-1" {
 		t.Fatalf("expected ServicePortalBoundPodUID=pod-ts-1, got %q", warmStatus.ServicePortalBoundPodUID)
 	}
-	if warmStatus.ServicePortalTokenBoundAt == nil || !warmStatus.ServicePortalTokenBoundAt.Time.Equal(startTime) {
-		t.Fatalf("expected ServicePortalTokenBoundAt=%v, got %v", startTime, warmStatus.ServicePortalTokenBoundAt)
-	}
 
-	// Advance 44m59s (before 45m refresh interval) and simulate controller restart: must NOT re-bind.
-	harness.now = harness.now.Add(44*time.Minute + 59*time.Second)
+	// Advance 14m59s (1s before the 30m GCP token reaches the 15m lead time) and simulate controller restart:
+	// restarted controller queries service-portals Get, must NOT re-bind yet, and caps RequeueAfter to 1s.
+	harness.now = harness.now.Add(14*time.Minute + 59*time.Second)
 	reconcilerRestarted := harness.newReconciler("controller-2")
 	result, err := reconcilerRestarted.Reconcile(t.Context(), harness.request)
 	if err != nil {
-		t.Fatalf("turn 3 (before refresh interval) error: %v", err)
+		t.Fatalf("turn 3 (before refresh lead time) error: %v", err)
 	}
 	if len(harness.portalClient.binds) != 1 {
-		t.Fatalf("expected no re-bind before refresh interval, got %d binds", len(harness.portalClient.binds))
+		t.Fatalf("expected no re-bind before refresh lead time, got %d binds", len(harness.portalClient.binds))
+	}
+	if len(harness.portalClient.gets) == 0 {
+		t.Fatalf("expected controller to inspect persisted SecretMetadata via ServicePortalClient.Get")
 	}
 	if result.RequeueAfter != time.Second {
 		t.Fatalf("expected RequeueAfter capped to remaining refresh delay (1s), got %v", result.RequeueAfter)
 	}
 
-	// At 45m with transient Bind error: returns error, preserves healthy Busy pod and original boundAt.
+	// At 15m with transient Get error: returns error and preserves healthy Busy pod.
 	harness.now = harness.now.Add(time.Second)
-	harness.portalClient.bindErr = errors.New("transient service portal timeout")
+	harness.portalClient.getErr = errors.New("transient service portal get timeout")
 	if _, err := reconcilerRestarted.Reconcile(t.Context(), harness.request); err == nil {
-		t.Fatalf("expected transient bind error at 45m")
+		t.Fatalf("expected transient get error at 15m")
 	}
 	updated := harness.getRun()
 	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
-		t.Fatalf("expected healthy Busy warm sandbox preserved after transient bind failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+		t.Fatalf("expected healthy Busy warm sandbox preserved after transient get failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
 	}
-	if !updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalTokenBoundAt.Time.Equal(startTime) {
-		t.Fatalf("expected original ServicePortalTokenBoundAt preserved after failed refresh, got %v", updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalTokenBoundAt)
+
+	// Transient Bind error: returns error, preserves healthy Busy pod and persisted original ExpiresAt.
+	harness.portalClient.getErr = nil
+	harness.portalClient.bindErr = errors.New("transient service portal timeout")
+	if _, err := reconcilerRestarted.Reconcile(t.Context(), harness.request); err == nil {
+		t.Fatalf("expected transient bind error at 15m")
+	}
+	updated = harness.getRun()
+	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
+		t.Fatalf("expected healthy Busy warm sandbox preserved after transient bind failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
 	}
 
 	// Transient mint error: also preserves healthy pod.
@@ -240,8 +292,10 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected healthy Busy warm sandbox preserved after transient mint failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
 	}
 
-	// Clear transient error: refresh succeeds with freshly minted tokens and updates ServicePortalTokenBoundAt.
+	// Clear transient error and omit explicit expiry on GCP token (falls back to 1h lifetime):
+	// refresh succeeds with freshly minted tokens and updated Metadata.ExpiresAt.
 	harness.minter.setError(nil)
+	harness.minter.setLifetime("gcp-proj-1", 0)
 	if _, err := reconcilerRestarted.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("refresh reconcile failed: %v", err)
 	}
@@ -255,10 +309,8 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	if got := string(latestBind.secrets[gkeAccessTokenCredentialName]); got != "ya29.gke-proj-1-v3" {
 		t.Fatalf("refreshed gke token = %q, want ya29.gke-proj-1-v3", got)
 	}
-	refreshedBoundAt := harness.getRun().Status.TaskSetPools[0].Sandboxes[0].ServicePortalTokenBoundAt
-	if refreshedBoundAt == nil || !refreshedBoundAt.Time.Equal(harness.now) {
-		t.Fatalf("expected updated ServicePortalTokenBoundAt=%v, got %v", harness.now, refreshedBoundAt)
-	}
+	assertBoundSecretExpiry(t, latestBind, gcpAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
+	assertBoundSecretExpiry(t, latestBind, gkeAccessTokenCredentialName, harness.now.Add(60*time.Minute))
 
 	// Subsequent reconcile 10m later must NOT re-bind again.
 	bindCountAfterRefresh := len(harness.portalClient.binds)
@@ -315,7 +367,7 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	}
 
 	reconciler := harness.newReconciler("controller-1")
-	reconciler.ServicePortalTokenRefreshInterval = 45 * time.Minute
+	reconciler.ServicePortalTokenRefreshLeadTime = 15 * time.Minute
 
 	// Turn 1: creates sandbox.
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
@@ -323,7 +375,7 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	}
 	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSandboxNameForRun(run.Name, "task-gcp-gke"), "pod-standalone-gcp-gke", "10.0.2.1")
 
-	// Turn 2: initial bind sets ServicePortalTokenBoundAt and binds both GCP and GKE tokens.
+	// Turn 2: initial bind populates fallback 1h Metadata.ExpiresAt on both GCP and GKE tokens.
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
@@ -336,10 +388,8 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	if got := string(harness.portalClient.binds[0].secrets[gkeAccessTokenCredentialName]); got != "ya29.gke-proj-2-v1" {
 		t.Fatalf("initial gke token = %q, want ya29.gke-proj-2-v1", got)
 	}
-	initialBoundAt := harness.getRun().Status.Tasks[0].ServicePortalTokenBoundAt
-	if initialBoundAt == nil || !initialBoundAt.Time.Equal(startTime) {
-		t.Fatalf("expected initial ServicePortalTokenBoundAt=%v, got %v", startTime, initialBoundAt)
-	}
+	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gcpAccessTokenCredentialName, startTime.Add(defaultGCPAccessTokenLifetime))
+	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gkeAccessTokenCredentialName, startTime.Add(defaultGCPAccessTokenLifetime))
 
 	// Advance 44m55s (5s before refresh deadline, less than 30s PollProgressInterval): no re-bind yet, RequeueAfter capped to 5s.
 	harness.now = harness.now.Add(44*time.Minute + 55*time.Second)
@@ -348,13 +398,13 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 		t.Fatalf("turn 3 error: %v", err)
 	}
 	if len(harness.portalClient.binds) != 1 {
-		t.Fatalf("expected no re-bind before refresh interval, got %d binds", len(harness.portalClient.binds))
+		t.Fatalf("expected no re-bind before refresh lead time, got %d binds", len(harness.portalClient.binds))
 	}
 	if result.RequeueAfter != 5*time.Second {
 		t.Fatalf("expected RequeueAfter capped to 5s remaining before refresh, got %v", result.RequeueAfter)
 	}
 
-	// At 45m, transient mint error keeps task Running with 0 restarts and original boundAt.
+	// At 45m, transient mint error keeps task Running with 0 restarts.
 	harness.now = harness.now.Add(5 * time.Second)
 	harness.minter.setError(errors.New("transient token mint failure"))
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err == nil {
@@ -365,11 +415,8 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected task Running with 0 restarts on transient refresh failure, got phase=%s restarts=%d",
 			updated.Status.Tasks[0].Phase, updated.Status.Tasks[0].Restarts)
 	}
-	if !updated.Status.Tasks[0].ServicePortalTokenBoundAt.Time.Equal(startTime) {
-		t.Fatalf("expected ServicePortalTokenBoundAt unchanged after transient failure, got %v", updated.Status.Tasks[0].ServicePortalTokenBoundAt)
-	}
 
-	// Clear error: refresh succeeds with updated GCP and GKE tokens and updated timestamp.
+	// Clear error: refresh succeeds with updated GCP and GKE tokens and updated Metadata.ExpiresAt.
 	harness.minter.setError(nil)
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("refresh reconcile error: %v", err)
@@ -383,12 +430,20 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	if got := string(harness.portalClient.binds[1].secrets[gkeAccessTokenCredentialName]); got != "ya29.gke-proj-2-v2" {
 		t.Fatalf("refreshed gke token = %q, want ya29.gke-proj-2-v2", got)
 	}
-	updated = harness.getRun()
-	if updated.Status.Tasks[0].ServicePortalTokenBoundAt == nil || !updated.Status.Tasks[0].ServicePortalTokenBoundAt.Time.Equal(harness.now) {
-		t.Fatalf("expected updated ServicePortalTokenBoundAt=%v, got %v", harness.now, updated.Status.Tasks[0].ServicePortalTokenBoundAt)
+	assertBoundSecretExpiry(t, harness.portalClient.binds[1], gcpAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
+	assertBoundSecretExpiry(t, harness.portalClient.binds[1], gkeAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
+
+	// If service-portals loses the binding (e.g., node agent restart returning Bound=false), controller re-binds immediately.
+	delete(harness.portalClient.bindings, "pod-standalone-gcp-gke")
+	harness.now = harness.now.Add(time.Minute)
+	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
+		t.Fatalf("re-bind after lost portal binding error: %v", err)
+	}
+	if len(harness.portalClient.binds) != 3 {
+		t.Fatalf("expected re-bind when service-portals reports Bound=false, got %d binds", len(harness.portalClient.binds))
 	}
 
-	// Complete task: ServicePortalTokenBoundAt must be cleared.
+	// Complete task cleanly.
 	taskCompleted = true
 	harness.now = harness.now.Add(time.Minute)
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
@@ -397,9 +452,6 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	updated = harness.getRun()
 	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
 		t.Fatalf("expected Completed task, got %s", updated.Status.Tasks[0].Phase)
-	}
-	if updated.Status.Tasks[0].ServicePortalTokenBoundAt != nil {
-		t.Fatalf("expected ServicePortalTokenBoundAt cleared on completion, got %v", updated.Status.Tasks[0].ServicePortalTokenBoundAt)
 	}
 }
 
@@ -448,21 +500,22 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 	if len(harness.portalClient.binds) != 2 {
 		t.Fatalf("expected 2 initial binds (standalone + warm sandbox), got %d", len(harness.portalClient.binds))
 	}
-	updated := harness.getRun()
-	if updated.Status.Tasks[0].ServicePortalTokenBoundAt != nil {
-		t.Fatalf("expected nil ServicePortalTokenBoundAt for non-GCP/GKE standalone task, got %v", updated.Status.Tasks[0].ServicePortalTokenBoundAt)
-	}
-	if updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalTokenBoundAt != nil {
-		t.Fatalf("expected nil ServicePortalTokenBoundAt for non-GCP/GKE warm sandbox, got %v", updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalTokenBoundAt)
+	for _, bind := range harness.portalClient.binds {
+		if len(bind.secretMetadata) != 0 {
+			t.Fatalf("expected no SecretMetadata on static model credentials, got %+v", bind.secretMetadata)
+		}
 	}
 
-	// Advance 90m (well past 45m refresh interval): neither pod is re-bound and both tasks remain Running.
+	// Advance 90m: neither pod calls Get or re-binds, and both tasks remain Running.
 	harness.now = harness.now.Add(90 * time.Minute)
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 3 (after 90m) error: %v", err)
 	}
 	if len(harness.portalClient.binds) != 2 {
 		t.Fatalf("expected non-GCP/GKE pods not to be re-bound after 90m, got %d binds", len(harness.portalClient.binds))
+	}
+	if len(harness.portalClient.gets) != 0 {
+		t.Fatalf("expected no ServicePortalClient.Get calls for non-GCP/GKE pods, got %v", harness.portalClient.gets)
 	}
 	for _, task := range harness.getRun().Status.Tasks {
 		if task.Phase != v1alpha1.TaskPhaseRunning {
@@ -473,7 +526,6 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 
 func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t *testing.T) {
 	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
-	boundAt := metav1.NewTime(now.Add(-50 * time.Minute))
 	createdAt := metav1.NewTime(now.Add(-51 * time.Minute))
 	maxSandboxes := 1
 	gcpResources := []v1alpha1.ManifestResource{
@@ -503,7 +555,7 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 						{
 							SandboxID: "1", SandboxName: sandboxName, State: v1alpha1.TaskSetSandboxStateIdle,
 							CreatedAt: &createdAt, ServicePortalBoundPodUID: "pod-idle-gcp",
-							ServicePortalTokenBoundAt: &boundAt, GCPProject: "gcp-proj-idle",
+							GCPProject: "gcp-proj-idle",
 						},
 					},
 				},
@@ -531,15 +583,37 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 
 	harness := newTokenRefreshTestHarness(t, now, run, manifest, warmSandboxCR)
 	harness.config.GCPProjectPool = []string{"gcp-proj-idle"}
-	harness.portalClient.bindErr = errors.New("transient bind error")
+	// Persist an expiring token (10m remaining, within the 15m lead time) in service-portals.
+	harness.portalClient.bindings = map[string]map[string]*portalsv1.SecretMetadata{
+		"pod-idle-gcp": {
+			gcpAccessTokenCredentialName: {
+				ExpiresAt: timestamppb.New(now.Add(10 * time.Minute)),
+			},
+		},
+	}
 	createScheduledReadySandboxPod(t, harness.kubeClient, sandboxName, "pod-idle-gcp", "10.0.5.1")
 	reconciler := harness.newReconciler("controller-1")
 
-	// Turn 1: refresh fails transiently -> healthy Idle sandbox preserved and task-next stays Pending.
+	// Turn 1: transient Get error -> healthy Idle sandbox preserved and task-next stays Pending.
+	harness.portalClient.getErr = errors.New("transient get error")
+	if _, err := reconciler.Reconcile(t.Context(), harness.request); err == nil {
+		t.Fatalf("expected transient get error")
+	}
+	updated := harness.getRun()
+	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
+		t.Fatalf("expected task-next Pending while idle sandbox token expiry check fails, got %s", updated.Status.Tasks[0].Phase)
+	}
+	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateIdle {
+		t.Fatalf("expected healthy Idle sandbox preserved after failed get, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	}
+
+	// Turn 2: transient Bind error -> healthy Idle sandbox preserved and task-next stays Pending.
+	harness.portalClient.getErr = nil
+	harness.portalClient.bindErr = errors.New("transient bind error")
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err == nil {
 		t.Fatalf("expected transient bind error")
 	}
-	updated := harness.getRun()
+	updated = harness.getRun()
 	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
 		t.Fatalf("expected task-next Pending while idle sandbox token refresh fails, got %s", updated.Status.Tasks[0].Phase)
 	}
@@ -547,10 +621,10 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		t.Fatalf("expected healthy Idle sandbox preserved after failed refresh, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
 	}
 
-	// Turn 2: clear error -> refresh succeeds and task-next is leased immediately.
+	// Turn 3: clear error -> refresh succeeds with fresh ExpiresAt and task-next is leased immediately.
 	harness.portalClient.bindErr = nil
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
-		t.Fatalf("turn 2 error: %v", err)
+		t.Fatalf("turn 3 error: %v", err)
 	}
 	updated = harness.getRun()
 	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
@@ -560,11 +634,9 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 	if warmStatus.State != v1alpha1.TaskSetSandboxStateBusy {
 		t.Fatalf("expected warm sandbox Busy after leasing task-next, got %s", warmStatus.State)
 	}
-	if warmStatus.ServicePortalTokenBoundAt == nil || !warmStatus.ServicePortalTokenBoundAt.Time.Equal(now) {
-		t.Fatalf("expected refreshed ServicePortalTokenBoundAt=%v, got %v", now, warmStatus.ServicePortalTokenBoundAt)
-	}
 	latestBind := harness.portalClient.binds[len(harness.portalClient.binds)-1]
 	if got := string(latestBind.secrets[gcpAccessTokenCredentialName]); got != "ya29.gcp-proj-idle-v2" {
 		t.Fatalf("refreshed gcp token = %q, want ya29.gcp-proj-idle-v2", got)
 	}
+	assertBoundSecretExpiry(t, latestBind, gcpAccessTokenCredentialName, now.Add(defaultGCPAccessTokenLifetime))
 }

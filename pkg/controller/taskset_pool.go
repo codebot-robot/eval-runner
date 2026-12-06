@@ -69,20 +69,20 @@ type taskSetPool struct {
 }
 
 type warmSandbox struct {
-	sandboxID                 string
-	sandboxName               string
-	state                     v1alpha1.TaskSetSandboxState
-	createdAt                 *metav1.Time
-	currentTaskID             string
-	executionID               string
-	stepStartedAt             *metav1.Time
-	resetCount                int32
-	lastErrorMessage          string
-	servicePortalBoundPodUID  string
-	servicePortalTokenBoundAt *metav1.Time
-	gcpProject                string
-	gkeCluster                string
-	gkeClusterEndpoint        string
+	sandboxID                   string
+	sandboxName                 string
+	state                       v1alpha1.TaskSetSandboxState
+	createdAt                   *metav1.Time
+	currentTaskID               string
+	executionID                 string
+	stepStartedAt               *metav1.Time
+	resetCount                  int32
+	lastErrorMessage            string
+	servicePortalBoundPodUID    string
+	servicePortalTokenExpiresAt time.Time
+	gcpProject                  string
+	gkeCluster                  string
+	gkeClusterEndpoint          string
 }
 
 type taskSetPlan struct {
@@ -93,6 +93,7 @@ type taskSetPlan struct {
 
 type taskSetReconcileResult struct {
 	activeWarmSandboxCount int
+	earliestTokenExpiresAt time.Time
 	hasStatusUpdates       bool
 	stateChanged           bool
 	waitingInGracePeriod   bool
@@ -298,20 +299,19 @@ func taskSetPoolsFromStatus(statuses []v1alpha1.TaskSetPoolStatus) *runTaskSetPo
 		}
 		for _, sandboxStatus := range poolStatus.Sandboxes {
 			pool.sandboxes[sandboxStatus.SandboxID] = &warmSandbox{
-				sandboxID:                 sandboxStatus.SandboxID,
-				sandboxName:               sandboxStatus.SandboxName,
-				state:                     sandboxStatus.State,
-				createdAt:                 sandboxStatus.CreatedAt.DeepCopy(),
-				currentTaskID:             sandboxStatus.CurrentTaskID,
-				executionID:               sandboxStatus.ExecutionID,
-				stepStartedAt:             sandboxStatus.StepStartedAt.DeepCopy(),
-				resetCount:                sandboxStatus.ResetCount,
-				lastErrorMessage:          sandboxStatus.LastErrorMessage,
-				servicePortalBoundPodUID:  sandboxStatus.ServicePortalBoundPodUID,
-				servicePortalTokenBoundAt: sandboxStatus.ServicePortalTokenBoundAt.DeepCopy(),
-				gcpProject:                sandboxStatus.GCPProject,
-				gkeCluster:                sandboxStatus.GKECluster,
-				gkeClusterEndpoint:        sandboxStatus.GKEClusterEndpoint,
+				sandboxID:                sandboxStatus.SandboxID,
+				sandboxName:              sandboxStatus.SandboxName,
+				state:                    sandboxStatus.State,
+				createdAt:                sandboxStatus.CreatedAt.DeepCopy(),
+				currentTaskID:            sandboxStatus.CurrentTaskID,
+				executionID:              sandboxStatus.ExecutionID,
+				stepStartedAt:            sandboxStatus.StepStartedAt.DeepCopy(),
+				resetCount:               sandboxStatus.ResetCount,
+				lastErrorMessage:         sandboxStatus.LastErrorMessage,
+				servicePortalBoundPodUID: sandboxStatus.ServicePortalBoundPodUID,
+				gcpProject:               sandboxStatus.GCPProject,
+				gkeCluster:               sandboxStatus.GKECluster,
+				gkeClusterEndpoint:       sandboxStatus.GKEClusterEndpoint,
 			}
 		}
 		runPools.pools[poolStatus.Name] = pool
@@ -340,20 +340,19 @@ func (runPools *runTaskSetPools) toStatus() []v1alpha1.TaskSetPoolStatus {
 			for _, sandboxID := range sandboxIDs {
 				warm := pool.sandboxes[sandboxID]
 				sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
-					SandboxID:                 warm.sandboxID,
-					SandboxName:               warm.sandboxName,
-					State:                     warm.state,
-					CreatedAt:                 warm.createdAt.DeepCopy(),
-					CurrentTaskID:             warm.currentTaskID,
-					ExecutionID:               warm.executionID,
-					StepStartedAt:             warm.stepStartedAt.DeepCopy(),
-					ResetCount:                warm.resetCount,
-					LastErrorMessage:          warm.lastErrorMessage,
-					ServicePortalBoundPodUID:  warm.servicePortalBoundPodUID,
-					ServicePortalTokenBoundAt: warm.servicePortalTokenBoundAt.DeepCopy(),
-					GCPProject:                warm.gcpProject,
-					GKECluster:                warm.gkeCluster,
-					GKEClusterEndpoint:        warm.gkeClusterEndpoint,
+					SandboxID:                warm.sandboxID,
+					SandboxName:              warm.sandboxName,
+					State:                    warm.state,
+					CreatedAt:                warm.createdAt.DeepCopy(),
+					CurrentTaskID:            warm.currentTaskID,
+					ExecutionID:              warm.executionID,
+					StepStartedAt:            warm.stepStartedAt.DeepCopy(),
+					ResetCount:               warm.resetCount,
+					LastErrorMessage:         warm.lastErrorMessage,
+					ServicePortalBoundPodUID: warm.servicePortalBoundPodUID,
+					GCPProject:               warm.gcpProject,
+					GKECluster:               warm.gkeCluster,
+					GKEClusterEndpoint:       warm.gkeClusterEndpoint,
 				})
 			}
 		}
@@ -743,9 +742,19 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 		return false, nil
 	}
 	alreadyBound := isServicePortalPodBound(warm.servicePortalBoundPodUID, pod)
-	requiresOAuthToken := taskSetRequiresServicePortalOAuthToken(taskSet)
-	if alreadyBound && !needsServicePortalTokenRefresh(requiresOAuthToken, warm.servicePortalTokenBoundAt, r.now(), r.servicePortalTokenRefreshInterval()) {
-		return false, nil
+	requiredOAuthSecretNames := requiredServicePortalOAuthSecretNames(taskSet.Resources)
+	if alreadyBound {
+		if len(requiredOAuthSecretNames) == 0 {
+			return false, nil
+		}
+		expiresAt, needsRefresh, err := r.inspectServicePortalOAuthTokenExpiry(ctx, run, string(pod.UID), requiredOAuthSecretNames)
+		if err != nil {
+			return false, err
+		}
+		if !needsRefresh {
+			warm.servicePortalTokenExpiresAt = expiresAt
+			return false, nil
+		}
 	}
 	if !isPodReadyForServicePortalBind(pod) {
 		return true, nil
@@ -777,15 +786,15 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 		return false, bindErr
 	}
 	warm.servicePortalBoundPodUID = string(pod.UID)
-	if requiresOAuthToken {
-		boundAt := metav1.NewTime(r.now())
-		warm.servicePortalTokenBoundAt = &boundAt
+	if len(requiredOAuthSecretNames) > 0 {
+		expiresAt, _ := earliestBoundSecretExpiresAt(secrets, requiredOAuthSecretNames)
+		warm.servicePortalTokenExpiresAt = expiresAt
 	} else {
-		warm.servicePortalTokenBoundAt = nil
+		warm.servicePortalTokenExpiresAt = time.Time{}
 	}
 	if alreadyBound {
 		log.FromContext(ctx).Info("Refreshed service portal OAuth2 token for warm taskSet sandbox",
-			"run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "podUID", pod.UID)
+			"run", run.Name, "taskSet", taskSet.Name, "sandbox", warm.sandboxName, "podUID", pod.UID, "expiresAt", warm.servicePortalTokenExpiresAt)
 	}
 	return false, nil
 }
@@ -1231,8 +1240,34 @@ func (r *RunReconciler) reconcileExistingTaskSetPools(
 	}
 
 	result.activeWarmSandboxCount = runPools.activeSandboxCount()
+	result.earliestTokenExpiresAt = earliestWarmSandboxTokenExpiresAt(runPools, plan)
 	result.err = errors.Join(reconcileErrs...)
 	return result, nil
+}
+
+func earliestWarmSandboxTokenExpiresAt(runPools *runTaskSetPools, plan *taskSetPlan) time.Time {
+	if runPools == nil || plan == nil {
+		return time.Time{}
+	}
+	var earliest time.Time
+	for taskSetName, pool := range runPools.pools {
+		taskSet, exists := plan.taskSetsByName[taskSetName]
+		if !exists || len(requiredServicePortalOAuthSecretNames(taskSet.Resources)) == 0 {
+			continue
+		}
+		for _, warm := range pool.sandboxes {
+			if warm.state == v1alpha1.TaskSetSandboxStateDeleting || warm.state == v1alpha1.TaskSetSandboxStateUnhealthy {
+				continue
+			}
+			if warm.servicePortalBoundPodUID == "" || warm.servicePortalTokenExpiresAt.IsZero() {
+				continue
+			}
+			if earliest.IsZero() || warm.servicePortalTokenExpiresAt.Before(earliest) {
+				earliest = warm.servicePortalTokenExpiresAt
+			}
+		}
+	}
+	return earliest
 }
 
 func mergeTaskSetReconcileResult(dst *taskSetReconcileResult, src taskSetReconcileResult) {
@@ -2127,8 +2162,9 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 			}
 			if r.ServicePortalClient != nil {
 				taskSet := plan.taskSetsByName[taskSetName]
+				requiredOAuthSecretNames := requiredServicePortalOAuthSecretNames(taskSet.Resources)
 				if !isServicePortalPodBound(candidate.warm.servicePortalBoundPodUID, candidate.pod) ||
-					needsServicePortalTokenRefresh(taskSetRequiresServicePortalOAuthToken(taskSet), candidate.warm.servicePortalTokenBoundAt, r.now(), r.servicePortalTokenRefreshInterval()) {
+					(len(requiredOAuthSecretNames) > 0 && needsServicePortalTokenRefresh(candidate.warm.servicePortalTokenExpiresAt, r.now(), r.servicePortalTokenRefreshLeadTime())) {
 					result.waitingForPod = true
 					continue
 				}

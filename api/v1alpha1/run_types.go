@@ -185,11 +185,6 @@ type TaskSetSandboxStatus struct {
 	// +optional
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 
-	// ServicePortalTokenBoundAt records the timestamp when a short-lived GCP or GKE OAuth2
-	// access token was last bound to the warm sandbox pod via the service portal.
-	// +optional
-	ServicePortalTokenBoundAt *metav1.Time `json:"servicePortalTokenBoundAt,omitempty"`
-
 	// GCPProject records the leased or ephemeral GCP project ID currently assigned to this warm sandbox.
 	// +optional
 	GCPProject string `json:"gcpProject,omitempty"`
@@ -400,11 +395,6 @@ type TaskStatus struct {
 	// had its service portal egress policy bound.
 	// +optional
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
-
-	// ServicePortalTokenBoundAt records the timestamp when a short-lived GCP or GKE OAuth2
-	// access token was last bound to the task pod via the service portal.
-	// +optional
-	ServicePortalTokenBoundAt *metav1.Time `json:"servicePortalTokenBoundAt,omitempty"`
 
 	// GCPProject records the leased GCP project ID currently assigned to this task while running.
 	// +optional
