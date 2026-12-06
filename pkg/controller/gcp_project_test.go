@@ -114,6 +114,7 @@ type recordedServicePortalBind struct {
 	podUID  string
 	policy  *portalsv1.EgressPolicy
 	secrets map[string][]byte
+	wait    bool
 }
 
 type fakeServicePortalClient struct {
@@ -122,17 +123,18 @@ type fakeServicePortalClient struct {
 	bindErr error
 }
 
-func (portal *fakeServicePortalClient) Bind(_ context.Context, podUID string, policy *portalsv1.EgressPolicy, secrets map[string][]byte) error {
+func (portal *fakeServicePortalClient) Bind(_ context.Context, request *portalsv1.BindRequest) error {
 	portal.mu.Lock()
 	defer portal.mu.Unlock()
-	copiedSecrets := make(map[string][]byte, len(secrets))
-	for key, value := range secrets {
-		copiedSecrets[key] = append([]byte(nil), value...)
+	copiedSecrets := make(map[string][]byte, len(request.GetSecrets()))
+	for key, secret := range request.GetSecrets() {
+		copiedSecrets[key] = append([]byte(nil), secret.GetValue()...)
 	}
 	portal.binds = append(portal.binds, recordedServicePortalBind{
-		podUID:  podUID,
-		policy:  policy,
+		podUID:  request.GetPodUid(),
+		policy:  request.GetPolicy(),
 		secrets: copiedSecrets,
+		wait:    request.GetWait(),
 	})
 	return portal.bindErr
 }
@@ -606,6 +608,9 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		bind := portalClient.binds[0]
 		if bind.podUID != "pod-uid-gcp-1" {
 			t.Errorf("bind podUID = %q, want pod-uid-gcp-1", bind.podUID)
+		}
+		if !bind.wait {
+			t.Errorf("bind wait = false, want true")
 		}
 		if err := bind.policy.Validate(); err != nil {
 			t.Fatalf("bound EgressPolicy invalid: %v", err)

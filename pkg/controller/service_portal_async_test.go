@@ -39,21 +39,19 @@ import (
 type funcServicePortalClient struct {
 	mu     sync.Mutex
 	binds  []string
-	bindFn func(ctx context.Context, podUID string, policy *portalsv1.EgressPolicy, secrets map[string][]byte) error
+	bindFn func(ctx context.Context, request *portalsv1.BindRequest) error
 }
 
 func (portal *funcServicePortalClient) Bind(
 	ctx context.Context,
-	podUID string,
-	policy *portalsv1.EgressPolicy,
-	secrets map[string][]byte,
+	request *portalsv1.BindRequest,
 ) error {
 	portal.mu.Lock()
-	portal.binds = append(portal.binds, podUID)
+	portal.binds = append(portal.binds, request.GetPodUid())
 	fn := portal.bindFn
 	portal.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, podUID, policy, secrets)
+		return fn(ctx, request)
 	}
 	return nil
 }
@@ -157,7 +155,7 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 
 	var observedDeadline time.Time
 	portalClient := &funcServicePortalClient{
-		bindFn: func(ctx context.Context, _ string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
+		bindFn: func(ctx context.Context, _ *portalsv1.BindRequest) error {
 			if deadline, ok := ctx.Deadline(); ok {
 				observedDeadline = deadline
 			}
@@ -302,7 +300,7 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 
 	var failBind bool
 	portalClient := &funcServicePortalClient{
-		bindFn: func(_ context.Context, _ string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
+		bindFn: func(_ context.Context, _ *portalsv1.BindRequest) error {
 			if failBind {
 				return errors.New("DeadlineExceeded: timed out waiting for node acceptance")
 			}
@@ -470,7 +468,7 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 
 	failBind := true
 	portalClient := &funcServicePortalClient{
-		bindFn: func(_ context.Context, _ string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
+		bindFn: func(_ context.Context, _ *portalsv1.BindRequest) error {
 			if failBind {
 				return errors.New("transient prebuild portal rpc error")
 			}
@@ -625,8 +623,8 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 	secondEntered := make(chan struct{})
 	var closeOnce sync.Once
 	portalClient := &funcServicePortalClient{
-		bindFn: func(ctx context.Context, podUID string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
-			if podUID == "pod-ts-1" {
+		bindFn: func(ctx context.Context, request *portalsv1.BindRequest) error {
+			if request.GetPodUid() == "pod-ts-1" {
 				select {
 				case <-secondEntered:
 					return errors.New("transient bind timeout on pod-ts-1")
@@ -755,8 +753,8 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 	secondEntered := make(chan struct{})
 	var closeOnce sync.Once
 	portalClient := &funcServicePortalClient{
-		bindFn: func(ctx context.Context, podUID string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
-			if podUID == "pod-task-1" {
+		bindFn: func(ctx context.Context, request *portalsv1.BindRequest) error {
+			if request.GetPodUid() == "pod-task-1" {
 				select {
 				case <-secondEntered:
 					return errors.New("transient bind error on pod-task-1")
@@ -885,8 +883,8 @@ func TestServicePortal_ParallelChildAdvancement_Prebuilds(t *testing.T) {
 	secondEntered := make(chan struct{})
 	var closeOnce sync.Once
 	portalClient := &funcServicePortalClient{
-		bindFn: func(ctx context.Context, podUID string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
-			if podUID == "pod-prebuild-a" {
+		bindFn: func(ctx context.Context, request *portalsv1.BindRequest) error {
+			if request.GetPodUid() == "pod-prebuild-a" {
 				select {
 				case <-secondEntered:
 					return errors.New("transient bind error on pod-prebuild-a")
@@ -1039,7 +1037,7 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 
 	failBind := true
 	portalClient := &funcServicePortalClient{
-		bindFn: func(_ context.Context, _ string, _ *portalsv1.EgressPolicy, _ map[string][]byte) error {
+		bindFn: func(_ context.Context, _ *portalsv1.BindRequest) error {
 			if failBind {
 				return errors.New("transient idle bind error")
 			}

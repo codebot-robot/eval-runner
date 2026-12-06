@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/storage v1.69.0
 	github.com/bmatcuk/doublestar/v4 v4.10.3
 	github.com/gke-labs/gke-labs-infra/options v0.0.0-20261203162140-a1984c227e60
-	github.com/gke-labs/service-portals v0.0.0-20261128110508-657cd2a471f5
+	github.com/gke-labs/service-portals v0.0.0-20261206011023-50b68aaaa474
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/go-logr/logr v1.4.4
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2
@@ -15,9 +15,9 @@ require (
 	golang.org/x/oauth2 v0.37.0
 	google.golang.org/api v0.288.0
 	google.golang.org/grpc v1.85.0
-	k8s.io/api v0.37.2
-	k8s.io/apimachinery v0.37.2
-	k8s.io/client-go v0.37.2
+	k8s.io/api v0.37.3
+	k8s.io/apimachinery v0.37.3
+	k8s.io/client-go v0.37.3
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
 	sigs.k8s.io/agent-sandbox v1.0.7
