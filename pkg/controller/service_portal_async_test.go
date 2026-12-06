@@ -604,6 +604,22 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 				Command:   []string{"./run.sh", "2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 			},
+			{
+				ID:        "task-3",
+				Spec:      "eval.py@task3",
+				TaskSet:   "suite",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "3"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+			{
+				ID:        "task-4",
+				Spec:      "eval.py@task4",
+				TaskSet:   "suite",
+				Image:     "suite-runner:v1",
+				Command:   []string{"./run.sh", "4"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
 		},
 	}
 
@@ -622,6 +638,8 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 			Tasks: []v1alpha1.TaskStatus{
 				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
 				{ID: "task-2", Phase: v1alpha1.TaskPhasePending},
+				{ID: "task-3", Phase: v1alpha1.TaskPhasePending},
+				{ID: "task-4", Phase: v1alpha1.TaskPhasePending},
 			},
 		},
 	}
