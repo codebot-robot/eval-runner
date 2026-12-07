@@ -84,8 +84,8 @@ func initializePrebuilds(tasks []v1alpha1.TaskStatus, manifest *v1alpha1.Manifes
 		return nil
 	}
 
-	manifestTasksByID := make(map[string]v1alpha1.ManifestTask, len(manifest.Tasks))
-	for _, manifestTask := range manifest.Tasks {
+	manifestTasksByID := make(map[string]v1alpha1.ManifestEval, len(manifest.Evals))
+	for _, manifestTask := range manifest.Evals {
 		manifestTasksByID[manifestTask.ID] = manifestTask
 	}
 
@@ -179,7 +179,7 @@ func taskPrebuildByID(manifest *v1alpha1.Manifest) map[string]string {
 		return nil
 	}
 	prebuildsByTask := make(map[string]string)
-	for _, manifestTask := range manifest.Tasks {
+	for _, manifestTask := range manifest.Evals {
 		if manifestTask.Prebuild != "" {
 			prebuildsByTask[manifestTask.ID] = manifestTask.Prebuild
 		}

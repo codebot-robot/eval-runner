@@ -2056,7 +2056,7 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		},
 	}
 
-	taskSet := v1alpha1.ManifestTaskSet{
+	evalSet := v1alpha1.ManifestEvalSet{
 		Name:  "kind-suite",
 		Image: "suite-runner:v2",
 		Resources: []v1alpha1.ManifestResource{
@@ -2077,21 +2077,21 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		},
 	}
 
-	sandbox := BuildTaskSetSandbox(run, taskSet.Name, "1", TaskSandboxConfig{
+	sandbox := BuildTaskSetSandbox(run, evalSet.Name, "1", TaskSandboxConfig{
 		Namespace:              "eval-runner-sandbox",
 		ControllerInstance:     "controller-1",
-		Image:                  taskSet.Image,
+		Image:                  evalSet.Image,
 		AuthTokenDigest:        AuthTokenDigest("secret-token"),
 		CloneRepo:              true,
 		KindCluster:            true,
-		KindClusterLimits:      TaskSetKindClusterResourceLimits(taskSet),
-		Limits:                 TaskSetResourceLimits(taskSet),
+		KindClusterLimits:      EvalSetKindClusterResourceLimits(evalSet),
+		Limits:                 EvalSetResourceLimits(evalSet),
 		ServicePortalIntercept: true,
 		ImageRegistry:          "registry.service-portal.local",
 	})
 
-	if sandbox.Name != TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1") {
-		t.Errorf("sandbox.Name = %q, want %q", sandbox.Name, TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1"))
+	if sandbox.Name != TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1") {
+		t.Errorf("sandbox.Name = %q, want %q", sandbox.Name, TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1"))
 	}
 	if len(sandbox.Name) > 63 {
 		t.Errorf("sandbox.Name exceeds 63 chars: %q", sandbox.Name)
@@ -2135,7 +2135,7 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		t.Errorf("expected %s=registry.service-portal.local in container env", EvalImageRegistryEnvironmentVariable)
 	}
 
-	if TaskSetSandboxNameForRun(run.Name, taskSet.Name, "1") == TaskSetSandboxNameForRun(run.Name, taskSet.Name, "2") {
+	if TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1") == TaskSetSandboxNameForRun(run.Name, evalSet.Name, "2") {
 		t.Errorf("expected distinct sandbox names for different sandboxIDs")
 	}
 

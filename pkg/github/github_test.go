@@ -3953,7 +3953,7 @@ func TestCheckRunText_TruncationAtRowBoundary(t *testing.T) {
 }
 
 func TestBuildCheckRunAnnotations(t *testing.T) {
-	manifestTasks := []v1alpha1.ManifestTask{
+	manifestTasks := []v1alpha1.ManifestEval{
 		{
 			ID:    "docs/readme",
 			Spec:  "eval.py@docs",
@@ -4015,7 +4015,7 @@ func TestBuildCheckRunAnnotations(t *testing.T) {
 			Score:    0.0,
 		})
 	}
-	cappedAnns := BuildCheckRunAnnotationsFromFailures([]v1alpha1.ManifestTask{
+	cappedAnns := BuildCheckRunAnnotationsFromFailures([]v1alpha1.ManifestEval{
 		{
 			ID:    "task-many",
 			Paths: []string{"file.go"},
@@ -4027,7 +4027,7 @@ func TestBuildCheckRunAnnotations(t *testing.T) {
 }
 
 func TestBuildCheckRunAnnotations_ResolvesGlobsAgainstChangedFiles(t *testing.T) {
-	manifestTasks := []v1alpha1.ManifestTask{
+	manifestTasks := []v1alpha1.ManifestEval{
 		{
 			ID:    "docs/readme",
 			Spec:  "eval.py@docs",
@@ -4096,7 +4096,7 @@ func TestCapDetailsBlock(t *testing.T) {
 }
 
 func TestBuildCheckRunAnnotations_FromTaskLogs(t *testing.T) {
-	manifestTasks := []v1alpha1.ManifestTask{
+	manifestTasks := []v1alpha1.ManifestEval{
 		{
 			ID:    "docs/readme",
 			Spec:  "eval.py@docs",

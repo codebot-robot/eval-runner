@@ -259,7 +259,7 @@ func ResolveTaskFilePaths(taskPaths []string, changedFiles []string) []string {
 // BuildCheckRunAnnotationsFromFailures emits up to 50 notice-level annotations on the task's
 // resolved paths with the sample id and score, so the Files tab of the PR shows where the evals point.
 // Skip when resolved paths is empty.
-func BuildCheckRunAnnotationsFromFailures(tasks []v1alpha1.ManifestTask, changedFiles []string, failures map[string][]TaskSampleFailure) []CheckRunAnnotation {
+func BuildCheckRunAnnotationsFromFailures(tasks []v1alpha1.ManifestEval, changedFiles []string, failures map[string][]TaskSampleFailure) []CheckRunAnnotation {
 	if len(tasks) == 0 || len(failures) == 0 {
 		return nil
 	}
@@ -298,7 +298,7 @@ func BuildCheckRunAnnotationsFromFailures(tasks []v1alpha1.ManifestTask, changed
 
 // BuildCheckRunAnnotations extracts sample-level failures from task Inspect logs and emits
 // up to 50 notice-level annotations on the task's resolved paths.
-func BuildCheckRunAnnotations(tasks []v1alpha1.ManifestTask, changedFiles []string, taskLogs map[string][]byte) []CheckRunAnnotation {
+func BuildCheckRunAnnotations(tasks []v1alpha1.ManifestEval, changedFiles []string, taskLogs map[string][]byte) []CheckRunAnnotation {
 	if len(tasks) == 0 || len(taskLogs) == 0 {
 		return nil
 	}

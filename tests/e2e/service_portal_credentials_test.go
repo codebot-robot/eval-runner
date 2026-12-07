@@ -348,7 +348,7 @@ PYEOF
 #!/bin/sh
 cat <<'EOF'
 {
-  "tasks": [
+  "evals": [
     { "id": "service-portal/credential-check", "workdir": "evals", "spec": "service_portal_credential_check.py@credential_check", "paths": ["evals/**"], "resources": [] }
   ]
 }

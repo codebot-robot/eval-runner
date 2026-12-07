@@ -382,7 +382,7 @@ spec:
                   manifest taskSets in this Run.
                 items:
                   description: TaskSetPoolStatus records the persisted warm sandbox
-                    pool state for a single manifest taskSet.
+                    pool state for a single manifest evalSet.
                   properties:
                     consecutiveSetupFailures:
                       description: ConsecutiveSetupFailures is the number of consecutive
@@ -394,7 +394,7 @@ spec:
                         the most recent setup failure.
                       type: string
                     name:
-                      description: Name is the taskSet name from Manifest.TaskSets.
+                      description: Name is the evalSet name from Manifest.EvalSets.
                       type: string
                     nextSandboxSequence:
                       description: NextSandboxSequence is the monotonically increasing
@@ -840,7 +840,7 @@ spec:
                       type: integer
                     taskSet:
                       description: |-
-                        TaskSet is the optional name of the ManifestTaskSet this task belongs to.
+                        TaskSet is the optional name of the ManifestEvalSet this task belongs to.
                         Omitted for standalone tasks.
                       type: string
                     timeoutSeconds:

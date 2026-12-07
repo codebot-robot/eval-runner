@@ -602,7 +602,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		t.Helper()
 		scheme := setupScheme(t)
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:      "gcp-task",
 				Spec:    "eval.py@gcp",
 				Image:   "gcp-task-image:v1",
@@ -920,7 +920,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 
 func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:      "gcp-task",
 			Spec:    "eval.py@gcp",
 			Image:   "gcp-task-image:v1",
@@ -1015,7 +1015,7 @@ func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 
 func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:      "kube-agents/kind-cluster",
 			Command: []string{"/bin/sh", "-c", "true"},
 			Resources: []v1alpha1.ManifestResource{
@@ -1345,7 +1345,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 	t.Run("contention within same run never shares a pooled project across parallel tasks", func(t *testing.T) {
 		scheme := setupScheme(t)
 		twoTaskManifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:      "kube-agents/task-1",
 					Command: []string{"/bin/sh", "-c", "true"},

@@ -1075,7 +1075,7 @@ func requiredServicePortalOAuthSecretNames(requiredResources []v1alpha1.Manifest
 	return names
 }
 
-func taskRequiredServicePortalOAuthSecretNames(manifestTask *v1alpha1.ManifestTask) []string {
+func taskRequiredServicePortalOAuthSecretNames(manifestTask *v1alpha1.ManifestEval) []string {
 	if manifestTask == nil {
 		return nil
 	}

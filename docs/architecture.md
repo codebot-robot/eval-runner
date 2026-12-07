@@ -284,10 +284,10 @@ The reconciliation loop in `pkg/controller/run_controller.go` operates as a stat
    - The manifest bytes are parsed into a JSON `Manifest` (`pkg/discovery/manifest.go`).
    - Validation enforces:
      - Manifest must not be nil.
-     - `tasks` list must not be empty.
-     - `tasks` count must not exceed 1,000 (`MaxTasks`).
-     - Each task must have a non-empty, unique `id`.
-     - Each task must have a non-empty `spec`.
+     - `evals` list (across top-level `evals` and `evalSets`) must not be empty.
+     - `evals` count must not exceed 1,000 (`MaxEvals`).
+     - Each eval must have a non-empty, unique `id`.
+     - Each eval must have a non-empty `spec`.
    - The raw manifest JSON is persisted to the configured `ArtifactSink` under `runs/<commit>/manifest.json` with metadata.
    - The parsed manifest is cached in the controller's per-Run in-memory cache.
 6. **Completion**:

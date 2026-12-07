@@ -112,7 +112,7 @@ func TestCaseSensitivity(t *testing.T) {
 
 func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 	// A task with empty or nil paths has affinity "always" regardless of workdir or changed files.
-	taskWithoutPaths := v1alpha1.ManifestTask{
+	taskWithoutPaths := v1alpha1.ManifestEval{
 		ID:      "evals/docs_task",
 		Workdir: "evals",
 		Spec:    "eval.py@task",
@@ -133,7 +133,7 @@ func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 		t.Errorf("expected 'always' for nil paths with no changed files, got %q", got)
 	}
 
-	taskWithEmptySlice := v1alpha1.ManifestTask{
+	taskWithEmptySlice := v1alpha1.ManifestEval{
 		ID:      "evals/docs_task_empty",
 		Workdir: "evals",
 		Spec:    "eval.py@task",

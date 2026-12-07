@@ -635,13 +635,13 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 
 	timeout := 600
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-agent-session",
 			Spec:      "eval.py@agent",
 			Image:     "task-image:v1",
 			Command:   []string{"verify.sh"},
 			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-			Agent: &v1alpha1.ManifestTaskAgent{
+			Agent: &v1alpha1.ManifestEvalAgent{
 				InstructionPath: "/workspace/out/inst.md",
 				TimeoutSeconds:  &timeout,
 			},
@@ -770,13 +770,13 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		scheme := setupScheme(t)
 		timeout := 600
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:        "task-agent-err",
 				Spec:      "eval.py@agent",
 				Image:     "task-image:v1",
 				Command:   []string{"verify.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Agent: &v1alpha1.ManifestTaskAgent{
+				Agent: &v1alpha1.ManifestEvalAgent{
 					InstructionPath: "/workspace/out/inst.md",
 					TimeoutSeconds:  &timeout,
 				},
@@ -867,13 +867,13 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		scheme := setupScheme(t)
 		timeout := 600
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:        "task-agent-maxsteps",
 				Spec:      "eval.py@agent",
 				Image:     "task-image:v1",
 				Command:   []string{"verify.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Agent: &v1alpha1.ManifestTaskAgent{
+				Agent: &v1alpha1.ManifestEvalAgent{
 					InstructionPath: "/workspace/out/inst.md",
 					TimeoutSeconds:  &timeout,
 				},

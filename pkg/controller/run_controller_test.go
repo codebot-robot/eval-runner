@@ -182,7 +182,7 @@ func TestReconcilePodReadySuccess(t *testing.T) {
 	}
 
 	validManifestJSON := `{
-		"tasks": [
+		"evals": [
 			{"id": "triage/runbook_lookup", "workdir": "evals", "spec": "runbook.py@lookup"},
 			{"id": "triage/summary_quality", "workdir": "evals", "spec": "summary.py@quality"}
 		]
@@ -277,7 +277,7 @@ func TestReconcilePodReadySuccess_GCSSink_EmptyBucketFirstWrite(t *testing.T) {
 	}
 
 	validManifestJSON := `{
-		"tasks": [
+		"evals": [
 			{"id": "triage/runbook_lookup", "workdir": "evals", "spec": "runbook.py@lookup"},
 			{"id": "triage/summary_quality", "workdir": "evals", "spec": "summary.py@quality"}
 		]
@@ -810,7 +810,7 @@ func TestReconcileStatusUpdateConflictDoesNotRerunDiscovery(t *testing.T) {
 		},
 	}
 
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 	executor := &sandboxclient.FakeClient{
 		ListStdout: validManifestJSON,
 	}
@@ -980,7 +980,7 @@ func TestReconcileOversizedManifestFails(t *testing.T) {
 	for i := 0; i < 1001; i++ {
 		tasks = append(tasks, fmt.Sprintf(`{"id": "task_%d", "spec": "runbook.py"}`, i))
 	}
-	oversizedJSON := fmt.Sprintf(`{"tasks": [%s]}`, strings.Join(tasks, ","))
+	oversizedJSON := fmt.Sprintf(`{"evals": [%s]}`, strings.Join(tasks, ","))
 
 	f := newDiscoveringRunFixture(t, &sandboxclient.FakeClient{
 		ListStdout: oversizedJSON,
@@ -1051,7 +1051,7 @@ func TestReconcileResourceExhaustedMapsToLimitError(t *testing.T) {
 
 func TestReconcileNoSecondLimitInReconciler(t *testing.T) {
 	// Manifest with valid tasks; reconciler does not re-check byte size when client reports no limit error
-	validJSON := `{"tasks":[{"id":"t1","spec":"s1"}]}`
+	validJSON := `{"evals":[{"id":"t1","spec":"s1"}]}`
 	f := newDiscoveringRunFixture(t, &sandboxclient.FakeClient{
 		ListStdout: validJSON,
 	})
@@ -1110,7 +1110,7 @@ func TestReconcileTransientCloneFailureRetriesAndSucceeds(t *testing.T) {
 	}
 
 	validManifestJSON := `{
-		"tasks": [
+		"evals": [
 			{"id": "triage/runbook_lookup", "workdir": "evals", "spec": "runbook.py@lookup"},
 			{"id": "triage/summary_quality", "workdir": "evals", "spec": "summary.py@quality"}
 		]
@@ -1502,7 +1502,7 @@ func TestReconcileDiscoveringRunRecoversStaleSandboxEndpoint(t *testing.T) {
 		},
 	}
 
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 
 	var dialedIPs []string
 	var dialCount int
@@ -2057,7 +2057,7 @@ func TestReconcileDiscoveringRunRecoversStaleEndpointOnCleanRepo(t *testing.T) {
 		},
 	}
 
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 
 	var dialedIPs []string
 	cleanCalls := 0
@@ -2165,7 +2165,7 @@ func TestReconcileDiscoveringRunRebuildsClientWhenPodIPChangesOnSubsequentAttemp
 		},
 	}
 
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 
 	var dialedIPs []string
 	var cloneAttempts int
@@ -2967,7 +2967,7 @@ func TestReconcileSandboxReadyConditionUsed(t *testing.T) {
 		},
 	}
 
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 	executor := &sandboxclient.FakeClient{ListStdout: validManifestJSON}
 
 	client := fake.NewClientBuilder().
@@ -3044,7 +3044,7 @@ func TestReconcilePodAdoptedFromAnnotation(t *testing.T) {
 	}
 
 	var dialedPodIP string
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 	factory := sandboxclient.FactoryFunc(func(podIP string, opts ...sandboxclient.Option) (sandboxclient.Client, error) {
 		dialedPodIP = podIP
 		return &sandboxclient.FakeClient{ListStdout: validManifestJSON}, nil
@@ -3124,7 +3124,7 @@ func TestReconcileBearerAuthSecretLifecycleAndRestart(t *testing.T) {
 	}
 
 	var passedToken string
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 	factory := sandboxclient.FactoryFunc(func(podIP string, opts ...sandboxclient.Option) (sandboxclient.Client, error) {
 		var o sandboxclient.ClientOptions
 		for _, opt := range opts {
@@ -3500,7 +3500,7 @@ func TestReconcileExistingSecretLacksTokenFails(t *testing.T) {
 
 func TestTaskEligibilityAndFiltering(t *testing.T) {
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-eligible-1", Spec: "test.py@1", Resources: []v1alpha1.ManifestResource{}},
 			{ID: "task-eligible-2", Spec: "test.py@2"},
 			{ID: "task-with-resources", Spec: "test.py@3", Resources: []v1alpha1.ManifestResource{{Type: "docker"}}},
@@ -3561,7 +3561,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("CompletedWithRightSampleCounts", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-sandbox-1",
 					Spec:      "eval.py@1",
@@ -3721,7 +3721,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("NonZeroExitFails", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-fail",
 					Spec:      "eval.py@fail",
@@ -3809,7 +3809,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("MissingResultsFileFails", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-missing-results",
 					Spec:      "eval.py@missing",
@@ -3897,7 +3897,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("WrongSchemaVersionFails", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-wrong-schema",
 					Spec:      "eval.py@wrong",
@@ -3985,7 +3985,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("FailedCheckoutFailsTask", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-failed-checkout",
 					Spec:      "eval.py@checkout",
@@ -4101,7 +4101,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("FailedCloneFailsTask", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-failed-clone",
 					Spec:      "eval.py@clone",
@@ -4194,7 +4194,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 	t.Run("CommandTimeoutSeconds_Explicit", func(t *testing.T) {
 		timeoutSeconds := 600
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:             "task-explicit-timeout",
 					Spec:           "eval.py@timeout",
@@ -4295,7 +4295,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("CommandTimeoutSeconds_DefaultUnset", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-default-timeout",
 					Spec:      "eval.py@default",
@@ -4397,7 +4397,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 	t.Run("CommandTimeoutSeconds_ExecutionDeadlineWins", func(t *testing.T) {
 		timeoutSeconds := 600
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:             "task-capped-timeout",
 					Spec:           "eval.py@timeout",
@@ -4504,7 +4504,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		timeoutZero := 0
 		timeoutExcessive := 9000
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:             "task-zero-timeout",
 					Spec:           "eval.py@zero",
@@ -4587,7 +4587,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 	t.Run("CommandTimeout_FailureMessageShape", func(t *testing.T) {
 		timeoutSeconds := 5
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:             "task-timed-out",
 					Spec:           "eval.py@timeout",
@@ -4677,7 +4677,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("TaskResourceLimits_ManifestLimitsAppliedToSandboxAndStatus", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-custom-limits",
 					Spec:      "eval.py@custom",
@@ -4852,7 +4852,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 	t.Run("TaskResourceLimits_InvalidResourcesFailsTask", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-over-cpu",
 					Spec:      "eval.py@overcpu",
@@ -4961,14 +4961,14 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 	t.Run("TaskAgent_ReconcileValidAndInvalidTasks", func(t *testing.T) {
 		timeout := 900
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-invalid-agent",
 					Spec:      "eval.py@invalid",
 					Image:     "task-image:v1",
 					Command:   []string{"verify.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-					Agent:     &v1alpha1.ManifestTaskAgent{InstructionPath: "relative.md"},
+					Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "relative.md"},
 				},
 				{
 					ID:        "task-valid-agent",
@@ -4976,7 +4976,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 					Image:     "task-image:v1",
 					Command:   []string{"verify.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-					Agent: &v1alpha1.ManifestTaskAgent{
+					Agent: &v1alpha1.ManifestEvalAgent{
 						PrepareCommand:  []string{"prepare.sh"},
 						InstructionPath: "/workspace/out/inst.md",
 						TimeoutSeconds:  &timeout,
@@ -5110,13 +5110,13 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 	t.Run("TaskAgent_GeminiClient_SuccessWithTokensAndCost", func(t *testing.T) {
 		timeout := 900
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:        "task-gemini-agent",
 				Spec:      "eval.py@valid",
 				Image:     "task-image:v1",
 				Command:   []string{"verify.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{
+				Agent: &v1alpha1.ManifestEvalAgent{
 					PrepareCommand:  []string{"prepare.sh"},
 					InstructionPath: "/workspace/out/inst.md",
 					TimeoutSeconds:  &timeout,
@@ -5384,13 +5384,13 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Run(testCase.name, func(t *testing.T) {
 				timeout := 900
 				manifest := &v1alpha1.Manifest{
-					Tasks: []v1alpha1.ManifestTask{{
+					Evals: []v1alpha1.ManifestEval{{
 						ID:        "agent-task",
 						Spec:      "eval.py@valid",
 						Image:     "task-image:v1",
 						Command:   []string{"verify.sh"},
 						Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-						Agent:     &v1alpha1.ManifestTaskAgent{InstructionPath: "/workspace/out/inst.md", TimeoutSeconds: &timeout},
+						Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/out/inst.md", TimeoutSeconds: &timeout},
 					}},
 				}
 				run := &v1alpha1.Run{
@@ -5431,10 +5431,10 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 func TestExecuteAgentPhase(t *testing.T) {
 	ctx := t.Context()
 	scheme := setupScheme(t)
-	task := v1alpha1.ManifestTask{
+	task := v1alpha1.ManifestEval{
 		ID:      "test-task",
 		Command: []string{"verify.sh"},
-		Agent: &v1alpha1.ManifestTaskAgent{
+		Agent: &v1alpha1.ManifestEvalAgent{
 			InstructionPath: "/workspace/inst.md",
 		},
 	}
@@ -5443,7 +5443,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		reconciler := &RunReconciler{AgentModel: agent.NewScriptedModel()}
 		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
 		badTask := task
-		badTask.Agent = &v1alpha1.ManifestTaskAgent{InstructionPath: "/etc/passwd"}
+		badTask.Agent = &v1alpha1.ManifestEvalAgent{InstructionPath: "/etc/passwd"}
 		_, failed := reconciler.prepareAgentSessionInstruction(ctx, run, "task", nil, badTask, "repo", nil, 60, nil, nil)
 		if failed == nil || !strings.Contains(failed.message, "must be an absolute path inside /workspace") {
 			t.Errorf("expected failure for instruction outside workspace, got %v", failed)
@@ -5546,7 +5546,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		taskTimeout := 500
 		prepareTask := task
 		prepareTask.TimeoutSeconds = &taskTimeout
-		prepareTask.Agent = &v1alpha1.ManifestTaskAgent{
+		prepareTask.Agent = &v1alpha1.ManifestEvalAgent{
 			PrepareCommand:  []string{"prepare.sh"},
 			InstructionPath: "/workspace/inst.md",
 		}
@@ -5599,7 +5599,7 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-orig", Spec: "eval.py@task_orig", Workdir: "evals"},
 			{ID: "task-cohort", Spec: "eval.py@task_cohort", Cohort: "customer-reported", Workdir: "evals"},
 		},
@@ -5796,7 +5796,7 @@ func TestReconcileDiscoveryToRunningWhenModelSet(t *testing.T) {
 	}
 
 	manifestJSON := `{
-		"tasks": [
+		"evals": [
 			{"id": "docs/readme_comprehension", "workdir": "evals", "spec": "docs.py@readme"},
 			{"id": "docs/readme_comprehension_blind", "workdir": "evals", "spec": "docs.py@blind"}
 		]
@@ -5851,7 +5851,7 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1", Workdir: "evals"},
 		},
 	}
@@ -6011,7 +6011,7 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-fail", Spec: "eval.py@fail"},
 			{ID: "task-ok", Spec: "eval.py@ok"},
 		},
@@ -6159,7 +6159,7 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1"},
 			{ID: "task-2", Spec: "eval.py@task2"},
 		},
@@ -6419,7 +6419,7 @@ func TestReconcileExecutionDeadline_TaskCutOffDuringCommandExecution(t *testing.
 
 	timeoutSeconds := 3600
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:             "polyglot-c-py",
 				Spec:           "eval.py@polyglot",
@@ -6559,7 +6559,7 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:   "sample-runner-task",
 				Spec: "eval.py@sample",
@@ -6658,7 +6658,7 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:   "docs/readme_comprehension",
 				Spec: "eval.py@sample",
@@ -6805,7 +6805,7 @@ func TestReconcileRunningTaskWithMissingSandboxFailsFast(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-missing", Spec: "eval.py@task"},
 		},
 	}
@@ -6876,7 +6876,7 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 
 	t.Run("Running task with Samples == requested and no sandbox -> Completed", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-rescued", Spec: "eval.py@rescued"},
 			},
 		}
@@ -6967,7 +6967,7 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 
 	t.Run("Running task with Samples == 0 and no sandbox -> Failed", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-zero", Spec: "eval.py@zero"},
 			},
 		}
@@ -7084,7 +7084,7 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1"},
 		},
 	}
@@ -7230,7 +7230,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-completed", Spec: "eval.py@done"},
 			{ID: "task-running", Spec: "eval.py@run"},
 		},
@@ -7414,7 +7414,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-log-rescue", Spec: "eval.py@log"},
 			},
 		}
@@ -7492,7 +7492,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-missing-log", Spec: "eval.py@log"},
 			},
 		}
@@ -7643,7 +7643,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
 			},
 		}
@@ -7756,7 +7756,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "docs/readme_comprehension", Spec: "eval.py@rescue"},
 			},
 		}
@@ -7837,7 +7837,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
 			},
 		}
@@ -7929,7 +7929,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
 			},
 		}
@@ -8006,7 +8006,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
 			},
 		}
@@ -8098,7 +8098,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
 			},
 		}
@@ -8162,7 +8162,7 @@ func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
 	currentTime := startTime
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-lag", Spec: "eval.py@lag"},
 		},
 	}
@@ -8295,7 +8295,7 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 	currentTime := startTime
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-recover", Spec: "eval.py@recover"},
 		},
 	}
@@ -8432,7 +8432,7 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-direct", Spec: "eval.py@direct"},
 		},
 	}
@@ -8555,7 +8555,7 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 	currentTime := startTime
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-del", Spec: "eval.py@del"},
 		},
 	}
@@ -8658,7 +8658,7 @@ func TestReconcileRunningTaskGracePeriodFromSecretCreationTimestamp(t *testing.T
 	currentTime := startTime
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-secret-time", Spec: "eval.py@test"},
 		},
 	}
@@ -8753,7 +8753,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs/readme_comprehension", Spec: "eval.py@task"},
 		},
 	}
@@ -9003,7 +9003,7 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "continuous/partial_credit", Spec: "eval.py@task"},
 		},
 	}
@@ -9193,7 +9193,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs/readme_comprehension", Spec: "eval.py@task"},
 		},
 	}
@@ -9391,7 +9391,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs/readme_comprehension", Spec: "eval.py@task"},
 		},
 	}
@@ -9590,7 +9590,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 	}
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs/readme_comprehension", Spec: "docs.py@readme"},
 		},
 	}
@@ -10045,7 +10045,7 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs/readme_comprehension", Spec: "docs.py@readme"},
 		},
 	}
@@ -10211,13 +10211,13 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	scheme := setupScheme(t)
 	timeout := 900
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-agent-oversized",
 			Spec:      "eval.py@valid",
 			Image:     "task-image:v1",
 			Command:   []string{"verify.sh"},
 			Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-			Agent: &v1alpha1.ManifestTaskAgent{
+			Agent: &v1alpha1.ManifestEvalAgent{
 				InstructionPath: "/workspace/out/inst.md",
 				TimeoutSeconds:  &timeout,
 			},
@@ -10359,7 +10359,7 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task"},
 		},
 	}
@@ -10502,7 +10502,7 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-binary", Spec: "eval.py@task1", Workdir: "evals"},
 		},
 	}
@@ -10668,7 +10668,7 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-partial", Spec: "eval.py@task_partial", Workdir: "evals"},
 		},
 	}
@@ -10816,7 +10816,7 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-perfect", Spec: "eval.py@task_perfect", Workdir: "evals"},
 		},
 	}
@@ -10947,7 +10947,7 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-fail", Spec: "eval.py@task_fail", Workdir: "evals"},
 		},
 	}
@@ -11083,7 +11083,7 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-scoreless", Spec: "eval.py@task_scoreless", Workdir: "evals"},
 		},
 	}
@@ -11325,7 +11325,7 @@ func TestReconcile_MTLSLifecycleAndSANVerification(t *testing.T) {
 	}
 
 	fakeClient := sandboxclient.NewFakeClient()
-	fakeClient.ListStdout = `{"tasks": [{"id": "task1", "spec": "eval.py@task1"}]}`
+	fakeClient.ListStdout = `{"evals": [{"id": "task1", "spec": "eval.py@task1"}]}`
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -11548,7 +11548,7 @@ func TestValidateRunSpec(t *testing.T) {
 
 func TestInspectEvalArgs(t *testing.T) {
 	intPtr := func(i int) *int { return &i }
-	task := v1alpha1.ManifestTask{
+	task := v1alpha1.ManifestEval{
 		ID:   "docs/readme_comprehension",
 		Spec: "docs_comprehension.py@readme_comprehension",
 	}
@@ -11995,7 +11995,7 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1", Workdir: "evals"},
 		},
 	}
@@ -12185,7 +12185,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-fail", Spec: "eval.py@task_fail", Workdir: "evals"},
 		},
 	}
@@ -12527,7 +12527,7 @@ func TestReconcile_HungExecuteDoesNotBlockOtherRunsFromReconciling(t *testing.T)
 	}
 	objects = append(objects, normalRun, normalSB, normalPod)
 
-	manifestJSON := `{"tasks":[{"id":"t1","spec":"run.py@t1"}]}`
+	manifestJSON := `{"evals":[{"id":"t1","spec":"run.py@t1"}]}`
 
 	factory := sandboxclient.FactoryFunc(func(podIP string, opts ...sandboxclient.Option) (sandboxclient.Client, error) {
 		if podIP == "10.244.0.99" {
@@ -12884,7 +12884,7 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 	}
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-hung", Spec: "eval.py@hung"},
 		},
 	}
@@ -12989,7 +12989,7 @@ func (s *fakeBlockingOrFailingSink) StoreComparison(ctx context.Context, compari
 }
 
 func (s *fakeBlockingOrFailingSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return []byte(`{"tasks":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
+	return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
 }
 
 func (s *fakeBlockingOrFailingSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
@@ -13053,7 +13053,7 @@ func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"tasks":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
+			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
 		},
 	}
 
@@ -13168,7 +13168,7 @@ func TestReconcile_StoreManifestErrorSurfacedVerbatim(t *testing.T) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"tasks":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
+			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
 		},
 	}
 
@@ -13282,7 +13282,7 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 	scheme := setupScheme(t)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1", Workdir: "evals"},
 		},
 	}
@@ -13457,7 +13457,7 @@ func TestReconcile_StoreManifestGraceWindowSurfacesSinkError(t *testing.T) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
 		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"tasks":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
+			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
 		},
 	}
 
@@ -14152,7 +14152,7 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 
 	t.Run("tasks declaring gcp-project without sandbox remain rejected and with sandbox fail closed without config", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-gcp-only", Spec: "eval.py@1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}},
 				{ID: "task-sandbox-and-gcp", Spec: "eval.py@2", Image: "img:v1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGCPProject}}},
 			},
@@ -14170,7 +14170,7 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 
 func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:      "task-sandbox-and-kind",
 				Spec:    "eval.py@1",
@@ -14259,8 +14259,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 	t.Run("initializeTasks accepts sandbox + kind-cluster and rejects unsupported combinations", func(t *testing.T) {
 		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
-		if len(tasks) != len(manifest.Tasks) {
-			t.Fatalf("len(tasks) = %d, want %d", len(tasks), len(manifest.Tasks))
+		if len(tasks) != len(manifest.Evals) {
+			t.Fatalf("len(tasks) = %d, want %d", len(tasks), len(manifest.Evals))
 		}
 
 		if tasks[0].Phase != v1alpha1.TaskPhasePending {
@@ -14273,7 +14273,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		if tasks[1].Phase != v1alpha1.TaskPhasePending {
 			t.Errorf("task-kind-then-sandbox phase = %q (%q), want Pending", tasks[1].Phase, tasks[1].Message)
 		}
-		if tasks[1].Resources == nil || tasks[1].Resources.Limits.Cpu().Cmp(resource.MustParse(v1alpha1.DefaultTaskCPULimit)) != 0 {
+		if tasks[1].Resources == nil || tasks[1].Resources.Limits.Cpu().Cmp(resource.MustParse(v1alpha1.DefaultEvalCPULimit)) != 0 {
 			t.Errorf("task-kind-then-sandbox resources = %+v, want default sandbox limits", tasks[1].Resources)
 		}
 
@@ -14344,10 +14344,10 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 	})
 
 	t.Run("command-only sandbox + kind-cluster task is eligible for async execution", func(t *testing.T) {
-		if !isCommandOnlySandboxTask(&manifest.Tasks[0]) {
+		if !isCommandOnlySandboxTask(&manifest.Evals[0]) {
 			t.Errorf("expected task-sandbox-and-kind to be a command-only sandbox task")
 		}
-		if isCommandOnlySandboxTask(&manifest.Tasks[2]) {
+		if isCommandOnlySandboxTask(&manifest.Evals[2]) {
 			t.Errorf("expected task-kind-only not to be a command-only sandbox task")
 		}
 	})
@@ -14362,8 +14362,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		kindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Tasks[0].ID},
-			&manifest.Tasks[0],
+			v1alpha1.TaskStatus{ID: manifest.Evals[0].ID},
+			&manifest.Evals[0],
 			"task-run-kind-sandbox",
 			"token-123",
 		)
@@ -14402,8 +14402,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		customKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Tasks[5].ID},
-			&manifest.Tasks[5],
+			v1alpha1.TaskStatus{ID: manifest.Evals[5].ID},
+			&manifest.Evals[5],
 			"task-run-kind-custom-sandbox",
 			"token-custom",
 		)
@@ -14432,8 +14432,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		partialKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Tasks[6].ID},
-			&manifest.Tasks[6],
+			v1alpha1.TaskStatus{ID: manifest.Evals[6].ID},
+			&manifest.Evals[6],
 			"task-run-kind-partial-sandbox",
 			"token-partial",
 		)
@@ -14444,8 +14444,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		regularSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Tasks[8].ID},
-			&manifest.Tasks[8],
+			v1alpha1.TaskStatus{ID: manifest.Evals[8].ID},
+			&manifest.Evals[8],
 			"task-run-regular-sandbox",
 			"token-456",
 		)
@@ -14477,8 +14477,8 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		kindSandbox := registryReconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Tasks[0].ID},
-			&manifest.Tasks[0],
+			v1alpha1.TaskStatus{ID: manifest.Evals[0].ID},
+			&manifest.Evals[0],
 			"task-run-kind-registry-sandbox",
 			"token-registry",
 		)
@@ -14515,7 +14515,7 @@ func gitCommandSubcommand(command []string) string {
 }
 
 func TestDiscoveryShallowFetchAndFallback(t *testing.T) {
-	validManifestJSON := `{"tasks":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
+	validManifestJSON := `{"evals":[{"id":"triage/lookup","spec":"runbook.py@lookup"}]}`
 
 	t.Run("ShallowFetchSuccessSkipsFullClone", func(t *testing.T) {
 		fakeClient := &sandboxclient.FakeClient{
@@ -14673,7 +14673,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 		}
 
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "task-shallow", Spec: "eval.py@task"},
 			},
 		}
@@ -14887,7 +14887,7 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 	}
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: taskID, Spec: "evals/docs_comprehension.py@readme_comprehension_blind"},
 		},
 	}

@@ -668,7 +668,7 @@ The default sample runner sandbox image (`images/sample-runner`) includes Inspec
 - `openai`
 - `anthropic`
 
-For evaluations requiring other model providers or custom environments, a repository can declare custom images in `.evals/list` using the manifest's top-level `images[]` declarations and `tasks[].images[]` references (see concept §2.2 in `docs/concept/functionality.md`).
+For evaluations requiring other model providers or custom environments, a repository can declare custom images in `.evals/list` using the manifest's top-level `images[]` declarations and `evals[].images[]` references (see concept §2.2 in `docs/concept/functionality.md`).
 
 ### Service Portal NRI Mode with Central Controller (Model Gateway Interception)
 

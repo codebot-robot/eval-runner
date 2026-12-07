@@ -81,7 +81,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		t.Fatalf("create plainRun: %v", err)
 	}
 	reconciler.SetCachedManifest(plainRun.Namespace, plainRun.Name, &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "docs", Image: "runner:v1", Command: []string{"echo", "ok"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}},
 		},
 	})
@@ -114,7 +114,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		t.Fatalf("create kindRun: %v", err)
 	}
 	reconciler.SetCachedManifest(kindRun.Namespace, kindRun.Name, &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "e2e",
 				Image:     "runner:v1",
@@ -191,8 +191,8 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 		},
 	}
 
-	task := v1alpha1.ManifestTask{ID: "smoke", Image: "task:v1", Command: []string{"echo", "ok"}}
-	taskSet := v1alpha1.ManifestTaskSet{
+	task := v1alpha1.ManifestEval{ID: "smoke", Image: "task:v1", Command: []string{"echo", "ok"}}
+	taskSet := v1alpha1.ManifestEvalSet{
 		Name:  "suite",
 		Image: "task:v1",
 	}

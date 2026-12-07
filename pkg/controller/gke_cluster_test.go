@@ -465,7 +465,7 @@ func TestRunReconciler_GKEClusterStandaloneTaskLifecycle(t *testing.T) {
 		{Type: v1alpha1.ResourceTypeGKECluster},
 	}
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "gke-task-1", Spec: "gke.py@eval1", Image: "kube-agents-eval:v1", Command: []string{"/bin/sh", "-c", "kubectl get ns"}, Resources: gkeResources},
 			{ID: "gke-task-2", Spec: "gke.py@eval2", Image: "kube-agents-eval:v1", Command: []string{"/bin/sh", "-c", "kubectl get pods"}, Resources: gkeResources},
 		},
@@ -546,7 +546,7 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 	}
 
 	t.Run("discovery-time fast-fail when gkeClusterPool or service portal is missing", func(t *testing.T) {
-		task := v1alpha1.ManifestTask{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources}
+		task := v1alpha1.ManifestEval{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources}
 
 		reconcilerNoPortal := &RunReconciler{Config: DefaultClusterConfig()}
 		reconcilerNoPortal.Config.GKEClusterPool = []string{clusterResourceName}
@@ -564,8 +564,8 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 
 	t.Run("taskSet fails cleanly when gkeClusterPool is empty", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{{Name: "seeded", Image: "eval:v1", Resources: gkeResources}},
-			Tasks:    []v1alpha1.ManifestTask{{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources, TaskSet: "seeded"}},
+			EvalSets: []v1alpha1.ManifestEvalSet{{Name: "seeded", Image: "eval:v1", Resources: gkeResources}},
+			Evals:    []v1alpha1.ManifestEval{{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources, EvalSet: "seeded"}},
 		}
 		run := newPendingTestRun("run-gke-no-pool", "eval-runner", "t1")
 		harness := newPooledResourceTestHarness(t, DefaultClusterConfig(), manifest, run)
@@ -577,7 +577,7 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 
 	t.Run("execution deadline releases leased GKE cluster for another Run", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{ID: "t1", Spec: "e@1", Image: "eval:v1", Command: []string{"true"}, Resources: gkeResources},
 			},
 		}

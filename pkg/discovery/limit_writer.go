@@ -27,11 +27,11 @@ const (
 	// MaxStderrBytes is the maximum allowed stderr size from discovery execution (64 KiB).
 	MaxStderrBytes = 64 * 1024
 
-	// MaxTasks is the maximum number of tasks allowed in a discovered manifest.
-	MaxTasks = 1000
+	// MaxEvals is the maximum number of evals allowed in a discovered manifest.
+	MaxEvals = 1000
 
-	// MaxTaskPaths is the maximum number of path globs allowed per task in a discovered manifest.
-	MaxTaskPaths = 100
+	// MaxEvalPaths is the maximum number of path globs allowed per eval in a discovered manifest.
+	MaxEvalPaths = 100
 
 	// MaxPathLength is the maximum character length for a single path glob pattern.
 	MaxPathLength = 1024

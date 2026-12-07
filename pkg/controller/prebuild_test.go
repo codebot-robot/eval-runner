@@ -82,7 +82,7 @@ func TestInitializePrebuilds_DeduplicatesAndRespectsTaskFilter(t *testing.T) {
 				Command: []string{"./build-b.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@t1", Prebuild: "images-a"},
 			{ID: "task-2", Spec: "eval.py@t2", Prebuild: "images-a"},
 			{ID: "task-3", Spec: "eval.py@t3", Prebuild: "images-b"},
@@ -133,7 +133,7 @@ func TestPrebuild_RunsOnceForMultipleDependentTasksAndGatesUntilComplete(t *test
 				},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-a",
 				Spec:      "eval.py@a",
@@ -385,7 +385,7 @@ func TestPrebuild_CacheHitSkipsSandboxAndUnblocksTasksImmediately(t *testing.T) 
 				Command: []string{"./scripts/build-images.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-a",
 				Spec:      "eval.py@a",
@@ -494,7 +494,7 @@ func TestPrebuild_FailureFailsDependentTasksWhileIndependentTasksRun(t *testing.
 				Command: []string{"./scripts/build-images.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-dep-1",
 				Spec:      "eval.py@dep1",
@@ -664,7 +664,7 @@ func TestPrebuild_AllDependentTasksFailRunCleanly(t *testing.T) {
 				TimeoutSeconds: 60,
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-only",
 				Spec:      "eval.py@only",
@@ -844,7 +844,7 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 	}
 	manifest := &v1alpha1.Manifest{
 		Prebuilds: map[string]v1alpha1.ManifestPrebuild{"kind-images": prebuild},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "kind-smoke",
 				Command:   []string{"echo", "ok"},
@@ -1018,7 +1018,7 @@ func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
 				Command: []string{"./scripts/build-images.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-dep-1",
 				Spec:      "eval.py@dep1",

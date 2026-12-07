@@ -44,7 +44,7 @@ func makeTaskEstimate(id, taskSet string, durationSeconds float64, samples, fail
 func TestSelectTasks_UnconfiguredOrNoHistoryReturnsEmpty(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{ID: "task-a"}, {ID: "task-b"}},
+		Evals: []v1alpha1.ManifestEval{{ID: "task-a"}, {ID: "task-b"}},
 	}
 	history := &HistoryEstimate{
 		RunCount: 2,
@@ -80,7 +80,7 @@ func TestSelectTasks_UnconfiguredOrNoHistoryReturnsEmpty(t *testing.T) {
 func TestSelectTasks_FavorsFailingFlakyAndUncertainWithinBudget(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "green-1"},
 			{ID: "green-2"},
 			{ID: "green-3"},
@@ -133,10 +133,10 @@ func TestSelectTasks_FavorsFailingFlakyAndUncertainWithinBudget(t *testing.T) {
 func TestSelectTasks_FastStandalonePassingDoesNotCrowdOutExpensiveFailing(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "fast-green-1"},
 			{ID: "fast-green-2"},
-			{ID: "expensive-failing", TaskSet: "heavy"},
+			{ID: "expensive-failing", EvalSet: "heavy"},
 		},
 	}
 	history := &HistoryEstimate{
@@ -169,7 +169,7 @@ func TestSelectTasks_FastStandalonePassingDoesNotCrowdOutExpensiveFailing(t *tes
 func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "fail-1"},
 			{ID: "fail-2"},
 			{ID: "fail-3"},
@@ -218,13 +218,13 @@ func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
 	t.Run("does not starve passing task in unopened expensive TaskSet", func(t *testing.T) {
 		older := t0.Add(-2 * time.Hour)
 		setManifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "a-fail-1", TaskSet: "set-a"},
-				{ID: "a-fail-2", TaskSet: "set-a"},
-				{ID: "a-fail-3", TaskSet: "set-a"},
-				{ID: "a-fail-4", TaskSet: "set-a"},
-				{ID: "a-green", TaskSet: "set-a"},
-				{ID: "b-green-stale", TaskSet: "set-b"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "a-fail-1", EvalSet: "set-a"},
+				{ID: "a-fail-2", EvalSet: "set-a"},
+				{ID: "a-fail-3", EvalSet: "set-a"},
+				{ID: "a-fail-4", EvalSet: "set-a"},
+				{ID: "a-green", EvalSet: "set-a"},
+				{ID: "b-green-stale", EvalSet: "set-b"},
 			},
 		}
 		setHistory := &HistoryEstimate{
@@ -284,17 +284,17 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 
 	t.Run("prefers additional task in already-selected TaskSet when both candidates genuinely fit", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name: "set-a",
-					Tasks: []v1alpha1.ManifestTask{
+					Evals: []v1alpha1.ManifestEval{
 						{ID: "a-failing"},
 						{ID: "a-green"},
 					},
 				},
 				{
 					Name: "set-b",
-					Tasks: []v1alpha1.ManifestTask{
+					Evals: []v1alpha1.ManifestEval{
 						{ID: "b-low-signal"},
 					},
 				},
@@ -333,9 +333,9 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 
 	t.Run("unopened TaskSet single-task opening uses setup+teardown cost, not reset cost", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "fast-low-signal", TaskSet: "expensive"},
-				{ID: "slow-failing", TaskSet: "expensive"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "fast-low-signal", EvalSet: "expensive"},
+				{ID: "slow-failing", EvalSet: "expensive"},
 			},
 		}
 		history := &HistoryEstimate{
@@ -359,11 +359,11 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 
 	t.Run("amortizes expensive TaskSet across multiple high-signal tasks", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "heavy-1", TaskSet: "heavy"},
-				{ID: "heavy-2", TaskSet: "heavy"},
-				{ID: "heavy-3", TaskSet: "heavy"},
-				{ID: "light-low", TaskSet: "light"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "heavy-1", EvalSet: "heavy"},
+				{ID: "heavy-2", EvalSet: "heavy"},
+				{ID: "heavy-3", EvalSet: "heavy"},
+				{ID: "light-low", EvalSet: "light"},
 			},
 		}
 		history := &HistoryEstimate{
@@ -400,9 +400,9 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 func TestSelectTasks_TinyTimeBudgetSelectsSingleBestTask(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "green", TaskSet: "expensive"},
-			{ID: "failing", TaskSet: "expensive"},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "green", EvalSet: "expensive"},
+			{ID: "failing", EvalSet: "expensive"},
 		},
 	}
 	history := &HistoryEstimate{

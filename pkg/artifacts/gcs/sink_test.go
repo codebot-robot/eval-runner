@@ -509,7 +509,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 		TaskCount:    4,
 	}
 
-	manifestData := []byte(`{"tasks":[{"id":"t1"}]}`)
+	manifestData := []byte(`{"evals":[{"id":"t1"}]}`)
 
 	// 1. Object absent: first write succeeds and records write
 	uri, err := sink.StoreManifest(t.Context(), meta, manifestData)
@@ -551,7 +551,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 	}
 
 	// 3. Object present with different hash/content: overwrites existing object
-	differentData := []byte(`{"tasks":[{"id":"t2"}]}`)
+	differentData := []byte(`{"evals":[{"id":"t2"}]}`)
 	uri3, err := sink.StoreManifest(t.Context(), meta, differentData)
 	if err != nil {
 		t.Fatalf("StoreManifest with different content failed: %v", err)
@@ -609,7 +609,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	}
 
 	// 1. Manifest first write against empty bucket succeeds
-	manifestData := []byte(`{"tasks":[{"id":"task-1"}]}`)
+	manifestData := []byte(`{"evals":[{"id":"task-1"}]}`)
 	manifestURI, err := sink.StoreManifest(t.Context(), meta, manifestData)
 	if err != nil {
 		t.Fatalf("First write of StoreManifest against empty bucket failed: %v", err)
@@ -891,7 +891,7 @@ func TestStoreManifest_ErrorNamesSinkOperation(t *testing.T) {
 
 	// Make write fail
 	fakeClient.Errors["eval-bucket/runs/abcdef12/manifest.json"] = errors.New("connection refused")
-	_, err = sink.StoreManifest(ctx, meta, []byte(`{"tasks":[]}`))
+	_, err = sink.StoreManifest(ctx, meta, []byte(`{"evals":[]}`))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}

@@ -40,15 +40,15 @@ import (
 // Unit test: a 500-task manifest keeps the serialized status small (< 3 KiB).
 func TestStatusSize_500TaskManifestKeepsStatusSmall(t *testing.T) {
 	const taskCount = 500
-	tasks := make([]v1alpha1.ManifestTask, taskCount)
+	tasks := make([]v1alpha1.ManifestEval, taskCount)
 	for i := 0; i < taskCount; i++ {
-		tasks[i] = v1alpha1.ManifestTask{
+		tasks[i] = v1alpha1.ManifestEval{
 			ID:      fmt.Sprintf("evals/benchmark/task_number_%04d", i),
 			Spec:    fmt.Sprintf("benchmark.py@task_%04d", i),
 			Workdir: "evals/benchmark",
 		}
 	}
-	manifest := &v1alpha1.Manifest{Tasks: tasks}
+	manifest := &v1alpha1.Manifest{Evals: tasks}
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
 		t.Fatalf("Marshal manifest failed: %v", err)
@@ -102,7 +102,7 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 	sink := artifacts.NewInMemorySink()
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-1", Spec: "eval.py@task1", Workdir: "evals"},
 			{ID: "task-2", Spec: "eval.py@task2", Workdir: "evals"},
 		},
@@ -172,13 +172,13 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getOrLoadManifest failed: %v", err)
 	}
-	if len(loaded.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks loaded, got %d", len(loaded.Tasks))
+	if len(loaded.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks loaded, got %d", len(loaded.Evals))
 	}
 
 	// Verify cache is now populated
 	cached := reconciler.getCachedManifest(run.Namespace + "/" + run.Name)
-	if cached == nil || len(cached.Tasks) != 2 {
+	if cached == nil || len(cached.Evals) != 2 {
 		t.Errorf("Expected manifest in cache after getOrLoadManifest")
 	}
 }
@@ -192,7 +192,7 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 
 	// Store manifest A
 	manifestA := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-drift", Spec: "eval.py@drift"},
 		},
 	}

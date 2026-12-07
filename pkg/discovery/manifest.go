@@ -34,12 +34,12 @@ import (
 var (
 	validCohortRegex = regexp.MustCompile(`^[a-zA-Z0-9]([-_a-zA-Z0-9.]*[a-zA-Z0-9])?$`)
 
-	maxTaskResourceLimits = map[corev1.ResourceName]struct {
+	maxEvalResourceLimits = map[corev1.ResourceName]struct {
 		capQuantity resource.Quantity
 		capString   string
 	}{
-		corev1.ResourceCPU:    {capQuantity: resource.MustParse(v1alpha1.MaxTaskCPULimit), capString: v1alpha1.MaxTaskCPULimit},
-		corev1.ResourceMemory: {capQuantity: resource.MustParse(v1alpha1.MaxTaskMemoryLimit), capString: v1alpha1.MaxTaskMemoryLimit},
+		corev1.ResourceCPU:    {capQuantity: resource.MustParse(v1alpha1.MaxEvalCPULimit), capString: v1alpha1.MaxEvalCPULimit},
+		corev1.ResourceMemory: {capQuantity: resource.MustParse(v1alpha1.MaxEvalMemoryLimit), capString: v1alpha1.MaxEvalMemoryLimit},
 	}
 )
 
@@ -61,11 +61,11 @@ const (
 	// Since sandboxd runs with --root-dir=/workspace, requesting /out/manifest.json resolves to /workspace/out/manifest.json.
 	DiscoveryManifestReadPath = "/out/manifest.json"
 
-	// DiscoveryCommand is the shell command used to discover tasks and write the manifest file.
+	// DiscoveryCommand is the shell command used to discover evals and write the manifest file.
 	DiscoveryCommand = "mkdir -p /workspace/out && ./.evals/list > /workspace/out/manifest.json"
 )
 
-// ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any taskSets.
+// ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any evalSets.
 func ParseManifest(data []byte) (*v1alpha1.Manifest, error) {
 	var manifest v1alpha1.Manifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
@@ -75,76 +75,76 @@ func ParseManifest(data []byte) (*v1alpha1.Manifest, error) {
 	return &manifest, nil
 }
 
-// NormalizeManifest applies taskSet defaults to nested tasks and flattens them into
-// manifest.Tasks, clearing each taskSet's nested Tasks slice so repeated calls and
-// JSON round-trips are idempotent. Nested tasks that explicitly specify a conflicting
-// TaskSet name are left un-flattened so ValidateManifest can report the mismatch.
+// NormalizeManifest applies evalSet defaults to nested evals and flattens them into
+// manifest.Evals, clearing each evalSet's nested Evals slice so repeated calls and
+// JSON round-trips are idempotent. Nested evals that explicitly specify a conflicting
+// EvalSet name are left un-flattened so ValidateManifest can report the mismatch.
 func NormalizeManifest(manifest *v1alpha1.Manifest) {
-	if manifest == nil || len(manifest.TaskSets) == 0 {
+	if manifest == nil || len(manifest.EvalSets) == 0 {
 		return
 	}
 
-	for i := range manifest.TaskSets {
-		taskSet := &manifest.TaskSets[i]
-		if len(taskSet.Tasks) == 0 {
+	for i := range manifest.EvalSets {
+		evalSet := &manifest.EvalSets[i]
+		if len(evalSet.Evals) == 0 {
 			continue
 		}
 
-		var remainingTasks []v1alpha1.ManifestTask
-		for _, nestedTask := range taskSet.Tasks {
-			if nestedTask.TaskSet != "" && nestedTask.TaskSet != taskSet.Name {
-				remainingTasks = append(remainingTasks, nestedTask)
+		var remainingEvals []v1alpha1.ManifestEval
+		for _, nestedEval := range evalSet.Evals {
+			if nestedEval.EvalSet != "" && nestedEval.EvalSet != evalSet.Name {
+				remainingEvals = append(remainingEvals, nestedEval)
 				continue
 			}
-			applyTaskSetDefaults(&nestedTask, *taskSet)
-			manifest.Tasks = append(manifest.Tasks, nestedTask)
+			applyEvalSetDefaults(&nestedEval, *evalSet)
+			manifest.Evals = append(manifest.Evals, nestedEval)
 		}
-		taskSet.Tasks = remainingTasks
+		evalSet.Evals = remainingEvals
 	}
 }
 
-func applyTaskSetDefaults(task *v1alpha1.ManifestTask, taskSet v1alpha1.ManifestTaskSet) {
-	if task.Image == "" {
-		task.Image = taskSet.Image
+func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.ManifestEvalSet) {
+	if eval.Image == "" {
+		eval.Image = evalSet.Image
 	}
-	if task.Workdir == "" {
-		task.Workdir = taskSet.Workdir
+	if eval.Workdir == "" {
+		eval.Workdir = evalSet.Workdir
 	}
-	if task.Cohort == "" {
-		task.Cohort = taskSet.Cohort
+	if eval.Cohort == "" {
+		eval.Cohort = evalSet.Cohort
 	}
-	if task.Prebuild == "" {
-		task.Prebuild = taskSet.Prebuild
+	if eval.Prebuild == "" {
+		eval.Prebuild = evalSet.Prebuild
 	}
-	if len(task.Resources) == 0 && len(taskSet.Resources) > 0 {
-		copiedResources := make([]v1alpha1.ManifestResource, len(taskSet.Resources))
-		for i := range taskSet.Resources {
-			taskSet.Resources[i].DeepCopyInto(&copiedResources[i])
+	if len(eval.Resources) == 0 && len(evalSet.Resources) > 0 {
+		copiedResources := make([]v1alpha1.ManifestResource, len(evalSet.Resources))
+		for i := range evalSet.Resources {
+			evalSet.Resources[i].DeepCopyInto(&copiedResources[i])
 		}
-		task.Resources = copiedResources
+		eval.Resources = copiedResources
 	}
-	if len(task.Images) == 0 && len(taskSet.Images) > 0 {
-		task.Images = slices.Clone(taskSet.Images)
+	if len(eval.Images) == 0 && len(evalSet.Images) > 0 {
+		eval.Images = slices.Clone(evalSet.Images)
 	}
-	if len(task.Paths) == 0 && len(taskSet.Paths) > 0 {
-		task.Paths = slices.Clone(taskSet.Paths)
+	if len(eval.Paths) == 0 && len(evalSet.Paths) > 0 {
+		eval.Paths = slices.Clone(evalSet.Paths)
 	}
-	task.TaskSet = taskSet.Name
+	eval.EvalSet = evalSet.Name
 }
 
 // ValidateManifest validates the discovered manifest:
 // - Manifest must not be nil
 // - Prebuilds (if present) must have valid DNS-1123 label names, non-blank image, non-empty command, timeoutSeconds >= 0, valid paths, and valid resources
-// - TaskSets (if present) must have unique valid DNS-1123 label names, at least one task, valid prebuild/resources/workdir/paths/cohort, valid setup/reset commands and timeouts, and no conflicting nested taskSet names
-// - tasks (across top-level tasks and taskSets) must not be empty and must not exceed MaxTasks
-// - Each task must have a non-empty, unique ID
-// - Each task must have a non-empty Spec that does not start with '-'
-// - Each task's TaskSet (if set) must reference an existing taskSet in Manifest.TaskSets
-// - Each task's Workdir (if set) must be relative and not contain '..'
-// - Each task specifying command requires a non-blank image
-// - Each task specifying sandbox resource requires a non-blank image
-// - Each task specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox or kind-cluster)
-// - Each task's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
+// - EvalSets (if present) must have unique valid DNS-1123 label names, at least one eval, valid prebuild/resources/workdir/paths/cohort, valid setup/reset commands and timeouts, and no conflicting nested evalSet names
+// - evals (across top-level evals and evalSets) must not be empty and must not exceed MaxEvals
+// - Each eval must have a non-empty, unique ID
+// - Each eval must have a non-empty Spec that does not start with '-'
+// - Each eval's EvalSet (if set) must reference an existing evalSet in Manifest.EvalSets
+// - Each eval's Workdir (if set) must be relative and not contain '..'
+// - Each eval specifying command requires a non-blank image
+// - Each eval specifying sandbox resource requires a non-blank image
+// - Each eval specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox or kind-cluster)
+// - Each eval's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
 func ValidateManifest(m *v1alpha1.Manifest) error {
 	if m == nil {
 		return fmt.Errorf("manifest cannot be nil")
@@ -154,161 +154,161 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		return err
 	}
 
-	seenTaskSets, err := validateManifestTaskSets(m.TaskSets, m.Prebuilds)
+	seenEvalSets, err := validateManifestEvalSets(m.EvalSets, m.Prebuilds)
 	if err != nil {
 		return err
 	}
 
 	NormalizeManifest(m)
 
-	if len(m.Tasks) == 0 {
-		if len(m.TaskSets) > 0 {
-			return fmt.Errorf("taskSet %q contains no tasks", m.TaskSets[0].Name)
+	if len(m.Evals) == 0 {
+		if len(m.EvalSets) > 0 {
+			return fmt.Errorf("evalSet %q contains no evals", m.EvalSets[0].Name)
 		}
-		return fmt.Errorf("manifest contains no tasks")
+		return fmt.Errorf("manifest contains no evals")
 	}
 
-	if len(m.Tasks) > MaxTasks {
-		return fmt.Errorf("manifest contains %d tasks, exceeding maximum allowed (%d)", len(m.Tasks), MaxTasks)
+	if len(m.Evals) > MaxEvals {
+		return fmt.Errorf("manifest contains %d evals, exceeding maximum allowed (%d)", len(m.Evals), MaxEvals)
 	}
 
-	seenIDs := make(map[string]struct{}, len(m.Tasks))
-	taskCountBySet := make(map[string]int, len(m.TaskSets))
-	for i, task := range m.Tasks {
-		id := strings.TrimSpace(task.ID)
+	seenIDs := make(map[string]struct{}, len(m.Evals))
+	evalCountBySet := make(map[string]int, len(m.EvalSets))
+	for i, eval := range m.Evals {
+		id := strings.TrimSpace(eval.ID)
 		if id == "" {
-			return fmt.Errorf("task at index %d has empty id", i)
+			return fmt.Errorf("eval at index %d has empty id", i)
 		}
 		if _, exists := seenIDs[id]; exists {
-			return fmt.Errorf("duplicate task id %q at index %d", id, i)
+			return fmt.Errorf("duplicate eval id %q at index %d", id, i)
 		}
 		seenIDs[id] = struct{}{}
 
-		spec := strings.TrimSpace(task.Spec)
+		spec := strings.TrimSpace(eval.Spec)
 		if spec == "" {
-			return fmt.Errorf("task %q has empty spec", id)
+			return fmt.Errorf("eval %q has empty spec", id)
 		}
 		if strings.HasPrefix(spec, "-") {
-			return fmt.Errorf("task %q has invalid spec %q: must not start with '-'", id, task.Spec)
+			return fmt.Errorf("eval %q has invalid spec %q: must not start with '-'", id, eval.Spec)
 		}
 
-		if task.TaskSet != "" {
-			if _, exists := seenTaskSets[task.TaskSet]; !exists {
-				return fmt.Errorf("task %q references undefined taskSet %q", id, task.TaskSet)
+		if eval.EvalSet != "" {
+			if _, exists := seenEvalSets[eval.EvalSet]; !exists {
+				return fmt.Errorf("eval %q references undefined evalSet %q", id, eval.EvalSet)
 			}
-			taskCountBySet[task.TaskSet]++
+			evalCountBySet[eval.EvalSet]++
 		}
 
-		if len(task.Command) > 0 && strings.TrimSpace(task.Image) == "" {
-			return fmt.Errorf("task %q specifies command without image: command requires a non-blank image", id)
+		if len(eval.Command) > 0 && strings.TrimSpace(eval.Image) == "" {
+			return fmt.Errorf("eval %q specifies command without image: command requires a non-blank image", id)
 		}
 
-		for _, manifestResource := range task.Resources {
-			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && strings.TrimSpace(task.Image) == "" {
-				return fmt.Errorf("task %q specifies sandbox resource without image: sandbox resource requires a non-blank image", id)
+		for _, manifestResource := range eval.Resources {
+			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && strings.TrimSpace(eval.Image) == "" {
+				return fmt.Errorf("eval %q specifies sandbox resource without image: sandbox resource requires a non-blank image", id)
 			}
 			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster) && len(manifestResource.Limits) > 0 {
-				return fmt.Errorf("task %q has invalid limits %v on %s resource: limits are only valid on sandbox or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
+				return fmt.Errorf("eval %q has invalid limits %v on %s resource: limits are only valid on sandbox or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
 			}
 		}
 
-		if err := validateWorkdir(fmt.Sprintf("task %q", id), task.Workdir); err != nil {
+		if err := validateWorkdir(fmt.Sprintf("eval %q", id), eval.Workdir); err != nil {
 			return err
 		}
 
-		if err := validatePathPatterns(fmt.Sprintf("task %q", id), task.Paths); err != nil {
+		if err := validatePathPatterns(fmt.Sprintf("eval %q", id), eval.Paths); err != nil {
 			return err
 		}
 
-		if task.Prebuild != "" {
-			if _, exists := m.Prebuilds[task.Prebuild]; !exists {
-				return fmt.Errorf("task %q references undefined prebuild %q", id, task.Prebuild)
+		if eval.Prebuild != "" {
+			if _, exists := m.Prebuilds[eval.Prebuild]; !exists {
+				return fmt.Errorf("eval %q references undefined prebuild %q", id, eval.Prebuild)
 			}
 		}
 
-		if task.Cohort == "" {
-			m.Tasks[i].Cohort = v1alpha1.DefaultCohort
-		} else if err := validateCohort(fmt.Sprintf("task %q", id), task.Cohort); err != nil {
+		if eval.Cohort == "" {
+			m.Evals[i].Cohort = v1alpha1.DefaultCohort
+		} else if err := validateCohort(fmt.Sprintf("eval %q", id), eval.Cohort); err != nil {
 			return err
 		}
 	}
 
-	for _, taskSet := range m.TaskSets {
-		if taskCountBySet[taskSet.Name] == 0 {
-			return fmt.Errorf("taskSet %q contains no tasks", taskSet.Name)
+	for _, evalSet := range m.EvalSets {
+		if evalCountBySet[evalSet.Name] == 0 {
+			return fmt.Errorf("evalSet %q contains no evals", evalSet.Name)
 		}
 	}
 
 	return nil
 }
 
-func validateManifestTaskSets(taskSets []v1alpha1.ManifestTaskSet, prebuilds map[string]v1alpha1.ManifestPrebuild) (map[string]struct{}, error) {
-	seenTaskSets := make(map[string]struct{}, len(taskSets))
-	for i, taskSet := range taskSets {
-		if validationErrors := validation.IsDNS1123Label(taskSet.Name); len(validationErrors) > 0 {
-			return nil, fmt.Errorf("taskSet at index %d has invalid name %q: %s", i, taskSet.Name, strings.Join(validationErrors, "; "))
+func validateManifestEvalSets(evalSets []v1alpha1.ManifestEvalSet, prebuilds map[string]v1alpha1.ManifestPrebuild) (map[string]struct{}, error) {
+	seenEvalSets := make(map[string]struct{}, len(evalSets))
+	for i, evalSet := range evalSets {
+		if validationErrors := validation.IsDNS1123Label(evalSet.Name); len(validationErrors) > 0 {
+			return nil, fmt.Errorf("evalSet at index %d has invalid name %q: %s", i, evalSet.Name, strings.Join(validationErrors, "; "))
 		}
-		if _, exists := seenTaskSets[taskSet.Name]; exists {
-			return nil, fmt.Errorf("duplicate taskSet name %q at index %d", taskSet.Name, i)
+		if _, exists := seenEvalSets[evalSet.Name]; exists {
+			return nil, fmt.Errorf("duplicate evalSet name %q at index %d", evalSet.Name, i)
 		}
-		seenTaskSets[taskSet.Name] = struct{}{}
+		seenEvalSets[evalSet.Name] = struct{}{}
 
-		subject := fmt.Sprintf("taskSet %q", taskSet.Name)
-		if err := validateWorkdir(subject, taskSet.Workdir); err != nil {
+		subject := fmt.Sprintf("evalSet %q", evalSet.Name)
+		if err := validateWorkdir(subject, evalSet.Workdir); err != nil {
 			return nil, err
 		}
-		if err := validatePathPatterns(subject, taskSet.Paths); err != nil {
+		if err := validatePathPatterns(subject, evalSet.Paths); err != nil {
 			return nil, err
 		}
-		if taskSet.Cohort != "" {
-			if err := validateCohort(subject, taskSet.Cohort); err != nil {
+		if evalSet.Cohort != "" {
+			if err := validateCohort(subject, evalSet.Cohort); err != nil {
 				return nil, err
 			}
 		}
-		if taskSet.Prebuild != "" {
-			if _, exists := prebuilds[taskSet.Prebuild]; !exists {
-				return nil, fmt.Errorf("taskSet %q references undefined prebuild %q", taskSet.Name, taskSet.Prebuild)
+		if evalSet.Prebuild != "" {
+			if _, exists := prebuilds[evalSet.Prebuild]; !exists {
+				return nil, fmt.Errorf("evalSet %q references undefined prebuild %q", evalSet.Name, evalSet.Prebuild)
 			}
 		}
-		if err := ValidateTaskSetResources(taskSet); err != nil {
+		if err := ValidateEvalSetResources(evalSet); err != nil {
 			return nil, err
 		}
-		if len(taskSet.SetupCommand) > 0 {
-			if strings.TrimSpace(taskSet.SetupCommand[0]) == "" {
-				return nil, fmt.Errorf("taskSet %q has invalid setupCommand: executable must be non-blank", taskSet.Name)
+		if len(evalSet.SetupCommand) > 0 {
+			if strings.TrimSpace(evalSet.SetupCommand[0]) == "" {
+				return nil, fmt.Errorf("evalSet %q has invalid setupCommand: executable must be non-blank", evalSet.Name)
 			}
-			if strings.TrimSpace(taskSet.Image) == "" {
-				return nil, fmt.Errorf("taskSet %q specifies setupCommand without image: setupCommand requires a non-blank image", taskSet.Name)
-			}
-		}
-		if taskSet.SetupTimeoutSeconds != nil {
-			if *taskSet.SetupTimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *taskSet.SetupTimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
-				return nil, fmt.Errorf("taskSet %q has invalid setupTimeoutSeconds %d: must be between %d and %d", taskSet.Name, *taskSet.SetupTimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+			if strings.TrimSpace(evalSet.Image) == "" {
+				return nil, fmt.Errorf("evalSet %q specifies setupCommand without image: setupCommand requires a non-blank image", evalSet.Name)
 			}
 		}
-		if len(taskSet.ResetCommand) > 0 {
-			if strings.TrimSpace(taskSet.ResetCommand[0]) == "" {
-				return nil, fmt.Errorf("taskSet %q has invalid resetCommand: executable must be non-blank", taskSet.Name)
-			}
-			if strings.TrimSpace(taskSet.Image) == "" {
-				return nil, fmt.Errorf("taskSet %q specifies resetCommand without image: resetCommand requires a non-blank image", taskSet.Name)
+		if evalSet.SetupTimeoutSeconds != nil {
+			if *evalSet.SetupTimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *evalSet.SetupTimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
+				return nil, fmt.Errorf("evalSet %q has invalid setupTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.SetupTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
 			}
 		}
-		if taskSet.ResetTimeoutSeconds != nil {
-			if *taskSet.ResetTimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *taskSet.ResetTimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
-				return nil, fmt.Errorf("taskSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", taskSet.Name, *taskSet.ResetTimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+		if len(evalSet.ResetCommand) > 0 {
+			if strings.TrimSpace(evalSet.ResetCommand[0]) == "" {
+				return nil, fmt.Errorf("evalSet %q has invalid resetCommand: executable must be non-blank", evalSet.Name)
+			}
+			if strings.TrimSpace(evalSet.Image) == "" {
+				return nil, fmt.Errorf("evalSet %q specifies resetCommand without image: resetCommand requires a non-blank image", evalSet.Name)
 			}
 		}
-		if taskSet.MaxSandboxes != nil && *taskSet.MaxSandboxes < 1 {
-			return nil, fmt.Errorf("taskSet %q has invalid maxSandboxes %d: must be >= 1", taskSet.Name, *taskSet.MaxSandboxes)
+		if evalSet.ResetTimeoutSeconds != nil {
+			if *evalSet.ResetTimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *evalSet.ResetTimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
+				return nil, fmt.Errorf("evalSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.ResetTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
+			}
 		}
-		for _, nestedTask := range taskSet.Tasks {
-			if nestedTask.TaskSet != "" && nestedTask.TaskSet != taskSet.Name {
-				return nil, fmt.Errorf("task %q in taskSet %q has mismatched taskSet %q", nestedTask.ID, taskSet.Name, nestedTask.TaskSet)
+		if evalSet.MaxSandboxes != nil && *evalSet.MaxSandboxes < 1 {
+			return nil, fmt.Errorf("evalSet %q has invalid maxSandboxes %d: must be >= 1", evalSet.Name, *evalSet.MaxSandboxes)
+		}
+		for _, nestedEval := range evalSet.Evals {
+			if nestedEval.EvalSet != "" && nestedEval.EvalSet != evalSet.Name {
+				return nil, fmt.Errorf("eval %q in evalSet %q has mismatched evalSet %q", nestedEval.ID, evalSet.Name, nestedEval.EvalSet)
 			}
 		}
 	}
-	return seenTaskSets, nil
+	return seenEvalSets, nil
 }
 
 func validateWorkdir(subject string, workdir string) error {
@@ -358,8 +358,8 @@ func validateManifestPrebuilds(prebuilds map[string]v1alpha1.ManifestPrebuild) e
 }
 
 func validatePathPatterns(subject string, paths []string) error {
-	if len(paths) > MaxTaskPaths {
-		return fmt.Errorf("%s has %d paths, exceeding maximum allowed (%d)", subject, len(paths), MaxTaskPaths)
+	if len(paths) > MaxEvalPaths {
+		return fmt.Errorf("%s has %d paths, exceeding maximum allowed (%d)", subject, len(paths), MaxEvalPaths)
 	}
 	for _, pattern := range paths {
 		if len(pattern) == 0 {
@@ -375,26 +375,26 @@ func validatePathPatterns(subject string, paths []string) error {
 	return nil
 }
 
-// ValidateTaskResources validates declarative resource requirements for a task:
+// ValidateEvalResources validates declarative resource requirements for an eval:
 // - resource type must be non-empty.
 // - cpu and memory limits are only valid on resources of type sandbox or kind-cluster.
 // - cpu and memory limits must be positive (> 0).
-// - cpu limit must not exceed MaxTaskCPULimit (16).
-// - memory limit must not exceed MaxTaskMemoryLimit (64Gi).
-func ValidateTaskResources(task v1alpha1.ManifestTask) error {
-	return validateManifestResources(fmt.Sprintf("task %q", task.ID), task.Resources)
+// - cpu limit must not exceed MaxEvalCPULimit (16).
+// - memory limit must not exceed MaxEvalMemoryLimit (64Gi).
+func ValidateEvalResources(eval v1alpha1.ManifestEval) error {
+	return validateManifestResources(fmt.Sprintf("eval %q", eval.ID), eval.Resources)
 }
 
 // ValidatePrebuildResources validates declarative resource requirements for a prebuild
-// using the same resource validation rules as ValidateTaskResources.
+// using the same resource validation rules as ValidateEvalResources.
 func ValidatePrebuildResources(prebuildName string, prebuild v1alpha1.ManifestPrebuild) error {
 	return validateManifestResources(fmt.Sprintf("prebuild %q", prebuildName), prebuild.Resources)
 }
 
-// ValidateTaskSetResources validates declarative resource requirements for a task set
-// using the same resource validation rules as ValidateTaskResources.
-func ValidateTaskSetResources(taskSet v1alpha1.ManifestTaskSet) error {
-	return validateManifestResources(fmt.Sprintf("taskSet %q", taskSet.Name), taskSet.Resources)
+// ValidateEvalSetResources validates declarative resource requirements for an eval set
+// using the same resource validation rules as ValidateEvalResources.
+func ValidateEvalSetResources(evalSet v1alpha1.ManifestEvalSet) error {
+	return validateManifestResources(fmt.Sprintf("evalSet %q", evalSet.Name), evalSet.Resources)
 }
 
 func validateManifestResources(subject string, resources []v1alpha1.ManifestResource) error {
@@ -411,7 +411,7 @@ func validateManifestResources(subject string, resources []v1alpha1.ManifestReso
 
 		for _, resourceName := range slices.Sorted(maps.Keys(manifestResource.Limits)) {
 			quantity := manifestResource.Limits[resourceName]
-			limitCap, supported := maxTaskResourceLimits[resourceName]
+			limitCap, supported := maxEvalResourceLimits[resourceName]
 			if !supported {
 				return fmt.Errorf("%s has invalid resource limit %q with value %q: unsupported resource key", subject, string(resourceName), quantity.String())
 			}
@@ -427,11 +427,11 @@ func validateManifestResources(subject string, resources []v1alpha1.ManifestReso
 	return nil
 }
 
-// TaskResourceLimits returns a task's effective limits as a corev1.ResourceList.
-// For sandbox tasks, if limits are specified in resources, those values are used,
+// EvalResourceLimits returns an eval's effective limits as a corev1.ResourceList.
+// For sandbox evals, if limits are specified in resources, those values are used,
 // with the defaults (500m / 512Mi) filled in for keys the manifest omits.
-func TaskResourceLimits(task v1alpha1.ManifestTask) corev1.ResourceList {
-	return sandboxResourceLimits(task.Resources)
+func EvalResourceLimits(eval v1alpha1.ManifestEval) corev1.ResourceList {
+	return sandboxResourceLimits(eval.Resources)
 }
 
 // PrebuildResourceLimits returns a prebuild's effective sandbox container limits as a corev1.ResourceList.
@@ -439,15 +439,15 @@ func PrebuildResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceL
 	return sandboxResourceLimits(prebuild.Resources)
 }
 
-// TaskSetResourceLimits returns a taskSet's effective sandbox container limits as a corev1.ResourceList.
-func TaskSetResourceLimits(taskSet v1alpha1.ManifestTaskSet) corev1.ResourceList {
-	return sandboxResourceLimits(taskSet.Resources)
+// EvalSetResourceLimits returns an evalSet's effective sandbox container limits as a corev1.ResourceList.
+func EvalSetResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.ResourceList {
+	return sandboxResourceLimits(evalSet.Resources)
 }
 
 func sandboxResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
 	limits := corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultTaskCPULimit),
-		corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultTaskMemoryLimit),
+		corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultEvalCPULimit),
+		corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultEvalMemoryLimit),
 	}
 
 	for _, manifestResource := range resources {
@@ -468,12 +468,12 @@ func sandboxResourceLimits(resources []v1alpha1.ManifestResource) corev1.Resourc
 }
 
 // KindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for a task declaring a kind-cluster resource as a corev1.ResourceList.
+// for an eval declaring a kind-cluster resource as a corev1.ResourceList.
 // If limits are specified on the kind-cluster resource, those values are used,
 // with the defaults (DefaultDockerInDockerCPULimit / DefaultDockerInDockerMemoryLimit)
 // filled in for keys the manifest omits.
-func KindClusterResourceLimits(task v1alpha1.ManifestTask) corev1.ResourceList {
-	return kindClusterResourceLimits(task.Resources)
+func KindClusterResourceLimits(eval v1alpha1.ManifestEval) corev1.ResourceList {
+	return kindClusterResourceLimits(eval.Resources)
 }
 
 // PrebuildKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
@@ -482,10 +482,10 @@ func PrebuildKindClusterResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev
 	return kindClusterResourceLimits(prebuild.Resources)
 }
 
-// TaskSetKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for a taskSet declaring a kind-cluster resource as a corev1.ResourceList.
-func TaskSetKindClusterResourceLimits(taskSet v1alpha1.ManifestTaskSet) corev1.ResourceList {
-	return kindClusterResourceLimits(taskSet.Resources)
+// EvalSetKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
+// for an evalSet declaring a kind-cluster resource as a corev1.ResourceList.
+func EvalSetKindClusterResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.ResourceList {
+	return kindClusterResourceLimits(evalSet.Resources)
 }
 
 func kindClusterResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
@@ -511,50 +511,50 @@ func kindClusterResourceLimits(resources []v1alpha1.ManifestResource) corev1.Res
 	return limits
 }
 
-// ValidateTaskAgent validates the optional agent configuration for a task:
-// - agent is valid only on a task that has a sandbox resource.
+// ValidateEvalAgent validates the optional agent configuration for an eval:
+// - agent is valid only on an eval that has a sandbox resource.
 // - command is required when agent is set.
 // - prepareCommand is optional; when present, argv must be non-empty.
 // - instructionPath is required and must be an absolute path.
-// - agent.timeoutSeconds is optional; when present, must be between MinTaskTimeoutSeconds and MaxTaskTimeoutSeconds.
-func ValidateTaskAgent(task v1alpha1.ManifestTask) error {
-	if task.Agent == nil {
+// - agent.timeoutSeconds is optional; when present, must be between MinEvalTimeoutSeconds and MaxEvalTimeoutSeconds.
+func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
+	if eval.Agent == nil {
 		return nil
 	}
 
-	taskID := task.ID
+	evalID := eval.ID
 
 	hasSandboxResource := false
-	for _, manifestResource := range task.Resources {
+	for _, manifestResource := range eval.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeSandbox {
 			hasSandboxResource = true
 			break
 		}
 	}
 	if !hasSandboxResource {
-		return fmt.Errorf("task %q has invalid agent: agent is only valid on tasks with a sandbox resource", taskID)
+		return fmt.Errorf("eval %q has invalid agent: agent is only valid on evals with a sandbox resource", evalID)
 	}
 
-	if len(task.Command) == 0 {
-		return fmt.Errorf("task %q has invalid command: command is required when agent is set", taskID)
+	if len(eval.Command) == 0 {
+		return fmt.Errorf("eval %q has invalid command: command is required when agent is set", evalID)
 	}
 
-	if task.Agent.PrepareCommand != nil {
-		if len(task.Agent.PrepareCommand) == 0 {
-			return fmt.Errorf("task %q has invalid agent.prepareCommand: must be non-empty argv", taskID)
+	if eval.Agent.PrepareCommand != nil {
+		if len(eval.Agent.PrepareCommand) == 0 {
+			return fmt.Errorf("eval %q has invalid agent.prepareCommand: must be non-empty argv", evalID)
 		}
 	}
 
-	if strings.TrimSpace(task.Agent.InstructionPath) == "" {
-		return fmt.Errorf("task %q has invalid agent.instructionPath: instructionPath is required", taskID)
+	if strings.TrimSpace(eval.Agent.InstructionPath) == "" {
+		return fmt.Errorf("eval %q has invalid agent.instructionPath: instructionPath is required", evalID)
 	}
-	if !path.IsAbs(task.Agent.InstructionPath) {
-		return fmt.Errorf("task %q has invalid agent.instructionPath %q: must be an absolute path", taskID, task.Agent.InstructionPath)
+	if !path.IsAbs(eval.Agent.InstructionPath) {
+		return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must be an absolute path", evalID, eval.Agent.InstructionPath)
 	}
 
-	if task.Agent.TimeoutSeconds != nil {
-		if *task.Agent.TimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *task.Agent.TimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
-			return fmt.Errorf("task %q has invalid agent.timeoutSeconds %d: must be between %d and %d", taskID, *task.Agent.TimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+	if eval.Agent.TimeoutSeconds != nil {
+		if *eval.Agent.TimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *eval.Agent.TimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
+			return fmt.Errorf("eval %q has invalid agent.timeoutSeconds %d: must be between %d and %d", evalID, *eval.Agent.TimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
 		}
 	}
 

@@ -188,12 +188,12 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 		{Type: v1alpha1.ResourceTypeGKECluster},
 	}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{Name: "gcp-gke-suite", Image: "runner:v1", MaxSandboxes: &maxSandboxes, Resources: gcpAndGKEResources},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
-				ID: "task-1", Spec: "eval.py@task1", TaskSet: "gcp-gke-suite",
+				ID: "task-1", Spec: "eval.py@task1", EvalSet: "gcp-gke-suite",
 				Image: "runner:v1", Command: []string{"./run-task.sh", "1"},
 				TimeoutSeconds: &twoHours, Resources: gcpAndGKEResources,
 			},
@@ -327,7 +327,7 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	startTime := time.Date(2026, 12, 5, 11, 0, 0, 0, time.UTC)
 	twoHours := 7200
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID: "task-gcp-gke", Spec: "eval.py@gcp-gke", Image: "runner:v1",
 				Command: []string{"./run.sh"}, TimeoutSeconds: &twoHours,
@@ -461,12 +461,12 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 	twoHours := 7200
 	sandboxOnly := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{Name: "plain-suite", Image: "runner:v1", MaxSandboxes: &maxSandboxes, Resources: sandboxOnly},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "task-standalone", Spec: "eval.py@standalone", Image: "runner:v1", Command: []string{"./run.sh"}, TimeoutSeconds: &twoHours, Resources: sandboxOnly},
-			{ID: "task-pooled", Spec: "eval.py@pooled", TaskSet: "plain-suite", Image: "runner:v1", Command: []string{"./run.sh"}, TimeoutSeconds: &twoHours, Resources: sandboxOnly},
+			{ID: "task-pooled", Spec: "eval.py@pooled", EvalSet: "plain-suite", Image: "runner:v1", Command: []string{"./run.sh"}, TimeoutSeconds: &twoHours, Resources: sandboxOnly},
 		},
 	}
 	modelSecret := &corev1.Secret{
@@ -533,11 +533,11 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		{Type: v1alpha1.ResourceTypeGCPProject},
 	}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{Name: "gcp-idle-suite", Image: "runner:v1", MaxSandboxes: &maxSandboxes, Resources: gcpResources},
 		},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "task-next", Spec: "eval.py@next", TaskSet: "gcp-idle-suite", Image: "runner:v1", Command: []string{"./run.sh"}, Resources: gcpResources},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "task-next", Spec: "eval.py@next", EvalSet: "gcp-idle-suite", Image: "runner:v1", Command: []string{"./run.sh"}, Resources: gcpResources},
 		},
 	}
 

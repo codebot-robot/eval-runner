@@ -661,7 +661,7 @@ func (r *RunReconciler) executionStepTimeout() time.Duration {
 	return DefaultExecutionStepTimeout
 }
 
-func (r *RunReconciler) effectiveTaskCommandTimeoutSeconds(task v1alpha1.ManifestTask, executionDeadline *metav1.Time) int {
+func (r *RunReconciler) effectiveTaskCommandTimeoutSeconds(task v1alpha1.ManifestEval, executionDeadline *metav1.Time) int {
 	stepTimeout := r.executionStepTimeout()
 	if task.TimeoutSeconds != nil {
 		stepTimeout = time.Duration(*task.TimeoutSeconds) * time.Second
@@ -1911,7 +1911,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		RunName:      run.Name,
 		RunNamespace: run.Namespace,
 		Commit:       run.Spec.Repo.Commit,
-		TaskCount:    len(manifest.Tasks),
+		TaskCount:    len(manifest.Evals),
 	}, manifestBytes)
 	sinkCancel()
 	if storeErr != nil {
@@ -1928,22 +1928,22 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	h := sha256.Sum256(manifestBytes)
 	manifestHash := "sha256:" + hex.EncodeToString(h[:])
 
-	taskCount := len(manifest.Tasks)
+	taskCount := len(manifest.Evals)
 	eligibleCount := 0
-	for _, t := range manifest.Tasks {
+	for _, t := range manifest.Evals {
 		if len(t.Resources) == 0 {
 			eligibleCount++
 		}
 	}
 
 	const maxCappedIDs = 50
-	cappedCount := len(manifest.Tasks)
+	cappedCount := len(manifest.Evals)
 	if cappedCount > maxCappedIDs {
 		cappedCount = maxCappedIDs
 	}
 	taskIDs := make([]string, 0, cappedCount)
 	for i := 0; i < cappedCount; i++ {
-		taskIDs = append(taskIDs, manifest.Tasks[i].ID)
+		taskIDs = append(taskIDs, manifest.Evals[i].ID)
 	}
 
 	discoveryStatus := &v1alpha1.RunDiscoveryStatus{
@@ -1965,14 +1965,14 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	r.clearDiscoveryTracker(req.NamespacedName)
 
 	successMsg := ""
-	condMsg := fmt.Sprintf("Discovered %d tasks", len(manifest.Tasks))
+	condMsg := fmt.Sprintf("Discovered %d tasks", len(manifest.Evals))
 	if totalCloneAttempts > 1 {
 		successMsg = fmt.Sprintf("Discovered after %s", formatAttemptCount(totalCloneAttempts))
 		condMsg = fmt.Sprintf("%s after %s", condMsg, formatAttemptCount(totalCloneAttempts))
 	}
 
 	logger.Info("Discovery successful; recording discovery status and cleaning up sandbox",
-		"tasks", len(manifest.Tasks),
+		"tasks", len(manifest.Evals),
 		"cloneAttempts", totalCloneAttempts,
 		"manifestURI", manifestURI,
 	)
@@ -2223,7 +2223,7 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 
 // isSandboxTask returns true if the task declares sandbox and optionally gcp-project,
 // gke-cluster, and/or kind-cluster (and no other resource types).
-func isSandboxTask(task v1alpha1.ManifestTask) bool {
+func isSandboxTask(task v1alpha1.ManifestEval) bool {
 	hasSandbox := false
 	for _, resource := range task.Resources {
 		switch resource.Type {
@@ -2237,7 +2237,7 @@ func isSandboxTask(task v1alpha1.ManifestTask) bool {
 	return hasSandbox
 }
 
-func taskRequiresGCPProject(task v1alpha1.ManifestTask) bool {
+func taskRequiresGCPProject(task v1alpha1.ManifestEval) bool {
 	for _, resource := range task.Resources {
 		if resource.Type == v1alpha1.ResourceTypeGCPProject {
 			return true
@@ -2246,7 +2246,7 @@ func taskRequiresGCPProject(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
-func taskRequiresGKECluster(task v1alpha1.ManifestTask) bool {
+func taskRequiresGKECluster(task v1alpha1.ManifestEval) bool {
 	for _, manifestResource := range task.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeGKECluster {
 			return true
@@ -2255,7 +2255,7 @@ func taskRequiresGKECluster(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
-func taskRequiresKindCluster(task v1alpha1.ManifestTask) bool {
+func taskRequiresKindCluster(task v1alpha1.ManifestEval) bool {
 	for _, manifestResource := range task.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeKindCluster {
 			return true
@@ -2264,7 +2264,7 @@ func taskRequiresKindCluster(task v1alpha1.ManifestTask) bool {
 	return false
 }
 
-func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[string]v1alpha1.ManifestTask) bool {
+func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[string]v1alpha1.ManifestEval) bool {
 	for _, task := range tasks {
 		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
 			return true
@@ -2275,7 +2275,7 @@ func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[strin
 
 func capPendingKindTasks(
 	tasks []v1alpha1.TaskStatus,
-	manifestTasksByID map[string]v1alpha1.ManifestTask,
+	manifestTasksByID map[string]v1alpha1.ManifestEval,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
 	maxKindTasks int,
 ) []v1alpha1.TaskStatus {
@@ -2750,16 +2750,16 @@ func taskGCPProject(run *v1alpha1.Run, taskID string) string {
 }
 
 // validateTaskTimeoutSeconds validates that the task's timeoutSeconds is within the allowed range [1, 7200].
-func validateTaskTimeoutSeconds(task v1alpha1.ManifestTask) error {
+func validateTaskTimeoutSeconds(task v1alpha1.ManifestEval) error {
 	if task.TimeoutSeconds != nil {
-		if *task.TimeoutSeconds < v1alpha1.MinTaskTimeoutSeconds || *task.TimeoutSeconds > v1alpha1.MaxTaskTimeoutSeconds {
-			return fmt.Errorf("invalid timeoutSeconds %d: must be between %d and %d", *task.TimeoutSeconds, v1alpha1.MinTaskTimeoutSeconds, v1alpha1.MaxTaskTimeoutSeconds)
+		if *task.TimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *task.TimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
+			return fmt.Errorf("invalid timeoutSeconds %d: must be between %d and %d", *task.TimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
 		}
 	}
 	return nil
 }
 
-func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.ManifestTask, effRange *v1alpha1.SampleRange, planned int) v1alpha1.TaskStatus {
+func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.ManifestEval, effRange *v1alpha1.SampleRange, planned int) v1alpha1.TaskStatus {
 	cohort := task.Cohort
 	if cohort == "" {
 		cohort = v1alpha1.DefaultCohort
@@ -2768,14 +2768,14 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 		return v1alpha1.TaskStatus{
 			ID:             task.ID,
 			Cohort:         cohort,
-			TaskSet:        task.TaskSet,
+			TaskSet:        task.EvalSet,
 			Phase:          v1alpha1.TaskPhaseFailed,
 			Message:        message,
 			SampleRange:    effRange,
 			SamplesPlanned: planned,
 		}
 	}
-	if err := discovery.ValidateTaskAgent(task); err != nil {
+	if err := discovery.ValidateEvalAgent(task); err != nil {
 		return failTask(err.Error())
 	}
 	if len(task.Resources) > 0 && !isSandboxTask(task) {
@@ -2786,7 +2786,7 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 		if err := validateTaskTimeoutSeconds(task); err != nil {
 			return failTask(err.Error())
 		}
-		if err := discovery.ValidateTaskResources(task); err != nil {
+		if err := discovery.ValidateEvalResources(task); err != nil {
 			return failTask(err.Error())
 		}
 		if taskRequiresGCPProject(task) {
@@ -2800,13 +2800,13 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 			}
 		}
 		taskResources = &v1alpha1.TaskResources{
-			Limits: discovery.TaskResourceLimits(task),
+			Limits: discovery.EvalResourceLimits(task),
 		}
 	}
 	return v1alpha1.TaskStatus{
 		ID:             task.ID,
 		Cohort:         cohort,
-		TaskSet:        task.TaskSet,
+		TaskSet:        task.EvalSet,
 		Phase:          v1alpha1.TaskPhasePending,
 		SampleRange:    effRange,
 		SamplesPlanned: planned,
@@ -2816,9 +2816,9 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 
 func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.TaskStatus {
 	var statuses []v1alpha1.TaskStatus
-	manifestMap := make(map[string]v1alpha1.ManifestTask)
+	manifestMap := make(map[string]v1alpha1.ManifestEval)
 	if manifest != nil {
-		for _, t := range manifest.Tasks {
+		for _, t := range manifest.Evals {
 			manifestMap[t.ID] = t
 		}
 	}
@@ -2842,7 +2842,7 @@ func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSp
 			statuses = append(statuses, r.initializeTaskStatus(ctx, task, effRange, planned))
 		}
 	} else if manifest != nil {
-		for _, task := range manifest.Tasks {
+		for _, task := range manifest.Evals {
 			statuses = append(statuses, r.initializeTaskStatus(ctx, task, effRange, planned))
 		}
 	}
@@ -3627,13 +3627,13 @@ func (r *RunReconciler) executePendingTaskDecisions(
 	return waitingForOldSandbox, outcomes
 }
 
-func findManifestTask(manifest *v1alpha1.Manifest, taskID string) *v1alpha1.ManifestTask {
+func findManifestTask(manifest *v1alpha1.Manifest, taskID string) *v1alpha1.ManifestEval {
 	if manifest == nil {
 		return nil
 	}
-	for i := range manifest.Tasks {
-		if manifest.Tasks[i].ID == taskID {
-			return &manifest.Tasks[i]
+	for i := range manifest.Evals {
+		if manifest.Evals[i].ID == taskID {
+			return &manifest.Evals[i]
 		}
 	}
 	return nil
@@ -3819,7 +3819,7 @@ func (r *RunReconciler) startPendingTask(
 		outcome.sandboxOnly = true
 		outcome.timeoutSeconds = r.effectiveTaskCommandTimeoutSeconds(*manifestTask, run.Status.ExecutionDeadline)
 		outcome.resources = &v1alpha1.TaskResources{
-			Limits: discovery.TaskResourceLimits(*manifestTask),
+			Limits: discovery.EvalResourceLimits(*manifestTask),
 		}
 	}
 	return outcome
@@ -3832,7 +3832,7 @@ func (r *RunReconciler) ensureKindBootstrapConfigMap(ctx context.Context) error 
 func (r *RunReconciler) buildPendingTaskSandbox(
 	run *v1alpha1.Run,
 	task v1alpha1.TaskStatus,
-	manifestTask *v1alpha1.ManifestTask,
+	manifestTask *v1alpha1.ManifestEval,
 	sandboxName string,
 	token string,
 ) *sandboxv1beta1.Sandbox {
@@ -3845,7 +3845,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		taskImage = manifestTask.Image
 		sandboxTask = isSandboxTask(*manifestTask)
 		if sandboxTask {
-			taskLimits = discovery.TaskResourceLimits(*manifestTask)
+			taskLimits = discovery.EvalResourceLimits(*manifestTask)
 			kindCluster = taskRequiresKindCluster(*manifestTask)
 			if kindCluster {
 				kindClusterLimits = discovery.KindClusterResourceLimits(*manifestTask)
@@ -5142,14 +5142,14 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 		}
 	}()
 
-	var targetTask *v1alpha1.ManifestTask
+	var targetTask *v1alpha1.ManifestEval
 	manifest, manifestErr := r.getOrLoadManifest(ctx, run)
 	if manifestErr != nil {
 		logger.Error(manifestErr, "Failed to load manifest for task execution", "task", taskID)
 	} else if manifest != nil {
-		for i := range manifest.Tasks {
-			if manifest.Tasks[i].ID == taskID {
-				targetTask = &manifest.Tasks[i]
+		for i := range manifest.Evals {
+			if manifest.Evals[i].ID == taskID {
+				targetTask = &manifest.Evals[i]
 				if targetTask.Cohort != "" {
 					cohort = targetTask.Cohort
 				}
@@ -5542,7 +5542,7 @@ func (r *RunReconciler) prepareAgentSessionInstruction(
 	run *v1alpha1.Run,
 	taskID string,
 	sandboxClient sandboxclient.Client,
-	targetTask v1alpha1.ManifestTask,
+	targetTask v1alpha1.ManifestEval,
 	cwd string,
 	taskEnv map[string]string,
 	effectiveTimeoutSeconds int,
@@ -5630,7 +5630,7 @@ func (r *RunReconciler) executeSandboxTask(
 	run *v1alpha1.Run,
 	taskID string,
 	sbClient sandboxclient.Client,
-	targetTask v1alpha1.ManifestTask,
+	targetTask v1alpha1.ManifestEval,
 	effRange *v1alpha1.SampleRange,
 	startTime time.Time,
 ) (result taskExecutionResult) {
@@ -5657,7 +5657,7 @@ func (r *RunReconciler) executeSandboxTask(
 			sampleRange: effRange,
 		}
 	}
-	if err := discovery.ValidateTaskResources(targetTask); err != nil {
+	if err := discovery.ValidateEvalResources(targetTask); err != nil {
 		logger.Error(err, "Task invalid resources", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
@@ -5666,7 +5666,7 @@ func (r *RunReconciler) executeSandboxTask(
 			sampleRange: effRange,
 		}
 	}
-	if err := discovery.ValidateTaskAgent(targetTask); err != nil {
+	if err := discovery.ValidateEvalAgent(targetTask); err != nil {
 		logger.Error(err, "Task invalid agent", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
@@ -5676,7 +5676,7 @@ func (r *RunReconciler) executeSandboxTask(
 		}
 	}
 	effectiveResources := &v1alpha1.TaskResources{
-		Limits: discovery.TaskResourceLimits(targetTask),
+		Limits: discovery.EvalResourceLimits(targetTask),
 	}
 
 	// Ensure /workspace/out exists
@@ -5719,7 +5719,7 @@ func (r *RunReconciler) executeSandboxTask(
 	return r.finalizeSandboxTaskResult(ctx, run, taskID, sbClient, effRange, startTime, effectiveTimeoutSeconds, effectiveResources, agentOutcome, tokensAndCost)
 }
 
-func isAgentSandboxTask(task *v1alpha1.ManifestTask) bool {
+func isAgentSandboxTask(task *v1alpha1.ManifestEval) bool {
 	return task != nil && isSandboxTask(*task) && task.Agent != nil
 }
 
@@ -5727,7 +5727,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	task v1alpha1.TaskStatus,
-	targetTask v1alpha1.ManifestTask,
+	targetTask v1alpha1.ManifestEval,
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
 	maxMessageBytes int,
@@ -5779,13 +5779,13 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	if err := validateTaskTimeoutSeconds(targetTask); err != nil {
 		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
 	}
-	if err := discovery.ValidateTaskResources(targetTask); err != nil {
+	if err := discovery.ValidateEvalResources(targetTask); err != nil {
 		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
 	}
-	if err := discovery.ValidateTaskAgent(targetTask); err != nil {
+	if err := discovery.ValidateEvalAgent(targetTask); err != nil {
 		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
 	}
-	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(targetTask)}
+	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(targetTask)}
 
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
@@ -6216,11 +6216,11 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 	return completedResult
 }
 
-func isCommandOnlySandboxTask(task *v1alpha1.ManifestTask) bool {
+func isCommandOnlySandboxTask(task *v1alpha1.ManifestEval) bool {
 	return task != nil && isSandboxTask(*task) && len(task.Command) > 0 && task.Agent == nil
 }
 
-func isInspectEvalTask(task *v1alpha1.ManifestTask) bool {
+func isInspectEvalTask(task *v1alpha1.ManifestEval) bool {
 	return task != nil && !isSandboxTask(*task)
 }
 
@@ -6254,7 +6254,7 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 	return sandboxClient, nil
 }
 
-func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestTask, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
+func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
 	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
@@ -6306,11 +6306,11 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		if err := validateTaskTimeoutSeconds(targetTask); err != nil {
 			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
 		}
-		if err := discovery.ValidateTaskResources(targetTask); err != nil {
+		if err := discovery.ValidateEvalResources(targetTask); err != nil {
 			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
 		}
 	}
-	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(targetTask)}
+	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(targetTask)}
 
 	if task.ExecutionID != "" {
 		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
@@ -6401,7 +6401,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 	}
 }
 
-func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestTask, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
+func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
 	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
@@ -6967,7 +6967,7 @@ func computeTaskAggregateStats(agg *artifacts.TaskAggregates) (*float64, *v1alph
 }
 
 // InspectEvalArgs builds the CLI arguments for inspect eval.
-func InspectEvalArgs(targetTask v1alpha1.ManifestTask, spec v1alpha1.RunSpec) []string {
+func InspectEvalArgs(targetTask v1alpha1.ManifestEval, spec v1alpha1.RunSpec) []string {
 	cmd := []string{"inspect", "eval", targetTask.Spec, "--model", spec.Model, "--log-dir", "/out", "--log-format", "json", "--log-buffer", "1"}
 	if spec.SampleRange != nil {
 		cmd = append(cmd, "--limit", fmt.Sprintf("%d-%d", spec.SampleRange.Start, spec.SampleRange.End))

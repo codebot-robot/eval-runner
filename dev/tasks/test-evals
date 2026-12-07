@@ -44,35 +44,35 @@ repo_root = Path('${REPO_ROOT}')
 data = json.load(sys.stdin)
 print(json.dumps(data, indent=2))
 
-tasks = data.get('tasks', [])
-if not tasks:
-    print('ERROR: No tasks found in manifest', file=sys.stderr)
+evals = data.get('evals', [])
+if not evals:
+    print('ERROR: No evals found in manifest', file=sys.stderr)
     sys.exit(1)
 
-task_ids = set()
-for t in tasks:
-    task_id = t.get('id')
-    if not task_id:
-        print(f'ERROR: Incomplete task entry: {t}', file=sys.stderr)
+eval_ids = set()
+for e in evals:
+    eval_id = e.get('id')
+    if not eval_id:
+        print(f'ERROR: Incomplete eval entry: {e}', file=sys.stderr)
         sys.exit(1)
-    task_ids.add(task_id)
-    if t.get('command'):
+    eval_ids.add(eval_id)
+    if e.get('command'):
         continue
-    workdir = t.get('workdir')
-    spec = t.get('spec')
+    workdir = e.get('workdir')
+    spec = e.get('spec')
     if not workdir or not spec:
-        print(f'ERROR: Incomplete task entry: {t}', file=sys.stderr)
+        print(f'ERROR: Incomplete eval entry: {e}', file=sys.stderr)
         sys.exit(1)
     spec_file = spec.split('@')[0]
-    task_path = repo_root / workdir / spec_file
-    if not task_path.is_file():
-        print(f'ERROR: Task spec file does not exist: {task_path}', file=sys.stderr)
+    eval_path = repo_root / workdir / spec_file
+    if not eval_path.is_file():
+        print(f'ERROR: Eval spec file does not exist: {eval_path}', file=sys.stderr)
         sys.exit(1)
 
 required_ids = {'docs/readme_comprehension', 'docs/readme_comprehension_blind'}
-missing = required_ids - task_ids
+missing = required_ids - eval_ids
 if missing:
-    print(f'ERROR: Missing required task ids in manifest: {missing}', file=sys.stderr)
+    print(f'ERROR: Missing required eval ids in manifest: {missing}', file=sys.stderr)
     sys.exit(1)
 
 print('Manifest validated successfully.')

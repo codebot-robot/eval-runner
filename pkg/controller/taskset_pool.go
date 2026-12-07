@@ -97,8 +97,8 @@ type warmSandbox struct {
 }
 
 type taskSetPlan struct {
-	taskSetsByName        map[string]v1alpha1.ManifestTaskSet
-	manifestTasksByID     map[string]v1alpha1.ManifestTask
+	taskSetsByName        map[string]v1alpha1.ManifestEvalSet
+	manifestTasksByID     map[string]v1alpha1.ManifestEval
 	pooledTaskSetByTaskID map[string]string
 }
 
@@ -119,7 +119,7 @@ type warmSandboxAdvanceItem struct {
 	taskSetName   string
 	pool          *taskSetPool
 	warm          *warmSandbox
-	taskSet       v1alpha1.ManifestTaskSet
+	taskSet       v1alpha1.ManifestEvalSet
 	taskSetExists bool
 	shouldDrain   bool
 }
@@ -145,7 +145,7 @@ type warmSandboxAdvanceOutcome struct {
 type completedWarmTaskTransition struct {
 	pool             *taskSetPool
 	sandbox          *warmSandbox
-	taskSet          v1alpha1.ManifestTaskSet
+	taskSet          v1alpha1.ManifestEvalSet
 	kubernetesObject *sandboxv1beta1.Sandbox
 	pod              *corev1.Pod
 	markUnhealthy    bool
@@ -164,22 +164,22 @@ func clearWorkspaceOutCommand() []string {
 
 func buildTaskSetPlan(manifest *v1alpha1.Manifest) *taskSetPlan {
 	plan := &taskSetPlan{
-		taskSetsByName:        make(map[string]v1alpha1.ManifestTaskSet),
-		manifestTasksByID:     make(map[string]v1alpha1.ManifestTask),
+		taskSetsByName:        make(map[string]v1alpha1.ManifestEvalSet),
+		manifestTasksByID:     make(map[string]v1alpha1.ManifestEval),
 		pooledTaskSetByTaskID: make(map[string]string),
 	}
 	if manifest == nil {
 		return plan
 	}
-	for _, taskSet := range manifest.TaskSets {
+	for _, taskSet := range manifest.EvalSets {
 		plan.taskSetsByName[taskSet.Name] = taskSet
 	}
-	for _, manifestTask := range manifest.Tasks {
+	for _, manifestTask := range manifest.Evals {
 		plan.manifestTasksByID[manifestTask.ID] = manifestTask
-		if manifestTask.TaskSet == "" {
+		if manifestTask.EvalSet == "" {
 			continue
 		}
-		taskSet, exists := plan.taskSetsByName[manifestTask.TaskSet]
+		taskSet, exists := plan.taskSetsByName[manifestTask.EvalSet]
 		if !exists {
 			continue
 		}
@@ -202,7 +202,7 @@ func (plan *taskSetPlan) isPooledTask(taskID string) bool {
 	return pooled
 }
 
-func isTaskEligibleForTaskSetPool(manifestTask v1alpha1.ManifestTask, taskSet v1alpha1.ManifestTaskSet) bool {
+func isTaskEligibleForTaskSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1alpha1.ManifestEvalSet) bool {
 	if strings.TrimSpace(taskSet.Image) == "" {
 		return false
 	}
@@ -223,16 +223,16 @@ func isTaskEligibleForTaskSetPool(manifestTask v1alpha1.ManifestTask, taskSet v1
 	if taskRequiresGKECluster(manifestTask) != taskSetRequiresGKECluster(taskSet) {
 		return false
 	}
-	if !equality.Semantic.DeepEqual(discovery.TaskResourceLimits(manifestTask), discovery.TaskSetResourceLimits(taskSet)) {
+	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestTask), discovery.EvalSetResourceLimits(taskSet)) {
 		return false
 	}
-	if taskKindCluster && !equality.Semantic.DeepEqual(discovery.KindClusterResourceLimits(manifestTask), discovery.TaskSetKindClusterResourceLimits(taskSet)) {
+	if taskKindCluster && !equality.Semantic.DeepEqual(discovery.KindClusterResourceLimits(manifestTask), discovery.EvalSetKindClusterResourceLimits(taskSet)) {
 		return false
 	}
 	return true
 }
 
-func taskSetRequiresKindCluster(taskSet v1alpha1.ManifestTaskSet) bool {
+func taskSetRequiresKindCluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	for _, manifestResource := range taskSet.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeKindCluster {
 			return true
@@ -241,7 +241,7 @@ func taskSetRequiresKindCluster(taskSet v1alpha1.ManifestTaskSet) bool {
 	return false
 }
 
-func taskSetRequiresGCPProject(taskSet v1alpha1.ManifestTaskSet) bool {
+func taskSetRequiresGCPProject(taskSet v1alpha1.ManifestEvalSet) bool {
 	for _, manifestResource := range taskSet.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeGCPProject {
 			return true
@@ -250,7 +250,7 @@ func taskSetRequiresGCPProject(taskSet v1alpha1.ManifestTaskSet) bool {
 	return false
 }
 
-func taskSetRequiresGKECluster(taskSet v1alpha1.ManifestTaskSet) bool {
+func taskSetRequiresGKECluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	for _, manifestResource := range taskSet.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeGKECluster {
 			return true
@@ -285,14 +285,14 @@ func (r *RunReconciler) maxTaskSetSetupFailures() int {
 	return DefaultMaxTaskSetSetupFailures
 }
 
-func (r *RunReconciler) effectiveTaskSetSetupTimeout(taskSet v1alpha1.ManifestTaskSet) time.Duration {
+func (r *RunReconciler) effectiveTaskSetSetupTimeout(taskSet v1alpha1.ManifestEvalSet) time.Duration {
 	if taskSet.SetupTimeoutSeconds != nil && *taskSet.SetupTimeoutSeconds > 0 {
 		return time.Duration(*taskSet.SetupTimeoutSeconds) * time.Second
 	}
 	return r.executionStepTimeout()
 }
 
-func (r *RunReconciler) effectiveTaskSetResetTimeout(taskSet v1alpha1.ManifestTaskSet) time.Duration {
+func (r *RunReconciler) effectiveTaskSetResetTimeout(taskSet v1alpha1.ManifestEvalSet) time.Duration {
 	if taskSet.ResetTimeoutSeconds != nil && *taskSet.ResetTimeoutSeconds > 0 {
 		return time.Duration(*taskSet.ResetTimeoutSeconds) * time.Second
 	}
@@ -711,7 +711,7 @@ func (r *RunReconciler) cleanupTaskSetAuthToken(
 func (r *RunReconciler) buildTaskSetSandbox(
 	run *v1alpha1.Run,
 	plan *taskSetPlan,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	sandboxID string,
 	sandboxName string,
 	authToken string,
@@ -720,7 +720,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	var kindClusterLimits corev1.ResourceList
 	requiresKindCluster := taskSetRequiresKindCluster(taskSet)
 	if requiresKindCluster {
-		kindClusterLimits = discovery.TaskSetKindClusterResourceLimits(taskSet)
+		kindClusterLimits = discovery.EvalSetKindClusterResourceLimits(taskSet)
 	}
 
 	r.cfgMu.RLock()
@@ -746,7 +746,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		KindCluster:            requiresKindCluster,
 		KindClusterLimits:      kindClusterLimits,
 		GKECluster:             gkeCluster,
-		Limits:                 discovery.TaskSetResourceLimits(taskSet),
+		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          imageRegistry,
 	})
@@ -855,7 +855,7 @@ func (r *RunReconciler) teardownWarmSandbox(
 func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	warm *warmSandbox,
 	pod *corev1.Pod,
 ) (bool, error) {
@@ -1509,7 +1509,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 	gracePeriod time.Duration,
@@ -1622,7 +1622,7 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 ) warmSandboxAdvanceOutcome {
@@ -1718,7 +1718,7 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	plan *taskSetPlan,
 	tasksByID map[string]v1alpha1.TaskStatus,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
@@ -1812,12 +1812,12 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	if effectiveTimeoutSeconds <= 0 {
 		effectiveTimeoutSeconds = r.effectiveTaskCommandTimeoutSeconds(manifestTask, run.Status.ExecutionDeadline)
 	}
-	effectiveResources := &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(manifestTask)}
+	effectiveResources := &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(manifestTask)}
 
 	recordTaskResult := func(taskResult taskExecutionResult, markUnhealthy bool) warmSandboxAdvanceOutcome {
 		taskResult.taskID = task.ID
 		taskResult.cohort = cohort
-		taskResult.taskSet = manifestTask.TaskSet
+		taskResult.taskSet = manifestTask.EvalSet
 		if taskResult.timeoutSeconds == 0 {
 			taskResult.timeoutSeconds = effectiveTimeoutSeconds
 		}
@@ -1952,7 +1952,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	kubernetesSandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
 ) warmSandboxAdvanceOutcome {
@@ -2017,7 +2017,7 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 	run *v1alpha1.Run,
 	pool *taskSetPool,
 	warm *warmSandbox,
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
 ) warmSandboxAdvanceOutcome {
@@ -2249,7 +2249,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 		kubernetesSandbox *sandboxv1beta1.Sandbox
 		pod               *corev1.Pod
 		selectedTask      v1alpha1.TaskStatus
-		manifestTask      v1alpha1.ManifestTask
+		manifestTask      v1alpha1.ManifestEval
 	}
 
 	type leaseDispatchOutcome struct {
@@ -2313,7 +2313,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 
 			// Skip any tasks that fail local manifest validation before leasing.
 			var selectedTask *v1alpha1.TaskStatus
-			var selectedManifestTask v1alpha1.ManifestTask
+			var selectedManifestTask v1alpha1.ManifestEval
 			for taskIndex < len(pendingTasks) {
 				pendingTask := pendingTasks[taskIndex]
 				taskIndex++
@@ -2332,7 +2332,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 					}
 					continue
 				}
-				if err := discovery.ValidateTaskResources(manifestTask); err != nil {
+				if err := discovery.ValidateEvalResources(manifestTask); err != nil {
 					claimedTasks[pendingTask.ID] = struct{}{}
 					startUpdates[pendingTask.ID] = taskSetTaskStartUpdate{
 						failureMessage: truncateMessage(err.Error(), maxMessageBytes),
@@ -2440,7 +2440,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				}
 
 				effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(item.manifestTask, run.Status.ExecutionDeadline)
-				effectiveResources := &v1alpha1.TaskResources{Limits: discovery.TaskResourceLimits(item.manifestTask)}
+				effectiveResources := &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(item.manifestTask)}
 				stepStartedAt := metav1.NewTime(r.now())
 				item.warm.state = v1alpha1.TaskSetSandboxStateBusy
 				item.warm.currentTaskID = item.selectedTask.ID
@@ -2526,7 +2526,7 @@ type slotAllocationPlan struct {
 }
 
 func desiredAdditionalTaskSetSandboxes(
-	taskSet v1alpha1.ManifestTaskSet,
+	taskSet v1alpha1.ManifestEvalSet,
 	pool *taskSetPool,
 	pendingCount int,
 	maxSetupFailures int,
@@ -2749,7 +2749,7 @@ func (r *RunReconciler) planSlotAllocations(
 
 type pendingTaskSetSandboxBoot struct {
 	taskSetName       string
-	taskSet           v1alpha1.ManifestTaskSet
+	taskSet           v1alpha1.ManifestEvalSet
 	pool              *taskSetPool
 	sandboxID         string
 	sandboxName       string

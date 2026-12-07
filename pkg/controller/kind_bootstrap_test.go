@@ -65,7 +65,7 @@ func TestKindBootstrapConfigMapReconciliation_TaskSandbox(t *testing.T) {
 			}
 
 			manifest := &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "kind-task",
 						Image:     "kube-agents-eval:v1",
@@ -196,7 +196,7 @@ func TestKindBootstrapConfigMapReconciliation_PrebuildSandbox(t *testing.T) {
 						Resources: resources,
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:       "task-1",
 						Image:    "kube-agents-eval:v1",

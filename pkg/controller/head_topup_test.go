@@ -762,17 +762,17 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
 	manifestData, err := json.Marshal(v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name: "set-a",
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "a-failing", Spec: "a.py@failing"},
 					{ID: "a-green", Spec: "a.py@green"},
 				},
 			},
 			{
 				Name: "set-b",
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "b-low-signal", Spec: "b.py@low"},
 				},
 			},

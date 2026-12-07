@@ -133,8 +133,8 @@ spec:
 			if err := json.Unmarshal([]byte(manifestContent), &storedManifest); err != nil {
 				t.Fatalf("Failed to parse stored manifest JSON from kind node: %v", err)
 			}
-			if len(storedManifest.Tasks) != 5 {
-				t.Errorf("Expected 5 tasks in stored manifest, got %d", len(storedManifest.Tasks))
+			if len(storedManifest.Evals) != 5 {
+				t.Errorf("Expected 5 evals in stored manifest, got %d", len(storedManifest.Evals))
 			}
 
 			// Assert sandbox was deleted from eval-runner-sandbox
