@@ -22,7 +22,7 @@ An agent is a distribution, not a function: evaluating an agent on the same prom
 
 The statistical core is implemented as a pure Go package in `pkg/stats` with no cluster or third-party dependencies.
 
-In the `eval-runner` controller, each completed task on a `Run` reports its point estimate in `status.tasks[].successRate` and its 95% confidence interval in `status.tasks[].successRateCI: {lower, upper, confidence: 0.95, method: "wilson"|"t"}` (see [API Reference: Run](api.md)). Aggregate run counts, total samples, and the range of task success rates are recorded in `status.summary`.
+In the `eval-runner` controller, each completed eval on a `Run` reports its point estimate in `status.evals[].successRate` and its 95% confidence interval in `status.evals[].successRateCI: {lower, upper, confidence: 0.95, method: "wilson"|"t"}` (see [API Reference: Run](api.md)). Aggregate run counts, total samples, and the range of eval success rates are recorded in `status.summary`.
 
 ---
 
@@ -77,13 +77,13 @@ Unlike pull-request comparisons where samples are paired on identical sample IDs
   $$L = d - \sqrt{(p_1 - l_1)^2 + (u_2 - p_2)^2}$$
   $$U = d + \sqrt{(u_1 - p_1)^2 + (p_2 - l_2)^2}$$
   The resulting interval $[L, U]$ is clamped to $[-1.0, 1.0]$. For example, comparing $56/70$ ($0.80$) against $48/80$ ($0.60$) yields $\Delta = +0.20$ with a 95% CI of $[+0.052, +0.334]$.
-- **Welch's t-Interval (`Method: "welch"`)**: When either evaluation uses continuous partial-credit scoring (`Method: "t"`), the difference interval is computed via Welch's two-sample t-interval using sample means, sample standard deviations ($s_1, s_2$, recorded in `stats.Estimate.SD` and `status.tasks[].successRateSD`), and sample sizes ($n_1, n_2$):
+- **Welch's t-Interval (`Method: "welch"`)**: When either evaluation uses continuous partial-credit scoring (`Method: "t"`), the difference interval is computed via Welch's two-sample t-interval using sample means, sample standard deviations ($s_1, s_2$, recorded in `stats.Estimate.SD` and `status.evals[].successRateSD`), and sample sizes ($n_1, n_2$):
   $$se = \sqrt{\frac{s_1^2}{n_1} + \frac{s_2^2}{n_2}}$$
   Degrees of freedom are computed using the Welch–Satterthwaite equation:
   $$df = \frac{\left(\frac{s_1^2}{n_1} + \frac{s_2^2}{n_2}\right)^2}{\frac{(s_1^2 / n_1)^2}{n_1 - 1} + \frac{(s_2^2 / n_2)^2}{n_2 - 1}}$$
   $$\text{Margin} = t^*_{df} \cdot se, \quad \text{CI} = \left[\max\left(-1, d - \text{Margin}\right), \; \min\left(1, d + \text{Margin}\right)\right]$$
   If either sample has $n \le 1$ (sample variance undefined), the function returns the full support interval $[-1.0, 1.0]$.
-  When an estimate lacks a recorded sample standard deviation (e.g. mixed Wilson/t comparisons or legacy task statuses evaluated before `successRateSD` was recorded), the standard deviation is conservatively estimated from Bernoulli variance with Bessel's correction: $s = \sqrt{\frac{p(1-p)n}{n-1}}$. For legacy statuses with mean 0.0 or 1.0, this yields $s = 0$ matching the existing zero-width interval behavior when $\text{se} = 0$.
+  When an estimate lacks a recorded sample standard deviation (e.g. mixed Wilson/t comparisons or legacy eval statuses evaluated before `successRateSD` was recorded), the standard deviation is conservatively estimated from Bernoulli variance with Bessel's correction: $s = \sqrt{\frac{p(1-p)n}{n-1}}$. For legacy statuses with mean 0.0 or 1.0, this yields $s = 0$ matching the existing zero-width interval behavior when $\text{se} = 0$.
 
 #### Significance and Visualisation
 - **Significance Chips**:
@@ -91,21 +91,21 @@ Unlike pull-request comparisons where samples are paired on identical sample IDs
   - `bad` (red): Upper bound $< 0$ (the 95% CI excludes zero on the negative side, indicating a statistically significant regression).
   - `neutral` (gray): The 95% CI spans zero (the move is consistent with sampling noise).
 - **SVG Colouring**: In the series graph, polyline segments between consecutive commits are colored green (`var(--good)`) or red (`var(--bad)`) when the 95% CI excludes zero, and purple (`var(--indigo)`) when neutral. Missing evaluation points (gaps) break the polyline and skip the delta.
-- **Index Row**: The `/series` index table displays the "Last Move" between the last two completed evaluation points of the alphabetically-first task in the repository series, with a tooltip indicating the selected task and estimation method.
+- **Index Row**: The `/series` index table displays the "Last Move" between the last two completed evaluation points of the alphabetically-first eval in the repository series, with a tooltip indicating the selected eval and estimation method.
 
-### 1.4 Cohort Multi-Task Pooling: Pooled Wilson Score Interval
+### 1.4 Cohort Multi-Eval Pooling: Pooled Wilson Score Interval
 
-On the series cohorts view (`/series/{repohash}/{branch}?view=cohorts`), eval-runner tracks mean score per cohort over main-branch commits to separate suite expansion from regressions. Because each cohort (and the combined suite `all`) comprises multiple evaluation tasks, scores must be aggregated across tasks for each commit.
+On the series cohorts view (`/series/{repohash}/{branch}?view=cohorts`), eval-runner tracks mean score per cohort over main-branch commits to separate suite expansion from regressions. Because each cohort (and the combined suite `all`) comprises multiple evals, scores must be aggregated across evals for each commit.
 
 #### Statistical Choice: Pooled Wilson over Summed Counts
 
-`stats.PooledWilson(tasks []TaskCounts, confidence float64) Estimate` sums successes and sample counts across all tasks in the cohort:
+`stats.PooledWilson(evals []EvalCounts, confidence float64) Estimate` sums successes and sample counts across all evals in the cohort:
 $$S = \sum_{k=1}^K s_k, \quad N = \sum_{k=1}^K n_k, \quad p = \frac{S}{N}$$
 and computes the Wilson score interval over $(S, N)$.
 
-- **Rationale**: Within an evaluation suite or cohort, tasks share a common Bernoulli outcome model per sample trial. Summing successes and samples across cohort tasks treats each sample evaluation as an exchangeable Bernoulli trial within that cohort. This naturally weights tasks proportionally to their evaluated sample count and avoids distortion from high-variance small-sample tasks.
+- **Rationale**: Within an evaluation suite or cohort, evals share a common Bernoulli outcome model per sample trial. Summing successes and samples across cohort evals treats each sample evaluation as an exchangeable Bernoulli trial within that cohort. This naturally weights evals proportionally to their evaluated sample count and avoids distortion from high-variance small-sample evals.
 - **Boundary Preservation**: The Wilson score interval inverts the binomial score test on the pooled proportion. It naturally respects the $[0, 1]$ parameter boundary and maintains nominal 95% coverage even when cohort success rates approach 0.0 or 1.0.
-- **Method Identifier**: `Method: "pooled-wilson"` with tooltip *"Pooled Wilson score interval over summed successes and samples across cohort tasks"*.
+- **Method Identifier**: `Method: "pooled-wilson"` with tooltip *"Pooled Wilson score interval over summed successes and samples across cohort evals"*.
 
 ---
 
@@ -128,7 +128,7 @@ Samples with missing pairs (e.g. candidate evaluated on an ID not in baseline, o
 
 ### 2.3 Stable Sample IDs vs Positional Fallback
 
-Pairing keys strictly on sample IDs (such as Inspect's `sample.id`). Evaluation tasks must provide explicit, stable sample IDs (e.g. `FieldSpec(id="id", ...)`) rather than relying on framework positional indices (`1, 2, ...`). Positional IDs are a fallback, not a design: if a pull request inserts, deletes, or reorders a benchmark question, every sample after that point silently shifts ID and pairs against an entirely different question on the baseline side. This produces an artificially confident but invalid paired estimate instead of dropping mismatched samples.
+Pairing keys strictly on sample IDs (such as Inspect's `sample.id`). Evals must provide explicit, stable sample IDs (e.g. `FieldSpec(id="id", ...)`) rather than relying on framework positional indices (`1, 2, ...`). Positional IDs are a fallback, not a design: if a pull request inserts, deletes, or reorders a benchmark question, every sample after that point silently shifts ID and pairs against an entirely different question on the baseline side. This produces an artificially confident but invalid paired estimate instead of dropping mismatched samples.
 
 With explicit sample IDs, altered, added, or deleted questions are correctly identified as unmatched and accounted for in `DroppedCandidate` / `DroppedBaseline`. Meanwhile, benchmark datasets should keep row order stable (see §2.6) because sampling windows and batching remain positional; explicit IDs ensure statistical pairing survives dataset modifications across commits.
 
@@ -161,13 +161,13 @@ Ties are split evenly ($0.5 \cdot P(\Delta = 0)$). When paired differences are i
 ### 2.6 Dataset Stability and Sample Windows
 
 To support adaptive sampling and batch extension via sample windows (`spec.sampleRange {start, end}`), eval datasets **must maintain a stable, deterministic sample ordering**:
-- Tasks must **not** randomly shuffle their dataset, or must shuffle with a fixed, deterministic seed.
+- Evals must **not** randomly shuffle their dataset, or must shuffle with a fixed, deterministic seed.
 - When datasets maintain stable order, evaluating window `sampleRange: {start: 1, end: 10}` and subsequent window `sampleRange: {start: 11, end: 20}` guarantees non-overlapping sample IDs across batches. Furthermore, evaluating identical windows on candidate and baseline ensures identical sample IDs are paired.
-- If a task randomly shuffled its dataset without a fixed seed, sample positions in windows would map to arbitrary, unpredictable sample IDs across candidate and baseline runs, destroying pairing efficiency and causing samples to be dropped (`DroppedCandidate` / `DroppedBaseline`).
+- If an eval randomly shuffled its dataset without a fixed seed, sample positions in windows would map to arbitrary, unpredictable sample IDs across candidate and baseline runs, destroying pairing efficiency and causing samples to be dropped (`DroppedCandidate` / `DroppedBaseline`).
 
 ---
 
-## 3. Stopping Rule and Task Labels
+## 3. Stopping Rule and Eval Labels
 
 `Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent, budget float64) Decision` implements the stopping rule from §4.2:
 
@@ -197,13 +197,13 @@ improved    regressed             (stop)                   (stop)
    - **CI entirely within equivalence margin** $[-\text{margin}, +\text{margin}]$ (default $\pm 0.05$):
      - $-\text{margin} \le \text{CI}_{\text{lower}} \le \text{CI}_{\text{upper}} \le +\text{margin} \implies \mathbf{unchanged}$ (stop)
 2. **Sample cap or budget reached**:
-   - $\text{samplesRun} \ge \text{sampleCap}$ or $\text{spent} \ge \text{budget} \implies \mathbf{inconclusive}$ (stop). When the budget is reached, undecided tasks terminate as `inconclusive` with reason `budget ($B) reached (spent $S)`.
+   - $\text{samplesRun} \ge \text{sampleCap}$ or $\text{spent} \ge \text{budget} \implies \mathbf{inconclusive}$ (stop). When the budget is reached, undecided evals terminate as `inconclusive` with reason `budget ($B) reached (spent $S)`.
 3. **Otherwise (or if $n < 8$)**:
    - $\mathbf{continue}$ sampling. Returns suggested `NextBatchSize` (e.g. 8, 16, 24, 32) and `EstimatedSamples` to reach resolution.
 
 ### 3.1 Comparison-Wide Dollar Budget (`spec.budgetUSD`)
 
-In addition to sample caps (`sampling.maxSamplesPerTask`), a Comparison can declare a comparison-wide dollar cap `spec.budgetUSD` (defaulted by the webhook via ConfigMap key `defaultBudgetUSD`; `0` = unset / unlimited). The budget stopping rule operationalizes "bound the CI, not the budget":
+In addition to sample caps (`sampling.maxSamplesPerEval`), a Comparison can declare a comparison-wide dollar cap `spec.budgetUSD` (defaulted by the webhook via ConfigMap key `defaultBudgetUSD`; `0` = unset / unlimited). The budget stopping rule operationalizes "bound the CI, not the budget":
 
 1. **Enforcement and Price Prerequisite**:
    - Total evaluation cost (`spentSoFar`) is accumulated across candidate and baseline batches using known model token prices (`InputPer1M`, `OutputPer1M`).
@@ -215,7 +215,7 @@ In addition to sample caps (`sampling.maxSamplesPerTask`), a Comparison can decl
      $$\text{fit} = \left\lfloor \frac{\text{budget} - \text{spent}}{\text{avgCostPerSample} \times 2} \right\rfloor$$
    - If $\text{fit} \ge 1$, the batch window shrinks to fit ($\text{batchSize} = \text{fit}$); if $\text{fit} < 1$, sampling stops early as `inconclusive` with reason `budget ($B) reached (spent $S)`.
 3. **Exemption for Reviewer Extra Samples**:
-   - Explicit reviewer requests via review comments (`/eval more <n>`, incrementing `spec.extraSamples`) stay exempt from `spec.budgetUSD`, matching how `extraSamples` bypasses `maxSamplesPerTask` (ADR-026 §6).
+   - Explicit reviewer requests via review comments (`/eval more <n>`, incrementing `spec.extraSamples`) stay exempt from `spec.budgetUSD`, matching how `extraSamples` bypasses `maxSamplesPerEval` (ADR-026 §6).
 4. **Surfaces**:
    - **PR Comment Footer**: Displays `· budget $S / $B`.
    - **Action Hint**: Alerts reviewers when budget is reached: `- budget reached; comment /eval more <n> to exceed it`.
@@ -236,11 +236,11 @@ This powers the UI action: `▶ run 32 more samples (~$1.40)`.
 
 | Verdict | Condition | Meaning |
 |---|---|---|
-| `RUNNING` | Any task is running/queued/continue | Sampling in progress. Transient headline while tasks run. |
-| `REGRESSED` | At least one task regressed (and none running) | Run failed: PR degraded agent behavior. |
-| `INCONCLUSIVE` | No regressions, but at least one task is inconclusive | Uncertainty remains; more samples recommended. |
-| `IMPROVED` | At least one task improved, all others unchanged | Net behavioral improvement. |
-| `UNCHANGED` | All tasks unchanged | Equivalent performance. |
+| `RUNNING` | Any eval is running/queued/continue | Sampling in progress. Transient headline while evals run. |
+| `REGRESSED` | At least one eval regressed (and none running) | Run failed: PR degraded agent behavior. |
+| `INCONCLUSIVE` | No regressions, but at least one eval is inconclusive | Uncertainty remains; more samples recommended. |
+| `IMPROVED` | At least one eval improved, all others unchanged | Net behavioral improvement. |
+| `UNCHANGED` | All evals unchanged | Equivalent performance. |
 
 ### 4.2 Architectural Choices for [Open] Concept Items
 
@@ -251,7 +251,7 @@ This powers the UI action: `▶ run 32 more samples (~$1.40)`.
    - *Choice*: **Bayesian Bootstrap** (Dirichlet resampling).
    - *Reason*: Works uniformly across binary scores and continuous partial-credit scores without discretization.
 3. **RUNNING vs REGRESSED Precedence**:
-   - *Choice*: `RUNNING` ranks first in precedence. While any task is running, queued, or continuing, the run-level headline is `RUNNING`, with individual task status (including an early `regressed`) visible in the per-task table.
+   - *Choice*: `RUNNING` ranks first in precedence. While any eval is running, queued, or continuing, the run-level headline is `RUNNING`, with individual eval status (including an early `regressed`) visible in the per-eval table.
    - *Reason*: Avoids flipping the run headline back and forth while batches are actively in flight.
 4. **Precedence for Mixed `improved` + `inconclusive`**:
    - *Choice*: Overall verdict is $\mathbf{INCONCLUSIVE}$.
@@ -261,16 +261,16 @@ This powers the UI action: `▶ run 32 more samples (~$1.40)`.
 6. **Run-Level Headline P(improvement) Aggregation & Label Floors**:
    - *Choice*:
      $$P(\text{run improvement}) = \min\left(\max_{k} P(\text{imp}_k), \; \min_{k} P(\text{not\_reg}_k)\right)$$
-   - *Per-task $P(\text{not\_reg})$ definition and label floors*:
-     - For tasks labelled `improved`: floor of $0.999$.
-     - For tasks labelled `unchanged`: floor of $0.975$ (reflecting statistical equivalence within the margin).
-     - For all other tasks (`regressed`, `inconclusive`, `running`): $P(\text{not\_reg}) = P(\text{imp})$.
+   - *Per-eval $P(\text{not\_reg})$ definition and label floors*:
+     - For evals labelled `improved`: floor of $0.999$.
+     - For evals labelled `unchanged`: floor of $0.975$ (reflecting statistical equivalence within the margin).
+     - For all other evals (`regressed`, `inconclusive`, `running`): $P(\text{not\_reg}) = P(\text{imp})$.
    - *Headline value rules*:
      - If the aggregate verdict is `REGRESSED`, $P(\text{run improvement}) = \min_k P(\text{not\_reg}_k)$.
      - If `UNCHANGED`, headline $P(\text{run improvement}) = 0.50$.
-     - If `INCONCLUSIVE` with only `unchanged` and `inconclusive` tasks (no `improved` and no `regressed` tasks), headline $P(\text{run improvement})$ is the arithmetic mean across tasks capped by the minimum non-regression probability:
+     - If `INCONCLUSIVE` with only `unchanged` and `inconclusive` evals (no `improved` and no `regressed` evals), headline $P(\text{run improvement})$ is the arithmetic mean across evals capped by the minimum non-regression probability:
        $$P(\text{run improvement}) = \min\left( \frac{1}{K} \sum_{k=1}^K P(\text{imp}_k), \; \min_{k} P(\text{not\_reg}_k) \right)$$
-       This reports a headline $P$ near $0.50$ for neutral comparisons without the bias of taking the maximum over tasks, while capping by $\min_k P(\text{not\_reg}_k)$ ensures an isolated risky task cannot be diluted by many unchanged ones (for example, $\{0.50, 0.50, 0.50, 0.05\} \to 0.05$ instead of $0.39$). At small $n$, the categorical label and verdict are authoritative and $P$ is a summary.
+       This reports a headline $P$ near $0.50$ for neutral comparisons without the bias of taking the maximum over evals, while capping by $\min_k P(\text{not\_reg}_k)$ ensures an isolated risky eval cannot be diluted by many unchanged ones (for example, $\{0.50, 0.50, 0.50, 0.05\} \to 0.05$ instead of $0.39$). At small $n$, the categorical label and verdict are authoritative and $P$ is a summary.
      - Otherwise (`IMPROVED`, or mixed `IMPROVED` + `INCONCLUSIVE`):
        $$P(\text{run improvement}) = \min\left(\max_{k} P(\text{imp}_k), \; \min_{k} P(\text{not\_reg}_k)\right)$$
 
@@ -280,9 +280,9 @@ This powers the UI action: `▶ run 32 more samples (~$1.40)`.
 
 This worked example traces the numbers from `docs/concept/functionality.md` and the UI mockups in `docs/concept/ui/budget.html` and `docs/concept/ui/pr_comment.html`.
 
-### 5.1 Per-Task Results
+### 5.1 Per-Eval Results
 
-| Task | Base | PR | Paired $\Delta$ (95% CI) | Decision Label | $n$ | Wins/Losses/Ties | $P(\text{improvement})$ |
+| Eval | Base | PR | Paired $\Delta$ (95% CI) | Decision Label | $n$ | Wins/Losses/Ties | $P(\text{improvement})$ |
 |---|---|---|---|---|---|---|---|
 | `triage/runbook_lookup` | 0.61 | 0.84 | $+0.23 \; [+0.11, +0.35]$ | `improved` | 48 | 15/4/29 | 0.99 |
 | `triage/escalation_policy` | 0.88 | 0.90 | $+0.02 \; [-0.05, +0.09]$ | `unchanged` | 32 | 2/1/29 | 0.55 |
@@ -301,7 +301,7 @@ As paired samples accumulate, the confidence interval narrows systematically:
 
 ### 5.3 Run-Level Headline
 
-- All tasks evaluated conclusively (or with summary quality resolved as unchanged):
+- All evals evaluated conclusively (or with summary quality resolved as unchanged):
   - $\max_k P(\text{imp}_k) = 0.99$ (`triage/runbook_lookup`)
   - $P(\text{not\_reg})$ for `triage/escalation_policy` (unchanged) has floor $0.975$ (yielding $0.9750$, displayed rounded as $0.98$ in UI)
   - Headline $P(\text{improvement}) = \min(0.99, 0.975) = \mathbf{0.975}$ ($\approx 0.98$)
@@ -323,7 +323,7 @@ go run ./cmd/evalstats path/to/scores.jsonl
 # Read from stdin
 cat scores.jsonl | go run ./cmd/evalstats
 
-# Treat static file as a complete run (-final marks unresolved tasks as inconclusive rather than continue)
+# Treat static file as a complete run (-final marks unresolved evals as inconclusive rather than continue)
 go run ./cmd/evalstats -final path/to/scores.jsonl
 
 # JSON output mode with custom margin
@@ -347,18 +347,18 @@ go run ./cmd/evalstats -from-comparison pr-418-eval -json
 
 ### Input Format (JSONL)
 
-Each line is a JSON object with `{task, sample_id, base_score, pr_score}`:
+Each line is a JSON object with `{eval, sample_id, base_score, pr_score}`:
 
 ```json
-{"task": "triage/runbook_lookup", "sample_id": "incident-101", "base_score": 0.0, "pr_score": 1.0}
-{"task": "triage/runbook_lookup", "sample_id": "incident-102", "base_score": 1.0, "pr_score": 1.0}
-{"task": "triage/escalation_policy", "sample_id": "policy-001", "base_score": 1.0, "pr_score": 1.0}
+{"eval": "triage/runbook_lookup", "sample_id": "incident-101", "base_score": 0.0, "pr_score": 1.0}
+{"eval": "triage/runbook_lookup", "sample_id": "incident-102", "base_score": 1.0, "pr_score": 1.0}
+{"eval": "triage/escalation_policy", "sample_id": "policy-001", "base_score": 1.0, "pr_score": 1.0}
 ```
 
 ### Output Example (JSONL Mode)
 
 ```
-TASK                       BASE   THIS PR   Δ (95% CI)             LABEL        N    DROPPED
+EVAL                       BASE   THIS PR   Δ (95% CI)             LABEL        N    DROPPED
 triage/escalation_policy   0.88   0.90      +0.02 [-0.05, +0.09]   unchanged    32   0/0
 triage/runbook_lookup      0.61   0.84      +0.23 [+0.11, +0.35]   improved     48   0/0
 
@@ -369,11 +369,11 @@ Summary: IMPROVED: 1 task(s) improved, 1 unchanged
 ### Output Example (`-from-run` Mode)
 
 ```
-TASK                             RATE (95% CI)        N    METHOD
+EVAL                             RATE (95% CI)        N    METHOD
 docs/readme_comprehension        1.00 [0.84, 1.00]    20   wilson
 docs/readme_comprehension_blind  0.15 [0.05, 0.36]    20   wilson
 
-Tasks: 2 completed, 0 failed (2 total) · Total samples: 40
+Evals: 2 completed, 0 failed (2 total) · Total samples: 40
 Mean success rate: 0.58 (range 0.15-1.00)
 ```
 
@@ -404,7 +404,7 @@ Summary: UNCHANGED: all 2 task(s) statistically equivalent within margin ±0.05
 
 ### Real Example: Same-Commit Comparison on GKE (`docs-eval-same-commit`)
 
-On a live cluster, Comparison `docs-eval-same-commit` in namespace `eval-runner` evaluated two runs of the same commit `05ce4d8` (baseline `docs-eval-base-05ce4d8`, candidate `docs-eval-cand-05ce4d8`, 20 pairs per task):
+On a live cluster, Comparison `docs-eval-same-commit` in namespace `eval-runner` evaluated two runs of the same commit `05ce4d8` (baseline `docs-eval-base-05ce4d8`, candidate `docs-eval-cand-05ce4d8`, 20 pairs per eval):
 
 ```text
 eval                              base   this PR   Δ (95% CI)             label          runs   wins/losses/ties
@@ -418,14 +418,14 @@ Summary: INCONCLUSIVE: 0 task(s) improved, 1 task(s) unchanged, 1 task(s) inconc
 In this real run:
 1. `docs/readme_comprehension` had 20 identical pairs (all ties, `0/0/20`), reporting $P = 0.50$ matching the `unchanged` label.
 2. `docs/readme_comprehension_blind` had 19 ties and 1 loss (`0/1/19`). With the Bayesian bootstrap regularised by a uniform prior ($+1, -1$ pseudo-observations), $P(\text{improvement}) = 0.26$ (near the theoretical Beta posterior $P(\text{Beta}(1, 2) > 0.5) = 0.25$ for 0 wins and 1 loss).
-3. Because the run contains only `{unchanged, inconclusive}` tasks, `AggregateVerdict` caps the arithmetic mean by $\min_k P(\text{not\_reg}_k)$: $\min(0.38, 0.26) = 0.26$. With $P(\text{not\_reg}) = P(\text{imp})$ for inconclusive tasks (no floor), capping prevents the regression risk of the weak task from being diluted by unchanged tasks. At small $n$, the categorical label and verdict are authoritative and $P$ is a summary.
+3. Because the run contains only `{unchanged, inconclusive}` evals, `AggregateVerdict` caps the arithmetic mean by $\min_k P(\text{not\_reg}_k)$: $\min(0.38, 0.26) = 0.26$. With $P(\text{not\_reg}) = P(\text{imp})$ for inconclusive evals (no floor), capping prevents the regression risk of the weak eval from being diluted by unchanged evals. At small $n$, the categorical label and verdict are authoritative and $P$ is a summary.
 4. Surfacing `wins/losses/ties` (`0/1/19`) immediately explains to readers why the confidence interval $[-0.15, +0.00]$ is wide: 19 out of 20 evaluations were ties, so uncertainty stems from the high proportion of tied samples rather than extreme variance.
 
 ---
 
 ## 5. Adaptive Paired Batch Loop and Stopping Rule
 
-Concept §4.2 and §4.5 dictate that evaluations should **bound the confidence interval, not the budget**. Rather than evaluating an arbitrary static number of samples up front, the `Comparison` controller extends evaluation in paired batches until each task is either statistically decided or capped.
+Concept §4.2 and §4.5 dictate that evaluations should **bound the confidence interval, not the budget**. Rather than evaluating an arbitrary static number of samples up front, the `Comparison` controller extends evaluation in paired batches until each eval is either statistically decided or capped.
 
 ### 5.1 Configuration (`spec.sampling`)
 
@@ -439,7 +439,7 @@ spec:
     run: cand-run
   sampling:
     batchSize: 8          # Number of samples evaluated per subsequent batch (default: 8)
-    maxSamplesPerTask: 64 # Maximum total samples evaluated per task across all batches (default: 64)
+    maxSamplesPerEval: 64 # Maximum total samples evaluated per eval across all batches (default: 64)
   equivalenceMargin: 0.05
 ```
 
@@ -448,25 +448,25 @@ When `sampling` is omitted, the controller retains single-comparison behavior ov
 ### 5.2 Multi-Batch Lifecycle
 
 1. **Batch 1 (Initial Window)**: The referenced `candidate.run` and `baseline.run` serve as batch 1; their `sampleRange` (or `limit`) defines window 1.
-2. **Score Concatenation & Pairing**: For each task, sample scores from all completed batches are concatenated in order. Scores are paired by stable sample ID via `stats.ComparePaired`.
+2. **Score Concatenation & Pairing**: For each eval, sample scores from all completed batches are concatenated in order. Scores are paired by stable sample ID via `stats.ComparePaired`.
 3. **Stopping Rule Evaluation**: The controller runs `stats.Decide(est, margin, samplesRun, maxSamples, 0, 0)` on the concatenated paired scores.
-4. **Idempotent Batch Spawning**: If any task's decision is `continue` and `samplesRun < maxSamplesPerTask` without dataset exhaustion, the controller creates ONE new Run pair:
+4. **Idempotent Batch Spawning**: If any eval's decision is `continue` and `samplesRun < maxSamplesPerEval` without dataset exhaustion, the controller creates ONE new Run pair:
    - Evaluates the next `batchSize` positions after the highest position evaluated so far (`[highestPosition + 1, nextEnd]`).
-   - `tasks` restricted to **only the undecided tasks**; previously decided tasks stop sampling and are excluded.
+   - `evals` restricted to **only the undecided evals**; previously decided evals stop sampling and are excluded.
    - Owner reference set to the Comparison with deterministic names `<comparison>-b<k>-cand` and `-base` (looked up idempotently before creation).
    - Runs remain strictly immutable.
-5. **Finalization**: When all tasks have reached a stopping condition, the aggregate verdict is computed across all tasks, results are stored in `status.tasks` and `status.batches`, and GitHub reporting is triggered.
+5. **Finalization**: When all evals have reached a stopping condition, the aggregate verdict is computed across all evals, results are stored in `status.evals` and `status.batches`, and GitHub reporting is triggered.
 
-### 5.3 Per-Task Stop Conditions
+### 5.3 Per-Eval Stop Conditions
 
-For each evaluated task, sampling stops as soon as any of the following conditions is satisfied:
+For each evaluated eval, sampling stops as soon as any of the following conditions is satisfied:
 
 1. **Decided**: With at least 8 pairs (`MinPairsToDecide = 8`), the 95% bootstrap confidence interval resolves:
    - `CI.Lower > 0` $\implies$ `improved`
    - `CI.Upper < 0` $\implies$ `regressed`
    - `CI.Lower >= -margin && CI.Upper <= margin` $\implies$ `unchanged`
-2. **Cap Reached**: `samplesRun >= maxSamplesPerTask` without resolving the interval $\implies$ `inconclusive`.
-3. **Dataset Exhaustion**: A batch returns fewer samples than its requested window ($N_{\text{returned}} < \text{end} - \text{start} + 1$), or evaluated samples reach the total dataset size (`samplesRun >= possibleSamples`, cross-referenced from `status.tasks[].possibleSamples` which records the full `eval.dataset.samples` count from the Inspect log even under `--limit a-b`). The dataset has no more samples; the task is decided with what exists (`inconclusive` if still `continue`). The controller never issues a window entirely past the last observed sample.
+2. **Cap Reached**: `samplesRun >= maxSamplesPerEval` without resolving the interval $\implies$ `inconclusive`.
+3. **Dataset Exhaustion**: A batch returns fewer samples than its requested window ($N_{\text{returned}} < \text{end} - \text{start} + 1$), or evaluated samples reach the total dataset size (`samplesRun >= possibleSamples`, cross-referenced from `status.evals[].possibleSamples` which records the full `eval.dataset.samples` count from the Inspect log even under `--limit a-b`). The dataset has no more samples; the eval is decided with what exists (`inconclusive` if still `continue`). The controller never issues a window entirely past the last observed sample.
 
 ### 5.4 Extra Samples (`spec.extraSamples`)
 
@@ -477,27 +477,27 @@ spec:
   extraSamples: 16 # Evaluate 16 more samples beyond stopping rule
 ```
 
-- **Targeted Execution**: Extra samples run for **undecided tasks** (`inconclusive`). If all tasks are already decided, extra samples run across all tasks.
-- **Unclamped by Sample Cap**: Because `extraSamples` is an explicit user request for further evidence beyond the stopping rule, it is not clamped by `maxSamplesPerTask` (for example, with cap 8 and `extraSamples: 8`, the controller will evaluate samples 9–16).
+- **Targeted Execution**: Extra samples run for **undecided evals** (`inconclusive`). If all evals are already decided, extra samples run across all evals.
+- **Unclamped by Sample Cap**: Because `extraSamples` is an explicit user request for further evidence beyond the stopping rule, it is not clamped by `maxSamplesPerEval` (for example, with cap 8 and `extraSamples: 8`, the controller will evaluate samples 9–16).
 - **Batching**: If `extraSamples > batchSize`, the controller schedules $\lceil \text{extraSamples} / \text{batchSize} \rceil$ sequential batches.
 - **Progress Tracking**: The controller records `status.extraSamplesApplied` with the count of extra samples scheduled into extension batches (serving as a consumed-request marker). Bumping `spec.extraSamples` again triggers additional batches.
-- **PR Comment Actions**: For inconclusive tasks with remaining dataset samples, the PR comment suggests actionable next steps using `suggestedNext` from `stats.Decide` (e.g. `- run 16 more samples`). When the dataset is exhausted, `suggestedNext` is zeroed and omitted.
+- **PR Comment Actions**: For inconclusive evals with remaining dataset samples, the PR comment suggests actionable next steps using `suggestedNext` from `stats.Decide` (e.g. `- run 16 more samples`). When the dataset is exhausted, `suggestedNext` is zeroed and omitted.
 
 ### 5.5 Baseline Reuse at Batch Granularity
 
 To avoid redundant evaluation when multiple pull requests or extra sample requests compare against the same baseline commit:
 
 - **Deterministic Batch Key**: Before creating a baseline batch Run, the controller computes a SHA-256 hash identifying the evaluation slice:
-  $$\text{batchKey} = \text{SHA256}(\text{repoURL} \mathbin{\Vert} \text{commit} \mathbin{\Vert} \text{model} \mathbin{\Vert} \text{tasks} \mathbin{\Vert} \text{start-end})[:32]$$
+  $$\text{batchKey} = \text{SHA256}(\text{repoURL} \mathbin{\Vert} \text{commit} \mathbin{\Vert} \text{model} \mathbin{\Vert} \text{evals} \mathbin{\Vert} \text{start-end})[:32]$$
   Baseline batch Runs are labeled with `evalrunner.gke-labs.dev/batch-key: <hash>`.
 - **Reuse Lookup**: The controller looks for an existing `Completed` Run in the namespace matching the batch key label. Because all baseline clones carry this label, subsequent comparisons with identical configuration and windows reuse the completed baseline evaluation without scanning every Run in the namespace.
 - **Multiple Owner References**: Reused baseline Runs are updated to include owner references for each consuming Comparison (`controller: false`, `blockOwnerDeletion: true`), preventing garbage collection from deleting a shared baseline Run when an earlier Comparison is deleted.
-- **Artifact Sink Matching**: Baseline reuse requires the matched tasks' artifacts to be in the current sink (under the sink's commit prefix); Runs evaluated under a different sink are skipped and trigger creation of a fresh baseline Run.
-- **Cache Invalidation**: Any change in commit, model, task set, or sample range alters the batch key, automatically triggering creation of a fresh baseline Run.
+- **Artifact Sink Matching**: Baseline reuse requires the matched evals' artifacts to be in the current sink (under the sink's commit prefix); Runs evaluated under a different sink are skipped and trigger creation of a fresh baseline Run.
+- **Cache Invalidation**: Any change in commit, model, eval set, or sample range alters the batch key, automatically triggering creation of a fresh baseline Run.
 
 ### 5.6 Cost Accounting & Token Pricing
 
-Per-task sample counts (`samplesRun`), model token usage, and costs are tracked across all evaluation batches:
+Per-eval sample counts (`samplesRun`), model token usage, and costs are tracked across all evaluation batches:
 
 - **Token Extraction & Invariant**: When Inspect logs contain `stats.model_usage` or sample-level `model_usage` (`input_tokens`, `output_tokens`, `total_tokens`), token usage is extracted via `ExtractInspectTokens` as a structured `{input, output, total, reasoning, cacheRead, cacheWrite}` object. Inspect AI logs may include provider-specific token fields in `stats.model_usage` (such as `input_tokens_cache_read`, `input_tokens_cache_write`, `reasoning_tokens`, or provider-specific `total_tokens` calculations that include cached or unexposed fields). Eval-runner enforces the strict token accounting invariant:
   $$\text{total} = \text{input} + \text{output}$$
@@ -512,28 +512,28 @@ Per-task sample counts (`samplesRun`), model token usage, and costs are tracked 
   }
   ```
   ConfigMap key `modelPrices` in `eval-runner-config` extends or overrides these defaults (merge, not replace). The sentinel `"none"` disables defaults entirely. Pricing rules support exact, case-sensitive string matching on `Run.spec.model`, as well as explicit `"prefix:<model-prefix>"` keys (e.g. `"prefix:google/gemini-"`) for family-wide prices. ConfigMap entries (exact first, then longest `prefix:`) take precedence over built-in defaults; within a source, exact beats prefix. Unknown JSON fields and negative prices are rejected at startup and config reload.
-- **Cost Calculation & Provenance**: When pricing is configured or resolved from defaults for a model, eval-runner computes per-task evaluation cost:
+- **Cost Calculation & Provenance**: When pricing is configured or resolved from defaults for a model, eval-runner computes per-eval cost:
   $$\text{costUSD} = \frac{\text{inputTokens} \times \text{inputPer1M} + \text{outputTokens} \times \text{outputPer1M}}{1{,}000{,}000}$$
-  Cost provenance is tracked as `costSource` (`configmap` or `default`), recorded on `Run.status.tasks[].costSource`, `Comparison.status.tasks[].costSource`, and in `summary.json`. Provenance is surfaced as a tooltip on UI cost cells and as `(default prices)` in the PR comment footer so readers know how trustworthy the dollar figure is. Cost is omitted when no price is known for the model rather than reporting zero. Under this pricing model, `reasoning` tokens are not priced separately because Inspect's reported `output_tokens` already includes reasoning tokens for the major providers (e.g. Gemini and Anthropic), so the output price covers them. Prompt cache counts (`cacheRead`, `cacheWrite`) are tracked for operational visibility but not priced.
-- **Aggregation**: Evaluated token counts and costs are accumulated across candidate and baseline runs for each task, recorded in `Run.status.tasks[]` (`tokens`, `costUSD`), `Comparison.status.tasks[]` (`tokens`, `costUSD`), and written to `summary.json` alongside task execution metadata. For Comparisons, task costs are summed into `Comparison.status.costUSD` and the comparison artifact when all tasks with tokens have known prices.
+  Cost provenance is tracked as `costSource` (`configmap` or `default`), recorded on `Run.status.evals[].costSource`, `Comparison.status.evals[].costSource`, and in `summary.json`. Provenance is surfaced as a tooltip on UI cost cells and as `(default prices)` in the PR comment footer so readers know how trustworthy the dollar figure is. Cost is omitted when no price is known for the model rather than reporting zero. Under this pricing model, `reasoning` tokens are not priced separately because Inspect's reported `output_tokens` already includes reasoning tokens for the major providers (e.g. Gemini and Anthropic), so the output price covers them. Prompt cache counts (`cacheRead`, `cacheWrite`) are tracked for operational visibility but not priced.
+- **Aggregation**: Evaluated token counts and costs are accumulated across candidate and baseline runs for each eval, recorded in `Run.status.evals[]` (`tokens`, `costUSD`), `Comparison.status.evals[]` (`tokens`, `costUSD`), and written to `summary.json` alongside eval execution metadata. For Comparisons, eval costs are summed into `Comparison.status.costUSD` and the comparison artifact when all evals with tokens have known prices.
 
 ### 5.7 Latency Percentiles & Footer Reporting
 
-Sample latency and dataset progress metrics provide operational observability across task runs:
+Sample latency and dataset progress metrics provide operational observability across eval runs:
 
 - **Latency Extraction**: Sample start and completion timestamps (`started_at`, `completed_at` RFC3339 timestamps) from Inspect evaluation logs are extracted to compute individual sample latencies in seconds ($\text{latency} = \text{completed\_at} - \text{started\_at}$).
-- **Percentile Calculation**: Sample latencies for a task are aggregated and sorted to compute $p50$ and $p95$ percentiles using standard linear interpolation (Type 7 quantile). Latency percentiles are recorded on `Run.status.tasks[].latency`, `summary.json`, `Comparison.status.tasks[].latency`, and in comparison artifacts.
+- **Percentile Calculation**: Sample latencies for an eval are aggregated and sorted to compute $p50$ and $p95$ percentiles using standard linear interpolation (Type 7 quantile). Latency percentiles are recorded on `Run.status.evals[].latency`, `summary.json`, `Comparison.status.evals[].latency`, and in comparison artifacts.
 - **Dataset Size & PR Comment Footer**: When Inspect logs declare total dataset size in `eval.dataset.samples`, it is recorded as `possibleSamples`. The GitHub PR comment footer and UI Comparison view report overall spend and progress:
   $$\text{"\$X.XX spent, } N \text{ of } M \text{ possible samples"}$$
-  where $N$ is the count of evaluated pairs ($\sum \text{tasks}[].\text{samplesRun}$) to align with the dataset unit $M$, $M$ is omitted when unknown from the log (falling back to "$N\text{ run} \cdot P\text{ paired}$"), and cost is omitted when no price is known.
+  where $N$ is the count of evaluated pairs ($\sum \text{evals}[].\text{samplesRun}$) to align with the dataset unit $M$, $M$ is omitted when unknown from the log (falling back to "$N\text{ run} \cdot P\text{ paired}$"), and cost is omitted when no price is known.
 
 ### 5.8 Confidence Interval Width vs. n History (Budget Page Recomputation)
 
-To give reviewers intuition into whether evaluating more samples would help resolve uncertainty (see `docs/concept/ui/budget.html` and `docs/concept/functionality.md` §4.2/§4.6), the web UI Comparison view renders a per-task **CI width vs. $n$** chart and table without storing per-batch histories in Kubernetes CRD status:
+To give reviewers intuition into whether evaluating more samples would help resolve uncertainty (see `docs/concept/ui/budget.html` and `docs/concept/functionality.md` §4.2/§4.6), the web UI Comparison view renders a per-eval **CI width vs. $n$** chart and table without storing per-batch histories in Kubernetes CRD status:
 
 - **Bounded Status Invariant**: `Comparison.status` stores only the latest estimate and batch metadata; per-batch history is deliberately omitted from status to prevent unbounded resource bloat.
-- **Recomputation from Stored Pairs**: The complete comparison artifact (`comparisons/<name>.json`) persists the full `pairsTable` containing execution-ordered paired scores for each task. The UI loads this artifact through `ArtifactSink.Load` and reconstructs the CI trajectory server-side on demand.
-- **Batch Boundary Evaluation**: For each task with $n \ge 2$ pairs:
+- **Recomputation from Stored Pairs**: The complete comparison artifact (`comparisons/<name>.json`) persists the full `pairsTable` containing execution-ordered paired scores for each eval. The UI loads this artifact through `ArtifactSink.Load` and reconstructs the CI trajectory server-side on demand.
+- **Batch Boundary Evaluation**: For each eval with $n \ge 2$ pairs:
   - Cumulative sample count boundaries $n$ are derived from `status.batches[].sampleRange` widths ($\sum (\text{end}_i - \text{start}_i + 1)$). When batches are absent, boundaries fall back to every 4 pairs ($n = 4, 8, 12, \dots$) plus the final total pair count.
   - At each boundary $n$, the prefix slice `pairsTable[:n]` is evaluated using `stats.ComparePairedWithSeed` with a fixed seed (`DefaultSeed = 42`) for deterministic bootstrap percentile intervals.
   - Stopping rule decisions at that $n$ are evaluated via `stats.Decide(est, margin, n, 0, 0, 0)`.

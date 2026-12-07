@@ -12,7 +12,7 @@ CI for evals: efficient statistical estimation of agentic goodness.
 ## Core Concepts
 
 - **An agent is a distribution, not a function:** The same agent input yields variable outputs across runs. The unit of measurement is therefore a success rate with a confidence interval, rather than a binary pass/fail.
-- **Eval discovery via code:** Evals are discovered by executing an entrypoint (`.evals/list`) at the repository root. This executable outputs a JSON manifest detailing tasks, working directories, and declarative resource requirements.
+- **Eval discovery via code:** Evals are discovered by executing an entrypoint (`.evals/list`) at the repository root. This executable outputs a JSON manifest detailing evals, working directories, and declarative resource requirements.
 - **Isolated sandboxes:** Each sample runs in an isolated pod (e.g. using `kubernetes-sigs/agent-sandbox`) with only the declared resources (such as Docker or Kind).
 - **Statistical verdicts:** By running paired samples between the PR head commit and the base commit, `eval-runner` produces a run-level verdict: `IMPROVED`, `REGRESSED`, `UNCHANGED`, or `INCONCLUSIVE`.
 - **Framework compatibility:** Built-in native support for UK AISI Inspect (`inspect_ai`), with format-agnostic extensibility for any evaluation framework.
