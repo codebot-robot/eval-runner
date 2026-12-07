@@ -64,7 +64,7 @@ manifest. This makes discovery reproducible, isolated and format-agnostic.
   "images": [
     { "name": "support-agent-env:v12", "context": "hack/env" }
   ],
-  "tasks": [
+  "evals": [
     {
       "id": "triage/runbook_lookup",
       "workdir": "evals",
@@ -84,17 +84,17 @@ manifest. This makes discovery reproducible, isolated and format-agnostic.
 
 | Field | Meaning |
 |---|---|
-| `images[].name`, `images[].context` | Container images eval-runner must build (from a build context path in the repo) before running tasks that reference them. |
-| `tasks[].id` | Stable identifier, used everywhere in the UI, PR comment, storage paths and cohorts. |
-| `tasks[].workdir` | Directory to run the task from. |
-| `tasks[].spec` | Framework-specific task reference. For Inspect: `file.py@task_fn`. |
-| `tasks[].image` | Container image the task runs in. Empty means the shared sample-runner image. |
-| `tasks[].command` | Argv run inside the sandbox. Empty means the default `inspect eval` invocation. |
-| `tasks[].timeoutSeconds` | Optional integer duration in seconds for the sandbox task `command`. When unset, defaults to the controller execution step timeout (2 minutes). Values must be in `[1, 7200]`. Capped by the Run's `ExecutionDeadline` (the shorter wins). Out-of-range values fail the task at discovery. |
-| `tasks[].resources[]` | Declarative resource needs (see §3.2). Resource type `sandbox` means run this task in its own sandbox from `image`, harness inside, no cluster credentials, reporting results via `/out/results.json`, with optional `limits.cpu` ($\le 16$, default `500m`) and `limits.memory` ($\le 64\text{Gi}$, default `512Mi`) container limits. Empty list means zero privilege. |
-| `tasks[].images[]` | Which built images the task needs available (e.g. pre-loaded into a kind cluster). |
+| `images[].name`, `images[].context` | Container images eval-runner must build (from a build context path in the repo) before running evals that reference them. |
+| `evals[].id` | Stable identifier, used everywhere in the UI, PR comment, storage paths and cohorts. |
+| `evals[].workdir` | Directory to run the eval from. |
+| `evals[].spec` | Framework-specific eval reference. For Inspect: `file.py@task_fn`. |
+| `evals[].image` | Container image the eval runs in. Empty means the shared sample-runner image. |
+| `evals[].command` | Argv run inside the sandbox. Empty means the default `inspect eval` invocation. |
+| `evals[].timeoutSeconds` | Optional integer duration in seconds for the sandbox eval `command`. When unset, defaults to the controller execution step timeout (2 minutes). Values must be in `[1, 7200]`. Capped by the Run's `ExecutionDeadline` (the shorter wins). Out-of-range values fail the eval at discovery. |
+| `evals[].resources[]` | Declarative resource needs (see §3.2). Resource type `sandbox` means run this eval in its own sandbox from `image`, harness inside, no cluster credentials, reporting results via `/out/results.json`, with optional `limits.cpu` ($\le 16$, default `500m`) and `limits.memory` ($\le 64\text{Gi}$, default `512Mi`) container limits. Empty list means zero privilege. |
+| `evals[].images[]` | Which built images the eval needs available (e.g. pre-loaded into a kind cluster). |
 
-**[open]** Fields not shown in the original concept mockup: manifest `version`, `tags` (§8), and per-task `dataset-size` (for planned "N of M possible samples" progress display up front) remain explicitly open. Task cohorts (`tasks[].cohort`, default `"default"`) are decided and implemented in ADR-030. Sample pairing does not require sample IDs or dataset sizes to be declared in the manifest because pairing is performed dynamically by Inspect sample id (`sample.id`) from Inspect evaluation logs (#131, ADR-018), and sample windows are specified via `spec.sampleRange` (ADR-025). Explicit dataset size remains open for calculating total dataset size up front before execution.
+**[open]** Fields not shown in the original concept mockup: manifest `version`, `tags` (§8), and per-eval `dataset-size` (for planned "N of M possible samples" progress display up front) remain explicitly open. Eval cohorts (`evals[].cohort`, default `"default"`) are decided and implemented in ADR-030. Sample pairing does not require sample IDs or dataset sizes to be declared in the manifest because pairing is performed dynamically by Inspect sample id (`sample.id`) from Inspect evaluation logs (#131, ADR-018), and sample windows are specified via `spec.sampleRange` (ADR-025). Explicit dataset size remains open for calculating total dataset size up front before execution.
 
 ### 2.2.1 Sandbox task results contract (`/out/results.json`)
 
@@ -222,7 +222,7 @@ eval-runner chooses *which* evals to run and in what order, prioritising:
 
 - **Changed-file affinity**: evals that touch what the PR changed (e.g. a change under
   `docs/**` prioritises documentation evals). Declared via per-task repository-relative `paths`
-  globs in `.evals/list` (`ManifestTask.paths`). When evaluating pull requests, the controller fetches
+  globs in `.evals/list` (`ManifestEval.paths`). When evaluating pull requests, the controller fetches
   changed files (`pulls/{n}/files`, capped at 300) and assigns per-task affinity (`always`, `matched`, `unmatched`).
   Under `affinityMode=order` (default), matched and always tasks are ordered first in subsequent batches;
   under `affinityMode=prune`, unmatched tasks are dropped and reported as skipped (see ADR-027).
