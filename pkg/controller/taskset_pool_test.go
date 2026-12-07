@@ -1982,6 +1982,24 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 	if len(current.Status.TaskSetPools[0].Sandboxes) != 0 {
 		t.Errorf("expected 0 sandboxes in completed Run.Status.TaskSetPools, got %+v", current.Status.TaskSetPools[0].Sandboxes)
 	}
+	for _, taskStatus := range current.Status.Tasks {
+		if taskStatus.TaskSet != "lifecycle-set" {
+			t.Errorf("task %s TaskSet = %q, want %q", taskStatus.ID, taskStatus.TaskSet, "lifecycle-set")
+		}
+	}
+	timing := current.Status.TaskSetPools[0].Timing
+	if timing == nil || timing.Setup == nil || timing.Reset == nil || timing.Teardown == nil {
+		t.Fatalf("expected persisted Setup/Reset/Teardown timing summaries after completion, got %+v", timing)
+	}
+	if timing.Setup.CompletedCount != 1 || timing.Setup.FailedCount != 0 || timing.Setup.TotalDurationMilliseconds != 10000 {
+		t.Errorf("Setup timing = %+v, want completed=1 failed=0 total=10000ms", timing.Setup)
+	}
+	if timing.Reset.CompletedCount != 1 || timing.Reset.FailedCount != 0 || timing.Reset.TotalDurationMilliseconds != 5000 {
+		t.Errorf("Reset timing = %+v, want completed=1 failed=0 total=5000ms", timing.Reset)
+	}
+	if timing.Teardown.CompletedCount != 1 || timing.Teardown.FailedCount != 0 {
+		t.Errorf("Teardown timing = %+v, want completed=1 failed=0", timing.Teardown)
+	}
 }
 
 func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing.T) {
@@ -2125,6 +2143,19 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		}
 		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
 			t.Errorf("NextSandboxSequence = %d, want 1 (no replacement sandbox created)", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		}
+		timing := finalRun.Status.TaskSetPools[0].Timing
+		if timing == nil || timing.Setup == nil || timing.Reset == nil || timing.Teardown == nil {
+			t.Fatalf("expected persisted Setup/Reset/Teardown timing after controller restart, got %+v", timing)
+		}
+		if timing.Setup.CompletedCount != 1 || timing.Setup.FailedCount != 0 || timing.Setup.TotalDurationMilliseconds != 4000 {
+			t.Errorf("Timing.Setup = %+v, want completed=1 failed=0 total=4000ms", timing.Setup)
+		}
+		if timing.Reset.CompletedCount != 1 || timing.Reset.FailedCount != 0 || timing.Reset.TotalDurationMilliseconds != 2000 {
+			t.Errorf("Timing.Reset = %+v, want completed=1 failed=0 total=2000ms", timing.Reset)
+		}
+		if timing.Teardown.CompletedCount != 1 || timing.Teardown.FailedCount != 0 {
+			t.Errorf("Timing.Teardown = %+v, want completed=1 failed=0", timing.Teardown)
 		}
 	})
 
@@ -4916,6 +4947,465 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		}
 		if countsByTaskSet["set-alpha"] != 1 || countsByTaskSet["set-beta"] != 1 {
 			t.Fatalf("booted sandboxes by taskSet = %v, want set-alpha=1 set-beta=1", countsByTaskSet)
+		}
+	})
+}
+
+func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t *testing.T) {
+	scheme := setupScheme(t)
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advanceNow := func(delta time.Duration) {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		now = now.Add(delta)
+	}
+
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	manifest := &v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name:         "suite-alpha",
+				Image:        "suite-runner:v1",
+				Resources:    plainResources,
+				SetupCommand: []string{"./setup.sh"},
+				ResetCommand: []string{"./reset.sh"},
+				MaxSandboxes: ptr.To(1),
+			},
+		},
+		Tasks: []v1alpha1.ManifestTask{
+			{ID: "standalone/basic", Spec: "eval.py@standalone", Image: "suite-runner:v1", Command: []string{"./run-standalone.sh"}, Resources: plainResources},
+			{ID: "alpha/task-1", Spec: "eval.py@t1", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "1"}, Resources: plainResources, TaskSet: "suite-alpha"},
+			{ID: "alpha/task-2", Spec: "eval.py@t2", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "2"}, Resources: plainResources, TaskSet: "suite-alpha"},
+			{ID: "alpha/task-3", Spec: "eval.py@t3", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "3"}, Resources: plainResources, TaskSet: "suite-alpha"},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-timing-summary", Namespace: "eval-runner", UID: "uid-timing-summary"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	sandbox1Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "1")
+	sandbox2Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "2")
+	sandbox3Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "3")
+	standaloneSandboxName := discovery.TaskSandboxNameForRun(run.Name, "standalone/basic")
+
+	var deleteMu sync.Mutex
+	failSandbox3Delete := true
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(run).
+		WithStatusSubresource(run).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if sandbox, ok := obj.(*sandboxv1beta1.Sandbox); ok {
+					deleteMu.Lock()
+					switch sandbox.Name {
+					case sandbox1Name:
+						deleteMu.Unlock()
+						advanceNow(1 * time.Second)
+						return c.Delete(ctx, obj, opts...)
+					case sandbox2Name:
+						deleteMu.Unlock()
+						advanceNow(2 * time.Second)
+						return c.Delete(ctx, obj, opts...)
+					case sandbox3Name:
+						shouldFail := failSandbox3Delete
+						deleteMu.Unlock()
+						if shouldFail {
+							return errors.New("transient apiserver delete timeout")
+						}
+						advanceNow(250 * time.Millisecond)
+						return c.Delete(ctx, obj, opts...)
+					default:
+						deleteMu.Unlock()
+					}
+				}
+				return c.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	setup1ID := fmt.Sprintf("%s-setup", sandbox1Name)
+	setup2ID := fmt.Sprintf("%s-setup", sandbox2Name)
+	setup3ID := fmt.Sprintf("%s-setup", sandbox3Name)
+	reset2ID := fmt.Sprintf("%s-reset-1", sandbox2Name)
+	reset3ID := fmt.Sprintf("%s-reset-1", sandbox3Name)
+
+	podClient := &sandboxclient.FakeClient{
+		ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+			if filePath == "/out/results.json" {
+				return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+			}
+			return nil, fmt.Errorf("not found: %s", filePath)
+		},
+	}
+	podClient.StartAsyncFn = func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+		podClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
+		return nil
+	}
+
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		SandboxClient:    podClient,
+		Now:              getNow,
+		Config:           ClusterConfig{MaxParallelTasks: 2, PollProgressInterval: 2 * time.Second},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+	reconcileStep := func(step string) *v1alpha1.Run {
+		t.Helper()
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("%s reconcile: %v", step, err)
+		}
+		var updated v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("%s get run: %v", step, err)
+		}
+		return &updated
+	}
+
+	// Step 1: initializes all 4 tasks, boots standalone/basic sandbox and warm sandbox 1 for suite-alpha.
+	reconcileStep("init+boot-standalone-and-sandbox-1")
+	createReadySandboxPodWithNode(t, kubeClient, standaloneSandboxName, "pod-standalone-1", "node-1", "10.0.10.10")
+	createReadySandboxPodWithNode(t, kubeClient, sandbox1Name, "pod-timing-1", "node-1", "10.0.10.1")
+	advanceNow(4 * time.Second)
+	reconcileStep("dispatch-standalone-and-sandbox-1-setup")
+
+	// Step 2: standalone/basic completes; warm sandbox 1 setupCommand fails at +11s total (11000ms), teardown +1s, boots sandbox 2.
+	advanceNow(7 * time.Second)
+	podClient.SetAsyncTaskStatus(
+		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "standalone/basic"}),
+		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
+	)
+	podClient.SetAsyncTaskStatus(setup1ID, sandboxclient.AsyncTaskStatus{
+		State:    sandboxclient.AsyncTaskCompleted,
+		ExitCode: 1,
+		Stderr:   "bootstrap failed",
+	})
+	reconcileStep("standalone-complete-and-sandbox-1-setup-fail-boot-2")
+
+	// Step 3: sandbox 2 boots, pod ready at +4s -> starts setupCommand, succeeds at +20s total (20000ms).
+	createReadySandboxPodWithNode(t, kubeClient, sandbox2Name, "pod-timing-2", "node-1", "10.0.10.2")
+	advanceNow(4 * time.Second)
+	reconcileStep("sandbox-2-start-setup")
+	advanceNow(16 * time.Second)
+	podClient.SetAsyncTaskStatus(setup2ID, sandboxclient.AsyncTaskStatus{
+		State:    sandboxclient.AsyncTaskCompleted,
+		ExitCode: 0,
+	})
+	reconcileStep("sandbox-2-setup-ok-and-lease-task-1")
+
+	// Step 4: alpha/task-1 completes -> starts resetCommand, fails after 6s (6000ms), teardown +2s, boots sandbox 3.
+	advanceNow(5 * time.Second)
+	podClient.SetAsyncTaskStatus(
+		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-1"}),
+		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
+	)
+	reconcileStep("task-1-complete-and-start-reset-2")
+	advanceNow(6 * time.Second)
+	podClient.SetAsyncTaskStatus(reset2ID, sandboxclient.AsyncTaskStatus{
+		State:    sandboxclient.AsyncTaskCompleted,
+		ExitCode: 2,
+		Stderr:   "reset failed",
+	})
+	reconcileStep("reset-2-fail-and-boot-3")
+
+	// Step 5: sandbox 3 boots, setupCommand succeeds after 14s total (14000ms), runs alpha/task-2, resetCommand succeeds in 3s (3000ms).
+	createReadySandboxPodWithNode(t, kubeClient, sandbox3Name, "pod-timing-3", "node-1", "10.0.10.3")
+	advanceNow(4 * time.Second)
+	reconcileStep("sandbox-3-start-setup")
+	advanceNow(10 * time.Second)
+	podClient.SetAsyncTaskStatus(setup3ID, sandboxclient.AsyncTaskStatus{
+		State:    sandboxclient.AsyncTaskCompleted,
+		ExitCode: 0,
+	})
+	reconcileStep("sandbox-3-setup-ok-and-lease-task-2")
+
+	advanceNow(4 * time.Second)
+	podClient.SetAsyncTaskStatus(
+		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-2"}),
+		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
+	)
+	reconcileStep("task-2-complete-and-start-reset-3")
+
+	advanceNow(3 * time.Second)
+	podClient.SetAsyncTaskStatus(reset3ID, sandboxclient.AsyncTaskStatus{
+		State:    sandboxclient.AsyncTaskCompleted,
+		ExitCode: 0,
+	})
+	reconcileStep("reset-3-ok-and-lease-task-3")
+
+	// Step 6: alpha/task-3 completes -> sandbox 3 drain fails Delete once (persists Deleting), then succeeds 2s later (+250ms in interceptor = 2250ms).
+	advanceNow(4 * time.Second)
+	podClient.SetAsyncTaskStatus(
+		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-3"}),
+		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
+	)
+	deletingRun := reconcileStep("task-3-complete-first-delete-fails")
+	if len(deletingRun.Status.TaskSetPools) != 1 || len(deletingRun.Status.TaskSetPools[0].Sandboxes) != 1 ||
+		deletingRun.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateDeleting {
+		t.Fatalf("expected sandbox 3 persisted in Deleting state after transient delete error, got %+v", deletingRun.Status.TaskSetPools)
+	}
+
+	deleteMu.Lock()
+	failSandbox3Delete = false
+	deleteMu.Unlock()
+	advanceNow(2 * time.Second)
+	// Final reconcile sees all tasks finished, deletes leftover sandbox 3 (or retries Deleting -> completes Run).
+	finalRun := reconcileStep("retry-delete-and-complete-run")
+	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+		finalRun = reconcileStep("finalize-run")
+	}
+
+	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("final Run phase = %s, want Completed", finalRun.Status.Phase)
+	}
+	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
+		t.Errorf("expected 0 remaining warm sandboxes, got %d", len(remaining))
+	}
+
+	// Verify TaskSet membership on Run.status.tasks[] (present for TaskSet tasks, omitted for standalone tasks).
+	tasksByID := make(map[string]v1alpha1.TaskStatus, len(finalRun.Status.Tasks))
+	for _, taskStatus := range finalRun.Status.Tasks {
+		tasksByID[taskStatus.ID] = taskStatus
+	}
+	for _, taskID := range []string{"alpha/task-1", "alpha/task-2", "alpha/task-3"} {
+		taskStatus := tasksByID[taskID]
+		if taskStatus.Phase != v1alpha1.TaskPhaseCompleted {
+			t.Errorf("task %s phase = %s, want Completed", taskID, taskStatus.Phase)
+		}
+		if taskStatus.TaskSet != "suite-alpha" {
+			t.Errorf("task %s TaskSet = %q, want %q", taskID, taskStatus.TaskSet, "suite-alpha")
+		}
+	}
+	standaloneStatus := tasksByID["standalone/basic"]
+	if standaloneStatus.Phase != v1alpha1.TaskPhaseCompleted {
+		t.Errorf("standalone/basic phase = %s, want Completed", standaloneStatus.Phase)
+	}
+	if standaloneStatus.TaskSet != "" {
+		t.Errorf("standalone/basic TaskSet = %q, want empty", standaloneStatus.TaskSet)
+	}
+
+	// Verify TaskSetPoolStatus retains compact timing summaries with 0 active sandboxes.
+	if len(finalRun.Status.TaskSetPools) != 1 {
+		t.Fatalf("len(TaskSetPools) = %d, want 1 (%+v)", len(finalRun.Status.TaskSetPools), finalRun.Status.TaskSetPools)
+	}
+	poolStatus := finalRun.Status.TaskSetPools[0]
+	if poolStatus.Name != "suite-alpha" {
+		t.Errorf("pool Name = %q, want %q", poolStatus.Name, "suite-alpha")
+	}
+	if len(poolStatus.Sandboxes) != 0 {
+		t.Errorf("expected 0 active sandboxes after completion, got %+v", poolStatus.Sandboxes)
+	}
+	if poolStatus.Timing == nil {
+		t.Fatalf("expected non-nil Timing summary on completed TaskSetPoolStatus")
+	}
+
+	wantSetup := v1alpha1.TaskSetStepTiming{
+		CompletedCount:            2,
+		FailedCount:               1,
+		TotalDurationMilliseconds: 45000,
+		MinDurationMilliseconds:   11000,
+		MaxDurationMilliseconds:   20000,
+	}
+	if poolStatus.Timing.Setup == nil || *poolStatus.Timing.Setup != wantSetup {
+		t.Errorf("Timing.Setup = %+v, want %+v", poolStatus.Timing.Setup, wantSetup)
+	}
+
+	wantReset := v1alpha1.TaskSetStepTiming{
+		CompletedCount:            1,
+		FailedCount:               1,
+		TotalDurationMilliseconds: 9000,
+		MinDurationMilliseconds:   3000,
+		MaxDurationMilliseconds:   6000,
+	}
+	if poolStatus.Timing.Reset == nil || *poolStatus.Timing.Reset != wantReset {
+		t.Errorf("Timing.Reset = %+v, want %+v", poolStatus.Timing.Reset, wantReset)
+	}
+
+	wantTeardown := v1alpha1.TaskSetStepTiming{
+		CompletedCount:            3,
+		FailedCount:               0,
+		TotalDurationMilliseconds: 5250,
+		MinDurationMilliseconds:   1000,
+		MaxDurationMilliseconds:   2250,
+	}
+	if poolStatus.Timing.Teardown == nil || *poolStatus.Timing.Teardown != wantTeardown {
+		t.Errorf("Timing.Teardown = %+v, want %+v", poolStatus.Timing.Teardown, wantTeardown)
+	}
+}
+
+func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming(t *testing.T) {
+	t.Run("failed bulk teardown on execution deadline records failed teardown without clobbering completed count", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+		deadline := metav1.NewTime(now.Add(-1 * time.Second))
+		createdAt := metav1.NewTime(now.Add(-30 * time.Second))
+		sandboxName := discovery.TaskSetSandboxNameForRun("run-deadline-delete-fail", "deadline-set", "2")
+
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-deadline-delete-fail", Namespace: "eval-runner", UID: "uid-deadline-delete-fail"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
+			Status: v1alpha1.RunStatus{
+				Phase:             v1alpha1.RunPhaseRunning,
+				ExecutionDeadline: &deadline,
+				Tasks: []v1alpha1.TaskStatus{
+					{ID: "task-1", TaskSet: "deadline-set", Phase: v1alpha1.TaskPhasePending},
+				},
+				TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+					{
+						Name:                "deadline-set",
+						NextSandboxSequence: 2,
+						Timing: &v1alpha1.TaskSetTimingSummary{
+							Teardown: &v1alpha1.TaskSetStepTiming{
+								CompletedCount:            1,
+								TotalDurationMilliseconds: 1500,
+								MinDurationMilliseconds:   1500,
+								MaxDurationMilliseconds:   1500,
+							},
+						},
+						Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+							{
+								SandboxID:   "2",
+								SandboxName: sandboxName,
+								State:       v1alpha1.TaskSetSandboxStateBooting,
+								CreatedAt:   &createdAt,
+							},
+						},
+					},
+				},
+			},
+		}
+		sandboxObj := &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      sandboxName,
+				Namespace: "eval-runner-sandbox",
+				Labels: map[string]string{
+					discovery.LabelRunName:      run.Name,
+					discovery.LabelRunNamespace: run.Namespace,
+					discovery.LabelRole:         discovery.RoleTaskSet,
+				},
+			},
+		}
+
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run, sandboxObj).
+			WithStatusSubresource(run).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if sandbox, ok := obj.(*sandboxv1beta1.Sandbox); ok && sandbox.Name == sandboxName {
+						now = now.Add(800 * time.Millisecond)
+						return errors.New("apiserver delete failed")
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			InstanceID:       "controller-1",
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    &sandboxclient.FakeClient{},
+			ArtifactSink:     artifacts.NewInMemorySink(),
+			Now:              func() time.Time { return now },
+			Config:           ClusterConfig{MaxParallelTasks: 1},
+		}
+
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("deadline reconcile: %v", err)
+		}
+
+		var updated v1alpha1.Run
+		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get run: %v", err)
+		}
+		if updated.Status.Phase != v1alpha1.RunPhaseFailed {
+			t.Fatalf("Run phase = %s, want Failed", updated.Status.Phase)
+		}
+		if len(updated.Status.TaskSetPools[0].Sandboxes) != 0 {
+			t.Errorf("expected Sandboxes cleared, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+		}
+		wantTeardown := v1alpha1.TaskSetStepTiming{
+			CompletedCount:            1,
+			FailedCount:               1,
+			TotalDurationMilliseconds: 2300,
+			MinDurationMilliseconds:   800,
+			MaxDurationMilliseconds:   1500,
+		}
+		if got := updated.Status.TaskSetPools[0].Timing.Teardown; got == nil || *got != wantTeardown {
+			t.Errorf("Timing.Teardown = %+v, want %+v", got, wantTeardown)
+		}
+	})
+
+	t.Run("unhealthy pod before reset tears down without fabricating a 0ms failed reset", func(t *testing.T) {
+		scheme := setupScheme(t)
+		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+		sandboxName := discovery.TaskSetSandboxNameForRun("run-unhealthy-before-reset", "reset-set", "1")
+		sandboxObj := &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox"},
+		}
+		failedPod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pod-failed", Namespace: "eval-runner-sandbox"},
+			Status:     corev1.PodStatus{Phase: corev1.PodFailed, Message: "OOMKilled"},
+		}
+		kubeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(sandboxObj).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+					if sandbox, ok := obj.(*sandboxv1beta1.Sandbox); ok && sandbox.Name == sandboxName {
+						now = now.Add(400 * time.Millisecond)
+					}
+					return c.Delete(ctx, obj, opts...)
+				},
+			}).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:           kubeClient,
+			Scheme:           scheme,
+			SandboxNamespace: "eval-runner-sandbox",
+			Now:              func() time.Time { return now },
+		}
+		run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-unhealthy-before-reset", Namespace: "eval-runner"}}
+		pool := &taskSetPool{taskSetName: "reset-set", sandboxes: map[string]*warmSandbox{}}
+		warm := &warmSandbox{sandboxID: "1", sandboxName: sandboxName, state: v1alpha1.TaskSetSandboxStateIdle}
+		taskSet := v1alpha1.ManifestTaskSet{Name: "reset-set", ResetCommand: []string{"./reset.sh"}}
+
+		outcome := reconciler.startWarmSandboxReset(t.Context(), run, pool, warm, taskSet, sandboxObj, failedPod)
+		applyWarmSandboxTimingOutcome(outcome)
+
+		if !outcome.removeFromPool {
+			t.Fatalf("expected unhealthy sandbox removed from pool")
+		}
+		if pool.timing == nil || pool.timing.Reset != nil {
+			t.Errorf("expected no Reset timing recorded when pod already failed before reset, got %+v", pool.timing)
+		}
+		wantTeardown := v1alpha1.TaskSetStepTiming{
+			CompletedCount:            1,
+			TotalDurationMilliseconds: 400,
+			MinDurationMilliseconds:   400,
+			MaxDurationMilliseconds:   400,
+		}
+		if pool.timing == nil || pool.timing.Teardown == nil || *pool.timing.Teardown != wantTeardown {
+			t.Errorf("Timing.Teardown = %+v, want %+v", pool.timing.Teardown, wantTeardown)
 		}
 	})
 }

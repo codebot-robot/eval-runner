@@ -1214,18 +1214,28 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	if isTerminal {
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
-		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
-			logger.Error(err, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
+		teardownStartedAt := r.now()
+		deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
+		if deleteErr != nil {
+			logger.Error(deleteErr, "failed to delete leftover sandboxes for terminal run", "sandbox", sandboxName)
 		}
+		gcpDeleteErr := r.deleteAllGCPProjectsForRun(ctx, &run)
+		if gcpDeleteErr != nil {
+			logger.Error(gcpDeleteErr, "failed to delete leftover gcp projects for terminal run", "run", run.Name)
+		}
+		teardownFinishedAt := r.now()
 		if hasActiveTaskSetPoolSandboxes(run.Status.TaskSetPools) {
+			teardown := bulkTeardownResult{
+				startedAt:  teardownStartedAt,
+				finishedAt: teardownFinishedAt,
+				failed:     deleteErr != nil || gcpDeleteErr != nil,
+			}
 			if err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				recordBulkTaskSetPoolTeardowns(status, teardown)
 				clearTaskSetPoolSandboxes(status)
 			}); err != nil {
 				logger.Error(err, "failed to clear taskSet pool sandboxes for terminal run", "run", run.Name)
 			}
-		}
-		if err := r.deleteAllGCPProjectsForRun(ctx, &run); err != nil {
-			logger.Error(err, "failed to delete leftover gcp projects for terminal run", "run", run.Name)
 		}
 		if err := r.reportBranchHeadTerminal(ctx, &run); err != nil {
 			logger.Error(err, "failed to report branch-head check run for terminal run", "run", run.Name)
@@ -2186,6 +2196,7 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 	}); err != nil {
 		return err
 	}
+	var deleteErrs []error
 	for i := range sandboxList.Items {
 		sb := &sandboxList.Items[i]
 		sbKey := types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}
@@ -2204,9 +2215,10 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		}
 		if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
 			logger.Error(err, "failed to delete sandbox for run", "sandbox", sb.Name, "run", runName)
+			deleteErrs = append(deleteErrs, fmt.Errorf("delete sandbox %s: %w", sb.Name, err))
 		}
 	}
-	return nil
+	return errors.Join(deleteErrs...)
 }
 
 // isSandboxTask returns true if the task declares sandbox and optionally gcp-project,
@@ -2756,6 +2768,7 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 		return v1alpha1.TaskStatus{
 			ID:             task.ID,
 			Cohort:         cohort,
+			TaskSet:        task.TaskSet,
 			Phase:          v1alpha1.TaskPhaseFailed,
 			Message:        message,
 			SampleRange:    effRange,
@@ -2793,6 +2806,7 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 	return v1alpha1.TaskStatus{
 		ID:             task.ID,
 		Cohort:         cohort,
+		TaskSet:        task.TaskSet,
 		Phase:          v1alpha1.TaskPhasePending,
 		SampleRange:    effRange,
 		SamplesPlanned: planned,
@@ -2840,8 +2854,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	// 1. Check execution deadline
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		r.cleanupExecutionDeadlineExceeded(ctx, run)
+		teardown := r.cleanupExecutionDeadlineExceeded(ctx, run)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+			recordBulkTaskSetPoolTeardowns(status, teardown)
 			r.markDeadlineCutOff(status, generation, nil)
 		})
 		return ctrl.Result{}, err
@@ -2868,16 +2883,25 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 	if allFinished {
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
-		if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
-			logger.Error(err, "failed to delete sandboxes on run completion", "run", run.Name)
+		teardownStartedAt := r.now()
+		deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
+		if deleteErr != nil {
+			logger.Error(deleteErr, "failed to delete sandboxes on run completion", "run", run.Name)
 		}
-		if err := r.deleteAllGCPProjectsForRun(ctx, run); err != nil {
-			logger.Error(err, "failed to delete gcp projects on run completion", "run", run.Name)
+		gcpDeleteErr := r.deleteAllGCPProjectsForRun(ctx, run)
+		if gcpDeleteErr != nil {
+			logger.Error(gcpDeleteErr, "failed to delete gcp projects on run completion", "run", run.Name)
+		}
+		teardown := bulkTeardownResult{
+			startedAt:  teardownStartedAt,
+			finishedAt: r.now(),
+			failed:     deleteErr != nil || gcpDeleteErr != nil,
 		}
 		if completedCount > 0 {
 			logger.Info("Tasks finished with at least one completed; marking Run as Completed", "run", run.Name, "completed", completedCount)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
+				recordBulkTaskSetPoolTeardowns(status, teardown)
 				clearTaskSetPoolSandboxes(status)
 				if status.Artifacts == "" {
 					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
@@ -2893,6 +2917,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			logger.Info("All tasks skipped; marking Run as Completed", "run", run.Name, "message", msg)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
+				recordBulkTaskSetPoolTeardowns(status, teardown)
 				clearTaskSetPoolSandboxes(status)
 				status.Message = msg
 				if status.Artifacts == "" {
@@ -2908,6 +2933,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		logger.Info("All tasks failed; marking Run as Failed", "run", run.Name, "message", msg)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseFailed
+			recordBulkTaskSetPoolTeardowns(status, teardown)
 			clearTaskSetPoolSandboxes(status)
 			status.Message = msg
 			status.Summary = ComputeRunSummary(status.Tasks)
@@ -3013,9 +3039,10 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		reconcileErrs = append(reconcileErrs, taskSetResult.err)
 	}
 	if taskSetResult.deadlineExceeded {
-		r.cleanupExecutionDeadlineExceeded(ctx, run)
+		teardown := r.cleanupExecutionDeadlineExceeded(ctx, run)
 		if !taskSetResult.hasStatusUpdates {
 			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				recordBulkTaskSetPoolTeardowns(status, teardown)
 				r.markDeadlineCutOff(status, generation, nil)
 			}); updateErr != nil {
 				return ctrl.Result{}, updateErr
@@ -4653,6 +4680,9 @@ func applyTaskExecutionResult(
 	} else if task.Cohort == "" {
 		task.Cohort = v1alpha1.DefaultCohort
 	}
+	if result.taskSet != "" {
+		task.TaskSet = result.taskSet
+	}
 	task.Samples = result.samples
 	task.Successes = result.successes
 	task.MeanScore = result.meanScore
@@ -4712,17 +4742,26 @@ func computeRunTotalCost(tasks []v1alpha1.TaskStatus) (float64, bool) {
 	return totalCost, hasCost
 }
 
-func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, run *v1alpha1.Run) {
+func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, run *v1alpha1.Run) bulkTeardownResult {
 	logger := log.FromContext(ctx)
 	r.evictCachedManifest(run.Namespace + "/" + run.Name)
 	r.cancelSessionsForRun(ctx, run)
-	if err := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
-		logger.Error(err, "failed to delete sandboxes on execution deadline", "run", run.Name)
+	teardownStartedAt := r.now()
+	deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
+	if deleteErr != nil {
+		logger.Error(deleteErr, "failed to delete sandboxes on execution deadline", "run", run.Name)
 	}
-	if err := r.deleteAllGCPProjectsForRun(ctx, run); err != nil {
-		logger.Error(err, "failed to delete gcp projects on execution deadline", "run", run.Name)
+	gcpDeleteErr := r.deleteAllGCPProjectsForRun(ctx, run)
+	if gcpDeleteErr != nil {
+		logger.Error(gcpDeleteErr, "failed to delete gcp projects on execution deadline", "run", run.Name)
 	}
+	teardownFinishedAt := r.now()
 	logger.Info("Execution deadline exceeded", "run", run.Name)
+	return bulkTeardownResult{
+		startedAt:  teardownStartedAt,
+		finishedAt: teardownFinishedAt,
+		failed:     deleteErr != nil || gcpDeleteErr != nil,
+	}
 }
 
 func (r *RunReconciler) cancelSessionsForRun(ctx context.Context, run *v1alpha1.Run) {
@@ -4945,6 +4984,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 type taskExecutionResult struct {
 	taskID          string
 	cohort          string
+	taskSet         string
 	phase           v1alpha1.TaskPhase
 	samples         int
 	successes       int
