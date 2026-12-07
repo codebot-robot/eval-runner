@@ -16,6 +16,7 @@ package consumer
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -1057,5 +1058,120 @@ func TestConsumer_CloseRetain_OrphanDelete_ReopenOpen(t *testing.T) {
 	}
 	if comp77.Labels[LabelPRState] != StateOpen {
 		t.Errorf("expected comparison pr-state=%s after reopen, got %q", StateOpen, comp77.Labels[LabelPRState])
+	}
+}
+
+func TestConsumer_PullRequestsDisabled(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+	disabledRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "big-repo"}
+	enabledRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "enabled-repo"}
+	defaultRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "default-repo"}
+
+	pullRequestsDisabled := false
+	pullRequestsEnabled := true
+
+	c := New(cl, Config{
+		Namespace:        "eval-runner",
+		DefaultModel:     "mockllm/model",
+		DefaultBatchSize: 8,
+		IsMultiRepo:      true,
+		TrackedRepos: []RepoConfig{
+			{Name: "gke-labs/big-repo", Ref: disabledRef, Branches: []string{"main"}, PullRequests: &pullRequestsDisabled},
+			{Name: "gke-labs/enabled-repo", Ref: enabledRef, Branches: []string{"main"}, PullRequests: &pullRequestsEnabled},
+			{Name: "gke-labs/default-repo", Ref: defaultRef, Branches: []string{"main"}},
+		},
+	})
+
+	baseSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	head1SHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	head2SHA := "cccccccccccccccccccccccccccccccccccccccc"
+
+	// 1. BranchAdvancedEvent for big-repo (pullRequests: false) must still create a baseline Run.
+	err := c.ConsumeEvent(t.Context(), BranchAdvancedEvent{
+		Repo:     disabledRef,
+		Branch:   "main",
+		NewSHA:   baseSHA,
+		CloneURL: "https://github.com/gke-labs/big-repo.git",
+	})
+	if err != nil {
+		t.Fatalf("BranchAdvancedEvent failed: %v", err)
+	}
+
+	var runs v1alpha1.RunList
+	if err := cl.List(t.Context(), &runs, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	if len(runs.Items) != 1 {
+		t.Fatalf("expected 1 baseline run after BranchAdvancedEvent, got %d", len(runs.Items))
+	}
+
+	// 2. ChangeOpenedEvent and ChangeUpdatedEvent for big-repo must be ignored.
+	pr := forge.ChangeRequest{
+		ID:     "12",
+		Number: 12,
+		Title:  "feat: expensive PR",
+		State:  "open",
+		Head:   forge.ChangeRequestHead{Ref: "feature", SHA: head1SHA, RepoRef: disabledRef},
+		Base:   forge.ChangeRequestBase{Ref: "main", SHA: baseSHA},
+	}
+	if err := c.ConsumeEvent(t.Context(), ChangeOpenedEvent{
+		Repo:              disabledRef,
+		Change:            pr,
+		CandidateCloneURL: "https://github.com/gke-labs/big-repo.git",
+		BaselineCloneURL:  "https://github.com/gke-labs/big-repo.git",
+	}); err != nil {
+		t.Fatalf("ChangeOpenedEvent for disabled repo failed: %v", err)
+	}
+
+	pr.Head.SHA = head2SHA
+	if err := c.ConsumeEvent(t.Context(), ChangeUpdatedEvent{
+		Repo:              disabledRef,
+		OldHeadSHA:        head1SHA,
+		Change:            pr,
+		CandidateCloneURL: "https://github.com/gke-labs/big-repo.git",
+		BaselineCloneURL:  "https://github.com/gke-labs/big-repo.git",
+	}); err != nil {
+		t.Fatalf("ChangeUpdatedEvent for disabled repo failed: %v", err)
+	}
+
+	if err := cl.List(t.Context(), &runs, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	if len(runs.Items) != 1 {
+		t.Errorf("expected still only 1 baseline run for disabled repo, got %d", len(runs.Items))
+	}
+	var comps v1alpha1.ComparisonList
+	if err := cl.List(t.Context(), &comps, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comps.Items) != 0 {
+		t.Errorf("expected 0 comparisons for disabled repo, got %d", len(comps.Items))
+	}
+
+	// 3. Repositories with pullRequests: true or omitted continue creating PR Runs and Comparisons.
+	for _, repoRef := range []forge.RepoRef{enabledRef, defaultRef} {
+		repoURL := fmt.Sprintf("https://github.com/%s/%s.git", repoRef.Owner, repoRef.Name)
+		if err := c.ConsumeEvent(t.Context(), ChangeOpenedEvent{
+			Repo: repoRef,
+			Change: forge.ChangeRequest{
+				ID:     "21",
+				Number: 21,
+				Title:  "feat: allowed PR",
+				State:  "open",
+				Head:   forge.ChangeRequestHead{Ref: "feat", SHA: head1SHA, RepoRef: repoRef},
+				Base:   forge.ChangeRequestBase{Ref: "main", SHA: baseSHA},
+			},
+			CandidateCloneURL: repoURL,
+			BaselineCloneURL:  repoURL,
+		}); err != nil {
+			t.Fatalf("ChangeOpenedEvent for %s failed: %v", repoRef.String(), err)
+		}
+	}
+
+	if err := cl.List(t.Context(), &comps, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comps.Items) != 2 {
+		t.Errorf("expected 2 comparisons (for enabled and default repos), got %d", len(comps.Items))
 	}
 }

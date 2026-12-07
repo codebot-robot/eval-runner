@@ -69,10 +69,19 @@ func (wp *WorkerPool) getConsumer() *consumer.Consumer {
 		wp.consumer = wp.cfg.Consumer
 		return wp.consumer
 	}
-	var tracked []consumer.RepoConfig
+	tracked := make([]consumer.RepoConfig, 0, len(wp.cfg.Repositories)+len(wp.cfg.WebhookRepositories))
+	configured := make(map[string]bool, len(wp.cfg.Repositories))
+	for _, repo := range wp.cfg.Repositories {
+		tracked = append(tracked, repo)
+		if !repo.Ref.IsZero() {
+			configured[strings.ToLower(repo.Ref.String())] = true
+		} else if ref, ok := parseRepoRef(repo.Name); ok {
+			configured[strings.ToLower(ref.String())] = true
+		}
+	}
 	for _, repo := range wp.cfg.WebhookRepositories {
 		ref, ok := parseRepoRef(repo)
-		if ok {
+		if ok && !configured[strings.ToLower(ref.String())] {
 			tracked = append(tracked, consumer.RepoConfig{
 				Name:     ref.String(),
 				Ref:      ref,

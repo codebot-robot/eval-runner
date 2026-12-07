@@ -223,6 +223,12 @@ func (s *Syncer) UpdateConfig(repos []RepoConfig, lsRemote, fullRec time.Duratio
 			}
 		}
 	}
+	oldRepoMap := make(map[string]RepoConfig, len(s.repos))
+	for _, r := range s.repos {
+		if !r.Ref.IsZero() {
+			oldRepoMap[strings.ToLower(r.Ref.String())] = r
+		}
+	}
 	s.repos = repos
 
 	newRepoMap := make(map[string]RepoConfig)
@@ -243,7 +249,11 @@ func (s *Syncer) UpdateConfig(repos []RepoConfig, lsRemote, fullRec time.Duratio
 	}
 
 	// 2. Re-arm running existing loops
-	for rKey := range newRepoMap {
+	for rKey, newRepo := range newRepoMap {
+		if oldRepo, existed := oldRepoMap[rKey]; existed && !oldRepo.PullRequestsEnabled() && newRepo.PullRequestsEnabled() {
+			delete(s.hasEverSynced, rKey)
+			delete(s.lastFullReconcile, rKey)
+		}
 		if rl, exists := s.repoLoops[rKey]; exists {
 			select {
 			case rl.rearmCh <- s.lsRemoteInterval:
@@ -496,6 +506,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 
 	snap := s.snapshotConfig()
 	repoCfg := s.getRepoConfig(ref)
+	pullRequestsEnabled := repoCfg.PullRequestsEnabled()
 
 	// 2. Query remote ref advertisement via git ls-remote if gitRemoteForge configured or github/gitremote
 	var remoteRefs []*plumbing.Reference
@@ -557,16 +568,26 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 			recordError(ref, "store_read")
 			return fmt.Errorf("failed to list stored branches for %s: %w", ref.String(), bErr)
 		}
-		storedCRs, crErr = s.store.ListChangeRequests(ref)
-		if crErr != nil {
-			recordError(ref, "store_read")
-			return fmt.Errorf("failed to list stored change requests for %s: %w", ref.String(), crErr)
+		if pullRequestsEnabled {
+			storedCRs, crErr = s.store.ListChangeRequests(ref)
+			if crErr != nil {
+				recordError(ref, "store_read")
+				return fmt.Errorf("failed to list stored change requests for %s: %w", ref.String(), crErr)
+			}
 		}
 	}
 
 	if !isFullReconcile && useLSRemote {
 		// Fill-in tick: Diff against all stored state
 		diff := DiffRefs(storedBranches, storedCRs, remoteRefs)
+		if !pullRequestsEnabled {
+			diff.OpenedPRs = nil
+			diff.SyncPRs = nil
+			diff.ClosedPRs = nil
+			diff.HasChanges = len(diff.NewBranches) > 0 ||
+				len(diff.UpdatedBranches) > 0 ||
+				len(diff.DeletedBranches) > 0
+		}
 		if !diff.HasChanges {
 			// Zero API calls when unchanged!
 			SyncsTotal.WithLabelValues(ref.String(), "success").Inc()
@@ -587,7 +608,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		return nil
 	}
 
-	return s.syncFullReconcile(ctx, f, ref, cloneURL, remoteRefs, storedBranches, storedCRs)
+	return s.syncFullReconcile(ctx, f, ref, cloneURL, remoteRefs, storedBranches, storedCRs, pullRequestsEnabled)
 }
 
 func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, cloneURL string, remoteRefs []*plumbing.Reference) error {
@@ -871,6 +892,7 @@ func (s *Syncer) syncFullReconcile(
 	remoteRefs []*plumbing.Reference,
 	storedBranches []forge.Branch,
 	storedCRs []forge.ChangeRequest,
+	pullRequestsEnabled bool,
 ) error {
 	var repoMeta *forge.Repository
 	if r, rErr := f.Repository(ctx, ref); rErr == nil && r != nil {
@@ -904,11 +926,15 @@ func (s *Syncer) syncFullReconcile(
 		return fmt.Errorf("get branches for %s: %w", ref.String(), bErr)
 	}
 
-	openCRs, crErr := f.ChangeRequests(ctx, ref)
-	if crErr != nil {
-		recordError(ref, "change_requests")
-		s.clearPendingSyncs(f, ref)
-		return fmt.Errorf("get change requests for %s: %w", ref.String(), crErr)
+	var openCRs []forge.ChangeRequest
+	if pullRequestsEnabled {
+		var crErr error
+		openCRs, crErr = f.ChangeRequests(ctx, ref)
+		if crErr != nil {
+			recordError(ref, "change_requests")
+			s.clearPendingSyncs(f, ref)
+			return fmt.Errorf("get change requests for %s: %w", ref.String(), crErr)
+		}
 	}
 
 	// Closed-head seeding:
@@ -929,19 +955,25 @@ func (s *Syncer) syncFullReconcile(
 
 	var livePRs map[int]bool
 	c := s.getConsumer()
-	if finder, ok := c.(LivePRFinder); ok {
-		l, err := finder.LivePRNumbers(ctx, ref)
-		if err != nil {
-			recordError(ref, "live_prs")
-			s.log("syncer: failed to list live PR numbers for %s: %v", ref.String(), err)
-		} else {
-			livePRs = l
+	if pullRequestsEnabled {
+		if finder, ok := c.(LivePRFinder); ok {
+			l, err := finder.LivePRNumbers(ctx, ref)
+			if err != nil {
+				recordError(ref, "live_prs")
+				s.log("syncer: failed to list live PR numbers for %s: %v", ref.String(), err)
+			} else {
+				livePRs = l
+			}
 		}
 	}
 	prGetter, _ := f.(PullRequestGetter)
 
+	var pullRefs []*plumbing.Reference
+	if pullRequestsEnabled {
+		pullRefs = remoteRefs
+	}
 	var seededCRs []forge.ChangeRequest
-	for _, r := range remoteRefs {
+	for _, r := range pullRefs {
 		if r == nil {
 			continue
 		}
@@ -1167,10 +1199,12 @@ func (s *Syncer) syncFullReconcile(
 		}
 	}
 
-	if reconciler, ok := c.(ClusterReconciler); ok {
-		if err := reconciler.ReconcileClusterState(ctx, ref); err != nil {
-			recordError(ref, "cluster_reconcile")
-			return fmt.Errorf("reconcile cluster state for %s: %w", ref.String(), err)
+	if pullRequestsEnabled {
+		if reconciler, ok := c.(ClusterReconciler); ok {
+			if err := reconciler.ReconcileClusterState(ctx, ref); err != nil {
+				recordError(ref, "cluster_reconcile")
+				return fmt.Errorf("reconcile cluster state for %s: %w", ref.String(), err)
+			}
 		}
 	}
 

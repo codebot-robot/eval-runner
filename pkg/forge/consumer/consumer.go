@@ -107,10 +107,16 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		if strings.TrimSpace(cfg.DefaultModel) == "" {
 			return nil
 		}
+		if !c.pullRequestsEnabled(cfg, e.Repo) {
+			return nil
+		}
 		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL)
 
 	case ChangeUpdatedEvent:
 		if strings.TrimSpace(cfg.DefaultModel) == "" {
+			return nil
+		}
+		if !c.pullRequestsEnabled(cfg, e.Repo) {
 			return nil
 		}
 		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL)
@@ -147,23 +153,39 @@ func repoIdentifier(ref forge.RepoRef) string {
 	return fmt.Sprintf("%s/%s/%s", ref.Host, ref.Owner, ref.Name)
 }
 
+func (c *Consumer) findRepoConfig(cfg Config, repo forge.RepoRef) (RepoConfig, bool) {
+	identifier := repoIdentifier(repo)
+	for _, tracked := range cfg.TrackedRepos {
+		if (!tracked.Ref.IsZero() && tracked.Ref.Equal(repo)) ||
+			strings.EqualFold(tracked.Name, identifier) ||
+			strings.EqualFold(tracked.Name, repo.String()) {
+			return tracked, true
+		}
+	}
+	return RepoConfig{}, false
+}
+
+func (c *Consumer) pullRequestsEnabled(cfg Config, repo forge.RepoRef) bool {
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		return tracked.PullRequestsEnabled()
+	}
+	return true
+}
+
 func (c *Consumer) isBaselineBranch(cfg Config, repo forge.RepoRef, branch string) bool {
 	if branch == "" {
 		branch = "main"
 	}
-	rStr := repoIdentifier(repo)
-	for _, r := range cfg.TrackedRepos {
-		if strings.EqualFold(r.Name, rStr) || r.Ref.Equal(repo) || strings.EqualFold(r.Name, repo.String()) {
-			if len(r.Branches) == 0 {
-				return branch == "main"
-			}
-			for _, b := range r.Branches {
-				if b == branch {
-					return true
-				}
-			}
-			return false
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		if len(tracked.Branches) == 0 {
+			return branch == "main"
 		}
+		for _, configuredBranch := range tracked.Branches {
+			if configuredBranch == branch {
+				return true
+			}
+		}
+		return false
 	}
 	return branch == "main"
 }

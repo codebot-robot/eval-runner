@@ -523,6 +523,39 @@ func TestParseRepoConfigList(t *testing.T) {
 			t.Errorf("expected nil, nil for empty string, got %v, %v", repos, err)
 		}
 	})
+
+	t.Run("PullRequestsOption", func(t *testing.T) {
+		yamlInput := `
+- name: gke-labs/default-repo
+  branches: [main]
+- name: gke-labs/enabled-repo
+  branches: [main]
+  pullRequests: true
+- name: gke-labs/disabled-repo
+  branches: [main]
+  pullRequests: false
+`
+		repos, err := ParseRepoConfigList(yamlInput)
+		if err != nil {
+			t.Fatalf("ParseRepoConfigList failed: %v", err)
+		}
+		if len(repos) != 3 {
+			t.Fatalf("expected 3 repos, got %d", len(repos))
+		}
+		if repos[0].PullRequests != nil || !repos[0].PullRequestsEnabled() {
+			t.Errorf("omitted pullRequests: got ptr=%v enabled=%v, want nil and true", repos[0].PullRequests, repos[0].PullRequestsEnabled())
+		}
+		if repos[1].PullRequests == nil || !*repos[1].PullRequests || !repos[1].PullRequestsEnabled() {
+			t.Errorf("pullRequests: true: got ptr=%v enabled=%v, want true and true", repos[1].PullRequests, repos[1].PullRequestsEnabled())
+		}
+		if repos[2].PullRequests == nil || *repos[2].PullRequests || repos[2].PullRequestsEnabled() {
+			t.Errorf("pullRequests: false: got ptr=%v enabled=%v, want false and false", repos[2].PullRequests, repos[2].PullRequestsEnabled())
+		}
+
+		if _, err := ParseRepoConfigList("- name: gke-labs/bad-bool\n  pullRequests: \"yes\"\n"); err == nil {
+			t.Errorf("expected error for non-boolean pullRequests value, got nil")
+		}
+	})
 }
 
 type countingFakeForge struct {
@@ -1895,5 +1928,154 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 		t.Errorf("expected comparison pr-55 to be retained on hourly reconcile, got err: %v", err)
 	} else if checkComp55.Labels[consumer.LabelPRState] != consumer.StateMerged {
 		t.Errorf("expected pr-55 label %s=%s, got %q", consumer.LabelPRState, consumer.StateMerged, checkComp55.Labels[consumer.LabelPRState])
+	}
+}
+
+func TestSyncer_PullRequestsDisabled(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "pull-requests-disabled.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer st.Close()
+
+	ref := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "big-repo"}
+	mainSHA1 := "1111111111111111111111111111111111111111"
+	mainSHA2 := "2222222222222222222222222222222222222222"
+	prHead1 := "aaaa101010101010101010101010101010101010"
+	prHead2 := "bbbb202020202020202020202020202020202020"
+
+	currentRefs := []*plumbing.Reference{
+		plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA1),
+		plumbing.NewReferenceFromStrings("refs/pull/10/head", prHead1),
+		plumbing.NewReferenceFromStrings("refs/pull/20/head", "2020202020202020202020202020202020202020"),
+	}
+
+	gr := gitremote.New(gitremote.WithRefLister(func(ctx context.Context, url string) ([]*plumbing.Reference, error) {
+		return currentRefs, nil
+	}))
+
+	fake := &countingFakeForge{
+		branches: []forge.Branch{
+			{Name: "main", SHA: mainSHA1},
+		},
+		changes: []forge.ChangeRequest{
+			{
+				ID:     "10",
+				Number: 10,
+				Title:  "open PR 10",
+				State:  "open",
+				Head:   forge.ChangeRequestHead{Ref: "feat-10", SHA: prHead1},
+				Base:   forge.ChangeRequestBase{Ref: "main", SHA: mainSHA1},
+			},
+		},
+		commits: map[string]*forge.Commit{
+			mainSHA1: {SHA: mainSHA1},
+			mainSHA2: {SHA: mainSHA2},
+			prHead1:  {SHA: prHead1},
+		},
+	}
+
+	reg := forge.NewRegistry(fake)
+	reg.Register("github.com", fake)
+
+	var recorded []consumer.Event
+	eventConsumer := &recordingConsumer{
+		onConsume: func(ev consumer.Event) error {
+			recorded = append(recorded, ev)
+			return nil
+		},
+	}
+
+	pullRequestsDisabled := false
+	s := New(SyncerOptions{
+		Store:                 st,
+		Registry:              reg,
+		GitRemoteForge:        gr,
+		Consumer:              eventConsumer,
+		Repositories:          []RepoConfig{{Name: "gke-labs/big-repo", Ref: ref, Branches: []string{"main"}, PullRequests: &pullRequestsDisabled}},
+		LsRemoteInterval:      60 * time.Second,
+		FullReconcileInterval: 1 * time.Hour,
+	})
+
+	ctx := t.Context()
+
+	// 1. Initial seeding tick skips ChangeRequests and PR commits.
+	if err := s.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	wantSeed := []string{"Repository", "Branches", "Commit(1111111)"}
+	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantSeed) {
+		t.Errorf("seeding calls = %v, want %v", calls, wantSeed)
+	}
+	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventBranchAdvanced {
+		t.Errorf("expected only BranchAdvanced event on seed, got %v", recorded)
+	}
+	if storedCRs, err := st.ListChangeRequests(ref); err != nil || len(storedCRs) != 0 {
+		t.Errorf("expected 0 stored change requests, got %d (err=%v)", len(storedCRs), err)
+	}
+	recorded = nil
+
+	// 2. Fill-in tick with new and updated PR refs (no branch change) makes ZERO API calls.
+	currentRefs = append(currentRefs, plumbing.NewReferenceFromStrings("refs/pull/99/head", prHead2))
+	currentRefs[1] = plumbing.NewReferenceFromStrings("refs/pull/10/head", prHead2)
+	if err := s.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("fill-in SyncRepo (PR only) failed: %v", err)
+	}
+	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+		t.Errorf("expected 0 API calls when only PR refs changed, got %v", calls)
+	}
+	if len(recorded) != 0 {
+		t.Errorf("expected 0 events when only PR refs changed, got %v", recorded)
+	}
+
+	// 3. Fill-in tick with a branch advance + new PR ref fetches ONLY the branch commit.
+	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA2)
+	currentRefs = append(currentRefs, plumbing.NewReferenceFromStrings("refs/pull/100/head", "cccccccccccccccccccccccccccccccccccccccc"))
+	fake.mu.Lock()
+	fake.branches = []forge.Branch{{Name: "main", SHA: mainSHA2}}
+	fake.mu.Unlock()
+
+	if err := s.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("fill-in SyncRepo (branch advance) failed: %v", err)
+	}
+	wantBranchFill := []string{"Commit(2222222)"}
+	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantBranchFill) {
+		t.Errorf("branch fill-in calls = %v, want %v", calls, wantBranchFill)
+	}
+	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventBranchAdvanced {
+		t.Errorf("expected only BranchAdvanced event on branch advance, got %v", recorded)
+	}
+	recorded = nil
+
+	// 4. Periodic full reconcile still skips ChangeRequests.
+	s.mu.Lock()
+	s.lastFullReconcile[strings.ToLower(ref.String())] = time.Now().Add(-2 * time.Hour)
+	s.mu.Unlock()
+
+	if err := s.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("hourly full reconcile SyncRepo failed: %v", err)
+	}
+	wantHourly := []string{"Repository", "Branches"}
+	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantHourly) {
+		t.Errorf("hourly reconcile calls = %v, want %v", calls, wantHourly)
+	}
+	if len(recorded) != 0 {
+		t.Errorf("expected 0 events on unchanged hourly reconcile, got %v", recorded)
+	}
+
+	// 5. Re-enabling pullRequests via UpdateConfig forces a full reconcile so PRs are seeded cleanly.
+	pullRequestsEnabled := true
+	s.UpdateConfig([]RepoConfig{{Name: "gke-labs/big-repo", Ref: ref, Branches: []string{"main"}, PullRequests: &pullRequestsEnabled}}, 60*time.Second, 1*time.Hour, 10)
+	if err := s.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("SyncRepo after re-enabling pullRequests failed: %v", err)
+	}
+	wantReenabled := []string{"Repository", "Branches", "ChangeRequests", "Commit(aaaa101)"}
+	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantReenabled) {
+		t.Errorf("re-enabled calls = %v, want %v", calls, wantReenabled)
+	}
+	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventChangeOpened {
+		t.Errorf("expected ChangeOpened event after re-enabling pullRequests, got %v", recorded)
 	}
 }

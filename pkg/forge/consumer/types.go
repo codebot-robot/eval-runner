@@ -136,10 +136,17 @@ func (e ChangeClosedEvent) Repository() forge.RepoRef { return e.Repo }
 
 // RepoConfig specifies a repository to track and its baseline branches.
 type RepoConfig struct {
-	Name     string        `json:"name"`
-	Ref      forge.RepoRef `json:"ref,omitempty"`
-	CloneURL string        `json:"cloneURL,omitempty"`
-	Branches []string      `json:"branches,omitempty"`
+	Name         string        `json:"name"`
+	Ref          forge.RepoRef `json:"ref,omitempty"`
+	CloneURL     string        `json:"cloneURL,omitempty"`
+	Branches     []string      `json:"branches,omitempty"`
+	PullRequests *bool         `json:"pullRequests,omitempty"`
+}
+
+// PullRequestsEnabled reports whether automatic pull request evaluation is enabled for this repository.
+// It defaults to true when PullRequests is unset.
+func (repo RepoConfig) PullRequestsEnabled() bool {
+	return repo.PullRequests == nil || *repo.PullRequests
 }
 
 // RepoGetter retrieves stored repository metadata by reference.

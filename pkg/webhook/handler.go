@@ -527,6 +527,12 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if !s.cfg.PullRequestsEnabled(targetRepoFullName) {
+			log.Printf("ignoring pull_request action %q for %s #%d: pull requests disabled", action, targetRepoFullName, prNum)
+			writeResponse(w, http.StatusOK, "ignored: pull requests disabled for repository\n")
+			return
+		}
+
 		// Validate head and base commit SHAs (Blocking 2)
 		headSHA := strings.ToLower(strings.TrimSpace(event.PullRequest.Head.SHA))
 		baseSHA := strings.ToLower(strings.TrimSpace(event.PullRequest.Base.SHA))
