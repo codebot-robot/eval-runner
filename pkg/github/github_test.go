@@ -848,10 +848,10 @@ func TestRenderComparisonMarkdown_TrajectoriesAndTaskLinksOnlyWithUIBaseURL(t *t
 
 	// 1. With uiBaseURL
 	gotWith := RenderComparisonMarkdown(comp, baseRun, candRun, "https://eval.example.com")
-	if !strings.Contains(gotWith, "[trajectories](https://eval.example.com/github.com/gke-labs/eval-runner/runs/run-pr-418-3f9c2e1/tasks)") {
+	if !strings.Contains(gotWith, "[trajectories](https://eval.example.com/github.com/gke-labs/eval-runner/runs/run-pr-418-3f9c2e1/evals)") {
 		t.Errorf("expected trajectories link with uiBaseURL, got:\n%s", gotWith)
 	}
-	if !strings.Contains(gotWith, "[triage/runbook\\_lookup](https://eval.example.com/github.com/gke-labs/eval-runner/runs/run-pr-418-3f9c2e1/tasks/triage%2Frunbook_lookup/samples)") {
+	if !strings.Contains(gotWith, "[triage/runbook\\_lookup](https://eval.example.com/github.com/gke-labs/eval-runner/runs/run-pr-418-3f9c2e1/evals/triage%2Frunbook_lookup/samples)") {
 		t.Errorf("expected task link with uiBaseURL, got:\n%s", gotWith)
 	}
 	if strings.Contains(gotWith, "/runs/eval-runner/") || strings.Contains(gotWith, "/comparisons/eval-runner/") {
@@ -2766,10 +2766,10 @@ func TestRenderComparisonMarkdown_WithAffinity(t *testing.T) {
 	if !strings.Contains(markdown, "| eval | affinity | base | this PR | Δ (95% CI) | label | samples | W/L/T |") {
 		t.Errorf("expected affinity column in markdown table header, got:\n%s", markdown)
 	}
-	if !strings.Contains(markdown, "[docs/readme](https://eval-ui.example.com/github.com/gke-labs/eval-runner/runs/cand-run/tasks/docs%2Freadme/samples) | matched |") {
+	if !strings.Contains(markdown, "[docs/readme](https://eval-ui.example.com/github.com/gke-labs/eval-runner/runs/cand-run/evals/docs%2Freadme/samples) | matched |") {
 		t.Errorf("expected row with matched affinity, got:\n%s", markdown)
 	}
-	if !strings.Contains(markdown, "[src/logic](https://eval-ui.example.com/github.com/gke-labs/eval-runner/runs/cand-run/tasks/src%2Flogic/samples) | unmatched |") {
+	if !strings.Contains(markdown, "[src/logic](https://eval-ui.example.com/github.com/gke-labs/eval-runner/runs/cand-run/evals/src%2Flogic/samples) | unmatched |") {
 		t.Errorf("expected row with unmatched affinity, got:\n%s", markdown)
 	}
 	if strings.Contains(markdown, "/runs/eval-runner/") || strings.Contains(markdown, "/comparisons/eval-runner/") {
@@ -3808,7 +3808,7 @@ func TestCheckRunState_RichOutput(t *testing.T) {
 	if !strings.Contains(stateWithUI.Text, "[web view](https://eval.example.com/github.com/gke-labs/eval-runner/pulls/425)") {
 		t.Errorf("expected state.Text to contain web view link, got:\n%s", stateWithUI.Text)
 	}
-	if !strings.Contains(stateWithUI.Text, "[trajectories](https://eval.example.com/github.com/gke-labs/eval-runner/runs/cand-run-3f9c2e1/tasks)") {
+	if !strings.Contains(stateWithUI.Text, "[trajectories](https://eval.example.com/github.com/gke-labs/eval-runner/runs/cand-run-3f9c2e1/evals)") {
 		t.Errorf("expected state.Text to contain trajectories link, got:\n%s", stateWithUI.Text)
 	}
 	if strings.Contains(stateWithUI.Text, "/comparisons/eval-runner") || strings.Contains(stateWithUI.Text, "/runs/eval-runner") {

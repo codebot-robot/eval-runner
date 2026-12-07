@@ -205,7 +205,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 	})
 
 	listRecorder := httptest.NewRecorder()
-	uiServer.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-sandbox-inspect/tasks/sandbox%2Finspect-task/samples", nil))
+	uiServer.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-sandbox-inspect/evals/sandbox%2Finspect-task/samples", nil))
 	if listRecorder.Code != http.StatusOK {
 		t.Fatalf("UI samples list returned %d: %s", listRecorder.Code, listRecorder.Body.String())
 	}
@@ -217,7 +217,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 	}
 
 	transcriptRecorder := httptest.NewRecorder()
-	uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-sandbox-inspect/tasks/sandbox%2Finspect-task/samples/s1", nil))
+	uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-sandbox-inspect/evals/sandbox%2Finspect-task/samples/s1", nil))
 	if transcriptRecorder.Code != http.StatusOK {
 		t.Fatalf("UI sample transcript returned %d: %s", transcriptRecorder.Code, transcriptRecorder.Body.String())
 	}
@@ -808,7 +808,7 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 			})
 
 			listRecorder := httptest.NewRecorder()
-			uiServer.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-agent-session/tasks/sandbox%2Fagent-session/samples", nil))
+			uiServer.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-agent-session/evals/sandbox%2Fagent-session/samples", nil))
 			if listRecorder.Code != http.StatusOK {
 				t.Fatalf("UI samples list returned %d: %s", listRecorder.Code, listRecorder.Body.String())
 			}
@@ -820,7 +820,7 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 			}
 
 			transcriptRecorder := httptest.NewRecorder()
-			uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-agent-session/tasks/sandbox%2Fagent-session/samples/fix-handler", nil))
+			uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-agent-session/evals/sandbox%2Fagent-session/samples/fix-handler", nil))
 			if transcriptRecorder.Code != http.StatusOK {
 				t.Fatalf("UI sample transcript returned %d: %s", transcriptRecorder.Code, transcriptRecorder.Body.String())
 			}
@@ -907,7 +907,7 @@ func TestUI_BackwardsCompatibility_LegacySchemaVersion1Artifact(t *testing.T) {
 	})
 
 	transcriptRecorder := httptest.NewRecorder()
-	uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-legacy-v1/tasks/sandbox%2Flegacy/samples/legacy-sample", nil))
+	uiServer.ServeHTTP(transcriptRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-legacy-v1/evals/sandbox%2Flegacy/samples/legacy-sample", nil))
 	if transcriptRecorder.Code != http.StatusOK {
 		t.Fatalf("UI legacy transcript returned %d: %s", transcriptRecorder.Code, transcriptRecorder.Body.String())
 	}

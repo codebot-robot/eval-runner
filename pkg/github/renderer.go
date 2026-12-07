@@ -203,13 +203,13 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 
 	type tableColumn struct {
 		header string
-		cell   func(row ui.ComparisonTaskRow) string
+		cell   func(row ui.ComparisonEvalRow) string
 	}
 
 	var cols []tableColumn
 	cols = append(cols, tableColumn{
 		header: "eval",
-		cell: func(row ui.ComparisonTaskRow) string {
+		cell: func(row ui.ComparisonEvalRow) string {
 			escapedID := EscapeCell(row.ID)
 			if trimmedUIBaseURL != "" && row.CandSamplesLink != "" {
 				return fmt.Sprintf("[%s](%s%s)", escapedID, trimmedUIBaseURL, row.CandSamplesLink)
@@ -221,7 +221,7 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 	if hasAffinity {
 		cols = append(cols, tableColumn{
 			header: "affinity",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				if row.Affinity == "" {
 					return "—"
 				}
@@ -233,19 +233,19 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 	cols = append(cols,
 		tableColumn{
 			header: "base",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				return row.BaseRate
 			},
 		},
 		tableColumn{
 			header: "this PR",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				return row.CandRate
 			},
 		},
 		tableColumn{
 			header: "Δ (95% CI)",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				if row.Delta != "—" && row.CILabel != "—" {
 					return fmt.Sprintf("%s %s", row.Delta, row.CILabel)
 				} else if row.Delta != "—" {
@@ -256,13 +256,13 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 		},
 		tableColumn{
 			header: "label",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				return row.Label
 			},
 		},
 		tableColumn{
 			header: "samples",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				if row.SamplesRun > 0 {
 					return fmt.Sprintf("%d", row.SamplesRun)
 				} else if row.Pairs > 0 {
@@ -276,7 +276,7 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 	if hasTokens {
 		cols = append(cols, tableColumn{
 			header: "tokens",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				if row.Tokens != nil {
 					if row.Tokens.Reasoning > 0 {
 						return fmt.Sprintf("%d (+R %d)", row.Tokens.Total, row.Tokens.Reasoning)
@@ -290,7 +290,7 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 
 	cols = append(cols, tableColumn{
 		header: "W/L/T",
-		cell: func(row ui.ComparisonTaskRow) string {
+		cell: func(row ui.ComparisonEvalRow) string {
 			if row.Pairs > 0 {
 				return fmt.Sprintf("%d/%d/%d", row.Wins, row.Losses, row.Ties)
 			}
@@ -301,7 +301,7 @@ func BuildComparisonTable(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.
 	if hasPImprovement {
 		cols = append(cols, tableColumn{
 			header: "P(imp)",
-			cell: func(row ui.ComparisonTaskRow) string {
+			cell: func(row ui.ComparisonEvalRow) string {
 				if row.PImprovement != nil {
 					return fmt.Sprintf("%.2f", *row.PImprovement)
 				}
@@ -393,9 +393,9 @@ func BuildComparisonFooter(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 		footerParts = append(footerParts, fmt.Sprintf("budget $%.2f / $%.2f", spent, *comp.Spec.BudgetUSD))
 	}
 	if trimmedUIBaseURL != "" && summary.CandRun != "" {
-		trajectoriesPath := fmt.Sprintf("/runs/%s/%s/tasks", comp.Namespace, summary.CandRun)
+		trajectoriesPath := fmt.Sprintf("/runs/%s/%s/evals", comp.Namespace, summary.CandRun)
 		if repoRef.Host != "" {
-			trajectoriesPath = ui.RepoLink(repoRef, fmt.Sprintf("/runs/%s/tasks", summary.CandRun), "")
+			trajectoriesPath = ui.RepoLink(repoRef, fmt.Sprintf("/runs/%s/evals", summary.CandRun), "")
 		}
 		footerParts = append(footerParts, fmt.Sprintf("[trajectories](%s%s)", trimmedUIBaseURL, trajectoriesPath))
 	}
@@ -706,14 +706,14 @@ func ActionHintLines(comp *v1alpha1.Comparison) []string {
 	for i := 0; i < limit; i++ {
 		action := actions[i]
 		if budgetReached {
-			if action.ShowTaskID && action.TaskID != "" {
-				lines = append(lines, fmt.Sprintf("- budget reached; comment `/eval more %d` to exceed it (%s)", action.SuggestedNext, EscapeCell(action.TaskID)))
+			if action.ShowEvalID && action.EvalID != "" {
+				lines = append(lines, fmt.Sprintf("- budget reached; comment `/eval more %d` to exceed it (%s)", action.SuggestedNext, EscapeCell(action.EvalID)))
 			} else {
 				lines = append(lines, fmt.Sprintf("- budget reached; comment `/eval more %d` to exceed it", action.SuggestedNext))
 			}
 		} else {
-			if action.ShowTaskID && action.TaskID != "" {
-				lines = append(lines, fmt.Sprintf("- comment `/eval more %d` to run %d more samples (%s)", action.SuggestedNext, action.SuggestedNext, EscapeCell(action.TaskID)))
+			if action.ShowEvalID && action.EvalID != "" {
+				lines = append(lines, fmt.Sprintf("- comment `/eval more %d` to run %d more samples (%s)", action.SuggestedNext, action.SuggestedNext, EscapeCell(action.EvalID)))
 			} else {
 				lines = append(lines, fmt.Sprintf("- comment `/eval more %d` to run %d more samples", action.SuggestedNext, action.SuggestedNext))
 			}

@@ -54,7 +54,7 @@ type EvalScore struct {
 	DeltaStr    string
 	DeltaClass  string
 	Delta       *stats.DeltaEstimate
-	NewestTasks []stats.EvalCounts
+	NewestEvals []stats.EvalCounts
 	NewestTime  time.Time
 	NewestRun   *v1alpha1.Run
 	CommitSHA   string
@@ -79,7 +79,7 @@ type SuiteScore struct {
 	CommitShort string
 	NewestTime  time.Time
 	NewestRun   *v1alpha1.Run
-	NewestTasks []stats.EvalCounts
+	NewestEvals []stats.EvalCounts
 	Commits     []CommitEntry
 	Evals       []EvalScore
 }
@@ -169,13 +169,13 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, branch, cohort stri
 
 				samplesLink := ""
 				if t.LogPath != "" && hasArtifactStorage {
-					samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", run.Name, url.PathEscape(t.ID)), linkNS)
+					samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", run.Name, url.PathEscape(t.ID)), linkNS)
 				}
 
 				obs := EvalObservation{
 					RunName:     run.Name,
 					Run:         run,
-					TaskID:      t.ID,
+					EvalID:      t.ID,
 					CommitSHA:   commit,
 					CommitTime:  sr.commitTime,
 					Model:       run.Spec.Model,
@@ -327,7 +327,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 				DeltaStr:    evalDeltaStr,
 				DeltaClass:  evalDeltaClass,
 				Delta:       evalDelta,
-				NewestTasks: newestTasks,
+				NewestEvals: newestTasks,
 				NewestTime:  newestTime,
 				NewestRun:   latestRun,
 				CommitSHA:   newestCommit.SHA,
@@ -348,7 +348,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 		var newestSuiteRun *v1alpha1.Run
 		for _, es := range evalScoresInSuite {
 			sumEvalScores += es.Point
-			suiteTasks = append(suiteTasks, es.NewestTasks...)
+			suiteTasks = append(suiteTasks, es.NewestEvals...)
 			if es.NewestTime.After(newestSuiteTime) {
 				newestSuiteTime = es.NewestTime
 				newestSuiteRun = es.NewestRun
@@ -445,7 +445,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			CommitShort: suiteCommitShort,
 			NewestTime:  newestSuiteTime,
 			NewestRun:   newestSuiteRun,
-			NewestTasks: suiteTasks,
+			NewestEvals: suiteTasks,
 			Commits:     suiteCommits,
 			Evals:       evalScoresInSuite,
 		}
@@ -459,7 +459,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 	for _, sName := range sortedSuiteNames {
 		sr := suitesResult[sName]
 		overallPoint += sr.Point
-		allTasks = append(allTasks, sr.NewestTasks...)
+		allTasks = append(allTasks, sr.NewestEvals...)
 	}
 	if len(sortedSuiteNames) > 0 {
 		overallPoint /= float64(len(sortedSuiteNames))

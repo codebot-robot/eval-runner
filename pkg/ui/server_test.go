@@ -327,7 +327,7 @@ func TestServerRunDetail(t *testing.T) {
 	if !strings.Contains(body, "cibar-01") {
 		t.Errorf("expected 0-1 CI bar element")
 	}
-	expectedLink := "/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8/tasks/triage%2Frunbook_lookup/samples"
+	expectedLink := "/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8/evals/triage%2Frunbook_lookup/samples"
 	if strings.Contains(body, expectedLink) {
 		t.Errorf("expected NO link to task samples list when ArtifactSink is nil")
 	}
@@ -808,8 +808,8 @@ func TestServerRunsList_RunningRunTasksRunningString(t *testing.T) {
 		t.Fatalf("expected 200 OK, got %d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "1/2 tasks running") {
-		t.Errorf("expected '1/2 tasks running' in Runs list, got:\n%s", body)
+	if !strings.Contains(body, "1/2 evals running") {
+		t.Errorf("expected '1/2 evals running' in Runs list, got:\n%s", body)
 	}
 }
 
@@ -2471,7 +2471,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("SamplesList_Success", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2503,11 +2503,11 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		}
 
 		normalizedBody := strings.ReplaceAll(body, baseDir, "/tmp/eval-runner-sink")
-		assertGolden(t, "task_samples.golden.html", normalizedBody)
+		assertGolden(t, "eval_samples.golden.html", normalizedBody)
 	})
 
 	t.Run("SamplesList_ResultsFile_Success", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/sandbox%2Feval/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/sandbox%2Feval/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2533,7 +2533,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("SampleTranscript_ResultsFile_Success", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/sandbox%2Feval/samples/sample-sb-1", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/sandbox%2Feval/samples/sample-sb-1", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2555,7 +2555,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("SampleTranscript_FailSample", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples/sample-019", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/sample-019", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2591,7 +2591,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("SampleTranscript_PassSample", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples/sample-017", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/sample-017", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2673,7 +2673,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		longClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(longRun).Build()
 		longServer := NewServer(Config{Client: longClient, ArtifactSink: sink, DefaultNamespace: "eval-runner"})
 
-		defaultReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/long-transcript-run/tasks/devops%2Fcrashloop/samples/sample-long-1?namespace=custom-ns", nil)
+		defaultReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/long-transcript-run/evals/devops%2Fcrashloop/samples/sample-long-1?namespace=custom-ns", nil)
 		defaultRecorder := httptest.NewRecorder()
 		longServer.ServeHTTP(defaultRecorder, defaultReq)
 		if defaultRecorder.Code != http.StatusOK {
@@ -2686,7 +2686,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			`<details class="ev tool">`,
 			`<span class="ev-preview">kubectl describe pod checkout-0</span>`,
 			`25 lines · `,
-			`href="/github.com/gke-labs/eval-runner/runs/long-transcript-run/tasks/devops%2Fcrashloop/samples/sample-long-1?expand=all&amp;namespace=custom-ns">Expand all</a>`,
+			`href="/github.com/gke-labs/eval-runner/runs/long-transcript-run/evals/devops%2Fcrashloop/samples/sample-long-1?expand=all&amp;namespace=custom-ns">Expand all</a>`,
 		} {
 			if !strings.Contains(defaultBody, expected) {
 				t.Errorf("expected default transcript HTML to contain %q", expected)
@@ -2696,7 +2696,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			t.Errorf("expected large tool row to be collapsed by default")
 		}
 
-		expandReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/long-transcript-run/tasks/devops%2Fcrashloop/samples/sample-long-1?expand=all&namespace=custom-ns", nil)
+		expandReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/long-transcript-run/evals/devops%2Fcrashloop/samples/sample-long-1?expand=all&namespace=custom-ns", nil)
 		expandRecorder := httptest.NewRecorder()
 		longServer.ServeHTTP(expandRecorder, expandReq)
 		if expandRecorder.Code != http.StatusOK {
@@ -2705,7 +2705,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		expandBody := expandRecorder.Body.String()
 		for _, expected := range []string{
 			`<details class="ev tool" open>`,
-			`href="/github.com/gke-labs/eval-runner/runs/long-transcript-run/tasks/devops%2Fcrashloop/samples/sample-long-1?namespace=custom-ns">Collapse all</a>`,
+			`href="/github.com/gke-labs/eval-runner/runs/long-transcript-run/evals/devops%2Fcrashloop/samples/sample-long-1?namespace=custom-ns">Collapse all</a>`,
 		} {
 			if !strings.Contains(expandBody, expected) {
 				t.Errorf("expected expanded transcript HTML to contain %q", expected)
@@ -2714,7 +2714,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_MissingLogPath_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/task%2Fno-log/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/task%2Fno-log/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2724,15 +2724,15 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_NoSuchTask_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/nonexistent%2Ftask/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/nonexistent%2Ftask/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
 		if w.Code != http.StatusNotFound {
 			t.Errorf("expected 404 for nonexistent task, got %d", w.Code)
 		}
-		if strings.TrimSpace(w.Body.String()) != "log path not found for task" {
-			t.Errorf("expected exact 'log path not found for task' message, got %q", w.Body.String())
+		if strings.TrimSpace(w.Body.String()) != "log path not found for eval" {
+			t.Errorf("expected exact 'log path not found for eval' message, got %q", w.Body.String())
 		}
 		if strings.Contains(w.Body.String(), "nonexistent") {
 			t.Errorf("expected no reflected task ID in body, got %q", w.Body.String())
@@ -2740,7 +2740,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_NoSuchRun_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/no-such-run/tasks/triage%2Frunbook_lookup/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/no-such-run/evals/triage%2Frunbook_lookup/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2761,7 +2761,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			DefaultNamespace: "eval-runner",
 			ArtifactSink:     nil,
 		})
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples", nil)
 		w := httptest.NewRecorder()
 		serverNoSink.ServeHTTP(w, req)
 
@@ -2776,11 +2776,11 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			t.Errorf("expected 'artifacts: none' in body, got %q", w.Body.String())
 		}
 		normalizedBody := strings.ReplaceAll(w.Body.String(), baseDir, "/tmp/eval-runner-sink")
-		assertGolden(t, "task_samples_nil_sink.golden.html", normalizedBody)
+		assertGolden(t, "eval_samples_nil_sink.golden.html", normalizedBody)
 	})
 
 	t.Run("Negative_PrefixMismatch_403", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/task%2Fbad-prefix/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/task%2Fbad-prefix/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2793,7 +2793,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_StoredElsewhere_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/task%2Fstored-elsewhere/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/task%2Fstored-elsewhere/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2813,15 +2813,15 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_StorageFileNotFound_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/task%2Ffile-not-found/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/task%2Ffile-not-found/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
 		if w.Code != http.StatusNotFound {
 			t.Errorf("expected 404 for storage file not found, got %d: %s", w.Code, w.Body.String())
 		}
-		if strings.TrimSpace(w.Body.String()) != "task log not found on storage" {
-			t.Errorf("expected exact 'task log not found on storage' message, got %q", w.Body.String())
+		if strings.TrimSpace(w.Body.String()) != "eval log not found on storage" {
+			t.Errorf("expected exact 'eval log not found on storage' message, got %q", w.Body.String())
 		}
 		if strings.Contains(w.Body.String(), "missing") || strings.Contains(w.Body.String(), "file-not-found") {
 			t.Errorf("expected no leaked storage path in body, got %q", w.Body.String())
@@ -2829,7 +2829,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_NoSuchSample_404", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples/no-such-sample", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/no-such-sample", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2845,7 +2845,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 
 	t.Run("Negative_InvalidRouteParams_400", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/runs/invalid_namespace/sample-run/tasks/triage%2Frunbook_lookup/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/invalid_namespace/sample-run/evals/triage%2Frunbook_lookup/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -2871,8 +2871,8 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		})
 
 		paths := []string{
-			"/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples",
-			"/github.com/gke-labs/eval-runner/runs/sample-run/tasks/triage%2Frunbook_lookup/samples/sample-017",
+			"/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples",
+			"/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/sample-017",
 		}
 
 		for _, path := range paths {
@@ -2938,7 +2938,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		serverTrunc := NewServer(Config{Client: clientTrunc, ArtifactSink: sink})
 
 		// List page should return 200 with friendly message, not 500
-		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-truncated/tasks/task%2Ftruncated/samples", nil)
+		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-truncated/evals/task%2Ftruncated/samples", nil)
 		wList := httptest.NewRecorder()
 		serverTrunc.ServeHTTP(wList, reqList)
 
@@ -2950,7 +2950,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		}
 
 		// Transcript page should return 200 with friendly message, not 500
-		reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-truncated/tasks/task%2Ftruncated/samples/1", nil)
+		reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-truncated/evals/task%2Ftruncated/samples/1", nil)
 		wTranscript := httptest.NewRecorder()
 		serverTrunc.ServeHTTP(wTranscript, reqTranscript)
 
@@ -3030,7 +3030,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		serverHostile := NewServer(Config{Client: clientHostile, ArtifactSink: sink})
 
 		// List page
-		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-hostile/tasks/task%2Fhostile/samples", nil)
+		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-hostile/evals/task%2Fhostile/samples", nil)
 		wList := httptest.NewRecorder()
 		serverHostile.ServeHTTP(wList, reqList)
 
@@ -3043,7 +3043,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		}
 
 		// Transcript page
-		reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-hostile/tasks/task%2Fhostile/samples/sample-xss", nil)
+		reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-hostile/evals/task%2Fhostile/samples/sample-xss", nil)
 		wTranscript := httptest.NewRecorder()
 		serverHostile.ServeHTTP(wTranscript, reqTranscript)
 
@@ -3154,7 +3154,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 
 	t.Run("MultiSegment_DecodedAndEncoded_IdenticalBodies", func(t *testing.T) {
 		// Encoded %2F
-		reqEncoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs%2Freadme_comprehension/samples", nil)
+		reqEncoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs%2Freadme_comprehension/samples", nil)
 		wEncoded := httptest.NewRecorder()
 		server.ServeHTTP(wEncoded, reqEncoded)
 		if wEncoded.Code != http.StatusOK {
@@ -3162,7 +3162,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 		}
 
 		// Decoded multi-segment
-		reqDecoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples", nil)
+		reqDecoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples", nil)
 		wDecoded := httptest.NewRecorder()
 		server.ServeHTTP(wDecoded, reqDecoded)
 		if wDecoded.Code != http.StatusOK {
@@ -3174,14 +3174,14 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 		}
 
 		// Sample transcript: encoded vs decoded
-		reqTranscriptEncoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs%2Freadme_comprehension/samples/"+normalSampleID, nil)
+		reqTranscriptEncoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs%2Freadme_comprehension/samples/"+normalSampleID, nil)
 		wTranscriptEncoded := httptest.NewRecorder()
 		server.ServeHTTP(wTranscriptEncoded, reqTranscriptEncoded)
 		if wTranscriptEncoded.Code != http.StatusOK {
 			t.Fatalf("expected 200 for transcript encoded path, got %d", wTranscriptEncoded.Code)
 		}
 
-		reqTranscriptDecoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples/"+normalSampleID, nil)
+		reqTranscriptDecoded := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples/"+normalSampleID, nil)
 		wTranscriptDecoded := httptest.NewRecorder()
 		server.ServeHTTP(wTranscriptDecoded, reqTranscriptDecoded)
 		if wTranscriptDecoded.Code != http.StatusOK {
@@ -3192,8 +3192,8 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 			t.Errorf("expected identical bodies for encoded and decoded transcript path")
 		}
 
-		// Escape hatch: ?task=&sample=
-		reqEscapeHatch := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks?task=docs/readme_comprehension&sample="+normalSampleID, nil)
+		// Escape hatch: ?eval=&sample=
+		reqEscapeHatch := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals?eval=docs/readme_comprehension&sample="+normalSampleID, nil)
 		wEscapeHatch := httptest.NewRecorder()
 		server.ServeHTTP(wEscapeHatch, reqEscapeHatch)
 		if wEscapeHatch.Code != http.StatusOK {
@@ -3205,16 +3205,16 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 	})
 
 	t.Run("PoundSuffixedSampleID_RoundTrips", func(t *testing.T) {
-		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples", nil)
+		reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples", nil)
 		wList := httptest.NewRecorder()
 		server.ServeHTTP(wList, reqList)
-		expectedHref := "/runs/eval-runner/test-run/tasks/docs%2Freadme_comprehension/samples/" + url.PathEscape(sampleIDWithEpoch)
+		expectedHref := "/runs/eval-runner/test-run/evals/docs%2Freadme_comprehension/samples/" + url.PathEscape(sampleIDWithEpoch)
 		if !strings.Contains(wList.Body.String(), expectedHref) {
 			t.Errorf("expected samples list to link to %q, got body:\n%s", expectedHref, wList.Body.String())
 		}
 
 		// GET with %23 in sample segment
-		reqEscaped := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples/sample-017%232", nil)
+		reqEscaped := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples/sample-017%232", nil)
 		wEscaped := httptest.NewRecorder()
 		server.ServeHTTP(wEscaped, reqEscaped)
 		if wEscaped.Code != http.StatusOK {
@@ -3225,7 +3225,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 		}
 
 		// GET with raw # in URL
-		reqRaw := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples/sample-017#2", nil)
+		reqRaw := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples/sample-017#2", nil)
 		wRaw := httptest.NewRecorder()
 		server.ServeHTTP(wRaw, reqRaw)
 		if wRaw.Code != http.StatusOK {
@@ -3237,7 +3237,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 	})
 
 	t.Run("MissingSample_Still404WithOwnText", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples/no-such-sample", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples/no-such-sample", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 		if w.Code != http.StatusNotFound {
@@ -3250,7 +3250,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 
 	t.Run("NilSink_RendersGuidance", func(t *testing.T) {
 		serverNoSink := NewServer(Config{Client: client, ArtifactSink: nil})
-		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/tasks/docs/readme_comprehension/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/test-run/evals/docs/readme_comprehension/samples", nil)
 		w := httptest.NewRecorder()
 		serverNoSink.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -3329,7 +3329,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	srv := NewServer(Config{Client: cl, ArtifactSink: sink})
 
 	// Request sample list: falls back to summary.json because full log is unparsable
-	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run/tasks/task%2Fcorrupt/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run/evals/task%2Fcorrupt/samples", nil)
 	wList := httptest.NewRecorder()
 	srv.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -3355,7 +3355,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 
 	// Verify direct transcript URL returns 404 with unparsable message, NOT load cap
-	reqTrans := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run/tasks/task%2Fcorrupt/samples/sample-corrupt-1", nil)
+	reqTrans := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run/evals/task%2Fcorrupt/samples/sample-corrupt-1", nil)
 	wTrans := httptest.NewRecorder()
 	srv.ServeHTTP(wTrans, reqTrans)
 	if wTrans.Code != http.StatusNotFound {
@@ -3402,7 +3402,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 	clTrunc := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runTrunc).Build()
 	srvTrunc := NewServer(Config{Client: clTrunc, ArtifactSink: sink})
-	reqTrunc := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run-trunc/tasks/task%2Ftruncated/samples", nil)
+	reqTrunc := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run-trunc/evals/task%2Ftruncated/samples", nil)
 	wTrunc := httptest.NewRecorder()
 	srvTrunc.ServeHTTP(wTrunc, reqTrunc)
 	if wTrunc.Code != http.StatusOK {
@@ -3413,7 +3413,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 
 	// Fetch a second time to assert the 10,000 truncation banner survives a cache hit
-	reqTrunc2 := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run-trunc/tasks/task%2Ftruncated/samples", nil)
+	reqTrunc2 := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/corrupt-run-trunc/evals/task%2Ftruncated/samples", nil)
 	wTrunc2 := httptest.NewRecorder()
 	srvTrunc.ServeHTTP(wTrunc2, reqTrunc2)
 	if wTrunc2.Code != http.StatusOK {
@@ -3491,7 +3491,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t 
 	srv := NewServer(Config{Client: cl, ArtifactSink: sink})
 
 	// 1. Request samples list: returns 200 with no /samples/ hrefs and the extended banner
-	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/unparsable-run/tasks/task%2Funparsable/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/unparsable-run/evals/task%2Funparsable/samples", nil)
 	wList := httptest.NewRecorder()
 	srv.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -3520,7 +3520,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t 
 	}
 
 	// 2. Direct transcript URL: returns 404 with fixed public error string
-	reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/unparsable-run/tasks/task%2Funparsable/samples/sample-unparsable-1", nil)
+	reqTranscript := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/unparsable-run/evals/task%2Funparsable/samples/sample-unparsable-1", nil)
 	wTranscript := httptest.NewRecorder()
 	srv.ServeHTTP(wTranscript, reqTranscript)
 
@@ -3665,14 +3665,14 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	).Build()
 	server := NewServer(Config{Client: fakeClient, ArtifactSink: trackedSink})
 
-	requestList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/large-run/tasks/task%2Flarge/samples", nil)
+	requestList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/large-run/evals/task%2Flarge/samples", nil)
 	responseList := httptest.NewRecorder()
 	server.ServeHTTP(responseList, requestList)
 	if responseList.Code != http.StatusOK {
 		testingT.Fatalf("expected 200 OK for >10 MiB log, got %d: %s", responseList.Code, responseList.Body.String())
 	}
 	listBody := responseList.Body.String()
-	expectedSampleLink := "/runs/eval-runner/large-run/tasks/task%2Flarge/samples/sample-large-0"
+	expectedSampleLink := "/runs/eval-runner/large-run/evals/task%2Flarge/samples/sample-large-0"
 	if strings.Contains(listBody, "transcripts unavailable") || !strings.Contains(listBody, expectedSampleLink) {
 		testingT.Errorf("unexpected >10 MiB samples body:\n%s", listBody)
 	}
@@ -3696,7 +3696,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	legacyClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeRun("legacy-run", taskID, largeStored.Location, "")).Build()
 	legacyServer := NewServer(Config{Client: legacyClient, ArtifactSink: trackedSink})
 	legacyResponse := httptest.NewRecorder()
-	legacyServer.ServeHTTP(legacyResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/legacy-run/tasks/task%2Flarge/samples", nil))
+	legacyServer.ServeHTTP(legacyResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/legacy-run/evals/task%2Flarge/samples", nil))
 	if legacyResponse.Code != http.StatusOK || trackedSink.lastHash != "" || trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
 		testingT.Fatalf("legacy run failed: code=%d hash=%q open=%d close=%d", legacyResponse.Code, trackedSink.lastHash, trackedSink.openCount.Load(), trackedSink.closeCount.Load())
 	}
@@ -3704,19 +3704,19 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	// 3. Sandbox results.json log renders samples and transcript and hits cache on second view.
 	opensBeforeResults := trackedSink.openCount.Load()
 	resultsResponse := httptest.NewRecorder()
-	server.ServeHTTP(resultsResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/tasks/task%2Fresults/samples", nil))
+	server.ServeHTTP(resultsResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/evals/task%2Fresults/samples", nil))
 	if resultsResponse.Code != http.StatusOK || !strings.Contains(resultsResponse.Body.String(), "sample-results-1") || !strings.Contains(resultsResponse.Body.String(), "all checks passed") {
 		testingT.Fatalf("unexpected results.json response: code=%d body=%s", resultsResponse.Code, resultsResponse.Body.String())
 	}
 	resultsTranscript := httptest.NewRecorder()
-	server.ServeHTTP(resultsTranscript, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/tasks/task%2Fresults/samples/sample-results-1", nil))
+	server.ServeHTTP(resultsTranscript, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/evals/task%2Fresults/samples/sample-results-1", nil))
 	if resultsTranscript.Code != http.StatusOK || trackedSink.openCount.Load() != opensBeforeResults+1 || trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
 		testingT.Fatalf("unexpected results.json transcript/cache counts: code=%d open=%d close=%d", resultsTranscript.Code, trackedSink.openCount.Load(), trackedSink.closeCount.Load())
 	}
 
 	// 4. Parse error closes stream and renders updated unparsable message (no size-limit text).
 	badResponse := httptest.NewRecorder()
-	server.ServeHTTP(badResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/bad-run/tasks/task%2Fbad/samples", nil))
+	server.ServeHTTP(badResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/bad-run/evals/task%2Fbad/samples", nil))
 	if badResponse.Code != http.StatusOK || !strings.Contains(badResponse.Body.String(), "The evaluation log could not be parsed.") || strings.Contains(badResponse.Body.String(), "exceeded the size limit") {
 		testingT.Errorf("unexpected unparsable page: code=%d body=%s", badResponse.Code, badResponse.Body.String())
 	}
@@ -3734,7 +3734,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 	opensBeforeReadError := trackedSink.openCount.Load()
 	readErrorResponse := httptest.NewRecorder()
-	server.ServeHTTP(readErrorResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/tasks/task%2Fread-error/samples", nil))
+	server.ServeHTTP(readErrorResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/evals/task%2Fread-error/samples", nil))
 	if readErrorResponse.Code != http.StatusOK || !strings.Contains(readErrorResponse.Body.String(), "the evaluation log could not be loaded") || strings.Contains(readErrorResponse.Body.String(), "could not be parsed") {
 		testingT.Fatalf("expected unavailable fallback for mid-stream read error, got code=%d body=%s", readErrorResponse.Code, readErrorResponse.Body.String())
 	}
@@ -3743,7 +3743,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 	// Retry after transient read error must re-open stream (not cached) and load full samples.
 	readErrorRetry := httptest.NewRecorder()
-	server.ServeHTTP(readErrorRetry, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/tasks/task%2Fread-error/samples", nil))
+	server.ServeHTTP(readErrorRetry, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/evals/task%2Fread-error/samples", nil))
 	if readErrorRetry.Code != http.StatusOK || strings.Contains(readErrorRetry.Body.String(), "transcripts unavailable") || trackedSink.openCount.Load() != opensBeforeReadError+2 {
 		testingT.Fatalf("expected retry after mid-stream error to re-open and succeed, got code=%d opens=%d body=%s", readErrorRetry.Code, trackedSink.openCount.Load()-opensBeforeReadError, readErrorRetry.Body.String())
 	}
@@ -3836,7 +3836,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 
 	srv := NewServer(Config{Client: cl, ArtifactSink: gcsSink})
 
-	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/gcs-run/tasks/task%2Fgcs/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/gcs-run/evals/task%2Fgcs/samples", nil)
 	wList := httptest.NewRecorder()
 	srv.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -3927,7 +3927,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	srv := NewServer(Config{Client: cl, ArtifactSink: sink})
 
 	// 1. Samples list returns 200 with "could not be loaded" and NO "load cap"
-	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/missing-run/tasks/task%2Fmissing/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/missing-run/evals/task%2Fmissing/samples", nil)
 	wList := httptest.NewRecorder()
 	srv.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -3946,7 +3946,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	}
 
 	// 2. Direct transcript URL returns 404 with "could not be loaded" and NO "load cap"
-	reqTrans := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/missing-run/tasks/task%2Fmissing/samples/sample-missing-1", nil)
+	reqTrans := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/missing-run/evals/task%2Fmissing/samples/sample-missing-1", nil)
 	wTrans := httptest.NewRecorder()
 	srv.ServeHTTP(wTrans, reqTrans)
 	if wTrans.Code != http.StatusNotFound {
@@ -4043,7 +4043,7 @@ func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.
 	srv := NewServer(Config{Client: cl, ArtifactSink: sink})
 
 	// Request sample list: full-log parse stays primary for rows
-	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/preview-run/tasks/task%2Fpreview/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/preview-run/evals/task%2Fpreview/samples", nil)
 	wList := httptest.NewRecorder()
 	srv.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -4322,7 +4322,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 	})
 
 	t.Run("OversizedExplanation_100KiB_Truncated", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/tasks/triage%2Frunbook_lookup/samples/sample-oversized-explanation", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/evals/triage%2Frunbook_lookup/samples/sample-oversized-explanation", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -4343,7 +4343,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 	})
 
 	t.Run("OversizedTarget_100KiB_Truncated", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/tasks/triage%2Frunbook_lookup/samples/sample-oversized-target", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/evals/triage%2Frunbook_lookup/samples/sample-oversized-target", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -4456,7 +4456,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 		ArtifactSink:     sink,
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/tasks/triage%2Frunbook_lookup/samples", nil)
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/oversized-run/evals/triage%2Frunbook_lookup/samples", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -4483,11 +4483,11 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 	}
 
 	// The sample rows must still link to the transcripts
-	expectedExpLink := "/github.com/gke-labs/eval-runner/runs/oversized-run/tasks/triage%2Frunbook_lookup/samples/sample-oversized-explanation"
+	expectedExpLink := "/github.com/gke-labs/eval-runner/runs/oversized-run/evals/triage%2Frunbook_lookup/samples/sample-oversized-explanation"
 	if !strings.Contains(body, expectedExpLink) {
 		t.Errorf("expected body to link to sample transcript %q", expectedExpLink)
 	}
-	expectedTargetLink := "/github.com/gke-labs/eval-runner/runs/oversized-run/tasks/triage%2Frunbook_lookup/samples/sample-oversized-target"
+	expectedTargetLink := "/github.com/gke-labs/eval-runner/runs/oversized-run/evals/triage%2Frunbook_lookup/samples/sample-oversized-target"
 	if !strings.Contains(body, expectedTargetLink) {
 		t.Errorf("expected body to link to sample transcript %q", expectedTargetLink)
 	}
@@ -5183,7 +5183,7 @@ func TestServer_SeriesDetail_FailedTaskWithSamples(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
 	server := NewServer(Config{Client: cl})
 
-	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/series/main?task=task-fail-scored", nil)
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/series/main?eval=task-fail-scored", nil)
 	w := httptest.NewRecorder()
 	server.ServeHTTP(w, req)
 
@@ -6369,7 +6369,7 @@ func TestServerComparisonsList_CompletedReasonAndDeltas(t *testing.T) {
 	}
 
 	// REGRESSED without a message: reason derived from status.tasks.
-	if !strings.Contains(body, "Regressed on 2 of 4 tasks: docs/readme_comprehension (80% → 40%), triage/runbook_lookup (70% → 54%)") {
+	if !strings.Contains(body, "Regressed on 2 of 4 evals: docs/readme_comprehension (80% → 40%), triage/runbook_lookup (70% → 54%)") {
 		t.Errorf("expected the derived regression reason, got:\n%s", body)
 	}
 	// A long message is truncated in the cell and kept whole in the title attribute.
@@ -6380,14 +6380,14 @@ func TestServerComparisonsList_CompletedReasonAndDeltas(t *testing.T) {
 		t.Errorf("expected the message truncated near 140 characters, got:\n%s", body)
 	}
 
-	// Run deltas for the comparison whose Runs exist: four shared tasks, quality 72.5% → 63.5%.
-	if !strings.Contains(body, `<span class="delta-k">Quality</span> <span class="delta-v delta-bad" title="Mean success rate 72.5% → 63.5% over 4 shared tasks (Run success rates)">−9.0 pp</span>`) {
+	// Run deltas for the comparison whose Runs exist: four shared evals, quality 72.5% → 63.5%.
+	if !strings.Contains(body, `<span class="delta-k">Quality</span> <span class="delta-v delta-bad" title="Mean success rate 72.5% → 63.5% over 4 shared evals (Run success rates)">−9.0 pp</span>`) {
 		t.Errorf("expected the quality delta from both Runs, got:\n%s", body)
 	}
-	if !strings.Contains(body, `<span class="delta-v delta-good" title="−3.0K tokens (0.10M → 97.0K) over 4 shared tasks">−3.0%</span>`) {
+	if !strings.Contains(body, `<span class="delta-v delta-good" title="−3.0K tokens (0.10M → 97.0K) over 4 shared evals">−3.0%</span>`) {
 		t.Errorf("expected the token delta from both Runs")
 	}
-	if !strings.Contains(body, `<span class="delta-v delta-good" title="$0.0200 → $0.0194 over 4 shared tasks">−$0.0006 (−3.0%)</span>`) {
+	if !strings.Contains(body, `<span class="delta-v delta-good" title="$0.0200 → $0.0194 over 4 shared evals">−$0.0006 (−3.0%)</span>`) {
 		t.Errorf("expected the cost delta from both Runs")
 	}
 	// The running comparison's candidate Run does not exist: deltas are missing.
@@ -6593,7 +6593,7 @@ func TestServerComparisonsList_RunListFailureDegrades(t *testing.T) {
 	}
 }
 
-func TestServerComparisonDetail_ReasonPanelRegressedTasksAndDeltas(t *testing.T) {
+func TestServerComparisonDetail_ReasonPanelRegressedEvalsAndDeltas(t *testing.T) {
 	scheme := newTestScheme(t)
 	comp, baseRun, candRun := regressedComparisonFixture()
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(comp, baseRun, candRun).Build()
@@ -6614,7 +6614,7 @@ func TestServerComparisonDetail_ReasonPanelRegressedTasksAndDeltas(t *testing.T)
 		!strings.Contains(body, `<p class="reason-para">readme comprehension answers omit the install section in 3 of 5 samples.</p>`) {
 		t.Errorf("expected the message as a headline and a paragraph in the reason panel")
 	}
-	if !strings.Contains(body, `Regressed tasks <span style="font-size:13px;font-weight:500;color:var(--muted)">2 of 4</span>`) {
+	if !strings.Contains(body, `Regressed evals <span style="font-size:13px;font-weight:500;color:var(--muted)">2 of 4</span>`) {
 		t.Errorf("expected the regressed tasks heading with counts")
 	}
 	for _, want := range []string{
@@ -6646,7 +6646,7 @@ func TestServerComparisonDetail_ReasonPanelRegressedTasksAndDeltas(t *testing.T)
 		if w.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK, got %d", w.Code)
 		}
-		if strings.Contains(w.Body.String(), "Regressed tasks") {
+		if strings.Contains(w.Body.String(), "Regressed evals") {
 			t.Errorf("did not expect a regressed tasks list for an IMPROVED comparison")
 		}
 		if strings.Contains(w.Body.String(), `class="reason-panel"`) {
@@ -7156,7 +7156,7 @@ func TestServerRepoCrossRepo404(t *testing.T) {
 		},
 		{
 			name: "run task from wrong repo",
-			path: "/github.com/orgB/repoB/runs/run-a/tasks/test-task/samples",
+			path: "/github.com/orgB/repoB/runs/run-a/evals/test-task/samples",
 		},
 		{
 			name: "comparison detail from wrong repo",
@@ -8339,48 +8339,48 @@ func TestServerLegacyRedirects(t *testing.T) {
 			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run?metric=latency&namespace=custom-ns",
 		},
 
-		// /runs/{ns}/{name}/tasks
+		// /runs/{ns}/{name}/evals
 		{
 			name:         "run_tasks_default_no_query",
-			url:          "/runs/eval-runner/test-run/tasks",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks",
+			url:          "/runs/eval-runner/test-run/evals",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals",
 		},
 		{
 			name:         "run_tasks_default_with_metric",
-			url:          "/runs/eval-runner/test-run/tasks?metric=rate",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks?metric=rate",
+			url:          "/runs/eval-runner/test-run/evals?metric=rate",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals?metric=rate",
 		},
 		{
 			name:         "run_tasks_custom_ns",
-			url:          "/runs/custom-ns/test-run/tasks",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks?namespace=custom-ns",
+			url:          "/runs/custom-ns/test-run/evals",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals?namespace=custom-ns",
 		},
 		{
 			name:         "run_tasks_custom_ns_with_metric",
-			url:          "/runs/custom-ns/test-run/tasks?metric=tokens",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks?metric=tokens&namespace=custom-ns",
+			url:          "/runs/custom-ns/test-run/evals?metric=tokens",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals?metric=tokens&namespace=custom-ns",
 		},
 
-		// /runs/{ns}/{name}/tasks/{rest...}
+		// /runs/{ns}/{name}/evals/{rest...}
 		{
 			name:         "run_tasks_rest_default_no_query",
-			url:          "/runs/eval-runner/test-run/tasks/triage%2Flookup/samples",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks/triage%2Flookup/samples",
+			url:          "/runs/eval-runner/test-run/evals/triage%2Flookup/samples",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals/triage%2Flookup/samples",
 		},
 		{
 			name:         "run_tasks_rest_default_with_metric",
-			url:          "/runs/eval-runner/test-run/tasks/triage%2Flookup/samples?metric=cost",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks/triage%2Flookup/samples?metric=cost",
+			url:          "/runs/eval-runner/test-run/evals/triage%2Flookup/samples?metric=cost",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals/triage%2Flookup/samples?metric=cost",
 		},
 		{
 			name:         "run_tasks_rest_custom_ns",
-			url:          "/runs/custom-ns/test-run/tasks/triage%2Flookup/samples",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks/triage%2Flookup/samples?namespace=custom-ns",
+			url:          "/runs/custom-ns/test-run/evals/triage%2Flookup/samples",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals/triage%2Flookup/samples?namespace=custom-ns",
 		},
 		{
 			name:         "run_tasks_rest_custom_ns_with_metric",
-			url:          "/runs/custom-ns/test-run/tasks/triage%2Flookup/samples?metric=rate",
-			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/tasks/triage%2Flookup/samples?metric=rate&namespace=custom-ns",
+			url:          "/runs/custom-ns/test-run/evals/triage%2Flookup/samples?metric=rate",
+			wantLocation: "/github.com/gke-labs/eval-runner/runs/test-run/evals/triage%2Flookup/samples?metric=rate&namespace=custom-ns",
 		},
 
 		// /comparisons/{ns}/{name}
@@ -8525,7 +8525,7 @@ func TestServerLegacyUnresolvableRepo(t *testing.T) {
 	})
 
 	t.Run("RunTasks_NoURL_Returns200Legacy", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-no-url/tasks/task-1/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-no-url/evals/task-1/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -8908,7 +8908,7 @@ func TestServerRepoRunDetail_ForkSourcedRun(t *testing.T) {
 
 	// 3. Candidate Run task page resolves under target repository path
 	t.Run("fork_candidate_tasks_resolves_under_target_repo", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/pr-391-184dfbc/tasks/docs%2Freadme_comprehension/samples", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/pr-391-184dfbc/evals/docs%2Freadme_comprehension/samples", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
@@ -9216,7 +9216,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	runBody := html.UnescapeString(wRun.Body.String())
 	for _, want := range []string{
 		`2 sample errors`,
-		`2 samples errored across 2 tasks.`,
+		`2 samples errored across 2 evals.`,
 		`1 err`,
 		`429 RESOURCE_EXHAUSTED: quota exceeded`,
 		`Operation interrupted: waiting for model response`,
@@ -9227,7 +9227,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	}
 
 	// 2. Inspect task samples list page
-	reqList := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/docs%2Finspect/samples", nil)
+	reqList := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/evals/docs%2Finspect/samples", nil)
 	wList := httptest.NewRecorder()
 	server.ServeHTTP(wList, reqList)
 	if wList.Code != http.StatusOK {
@@ -9244,7 +9244,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	}
 
 	// 3. Inspect sample detail page
-	reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/docs%2Finspect/samples/s2", nil)
+	reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/evals/docs%2Finspect/samples/s2", nil)
 	wSample := httptest.NewRecorder()
 	server.ServeHTTP(wSample, reqSample)
 	if wSample.Code != http.StatusOK {
@@ -9261,7 +9261,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	}
 
 	// 4. Sandbox sample detail page (explicit sample.error)
-	reqSandboxSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/tasks/sandbox%2Feval/samples/sb1", nil)
+	reqSandboxSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/run-errors/evals/sandbox%2Feval/samples/sb1", nil)
 	wSandboxSample := httptest.NewRecorder()
 	server.ServeHTTP(wSandboxSample, reqSandboxSample)
 	if wSandboxSample.Code != http.StatusOK {

@@ -178,7 +178,7 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 	if !strings.Contains(cr.Text, "| eval | samples | successes | rate (95% CI) |") {
 		t.Errorf("expected table header in cr.Text, got:\n%s", cr.Text)
 	}
-	if !strings.Contains(cr.Text, "[task-1](https://dotevals.com/github.com/gke-labs/eval-runner/runs/base-head222/tasks/task-1/samples)") {
+	if !strings.Contains(cr.Text, "[task-1](https://dotevals.com/github.com/gke-labs/eval-runner/runs/base-head222/evals/task-1/samples)") {
 		t.Errorf("expected sample link in cr.Text, got:\n%s", cr.Text)
 	}
 	if !strings.Contains(cr.Text, "[series](https://dotevals.com/github.com/gke-labs/eval-runner/series/main)") {

@@ -291,8 +291,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /runs", s.handleRunsList)
 	s.mux.HandleFunc("GET /runs/{$}", s.handleRunsList)
 	s.mux.HandleFunc("GET /runs/{namespace}/{name}", s.handleRunDetail)
-	s.mux.HandleFunc("GET /runs/{namespace}/{name}/tasks", s.handleRunTasks)
-	s.mux.HandleFunc("GET /runs/{namespace}/{name}/tasks/{rest...}", s.handleRunTasks)
+	s.mux.HandleFunc("GET /runs/{namespace}/{name}/evals", s.handleRunEvals)
+	s.mux.HandleFunc("GET /runs/{namespace}/{name}/evals/{rest...}", s.handleRunEvals)
 	s.mux.HandleFunc("GET /comparisons", s.handleComparisonsList)
 	s.mux.HandleFunc("GET /comparisons/{$}", s.handleComparisonsList)
 	s.mux.HandleFunc("GET /comparisons/{namespace}/{name}", s.handleComparisonDetail)
@@ -312,8 +312,8 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs", s.handleRepoRunsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{$}", s.handleRepoRunsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}", s.handleRepoRunDetail)
-	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/tasks", s.handleRepoRunTasks)
-	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/tasks/{rest...}", s.handleRepoRunTasks)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/evals", s.handleRepoRunEvals)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/evals/{rest...}", s.handleRepoRunEvals)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/comparisons", s.handleRepoComparisonsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/comparisons/{$}", s.handleRepoComparisonsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/comparisons/{name}", s.handleRepoComparisonDetail)
@@ -614,33 +614,33 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 	pageRuns := runList.Items[start:end]
 	items := make([]RunListItem, 0, len(pageRuns))
 	for _, run := range pageRuns {
-		tasks := "—"
+		evals := "—"
 		samples := 0
 		rates := ""
 		if run.Status.Phase == v1alpha1.RunPhaseRunning {
-			runningTasks := 0
+			runningEvals := 0
 			for _, t := range run.Status.Evals {
 				if t.Phase == v1alpha1.EvalPhaseRunning {
-					runningTasks++
+					runningEvals++
 				}
 			}
-			totalTasks := len(run.Status.Evals)
-			if totalTasks == 0 && run.Status.Discovery != nil {
-				totalTasks = run.Status.Discovery.EvalCount
+			totalEvals := len(run.Status.Evals)
+			if totalEvals == 0 && run.Status.Discovery != nil {
+				totalEvals = run.Status.Discovery.EvalCount
 			}
-			tasks = fmt.Sprintf("%d/%d tasks running", runningTasks, totalTasks)
+			evals = fmt.Sprintf("%d/%d evals running", runningEvals, totalEvals)
 			if run.Status.Summary != nil {
 				samples = run.Status.Summary.TotalSamples
 				rates = run.Status.Summary.Rates
 			}
 		} else if run.Status.Summary != nil {
 			if run.Status.Summary.Evals != "" {
-				tasks = run.Status.Summary.Evals
+				evals = run.Status.Summary.Evals
 			}
 			samples = run.Status.Summary.TotalSamples
 			rates = run.Status.Summary.Rates
 		} else if run.Status.Discovery != nil && run.Status.Discovery.EvalCount > 0 {
-			tasks = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
+			evals = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
 		}
 
 		var sampleRangeStr string
@@ -660,7 +660,7 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			Namespace:   run.Namespace,
 			Phase:       run.Status.Phase,
 			PhaseChip:   phaseChipClass(run.Status.Phase),
-			Tasks:       tasks,
+			Evals:       evals,
 			Samples:     samples,
 			SampleRange: sampleRangeStr,
 			Rates:       rates,
@@ -1226,7 +1226,7 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 			Namespace:   run.Namespace,
 			Phase:       run.Status.Phase,
 			PhaseChip:   phaseChipClass(run.Status.Phase),
-			Tasks:       tasks,
+			Evals:       tasks,
 			Samples:     samples,
 			SampleRange: sampleRangeStr,
 			Rates:       rates,
@@ -1374,18 +1374,18 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	// Parse metric filter query param
 	metricFilter := parseMetricFilter(r)
 
-	// Prepare task rows
-	var priorTaskResults map[string]previousTaskResult
+	// Prepare eval rows
+	var priorEvalResults map[string]previousEvalResult
 	if len(run.Status.Evals) > 0 {
 		var runList v1alpha1.RunList
 		if err := s.readerFor(ns).List(r.Context(), &runList, client.InNamespace(ns)); err != nil {
-			log.Printf("failed to list runs in namespace %s for task trends: %v", ns, err)
+			log.Printf("failed to list runs in namespace %s for eval trends: %v", ns, err)
 		} else {
-			priorTaskResults = previousTaskResults(run, runList.Items, ref)
+			priorEvalResults = previousEvalResults(run, runList.Items, ref)
 		}
 	}
 
-	taskRows := make([]RunTaskRow, 0, len(run.Status.Evals))
+	evalRows := make([]RunEvalRow, 0, len(run.Status.Evals))
 	var totalCostUSD float64
 	var hasCost bool
 	var totalTokens int
@@ -1393,71 +1393,71 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	var hasTokens bool
 	var sumP50, sumP95 float64
 	var countLatency int
-	var errorTasks int
+	var errorEvals int
 	var totalErrorSamples int
-	for _, task := range run.Status.Evals {
-		if task.ErrorSamples > 0 {
-			errorTasks++
-			totalErrorSamples += task.ErrorSamples
+	for _, eval := range run.Status.Evals {
+		if eval.ErrorSamples > 0 {
+			errorEvals++
+			totalErrorSamples += eval.ErrorSamples
 		}
-		leftPx, widthPx, dotPx, hasCI := CalculateRunBarGeometry(task.SuccessRate, task.MeanScore, task.SuccessRateCI, 240.0)
+		leftPx, widthPx, dotPx, hasCI := CalculateRunBarGeometry(eval.SuccessRate, eval.MeanScore, eval.SuccessRateCI, 240.0)
 
 		rateStr := "—"
 		var trendText, trendClass, trendTitle string
-		if rate := taskRate(task); rate != nil {
+		if rate := evalRate(eval); rate != nil {
 			rateStr = formatPassRatePercent(*rate)
-			if previous, ok := priorTaskResults[task.ID]; ok {
-				trendText, trendClass, trendTitle = taskTrend(*rate, previous)
+			if previous, ok := priorEvalResults[eval.ID]; ok {
+				trendText, trendClass, trendTitle = evalTrend(*rate, previous)
 			}
 		}
 
 		ciLabel := "—"
 		method := ""
-		if task.SuccessRateCI != nil {
-			ciLabel = fmt.Sprintf("[%.2f, %.2f]", task.SuccessRateCI.Lower, task.SuccessRateCI.Upper)
-			method = task.SuccessRateCI.Method
+		if eval.SuccessRateCI != nil {
+			ciLabel = fmt.Sprintf("[%.2f, %.2f]", eval.SuccessRateCI.Lower, eval.SuccessRateCI.Upper)
+			method = eval.SuccessRateCI.Method
 		}
 
-		var taskSampleRange string
+		var evalSampleRange string
 		if run.Spec.SampleRange != nil {
-			taskSampleRange = fmt.Sprintf("samples %d-%d", run.Spec.SampleRange.Start, run.Spec.SampleRange.End)
-		} else if task.SampleRange != nil && run.Spec.Limit == nil {
-			taskSampleRange = fmt.Sprintf("samples %d-%d", task.SampleRange.Start, task.SampleRange.End)
+			evalSampleRange = fmt.Sprintf("samples %d-%d", run.Spec.SampleRange.Start, run.Spec.SampleRange.End)
+		} else if eval.SampleRange != nil && run.Spec.Limit == nil {
+			evalSampleRange = fmt.Sprintf("samples %d-%d", eval.SampleRange.Start, eval.SampleRange.End)
 		}
 
 		var samplesLink string
 		hasStorage := s.hasArtifactStorage()
-		artifactCount := countValidTaskArtifacts(task.Artifacts)
-		hasTaskArtifacts := task.LogPath != "" || artifactCount > 0
-		artifactsUnavailable := !hasStorage && hasTaskArtifacts
-		if hasTaskArtifacts && hasStorage {
+		artifactCount := countValidEvalArtifacts(eval.Artifacts)
+		hasEvalArtifacts := eval.LogPath != "" || artifactCount > 0
+		artifactsUnavailable := !hasStorage && hasEvalArtifacts
+		if hasEvalArtifacts && hasStorage {
 			if ref.Host != "" {
-				samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(task.ID)), linkNS)
+				samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(eval.ID)), linkNS)
 			} else {
-				samplesLink = BuildTaskSamplesListLink(ns, name, task.ID)
+				samplesLink = BuildEvalSamplesListLink(ns, name, eval.ID)
 			}
 		}
 
-		samplesDone := task.SamplesDone
-		samplesPlanned := task.SamplesPlanned
+		samplesDone := eval.SamplesDone
+		samplesPlanned := eval.SamplesPlanned
 		if samplesPlanned == 0 {
-			if task.SampleRange != nil {
-				samplesPlanned = task.SampleRange.End - task.SampleRange.Start + 1
+			if eval.SampleRange != nil {
+				samplesPlanned = eval.SampleRange.End - eval.SampleRange.Start + 1
 			} else if run.Spec.SampleRange != nil {
 				samplesPlanned = run.Spec.SampleRange.End - run.Spec.SampleRange.Start + 1
 			} else if run.Spec.Limit != nil {
 				samplesPlanned = *run.Spec.Limit
-			} else if task.PossibleSamples > 0 {
-				samplesPlanned = task.PossibleSamples
+			} else if eval.PossibleSamples > 0 {
+				samplesPlanned = eval.PossibleSamples
 			}
 		}
-		if task.PossibleSamples > 0 && task.PossibleSamples < samplesPlanned {
-			samplesPlanned = task.PossibleSamples
+		if eval.PossibleSamples > 0 && eval.PossibleSamples < samplesPlanned {
+			samplesPlanned = eval.PossibleSamples
 		}
 
 		var progressText string
 		var progressPct float64
-		if task.Phase == v1alpha1.EvalPhaseRunning {
+		if eval.Phase == v1alpha1.EvalPhaseRunning {
 			if samplesPlanned > 0 {
 				progressText = fmt.Sprintf("%d of %d samples", samplesDone, samplesPlanned)
 				progressPct = float64(samplesDone) / float64(samplesPlanned) * 100.0
@@ -1470,10 +1470,10 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 
 		var latStr string = "—"
-		if task.Latency != nil && (task.Latency.P50 > 0 || task.Latency.P95 > 0) {
-			latStr = fmt.Sprintf("%.2fs / %.2fs", task.Latency.P50, task.Latency.P95)
-			sumP50 += task.Latency.P50
-			sumP95 += task.Latency.P95
+		if eval.Latency != nil && (eval.Latency.P50 > 0 || eval.Latency.P95 > 0) {
+			latStr = fmt.Sprintf("%.2fs / %.2fs", eval.Latency.P50, eval.Latency.P95)
+			sumP50 += eval.Latency.P50
+			sumP95 += eval.Latency.P95
 			countLatency++
 		}
 
@@ -1482,34 +1482,34 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		var outTokensStr string = "—"
 		var reasoningStr string = "—"
 		var cacheReadStr string = "—"
-		if task.Tokens != nil {
+		if eval.Tokens != nil {
 			hasTokens = true
-			totalTokens += task.Tokens.Total
-			tokensStr = fmt.Sprintf("%d", task.Tokens.Total)
-			inTokensStr = fmt.Sprintf("%d", task.Tokens.Input)
-			outTokensStr = fmt.Sprintf("%d", task.Tokens.Output)
-			if task.Tokens.Reasoning > 0 {
-				totalReasoningTokens += task.Tokens.Reasoning
-				reasoningStr = fmt.Sprintf("%d", task.Tokens.Reasoning)
+			totalTokens += eval.Tokens.Total
+			tokensStr = fmt.Sprintf("%d", eval.Tokens.Total)
+			inTokensStr = fmt.Sprintf("%d", eval.Tokens.Input)
+			outTokensStr = fmt.Sprintf("%d", eval.Tokens.Output)
+			if eval.Tokens.Reasoning > 0 {
+				totalReasoningTokens += eval.Tokens.Reasoning
+				reasoningStr = fmt.Sprintf("%d", eval.Tokens.Reasoning)
 			}
-			if task.Tokens.CacheRead > 0 {
-				cacheReadStr = fmt.Sprintf("%d", task.Tokens.CacheRead)
+			if eval.Tokens.CacheRead > 0 {
+				cacheReadStr = fmt.Sprintf("%d", eval.Tokens.CacheRead)
 			}
 		}
 
 		var costStr string = "—"
 		var costTooltip string
-		if task.CostUSD != nil {
+		if eval.CostUSD != nil {
 			hasCost = true
-			totalCostUSD += *task.CostUSD
-			costStr = fmt.Sprintf("$%.4f", *task.CostUSD)
-			costTooltip = FormatCostTooltip(task.CostSource)
+			totalCostUSD += *eval.CostUSD
+			costStr = fmt.Sprintf("$%.4f", *eval.CostUSD)
+			costTooltip = FormatCostTooltip(eval.CostSource)
 		}
 
-		taskRows = append(taskRows, RunTaskRow{
-			ID:                   task.ID,
-			Phase:                task.Phase,
-			PhaseChip:            taskPhaseChipClass(task.Phase),
+		evalRows = append(evalRows, RunEvalRow{
+			ID:                   eval.ID,
+			Phase:                eval.Phase,
+			PhaseChip:            evalPhaseChipClass(eval.Phase),
 			RateStr:              rateStr,
 			TrendText:            trendText,
 			TrendClass:           trendClass,
@@ -1519,15 +1519,15 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			CIWidthPx:            widthPx,
 			CIDotPx:              dotPx,
 			CILabel:              ciLabel,
-			Samples:              task.Samples,
-			Successes:            task.Successes,
+			Samples:              eval.Samples,
+			Successes:            eval.Successes,
 			Method:               method,
-			LogPath:              task.LogPath,
+			LogPath:              eval.LogPath,
 			SamplesLink:          samplesLink,
-			Message:              task.Message,
-			ErrorSamples:         task.ErrorSamples,
-			ErrorSummary:         task.ErrorSummary,
-			SampleRange:          taskSampleRange,
+			Message:              eval.Message,
+			ErrorSamples:         eval.ErrorSamples,
+			ErrorSummary:         eval.ErrorSummary,
+			SampleRange:          evalSampleRange,
 			SamplesDone:          samplesDone,
 			SamplesPlanned:       samplesPlanned,
 			ProgressPct:          progressPct,
@@ -1539,7 +1539,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			ReasoningStr:         reasoningStr,
 			CacheReadStr:         cacheReadStr,
 			CostStr:              costStr,
-			CostSource:           task.CostSource,
+			CostSource:           eval.CostSource,
 			CostTooltip:          costTooltip,
 			ArtifactsUnavailable: artifactsUnavailable,
 			ArtifactCount:        artifactCount,
@@ -1547,26 +1547,26 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	}
 
 	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
-		taskIDs := run.Status.Discovery.EvalIDs
+		evalIDs := run.Status.Discovery.EvalIDs
 		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) && run.Status.Discovery.ManifestPath != "" {
 			manifestBytes, loadErr := s.reloadableSink.Load(r.Context(), run.Status.Discovery.ManifestPath)
 			if loadErr != nil {
-				// Fall back to capped taskIDs
+				// Fall back to capped evalIDs
 			} else {
 				var m v1alpha1.Manifest
 				if parseErr := json.Unmarshal(manifestBytes, &m); parseErr != nil {
-					// Fall back to status.discovery.taskIDs
+					// Fall back to status.discovery.evalIDs
 				} else {
 					var allIDs []string
 					for _, e := range m.Evals {
 						allIDs = append(allIDs, e.ID)
 					}
-					taskIDs = allIDs
+					evalIDs = allIDs
 				}
 			}
 		}
-		for _, id := range taskIDs {
-			taskRows = append(taskRows, RunTaskRow{
+		for _, id := range evalIDs {
+			evalRows = append(evalRows, RunEvalRow{
 				ID:        id,
 				Phase:     "Discovered",
 				PhaseChip: "neutral",
@@ -1575,20 +1575,20 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 	}
 
-	tasksSummary := ""
-	tasksCompleted := 0
-	tasksFailed := 0
-	tasksTotal := 0
+	evalsSummary := ""
+	evalsCompleted := 0
+	evalsFailed := 0
+	evalsTotal := 0
 	totalSamples := 0
 	meanSuccessRate := ""
 	successRateRange := ""
 	compactRates := ""
 
 	if run.Status.Summary != nil {
-		tasksSummary = run.Status.Summary.Evals
-		tasksCompleted = run.Status.Summary.EvalsCompleted
-		tasksFailed = run.Status.Summary.EvalsFailed
-		tasksTotal = run.Status.Summary.EvalsTotal
+		evalsSummary = run.Status.Summary.Evals
+		evalsCompleted = run.Status.Summary.EvalsCompleted
+		evalsFailed = run.Status.Summary.EvalsFailed
+		evalsTotal = run.Status.Summary.EvalsTotal
 		totalSamples = run.Status.Summary.TotalSamples
 		if run.Status.Summary.MeanSuccessRate != nil {
 			meanSuccessRate = fmt.Sprintf("%.2f", *run.Status.Summary.MeanSuccessRate)
@@ -1598,8 +1598,8 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 		compactRates = run.Status.Summary.Rates
 	} else if run.Status.Discovery != nil && run.Status.Discovery.EvalCount > 0 {
-		tasksSummary = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
-		tasksTotal = run.Status.Discovery.EvalCount
+		evalsSummary = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
+		evalsTotal = run.Status.Discovery.EvalCount
 	}
 
 	var detailSampleRange string
@@ -1656,18 +1656,18 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		TotalCost:         totalCostFormatted,
 		TokensSummary:     totalTokensFormatted,
 		LatencySummary:    latencySummaryFormatted,
-		TasksSummary:      tasksSummary,
-		TasksCompleted:    tasksCompleted,
-		TasksFailed:       tasksFailed,
-		TasksTotal:        tasksTotal,
+		EvalsSummary:      evalsSummary,
+		EvalsCompleted:    evalsCompleted,
+		EvalsFailed:       evalsFailed,
+		EvalsTotal:        evalsTotal,
 		TotalSamples:      totalSamples,
-		ErrorTasks:        errorTasks,
+		ErrorEvals:        errorEvals,
 		TotalErrorSamples: totalErrorSamples,
 		SampleRange:       detailSampleRange,
 		MeanSuccessRate:   meanSuccessRate,
 		SuccessRateRange:  successRateRange,
 		CompactRates:      compactRates,
-		Tasks:             taskRows,
+		Evals:             evalRows,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -3038,7 +3038,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 		n = 50
 	}
 
-	taskFilter := strings.TrimSpace(r.URL.Query().Get("task"))
+	evalFilter := strings.TrimSpace(r.URL.Query().Get("eval"))
 
 	type runWithTime struct {
 		run        *v1alpha1.Run
@@ -3159,15 +3159,15 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 	}
 	sort.Strings(allTaskIDs)
 
-	selectedTask := taskFilter
-	if selectedTask == "" && len(allTaskIDs) > 0 {
-		selectedTask = allTaskIDs[0]
+	selectedEval := evalFilter
+	if selectedEval == "" && len(allTaskIDs) > 0 {
+		selectedEval = allTaskIDs[0]
 	}
 
-	var taskLinks []SeriesTaskLink
+	var evalLinks []SeriesEvalLink
 	for _, tid := range allTaskIDs {
 		tParams := url.Values{}
-		tParams.Set("task", tid)
+		tParams.Set("eval", tid)
 		if n != 50 {
 			tParams.Set("n", strconv.Itoa(n))
 		}
@@ -3183,10 +3183,10 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 			}
 			link = fmt.Sprintf("/series/%s/%s?%s", url.PathEscape(matchedRepoHash), url.PathEscape(branch), tParams.Encode())
 		}
-		taskLinks = append(taskLinks, SeriesTaskLink{
+		evalLinks = append(evalLinks, SeriesEvalLink{
 			ID:     tid,
 			Link:   link,
-			Active: tid == selectedTask,
+			Active: tid == selectedEval,
 		})
 	}
 
@@ -3404,7 +3404,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 
 			var matchedTask *v1alpha1.EvalStatus
 			for idx := range run.Status.Evals {
-				if run.Status.Evals[idx].ID == selectedTask {
+				if run.Status.Evals[idx].ID == selectedEval {
 					matchedTask = &run.Status.Evals[idx]
 					break
 				}
@@ -3462,7 +3462,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 					item.HasPoint = false
 					if matchedTask.Phase != "" {
 						item.Phase = matchedTask.Phase
-						item.PhaseChip = taskPhaseChipClass(matchedTask.Phase)
+						item.PhaseChip = evalPhaseChipClass(matchedTask.Phase)
 						if matchedTask.Samples > 0 {
 							item.Samples = strconv.Itoa(matchedTask.Samples)
 						}
@@ -3541,8 +3541,8 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 		Repository:            repoDisplay,
 		RepoHash:              matchedRepoHash,
 		Branch:                branch,
-		SelectedTask:          selectedTask,
-		Tasks:                 taskLinks,
+		SelectedEval:          selectedEval,
+		Evals:                 evalLinks,
 		N:                     n,
 		Cohort:                cohortFilter,
 		OrderedByCreationTime: orderedByCreationTime,
@@ -3894,7 +3894,7 @@ func (s *Server) populateComparisonHistories(ctx context.Context, comp *v1alpha1
 		}
 	}
 
-	var histories []ComparisonTaskHistory
+	var histories []ComparisonEvalHistory
 	for _, tid := range taskIDs {
 		var matchedArt *artifacts.ComparisonEvalArtifact
 		for i := range art.Evals {
@@ -3930,8 +3930,8 @@ func (s *Server) populateComparisonHistories(ctx context.Context, comp *v1alpha1
 		}
 
 		svg := BuildComparisonHistorySVG(historyPoints, margin)
-		histories = append(histories, ComparisonTaskHistory{
-			TaskID: matchedArt.ID,
+		histories = append(histories, ComparisonEvalHistory{
+			EvalID: matchedArt.ID,
 			Points: historyPoints,
 			SVG:    svg,
 		})
@@ -3980,16 +3980,16 @@ func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
 	return "artifacts: none"
 }
 
-type runTaskRouteKind int
+type runEvalRouteKind int
 
 const (
-	runTaskRouteSamples runTaskRouteKind = iota
-	runTaskRouteArtifact
+	runEvalRouteSamples runEvalRouteKind = iota
+	runEvalRouteArtifact
 )
 
-type parsedRunTaskRoute struct {
-	kind                runTaskRouteKind
-	taskID              string
+type parsedRunEvalRoute struct {
+	kind                runEvalRouteKind
+	evalID              string
 	sampleID            string
 	artifactName        string
 	invalidArtifactName bool
@@ -4011,18 +4011,18 @@ func findLastRestSection(rest, section string) (prefix, suffix string, index int
 	return "", "", -1, false
 }
 
-// parseRunTaskRest parses the {rest...} path segment and query parameters into either
-// a task samples/transcript route or a task artifact route.
+// parseRunEvalRest parses the {rest...} path segment and query parameters into either
+// an eval samples/transcript route or an eval artifact route.
 // It splits rest at the last "/samples" or "/artifacts" segment.
-// Query parameters ?task=&sample= and ?task=&artifact= serve as explicit escape hatches.
-func parseRunTaskRest(rest string, query url.Values, fragment, rawFragment string) (parsedRunTaskRoute, bool) {
-	queryTask := query.Get("task")
+// Query parameters ?eval=&sample= and ?eval=&artifact= serve as explicit escape hatches.
+func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment string) (parsedRunEvalRoute, bool) {
+	queryEval := query.Get("eval")
 	querySample := query.Get("sample")
 	hasQueryArtifact := query.Has("artifact")
 	queryArtifact := query.Get("artifact")
 
 	if hasQueryArtifact && querySample != "" {
-		return parsedRunTaskRoute{}, false
+		return parsedRunEvalRoute{}, false
 	}
 
 	samplesPrefix, samplesSuffix, samplesIndex, foundSamples := findLastRestSection(rest, "samples")
@@ -4030,19 +4030,19 @@ func parseRunTaskRest(rest string, query url.Values, fragment, rawFragment strin
 
 	isArtifactRoute := hasQueryArtifact || (foundArtifacts && (!foundSamples || artifactsIndex > samplesIndex))
 	if isArtifactRoute {
-		var taskID string
-		if queryTask != "" {
-			taskID = queryTask
+		var evalID string
+		if queryEval != "" {
+			evalID = queryEval
 		} else if foundArtifacts {
-			trimmedTask := strings.TrimPrefix(artifactsPrefix, "/")
-			if unescaped, err := url.PathUnescape(trimmedTask); err == nil {
-				taskID = unescaped
+			trimmedEval := strings.TrimPrefix(artifactsPrefix, "/")
+			if unescaped, err := url.PathUnescape(trimmedEval); err == nil {
+				evalID = unescaped
 			} else {
-				taskID = trimmedTask
+				evalID = trimmedEval
 			}
 		}
-		if taskID == "" {
-			return parsedRunTaskRoute{}, false
+		if evalID == "" {
+			return parsedRunEvalRoute{}, false
 		}
 
 		var artifactName string
@@ -4056,23 +4056,23 @@ func parseRunTaskRest(rest string, query url.Values, fragment, rawFragment strin
 				invalidArtifactName = true
 			}
 		}
-		return parsedRunTaskRoute{
-			kind:                runTaskRouteArtifact,
-			taskID:              taskID,
+		return parsedRunEvalRoute{
+			kind:                runEvalRouteArtifact,
+			evalID:              evalID,
 			artifactName:        artifactName,
 			invalidArtifactName: invalidArtifactName,
 		}, true
 	}
 
-	var taskID, sampleID string
-	if queryTask != "" {
-		taskID = queryTask
+	var evalID, sampleID string
+	if queryEval != "" {
+		evalID = queryEval
 	} else if foundSamples {
-		trimmedTask := strings.TrimPrefix(samplesPrefix, "/")
-		if unescaped, err := url.PathUnescape(trimmedTask); err == nil {
-			taskID = unescaped
+		trimmedEval := strings.TrimPrefix(samplesPrefix, "/")
+		if unescaped, err := url.PathUnescape(trimmedEval); err == nil {
+			evalID = unescaped
 		} else {
-			taskID = trimmedTask
+			evalID = trimmedEval
 		}
 	}
 
@@ -4092,56 +4092,56 @@ func parseRunTaskRest(rest string, query url.Values, fragment, rawFragment strin
 		}
 	}
 
-	if taskID == "" {
-		return parsedRunTaskRoute{}, false
+	if evalID == "" {
+		return parsedRunEvalRoute{}, false
 	}
-	return parsedRunTaskRoute{
-		kind:     runTaskRouteSamples,
-		taskID:   taskID,
+	return parsedRunEvalRoute{
+		kind:     runEvalRouteSamples,
+		evalID:   evalID,
 		sampleID: sampleID,
 	}, true
 }
 
-func isValidTaskArtifactName(artifactName string) bool {
+func isValidEvalArtifactName(artifactName string) bool {
 	if artifactName == "" || artifactName == "." || strings.TrimSpace(artifactName) != artifactName {
 		return false
 	}
 	return artifacts.ValidateSafeComponent("artifact", artifactName) == nil
 }
 
-func countValidTaskArtifacts(taskArtifacts []v1alpha1.EvalArtifact) int {
+func countValidEvalArtifacts(evalArtifacts []v1alpha1.EvalArtifact) int {
 	count := 0
-	for _, artifact := range taskArtifacts {
-		if isValidTaskArtifactName(artifact.Name) && artifact.Path != "" {
+	for _, artifact := range evalArtifacts {
+		if isValidEvalArtifactName(artifact.Name) && artifact.Path != "" {
 			count++
 		}
 	}
 	return count
 }
 
-func buildTaskArtifactRows(
-	taskArtifacts []v1alpha1.EvalArtifact,
+func buildEvalArtifactRows(
+	evalArtifacts []v1alpha1.EvalArtifact,
 	ref RepoRef,
-	namespace, linkNamespace, runName, taskID string,
+	namespace, linkNamespace, runName, evalID string,
 	includeLinks bool,
-) []TaskArtifactRow {
-	if len(taskArtifacts) == 0 {
+) []EvalArtifactRow {
+	if len(evalArtifacts) == 0 {
 		return nil
 	}
-	rows := make([]TaskArtifactRow, 0, len(taskArtifacts))
-	for _, artifact := range taskArtifacts {
-		if !isValidTaskArtifactName(artifact.Name) || artifact.Path == "" {
+	rows := make([]EvalArtifactRow, 0, len(evalArtifacts))
+	for _, artifact := range evalArtifacts {
+		if !isValidEvalArtifactName(artifact.Name) || artifact.Path == "" {
 			continue
 		}
 		var link string
 		if includeLinks {
 			if ref.Host != "" {
-				link = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/artifacts/%s", runName, url.PathEscape(taskID), url.PathEscape(artifact.Name)), linkNamespace)
+				link = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/artifacts/%s", runName, url.PathEscape(evalID), url.PathEscape(artifact.Name)), linkNamespace)
 			} else {
-				link = BuildTaskArtifactLink(namespace, runName, taskID, artifact.Name)
+				link = BuildEvalArtifactLink(namespace, runName, evalID, artifact.Name)
 			}
 		}
-		rows = append(rows, TaskArtifactRow{
+		rows = append(rows, EvalArtifactRow{
 			Name:      artifact.Name,
 			SizeBytes: artifact.SizeBytes,
 			SizeText:  FormatByteSize64(artifact.SizeBytes),
@@ -4173,7 +4173,7 @@ func (s *Server) validateRunArtifactPath(runName, commit, artifactPath, kindLabe
 	return 0, ""
 }
 
-func (s *Server) handleRunTasks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleRunEvals(w http.ResponseWriter, r *http.Request) {
 	ns := r.PathValue("namespace")
 	name := r.PathValue("name")
 	rest := r.PathValue("rest")
@@ -4202,8 +4202,8 @@ func (s *Server) handleRunTasks(w http.ResponseWriter, r *http.Request) {
 		escapedPath := r.URL.EscapedPath()
 		legacyPrefix := fmt.Sprintf("/runs/%s/%s", url.PathEscape(ns), url.PathEscape(name))
 		suffix := strings.TrimPrefix(escapedPath, legacyPrefix)
-		if !strings.HasPrefix(suffix, "/tasks") {
-			suffix = "/tasks"
+		if !strings.HasPrefix(suffix, "/evals") {
+			suffix = "/evals"
 			if rest != "" {
 				suffix += "/" + rest
 			}
@@ -4213,16 +4213,16 @@ func (s *Server) handleRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsedRoute, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
-	if !ok || parsedRoute.taskID == "" {
+	parsedRoute, ok := parseRunEvalRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
+	if !ok || parsedRoute.evalID == "" {
 		httpError(w, http.StatusNotFound, "not found", "", nil)
 		return
 	}
 
-	s.renderRunTasks(w, r, &run, ns, RepoRef{}, parsedRoute)
+	s.renderRunEvals(w, r, &run, ns, RepoRef{}, parsedRoute)
 }
 
-func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleRepoRunEvals(w http.ResponseWriter, r *http.Request) {
 	ref, ok := s.parseRouteRepo(r)
 	if !ok {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
@@ -4236,8 +4236,8 @@ func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	parsedRoute, ok := parseRunTaskRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
-	if !ok || parsedRoute.taskID == "" {
+	parsedRoute, ok := parseRunEvalRest(rest, r.URL.Query(), r.URL.Fragment, r.URL.RawFragment)
+	if !ok || parsedRoute.evalID == "" {
 		httpError(w, http.StatusNotFound, "not found", "", nil)
 		return
 	}
@@ -4276,36 +4276,36 @@ func (s *Server) handleRepoRunTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.renderRunTasks(w, r, &run, ns, ref, parsedRoute)
+	s.renderRunEvals(w, r, &run, ns, ref, parsedRoute)
 }
 
-func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, namespace, taskID, artifactName string, invalidArtifactName bool) {
-	if invalidArtifactName || !isValidTaskArtifactName(artifactName) {
+func (s *Server) serveEvalArtifact(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, namespace, evalID, artifactName string, invalidArtifactName bool) {
+	if invalidArtifactName || !isValidEvalArtifactName(artifactName) {
 		httpError(w, http.StatusBadRequest, "invalid artifact name", "", nil)
 		return
 	}
 
-	var matchedTask *v1alpha1.EvalStatus
+	var matchedEval *v1alpha1.EvalStatus
 	for i := range run.Status.Evals {
-		if run.Status.Evals[i].ID == taskID {
-			matchedTask = &run.Status.Evals[i]
+		if run.Status.Evals[i].ID == evalID {
+			matchedEval = &run.Status.Evals[i]
 			break
 		}
 	}
-	if matchedTask == nil {
-		httpError(w, http.StatusNotFound, "task artifact not found", "", nil)
+	if matchedEval == nil {
+		httpError(w, http.StatusNotFound, "eval artifact not found", "", nil)
 		return
 	}
 
 	var matchedArtifact *v1alpha1.EvalArtifact
-	for i := range matchedTask.Artifacts {
-		if matchedTask.Artifacts[i].Name == artifactName && matchedTask.Artifacts[i].Path != "" {
-			matchedArtifact = &matchedTask.Artifacts[i]
+	for i := range matchedEval.Artifacts {
+		if matchedEval.Artifacts[i].Name == artifactName && matchedEval.Artifacts[i].Path != "" {
+			matchedArtifact = &matchedEval.Artifacts[i]
 			break
 		}
 	}
 	if matchedArtifact == nil {
-		httpError(w, http.StatusNotFound, "task artifact not found", "", nil)
+		httpError(w, http.StatusNotFound, "eval artifact not found", "", nil)
 		return
 	}
 
@@ -4320,27 +4320,27 @@ func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *
 	}
 
 	if matchedArtifact.SizeBytes > artifacts.DefaultMaxLoadBytes {
-		httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+		httpError(w, http.StatusRequestEntityTooLarge, "eval artifact exceeds maximum size limit", "", nil)
 		return
 	}
 
 	data, err := s.reloadableSink.Load(r.Context(), matchedArtifact.Path)
 	if err != nil {
 		if errors.Is(err, artifacts.ErrNotFound) {
-			httpError(w, http.StatusNotFound, "task artifact not found on storage", "", nil)
+			httpError(w, http.StatusNotFound, "eval artifact not found on storage", "", nil)
 			return
 		}
 		var tooLargeError *artifacts.ArtifactTooLargeError
 		if errors.As(err, &tooLargeError) || strings.Contains(err.Error(), "exceeds maximum load size") {
-			httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+			httpError(w, http.StatusRequestEntityTooLarge, "eval artifact exceeds maximum size limit", "", nil)
 			return
 		}
-		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading task artifact %s", matchedArtifact.Path), err)
+		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading eval artifact %s", matchedArtifact.Path), err)
 		return
 	}
 
 	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
-		httpError(w, http.StatusRequestEntityTooLarge, "task artifact exceeds maximum size limit", "", nil)
+		httpError(w, http.StatusRequestEntityTooLarge, "eval artifact exceeds maximum size limit", "", nil)
 		return
 	}
 
@@ -4352,79 +4352,79 @@ func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
 	if _, writeError := w.Write(data); writeError != nil {
-		log.Printf("error writing task artifact %s for %s/%s task %s: %v", matchedArtifact.Name, namespace, run.Name, taskID, writeError)
+		log.Printf("error writing eval artifact %s for %s/%s eval %s: %v", matchedArtifact.Name, namespace, run.Name, evalID, writeError)
 	}
 }
 
-func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef, parsedRoute parsedRunTaskRoute) {
-	if parsedRoute.kind == runTaskRouteArtifact {
-		s.serveTaskArtifact(w, r, run, ns, parsedRoute.taskID, parsedRoute.artifactName, parsedRoute.invalidArtifactName)
+func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef, parsedRoute parsedRunEvalRoute) {
+	if parsedRoute.kind == runEvalRouteArtifact {
+		s.serveEvalArtifact(w, r, run, ns, parsedRoute.evalID, parsedRoute.artifactName, parsedRoute.invalidArtifactName)
 		return
 	}
 
 	name := run.Name
-	taskID := parsedRoute.taskID
+	evalID := parsedRoute.evalID
 	sampleID := parsedRoute.sampleID
 
-	var matchedTask *v1alpha1.EvalStatus
+	var matchedEval *v1alpha1.EvalStatus
 	for i := range run.Status.Evals {
-		if run.Status.Evals[i].ID == taskID {
-			matchedTask = &run.Status.Evals[i]
+		if run.Status.Evals[i].ID == evalID {
+			matchedEval = &run.Status.Evals[i]
 			break
 		}
 	}
 
-	hasExtraArtifacts := matchedTask != nil && countValidTaskArtifacts(matchedTask.Artifacts) > 0
-	if matchedTask == nil || (matchedTask.LogPath == "" && (sampleID != "" || !hasExtraArtifacts)) {
-		httpError(w, http.StatusNotFound, "log path not found for task", "", nil)
+	hasExtraArtifacts := matchedEval != nil && countValidEvalArtifacts(matchedEval.Artifacts) > 0
+	if matchedEval == nil || (matchedEval.LogPath == "" && (sampleID != "" || !hasExtraArtifacts)) {
+		httpError(w, http.StatusNotFound, "log path not found for eval", "", nil)
 		return
 	}
 
 	commit := run.Spec.Repo.Commit
-	if matchedTask.LogPath != "" {
-		if statusCode, message := s.validateRunArtifactPath(name, commit, matchedTask.LogPath, "log path"); statusCode != 0 {
+	if matchedEval.LogPath != "" {
+		if statusCode, message := s.validateRunArtifactPath(name, commit, matchedEval.LogPath, "log path"); statusCode != 0 {
 			httpError(w, statusCode, message, "", nil)
 			return
 		}
 	}
 
 	linkNS := s.linkNamespace(ns)
-	artifactRows := buildTaskArtifactRows(matchedTask.Artifacts, ref, ns, linkNS, name, taskID, s.hasArtifactStorage())
+	artifactRows := buildEvalArtifactRows(matchedEval.Artifacts, ref, ns, linkNS, name, evalID, s.hasArtifactStorage())
 
 	if !s.hasArtifactStorage() {
-		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, task=%s)", ns, name, taskID)
+		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, eval=%s)", ns, name, evalID)
 		if sampleID == "" {
-			view := TaskSamplesListView{
+			view := EvalSamplesListView{
 				ActiveTab:      NavTabRuns,
 				Repo:           ref,
 				Namespace:      ns,
 				LinkNamespace:  linkNS,
 				RunName:        name,
-				TaskID:         taskID,
-				EscapedTaskID:  url.PathEscape(taskID),
-				Phase:          matchedTask.Phase,
-				PhaseChip:      taskPhaseChipClass(matchedTask.Phase),
-				TaskMessage:    matchedTask.Message,
+				EvalID:         evalID,
+				EscapedEvalID:  url.PathEscape(evalID),
+				Phase:          matchedEval.Phase,
+				PhaseChip:      evalPhaseChipClass(matchedEval.Phase),
+				EvalMessage:    matchedEval.Message,
 				Commit:         ShortCommit(commit),
 				Model:          run.Spec.Model,
-				LogPath:        matchedTask.LogPath,
+				LogPath:        matchedEval.LogPath,
 				Artifacts:      artifactRows,
 				StorageMessage: "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
 				ArtifactFooter: FormatArtifactFooter(s.ArtifactSink()),
 				Version:        s.cfg.Version,
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := tmplTaskSamplesList.Execute(w, view); err != nil {
+			if err := tmplEvalSamplesList.Execute(w, view); err != nil {
 				httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 			}
 			return
 		}
-		var taskLogsLink string
+		var evalLogsLink string
 		if len(artifactRows) > 0 {
 			if ref.Host != "" {
-				taskLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(taskID)), linkNS) + "#logs-artifacts"
+				evalLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(evalID)), linkNS) + "#logs-artifacts"
 			} else {
-				taskLogsLink = BuildTaskSamplesListLink(ns, name, taskID) + "#logs-artifacts"
+				evalLogsLink = BuildEvalSamplesListLink(ns, name, evalID) + "#logs-artifacts"
 			}
 		}
 		view := SampleTranscriptView{
@@ -4433,12 +4433,12 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 			Namespace:       ns,
 			LinkNamespace:   linkNS,
 			RunName:         name,
-			TaskID:          taskID,
-			EscapedTaskID:   url.PathEscape(taskID),
+			EvalID:          evalID,
+			EscapedEvalID:   url.PathEscape(evalID),
 			SampleID:        sampleID,
 			EscapedSampleID: url.PathEscape(sampleID),
-			LogPath:         matchedTask.LogPath,
-			TaskLogsLink:    taskLogsLink,
+			LogPath:         matchedEval.LogPath,
+			EvalLogsLink:    evalLogsLink,
 			Artifacts:       artifactRows,
 			StorageMessage:  "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
 			ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
@@ -4452,37 +4452,37 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 	}
 
 	if sampleID == "" {
-		s.renderTaskSamplesList(w, r, ns, ref, name, matchedTask, commit, run.Spec.Model, artifactRows)
+		s.renderEvalSamplesList(w, r, ns, ref, name, matchedEval, commit, run.Spec.Model, artifactRows)
 		return
 	}
-	s.renderSampleTranscript(w, r, ns, ref, name, matchedTask, sampleID, artifactRows)
+	s.renderSampleTranscript(w, r, ns, ref, name, matchedEval, sampleID, artifactRows)
 }
 
-// Task samples list size guards.
+// Eval samples list size guards.
 const (
 	pageSize              = 200
 	maxSampleTooltipBytes = 512
 )
 
-func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.EvalStatus, commit, model string, artifactRows []TaskArtifactRow) {
+func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedEval *v1alpha1.EvalStatus, commit, model string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
-	taskID := matchedTask.ID
-	logPath := matchedTask.LogPath
-	logHash := matchedTask.LogHash
-	view := TaskSamplesListView{
+	evalID := matchedEval.ID
+	logPath := matchedEval.LogPath
+	logHash := matchedEval.LogHash
+	view := EvalSamplesListView{
 		ActiveTab:      NavTabRuns,
 		Repo:           ref,
 		Namespace:      ns,
 		LinkNamespace:  linkNS,
 		RunName:        name,
-		TaskID:         taskID,
-		EscapedTaskID:  url.PathEscape(taskID),
-		Phase:          matchedTask.Phase,
-		PhaseChip:      taskPhaseChipClass(matchedTask.Phase),
-		TaskMessage:    matchedTask.Message,
-		ErrorSamples:   matchedTask.ErrorSamples,
-		ErrorSummary:   matchedTask.ErrorSummary,
+		EvalID:         evalID,
+		EscapedEvalID:  url.PathEscape(evalID),
+		Phase:          matchedEval.Phase,
+		PhaseChip:      evalPhaseChipClass(matchedEval.Phase),
+		EvalMessage:    matchedEval.Message,
+		ErrorSamples:   matchedEval.ErrorSamples,
+		ErrorSummary:   matchedEval.ErrorSummary,
 		Commit:         ShortCommit(commit),
 		Model:          model,
 		LogPath:        logPath,
@@ -4492,9 +4492,9 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 	}
 
 	if logPath == "" {
-		view.NoResultsMessage = "No evaluation results log recorded for this task."
+		view.NoResultsMessage = "No evaluation results log recorded for this eval."
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := tmplTaskSamplesList.Execute(w, view); err != nil {
+		if err := tmplEvalSamplesList.Execute(w, view); err != nil {
 			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 		}
 		return
@@ -4511,7 +4511,7 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 
 			prefix := "Showing sample outcomes from summary.json"
 			if samplesTruncated {
-				prefix = "This task evaluated more than 10,000 samples. Showing the first 10,000 samples from summary.json"
+				prefix = "This eval evaluated more than 10,000 samples. Showing the first 10,000 samples from summary.json"
 			}
 
 			var reasonStr string
@@ -4531,7 +4531,7 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		view.IsTruncatedLog = true
 		view.TruncatedMessage = "The evaluation log could not be parsed. Sample details cannot be displayed."
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := tmplTaskSamplesList.Execute(w, view); err != nil {
+		if err := tmplEvalSamplesList.Execute(w, view); err != nil {
 			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 		}
 		return
@@ -4541,12 +4541,12 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 			if len(artifactRows) > 0 {
 				view.NoResultsMessage = "The evaluation results log was not found in storage."
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				if renderErr := tmplTaskSamplesList.Execute(w, view); renderErr != nil {
+				if renderErr := tmplEvalSamplesList.Execute(w, view); renderErr != nil {
 					httpError(w, http.StatusInternalServerError, "template render error", "template render error", renderErr)
 				}
 				return
 			}
-			httpError(w, http.StatusNotFound, "task log not found on storage", "", nil)
+			httpError(w, http.StatusNotFound, "eval log not found on storage", "", nil)
 			return
 		}
 		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading artifact %s", logPath), err)
@@ -4592,9 +4592,9 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 
 	var baseLink string
 	if ref.Host != "" {
-		baseLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(taskID)), linkNS)
+		baseLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(evalID)), linkNS)
 	} else {
-		baseLink = BuildTaskSamplesListLink(ns, name, taskID)
+		baseLink = BuildEvalSamplesListLink(ns, name, evalID)
 	}
 	if page > 1 {
 		view.HasPrev = true
@@ -4605,7 +4605,7 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		view.NextLink = fmt.Sprintf("%s?page=%d", baseLink, page+1)
 	}
 
-	var sampleRows []TaskSampleRow
+	var sampleRows []EvalSampleRow
 	for _, sRecord := range samples[startIdx:endIdx] {
 		statusClass := "neutral"
 		if sRecord.Status == "pass" {
@@ -4618,13 +4618,13 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 		var sampleLink string
 		if !isFallback {
 			if ref.Host != "" {
-				sampleLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples/%s", name, url.PathEscape(taskID), url.PathEscape(sRecord.ID)), linkNS)
+				sampleLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sRecord.ID)), linkNS)
 			} else {
-				sampleLink = BuildTaskSampleLink(ns, name, taskID, sRecord.ID)
+				sampleLink = BuildEvalSampleLink(ns, name, evalID, sRecord.ID)
 			}
 		}
 
-		sampleRows = append(sampleRows, TaskSampleRow{
+		sampleRows = append(sampleRows, EvalSampleRow{
 			ID:                 sRecord.ID,
 			EscapedID:          url.PathEscape(sRecord.ID),
 			Score:              sRecord.ScoreStr,
@@ -4646,7 +4646,7 @@ func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, n
 	view.Samples = sampleRows
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := tmplTaskSamplesList.Execute(w, view); err != nil {
+	if err := tmplEvalSamplesList.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 	}
 }
@@ -4658,18 +4658,18 @@ const (
 	maxTranscriptFieldBytes = 16 * 1024
 )
 
-func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.EvalStatus, sampleID string, artifactRows []TaskArtifactRow) {
+func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedEval *v1alpha1.EvalStatus, sampleID string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
-	taskID := matchedTask.ID
-	logPath := matchedTask.LogPath
-	logHash := matchedTask.LogHash
-	var taskLogsLink string
+	evalID := matchedEval.ID
+	logPath := matchedEval.LogPath
+	logHash := matchedEval.LogHash
+	var evalLogsLink string
 	if len(artifactRows) > 0 {
 		if ref.Host != "" {
-			taskLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", name, url.PathEscape(taskID)), linkNS) + "#logs-artifacts"
+			evalLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(evalID)), linkNS) + "#logs-artifacts"
 		} else {
-			taskLogsLink = BuildTaskSamplesListLink(ns, name, taskID) + "#logs-artifacts"
+			evalLogsLink = BuildEvalSamplesListLink(ns, name, evalID) + "#logs-artifacts"
 		}
 	}
 	view := SampleTranscriptView{
@@ -4678,12 +4678,12 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		Namespace:       ns,
 		LinkNamespace:   linkNS,
 		RunName:         name,
-		TaskID:          taskID,
-		EscapedTaskID:   url.PathEscape(taskID),
+		EvalID:          evalID,
+		EscapedEvalID:   url.PathEscape(evalID),
 		SampleID:        sampleID,
 		EscapedSampleID: url.PathEscape(sampleID),
 		LogPath:         logPath,
-		TaskLogsLink:    taskLogsLink,
+		EvalLogsLink:    evalLogsLink,
 		Artifacts:       artifactRows,
 		ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
 		Version:         s.cfg.Version,
@@ -4714,7 +4714,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	}
 	if err != nil {
 		if errors.Is(err, artifacts.ErrNotFound) {
-			httpError(w, http.StatusNotFound, "task log not found on storage", "", nil)
+			httpError(w, http.StatusNotFound, "eval log not found on storage", "", nil)
 			return
 		}
 		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading artifact %s", logPath), err)
@@ -4776,11 +4776,11 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 
 	var collapseAllLink, expandAllLink string
 	if ref.Host != "" {
-		sampleSuffix := fmt.Sprintf("/runs/%s/tasks/%s/samples/%s", name, url.PathEscape(taskID), url.PathEscape(sampleID))
+		sampleSuffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sampleID))
 		collapseAllLink = repoLink(ref, sampleSuffix, linkNS)
 		expandAllLink = repoLink(ref, sampleSuffix+"?expand=all", linkNS)
 	} else {
-		collapseAllLink = BuildTaskSampleLink(ns, name, taskID, sampleID)
+		collapseAllLink = BuildEvalSampleLink(ns, name, evalID, sampleID)
 		expandAllLink = collapseAllLink + "?expand=all"
 	}
 	view.ExpandAll = strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("expand")), "all")

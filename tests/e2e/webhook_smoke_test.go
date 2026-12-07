@@ -456,7 +456,7 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 	harness.runCmd("kubectl", "patch", "run", push2RunName, "-n", "eval-runner", "--subresource=status", "--type=merge", "-p", patchStatus)
 
 	repoHash := webhook.RepoHash("gke-labs/eval-runner")
-	seriesURL := fmt.Sprintf("%s/series/%s/main?task=smoke/task1", uiBaseURL, repoHash)
+	seriesURL := fmt.Sprintf("%s/series/%s/main?eval=smoke/task1", uiBaseURL, repoHash)
 	seriesResp, err := http.Get(seriesURL)
 	if err != nil {
 		t.Fatalf("failed to GET %s: %v", seriesURL, err)

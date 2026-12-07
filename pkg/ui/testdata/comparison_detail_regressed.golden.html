@@ -279,9 +279,9 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
         </div>
 
         <div class="delta-strip-detail"><div class="delta-strip">
-<span class="delta-item"><span class="delta-k">Quality</span> <span class="delta-v delta-bad" title="Mean success rate 72.5% → 63.5% over 4 shared tasks (Run success rates)">−9.0 pp</span></span>
-<span class="delta-item"><span class="delta-k">Tokens</span> <span class="delta-v delta-good" title="−3.0K tokens (0.10M → 97.0K) over 4 shared tasks">−3.0%</span></span>
-<span class="delta-item"><span class="delta-k">Cost</span> <span class="delta-v delta-good" title="$0.0200 → $0.0194 over 4 shared tasks">−$0.0006 (−3.0%)</span></span>
+<span class="delta-item"><span class="delta-k">Quality</span> <span class="delta-v delta-bad" title="Mean success rate 72.5% → 63.5% over 4 shared evals (Run success rates)">−9.0 pp</span></span>
+<span class="delta-item"><span class="delta-k">Tokens</span> <span class="delta-v delta-good" title="−3.0K tokens (0.10M → 97.0K) over 4 shared evals">−3.0%</span></span>
+<span class="delta-item"><span class="delta-k">Cost</span> <span class="delta-v delta-good" title="$0.0200 → $0.0194 over 4 shared evals">−$0.0006 (−3.0%)</span></span>
 </div></div>
 
         
@@ -292,12 +292,12 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
           </div>
         </div>
         
-        <h2 style="font-size:17px;font-weight:600;margin:20px 0 8px">Regressed tasks <span style="font-size:13px;font-weight:500;color:var(--muted)">2 of 4</span></h2>
+        <h2 style="font-size:17px;font-weight:600;margin:20px 0 8px">Regressed evals <span style="font-size:13px;font-weight:500;color:var(--muted)">2 of 4</span></h2>
         <div style="overflow-x:auto">
           <table class="ci">
             <thead>
               <tr>
-                <th>task</th>
+                <th>eval</th>
                 <th>base → candidate</th>
                 <th>Δ</th>
                 <th>95% CI</th>
@@ -338,7 +338,7 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
         
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0 8px;gap:12px">
-          <h2 style="font-size:17px;font-weight:600;margin:0">Task Comparisons</h2>
+          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
             <a href="?metric=all" class="filter-chip active">All Metrics</a>
@@ -376,8 +376,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       <tr>
         <td class="mono" style="font-weight:600">docs/readme_summary</td>
         
-        <td class="num"><a href="/runs/eval-runner/eval-run-v1/tasks/docs%2Freadme_summary/samples">0.90</a></td>
-        <td class="num"><a href="/runs/eval-runner/eval-run-v3/tasks/docs%2Freadme_summary/samples">0.90</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v1/evals/docs%2Freadme_summary/samples">0.90</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v3/evals/docs%2Freadme_summary/samples">0.90</a></td>
         <td class="num">&#43;0.00 <span style="font-size:13px;color:var(--muted)">[-0.10, &#43;0.10]</span></td>
         <td>
           
@@ -407,8 +407,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       <tr>
         <td class="mono" style="font-weight:600">triage/runbook_lookup</td>
         
-        <td class="num"><a href="/runs/eval-runner/eval-run-v1/tasks/triage%2Frunbook_lookup/samples">0.70</a></td>
-        <td class="num"><a href="/runs/eval-runner/eval-run-v3/tasks/triage%2Frunbook_lookup/samples">0.54</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v1/evals/triage%2Frunbook_lookup/samples">0.70</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v3/evals/triage%2Frunbook_lookup/samples">0.54</a></td>
         <td class="num">-0.16 <span style="font-size:13px;color:var(--muted)">[-0.26, -0.06]</span></td>
         <td>
           
@@ -438,8 +438,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       <tr>
         <td class="mono" style="font-weight:600">docs/readme_comprehension</td>
         
-        <td class="num"><a href="/runs/eval-runner/eval-run-v1/tasks/docs%2Freadme_comprehension/samples">0.80</a></td>
-        <td class="num"><a href="/runs/eval-runner/eval-run-v3/tasks/docs%2Freadme_comprehension/samples">0.40</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v1/evals/docs%2Freadme_comprehension/samples">0.80</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v3/evals/docs%2Freadme_comprehension/samples">0.40</a></td>
         <td class="num">-0.40 <span style="font-size:13px;color:var(--muted)">[-0.60, -0.20]</span></td>
         <td>
           
@@ -469,8 +469,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       <tr>
         <td class="mono" style="font-weight:600">triage/escalation_policy</td>
         
-        <td class="num"><a href="/runs/eval-runner/eval-run-v1/tasks/triage%2Fescalation_policy/samples">0.50</a></td>
-        <td class="num"><a href="/runs/eval-runner/eval-run-v3/tasks/triage%2Fescalation_policy/samples">0.70</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v1/evals/triage%2Fescalation_policy/samples">0.50</a></td>
+        <td class="num"><a href="/runs/eval-runner/eval-run-v3/evals/triage%2Fescalation_policy/samples">0.70</a></td>
         <td class="num">&#43;0.20 <span style="font-size:13px;color:var(--muted)">[&#43;0.10, &#43;0.30]</span></td>
         <td>
           

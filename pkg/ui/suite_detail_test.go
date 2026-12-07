@@ -536,7 +536,7 @@ func TestServerRepoSuiteDetail_NamespaceAndNoLegacyHrefs(t *testing.T) {
 	if !strings.Contains(body, "namespace=custom-ns") {
 		t.Errorf("expected namespace=custom-ns propagation in links")
 	}
-	expectedSamplesLink := `/github.com/gke-labs/eval-runner/runs/base-staging/tasks/docs%2Fquickstart/samples?namespace=custom-ns`
+	expectedSamplesLink := `/github.com/gke-labs/eval-runner/runs/base-staging/evals/docs%2Fquickstart/samples?namespace=custom-ns`
 	if !strings.Contains(body, expectedSamplesLink) {
 		t.Errorf("expected samples link %q in body:\n%s", expectedSamplesLink, body)
 	}

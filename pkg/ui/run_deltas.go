@@ -61,23 +61,23 @@ func missingDelta(title string) MetricDelta {
 	return MetricDelta{Text: "—", Title: title, Class: deltaClassMissing}
 }
 
-// ComputeRunDeltas compares candRun with baseRun over the task IDs that both Runs report in
-// status.tasks. When comp lists tasks in status.tasks, only those task IDs are considered.
+// ComputeRunDeltas compares candRun with baseRun over the eval IDs that both Runs report in
+// status.evals. When comp lists evals in status.evals, only those eval IDs are considered.
 //
 //   - Quality is the mean candidate success rate minus the mean baseline success rate, in
-//     percentage points, over shared tasks that have a rate in both Runs. When the Runs have
-//     no such tasks (for example, a Run was deleted), it falls back to the Comparison's
-//     per-task baseRate and candidateRate.
-//   - Tokens is the relative change in the sum of tasks[].tokens.total over shared tasks that
+//     percentage points, over shared evals that have a rate in both Runs. When the Runs have
+//     no such evals (for example, a Run was deleted), it falls back to the Comparison's
+//     per-eval baseRate and candidateRate.
+//   - Tokens is the relative change in the sum of evals[].tokens.total over shared evals that
 //     record tokens in both Runs.
-//   - Cost is the absolute and relative change in the sum of tasks[].costUSD over shared tasks
+//   - Cost is the absolute and relative change in the sum of evals[].costUSD over shared evals
 //     that record a cost in both Runs, falling back to each Run's status.costUSD.
 //
 // Higher quality and lower tokens or cost are classed delta-good.
 func ComputeRunDeltas(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) RunDeltas {
-	base := tasksByID(baseRun)
-	cand := tasksByID(candRun)
-	ids := sharedTaskIDs(comp, base, cand)
+	base := evalsByID(baseRun)
+	cand := evalsByID(candRun)
+	ids := sharedEvalIDs(comp, base, cand)
 	return RunDeltas{
 		Quality: qualityDelta(comp, ids, base, cand),
 		Tokens:  tokensDelta(ids, base, cand),
@@ -85,21 +85,21 @@ func ComputeRunDeltas(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run)
 	}
 }
 
-func tasksByID(run *v1alpha1.Run) map[string]v1alpha1.EvalStatus {
+func evalsByID(run *v1alpha1.Run) map[string]v1alpha1.EvalStatus {
 	if run == nil {
 		return nil
 	}
-	tasks := make(map[string]v1alpha1.EvalStatus, len(run.Status.Evals))
+	evals := make(map[string]v1alpha1.EvalStatus, len(run.Status.Evals))
 	for _, t := range run.Status.Evals {
-		tasks[t.ID] = t
+		evals[t.ID] = t
 	}
-	return tasks
+	return evals
 }
 
-// sharedTaskIDs returns the task IDs present in both base and cand. When comp lists tasks,
-// the result keeps the Comparison's task order and drops IDs missing from either Run;
+// sharedEvalIDs returns the eval IDs present in both base and cand. When comp lists evals,
+// the result keeps the Comparison's eval order and drops IDs missing from either Run;
 // otherwise the IDs are sorted.
-func sharedTaskIDs(comp *v1alpha1.Comparison, base, cand map[string]v1alpha1.EvalStatus) []string {
+func sharedEvalIDs(comp *v1alpha1.Comparison, base, cand map[string]v1alpha1.EvalStatus) []string {
 	seen := make(map[string]bool)
 	var ids []string
 	add := func(id string) {
@@ -128,25 +128,25 @@ func sharedTaskIDs(comp *v1alpha1.Comparison, base, cand map[string]v1alpha1.Eva
 	return ids
 }
 
-func taskRate(t v1alpha1.EvalStatus) *float64 {
+func evalRate(t v1alpha1.EvalStatus) *float64 {
 	if t.SuccessRate != nil {
 		return t.SuccessRate
 	}
 	return t.MeanScore
 }
 
-func pluralTasks(n int) string {
+func pluralEvals(n int) string {
 	if n == 1 {
-		return "1 shared task"
+		return "1 shared eval"
 	}
-	return fmt.Sprintf("%d shared tasks", n)
+	return fmt.Sprintf("%d shared evals", n)
 }
 
 func qualityDelta(comp *v1alpha1.Comparison, ids []string, base, cand map[string]v1alpha1.EvalStatus) MetricDelta {
 	var sumBase, sumCand float64
 	n := 0
 	for _, id := range ids {
-		b, c := taskRate(base[id]), taskRate(cand[id])
+		b, c := evalRate(base[id]), evalRate(cand[id])
 		if b == nil || c == nil {
 			continue
 		}
@@ -164,17 +164,17 @@ func qualityDelta(comp *v1alpha1.Comparison, ids []string, base, cand map[string
 			sumCand += *t.CandidateRate
 			n++
 		}
-		source = "Comparison task rates"
+		source = "Comparison eval rates"
 	}
 	if n == 0 {
-		return missingDelta("No shared task has a success rate in both Runs")
+		return missingDelta("No shared eval has a success rate in both Runs")
 	}
 	meanBase := sumBase / float64(n) * 100
 	meanCand := sumCand / float64(n) * 100
 	text, sign := signedFixed(meanCand-meanBase, 1)
 	return MetricDelta{
 		Text:  text + " pp",
-		Title: fmt.Sprintf("Mean success rate %.1f%% → %.1f%% over %s (%s)", meanBase, meanCand, pluralTasks(n), source),
+		Title: fmt.Sprintf("Mean success rate %.1f%% → %.1f%% over %s (%s)", meanBase, meanCand, pluralEvals(n), source),
 		Class: directionClass(sign, true),
 	}
 }
@@ -196,7 +196,7 @@ func tokensDelta(ids []string, base, cand map[string]v1alpha1.EvalStatus) Metric
 	}
 	diff := sumCand - sumBase
 	absText := signedCompactCount(diff)
-	title := fmt.Sprintf("%s tokens (%s → %s) over %s", absText, compactCount(sumBase), compactCount(sumCand), pluralTasks(n))
+	title := fmt.Sprintf("%s tokens (%s → %s) over %s", absText, compactCount(sumBase), compactCount(sumCand), pluralEvals(n))
 	if sumBase == 0 {
 		// The relative change is undefined, so show the absolute difference instead.
 		sign := 0
@@ -227,7 +227,7 @@ func costDelta(ids []string, base, cand map[string]v1alpha1.EvalStatus, baseRun,
 		sumCand += *c
 		n++
 	}
-	basis := "over " + pluralTasks(n)
+	basis := "over " + pluralEvals(n)
 	if n == 0 {
 		if baseRun == nil || candRun == nil || baseRun.Status.CostUSD == nil || candRun.Status.CostUSD == nil {
 			return missingDelta("Cost is missing from one or both Runs")

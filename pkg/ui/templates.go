@@ -203,7 +203,7 @@ a:hover { text-decoration: underline; }
 .cibar-01 .range { position: absolute; top: 11px; height: 4px; border-radius: 2px; background: var(--indigo); }
 .cibar-01 .pt { position: absolute; top: 6px; width: 14px; height: 14px; border-radius: 50%; border: 2px solid white; box-sizing: border-box; background: var(--indigo); }
 
-/* Live Task Progress */
+/* Live Eval Progress */
 .progress-container { display: flex; align-items: center; gap: 8px; }
 .progress-bar { position: relative; height: 8px; width: 140px; background: var(--line); border-radius: 999px; overflow: hidden; }
 .progress-fill { height: 100%; background: var(--teal); border-radius: 999px; }
@@ -594,7 +594,7 @@ const runsListTemplate = `
             <tr>
               <th>Run</th>
               <th>Phase</th>
-              <th>Tasks</th>
+              <th>Evals</th>
               <th>Samples</th>
               <th>Rates</th>
               <th>Commit</th>
@@ -606,7 +606,7 @@ const runsListTemplate = `
             <tr>
               <td><a href="{{ .Link }}" class="mono" style="font-weight:600">{{ .Name }}</a></td>
               <td><span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span></td>
-              <td class="num">{{ .Tasks }}</td>
+              <td class="num">{{ .Evals }}</td>
               <td class="num">{{ if .SampleRange }}{{ .SampleRange }}{{ else }}{{ .Samples }}{{ end }}</td>
               <td class="mono" style="font-size:13px">{{ if .Rates }}{{ .Rates }}{{ else }}—{{ end }}</td>
               <td><span class="mono" style="font-size:13px">{{ if .Commit }}{{ .Commit }}{{ else }}—{{ end }}</span></td>
@@ -689,8 +689,8 @@ const runDetailTemplate = `
 
         <div class="meta-grid">
           <div class="meta-tile">
-            <div class="label">Tasks</div>
-            <div class="value">{{ if .TasksSummary }}{{ .TasksSummary }}{{ else }}0/0{{ end }} ({{ .TasksCompleted }} ok, {{ .TasksFailed }} fail)</div>
+            <div class="label">Evals</div>
+            <div class="value">{{ if .EvalsSummary }}{{ .EvalsSummary }}{{ else }}0/0{{ end }} ({{ .EvalsCompleted }} ok, {{ .EvalsFailed }} fail)</div>
           </div>
           <div class="meta-tile">
             <div class="label">Total Samples</div>
@@ -717,7 +717,7 @@ const runDetailTemplate = `
             <div class="value num">{{ if .TokensSummary }}{{ .TokensSummary }}{{ else }}—{{ end }}</div>
           </div>
           <div class="meta-tile">
-            <div class="label">Latency (mean of per-task p50 / p95)</div>
+            <div class="label">Latency (mean of per-eval p50 / p95)</div>
             <div class="value num">{{ if .LatencySummary }}{{ .LatencySummary }}{{ else }}—{{ end }}</div>
           </div>
         </div>
@@ -726,10 +726,10 @@ const runDetailTemplate = `
         {{ if .Message }}
         <div class="msg-alert"><b>Message:</b> {{ .Message }}</div>
         {{ end }}{{- if gt .TotalErrorSamples 0 }}
-        <div class="msg-alert"><b>Sample errors:</b> {{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample{{ else }}samples{{ end }} errored across {{ .ErrorTasks }} {{ if eq .ErrorTasks 1 }}task{{ else }}tasks{{ end }}.</div>{{- end }}
+        <div class="msg-alert"><b>Sample errors:</b> {{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample{{ else }}samples{{ end }} errored across {{ .ErrorEvals }} {{ if eq .ErrorEvals 1 }}eval{{ else }}evals{{ end }}.</div>{{- end }}
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:24px 0 12px;gap:12px">
-          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Tasks</h2>
+          <h2 style="font-size:17px;font-weight:600;margin:0">Evals</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
             <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
@@ -772,7 +772,7 @@ const runDetailTemplate = `
               </tr>
             </thead>
             <tbody>
-              {{ range .Tasks }}
+              {{ range .Evals }}
               <tr>
                 <td class="mono" style="font-weight:600">
                   {{- if .SamplesLink }}
@@ -860,7 +860,7 @@ const runDetailTemplate = `
               {{ end }}
               {{ else }}
               <tr>
-                <td colspan="8" class="empty-state">No task executions recorded for this run.</td>
+                <td colspan="8" class="empty-state">No eval executions recorded for this run.</td>
               </tr>
               {{ end }}
             </tbody>
@@ -957,7 +957,7 @@ const comparisonsListTemplate = `
               <th>Verdict</th>
               <th>P(imp)</th>
               <th>Run deltas</th>
-              <th>Tasks</th>
+              <th>Evals</th>
               <th>Baseline Run</th>
               <th>Candidate Run</th>
               <th>Completed</th>
@@ -971,7 +971,7 @@ const comparisonsListTemplate = `
               <td><span class="chip {{ .VerdictChip }}"><span class="dot"></span>{{ .Verdict }}</span>{{ if .Reason }}<div class="reason-line" title="{{ .ReasonFull }}">{{ .Reason }}</div>{{ end }}</td>
               <td class="num">{{ .PImprovement }}</td>
               <td class="delta-cell">{{ template "delta_strip" .Deltas }}</td>
-              <td class="num">{{ .Tasks }}</td>
+              <td class="num">{{ .Evals }}</td>
               <td><a href="{{ runLink $.Repo .BaselineRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .BaselineRun }}</a></td>
               <td><a href="{{ runLink $.Repo .CandidateRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .CandidateRun }}</a></td>
               <td class="ts">{{ .Completed }}</td>
@@ -1111,7 +1111,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       {{ end }}
     </thead>
     <tbody>
-      {{ range .Tasks }}
+      {{ range .Evals }}
       <tr>
         <td class="mono" style="font-weight:600">{{ .ID }}</td>{{ if $.HasAffinity }}
         <td class="mono">{{ .Affinity }}</td>{{ end }}
@@ -1187,7 +1187,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       </tr>
       {{ else }}
       <tr>
-        <td colspan="12" class="empty-state">No task comparisons recorded.</td>
+        <td colspan="12" class="empty-state">No eval comparisons recorded.</td>
       </tr>
       {{ end }}
     </tbody>
@@ -1246,20 +1246,20 @@ const comparisonDetailTemplate = `
         {{ else }}<div class="reason-text">{{ template "reason_segments" $reason.Plain }}</div>{{ end }}</div>
         {{ end }}
 
-        {{- if .RegressedTasks }}
-        <h2 style="font-size:17px;font-weight:600;margin:20px 0 8px">Regressed tasks <span style="font-size:13px;font-weight:500;color:var(--muted)">{{ len .RegressedTasks }} of {{ .EvaluatedTasks }}</span></h2>
+        {{- if .RegressedEvals }}
+        <h2 style="font-size:17px;font-weight:600;margin:20px 0 8px">Regressed evals <span style="font-size:13px;font-weight:500;color:var(--muted)">{{ len .RegressedEvals }} of {{ .EvaluatedEvals }}</span></h2>
         <div style="overflow-x:auto">
           <table class="ci">
             <thead>
               <tr>
-                <th>task</th>
+                <th>eval</th>
                 <th>base → candidate</th>
                 <th>Δ</th>
                 <th>95% CI</th>
               </tr>
             </thead>
             <tbody>
-              {{- range .RegressedTasks }}
+              {{- range .RegressedEvals }}
               <tr>
                 <td class="mono" style="font-weight:600">{{ .ID }}</td>
                 <td class="num">{{ .BaseRate }} → {{ .CandRate }}</td>
@@ -1294,7 +1294,7 @@ const comparisonDetailTemplate = `
         {{ end }}
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0 8px;gap:12px">
-          <h2 style="font-size:17px;font-weight:600;margin:0">Task Comparisons</h2>
+          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
             <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
@@ -1309,7 +1309,7 @@ const comparisonDetailTemplate = `
         {{- if .Actions }}
         <ul style="margin:16px 0 0;padding-left:20px;font-size:14px;color:var(--ink-2)">
           {{ range .Actions }}
-          <li>run {{ .SuggestedNext }} more samples{{ if and .ShowTaskID .TaskID }} ({{ .TaskID }}){{ end }}</li>
+          <li>run {{ .SuggestedNext }} more samples{{ if and .ShowEvalID .EvalID }} ({{ .EvalID }}){{ end }}</li>
           {{ end }}
         </ul>
         {{- end }}
@@ -1320,7 +1320,7 @@ const comparisonDetailTemplate = `
         {{- end }}
         {{- range .Histories }}
         <div style="margin-top:16px">
-          <div class="mono" style="font-weight:600;font-size:14px;margin-bottom:8px">{{ .TaskID }}</div>
+          <div class="mono" style="font-weight:600;font-size:14px;margin-bottom:8px">{{ .EvalID }}</div>
           <div style="overflow-x:auto">
             <svg viewBox="{{ .SVG.ViewBox }}" width="100%" height="220" style="max-width:640px;display:block">
               <!-- Grid / Axes -->
@@ -1471,7 +1471,7 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifacts-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .artifacts-title { font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
 .artifacts-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.artifacts-task-link { font-size: 12px; color: var(--indigo); }
+.artifacts-eval-link { font-size: 12px; color: var(--indigo); }
 .artifacts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
 .artifact-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
@@ -1485,13 +1485,13 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifact-chip-size { color: var(--muted); font-size: 11px; }
 `
 
-const taskSamplesListTemplate = `
+const evalSamplesListTemplate = `
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ .TaskID }} · Samples · eval-runner</title>
+  <title>{{ .EvalID }} · Samples · eval-runner</title>
   <style>` + baseCSS + trajectoryCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
@@ -1500,24 +1500,24 @@ const taskSamplesListTemplate = `
     <div class="card">
       <div class="breadcrumb">
         {{- if .Repo.Host }}
-        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <span class="mono">{{ .TaskID }}</span>
+        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <span class="mono">{{ .EvalID }}</span>
         {{- else }}
-        <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <span class="mono">{{ .TaskID }}</span>
+        <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <span class="mono">{{ .EvalID }}</span>
         {{- end }}
       </div>
 
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
-        <h1 class="card-title mono" style="font-size:22px">{{ .TaskID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
+        <h1 class="card-title mono" style="font-size:22px">{{ .EvalID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
         <div class="meta mono" style="font-size:12px;color:var(--muted)">
           commit <span class="mono">{{ .Commit }}</span> · {{ .Model }}{{- if .LogPath }} · <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
         </div>
       </div>
-      {{- if .TaskMessage }}
+      {{- if .EvalMessage }}
       <div class="msg-alert" style="margin:16px 24px 0">
-        {{- if .Phase }}<strong>{{ .Phase }}:</strong> {{ end }}{{ .TaskMessage }}
+        {{- if .Phase }}<strong>{{ .Phase }}:</strong> {{ end }}{{ .EvalMessage }}
       </div>
       {{- end }}
-      {{- if and .ErrorSummary (ne .ErrorSummary .TaskMessage) }}
+      {{- if and .ErrorSummary (ne .ErrorSummary .EvalMessage) }}
       <div class="msg-alert" style="margin:16px 24px 0">
         <strong>Sample error:</strong> <span class="mono">{{ .ErrorSummary }}</span>
       </div>
@@ -1602,7 +1602,7 @@ const taskSamplesListTemplate = `
           </tr>
           {{ else }}
           <tr>
-            <td colspan="8" class="empty-state">No samples recorded for this task.</td>
+            <td colspan="8" class="empty-state">No samples recorded for this eval.</td>
           </tr>
           {{ end }}
         </tbody>
@@ -1643,7 +1643,7 @@ const sampleTranscriptTemplate = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ .SampleID }} · {{ .TaskID }} · eval-runner</title>
+  <title>{{ .SampleID }} · {{ .EvalID }} · eval-runner</title>
   <style>` + baseCSS + trajectoryCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
@@ -1652,9 +1652,9 @@ const sampleTranscriptTemplate = `
     <div class="card">
       <div class="breadcrumb">
         {{- if .Repo.Host }}
-        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <a href="{{ repoLink .Repo (printf "/runs/%s/tasks/%s/samples" .RunName .EscapedTaskID) .LinkNamespace }}">{{ .TaskID }}</a> / <span class="mono">{{ .SampleID }}</span>
+        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <a href="{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}">{{ .EvalID }}</a> / <span class="mono">{{ .SampleID }}</span>
         {{- else }}
-        <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}/tasks/{{ .EscapedTaskID }}/samples">{{ .TaskID }}</a> / <span class="mono">{{ .SampleID }}</span>
+        <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}/evals/{{ .EscapedEvalID }}/samples">{{ .EvalID }}</a> / <span class="mono">{{ .SampleID }}</span>
         {{- end }}
       </div>
 
@@ -1675,8 +1675,8 @@ const sampleTranscriptTemplate = `
       <section class="artifacts-section artifacts-section-compact" id="logs-artifacts">
         <div class="artifacts-header">
           <h3 class="artifacts-title">Logs &amp; Artifacts</h3>
-          {{- if .TaskLogsLink }}
-          <a href="{{ .TaskLogsLink }}" class="artifacts-task-link">Task logs</a>
+          {{- if .EvalLogsLink }}
+          <a href="{{ .EvalLogsLink }}" class="artifacts-eval-link">Eval logs</a>
           {{- end }}
         </div>
         <div class="artifacts-chips">
@@ -1823,7 +1823,7 @@ var (
 	tmplComparisonsList  = parseComparisonsListTemplate("comparisons_list", comparisonsListTemplate)
 	tmplComparisonTable  = template.Must(template.New("comparison_table").Funcs(funcMap).Parse(ComparisonTableTemplate))
 	tmplComparisonDetail = parseComparisonDetailTemplate("comparison_detail", comparisonDetailTemplate)
-	tmplTaskSamplesList  = parseTemplate("task_samples_list", taskSamplesListTemplate)
+	tmplEvalSamplesList  = parseTemplate("eval_samples_list", evalSamplesListTemplate)
 	tmplSampleTranscript = parseTemplate("sample_transcript", sampleTranscriptTemplate)
 	tmplPullsList        = parseTemplate("pulls_list", pullsListTemplate)
 	tmplPullDetail       = parseTemplate("pull_detail", pullDetailTemplate)
@@ -2013,9 +2013,9 @@ func RenderPullDetail(w io.Writer, view PullRequestDetailView) error {
 	return tmplPullDetail.Execute(w, view)
 }
 
-// RenderTaskSamplesList renders the task samples list template to the given writer.
-func RenderTaskSamplesList(w io.Writer, view TaskSamplesListView) error {
-	return tmplTaskSamplesList.Execute(w, view)
+// RenderEvalSamplesList renders the eval samples list template to the given writer.
+func RenderEvalSamplesList(w io.Writer, view EvalSamplesListView) error {
+	return tmplEvalSamplesList.Execute(w, view)
 }
 
 // RenderSampleTranscript renders the sample transcript template to the given writer.
@@ -2029,7 +2029,7 @@ func RenderComparisonTable(w io.Writer, view ComparisonTableView) error {
 		view.Metric = MetricFilterAll
 	}
 	if !view.HasTokens {
-		for _, t := range view.Tasks {
+		for _, t := range view.Evals {
 			if t.Tokens != nil {
 				view.HasTokens = true
 				break
@@ -2037,7 +2037,7 @@ func RenderComparisonTable(w io.Writer, view ComparisonTableView) error {
 		}
 	}
 	if !view.HasLatency {
-		for _, t := range view.Tasks {
+		for _, t := range view.Evals {
 			if t.LatencyStr != "" || t.CandLatencyStr != "" || t.BaseLatencyStr != "" {
 				view.HasLatency = true
 				break
@@ -2045,7 +2045,7 @@ func RenderComparisonTable(w io.Writer, view ComparisonTableView) error {
 		}
 	}
 	if !view.HasCost {
-		for _, t := range view.Tasks {
+		for _, t := range view.Evals {
 			if t.CostStr != "" || t.CandCostStr != "" || t.BaseCostStr != "" {
 				view.HasCost = true
 				break
@@ -2167,14 +2167,14 @@ const seriesDetailTemplate = `
         {{- if .OrderedNote }}
         <div style="font-size:13px;color:var(--muted);margin-bottom:12px">{{ .OrderedNote }}</div>
         {{- end }}
-        {{- if or .CohortsLink .Tasks }}
+        {{- if or .CohortsLink .Evals }}
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px">
           {{- if .CohortsLink }}
           <a href="{{ .CohortsLink }}" class="chip {{ if .IsCohortsView }}good{{ else }}neutral{{ end }} mono" style="font-size:12px">Cohorts</a>
           {{- end }}
-          {{- if .Tasks }}
-          <span style="font-size:13px;font-weight:600;color:var(--muted)">Task:</span>
-          {{ range .Tasks }}
+          {{- if .Evals }}
+          <span style="font-size:13px;font-weight:600;color:var(--muted)">Eval:</span>
+          {{ range .Evals }}
           <a href="{{ .Link }}" class="chip {{ if and (not $.IsCohortsView) .Active }}good{{ else }}neutral{{ end }} mono" style="font-size:12px">{{ .ID }}</a>
           {{ end }}
           {{- end }}
@@ -2195,8 +2195,8 @@ const seriesDetailTemplate = `
         </div>
         {{- end }}
         {{- else }}
-        {{- if .SelectedTask }}
-        <div class="mono" style="font-weight:600;font-size:15px;margin-bottom:12px">{{ .SelectedTask }}</div>
+        {{- if .SelectedEval }}
+        <div class="mono" style="font-weight:600;font-size:15px;margin-bottom:12px">{{ .SelectedEval }}</div>
         {{- end }}
         {{- end }}
 
@@ -2577,7 +2577,7 @@ const repoSuiteDetailTemplate = `
     <!-- 4. Footer Note -->
     <div class="card" style="margin-top:24px">
       <div style="padding:14px 24px;font-size:12px;color:var(--muted);line-height:1.5">
-        Score at main is the pooled Wilson success rate over the newest completed baseline observations at the current commit. An observation is one completed task result on one Run.
+        Score at main is the pooled Wilson success rate over the newest completed baseline observations at the current commit. An observation is one completed eval result on one Run.
       </div>
     </div>
   </main>

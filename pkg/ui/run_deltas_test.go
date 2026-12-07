@@ -68,17 +68,17 @@ func TestComputeRunDeltas(t *testing.T) {
 		d := ComputeRunDeltas(nil, base, cand)
 		// Means 50.0% → 56.7%: +6.7 pp.
 		assertDelta(t, "quality", d.Quality, "+6.7 pp", deltaClassGood)
-		if !strings.Contains(d.Quality.Title, "Mean success rate 50.0% → 56.7% over 2 shared tasks (Run success rates)") {
+		if !strings.Contains(d.Quality.Title, "Mean success rate 50.0% → 56.7% over 2 shared evals (Run success rates)") {
 			t.Errorf("unexpected quality title %q", d.Quality.Title)
 		}
 		// 200,000 → 193,600 tokens: −3.2%, with −6.4K in the title.
 		assertDelta(t, "tokens", d.Tokens, "−3.2%", deltaClassGood)
-		if !strings.Contains(d.Tokens.Title, "−6.4K tokens (0.20M → 0.19M) over 2 shared tasks") {
+		if !strings.Contains(d.Tokens.Title, "−6.4K tokens (0.20M → 0.19M) over 2 shared evals") {
 			t.Errorf("unexpected tokens title %q", d.Tokens.Title)
 		}
 		// $3.89 → $3.96: +$0.07 (+1.8%).
 		assertDelta(t, "cost", d.Cost, "+$0.07 (+1.8%)", deltaClassBad)
-		if !strings.Contains(d.Cost.Title, "$3.8900 → $3.9600 over 2 shared tasks") {
+		if !strings.Contains(d.Cost.Title, "$3.8900 → $3.9600 over 2 shared evals") {
 			t.Errorf("unexpected cost title %q", d.Cost.Title)
 		}
 	})
@@ -128,7 +128,7 @@ func TestComputeRunDeltas(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatched task sets use shared tasks only", func(t *testing.T) {
+	t.Run("mismatched task sets use shared evals only", func(t *testing.T) {
 		base := deltaRun("base", nil,
 			deltaTask{"a", 1.0, 5000, 0.5},
 			deltaTask{"b", 0.5, 1000, 0.1},
@@ -144,20 +144,20 @@ func TestComputeRunDeltas(t *testing.T) {
 		assertDelta(t, "quality", d.Quality, "+10.0 pp", deltaClassGood)
 		assertDelta(t, "tokens", d.Tokens, "+10.0%", deltaClassBad)
 		assertDelta(t, "cost", d.Cost, "$0.00 (0.0%)", deltaClassZero)
-		if !strings.Contains(d.Quality.Title, "over 2 shared tasks") {
-			t.Errorf("expected two shared tasks in the title, got %q", d.Quality.Title)
+		if !strings.Contains(d.Quality.Title, "over 2 shared evals") {
+			t.Errorf("expected two shared evals in the title, got %q", d.Quality.Title)
 		}
 
 		// The Comparison's task list narrows the set further: only b is in both Runs.
 		comp := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{Evals: []v1alpha1.ComparisonEvalStatus{{ID: "a"}, {ID: "b"}}}}
 		d = ComputeRunDeltas(comp, base, cand)
 		assertDelta(t, "quality (comparison tasks)", d.Quality, "+20.0 pp", deltaClassGood)
-		if !strings.Contains(d.Quality.Title, "over 1 shared task ") {
+		if !strings.Contains(d.Quality.Title, "over 1 shared eval ") {
 			t.Errorf("expected one shared task in the title, got %q", d.Quality.Title)
 		}
 	})
 
-	t.Run("no shared tasks", func(t *testing.T) {
+	t.Run("no shared evals", func(t *testing.T) {
 		base := deltaRun("base", nil, deltaTask{"a", 1.0, 5000, 0.5})
 		cand := deltaRun("cand", nil, deltaTask{"b", 0.0, 9000, 0.9})
 		d := ComputeRunDeltas(nil, base, cand)
@@ -174,7 +174,7 @@ func TestComputeRunDeltas(t *testing.T) {
 		}}}
 		d := ComputeRunDeltas(comp, nil, nil)
 		assertDelta(t, "quality", d.Quality, "−10.0 pp", deltaClassBad)
-		if !strings.Contains(d.Quality.Title, "Comparison task rates") {
+		if !strings.Contains(d.Quality.Title, "Comparison eval rates") {
 			t.Errorf("expected the title to name the Comparison rates, got %q", d.Quality.Title)
 		}
 		assertDelta(t, "tokens", d.Tokens, "—", deltaClassMissing)
