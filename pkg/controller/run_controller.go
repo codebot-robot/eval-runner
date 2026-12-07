@@ -95,16 +95,16 @@ const (
 	// DefaultArtifactSinkTimeout is the default maximum duration for an artifact sink operation (uploads/loads of small JSON: 60s).
 	DefaultArtifactSinkTimeout = 60 * time.Second
 
-	// DefaultMaxParallelTasks is the default maximum number of concurrent task sandboxes.
-	DefaultMaxParallelTasks = 4
+	// DefaultMaxParallelEvals is the default maximum number of concurrent eval sandboxes.
+	DefaultMaxParallelEvals = 4
 
 	// maxTaskAttempts is the maximum number of attempts allowed for an infrastructure failure before marking a task failed.
 	// Three attempts (the initial run plus up to two retries) tolerates transient disruptions such as
 	// pod evictions, node preemptions, or network partitions without consuming unbounded cluster resources.
 	maxTaskAttempts = 3
 
-	// DefaultTaskGracePeriod is the default grace period before treating absence of a running task's sandbox as a failure.
-	DefaultTaskGracePeriod = 30 * time.Second
+	// DefaultEvalGracePeriod is the default grace period before treating absence of a running eval's sandbox as a failure.
+	DefaultEvalGracePeriod = 30 * time.Second
 
 	// DefaultPollProgressInterval is the default interval between task progress polling attempts (10s).
 	DefaultPollProgressInterval = 10 * time.Second
@@ -876,22 +876,22 @@ func readFileWithTimeout(ctx context.Context, client sandboxclient.Client, path 
 	}
 }
 
-func (r *RunReconciler) taskGracePeriod() time.Duration {
+func (r *RunReconciler) evalGracePeriod() time.Duration {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	if r.Config.TaskGracePeriod > 0 {
-		return r.Config.TaskGracePeriod
+	if r.Config.EvalGracePeriod > 0 {
+		return r.Config.EvalGracePeriod
 	}
-	return DefaultTaskGracePeriod
+	return DefaultEvalGracePeriod
 }
 
-func (r *RunReconciler) maxParallelTasks() int {
+func (r *RunReconciler) maxParallelEvals() int {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
-	if r.Config.MaxParallelTasks > 0 {
-		return r.Config.MaxParallelTasks
+	if r.Config.MaxParallelEvals > 0 {
+		return r.Config.MaxParallelEvals
 	}
-	return DefaultMaxParallelTasks
+	return DefaultMaxParallelEvals
 }
 
 func (r *RunReconciler) maxParallelKindSandboxes() int {
@@ -2327,7 +2327,7 @@ func (r *RunReconciler) validateGCPProjectConfig(ctx context.Context) (gcpProjec
 	pool := append([]string(nil), r.Config.GCPProjectPool...)
 	parentFolderID := strings.TrimSpace(r.Config.GCPProjectParentFolderID)
 	billingAccountID := strings.TrimSpace(r.Config.GCPProjectBillingAccountID)
-	taskRoles := append([]string(nil), r.Config.GCPProjectTaskRoles...)
+	taskRoles := append([]string(nil), r.Config.GCPProjectEvalRoles...)
 	r.cfgMu.RUnlock()
 	if len(pool) > 0 {
 		return gcpProjectConfig{usePool: true}, nil
@@ -3105,9 +3105,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	// Start pending standalone tasks and boot warm taskSet sandboxes up to MaxParallelTasks
+	// Start pending standalone evals and boot warm evalSet sandboxes up to MaxParallelEvals
 	// (and MaxParallelKindSandboxes for kind-cluster sandboxes).
-	availableSlots := r.maxParallelTasks() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
+	availableSlots := r.maxParallelEvals() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
@@ -3181,7 +3181,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	// Check running standalone tasks concurrently: observe, bind service portal, decide, and advance async tasks.
 	now := r.now()
-	gracePeriod := r.taskGracePeriod()
+	gracePeriod := r.evalGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 
 	type standaloneTaskOutcome struct {

@@ -57,8 +57,8 @@ const (
 	DefaultHeadTargetCIHalfWidth = 0.05
 	// DefaultBatchSize is the built-in default batch size for paired adaptive sampling.
 	DefaultBatchSize = 8
-	// DefaultMaxSamplesPerTask is the built-in default maximum samples per task across batches.
-	DefaultMaxSamplesPerTask = 64
+	// DefaultMaxSamplesPerEval is the built-in default maximum samples per eval across batches.
+	DefaultMaxSamplesPerEval = 64
 	// DefaultCohort is the built-in default cohort identifier for created Runs.
 	DefaultCohort = "default"
 
@@ -72,11 +72,11 @@ const (
 	ConfigMapKeyArtifactMaxUploadBytes            = configkeys.ConfigMapKeyArtifactMaxUploadBytes
 	ConfigMapKeyDiscoveryDeadline                 = configkeys.ConfigMapKeyDiscoveryDeadline
 	ConfigMapKeyExecutionDeadline                 = configkeys.ConfigMapKeyExecutionDeadline
-	ConfigMapKeyMaxParallelTasks                  = configkeys.ConfigMapKeyMaxParallelTasks
+	ConfigMapKeyMaxParallelEvals                  = configkeys.ConfigMapKeyMaxParallelEvals
 	ConfigMapKeyMaxParallelKindSandboxes          = configkeys.ConfigMapKeyMaxParallelKindSandboxes
 	ConfigMapKeyModelSecret                       = configkeys.ConfigMapKeyModelSecret
 	ConfigMapKeySandboxdImage                     = configkeys.ConfigMapKeySandboxdImage
-	ConfigMapKeyTaskGracePeriod                   = configkeys.ConfigMapKeyTaskGracePeriod
+	ConfigMapKeyEvalGracePeriod                   = configkeys.ConfigMapKeyEvalGracePeriod
 	ConfigMapKeyPollProgressInterval              = configkeys.ConfigMapKeyPollProgressInterval
 	ConfigMapKeyGitHubTokenSecret                 = configkeys.ConfigMapKeyGitHubTokenSecret
 	ConfigMapKeyGitHubAppSecret                   = configkeys.ConfigMapKeyGitHubAppSecret
@@ -91,11 +91,11 @@ const (
 	ConfigMapKeySandboxEgressHosts                = configkeys.ConfigMapKeySandboxEgressHosts
 	ConfigMapKeyRepositories                      = configkeys.ConfigMapKeyRepositories
 	ConfigMapKeyDefaultBatchSize                  = configkeys.ConfigMapKeyDefaultBatchSize
-	ConfigMapKeyDefaultMaxSamplesPerTask          = configkeys.ConfigMapKeyDefaultMaxSamplesPerTask
+	ConfigMapKeyDefaultMaxSamplesPerEval          = configkeys.ConfigMapKeyDefaultMaxSamplesPerEval
 	ConfigMapKeyGCPProjectParentFolderID          = configkeys.ConfigMapKeyGCPProjectParentFolderID
 	ConfigMapKeyGCPProjectBillingAccountID        = configkeys.ConfigMapKeyGCPProjectBillingAccountID
 	ConfigMapKeyGCPProjectPool                    = configkeys.ConfigMapKeyGCPProjectPool
-	ConfigMapKeyGCPProjectTaskRoles               = configkeys.ConfigMapKeyGCPProjectTaskRoles
+	ConfigMapKeyGCPProjectEvalRoles               = configkeys.ConfigMapKeyGCPProjectEvalRoles
 	ConfigMapKeyGKEClusterPool                    = configkeys.ConfigMapKeyGKEClusterPool
 	ConfigMapKeyServicePortalControllerAddress    = configkeys.ConfigMapKeyServicePortalControllerAddress
 	ConfigMapKeyServicePortalControllerCAFile     = configkeys.ConfigMapKeyServicePortalControllerCAFile
@@ -111,9 +111,9 @@ const (
 	ConfigMapKeyServicePortalsNamespace           = configkeys.ConfigMapKeyServicePortalsNamespace
 )
 
-// DefaultGCPProjectTaskRoles is the default set of project-level IAM roles granted
-// to per-project task service accounts created for gcp-project tasks.
-var DefaultGCPProjectTaskRoles = []string{
+// DefaultGCPProjectEvalRoles is the default set of project-level IAM roles granted
+// to per-project eval service accounts created for gcp-project evals.
+var DefaultGCPProjectEvalRoles = []string{
 	"roles/editor",
 }
 
@@ -126,11 +126,11 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyArtifactMaxUploadBytes:            {},
 	ConfigMapKeyDiscoveryDeadline:                 {},
 	ConfigMapKeyExecutionDeadline:                 {},
-	ConfigMapKeyMaxParallelTasks:                  {},
+	ConfigMapKeyMaxParallelEvals:                  {},
 	ConfigMapKeyMaxParallelKindSandboxes:          {},
 	ConfigMapKeyModelSecret:                       {},
 	ConfigMapKeySandboxdImage:                     {},
-	ConfigMapKeyTaskGracePeriod:                   {},
+	ConfigMapKeyEvalGracePeriod:                   {},
 	ConfigMapKeyPollProgressInterval:              {},
 	ConfigMapKeyGitHubTokenSecret:                 {},
 	ConfigMapKeyGitHubAppSecret:                   {},
@@ -147,7 +147,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyGCPProjectParentFolderID:          {},
 	ConfigMapKeyGCPProjectBillingAccountID:        {},
 	ConfigMapKeyGCPProjectPool:                    {},
-	ConfigMapKeyGCPProjectTaskRoles:               {},
+	ConfigMapKeyGCPProjectEvalRoles:               {},
 	ConfigMapKeyGKEClusterPool:                    {},
 	ConfigMapKeyServicePortalControllerAddress:    {},
 	ConfigMapKeyServicePortalControllerCAFile:     {},
@@ -170,16 +170,16 @@ var KnownConfigMapKeys = map[string]struct{}{
 	configkeys.ConfigMapKeyDefaultCohort:            {},
 	configkeys.ConfigMapKeyDefaultLimit:             {},
 	configkeys.ConfigMapKeyDefaultBatchSize:         {},
-	configkeys.ConfigMapKeyDefaultMaxSamplesPerTask: {},
+	configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: {},
 	configkeys.ConfigMapKeyDefaultBudgetUSD:         {},
 	configkeys.ConfigMapKeyLsRemoteInterval:         {},
 	configkeys.ConfigMapKeyFullReconcileInterval:    {},
 	configkeys.ConfigMapKeyRateLimitFloorPercent:    {},
 	configkeys.ConfigMapKeyHeadTopUpInterval:        {},
 	configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    {},
-	configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    {},
+	configkeys.ConfigMapKeyHeadMaxSamplesPerEval:    {},
 	configkeys.ConfigMapKeyHeadTopUpTimeBudget:      {},
-	configkeys.ConfigMapKeyHeadTopUpMaxTasks:        {},
+	configkeys.ConfigMapKeyHeadTopUpMaxEvals:        {},
 }
 
 // UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data
@@ -312,32 +312,32 @@ type ClusterConfig struct {
 	DiscoveryDeadline          time.Duration        `desc:"Overall deadline for discovery to complete"`
 	ExecutionDeadline          time.Duration        `desc:"Overall deadline for sample execution to complete"`
 	GitHub                     GitHubConfig         `options:"-"`
-	MaxParallelTasks           int                  `desc:"Maximum number of task sandboxes to run concurrently"`
+	MaxParallelEvals           int                  `desc:"Maximum number of eval sandboxes to run concurrently"`
 	MaxParallelKindSandboxes   int                  `options:"-"`
 	Model                      ModelConfig          `options:"-"`
-	PollProgressInterval       time.Duration        `desc:"Interval between task progress polling attempts (minimum 1s)"`
+	PollProgressInterval       time.Duration        `desc:"Interval between eval progress polling attempts (minimum 1s)"`
 	SandboxdImage              string               `desc:"Container image used for sandboxd init container"`
-	TaskGracePeriod            time.Duration        `desc:"Grace period before failing a Running task whose sandbox is missing"`
+	EvalGracePeriod            time.Duration        `desc:"Grace period before failing a Running eval whose sandbox is missing"`
 	ComparisonTTL              time.Duration        `options:"-"`
-	AffinityMode               string               `desc:"Changed-file task affinity mode (order or prune)"`
+	AffinityMode               string               `desc:"Changed-file eval affinity mode (order or prune)"`
 	SandboxEgressHosts         []string             `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
 	Repositories               []syncer.RepoConfig  `options:"-"`
 	DefaultCohort              string               `desc:"Default cohort identifier for created Runs"`
 	DefaultBatchSize           int                  `desc:"Default batch size for paired adaptive sampling"`
-	DefaultMaxSamplesPerTask   int                  `desc:"Default maximum samples per task across batches"`
+	DefaultMaxSamplesPerEval   int                  `desc:"Default maximum samples per eval across batches"`
 	DefaultBudgetUSD           *float64             `options:"-"`
 	HeadTopUpInterval          time.Duration        `options:"-"`
 	HeadTargetCIHalfWidth      float64              `desc:"Target 95% confidence interval half-width for head top-ups"`
-	HeadMaxSamplesPerTask      int                  `options:"-"`
+	HeadMaxSamplesPerEval      int                  `options:"-"`
 	HeadTopUpTimeBudget        time.Duration        `options:"-"`
-	HeadTopUpMaxTasks          int                  `options:"-"`
+	HeadTopUpMaxEvals          int                  `options:"-"`
 	LsRemoteInterval           time.Duration        `desc:"Interval between forge ls-remote polls"`
 	FullReconcileInterval      time.Duration        `desc:"Interval between full forge reconciliations"`
-	GCPProjectParentFolderID   string               `desc:"GCP parent folder ID under which per-task ephemeral projects are created"`
-	GCPProjectBillingAccountID string               `desc:"GCP billing account ID linked to per-task ephemeral projects"`
-	GCPProjectPool             []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project tasks"`
-	GCPProjectTaskRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project task service accounts"`
-	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster tasks"`
+	GCPProjectParentFolderID   string               `desc:"GCP parent folder ID under which per-eval ephemeral projects are created"`
+	GCPProjectBillingAccountID string               `desc:"GCP billing account ID linked to per-eval ephemeral projects"`
+	GCPProjectPool             []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project evals"`
+	GCPProjectEvalRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project eval service accounts"`
+	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
@@ -350,21 +350,21 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.DiscoveryDeadline = DefaultDiscoveryDeadline
 	clusterConfig.ExecutionDeadline = DefaultExecutionDeadline
 	clusterConfig.GitHub.InitDefaults()
-	clusterConfig.MaxParallelTasks = DefaultMaxParallelTasks
+	clusterConfig.MaxParallelEvals = DefaultMaxParallelEvals
 	clusterConfig.Model.InitDefaults()
 	clusterConfig.PollProgressInterval = DefaultPollProgressInterval
 	clusterConfig.SandboxdImage = discovery.SandboxdImage
-	clusterConfig.TaskGracePeriod = DefaultTaskGracePeriod
+	clusterConfig.EvalGracePeriod = DefaultEvalGracePeriod
 	clusterConfig.AffinityMode = configkeys.AffinityModeOrder
 	clusterConfig.SandboxEgressHosts = discovery.CloneSandboxEgressHosts(discovery.DefaultSandboxEgressHosts)
 	clusterConfig.DefaultCohort = DefaultCohort
 	clusterConfig.DefaultBatchSize = DefaultBatchSize
-	clusterConfig.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
+	clusterConfig.DefaultMaxSamplesPerEval = DefaultMaxSamplesPerEval
 	clusterConfig.HeadTargetCIHalfWidth = DefaultHeadTargetCIHalfWidth
-	clusterConfig.HeadMaxSamplesPerTask = DefaultMaxSamplesPerTask
+	clusterConfig.HeadMaxSamplesPerEval = DefaultMaxSamplesPerEval
 	clusterConfig.LsRemoteInterval = syncer.DefaultLsRemoteInterval
 	clusterConfig.FullReconcileInterval = syncer.DefaultFullReconcileInterval
-	clusterConfig.GCPProjectTaskRoles = append([]string(nil), DefaultGCPProjectTaskRoles...)
+	clusterConfig.GCPProjectEvalRoles = append([]string(nil), DefaultGCPProjectEvalRoles...)
 	clusterConfig.ModelCacheMode = modelcache.ModeOff
 	clusterConfig.ServicePortal.InitDefaults()
 }
@@ -398,13 +398,13 @@ type Options struct {
 
 	DefaultModel string `desc:"Default model identifier for created Runs"`
 
-	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelTasks)"`
+	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelEvals)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
-	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
+	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all evals and batches (0 = unlimited)"`
 	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
-	HeadMaxSamplesPerTask    options.OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
-	HeadTopUpTimeBudget      options.DisableableDuration `desc:"Estimated time budget for selecting a high-signal Task subset on head top-up Runs (0 = full suite)"`
-	HeadTopUpMaxTasks        options.OptionalLimit       `desc:"Maximum number of Tasks to select on head top-up Runs (0 = full suite)"`
+	HeadMaxSamplesPerEval    options.OptionalPositiveInt `desc:"Maximum samples per eval for head top-ups (defaults to defaultMaxSamplesPerEval)"`
+	HeadTopUpTimeBudget      options.DisableableDuration `desc:"Estimated time budget for selecting a high-signal Eval subset on head top-up Runs (0 = full suite)"`
+	HeadTopUpMaxEvals        options.OptionalLimit       `desc:"Maximum number of Evals to select on head top-up Runs (0 = full suite)"`
 
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
 }
@@ -430,7 +430,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.GCPProjectParentFolderID = normalizeDisableableString(controllerOptions.GCPProjectParentFolderID)
 	controllerOptions.GCPProjectBillingAccountID = normalizeDisableableString(controllerOptions.GCPProjectBillingAccountID)
 	controllerOptions.GCPProjectPool = normalizeDeduplicatedList(controllerOptions.GCPProjectPool)
-	controllerOptions.GCPProjectTaskRoles = normalizeDeduplicatedList(controllerOptions.GCPProjectTaskRoles)
+	controllerOptions.GCPProjectEvalRoles = normalizeDeduplicatedList(controllerOptions.GCPProjectEvalRoles)
 	controllerOptions.GKEClusterPool = normalizeDeduplicatedList(controllerOptions.GKEClusterPool)
 	if _, err := ParseGKEClusterPool(controllerOptions.GKEClusterPool); err != nil {
 		return fmt.Errorf("invalid %s: %w", ConfigMapKeyGKEClusterPool, err)
@@ -453,14 +453,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.ExecutionDeadline <= 0 {
 		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyExecutionDeadline, controllerOptions.ExecutionDeadline)
 	}
-	if controllerOptions.TaskGracePeriod <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyTaskGracePeriod, controllerOptions.TaskGracePeriod)
+	if controllerOptions.EvalGracePeriod <= 0 {
+		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyEvalGracePeriod, controllerOptions.EvalGracePeriod)
 	}
 	if controllerOptions.PollProgressInterval < time.Second {
 		return fmt.Errorf("invalid %s %v: must be at least 1s", ConfigMapKeyPollProgressInterval, controllerOptions.PollProgressInterval)
 	}
-	if controllerOptions.MaxParallelTasks <= 0 {
-		return fmt.Errorf("invalid %s %d: must be positive", ConfigMapKeyMaxParallelTasks, controllerOptions.MaxParallelTasks)
+	if controllerOptions.MaxParallelEvals <= 0 {
+		return fmt.Errorf("invalid %s %d: must be positive", ConfigMapKeyMaxParallelEvals, controllerOptions.MaxParallelEvals)
 	}
 	if strings.EqualFold(controllerOptions.SandboxdImage, ConfigSentinelDisabled) {
 		return fmt.Errorf("invalid %s %q: %s cannot be disabled", ConfigMapKeySandboxdImage, controllerOptions.SandboxdImage, ConfigMapKeySandboxdImage)
@@ -475,8 +475,8 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.DefaultBatchSize <= 0 {
 		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyDefaultBatchSize, controllerOptions.DefaultBatchSize)
 	}
-	if controllerOptions.DefaultMaxSamplesPerTask <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyDefaultMaxSamplesPerTask, controllerOptions.DefaultMaxSamplesPerTask)
+	if controllerOptions.DefaultMaxSamplesPerEval <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyDefaultMaxSamplesPerEval, controllerOptions.DefaultMaxSamplesPerEval)
 	}
 	if controllerOptions.LsRemoteInterval <= 0 {
 		return fmt.Errorf("invalid %s %v: duration must be positive", configkeys.ConfigMapKeyLsRemoteInterval, controllerOptions.LsRemoteInterval)
@@ -490,14 +490,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if math.IsNaN(controllerOptions.HeadTargetCIHalfWidth) || controllerOptions.HeadTargetCIHalfWidth <= 0 || controllerOptions.HeadTargetCIHalfWidth >= 1 {
 		return fmt.Errorf("invalid %s %v: must be a float between 0 and 1", configkeys.ConfigMapKeyHeadTargetCIHalfWidth, controllerOptions.HeadTargetCIHalfWidth)
 	}
-	if controllerOptions.HeadMaxSamplesPerTask.Value != nil && *controllerOptions.HeadMaxSamplesPerTask.Value <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerTask, *controllerOptions.HeadMaxSamplesPerTask.Value)
+	if controllerOptions.HeadMaxSamplesPerEval.Value != nil && *controllerOptions.HeadMaxSamplesPerEval.Value <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerEval, *controllerOptions.HeadMaxSamplesPerEval.Value)
 	}
 	if controllerOptions.HeadTopUpTimeBudget.Value < 0 {
 		return fmt.Errorf("invalid %s %v: duration cannot be negative", configkeys.ConfigMapKeyHeadTopUpTimeBudget, controllerOptions.HeadTopUpTimeBudget.Value)
 	}
-	if controllerOptions.HeadTopUpMaxTasks.Value != nil && *controllerOptions.HeadTopUpMaxTasks.Value <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadTopUpMaxTasks, *controllerOptions.HeadTopUpMaxTasks.Value)
+	if controllerOptions.HeadTopUpMaxEvals.Value != nil && *controllerOptions.HeadTopUpMaxEvals.Value <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadTopUpMaxEvals, *controllerOptions.HeadTopUpMaxEvals.Value)
 	}
 	if err := controllerOptions.ServicePortal.Validate(); err != nil {
 		return err
@@ -513,7 +513,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg := controllerOptions.ClusterConfig
 	cfg.SandboxEgressHosts = cloneStringSlice(cfg.SandboxEgressHosts)
 	cfg.GCPProjectPool = cloneStringSlice(cfg.GCPProjectPool)
-	cfg.GCPProjectTaskRoles = cloneStringSlice(cfg.GCPProjectTaskRoles)
+	cfg.GCPProjectEvalRoles = cloneStringSlice(cfg.GCPProjectEvalRoles)
 	cfg.GKEClusterPool = cloneStringSlice(cfg.GKEClusterPool)
 	cfg.Repositories = nil
 
@@ -524,14 +524,14 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg.ComparisonTTL = controllerOptions.ComparisonTTL.Value
 	cfg.DefaultBudgetUSD = controllerOptions.DefaultBudgetUSD.Clone()
 	cfg.HeadTopUpInterval = controllerOptions.HeadTopUpInterval.Value
-	cfg.HeadMaxSamplesPerTask = cfg.DefaultMaxSamplesPerTask
-	if controllerOptions.HeadMaxSamplesPerTask.Value != nil {
-		cfg.HeadMaxSamplesPerTask = *controllerOptions.HeadMaxSamplesPerTask.Value
+	cfg.HeadMaxSamplesPerEval = cfg.DefaultMaxSamplesPerEval
+	if controllerOptions.HeadMaxSamplesPerEval.Value != nil {
+		cfg.HeadMaxSamplesPerEval = *controllerOptions.HeadMaxSamplesPerEval.Value
 	}
 	cfg.HeadTopUpTimeBudget = controllerOptions.HeadTopUpTimeBudget.Value
-	cfg.HeadTopUpMaxTasks = 0
-	if controllerOptions.HeadTopUpMaxTasks.Value != nil {
-		cfg.HeadTopUpMaxTasks = *controllerOptions.HeadTopUpMaxTasks.Value
+	cfg.HeadTopUpMaxEvals = 0
+	if controllerOptions.HeadTopUpMaxEvals.Value != nil {
+		cfg.HeadTopUpMaxEvals = *controllerOptions.HeadTopUpMaxEvals.Value
 	}
 
 	cfg.Model = DefaultModelConfig()
@@ -854,16 +854,16 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"discoveryDeadline", resolved.DiscoveryDeadline,
 		"executionDeadline", resolved.ExecutionDeadline,
 		"githubTokenSecret", resolved.GitHub.GithubTokenSecret,
-		"maxParallelTasks", resolved.MaxParallelTasks,
+		"maxParallelEvals", resolved.MaxParallelEvals,
 		"maxParallelKindSandboxes", resolved.MaxParallelKindSandboxes,
 		"pollProgressInterval", resolved.PollProgressInterval,
 		"sandboxdImage", resolved.SandboxdImage,
-		"taskGracePeriod", resolved.TaskGracePeriod,
+		"evalGracePeriod", resolved.EvalGracePeriod,
 		"sandboxEgressHosts", strings.Join(resolved.SandboxEgressHosts, ","),
 		"gcpProjectParentFolderID", resolved.GCPProjectParentFolderID,
 		"gcpProjectBillingAccountID", resolved.GCPProjectBillingAccountID,
 		"gcpProjectPool", strings.Join(resolved.GCPProjectPool, ","),
-		"gcpProjectTaskRoles", strings.Join(resolved.GCPProjectTaskRoles, ","),
+		"gcpProjectEvalRoles", strings.Join(resolved.GCPProjectEvalRoles, ","),
 		"gkeClusterPool", strings.Join(resolved.GKEClusterPool, ","),
 		"modelCacheMode", resolved.ModelCacheMode,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
@@ -875,9 +875,9 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"servicePortalsNamespace", resolved.ServicePortal.ServicePortalsNamespace,
 		"headTopUpInterval", resolved.HeadTopUpInterval,
 		"headTargetCIHalfWidth", resolved.HeadTargetCIHalfWidth,
-		"headMaxSamplesPerTask", resolved.HeadMaxSamplesPerTask,
+		"headMaxSamplesPerEval", resolved.HeadMaxSamplesPerEval,
 		"headTopUpTimeBudget", resolved.HeadTopUpTimeBudget,
-		"headTopUpMaxTasks", resolved.HeadTopUpMaxTasks,
+		"headTopUpMaxEvals", resolved.HeadTopUpMaxEvals,
 	)
 }
 
@@ -1044,7 +1044,7 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 			DefaultModel:             resolved.Model.DefaultModel,
 			DefaultCohort:            resolved.DefaultCohort,
 			DefaultBatchSize:         resolved.DefaultBatchSize,
-			DefaultMaxSamplesPerEval: resolved.DefaultMaxSamplesPerTask,
+			DefaultMaxSamplesPerEval: resolved.DefaultMaxSamplesPerEval,
 			DefaultBudgetUSD:         resolved.DefaultBudgetUSD,
 			TrackedRepos:             resolved.Repositories,
 			IsMultiRepo:              consumer.IsMultiRepo(repoNames),

@@ -731,7 +731,7 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	n, ok := ParseEvalMoreCommand(event.Comment.Body, s.cfg.DefaultMaxSamplesPerTask)
+	n, ok := ParseEvalMoreCommand(event.Comment.Body, s.cfg.DefaultMaxSamplesPerEval)
 	if !ok {
 		log.Printf("ignoring issue_comment on PR #%d (delivery %s): no supported command", event.Issue.Number, deliveryID)
 		writeResponse(w, http.StatusOK, "ignored: no supported command\n")

@@ -94,7 +94,7 @@ func (wp *WorkerPool) getConsumer() *consumer.Consumer {
 		DefaultModel:             wp.cfg.DefaultModel,
 		DefaultCohort:            wp.cfg.DefaultCohort,
 		DefaultBatchSize:         wp.cfg.DefaultBatchSize,
-		DefaultMaxSamplesPerEval: wp.cfg.DefaultMaxSamplesPerTask,
+		DefaultMaxSamplesPerEval: wp.cfg.DefaultMaxSamplesPerEval,
 		DefaultBudgetUSD:         wp.cfg.DefaultBudgetUSD,
 		TrackedRepos:             tracked,
 		IsMultiRepo:              wp.cfg.IsMultiRepo(),

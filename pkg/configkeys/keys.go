@@ -39,15 +39,15 @@ const (
 	ConfigMapKeyArtifactMaxUploadBytes = "artifactMaxUploadBytes"
 	// ConfigMapKeyGCPWorkloadIdentityProvider is the ConfigMap key for the GCP Workload Identity Federation provider resource name.
 	ConfigMapKeyGCPWorkloadIdentityProvider = "gcpWorkloadIdentityProvider"
-	// ConfigMapKeyGCPProjectParentFolderID is the ConfigMap key for the GCP parent folder ID under which per-task projects are created.
+	// ConfigMapKeyGCPProjectParentFolderID is the ConfigMap key for the GCP parent folder ID under which per-eval projects are created.
 	ConfigMapKeyGCPProjectParentFolderID = "gcpProjectParentFolderID"
-	// ConfigMapKeyGCPProjectBillingAccountID is the ConfigMap key for the GCP billing account ID linked to per-task projects.
+	// ConfigMapKeyGCPProjectBillingAccountID is the ConfigMap key for the GCP billing account ID linked to per-eval projects.
 	ConfigMapKeyGCPProjectBillingAccountID = "gcpProjectBillingAccountID"
-	// ConfigMapKeyGCPProjectPool is the ConfigMap key for comma-separated pre-created GCP project IDs leased to gcp-project tasks.
+	// ConfigMapKeyGCPProjectPool is the ConfigMap key for comma-separated pre-created GCP project IDs leased to gcp-project evals.
 	ConfigMapKeyGCPProjectPool = "gcpProjectPool"
-	// ConfigMapKeyGCPProjectTaskRoles is the ConfigMap key for comma-separated project-level IAM roles granted to per-project task service accounts.
-	ConfigMapKeyGCPProjectTaskRoles = "gcpProjectTaskRoles"
-	// ConfigMapKeyGKEClusterPool is the ConfigMap key for comma-separated pre-created GKE cluster references leased to gke-cluster tasks.
+	// ConfigMapKeyGCPProjectEvalRoles is the ConfigMap key for comma-separated project-level IAM roles granted to per-project eval service accounts.
+	ConfigMapKeyGCPProjectEvalRoles = "gcpProjectEvalRoles"
+	// ConfigMapKeyGKEClusterPool is the ConfigMap key for comma-separated pre-created GKE cluster references leased to gke-cluster evals.
 	ConfigMapKeyGKEClusterPool = "gkeClusterPool"
 	// DefaultWorkloadIdentityTokenFile is the contract path for the projected Kubernetes ServiceAccount token.
 	DefaultWorkloadIdentityTokenFile = "/var/run/secrets/eval-runner/gcp/token"
@@ -55,19 +55,19 @@ const (
 	ConfigMapKeyDiscoveryDeadline = "discoveryDeadline"
 	// ConfigMapKeyExecutionDeadline is the ConfigMap key for sample execution deadline.
 	ConfigMapKeyExecutionDeadline = "executionDeadline"
-	// ConfigMapKeyMaxParallelTasks is the ConfigMap key for maximum parallel task sandboxes.
-	ConfigMapKeyMaxParallelTasks = "maxParallelTasks"
+	// ConfigMapKeyMaxParallelEvals is the ConfigMap key for maximum parallel eval sandboxes.
+	ConfigMapKeyMaxParallelEvals = "maxParallelEvals"
 	// ConfigMapKeyMaxParallelKindSandboxes is the ConfigMap key for maximum parallel kind-cluster sandboxes.
 	ConfigMapKeyMaxParallelKindSandboxes = "maxParallelKindSandboxes"
-	// ConfigMapKeyPollProgressInterval is the ConfigMap key for task progress polling interval.
+	// ConfigMapKeyPollProgressInterval is the ConfigMap key for eval progress polling interval.
 	ConfigMapKeyPollProgressInterval = "pollProgressInterval"
 	// ConfigMapKeyModelSecret is the legacy ConfigMap key for default model credentials Secret name.
 	// Deprecated: modelSecret is no longer used; the model credential is never attached to pods.
 	ConfigMapKeyModelSecret = "modelSecret"
 	// ConfigMapKeySandboxdImage is the ConfigMap key for sandboxd init container image.
 	ConfigMapKeySandboxdImage = "sandboxdImage"
-	// ConfigMapKeyTaskGracePeriod is the ConfigMap key for task sandbox cache grace period.
-	ConfigMapKeyTaskGracePeriod = "taskGracePeriod"
+	// ConfigMapKeyEvalGracePeriod is the ConfigMap key for eval sandbox cache grace period.
+	ConfigMapKeyEvalGracePeriod = "evalGracePeriod"
 	// ConfigMapKeyGitHubTokenSecret is the ConfigMap key for GitHub token Secret name.
 	ConfigMapKeyGitHubTokenSecret = "githubTokenSecret"
 	// ConfigMapKeyGitHubAppSecret is the ConfigMap key for GitHub App credentials Secret name.
@@ -101,7 +101,7 @@ const (
 	ConfigMapKeyServicePortalModelCacheBackendURL = "servicePortalModelCacheBackendURL"
 	// ConfigMapKeyGoProxyServicePortalEnabled is the ConfigMap key enabling forwarding proxy.golang.org HTTPS traffic to the in-cluster Go proxy service portal.
 	ConfigMapKeyGoProxyServicePortalEnabled = "goproxyServicePortalEnabled"
-	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for task sandboxes.
+	// ConfigMapKeyRegistryServicePortalEnabled is the ConfigMap key enabling the in-cluster OCI registry service portal for eval sandboxes.
 	ConfigMapKeyRegistryServicePortalEnabled = "registryServicePortalEnabled"
 	// ConfigMapKeyHTTPCacheServicePortalEnabled is the ConfigMap key enabling forwarding package and tool download traffic to the in-cluster HTTP cache service portal.
 	ConfigMapKeyHTTPCacheServicePortalEnabled = "httpCacheServicePortalEnabled"
@@ -124,15 +124,15 @@ const (
 	ConfigMapKeyDefaultLimit = "defaultLimit"
 	// ConfigMapKeyDefaultBatchSize is the ConfigMap key for the default batch size (used by eval-runner-webhook).
 	ConfigMapKeyDefaultBatchSize = "defaultBatchSize"
-	// ConfigMapKeyDefaultMaxSamplesPerTask is the ConfigMap key for the default maximum samples per task (used by eval-runner-webhook).
-	ConfigMapKeyDefaultMaxSamplesPerTask = "defaultMaxSamplesPerTask"
-	// ConfigMapKeyDefaultBudgetUSD is the ConfigMap key for the default budget in USD across all tasks and batches (used by eval-runner-webhook).
+	// ConfigMapKeyDefaultMaxSamplesPerEval is the ConfigMap key for the default maximum samples per eval (used by eval-runner-webhook).
+	ConfigMapKeyDefaultMaxSamplesPerEval = "defaultMaxSamplesPerEval"
+	// ConfigMapKeyDefaultBudgetUSD is the ConfigMap key for the default budget in USD across all evals and batches (used by eval-runner-webhook).
 	ConfigMapKeyDefaultBudgetUSD = "defaultBudgetUSD"
 	// ConfigMapKeyDefaultCohort is the ConfigMap key for the default cohort identifier (used by eval-runner-webhook).
 	ConfigMapKeyDefaultCohort = "defaultCohort"
 	// ConfigMapKeyCommandUsers is the ConfigMap key for allowed comment command users (used by eval-runner controller).
 	ConfigMapKeyCommandUsers = "commandUsers"
-	// ConfigMapKeyAffinityMode is the ConfigMap key for changed-file task affinity mode ("order" or "prune").
+	// ConfigMapKeyAffinityMode is the ConfigMap key for changed-file eval affinity mode ("order" or "prune").
 	ConfigMapKeyAffinityMode = "affinityMode"
 	// ConfigMapKeySandboxEgressHosts is the ConfigMap key for comma-separated allowed FQDN egress hostnames for sandboxes.
 	ConfigMapKeySandboxEgressHosts = "sandboxEgressHosts"
@@ -148,12 +148,12 @@ const (
 	ConfigMapKeyHeadTopUpInterval = "headTopUpInterval"
 	// ConfigMapKeyHeadTargetCIHalfWidth is the ConfigMap key for target 95% CI half-width for head top-ups (default "0.05").
 	ConfigMapKeyHeadTargetCIHalfWidth = "headTargetCIHalfWidth"
-	// ConfigMapKeyHeadMaxSamplesPerTask is the ConfigMap key for maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask).
-	ConfigMapKeyHeadMaxSamplesPerTask = "headMaxSamplesPerTask"
-	// ConfigMapKeyHeadTopUpTimeBudget is the ConfigMap key for the estimated time budget when selecting a high-signal Task subset on head top-up Runs (default "0" = full suite).
+	// ConfigMapKeyHeadMaxSamplesPerEval is the ConfigMap key for maximum samples per eval for head top-ups (defaults to defaultMaxSamplesPerEval).
+	ConfigMapKeyHeadMaxSamplesPerEval = "headMaxSamplesPerEval"
+	// ConfigMapKeyHeadTopUpTimeBudget is the ConfigMap key for the estimated time budget when selecting a high-signal Eval subset on head top-up Runs (default "0" = full suite).
 	ConfigMapKeyHeadTopUpTimeBudget = "headTopUpTimeBudget"
-	// ConfigMapKeyHeadTopUpMaxTasks is the ConfigMap key for the maximum number of Tasks selected on head top-up Runs (default "0" = full suite).
-	ConfigMapKeyHeadTopUpMaxTasks = "headTopUpMaxTasks"
+	// ConfigMapKeyHeadTopUpMaxEvals is the ConfigMap key for the maximum number of Evals selected on head top-up Runs (default "0" = full suite).
+	ConfigMapKeyHeadTopUpMaxEvals = "headTopUpMaxEvals"
 )
 
 const (
@@ -164,9 +164,9 @@ const (
 )
 
 const (
-	// AffinityModeOrder sorts each batch's spec.tasks matched/always first then unmatched (default).
+	// AffinityModeOrder sorts each batch's spec.evals matched/always first then unmatched (default).
 	AffinityModeOrder = "order"
-	// AffinityModePrune drops unmatched tasks from evaluation.
+	// AffinityModePrune drops unmatched evals from evaluation.
 	AffinityModePrune = "prune"
 )
 

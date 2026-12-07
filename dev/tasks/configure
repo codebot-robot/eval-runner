@@ -22,7 +22,7 @@ keys change.
 Examples:
 
   ./dev/tasks/configure --set defaultModel=google/gemini-2.5-flash
-  ./dev/tasks/configure --set maxParallelTasks=8 --set uiBaseURL=https://evals.example.com
+  ./dev/tasks/configure --set maxParallelEvals=8 --set uiBaseURL=https://evals.example.com
   ./dev/tasks/configure --unset defaultModel --dry-run
 
 Only the Python standard library is used.
@@ -51,7 +51,7 @@ RESTART_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
     "gcpProjectBillingAccountID": (CONTROLLER_DEPLOYMENT,),
     "gcpProjectParentFolderID": (CONTROLLER_DEPLOYMENT,),
     "gcpProjectPool": (CONTROLLER_DEPLOYMENT,),
-    "gcpProjectTaskRoles": (CONTROLLER_DEPLOYMENT,),
+    "gcpProjectEvalRoles": (CONTROLLER_DEPLOYMENT,),
     "gkeClusterPool": (CONTROLLER_DEPLOYMENT,),
     "servicePortalControllerAddress": (CONTROLLER_DEPLOYMENT,),
     "servicePortalControllerCAFile": (CONTROLLER_DEPLOYMENT,),
@@ -61,7 +61,7 @@ RESTART_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
     "defaultBudgetUSD": (WEBHOOK_DEPLOYMENT,),
     "defaultCohort": (WEBHOOK_DEPLOYMENT,),
     "defaultLimit": (WEBHOOK_DEPLOYMENT,),
-    "defaultMaxSamplesPerTask": (WEBHOOK_DEPLOYMENT,),
+    "defaultMaxSamplesPerEval": (WEBHOOK_DEPLOYMENT,),
     "defaultModel": (WEBHOOK_DEPLOYMENT,),
     "githubAppSecret": (WEBHOOK_DEPLOYMENT,),
     "githubWebhookSecret": (WEBHOOK_DEPLOYMENT,),

@@ -270,14 +270,14 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			continue
 		}
 
-		// Stop Condition B: samples per task at that commit >= headMaxSamplesPerTask.
-		maxSamplesPerTask := cfg.HeadMaxSamplesPerTask
+		// Stop Condition B: samples per eval at that commit >= headMaxSamplesPerEval.
+		maxSamplesPerEval := cfg.HeadMaxSamplesPerEval
 		maxReached := false
-		for taskID, count := range pool.SamplesPerEval {
-			if count >= maxSamplesPerTask {
+		for evalID, count := range pool.SamplesPerEval {
+			if count >= maxSamplesPerEval {
 				maxReached = true
-				r.logger.V(1).Info("skipping head top-up: task sample cap reached",
-					"commit", headCommit, "branch", target.branch, "task", taskID, "samples", count, "cap", maxSamplesPerTask)
+				r.logger.V(1).Info("skipping head top-up: eval sample cap reached",
+					"commit", headCommit, "branch", target.branch, "eval", evalID, "samples", count, "cap", maxSamplesPerEval)
 				break
 			}
 		}
@@ -398,7 +398,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 }
 
 func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns, commitRuns []*v1alpha1.Run, seedRun *v1alpha1.Run) []string {
-	if (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxTasks <= 0) || r.artifactSink == nil {
+	if (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxEvals <= 0) || r.artifactSink == nil {
 		return seedRun.Spec.Evals
 	}
 	manifest := r.loadManifestForRuns(ctx, commitRuns)
@@ -421,7 +421,7 @@ func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterCo
 	})
 	selection := pooling.SelectEvals(manifest, history, pooling.EvalSelectionOptions{
 		TimeBudget: cfg.HeadTopUpTimeBudget,
-		MaxEvals:   cfg.HeadTopUpMaxTasks,
+		MaxEvals:   cfg.HeadTopUpMaxEvals,
 		Round:      round,
 	})
 	if len(selection.Evals) == 0 {

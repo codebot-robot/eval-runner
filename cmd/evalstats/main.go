@@ -40,16 +40,16 @@ import (
 
 // EvalRecord represents one record in the input JSONL.
 type EvalRecord struct {
-	Task           string   `json:"task"`
+	Eval           string   `json:"eval"`
 	SampleID       string   `json:"sample_id"`
 	BaseScore      *float64 `json:"base_score,omitempty"`
 	PRScore        *float64 `json:"pr_score,omitempty"`
 	CandidateScore *float64 `json:"candidate_score,omitempty"`
 }
 
-// TaskSummary holds computed statistics for output formatting.
-type TaskSummary struct {
-	Task     string               `json:"task"`
+// EvalSummary holds computed statistics for output formatting.
+type EvalSummary struct {
+	Eval     string               `json:"eval"`
 	BaseMean float64              `json:"base_mean"`
 	PRMean   float64              `json:"pr_mean"`
 	Delta    float64              `json:"delta"`
@@ -61,13 +61,13 @@ type TaskSummary struct {
 
 // RunOutput encapsulates the full CLI output in JSON mode.
 type RunOutput struct {
-	Tasks   []TaskSummary    `json:"tasks"`
+	Evals   []EvalSummary    `json:"evals"`
 	Verdict stats.RunVerdict `json:"verdict"`
 }
 
-// SingleRunTaskSummary holds per-task stats for JSON output from a Run object.
-type SingleRunTaskSummary struct {
-	Task        string                       `json:"task"`
+// SingleRunEvalSummary holds per-eval stats for JSON output from a Run object.
+type SingleRunEvalSummary struct {
+	Eval        string                       `json:"eval"`
 	Phase       string                       `json:"phase"`
 	Samples     int                          `json:"samples"`
 	Successes   int                          `json:"successes"`
@@ -79,7 +79,7 @@ type SingleRunTaskSummary struct {
 type SingleRunOutput struct {
 	Run       string                       `json:"run"`
 	Phase     string                       `json:"phase"`
-	Tasks     []SingleRunTaskSummary       `json:"tasks"`
+	Evals     []SingleRunEvalSummary       `json:"evals"`
 	Summary   *v1alpha1.RunSummary         `json:"summary,omitempty"`
 	Discovery *v1alpha1.RunDiscoveryStatus `json:"discovery,omitempty"`
 }
@@ -90,16 +90,16 @@ func main() {
 	sampleCap := flag.Int("sample-cap", 0, "Sample cap (0 for unlimited)")
 	budget := flag.Float64("budget", 0.0, "Spend budget in dollars (0 for unlimited)")
 	spent := flag.Float64("spent", 0.0, "Current spend in dollars")
-	final := flag.Bool("final", false, "Treat input as complete run: sets sample cap to samples run so unresolved tasks become inconclusive rather than continue")
+	final := flag.Bool("final", false, "Treat input as complete run: sets sample cap to samples run so unresolved evals become inconclusive rather than continue")
 	jsonOut := flag.Bool("json", false, "Output results in JSON format")
-	fromRun := flag.String("from-run", "", "Read Run by name from Kubernetes cluster and print per-task statistics")
+	fromRun := flag.String("from-run", "", "Read Run by name from Kubernetes cluster and print per-eval statistics")
 	fromComparison := flag.String("from-comparison", "", "Read Comparison by name from Kubernetes cluster and print comparison statistics")
 	namespace := flag.String("namespace", "eval-runner", "Kubernetes namespace for -from-run and -from-comparison (defaults to eval-runner)")
 
 	flag.Usage = func() {
 		fmt.Fprintf(os.Stderr, "Usage: evalstats [flags] [file.jsonl]\n\n")
-		fmt.Fprintf(os.Stderr, "Reads JSONL lines of {task, sample_id, base_score, pr_score} and outputs\n")
-		fmt.Fprintf(os.Stderr, "per-task paired statistics and the run-level verdict.\n\n")
+		fmt.Fprintf(os.Stderr, "Reads JSONL lines of {eval, sample_id, base_score, pr_score} and outputs\n")
+		fmt.Fprintf(os.Stderr, "per-eval paired statistics and the run-level verdict.\n\n")
 		fmt.Fprintf(os.Stderr, "Alternatively, use -from-run <name> or -from-comparison <name> to inspect results from the cluster.\n\n")
 		fmt.Fprintf(os.Stderr, "Flags:\n")
 		flag.PrintDefaults()
@@ -214,8 +214,8 @@ func main() {
 		reader = f
 	}
 
-	tasksCand := make(map[string][]stats.SampleScore)
-	tasksBase := make(map[string][]stats.SampleScore)
+	evalsCand := make(map[string][]stats.SampleScore)
+	evalsBase := make(map[string][]stats.SampleScore)
 
 	scanner := bufio.NewScanner(reader)
 	lineNum := 0
@@ -232,9 +232,9 @@ func main() {
 			continue
 		}
 
-		taskID := rec.Task
-		if taskID == "" {
-			taskID = "default"
+		evalID := rec.Eval
+		if evalID == "" {
+			evalID = "default"
 		}
 
 		prScore := rec.PRScore
@@ -243,14 +243,14 @@ func main() {
 		}
 
 		if prScore != nil {
-			tasksCand[taskID] = append(tasksCand[taskID], stats.SampleScore{
+			evalsCand[evalID] = append(evalsCand[evalID], stats.SampleScore{
 				ID:    rec.SampleID,
 				Score: *prScore,
 			})
 		}
 
 		if rec.BaseScore != nil {
-			tasksBase[taskID] = append(tasksBase[taskID], stats.SampleScore{
+			evalsBase[evalID] = append(evalsBase[evalID], stats.SampleScore{
 				ID:    rec.SampleID,
 				Score: *rec.BaseScore,
 			})
@@ -262,27 +262,27 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Gather all unique task names
-	taskNamesMap := make(map[string]struct{})
-	for t := range tasksCand {
-		taskNamesMap[t] = struct{}{}
+	// Gather all unique eval names
+	evalNamesMap := make(map[string]struct{})
+	for e := range evalsCand {
+		evalNamesMap[e] = struct{}{}
 	}
-	for t := range tasksBase {
-		taskNamesMap[t] = struct{}{}
+	for e := range evalsBase {
+		evalNamesMap[e] = struct{}{}
 	}
 
-	var taskNames []string
-	for t := range taskNamesMap {
-		taskNames = append(taskNames, t)
+	var evalNames []string
+	for e := range evalNamesMap {
+		evalNames = append(evalNames, e)
 	}
-	sort.Strings(taskNames)
+	sort.Strings(evalNames)
 
-	var summaries []TaskSummary
+	var summaries []EvalSummary
 	var reports []stats.EvalReport
 
-	for _, name := range taskNames {
-		cand := tasksCand[name]
-		base := tasksBase[name]
+	for _, name := range evalNames {
+		cand := evalsCand[name]
+		base := evalsBase[name]
 
 		est := stats.ComparePaired(cand, base, *conf)
 		capToUse := *sampleCap
@@ -291,8 +291,8 @@ func main() {
 		}
 		dec := stats.Decide(est, *margin, est.NumPairs, capToUse, *spent, *budget)
 
-		summaries = append(summaries, TaskSummary{
-			Task:     name,
+		summaries = append(summaries, EvalSummary{
+			Eval:     name,
 			BaseMean: est.BaseMean,
 			PRMean:   est.CandidateMean,
 			Delta:    est.MeanDelta,
@@ -314,7 +314,7 @@ func main() {
 
 	if *jsonOut {
 		out := RunOutput{
-			Tasks:   summaries,
+			Evals:   summaries,
 			Verdict: verdict,
 		}
 		enc := json.NewEncoder(os.Stdout)
@@ -339,16 +339,16 @@ func main() {
 	}
 }
 
-func printTable(summaries []TaskSummary) error {
+func printTable(summaries []EvalSummary) error {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 3, ' ', 0)
-	if _, err := fmt.Fprintln(w, "TASK\tBASE\tTHIS PR\tΔ (95% CI)\tLABEL\tN\tDROPPED"); err != nil {
+	if _, err := fmt.Fprintln(w, "EVAL\tBASE\tTHIS PR\tΔ (95% CI)\tLABEL\tN\tDROPPED"); err != nil {
 		return err
 	}
 	for _, s := range summaries {
 		deltaStr := fmt.Sprintf("%+.2f [%+.2f, %+.2f]", s.Delta, s.CILow, s.CIHigh)
 		droppedStr := fmt.Sprintf("%d/%d", s.Estimate.DroppedCandidate, s.Estimate.DroppedBaseline)
 		if _, err := fmt.Fprintf(w, "%s\t%.2f\t%.2f\t%s\t%s\t%d\t%s\n",
-			s.Task,
+			s.Eval,
 			s.BaseMean,
 			s.PRMean,
 			deltaStr,
@@ -362,10 +362,10 @@ func printTable(summaries []TaskSummary) error {
 	return w.Flush()
 }
 
-// PrintRunTable writes a formatted table of tasks with success rates and confidence intervals from a Run.
+// PrintRunTable writes a formatted table of evals with success rates and confidence intervals from a Run.
 func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
-		if _, err := fmt.Fprintf(w, "Discovery: %d tasks (%d eligible)\n", run.Status.Discovery.EvalCount, run.Status.Discovery.EligibleEvalCount); err != nil {
+		if _, err := fmt.Fprintf(w, "Discovery: %d evals (%d eligible)\n", run.Status.Discovery.EvalCount, run.Status.Discovery.EligibleEvalCount); err != nil {
 			return err
 		}
 		if run.Status.Discovery.ManifestPath != "" {
@@ -374,7 +374,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 			}
 		}
 		tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-		if _, err := fmt.Fprintln(tw, "TASK\tSTATUS"); err != nil {
+		if _, err := fmt.Fprintln(tw, "EVAL\tSTATUS"); err != nil {
 			return err
 		}
 		for _, id := range run.Status.Discovery.EvalIDs {
@@ -383,7 +383,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 			}
 		}
 		if run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) {
-			if _, err := fmt.Fprintf(tw, "... (%d more tasks in manifest)\n", run.Status.Discovery.EvalCount-len(run.Status.Discovery.EvalIDs)); err != nil {
+			if _, err := fmt.Fprintf(tw, "... (%d more evals in manifest)\n", run.Status.Discovery.EvalCount-len(run.Status.Discovery.EvalIDs)); err != nil {
 				return err
 			}
 		}
@@ -391,7 +391,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "TASK\tRATE (95% CI)\tN\tMETHOD"); err != nil {
+	if _, err := fmt.Fprintln(tw, "EVAL\tRATE (95% CI)\tN\tMETHOD"); err != nil {
 		return err
 	}
 
@@ -436,7 +436,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 		if _, err := fmt.Fprintln(w); err != nil {
 			return err
 		}
-		if _, err := fmt.Fprintf(w, "Tasks: %d completed, %d failed (%d total) · Total samples: %d\n",
+		if _, err := fmt.Fprintf(w, "Evals: %d completed, %d failed (%d total) · Total samples: %d\n",
 			run.Status.Summary.EvalsCompleted,
 			run.Status.Summary.EvalsFailed,
 			run.Status.Summary.EvalsTotal,
@@ -460,10 +460,10 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 
 // PrintRunJSON writes JSON output for a Run.
 func PrintRunJSON(w io.Writer, run *v1alpha1.Run) error {
-	var taskSummaries []SingleRunTaskSummary
+	var evalSummaries []SingleRunEvalSummary
 	for _, t := range run.Status.Evals {
-		taskSummaries = append(taskSummaries, SingleRunTaskSummary{
-			Task:        t.ID,
+		evalSummaries = append(evalSummaries, SingleRunEvalSummary{
+			Eval:        t.ID,
 			Phase:       string(t.Phase),
 			Samples:     t.Samples,
 			Successes:   t.Successes,
@@ -474,7 +474,7 @@ func PrintRunJSON(w io.Writer, run *v1alpha1.Run) error {
 	out := SingleRunOutput{
 		Run:       run.Name,
 		Phase:     string(run.Status.Phase),
-		Tasks:     taskSummaries,
+		Evals:     evalSummaries,
 		Summary:   run.Status.Summary,
 		Discovery: run.Status.Discovery,
 	}
@@ -491,7 +491,7 @@ type ComparisonOutput struct {
 	PImprovement *float64                        `json:"pImprovement,omitempty"`
 	Baseline     string                          `json:"baseline"`
 	Candidate    string                          `json:"candidate"`
-	Tasks        []v1alpha1.ComparisonEvalStatus `json:"tasks"`
+	Evals        []v1alpha1.ComparisonEvalStatus `json:"evals"`
 	SummaryPath  string                          `json:"summaryPath,omitempty"`
 	Message      string                          `json:"message,omitempty"`
 }
@@ -569,7 +569,7 @@ func PrintComparisonJSON(w io.Writer, comp *v1alpha1.Comparison) error {
 		PImprovement: comp.Status.PImprovement,
 		Baseline:     comp.Spec.Baseline.Run,
 		Candidate:    comp.Spec.Candidate.Run,
-		Tasks:        comp.Status.Evals,
+		Evals:        comp.Status.Evals,
 		SummaryPath:  comp.Status.SummaryPath,
 		Message:      comp.Status.Message,
 	}

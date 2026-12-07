@@ -473,7 +473,7 @@ func TestRunReconciler_GKEClusterStandaloneTaskLifecycle(t *testing.T) {
 
 	run := newPendingTestRun("run-gke-standalone", "eval-runner", "gke-task-1", "gke-task-2")
 	config := DefaultClusterConfig()
-	config.MaxParallelTasks = 2
+	config.MaxParallelEvals = 2
 	config.GKEClusterPool = []string{clusterResourceName}
 	config.ServicePortal.AllowedHosts = []string{"github.com"}
 

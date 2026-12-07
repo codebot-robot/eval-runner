@@ -479,7 +479,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 
 	now := r.now()
 	statusNow := metav1.NewTime(now)
-	gracePeriod := r.taskGracePeriod()
+	gracePeriod := r.evalGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 
 	outcomes := make([]prebuildChildOutcome, len(run.Status.Prebuilds))

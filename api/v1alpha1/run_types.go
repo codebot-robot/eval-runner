@@ -743,7 +743,7 @@ type ManifestEvalSet struct {
 	ResetTimeoutSeconds *int `json:"resetTimeoutSeconds,omitempty"`
 
 	// MaxSandboxes is the optional maximum number of concurrent warm sandboxes
-	// for this eval set (capped by the cluster's maxParallelTasks and, for
+	// for this eval set (capped by the cluster's maxParallelEvals and, for
 	// kind-cluster eval sets, maxParallelKindSandboxes).
 	// +kubebuilder:validation:Minimum=1
 	// +optional

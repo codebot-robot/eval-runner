@@ -26,14 +26,14 @@ import (
 )
 
 func TestEvalRecordParsing(t *testing.T) {
-	line := `{"task": "triage/runbook_lookup", "sample_id": "sample-1", "base_score": 0.0, "pr_score": 1.0}`
+	line := `{"eval": "triage/runbook_lookup", "sample_id": "sample-1", "base_score": 0.0, "pr_score": 1.0}`
 	var rec EvalRecord
 	if err := json.Unmarshal([]byte(line), &rec); err != nil {
 		t.Fatalf("Failed to unmarshal EvalRecord: %v", err)
 	}
 
-	if rec.Task != "triage/runbook_lookup" {
-		t.Errorf("Task = %s, want triage/runbook_lookup", rec.Task)
+	if rec.Eval != "triage/runbook_lookup" {
+		t.Errorf("Eval = %s, want triage/runbook_lookup", rec.Eval)
 	}
 	if rec.SampleID != "sample-1" {
 		t.Errorf("SampleID = %s, want sample-1", rec.SampleID)
@@ -48,14 +48,14 @@ func TestEvalRecordParsing(t *testing.T) {
 
 func TestJSONLStreamProcessing(t *testing.T) {
 	jsonlData := `
-{"task": "triage/runbook_lookup", "sample_id": "s1", "base_score": 0.0, "pr_score": 1.0}
-{"task": "triage/runbook_lookup", "sample_id": "s2", "base_score": 1.0, "pr_score": 1.0}
-{"task": "triage/escalation_policy", "sample_id": "e1", "base_score": 1.0, "pr_score": 1.0}
-{"task": "triage/escalation_policy", "sample_id": "e2", "base_score": 0.0, "pr_score": 0.0}
+{"eval": "triage/runbook_lookup", "sample_id": "s1", "base_score": 0.0, "pr_score": 1.0}
+{"eval": "triage/runbook_lookup", "sample_id": "s2", "base_score": 1.0, "pr_score": 1.0}
+{"eval": "triage/escalation_policy", "sample_id": "e1", "base_score": 1.0, "pr_score": 1.0}
+{"eval": "triage/escalation_policy", "sample_id": "e2", "base_score": 0.0, "pr_score": 0.0}
 `
 
-	tasksCand := make(map[string][]stats.SampleScore)
-	tasksBase := make(map[string][]stats.SampleScore)
+	evalsCand := make(map[string][]stats.SampleScore)
+	evalsBase := make(map[string][]stats.SampleScore)
 
 	lines := strings.Split(strings.TrimSpace(jsonlData), "\n")
 	for _, l := range lines {
@@ -64,21 +64,21 @@ func TestJSONLStreamProcessing(t *testing.T) {
 			t.Fatalf("Unmarshal error: %v", err)
 		}
 		if rec.PRScore != nil {
-			tasksCand[rec.Task] = append(tasksCand[rec.Task], stats.SampleScore{ID: rec.SampleID, Score: *rec.PRScore})
+			evalsCand[rec.Eval] = append(evalsCand[rec.Eval], stats.SampleScore{ID: rec.SampleID, Score: *rec.PRScore})
 		}
 		if rec.BaseScore != nil {
-			tasksBase[rec.Task] = append(tasksBase[rec.Task], stats.SampleScore{ID: rec.SampleID, Score: *rec.BaseScore})
+			evalsBase[rec.Eval] = append(evalsBase[rec.Eval], stats.SampleScore{ID: rec.SampleID, Score: *rec.BaseScore})
 		}
 	}
 
-	if len(tasksCand["triage/runbook_lookup"]) != 2 {
-		t.Errorf("Expected 2 candidate samples for runbook_lookup, got %d", len(tasksCand["triage/runbook_lookup"]))
+	if len(evalsCand["triage/runbook_lookup"]) != 2 {
+		t.Errorf("Expected 2 candidate samples for runbook_lookup, got %d", len(evalsCand["triage/runbook_lookup"]))
 	}
-	if len(tasksCand["triage/escalation_policy"]) != 2 {
-		t.Errorf("Expected 2 candidate samples for escalation_policy, got %d", len(tasksCand["triage/escalation_policy"]))
+	if len(evalsCand["triage/escalation_policy"]) != 2 {
+		t.Errorf("Expected 2 candidate samples for escalation_policy, got %d", len(evalsCand["triage/escalation_policy"]))
 	}
 
-	estEscalation := stats.ComparePaired(tasksCand["triage/escalation_policy"], tasksBase["triage/escalation_policy"], 0.95)
+	estEscalation := stats.ComparePaired(evalsCand["triage/escalation_policy"], evalsBase["triage/escalation_policy"], 0.95)
 	if estEscalation.MeanDelta != 0.0 {
 		t.Errorf("Escalation mean delta = %v, want 0.0", estEscalation.MeanDelta)
 	}
@@ -190,7 +190,7 @@ func TestPrintRunTable(t *testing.T) {
 
 	out := buf.String()
 	// Check headers
-	if !strings.Contains(out, "TASK") || !strings.Contains(out, "RATE (95% CI)") || !strings.Contains(out, "METHOD") {
+	if !strings.Contains(out, "EVAL") || !strings.Contains(out, "RATE (95% CI)") || !strings.Contains(out, "METHOD") {
 		t.Errorf("Expected table headers in output, got:\n%s", out)
 	}
 	// Check acceptance criteria example line
@@ -207,7 +207,7 @@ func TestPrintRunTable(t *testing.T) {
 		t.Errorf("Expected task/failed in output, got:\n%s", out)
 	}
 	// Check summary
-	if !strings.Contains(out, "Tasks: 3 completed, 1 failed (4 total) · Total samples: 50") {
+	if !strings.Contains(out, "Evals: 3 completed, 1 failed (4 total) · Total samples: 50") {
 		t.Errorf("Expected summary counts in output, got:\n%s", out)
 	}
 	if !strings.Contains(out, "Mean success rate: 0.55 (range 0.15-1.00)") {
@@ -253,11 +253,11 @@ func TestPrintRunJSON(t *testing.T) {
 	if parsed.Run != "run-json" {
 		t.Errorf("Expected Run 'run-json', got %s", parsed.Run)
 	}
-	if len(parsed.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(parsed.Tasks))
+	if len(parsed.Evals) != 1 {
+		t.Fatalf("Expected 1 eval, got %d", len(parsed.Evals))
 	}
-	if parsed.Tasks[0].CI == nil || parsed.Tasks[0].CI.Method != "wilson" {
-		t.Errorf("Expected CI method wilson, got %+v", parsed.Tasks[0].CI)
+	if parsed.Evals[0].CI == nil || parsed.Evals[0].CI.Method != "wilson" {
+		t.Errorf("Expected CI method wilson, got %+v", parsed.Evals[0].CI)
 	}
 }
 
@@ -413,7 +413,7 @@ func TestPrintComparisonJSON(t *testing.T) {
 	if parsed.PImprovement == nil || *parsed.PImprovement != 0.50 {
 		t.Errorf("Expected PImprovement 0.50, got %v", parsed.PImprovement)
 	}
-	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Label != v1alpha1.ComparisonEvalLabelUnchanged {
-		t.Errorf("Expected 1 unchanged task, got %+v", parsed.Tasks)
+	if len(parsed.Evals) != 1 || parsed.Evals[0].Label != v1alpha1.ComparisonEvalLabelUnchanged {
+		t.Errorf("Expected 1 unchanged eval, got %+v", parsed.Evals)
 	}
 }

@@ -177,7 +177,7 @@ func (h *Harness) DeployEvalRunner() {
 		"--set", "artifactDir=/tmp/artifacts",
 		"--set", "defaultModel=mockllm/model",
 		"--set", "defaultBatchSize=8",
-		"--set", "defaultMaxSamplesPerTask=64",
+		"--set", "defaultMaxSamplesPerEval=64",
 		"--set", "commandUsers=reviewer",
 		"--set", "webhookRepositories=gke-labs/eval-runner",
 		"--set", "pollProgressInterval=2s",

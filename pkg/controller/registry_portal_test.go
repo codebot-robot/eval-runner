@@ -56,7 +56,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		SandboxNamespace: "eval-runner-sandbox",
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Config: ClusterConfig{
-			MaxParallelTasks: 2,
+			MaxParallelEvals: 2,
 			ServicePortal: ServicePortalOptions{
 				RegistryServicePortalEnabled: true,
 				ServicePortalsNamespace:      "custom-portals",

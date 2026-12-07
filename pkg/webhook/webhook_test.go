@@ -440,7 +440,7 @@ func TestProcessPullRequest_CreateAndIdempotency(t *testing.T) {
 		Namespace:                "eval-runner",
 		DefaultModel:             "mockllm/model",
 		DefaultBatchSize:         8,
-		DefaultMaxSamplesPerTask: 64,
+		DefaultMaxSamplesPerEval: 64,
 		Client:                   cl,
 	}
 	worker := NewWorkerPool(cfg)
@@ -1477,7 +1477,7 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 		},
 		Data: map[string]string{
 			ConfigMapKeyDefaultBatchSize:         "16",
-			ConfigMapKeyDefaultMaxSamplesPerTask: "48",
+			ConfigMapKeyDefaultMaxSamplesPerEval: "48",
 			ConfigMapKeyDefaultCohort:            "suite-2026",
 		},
 	}
@@ -1489,8 +1489,8 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 	if cfg.DefaultBatchSize != 16 {
 		t.Errorf("expected DefaultBatchSize 16, got %d", cfg.DefaultBatchSize)
 	}
-	if cfg.DefaultMaxSamplesPerTask != 48 {
-		t.Errorf("expected DefaultMaxSamplesPerTask 48, got %d", cfg.DefaultMaxSamplesPerTask)
+	if cfg.DefaultMaxSamplesPerEval != 48 {
+		t.Errorf("expected DefaultMaxSamplesPerEval 48, got %d", cfg.DefaultMaxSamplesPerEval)
 	}
 	if cfg.DefaultCohort != "suite-2026" {
 		t.Errorf("expected DefaultCohort 'suite-2026', got %q", cfg.DefaultCohort)
@@ -1509,24 +1509,24 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 	// Malformed max samples
 	badCM2 := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultMaxSamplesPerTask: "not-int",
+			ConfigMapKeyDefaultMaxSamplesPerEval: "not-int",
 		},
 	}
 	if _, err := Resolve(badCM2); err == nil {
-		t.Errorf("expected error for non-integer defaultMaxSamplesPerTask")
+		t.Errorf("expected error for non-integer defaultMaxSamplesPerEval")
 	}
 
 	// Explicit flags override
 	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
-	cfgFlags, err := Parse(flagSet, []string{"--default-batch-size=32", "--default-max-samples-per-task=128"}, cm)
+	cfgFlags, err := Parse(flagSet, []string{"--default-batch-size=32", "--default-max-samples-per-eval=128"}, cm)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if cfgFlags.DefaultBatchSize != 32 {
 		t.Errorf("expected explicit flag DefaultBatchSize 32, got %d", cfgFlags.DefaultBatchSize)
 	}
-	if cfgFlags.DefaultMaxSamplesPerTask != 128 {
-		t.Errorf("expected explicit flag DefaultMaxSamplesPerTask 128, got %d", cfgFlags.DefaultMaxSamplesPerTask)
+	if cfgFlags.DefaultMaxSamplesPerEval != 128 {
+		t.Errorf("expected explicit flag DefaultMaxSamplesPerEval 128, got %d", cfgFlags.DefaultMaxSamplesPerEval)
 	}
 }
 
@@ -1903,7 +1903,7 @@ func TestWorker_SetsSamplingFromConfigMap(t *testing.T) {
 		Namespace:                "eval-runner",
 		DefaultModel:             "mockllm/model",
 		DefaultBatchSize:         12,
-		DefaultMaxSamplesPerTask: 48,
+		DefaultMaxSamplesPerEval: 48,
 		DefaultBudgetUSD:         &bVal,
 		Client:                   cl,
 	}
@@ -2102,7 +2102,7 @@ func TestHandler_IssueComment_ParseAndBound(t *testing.T) {
 		Namespace:                "eval-runner",
 		StaticWebhookSecret:      secretKey,
 		WebhookRepositories:      []string{"gke-labs/eval-runner"},
-		DefaultMaxSamplesPerTask: 64,
+		DefaultMaxSamplesPerEval: 64,
 		Client:                   trackCl,
 	}
 	server := NewServer(cfg)
@@ -2154,7 +2154,7 @@ func TestHandler_IssueComment_ParseAndBound(t *testing.T) {
 		t.Errorf("unexpected pending command: %+v", cmd1)
 	}
 
-	// 2. Post /eval more 100 (should be bounded to defaultMaxSamplesPerTask=64)
+	// 2. Post /eval more 100 (should be bounded to defaultMaxSamplesPerEval=64)
 	payload2 := []byte(`{
 		"action": "created",
 		"issue": {
@@ -2191,7 +2191,7 @@ func TestHandler_IssueComment_ParseAndBound(t *testing.T) {
 	}
 	cmd2 := updatedComp.Status.PendingCommands[1]
 	if cmd2.CommentID != 1002 || cmd2.Requested != 64 {
-		t.Errorf("expected requested 64 (bounded by defaultMaxSamplesPerTask), got %+v", cmd2)
+		t.Errorf("expected requested 64 (bounded by defaultMaxSamplesPerEval), got %+v", cmd2)
 	}
 
 	// 3. /eval rerun is ignored
@@ -2436,7 +2436,7 @@ func TestHandler_IssueComment_IdempotentOnRedelivery(t *testing.T) {
 		Namespace:                "eval-runner",
 		StaticWebhookSecret:      secretKey,
 		WebhookRepositories:      []string{"gke-labs/eval-runner"},
-		DefaultMaxSamplesPerTask: 64,
+		DefaultMaxSamplesPerEval: 64,
 		Client:                   trackCl,
 	}
 	server := NewServer(cfg)
@@ -3982,7 +3982,7 @@ func TestWebhookAndSyncer_ByteIdenticalObjects(t *testing.T) {
 		Namespace:                "eval-runner",
 		DefaultModel:             "mockllm/model",
 		DefaultBatchSize:         8,
-		DefaultMaxSamplesPerTask: 64,
+		DefaultMaxSamplesPerEval: 64,
 		WebhookRepositories:      []string{repoFullName},
 		Client:                   clWebhook,
 	}

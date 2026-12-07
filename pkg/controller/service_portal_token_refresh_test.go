@@ -127,7 +127,7 @@ func newTokenRefreshTestHarness(
 		resolver:     &fakeGKEClusterResolver{endpointsByName: map[string]string{}},
 		sandbox:      newRunningAsyncFakeSandboxClient(),
 		config: ClusterConfig{
-			MaxParallelTasks:  4,
+			MaxParallelEvals:  4,
 			ExecutionDeadline: 3 * time.Hour,
 			ServicePortal:     ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 		},
