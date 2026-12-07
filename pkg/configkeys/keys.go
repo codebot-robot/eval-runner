@@ -150,6 +150,10 @@ const (
 	ConfigMapKeyHeadTargetCIHalfWidth = "headTargetCIHalfWidth"
 	// ConfigMapKeyHeadMaxSamplesPerTask is the ConfigMap key for maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask).
 	ConfigMapKeyHeadMaxSamplesPerTask = "headMaxSamplesPerTask"
+	// ConfigMapKeyHeadTopUpTimeBudget is the ConfigMap key for the estimated time budget when selecting a high-signal Task subset on head top-up Runs (default "0" = full suite).
+	ConfigMapKeyHeadTopUpTimeBudget = "headTopUpTimeBudget"
+	// ConfigMapKeyHeadTopUpMaxTasks is the ConfigMap key for the maximum number of Tasks selected on head top-up Runs (default "0" = full suite).
+	ConfigMapKeyHeadTopUpMaxTasks = "headTopUpMaxTasks"
 )
 
 const (

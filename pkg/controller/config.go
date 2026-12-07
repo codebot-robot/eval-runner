@@ -178,6 +178,8 @@ var KnownConfigMapKeys = map[string]struct{}{
 	configkeys.ConfigMapKeyHeadTopUpInterval:        {},
 	configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    {},
 	configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    {},
+	configkeys.ConfigMapKeyHeadTopUpTimeBudget:      {},
+	configkeys.ConfigMapKeyHeadTopUpMaxTasks:        {},
 }
 
 // UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data
@@ -327,6 +329,8 @@ type ClusterConfig struct {
 	HeadTopUpInterval          time.Duration        `options:"-"`
 	HeadTargetCIHalfWidth      float64              `desc:"Target 95% confidence interval half-width for head top-ups"`
 	HeadMaxSamplesPerTask      int                  `options:"-"`
+	HeadTopUpTimeBudget        time.Duration        `options:"-"`
+	HeadTopUpMaxTasks          int                  `options:"-"`
 	LsRemoteInterval           time.Duration        `desc:"Interval between forge ls-remote polls"`
 	FullReconcileInterval      time.Duration        `desc:"Interval between full forge reconciliations"`
 	GCPProjectParentFolderID   string               `desc:"GCP parent folder ID under which per-task ephemeral projects are created"`
@@ -399,6 +403,8 @@ type Options struct {
 	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
 	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
 	HeadMaxSamplesPerTask    options.OptionalPositiveInt `desc:"Maximum samples per task for head top-ups (defaults to defaultMaxSamplesPerTask)"`
+	HeadTopUpTimeBudget      options.DisableableDuration `desc:"Estimated time budget for selecting a high-signal Task subset on head top-up Runs (0 = full suite)"`
+	HeadTopUpMaxTasks        options.OptionalLimit       `desc:"Maximum number of Tasks to select on head top-up Runs (0 = full suite)"`
 
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
 }
@@ -487,6 +493,12 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.HeadMaxSamplesPerTask.Value != nil && *controllerOptions.HeadMaxSamplesPerTask.Value <= 0 {
 		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerTask, *controllerOptions.HeadMaxSamplesPerTask.Value)
 	}
+	if controllerOptions.HeadTopUpTimeBudget.Value < 0 {
+		return fmt.Errorf("invalid %s %v: duration cannot be negative", configkeys.ConfigMapKeyHeadTopUpTimeBudget, controllerOptions.HeadTopUpTimeBudget.Value)
+	}
+	if controllerOptions.HeadTopUpMaxTasks.Value != nil && *controllerOptions.HeadTopUpMaxTasks.Value <= 0 {
+		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadTopUpMaxTasks, *controllerOptions.HeadTopUpMaxTasks.Value)
+	}
 	if err := controllerOptions.ServicePortal.Validate(); err != nil {
 		return err
 	}
@@ -515,6 +527,11 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg.HeadMaxSamplesPerTask = cfg.DefaultMaxSamplesPerTask
 	if controllerOptions.HeadMaxSamplesPerTask.Value != nil {
 		cfg.HeadMaxSamplesPerTask = *controllerOptions.HeadMaxSamplesPerTask.Value
+	}
+	cfg.HeadTopUpTimeBudget = controllerOptions.HeadTopUpTimeBudget.Value
+	cfg.HeadTopUpMaxTasks = 0
+	if controllerOptions.HeadTopUpMaxTasks.Value != nil {
+		cfg.HeadTopUpMaxTasks = *controllerOptions.HeadTopUpMaxTasks.Value
 	}
 
 	cfg.Model = DefaultModelConfig()
@@ -859,6 +876,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"headTopUpInterval", resolved.HeadTopUpInterval,
 		"headTargetCIHalfWidth", resolved.HeadTargetCIHalfWidth,
 		"headMaxSamplesPerTask", resolved.HeadMaxSamplesPerTask,
+		"headTopUpTimeBudget", resolved.HeadTopUpTimeBudget,
+		"headTopUpMaxTasks", resolved.HeadTopUpMaxTasks,
 	)
 }
 

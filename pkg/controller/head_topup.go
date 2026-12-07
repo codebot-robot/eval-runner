@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
@@ -39,6 +43,7 @@ type HeadTopUpRunnerOptions struct {
 	Namespace    string
 	Logger       logr.Logger
 	Config       ClusterConfig
+	ArtifactSink artifacts.ArtifactSink
 	InitialDelay time.Duration
 }
 
@@ -48,6 +53,7 @@ type HeadTopUpRunner struct {
 	client       client.Client
 	namespace    string
 	logger       logr.Logger
+	artifactSink artifacts.ArtifactSink
 	mu           sync.RWMutex
 	cfg          ClusterConfig
 	rearmCh      chan struct{}
@@ -60,6 +66,7 @@ func NewHeadTopUpRunner(opts HeadTopUpRunnerOptions) *HeadTopUpRunner {
 		client:       opts.Client,
 		namespace:    opts.Namespace,
 		logger:       opts.Logger,
+		artifactSink: opts.ArtifactSink,
 		cfg:          opts.Config,
 		rearmCh:      make(chan struct{}, 1),
 		initialDelay: opts.InitialDelay,
@@ -350,6 +357,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 		if cohort == "" {
 			cohort = "default"
 		}
+		selectedTasks := r.selectTasksForTopUp(ctx, cfg, target, model, nextIndex, matchedRuns, sortedCommitRuns, seedRun)
 
 		newRun := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -362,7 +370,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 				Repo:        seedRun.Spec.Repo,
 				Model:       model,
 				Cohort:      cohort,
-				Tasks:       seedRun.Spec.Tasks,
+				Tasks:       selectedTasks,
 				SampleRange: nextSampleRange,
 			},
 		}
@@ -382,10 +390,66 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			"branch", target.branch,
 			"topUp", nextIndex,
 			"sampleRange", fmt.Sprintf("%d..%d", nextSampleRange.Start, nextSampleRange.End),
+			"selectedTasks", len(selectedTasks),
 		)
 	}
 
 	return created, nil
+}
+
+func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns, commitRuns []*v1alpha1.Run, seedRun *v1alpha1.Run) []string {
+	if (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxTasks <= 0) || r.artifactSink == nil {
+		return seedRun.Spec.Tasks
+	}
+	manifest := r.loadManifestForRuns(ctx, commitRuns)
+	if manifest == nil {
+		return seedRun.Spec.Tasks
+	}
+	if len(seedRun.Spec.Tasks) > 0 {
+		manifest.Tasks = slices.DeleteFunc(manifest.Tasks, func(task v1alpha1.ManifestTask) bool {
+			return !slices.Contains(seedRun.Spec.Tasks, task.ID)
+		})
+	}
+	var repository forge.RepoRef
+	if target.repoConfig != nil {
+		repository = target.repoConfig.Ref
+	}
+	history := pooling.EstimateHistory(historyRuns, pooling.HistoryEstimateOptions{
+		Repository: repository,
+		Branch:     target.branch,
+		Model:      model,
+	})
+	selection := pooling.SelectTasks(manifest, history, pooling.TaskSelectionOptions{
+		TimeBudget: cfg.HeadTopUpTimeBudget,
+		MaxTasks:   cfg.HeadTopUpMaxTasks,
+		Round:      round,
+	})
+	if len(selection.Tasks) == 0 {
+		return seedRun.Spec.Tasks
+	}
+	return selection.Tasks
+}
+
+func (r *HeadTopUpRunner) loadManifestForRuns(ctx context.Context, runs []*v1alpha1.Run) *v1alpha1.Manifest {
+	for _, run := range runs {
+		if run == nil || run.Status.Discovery == nil || run.Status.Discovery.ManifestPath == "" {
+			continue
+		}
+		loadCtx, cancel := context.WithTimeout(ctx, DefaultArtifactSinkTimeout)
+		data, err := artifacts.LoadWithTimeout(loadCtx, r.artifactSink, run.Status.Discovery.ManifestPath)
+		cancel()
+		if err != nil {
+			r.logger.Info("warning: failed to load manifest for head top-up subset selection; trying older run", "run", run.Name, "error", err)
+			continue
+		}
+		manifest, err := discovery.ParseManifest(data)
+		if err != nil {
+			r.logger.Info("warning: failed to parse manifest for head top-up subset selection; trying older run", "run", run.Name, "error", err)
+			continue
+		}
+		return manifest
+	}
+	return nil
 }
 
 func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.Run) []repoBranchTarget {

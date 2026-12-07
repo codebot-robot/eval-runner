@@ -109,6 +109,8 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 			{name: "zero headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
 			{name: "one headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "1.0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
 			{name: "zero headMaxSamplesPerTask", key: configkeys.ConfigMapKeyHeadMaxSamplesPerTask, value: "0", errContains: configkeys.ConfigMapKeyHeadMaxSamplesPerTask},
+			{name: "negative headTopUpTimeBudget", key: configkeys.ConfigMapKeyHeadTopUpTimeBudget, value: "-10m", errContains: configkeys.ConfigMapKeyHeadTopUpTimeBudget},
+			{name: "negative headTopUpMaxTasks", key: configkeys.ConfigMapKeyHeadTopUpMaxTasks, value: "-1", errContains: configkeys.ConfigMapKeyHeadTopUpMaxTasks},
 		}
 
 		for _, tc := range cases {
@@ -139,6 +141,41 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		}
 		if cfg.HeadMaxSamplesPerTask != 128 {
 			t.Errorf("HeadMaxSamplesPerTask = %d, want 128", cfg.HeadMaxSamplesPerTask)
+		}
+	})
+
+	t.Run("headTopUpTimeBudget and headTopUpMaxTasks resolve and disable with none", func(t *testing.T) {
+		cm := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "15m",
+				configkeys.ConfigMapKeyHeadTopUpMaxTasks:   "12",
+			},
+		}
+		cfg, err := Resolve(cm, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve failed: %v", err)
+		}
+		if cfg.HeadTopUpTimeBudget != 15*time.Minute {
+			t.Errorf("HeadTopUpTimeBudget = %v, want 15m", cfg.HeadTopUpTimeBudget)
+		}
+		if cfg.HeadTopUpMaxTasks != 12 {
+			t.Errorf("HeadTopUpMaxTasks = %d, want 12", cfg.HeadTopUpMaxTasks)
+		}
+
+		cmDisabled := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data: map[string]string{
+				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "none",
+				configkeys.ConfigMapKeyHeadTopUpMaxTasks:   "none",
+			},
+		}
+		cfgDisabled, err := Resolve(cmDisabled, options.WithoutEnv())
+		if err != nil {
+			t.Fatalf("Resolve disabled failed: %v", err)
+		}
+		if cfgDisabled.HeadTopUpTimeBudget != 0 || cfgDisabled.HeadTopUpMaxTasks != 0 {
+			t.Errorf("expected disabled subset budgets (0, 0), got (%v, %d)", cfgDisabled.HeadTopUpTimeBudget, cfgDisabled.HeadTopUpMaxTasks)
 		}
 	})
 
@@ -346,6 +383,8 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			configkeys.ConfigMapKeyHeadTopUpInterval:        "6h",
 			configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    "0.05",
 			configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    "64",
+			configkeys.ConfigMapKeyHeadTopUpTimeBudget:      "15m",
+			configkeys.ConfigMapKeyHeadTopUpMaxTasks:        "12",
 			ConfigMapKeyGoProxyServicePortalEnabled:         "true",
 			ConfigMapKeyRegistryServicePortalEnabled:        "true",
 			ConfigMapKeyHTTPCacheServicePortalEnabled:       "true",

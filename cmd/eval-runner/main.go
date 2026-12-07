@@ -705,10 +705,11 @@ func main() {
 	}
 
 	topUpRunner := controller.NewHeadTopUpRunner(controller.HeadTopUpRunnerOptions{
-		Client:    mgr.GetClient(),
-		Namespace: evalRunnerNamespace,
-		Logger:    setupLog.WithName("head-topup"),
-		Config:    clusterConfig,
+		Client:       mgr.GetClient(),
+		Namespace:    evalRunnerNamespace,
+		Logger:       setupLog.WithName("head-topup"),
+		Config:       clusterConfig,
+		ArtifactSink: reloadableSink,
 	})
 
 	if err := mgr.Add(topUpRunner); err != nil {
