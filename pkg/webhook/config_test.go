@@ -24,6 +24,8 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -223,13 +225,13 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 		}
 	})
 
-	t.Run("ConfigMap keys with structured controller keys ignored cleanly", func(t *testing.T) {
+	t.Run("ConfigMap keys with repositories parsed and unrelated controller keys ignored cleanly", func(t *testing.T) {
 		repositoriesYAML := `- name: gke-labs/eval-runner
   branches: [main]
 `
 		configMap := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{
-				Namespace: "eval-runner",
+				Namespace: "eval-prod",
 				Name:      DefaultConfigMapName,
 			},
 			Data: map[string]string{
@@ -248,8 +250,8 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 				configkeys.ConfigMapKeyAllowedCloneHosts:        "github.com, git.internal.example",
 				"workers":                                       "6",
 				"queueSize":                                     "250",
+				configkeys.ConfigMapKeyRepositories:             repositoriesYAML,
 				// Structured YAML/JSON keys belonging to other components in eval-runner-config.
-				configkeys.ConfigMapKeyRepositories:   repositoriesYAML,
 				configkeys.ConfigMapKeyModelPrices:    `{"google/gemini-2.5-pro":{"inputPer1M":1.25,"outputPer1M":10.0}}`,
 				configkeys.ConfigMapKeyArtifactBucket: "gs://eval-runner-artifacts",
 			},
@@ -259,8 +261,16 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resolve failed: %v", err)
 		}
-		if !reflect.DeepEqual(resolved, want) {
-			t.Errorf("resolved from ConfigMap mismatch: got %+v, want %+v", resolved, want)
+		wantWithRepos := want
+		wantWithRepos.Repositories = []consumer.RepoConfig{
+			{
+				Name:     "gke-labs/eval-runner",
+				Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+				Branches: []string{"main"},
+			},
+		}
+		if !reflect.DeepEqual(resolved, wantWithRepos) {
+			t.Errorf("resolved from ConfigMap mismatch: got %+v, want %+v", resolved, wantWithRepos)
 		}
 	})
 }
@@ -773,4 +783,58 @@ func TestLoadClusterConfig(t *testing.T) {
 			t.Errorf("defaultModel = %q, want google/gemini-2.5-pro", configMap.Data[configkeys.ConfigMapKeyDefaultModel])
 		}
 	})
+}
+
+func TestResolve_Repositories(t *testing.T) {
+	configMap := &corev1.ConfigMap{
+		Data: map[string]string{
+			configkeys.ConfigMapKeyWebhookRepositories: "*",
+			configkeys.ConfigMapKeyRepositories: `
+- name: gke-labs/disabled-repo
+  branches: [main]
+  pullRequests: false
+- name: gke-labs/enabled-repo
+  branches: [main]
+  pullRequests: true
+- name: gke-labs/default-repo
+  branches: [main]
+`,
+		},
+	}
+
+	resolved, err := Resolve(configMap, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if len(resolved.Repositories) != 3 {
+		t.Fatalf("expected 3 repositories, got %d", len(resolved.Repositories))
+	}
+
+	if resolved.PullRequestsEnabled("gke-labs/disabled-repo") {
+		t.Errorf("expected PullRequestsEnabled=false for gke-labs/disabled-repo")
+	}
+	if resolved.PullRequestsEnabled("GKE-LABS/DISABLED-REPO") {
+		t.Errorf("expected case-insensitive PullRequestsEnabled=false for GKE-LABS/DISABLED-REPO")
+	}
+	if resolved.PullRequestsEnabled("github.com/gke-labs/disabled-repo") {
+		t.Errorf("expected PullRequestsEnabled=false for github.com/gke-labs/disabled-repo")
+	}
+	if !resolved.PullRequestsEnabled("gke-labs/enabled-repo") {
+		t.Errorf("expected PullRequestsEnabled=true for gke-labs/enabled-repo")
+	}
+	if !resolved.PullRequestsEnabled("gke-labs/default-repo") {
+		t.Errorf("expected PullRequestsEnabled=true for gke-labs/default-repo")
+	}
+	if !resolved.PullRequestsEnabled("other-org/unconfigured") {
+		t.Errorf("expected PullRequestsEnabled=true for unconfigured repository")
+	}
+
+	badConfigMap := &corev1.ConfigMap{
+		Data: map[string]string{
+			configkeys.ConfigMapKeyRepositories: "- name: nonsense\n",
+		},
+	}
+	if _, err := Resolve(badConfigMap, options.WithoutEnv()); err == nil {
+		t.Errorf("expected error for invalid repositories ConfigMap value, got nil")
+	}
 }

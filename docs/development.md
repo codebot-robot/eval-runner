@@ -857,6 +857,7 @@ Supported ConfigMap keys include:
 - `maxParallelTasks`: Maximum concurrent task sandboxes (default `4`).
 - `pollProgressInterval`: Interval between task progress polling attempts and per-task write floor (default `10s`, minimum `1s`).
 - `modelSecret`: Deprecated and ignored. Model credentials are never injected into task sandboxes. Tolerated for backwards compatibility so existing ConfigMaps do not prevent startup.
+- `repositories`: YAML list of tracked repositories (`{name, branches, cloneURL, pullRequests}`). Optional `pullRequests` defaults to `true`; set `pullRequests: false` to disable automatic PR Runs/Comparisons and skip PR polling/syncing while keeping tracked branch baselines and head top-ups enabled.
 - `sandboxdImage`: Container image used for sandboxd init container (defaults to pinned SandboxdImage if unset).
 - `servicePortalModelBaseURL`: Optional custom model API base URL (`http://` or `https://`) for sample-runner tasks routed through the service portal. When set, the controller passes `--model-base-url` to `inspect eval` for non-mock models and binds the service portal `replace_headers` rule to that endpoint's scheme, hostname, and port.
 - `taskGracePeriod`: Grace period before failing a Running task whose sandbox is missing (default `30s`).
@@ -878,7 +879,7 @@ Settings that bind to host interfaces, define process identity, or configure web
 - **Listen and Probe Addresses**: Controller and UI bind addresses (e.g. `--health-probe-bind-address`, `--listen-addr`).
 - **Namespaces**: Target Kubernetes namespaces (e.g. `--namespace`, `--sandbox-namespace`).
 - **Service Portal Settings**: `servicePortalControllerAddress`, `servicePortalControllerCAFile`, and `servicePortalTokenFile` configure the gRPC client connection at controller startup and require restarting `eval-runner-controller` if modified.
-- **Webhook Settings**: Keys consumed by `eval-runner-webhook` (`githubWebhookSecret`, `webhookRepositories`, `allowedCloneHosts`, `defaultBatchSize`, `defaultMaxSamplesPerTask`, `defaultModel`) are read once at webhook startup and remain restart-only.
+- **Webhook Settings**: Keys consumed by `eval-runner-webhook` (`githubWebhookSecret`, `webhookRepositories`, `repositories`, `allowedCloneHosts`, `defaultBatchSize`, `defaultMaxSamplesPerTask`, `defaultModel`) are read once at webhook startup and remain restart-only.
 
 ### Empty-Value Semantics and Feature Disabling
 

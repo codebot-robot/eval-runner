@@ -37,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -4532,4 +4533,151 @@ func TestHandler_CheckRun_RequestedAction(t *testing.T) {
 			t.Errorf("expected requestedBy 'admin-user', got %q", cmd.RequestedBy)
 		}
 	})
+}
+
+func TestWebhook_PullRequestsDisabled(t *testing.T) {
+	scheme := newTestScheme()
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	secretKey := []byte("test-pr-disabled-secret")
+
+	configMap := &corev1.ConfigMap{
+		Data: map[string]string{
+			ConfigMapKeyDefaultModel:        "mockllm/model",
+			ConfigMapKeyWebhookRepositories: "gke-labs/big-repo, gke-labs/normal-repo",
+			ConfigMapKeyRepositories: `
+- name: gke-labs/big-repo
+  branches: [main]
+  pullRequests: false
+- name: gke-labs/normal-repo
+  branches: [main]
+`,
+		},
+	}
+
+	cfg, err := Resolve(configMap, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	cfg.StaticWebhookSecret = secretKey
+	cfg.Client = cl
+
+	server := NewServer(cfg)
+
+	sendWebhook := func(eventType string, payload []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/webhook", bytes.NewReader(payload))
+		req.Header.Set(HeaderGitHubEvent, eventType)
+		req.Header.Set(HeaderHubSignature256, ComputeSignature(payload, secretKey))
+		rr := httptest.NewRecorder()
+		server.ServeHTTP(rr, req)
+		return rr
+	}
+
+	headSHA := "1111111111111111111111111111111111111111"
+	baseSHA := "2222222222222222222222222222222222222222"
+
+	makePRPayload := func(action, owner, name string, prNum int) []byte {
+		fullName := owner + "/" + name
+		cloneURL := "https://github.com/" + fullName + ".git"
+		return []byte(fmt.Sprintf(`{
+			"action": %q,
+			"number": %d,
+			"pull_request": {
+				"number": %d,
+				"head": {
+					"sha": %q,
+					"ref": "feat",
+					"repo": {"name": %q, "full_name": %q, "owner": {"login": %q}, "clone_url": %q}
+				},
+				"base": {
+					"sha": %q,
+					"ref": "main",
+					"repo": {"name": %q, "full_name": %q, "owner": {"login": %q}, "clone_url": %q}
+				}
+			},
+			"repository": {"name": %q, "full_name": %q, "owner": {"login": %q}, "clone_url": %q}
+		}`, action, prNum, prNum, headSHA, name, fullName, owner, cloneURL, baseSHA, name, fullName, owner, cloneURL, name, fullName, owner, cloneURL))
+	}
+
+	// 1. PR opened and synchronize for big-repo (pullRequests: false) are ignored at HTTP handler.
+	for _, action := range []string{ActionOpened, ActionSynchronize} {
+		rr := sendWebhook(EventPullRequest, makePRPayload(action, "gke-labs", "big-repo", 15))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("action %s: expected 200 OK, got %d: %s", action, rr.Code, rr.Body.String())
+		}
+		if !strings.Contains(rr.Body.String(), "ignored: pull requests disabled") {
+			t.Errorf("action %s: expected ignored message, got %q", action, rr.Body.String())
+		}
+	}
+
+	// 2. Direct WorkerPool processing also respects pullRequests: false via Consumer.
+	if err := server.Worker().ProcessPullRequest(t.Context(), &PullRequestWorkItem{
+		Action:            ActionOpened,
+		PRNumber:          15,
+		HeadSHA:           headSHA,
+		BaseSHA:           baseSHA,
+		CandidateCloneURL: "https://github.com/gke-labs/big-repo.git",
+		CandidateRepo:     "gke-labs/big-repo",
+		BaselineCloneURL:  "https://github.com/gke-labs/big-repo.git",
+		BaselineRepo:      "gke-labs/big-repo",
+		TargetRepo:        "gke-labs/big-repo",
+	}); err != nil {
+		t.Fatalf("ProcessPullRequest failed: %v", err)
+	}
+
+	var runs v1alpha1.RunList
+	if err := cl.List(t.Context(), &runs, client.InNamespace(cfg.Namespace)); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	if len(runs.Items) != 0 {
+		t.Errorf("expected 0 runs for big-repo PR events, got %d", len(runs.Items))
+	}
+	var comps v1alpha1.ComparisonList
+	if err := cl.List(t.Context(), &comps, client.InNamespace(cfg.Namespace)); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comps.Items) != 0 {
+		t.Errorf("expected 0 comparisons for big-repo PR events, got %d", len(comps.Items))
+	}
+
+	// 3. Push webhook to main for big-repo still creates a baseline Run.
+	server.Start()
+	pushPayload := []byte(fmt.Sprintf(`{
+		"ref": "refs/heads/main",
+		"after": %q,
+		"repository": {
+			"name": "big-repo",
+			"full_name": "gke-labs/big-repo",
+			"default_branch": "main",
+			"owner": {"login": "gke-labs"}
+		}
+	}`, baseSHA))
+	rr := sendWebhook(EventPush, pushPayload)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok: enqueued push") {
+		t.Fatalf("push webhook failed: status=%d body=%q", rr.Code, rr.Body.String())
+	}
+
+	// 4. PR opened for normal-repo (pullRequests omitted) still creates Runs and Comparison.
+	rr = sendWebhook(EventPullRequest, makePRPayload(ActionOpened, "gke-labs", "normal-repo", 22))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "ok: enqueued pull_request") {
+		t.Fatalf("normal-repo PR webhook failed: status=%d body=%q", rr.Code, rr.Body.String())
+	}
+
+	server.Stop()
+
+	if err := cl.List(t.Context(), &runs, client.InNamespace(cfg.Namespace)); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	// Expect 1 baseline run for big-repo push + 2 runs (baseline + candidate) for normal-repo PR.
+	if len(runs.Items) != 3 {
+		t.Errorf("expected 3 runs total (1 big-repo baseline + 2 normal-repo PR runs), got %d", len(runs.Items))
+	}
+	if err := cl.List(t.Context(), &comps, client.InNamespace(cfg.Namespace)); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comps.Items) != 1 {
+		t.Fatalf("expected 1 comparison (for normal-repo only), got %d", len(comps.Items))
+	}
+	if comps.Items[0].Spec.PullRequest == nil || comps.Items[0].Spec.PullRequest.Repository != "gke-labs/normal-repo" {
+		t.Errorf("unexpected comparison target repository: %+v", comps.Items[0].Spec.PullRequest)
+	}
 }

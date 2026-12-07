@@ -25,6 +25,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
@@ -87,6 +88,9 @@ const (
 
 	// ConfigMapKeyWebhookRepositories is the ConfigMap key for repository allow-list.
 	ConfigMapKeyWebhookRepositories = configkeys.ConfigMapKeyWebhookRepositories
+
+	// ConfigMapKeyRepositories is the ConfigMap key for structured per-repository configuration.
+	ConfigMapKeyRepositories = configkeys.ConfigMapKeyRepositories
 
 	// ConfigMapKeyAllowedCloneHosts is the ConfigMap key for clone URL host allow-list.
 	// An empty list defaults to "github.com".
@@ -246,6 +250,7 @@ type Config struct {
 	DefaultMaxSamplesPerTask int
 	DefaultBudgetUSD         *float64
 	WebhookRepositories      []string
+	Repositories             []consumer.RepoConfig `options:"-"`
 	AllowedCloneHosts        []string
 	Workers                  int
 	QueueSize                int
@@ -357,7 +362,17 @@ func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOptio
 	if err := resolved.Validate(); err != nil {
 		return Config{}, err
 	}
-	return resolved.ToConfig(), nil
+	cfg := resolved.ToConfig()
+	if rawValue, ok := data[configkeys.ConfigMapKeyRepositories]; ok {
+		if strings.TrimSpace(rawValue) != "" {
+			repositories, err := syncer.ParseRepoConfigList(rawValue)
+			if err != nil {
+				return Config{}, fmt.Errorf("invalid %s in ConfigMap: %w", configkeys.ConfigMapKeyRepositories, err)
+			}
+			cfg.Repositories = repositories
+		}
+	}
+	return cfg, nil
 }
 
 // LoadClusterConfig loads the specified ConfigMap from the Kubernetes API.
@@ -440,4 +455,26 @@ func IsRepositoryAllowed(repo string, allowList []string) bool {
 // IsMultiRepo reports whether the configuration allows multiple repositories.
 func (cfg Config) IsMultiRepo() bool {
 	return consumer.IsMultiRepo(cfg.WebhookRepositories)
+}
+
+// PullRequestsEnabled reports whether automatic pull request evaluation is enabled for repo.
+// When Repositories contains an entry matching repo, its pullRequests setting is honored
+// (defaulting to true when omitted). Unconfigured repositories default to true.
+func (cfg Config) PullRequestsEnabled(repo string) bool {
+	trimmed := strings.TrimSpace(repo)
+	ref, hasRef := parseRepoRef(trimmed)
+	for _, configured := range cfg.Repositories {
+		if hasRef && !configured.Ref.IsZero() && configured.Ref.Equal(ref) {
+			return configured.PullRequestsEnabled()
+		}
+		if strings.EqualFold(configured.Name, trimmed) || (hasRef && strings.EqualFold(configured.Name, ref.String())) {
+			return configured.PullRequestsEnabled()
+		}
+		if hasRef {
+			if configuredRef, ok := parseRepoRef(configured.Name); ok && configuredRef.Equal(ref) {
+				return configured.PullRequestsEnabled()
+			}
+		}
+	}
+	return true
 }
