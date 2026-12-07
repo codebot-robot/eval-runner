@@ -59,8 +59,8 @@ const (
 	// DefaultBatchSize is the default batch size for paired adaptive sampling.
 	DefaultBatchSize = 8
 
-	// DefaultMaxSamplesPerTask is the default maximum samples per task across batches.
-	DefaultMaxSamplesPerTask = v1alpha1.DefaultMaxSamplesPerEval
+	// DefaultMaxSamplesPerEval is the default maximum samples per eval across batches.
+	DefaultMaxSamplesPerEval = v1alpha1.DefaultMaxSamplesPerEval
 
 	// DefaultAllowedCloneHosts is the default comma-separated allow-list of clone URL hosts.
 	DefaultAllowedCloneHosts = "github.com"
@@ -74,8 +74,8 @@ const (
 	// ConfigMapKeyDefaultBatchSize is the ConfigMap key for the default batch size.
 	ConfigMapKeyDefaultBatchSize = configkeys.ConfigMapKeyDefaultBatchSize
 
-	// ConfigMapKeyDefaultMaxSamplesPerTask is the ConfigMap key for the default maximum samples per task.
-	ConfigMapKeyDefaultMaxSamplesPerTask = configkeys.ConfigMapKeyDefaultMaxSamplesPerTask
+	// ConfigMapKeyDefaultMaxSamplesPerEval is the ConfigMap key for the default maximum samples per eval.
+	ConfigMapKeyDefaultMaxSamplesPerEval = configkeys.ConfigMapKeyDefaultMaxSamplesPerEval
 
 	// ConfigMapKeyDefaultBudgetUSD is the ConfigMap key for the default budget in USD.
 	ConfigMapKeyDefaultBudgetUSD = configkeys.ConfigMapKeyDefaultBudgetUSD
@@ -113,7 +113,7 @@ const (
 //   - DefaultCohort:            --default-cohort, EVALRUNNER_DEFAULT_COHORT, defaultCohort
 //   - DefaultLimit:             --default-limit, EVALRUNNER_DEFAULT_LIMIT, defaultLimit
 //   - DefaultBatchSize:         --default-batch-size, EVALRUNNER_DEFAULT_BATCH_SIZE, defaultBatchSize
-//   - DefaultMaxSamplesPerTask: --default-max-samples-per-task, EVALRUNNER_DEFAULT_MAX_SAMPLES_PER_TASK, defaultMaxSamplesPerTask
+//   - DefaultMaxSamplesPerEval: --default-max-samples-per-eval, EVALRUNNER_DEFAULT_MAX_SAMPLES_PER_EVAL, defaultMaxSamplesPerEval
 //   - DefaultBudgetUSD:         --default-budget-usd, EVALRUNNER_DEFAULT_BUDGET_USD, defaultBudgetUSD
 //   - WebhookRepositories:      --webhook-repositories, EVALRUNNER_WEBHOOK_REPOSITORIES, webhookRepositories
 //   - AllowedCloneHosts:        --allowed-clone-hosts, EVALRUNNER_ALLOWED_CLONE_HOSTS, allowedCloneHosts
@@ -129,8 +129,8 @@ type Options struct {
 	DefaultCohort            string                    `desc:"Default cohort identifier for created Runs"`
 	DefaultLimit             options.OptionalLimit     `desc:"Default sample limit for created Runs (0 = unlimited)"`
 	DefaultBatchSize         int                       `desc:"Default batch size for paired adaptive sampling"`
-	DefaultMaxSamplesPerTask int                       `desc:"Default maximum samples per task across batches"`
-	DefaultBudgetUSD         options.OptionalBudgetUSD `desc:"Default comparison budget in USD across all tasks and batches (0 = unlimited)"`
+	DefaultMaxSamplesPerEval int                       `desc:"Default maximum samples per eval across batches"`
+	DefaultBudgetUSD         options.OptionalBudgetUSD `desc:"Default comparison budget in USD across all evals and batches (0 = unlimited)"`
 	WebhookRepositories      []string                  `desc:"Comma-separated allow-list of repositories (owner/repo)"`
 	AllowedCloneHosts        []string                  `desc:"Comma-separated allow-list of clone URL hosts (empty defaults to github.com)"`
 	Workers                  int                       `desc:"Number of concurrent worker goroutines"`
@@ -150,7 +150,7 @@ func (webhookOptions *Options) InitDefaults() {
 	webhookOptions.GithubWebhookSecret = DefaultGitHubWebhookSecret
 	webhookOptions.GithubAppSecret = DefaultGitHubAppSecret
 	webhookOptions.DefaultBatchSize = DefaultBatchSize
-	webhookOptions.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
+	webhookOptions.DefaultMaxSamplesPerEval = DefaultMaxSamplesPerEval
 	webhookOptions.AllowedCloneHosts = []string{DefaultAllowedCloneHosts}
 	webhookOptions.Workers = DefaultWorkers
 	webhookOptions.QueueSize = DefaultQueueSize
@@ -182,8 +182,8 @@ func (webhookOptions Options) Validate() error {
 	if webhookOptions.DefaultBatchSize <= 0 {
 		return fmt.Errorf("defaultBatchSize must be a positive integer, got %d", webhookOptions.DefaultBatchSize)
 	}
-	if webhookOptions.DefaultMaxSamplesPerTask <= 0 {
-		return fmt.Errorf("defaultMaxSamplesPerTask must be a positive integer, got %d", webhookOptions.DefaultMaxSamplesPerTask)
+	if webhookOptions.DefaultMaxSamplesPerEval <= 0 {
+		return fmt.Errorf("defaultMaxSamplesPerEval must be a positive integer, got %d", webhookOptions.DefaultMaxSamplesPerEval)
 	}
 	if webhookOptions.Workers <= 0 {
 		return fmt.Errorf("workers must be a positive integer, got %d", webhookOptions.Workers)
@@ -247,7 +247,7 @@ type Config struct {
 	DefaultCohort            string
 	DefaultLimit             *int
 	DefaultBatchSize         int
-	DefaultMaxSamplesPerTask int
+	DefaultMaxSamplesPerEval int
 	DefaultBudgetUSD         *float64
 	WebhookRepositories      []string
 	Repositories             []consumer.RepoConfig `options:"-"`
@@ -294,7 +294,7 @@ func (cfg *Config) applyOptions(webhookOptions Options) {
 	cfg.DefaultCohort = webhookOptions.DefaultCohort
 	cfg.DefaultLimit = webhookOptions.DefaultLimit.Clone()
 	cfg.DefaultBatchSize = webhookOptions.DefaultBatchSize
-	cfg.DefaultMaxSamplesPerTask = webhookOptions.DefaultMaxSamplesPerTask
+	cfg.DefaultMaxSamplesPerEval = webhookOptions.DefaultMaxSamplesPerEval
 	cfg.DefaultBudgetUSD = webhookOptions.DefaultBudgetUSD.Clone()
 	cfg.WebhookRepositories = cloneStringSlice(webhookOptions.WebhookRepositories)
 	cfg.AllowedCloneHosts = cloneStringSlice(webhookOptions.AllowedCloneHosts)

@@ -347,7 +347,7 @@ kubectl get run test-run -n eval-runner -o yaml
 
 ### Web UI (`eval-runner-ui`)
 
-`eval-runner` includes a read-only web view (`eval-runner-ui`) that displays Runs and Comparisons with per-task success rates, 95% confidence interval bars, and PR-comment comparison tables.
+`eval-runner` includes a read-only web view (`eval-runner-ui`) that displays Runs and Comparisons with per-eval success rates, 95% confidence interval bars, and PR-comment comparison tables.
 
 #### Port-Forwarding to the UI
 
@@ -369,45 +369,45 @@ Then open your browser:
 - `http://localhost:8080/<host>/<owner>/<repo>/pulls/<number>`: view verdict history across pushes for a pull request with links to the Comparison and both candidate and baseline Runs.
 - `http://localhost:8080/pulls`: view all pull requests derived from Comparisons, grouped by repository and PR number with latest verdicts, base → head commit SHAs, samples, batches, completion time, and age.
 - `http://localhost:8080/pulls/<repohash>/<number>`: view verdict history across pushes for a pull request with links to the Comparison and both candidate and baseline Runs.
-- `http://localhost:8080/runs`: view all Runs in the namespace with their phase, task completion, sample counts, and rates.
-- `http://localhost:8080/runs/<namespace>/<name>`: view detailed Run statistics with per-task rates, 95% CI bars against a 0–1 axis, sample counts, estimation method, and artifact pointers.
-- `http://localhost:8080/runs/<namespace>/<name>/tasks/<task>/samples`: per-task sample list with scores, preview snippets, latency, and sample counts.
-- `http://localhost:8080/runs/<namespace>/<name>/tasks/<task>/samples/<sample>`: sample transcript viewer rendering multi-turn message and event streams as typed text rows.
-- `http://localhost:8080/comparisons/<namespace>/<name>`: view paired comparison results in the PR-comment table shape with Δ CI bars drawn against a zero line, verdict chip, P(improvement), and base/candidate commits. The top of the page shows the Quality, Tokens and Cost changes between the two Runs, `status.message` in a Reason panel, and a Regressed tasks table (base → candidate rate, Δ, and 95% CI) when any task is labeled `regressed`. A message with line breaks renders as a headline (its first line) followed by blocks: blank lines separate blocks, consecutive `- ` lines form a list, a line ending in `:` directly above a list is its heading, other lines keep their line breaks, and `http(s)` URLs become links. A message without line breaks renders as one block.
-- `http://localhost:8080/comparisons`: view all Comparisons in the namespace. Each row shows the completion time in UTC, a reason line under the verdict (the first line of `status.message`, or for a `REGRESSED` Comparison without a message, the regressed tasks with the most negative Δ), and the Quality, Tokens and Cost changes between its two Runs. Comparisons labeled `evalrunner.gke-labs.dev/vs-baseline: "true"` or `evalrunner.gke-labs.dev/vs-previous: "true"` are grouped into one row per candidate Run with side-by-side "vs baseline" and "vs previous" cells, ordered by candidate Run creation time; `?kind=baseline` or `?kind=previous` shows one kind only.
+- `http://localhost:8080/runs`: view all Runs in the namespace with their phase, eval completion, sample counts, and rates.
+- `http://localhost:8080/runs/<namespace>/<name>`: view detailed Run statistics with per-eval rates, 95% CI bars against a 0–1 axis, sample counts, estimation method, and artifact pointers.
+- `http://localhost:8080/runs/<namespace>/<name>/evals/<eval>/samples`: per-eval sample list with scores, preview snippets, latency, and sample counts.
+- `http://localhost:8080/runs/<namespace>/<name>/evals/<eval>/samples/<sample>`: sample transcript viewer rendering multi-turn message and event streams as typed text rows.
+- `http://localhost:8080/comparisons/<namespace>/<name>`: view paired comparison results in the PR-comment table shape with Δ CI bars drawn against a zero line, verdict chip, P(improvement), and base/candidate commits. The top of the page shows the Quality, Tokens and Cost changes between the two Runs, `status.message` in a Reason panel, and a Regressed evals table (base → candidate rate, Δ, and 95% CI) when any eval is labeled `regressed`. A message with line breaks renders as a headline (its first line) followed by blocks: blank lines separate blocks, consecutive `- ` lines form a list, a line ending in `:` directly above a list is its heading, other lines keep their line breaks, and `http(s)` URLs become links. A message without line breaks renders as one block.
+- `http://localhost:8080/comparisons`: view all Comparisons in the namespace. Each row shows the completion time in UTC, a reason line under the verdict (the first line of `status.message`, or for a `REGRESSED` Comparison without a message, the regressed evals with the most negative Δ), and the Quality, Tokens and Cost changes between its two Runs. Comparisons labeled `evalrunner.gke-labs.dev/vs-baseline: "true"` or `evalrunner.gke-labs.dev/vs-previous: "true"` are grouped into one row per candidate Run with side-by-side "vs baseline" and "vs previous" cells, ordered by candidate Run creation time; `?kind=baseline` or `?kind=previous` shows one kind only.
 - `http://localhost:8080/series`: view all main-branch series across repositories.
-- `http://localhost:8080/series/<repohash>/<branch>`: view main-branch progression series chart with confidence interval bands and per-task rates over time.
+- `http://localhost:8080/series/<repohash>/<branch>`: view main-branch progression series chart with confidence interval bands and per-eval rates over time.
 
-#### Task Routes, Path Decoding, and Escape Hatches
+#### Eval Routes, Path Decoding, and Escape Hatches
 
-The UI serves task sample lists and individual sample transcripts under `http://localhost:8080/runs/<namespace>/<name>/tasks/<task>/samples[/<sample>]`. Internally, these routes are registered as `GET /runs/{namespace}/{name}/tasks` and `GET /runs/{namespace}/{name}/tasks/{rest...}`.
+The UI serves eval sample lists and individual sample transcripts under `http://localhost:8080/runs/<namespace>/<name>/evals/<eval>/samples[/<sample>]`. Internally, these routes are registered as `GET /runs/{namespace}/{name}/evals` and `GET /runs/{namespace}/{name}/evals/{rest...}`.
 
 **Why `{rest...}` is used**:
-Task IDs frequently contain slashes (such as `docs/readme_comprehension`). The UI generates canonical links using URL-encoded task IDs (`url.PathEscape`, e.g. `docs%2Freadme_comprehension`). However, ingress controllers, reverse proxies, and cloud load balancers often decode `%2F` into `/` before proxying requests to the container. If the route were registered with single-segment `{task}` (such as `.../tasks/{task}/samples`), Go's router would treat each slash as a path separator, causing decoded multi-segment paths to return 404.
+Eval IDs frequently contain slashes (such as `docs/readme_comprehension`). The UI generates canonical links using URL-encoded eval IDs (`url.PathEscape`, e.g. `docs%2Freadme_comprehension`). However, ingress controllers, reverse proxies, and cloud load balancers often decode `%2F` into `/` before proxying requests to the container. If the route were registered with single-segment `{eval}` (such as `.../evals/{eval}/samples`), Go's router would treat each slash as a path separator, causing decoded multi-segment paths to return 404.
 
-The `{rest...}` wildcard captures the full trailing path. The server extracts the task ID and optional sample ID by splitting backwards at the last `/samples` delimiter:
-- Canonical `%2F`-encoded paths (`.../tasks/docs%2Freadme_comprehension/samples`) and proxy-decoded paths (`.../tasks/docs/readme_comprehension/samples`) resolve to the same task sample list.
+The `{rest...}` wildcard captures the full trailing path. The server extracts the eval ID and optional sample ID by splitting backwards at the last `/samples` delimiter:
+- Canonical `%2F`-encoded paths (`.../evals/docs%2Freadme_comprehension/samples`) and proxy-decoded paths (`.../evals/docs/readme_comprehension/samples`) resolve to the same eval sample list.
 - Sample transcripts (`.../samples/<sample>`) preserve `#`-suffixed sample IDs (such as epoch identifiers `sample-017#2`).
 
 **Escape-Hatch Query Form**:
 If intermediate proxies or gateways rewrite paths in unsupported ways, query parameters provide an explicit escape hatch that bypasses path parsing entirely:
-- `http://localhost:8080/runs/<namespace>/<name>/tasks?task=<task>`: opens the sample list for `<task>`.
-- `http://localhost:8080/runs/<namespace>/<name>/tasks?task=<task>&sample=<sample>`: opens the transcript for `<sample>`.
+- `http://localhost:8080/runs/<namespace>/<name>/evals?eval=<eval>`: opens the sample list for `<eval>`.
+- `http://localhost:8080/runs/<namespace>/<name>/evals?eval=<eval>&sample=<sample>`: opens the transcript for `<sample>`.
 
 Query parameters take precedence over path-extracted values when provided.
 
 **Repository-Scoped Routes**:
-Once #241 merges, equivalent routes will be registered under `http://localhost:8080/<host>/<owner>/<repo>/runs/<name>/tasks/<task>/samples[/<sample>]` (as `/{host}/{owner}/{repo}/runs/{name}/tasks/{rest...}`), supporting the same decoded multi-segment paths and `?task=&sample=` query escape hatch.
+Equivalent routes are registered under `http://localhost:8080/<host>/<owner>/<repo>/runs/<name>/evals/<eval>/samples[/<sample>]` (as `/{host}/{owner}/{repo}/runs/{name}/evals/{rest...}`), supporting the same decoded multi-segment paths and `?eval=&sample=` query escape hatch.
 
 #### Diagnosing Missing Artifact Storage
 
 The UI requires access to evaluation logs via an `ArtifactSink` (`artifactBucket` or `artifactDir` in `eval-runner-config`). When artifact storage is missing or not configured:
 - **Page Footer**: Run detail, sample list, and transcript pages display an `artifacts: ...` footer line (`artifacts: gs://<bucket>`, `artifacts: dir <path>`, or `artifacts: none`) alongside the application version (`eval-runner <version>`). This allows operators to quickly verify whether the UI is connected to an artifact sink and check the running version without running `kubectl`.
-- **Nil-Sink Guidance Message**: Navigating to a task sample list or sample transcript when no sink is configured renders an actionable guidance message rather than a 404:
+- **Nil-Sink Guidance Message**: Navigating to an eval sample list or sample transcript when no sink is configured renders an actionable guidance message rather than a 404:
   > `artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config`
 
   The missing sink is also logged in the UI container output (`artifact storage not configured for UI`).
-- **Run Detail Page**: On `http://localhost:8080/runs/<namespace>/<name>`, task IDs that have a log path are displayed as plain text without links alongside an `(artifacts unavailable)` note when artifact storage is unconfigured, preventing navigation to unbacked pages.
+- **Run Detail Page**: On `http://localhost:8080/runs/<namespace>/<name>`, eval IDs that have a log path are displayed as plain text without links alongside an `(artifacts unavailable)` note when artifact storage is unconfigured, preventing navigation to unbacked pages.
 
 #### Running the UI Locally
 
@@ -568,7 +568,7 @@ To manually verify ingress and egress policy enforcement on an enforcing cluster
 
 ### Running Sample Evaluations with a Real Model
 
-Task sandboxes and pods NEVER receive or hold real model credentials. Real model credentials belong exclusively to the controller and service portals:
+Eval sandboxes and pods NEVER receive or hold real model credentials. Real model credentials belong exclusively to the controller and service portals:
 
 - **Controller-namespace Secret**: Create a Secret named `model-credentials` in the controller's namespace (`eval-runner`) holding the provider API keys your evals need (`GEMINI_API_KEY`, `OPENAI_API_KEY`, or `ANTHROPIC_API_KEY`):
 
@@ -578,7 +578,7 @@ Task sandboxes and pods NEVER receive or hold real model credentials. Real model
   ```
 
 - **Placeholder credentials in pods**: Sample-runner pods hold recognisable placeholder credentials (plain literal values like `GEMINI_API_KEY=placeholder-model-credential`, never referencing any Secret) so that evaluation SDKs construct and dispatch requests normally without hanging.
-- **Service portal model interception**: For each sample-runner pod running a real model, the controller reads the provider key from `eval-runner/model-credentials`, binds a service portal egress policy rule with `replace_headers` referencing `secret://<name>`, and delivers the secret bytes for that pod via `InjectSecrets`. The service portal node proxy swaps in the real key only on requests to the model API host that carry the provider header; requests without the header or to any other host are forwarded without the credential. On clusters where the service portal is not connected, the provider rejects the placeholder at once, and tasks fail promptly with the provider's authentication error.
+- **Service portal model interception**: For each sample-runner pod running a real model, the controller reads the provider key from `eval-runner/model-credentials`, binds a service portal egress policy rule with `replace_headers` referencing `secret://<name>`, and delivers the secret bytes for that pod via `InjectSecrets`. The service portal node proxy swaps in the real key only on requests to the model API host that carry the provider header; requests without the header or to any other host are forwarded without the credential. On clusters where the service portal is not connected, the provider rejects the placeholder at once, and evals fail promptly with the provider's authentication error.
 - **Removing legacy sandbox Secrets**: Once service portal interception is active, no pod in `eval-runner-sandbox` needs or mounts `model-credentials`. Remove any leftover Secret from the sandbox namespace:
 
   ```bash
@@ -601,7 +601,7 @@ spec:
     url: https://github.com/gke-labs/eval-runner.git
     commit: $(git rev-parse HEAD)
   model: mockllm/model
-  tasks:
+  evals:
     - docs/readme_comprehension
     - docs/readme_comprehension_blind
   limit: 10
@@ -614,17 +614,17 @@ Watch the run progress from `Pending` -> `Discovering` -> `Running` -> `Complete
 kubectl get run docs-comprehension-run -n eval-runner -w
 ```
 
-View per-task scores and aggregates once completed:
+View per-eval scores and aggregates once completed:
 
 ```bash
 kubectl get run docs-comprehension-run -n eval-runner -o yaml
 ```
 
-### Running Agent Tasks with a Real Model (Terminal-Bench)
+### Running Agent Evals with a Real Model (Terminal-Bench)
 
-Agent tasks (such as Terminal-Bench tasks) drive multi-turn shell interactions from outside the sandbox. When an agent task runs against a Gemini model, the agent loop calls Gemini using credentials held exclusively by the controller:
+Agent evals (such as Terminal-Bench evals) drive multi-turn shell interactions from outside the sandbox. When an agent eval runs against a Gemini model, the agent loop calls Gemini using credentials held exclusively by the controller:
 
-- **Component holding the key**: The controller Deployment (`eval-runner-controller` in namespace `eval-runner`) alone holds `GEMINI_API_KEY`. Task sandboxes and pods NEVER receive or hold model credentials.
+- **Component holding the key**: The controller Deployment (`eval-runner-controller` in namespace `eval-runner`) alone holds `GEMINI_API_KEY`. Eval sandboxes and pods NEVER receive or hold model credentials.
 - **Providing the key**: Create a Secret named `model-credentials` in the controller's namespace (`eval-runner`):
 
   ```bash
@@ -632,8 +632,8 @@ Agent tasks (such as Terminal-Bench tasks) drive multi-turn shell interactions f
     --from-literal=GEMINI_API_KEY=<your-api-key>
   ```
 
-  The controller Deployment reads `GEMINI_API_KEY` from this Secret as an optional reference (`secretKeyRef`) and starts normally when the Secret is absent. If an agent task requests a real model while no key is configured, the controller fails the task immediately with `controller has no model credential` without launching a sandbox or calling external APIs.
-- **Running one Terminal-Bench task in agent mode**: Create a `Run` referencing a task whose `.evals/list` manifest entry declares an `agent` block (such as `terminal-bench/regex-log`) and naming a Gemini model:
+  The controller Deployment reads `GEMINI_API_KEY` from this Secret as an optional reference (`secretKeyRef`) and starts normally when the Secret is absent. If an agent eval requests a real model while no key is configured, the controller fails the eval immediately with `controller has no model credential` without launching a sandbox or calling external APIs.
+- **Running one Terminal-Bench eval in agent mode**: Create a `Run` referencing an eval whose `.evals/list` manifest entry declares an `agent` block (such as `terminal-bench/regex-log`) and naming a Gemini model:
 
   ```bash
   kubectl apply -f - <<EOF
@@ -647,7 +647,7 @@ Agent tasks (such as Terminal-Bench tasks) drive multi-turn shell interactions f
       url: https://github.com/gke-labs/eval-runner.git
       commit: $(git rev-parse HEAD)
     model: google/gemini-3.5-flash-lite
-    tasks:
+    evals:
       - terminal-bench/regex-log
   EOF
   ```
@@ -659,7 +659,7 @@ Agent tasks (such as Terminal-Bench tasks) drive multi-turn shell interactions f
   kubectl get run terminal-bench-agent-run -n eval-runner -o yaml
   ```
 
-  To confirm the model was called, verify that the task's token counts are non-zero (`status.tasks[].tokens.total > 0`). Estimated costs from model usage are recorded on `status.tasks[].costUSD` and rolled up into `status.costUSD`.
+  To confirm the model was called, verify that the eval's token counts are non-zero (`status.evals[].tokens.total > 0`). Estimated costs from model usage are recorded on `status.evals[].costUSD` and rolled up into `status.costUSD`.
 
 #### Provider Dependencies and Custom Images
 
@@ -677,9 +677,9 @@ The `service-portal-controller` Deployment and `portal-node-agent` DaemonSet run
 - `service-portal-controller`: Central gRPC controller that receives egress policies from the sandbox controller and pushes them to node agents.
 - `portal-node-agent`: Per-node agent connecting to containerd (`/var/run/nri/nri.sock`) that redirects intercepted traffic to a local proxy, dynamically mints TLS certificates, and swaps authentic credentials based on bound egress policies.
 
-`dev/tasks/deploy-to-kube` installs the service portal components in the `service-portal-system` namespace, generates throwaway TLS and CA Secrets, copies the CA to the `eval-runner` namespace, and configures the eval-runner controller via `eval-runner-config` (`servicePortalControllerAddress`, `servicePortalControllerCAFile`, `servicePortalTokenFile`). Workload task sandboxes carry the `service-portal.gke.io/intercept` label and have their egress policies bound by the controller before running tasks. When service portal interception is enabled, the controller also reconciles a companion `eval-runner-sandbox-service-portal-egress` `NetworkPolicy` in the sandbox namespace permitting post-DNAT egress on the local node proxy ports (`UDP/TCP 1053`, `TCP 8080`, `TCP 8443`) for pods labeled `service-portal.gke.io/intercept: "true"` (and removes it when service portal is disabled).
+`dev/tasks/deploy-to-kube` installs the service portal components in the `service-portal-system` namespace, generates throwaway TLS and CA Secrets, copies the CA to the `eval-runner` namespace, and configures the eval-runner controller via `eval-runner-config` (`servicePortalControllerAddress`, `servicePortalControllerCAFile`, `servicePortalTokenFile`). Workload eval sandboxes carry the `service-portal.gke.io/intercept` label and have their egress policies bound by the controller before running evals. When service portal interception is enabled, the controller also reconciles a companion `eval-runner-sandbox-service-portal-egress` `NetworkPolicy` in the sandbox namespace permitting post-DNAT egress on the local node proxy ports (`UDP/TCP 1053`, `TCP 8080`, `TCP 8443`) for pods labeled `service-portal.gke.io/intercept: "true"` (and removes it when service portal is disabled).
 
-To deploy without the service portal, pass `--skip-service-portal` to `dev/tasks/deploy-to-kube`. When deployed without the service portal, the controller logs `Service Portal disabled (no controller address configured)` and task sandboxes run without service portal interception.
+To deploy without the service portal, pass `--skip-service-portal` to `dev/tasks/deploy-to-kube`. When deployed without the service portal, the controller logs `Service Portal disabled (no controller address configured)` and eval sandboxes run without service portal interception.
 
 #### Node Prerequisite
 
@@ -687,7 +687,7 @@ The node agent requires containerd with NRI enabled (configured via `containerdC
 
 #### In-Cluster OCI Registry and Caching Service Portals
 
-`k8s/registry-service-portal.yaml` installs the `eval-runner-service-portal` `PriorityClass`. When `registryServicePortalEnabled=true` is set in `eval-runner-config`, `eval-runner-controller` lazily reconciles an isolated OCI registry instance (`registry-<repo-slug>-<hash>` PVC, Deployment, and Service in `eval-runner-service-portals`) on first use for each repository that runs a prebuild or `kind-cluster` task/`taskSet`, and waits for the Deployment to become ready before launching dependent sandboxes. Single-repo deployments require no additional manifests beyond enabling `registryServicePortalEnabled=true`:
+`k8s/registry-service-portal.yaml` installs the `eval-runner-service-portal` `PriorityClass`. When `registryServicePortalEnabled=true` is set in `eval-runner-config`, `eval-runner-controller` lazily reconciles an isolated OCI registry instance (`registry-<repo-slug>-<hash>` PVC, Deployment, and Service in `eval-runner-service-portals`) on first use for each repository that runs a prebuild or `kind-cluster` eval/`evalSet`, and waits for the Deployment to become ready before launching dependent sandboxes. Single-repo deployments require no additional manifests beyond enabling `registryServicePortalEnabled=true`:
 
 - **Hard repository isolation**: Each repository receives its own PVC-backed `registry:2` pod and port-`5000` Service. A sandbox's `EVAL_IMAGE_REGISTRY`, `EVAL_BUILDKIT_CACHE_REPO`, and Service Portal `EgressPolicy` only allow egress to its own repository's registry Service (fork PRs target the upstream repository's Service). Sandboxes for repository A cannot read or write repository B's prebuilt images or BuildKit cache.
 - **Durable storage & eviction protection**: Each repository's `/var/lib/registry` is backed by a `50Gi` `ReadWriteOnce` `PersistentVolumeClaim` with `strategy.type: Recreate`, explicit compute/memory requests and limits, `priorityClassName: eval-runner-service-portal` (`value: 1000000`), `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, and required `nodeAffinity` excluding `eval-runner.gke-labs.dev/kind=true` so it never schedules onto DinD `kind-cluster` worker nodes.
@@ -702,7 +702,7 @@ The node agent requires containerd with NRI enabled (configured via `containerdC
 
 ## Results in GCS
 
-By default, the controller runs with an in-memory no-op artifact sink. When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-task aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<task-id>/`.
+By default, the controller runs with an in-memory no-op artifact sink. When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-eval aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<eval-id>/`.
 
 Writes happen exclusively from the controller pod using Application Default Credentials (ADC). Sandboxes never hold bucket credentials or cloud service account tokens (zero-trust architecture).
 
@@ -795,7 +795,7 @@ Use `./dev/tasks/configure` to update `eval-runner/eval-runner-config` without r
 ./dev/tasks/configure --set defaultModel=google/gemini-2.5-flash
 
 # Update multiple hot-reloaded settings (no restart needed)
-./dev/tasks/configure --set maxParallelTasks=8 --set uiBaseURL=https://evals.example.com
+./dev/tasks/configure --set maxParallelEvals=8 --set uiBaseURL=https://evals.example.com
 
 # Remove a key or preview changes without mutating the cluster
 ./dev/tasks/configure --unset defaultModel --dry-run
@@ -841,7 +841,7 @@ Supported ConfigMap keys include:
 - `commandUsers`: Comma-separated allow-list of specific GitHub usernames permitted to execute comment commands (e.g. `/eval more <n>`) without checking the GitHub collaborator permission API (exact case-insensitive match; wildcards are not supported).
 - `defaultBatchSize`: Default batch size for paired adaptive sampling in webhook-created Comparisons and initial sample window on seed Runs (default `8`).
 - `defaultLimit`: Deprecated: previously set sample limit for webhook-created Runs; seed Runs now evaluate paired sample windows (`defaultBatchSize`).
-- `defaultMaxSamplesPerTask`: Maximum total samples evaluated per task across all batches in webhook-created Comparisons (default `64`).
+- `defaultMaxSamplesPerEval`: Maximum total samples evaluated per eval across all batches in webhook-created Comparisons (default `64`).
 - `defaultModel`: Default model identifier for webhook-created Runs (e.g. `mockllm/model`).
 - `discoveryDeadline`: Overall deadline for discovery to complete (default `10m`).
 - `executionDeadline`: Overall deadline for sample execution to complete (default `30m`).
@@ -851,16 +851,16 @@ Supported ConfigMap keys include:
 - `githubWebhookSecret`: Name of Secret in controller namespace containing GitHub webhook secret (default `github-webhook`).
 - `headTopUpInterval`: Interval for periodic head top-up loop evaluating current branch heads (default `0` = disabled; e.g. `6h`).
 - `headTargetCIHalfWidth`: Target 95% confidence interval half-width for branch head scores (default `0.05`). When the pooled CI half-width reaches or falls below this target, top-ups stop for that commit.
-- `headMaxSamplesPerTask`: Maximum total samples evaluated per task across all top-up runs at a branch head commit (defaults to `defaultMaxSamplesPerTask`, typically `64`).
+- `headMaxSamplesPerEval`: Maximum total samples evaluated per eval across all top-up runs at a branch head commit (defaults to `defaultMaxSamplesPerEval`, typically `64`).
 - `inconclusivePolicy`: Check-run conclusion policy for INCONCLUSIVE comparisons (`neutral` or `failure`, default `neutral`). When set to `failure`, an INCONCLUSIVE comparison marks the `eval-runner / evals` check run conclusion as `failure` to block PR merging.
-- `maxParallelKindSandboxes`: Optional maximum concurrent `kind-cluster` sandboxes across task sets, standalone tasks, and concurrent Runs (defaults to `maxParallelTasks` when unset).
-- `maxParallelTasks`: Maximum concurrent task sandboxes (default `4`).
-- `pollProgressInterval`: Interval between task progress polling attempts and per-task write floor (default `10s`, minimum `1s`).
-- `modelSecret`: Deprecated and ignored. Model credentials are never injected into task sandboxes. Tolerated for backwards compatibility so existing ConfigMaps do not prevent startup.
+- `maxParallelKindSandboxes`: Optional maximum concurrent `kind-cluster` sandboxes across eval sets, standalone evals, and concurrent Runs (defaults to `maxParallelEvals` when unset).
+- `maxParallelEvals`: Maximum concurrent eval sandboxes (default `4`).
+- `pollProgressInterval`: Interval between eval progress polling attempts and per-eval write floor (default `10s`, minimum `1s`).
+- `modelSecret`: Deprecated and ignored. Model credentials are never injected into eval sandboxes. Tolerated for backwards compatibility so existing ConfigMaps do not prevent startup.
 - `repositories`: YAML list of tracked repositories (`{name, branches, cloneURL, pullRequests}`). Optional `pullRequests` defaults to `true`; set `pullRequests: false` to disable automatic PR Runs/Comparisons and skip PR polling/syncing while keeping tracked branch baselines and head top-ups enabled.
 - `sandboxdImage`: Container image used for sandboxd init container (defaults to pinned SandboxdImage if unset).
-- `servicePortalModelBaseURL`: Optional custom model API base URL (`http://` or `https://`) for sample-runner tasks routed through the service portal. When set, the controller passes `--model-base-url` to `inspect eval` for non-mock models and binds the service portal `replace_headers` rule to that endpoint's scheme, hostname, and port.
-- `taskGracePeriod`: Grace period before failing a Running task whose sandbox is missing (default `30s`).
+- `servicePortalModelBaseURL`: Optional custom model API base URL (`http://` or `https://`) for sample-runner evals routed through the service portal. When set, the controller passes `--model-base-url` to `inspect eval` for non-mock models and binds the service portal `replace_headers` rule to that endpoint's scheme, hostname, and port.
+- `evalGracePeriod`: Grace period before failing a Running eval whose sandbox is missing (default `30s`).
 - `uiBaseURL`: Base URL for the eval-runner UI (e.g. `https://eval-runner.example.com`) to generate absolute links in PR comments.
 - `webhookRepositories`: Comma-separated list of allowed repositories (`owner/name`). If unset or empty, all incoming repositories are rejected (fail-closed). Use `*` to explicitly allow all repositories.
 
@@ -870,7 +870,7 @@ Precedence is: explicit CLI flag > ConfigMap key > built-in default. If the Conf
 
 Both the controller and UI watch `eval-runner-config` and dynamically apply configuration changes at runtime without requiring a deployment restart:
 - **Artifact Sink**: When `artifactBucket`, `artifactDir`, `artifactMaxUploadBytes`, or `gcpWorkloadIdentityProvider` is modified (e.g. setting `artifactBucket` after initial cluster deploy), the controller and UI construct the new artifact sink and safely retire the previous one. In-flight uploads and reads are permitted to complete before the old sink is closed. *(Note: Swapping away from the default in-memory sink discards previously stored in-memory artifacts, so Runs or Comparisons in flight at that moment may encounter unreadable artifacts.)*
-- **Reloadable Settings**: Changes to deadlines (`discoveryDeadline`, `executionDeadline`), concurrency limits (`maxParallelTasks`, `maxParallelKindSandboxes`), progress polling intervals (`pollProgressInterval`), sandbox task grace periods (`taskGracePeriod`), sandbox images (`sandboxdImage`), token pricing (`modelPrices`), command authorizers (`commandUsers`), GitHub credentials (`githubTokenSecret`, `githubAppSecret`), PR reporting (`uiBaseURL`, `inconclusivePolicy`), head top-up loop (`headTopUpInterval`, `headTargetCIHalfWidth`, `headMaxSamplesPerTask`), completed comparison retention expiry, and task affinity (`affinityMode`) take effect immediately for subsequent evaluations.
+- **Reloadable Settings**: Changes to deadlines (`discoveryDeadline`, `executionDeadline`), concurrency limits (`maxParallelEvals`, `maxParallelKindSandboxes`), progress polling intervals (`pollProgressInterval`), sandbox eval grace periods (`evalGracePeriod`), sandbox images (`sandboxdImage`), token pricing (`modelPrices`), command authorizers (`commandUsers`), GitHub credentials (`githubTokenSecret`, `githubAppSecret`), PR reporting (`uiBaseURL`, `inconclusivePolicy`), head top-up loop (`headTopUpInterval`, `headTargetCIHalfWidth`, `headMaxSamplesPerEval`), completed comparison retention expiry, and eval affinity (`affinityMode`) take effect immediately for subsequent evaluations.
 - **Observability**: When settings reload, the controller logs a single `"effective cluster settings"` line reflecting all active values, and the UI increments its internal `config_generation` value and updates the artifact sink status in page footers (`artifacts: gs://bucket`).
 
 #### Restart-Only Settings
@@ -879,7 +879,7 @@ Settings that bind to host interfaces, define process identity, or configure web
 - **Listen and Probe Addresses**: Controller and UI bind addresses (e.g. `--health-probe-bind-address`, `--listen-addr`).
 - **Namespaces**: Target Kubernetes namespaces (e.g. `--namespace`, `--sandbox-namespace`).
 - **Service Portal Settings**: `servicePortalControllerAddress`, `servicePortalControllerCAFile`, and `servicePortalTokenFile` configure the gRPC client connection at controller startup and require restarting `eval-runner-controller` if modified.
-- **Webhook Settings**: Keys consumed by `eval-runner-webhook` (`githubWebhookSecret`, `webhookRepositories`, `repositories`, `allowedCloneHosts`, `defaultBatchSize`, `defaultMaxSamplesPerTask`, `defaultModel`) are read once at webhook startup and remain restart-only.
+- **Webhook Settings**: Keys consumed by `eval-runner-webhook` (`githubWebhookSecret`, `webhookRepositories`, `repositories`, `allowedCloneHosts`, `defaultBatchSize`, `defaultMaxSamplesPerEval`, `defaultModel`) are read once at webhook startup and remain restart-only.
 
 ### Empty-Value Semantics and Feature Disabling
 
@@ -1008,8 +1008,8 @@ The comment is updated in-place on each reconcile using a hidden HTML marker (`<
 ### Check Run State Mapping
 
 The controller creates and updates a check run named `eval-runner / evals` on `headSHA`:
-- **Title**: `<VERDICT>: N improved, M unchanged, K regressed, J inconclusive` built from `status.tasks[].label` (omitting zero buckets). For running comparisons, `running · N of M samples` or `running`.
-- **Summary**: The existing body plus, for inconclusive tasks, the suggested extra sample hint text (e.g. `- comment `/eval more <n>` to run N more samples`).
+- **Title**: `<VERDICT>: N improved, M unchanged, K regressed, J inconclusive` built from `status.evals[].label` (omitting zero buckets). For running comparisons, `running · N of M samples` or `running`.
+- **Summary**: The existing body plus, for inconclusive evals, the suggested extra sample hint text (e.g. `- comment `/eval more <n>` to run N more samples`).
 - **State and conclusion mapping**:
   - `RUNNING`: status `in_progress`, conclusion `""`
   - `IMPROVED`: status `completed`, conclusion `success`
@@ -1020,8 +1020,8 @@ The controller creates and updates a check run named `eval-runner / evals` on `h
 ### Browsing and Inspecting Results
 
 Artifacts follow a deterministic layout:
-- Raw Inspect log: `gs://<bucket>/runs/<commit>/<task-id>/<log-filename>.json`
-- Task summary: `gs://<bucket>/runs/<commit>/<task-id>/summary.json`
+- Raw Inspect log: `gs://<bucket>/runs/<commit>/<eval-id>/<log-filename>.json`
+- Eval summary: `gs://<bucket>/runs/<commit>/<eval-id>/summary.json`
 
 List all artifacts for a specific commit:
 
@@ -1029,16 +1029,16 @@ List all artifacts for a specific commit:
 gcloud storage ls --recursive gs://<bucket>/runs/<commit>/
 ```
 
-View the JSON summary for a specific task:
+View the JSON summary for a specific eval:
 
 ```bash
-gcloud storage cat gs://<bucket>/runs/<commit>/<task-id>/summary.json
+gcloud storage cat gs://<bucket>/runs/<commit>/<eval-id>/summary.json
 ```
 
 The `summary.json` contains:
 ```json
 {
-  "taskId": "docs/readme_comprehension",
+  "evalId": "docs/readme_comprehension",
   "model": "google/gemini-3.5-flash-lite",
   "commit": "abcdef123456",
   "samples": 10,
@@ -1051,19 +1051,19 @@ The `summary.json` contains:
 
 Upload sizes are bounded to 10 MiB; if an artifact exceeds this limit, it is refused and nothing is written to storage.
 
-Task artifacts in GCS are stored compressed with gzip content encoding (`Content-Encoding: gzip`). While web browsers and `gcloud storage cp` transparently decompress them on download, `gcloud storage cat` does not decompress and outputs raw compressed bytes. To read a stored artifact by hand:
+Eval artifacts in GCS are stored compressed with gzip content encoding (`Content-Encoding: gzip`). While web browsers and `gcloud storage cp` transparently decompress them on download, `gcloud storage cat` does not decompress and outputs raw compressed bytes. To read a stored artifact by hand:
 
 ```bash
 # Stream and decompress to stdout:
-gcloud storage cat gs://<bucket>/runs/<commit>/<task-id>/<log-filename>.json | gunzip
+gcloud storage cat gs://<bucket>/runs/<commit>/<eval-id>/<log-filename>.json | gunzip
 
 # Or copy locally (gcloud storage cp decompresses transparently):
-gcloud storage cp gs://<bucket>/runs/<commit>/<task-id>/<log-filename>.json ./<log-filename>.json
+gcloud storage cp gs://<bucket>/runs/<commit>/<eval-id>/<log-filename>.json ./<log-filename>.json
 ```
 
 `summary.json`, the manifest and comparison objects are stored uncompressed, and the recorded `sha256` is of the uncompressed content, so it is checked after decompression.
 
-On the `Run` custom resource, `status.artifacts` records the run-level prefix (e.g. `gs://<bucket>/runs/<commit>/`), and `status.tasks[].logPath` points directly to the `gs://` URI of each task's log.
+On the `Run` custom resource, `status.artifacts` records the run-level prefix (e.g. `gs://<bucket>/runs/<commit>/`), and `status.evals[].logPath` points directly to the `gs://` URI of each eval's log.
 
 ## GitHub Webhook Automation
 
@@ -1118,7 +1118,7 @@ When an event arrives:
    - **Comparison**:
      - Single repository allow-list: `pr-<number>`
      - Multiple repositories or wildcard (`*`): `pr-<repoHash>-<number>`
-     - Links candidate and baseline runs with `spec.pullRequest` and `spec.sampling {batchSize: defaultBatchSize, maxSamplesPerTask: defaultMaxSamplesPerTask}` configured.
+     - Links candidate and baseline runs with `spec.pullRequest` and `spec.sampling {batchSize: defaultBatchSize, maxSamplesPerEval: defaultMaxSamplesPerEval}` configured.
    - **Lookups & Backwards Compatibility**: Comparison lookups for synchronization, `/eval more` comment commands, and PR cleanup resolve primarily by labels (`evalrunner.gke-labs.dev/pr` and `evalrunner.gke-labs.dev/repo`), falling back to direct name checks (`pr-<number>` and `pr-<repoHash>-<number>`). Already-created objects from previous deployments continue to resolve and update in-place without collision or duplication.
    - **Redelivery & Synchronize**: Redelivery of the same event is idempotent and makes no duplicate objects. A `synchronize` event creates the new candidate Run `pr-<number>-<newHead7>` (or `pr-<repoHash>-<number>-<newHead7>`), keeps previous candidate Runs in place (they are not deleted, preserving execution history), and updates `spec.candidate.run` and `spec.pullRequest.headSHA` on the existing Comparison.
 2. **On `pull_request` (`closed`)**:
@@ -1130,7 +1130,7 @@ When an event arrives:
 3. **On `push` to the default branch**:
    - **Warm Baseline Run**: `base-<sha7>` (single repository allow-list) or `base-<repoHash>-<sha7>` (multiple repositories or wildcard `*`) is created with initial `sampleRange {1, defaultBatchSize}` so the baseline run is pre-warmed before PRs arrive.
    - **Branch Label & Commit Time Annotation**: The run is labeled with `evalrunner.gke-labs.dev/branch=<defaultBranch>` and annotated with `evalrunner.gke-labs.dev/commit-time=<RFC3339>`. If configured in ConfigMap key `defaultCohort`, `spec.cohort` is set on the Run.
-   - **Main-Branch Series Page**: Powers `/series` and `/series/{repohash}/{branch}?task=<id>&n=50` displaying commit-by-commit success rates via static SVG with confidence interval bands and commit metadata table. Commits are ordered chronologically by commit-time, falling back to `creationTimestamp` with a visible "ordered by creation time" note. Pre-existing Runs lacking the branch label are excluded.
+   - **Main-Branch Series Page**: Powers `/series` and `/series/{repohash}/{branch}?eval=<id>&n=50` displaying commit-by-commit success rates via static SVG with confidence interval bands and commit metadata table. Commits are ordered chronologically by commit-time, falling back to `creationTimestamp` with a visible "ordered by creation time" note. Pre-existing Runs lacking the branch label are excluded.
 4. **On `issue_comment` (`created`)**:
    - **More Samples Command**: Comments of the form `/eval more <n>` on a pull request trigger evaluation of additional samples.
    - **Credential-Free Webhook**: After verifying HMAC and the repository allow-list, the webhook appends `{commentId, login, requested, receivedAt}` to a bounded `status.pendingCommands` on the Comparison (idempotent per comment ID against pending and handled commands). The webhook holds no GitHub tokens and makes no outbound GitHub calls.

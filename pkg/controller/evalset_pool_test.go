@@ -238,14 +238,14 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 		ArtifactSink:     sink,
 		Now:              func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks:     1,
+			MaxParallelEvals:     1,
 			PollProgressInterval: 2 * time.Second,
 		},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
 
-	// Turn 1: initializes tasks and boots exactly 1 warm sandbox (maxParallelTasks=1).
+	// Turn 1: initializes tasks and boots exactly 1 warm sandbox (maxParallelEvals=1).
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 1 reconcile: %v", err)
 	}
@@ -387,7 +387,7 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 		MaxEvalSetSetupFailures: 2,
 		Now:                     func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks:     1,
+			MaxParallelEvals:     1,
 			PollProgressInterval: 2 * time.Second,
 		},
 	}
@@ -501,7 +501,7 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 		ArtifactSink:            artifacts.NewInMemorySink(),
 		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
-		Config:                  ClusterConfig{MaxParallelTasks: 1},
+		Config:                  ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -647,7 +647,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 		ClientFactory:    factory,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1},
+		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -778,7 +778,7 @@ func TestTaskSetPool_DrainEarlyWhileStandaloneRunningAndParallelPoolScaling(t *t
 		SandboxClient:    podClient,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 3},
+		Config:           ClusterConfig{MaxParallelEvals: 3},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -885,7 +885,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1},
+			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -966,7 +966,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1},
+			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1105,7 +1105,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 		ArtifactSink:        artifacts.NewInMemorySink(),
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks: 1,
+			MaxParallelEvals: 1,
 			ServicePortal: ServicePortalOptions{
 				AllowedHosts:                 []string{"api.openai.com"},
 				ServicePortalsNamespace:      "service-portals",
@@ -1283,7 +1283,7 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 		SandboxClient:    podClient,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1},
+		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1420,7 +1420,7 @@ func TestTaskSetPool_BusyPodDeathRetriesTaskOnFreshSandbox(t *testing.T) {
 		ClientFactory:    factory,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1},
+		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1509,7 +1509,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 		},
 	}
 
-	t.Run("caps warm pool at maxParallelTasks and reuses both sandboxes", func(t *testing.T) {
+	t.Run("caps warm pool at maxParallelEvals and reuses both sandboxes", func(t *testing.T) {
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-parallel-2", Namespace: "eval-runner", UID: "uid-parallel-2"},
 			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
@@ -1557,7 +1557,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 			ClientFactory:    factory,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 2},
+			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1568,7 +1568,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 		}
 		sandboxes := listTaskSetSandboxes(t, kubeClient)
 		if len(sandboxes) != 2 {
-			t.Fatalf("expected 2 warm sandboxes for maxParallelTasks=2, got %d", len(sandboxes))
+			t.Fatalf("expected 2 warm sandboxes for maxParallelEvals=2, got %d", len(sandboxes))
 		}
 		for i, sandbox := range sandboxes {
 			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, fmt.Sprintf("pod-par-%d", i), "node-1", fmt.Sprintf("10.0.8.%d", i+1))
@@ -1626,7 +1626,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 4},
+			Config:           ClusterConfig{MaxParallelEvals: 4},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1636,7 +1636,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 		}
 		sandboxes := listTaskSetSandboxes(t, kubeClient)
 		if len(sandboxes) != 1 {
-			t.Fatalf("expected 1 warm sandbox for 1 selected task with maxParallelTasks=4, got %d", len(sandboxes))
+			t.Fatalf("expected 1 warm sandbox for 1 selected task with maxParallelEvals=4, got %d", len(sandboxes))
 		}
 	})
 }
@@ -1733,7 +1733,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 		ClientFactory:    factory,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1},
+		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1880,7 +1880,7 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		SandboxClient:    podClient,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+		Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -2073,7 +2073,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -2101,7 +2101,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -2264,7 +2264,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			ArtifactSink:        artifacts.NewInMemorySink(),
 			Now:                 func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks:     1,
+				MaxParallelEvals:     1,
 				PollProgressInterval: 2 * time.Second,
 			},
 		}
@@ -2387,7 +2387,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -2419,7 +2419,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -2559,7 +2559,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		firstReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -2589,7 +2589,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxClient:    podClient,
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1, PollProgressInterval: 2 * time.Second},
+			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
 		restartedReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -2728,7 +2728,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 2},
+			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -2827,7 +2827,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 2},
+			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -2872,7 +2872,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 	})
 }
 
-func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
+func TestTaskSetPool_UntrackedSandboxRespectsEvalGracePeriod(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
@@ -2928,7 +2928,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 		CAConfigMap:        "sandbox-ca",
 	})
 
-	// Untracked RoleTaskSet sandbox created 10 seconds ago (within the 30s taskGracePeriod).
+	// Untracked RoleTaskSet sandbox created 10 seconds ago (within the 30s evalGracePeriod).
 	untrackedSandbox := discovery.BuildEvalSetSandbox(run, "grace-set", "7", discovery.EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		ControllerInstance: "controller-instance-1",
@@ -2961,7 +2961,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 		SandboxClient:    &sandboxclient.FakeClient{},
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1, TaskGracePeriod: 30 * time.Second},
+		Config:           ClusterConfig{MaxParallelEvals: 1, EvalGracePeriod: 30 * time.Second},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -3297,7 +3297,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks:     5,
+				MaxParallelEvals:     5,
 				PollProgressInterval: 2 * time.Second,
 			},
 		}
@@ -3538,7 +3538,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks:     4,
+				MaxParallelEvals:     4,
 				PollProgressInterval: 2 * time.Second,
 			},
 		}
@@ -3741,7 +3741,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks:     4,
+				MaxParallelEvals:     4,
 				PollProgressInterval: 2 * time.Second,
 			},
 		}
@@ -3991,7 +3991,7 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 		SandboxClient:    &sandboxclient.FakeClient{},
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 8, MaxParallelKindSandboxes: 3},
+		Config:           ClusterConfig{MaxParallelEvals: 8, MaxParallelKindSandboxes: 3},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, &v1alpha1.Manifest{
 		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-set", Image: "kube-agents:v1", Resources: kindResources}},
@@ -4060,7 +4060,7 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 	run1 := newPendingTestRun("run-tofu-1", "eval-runner", "tofu-task-1", "tofu-task-2")
 	run2 := newPendingTestRun("run-tofu-2", "eval-runner", "tofu-task-1")
 	config := DefaultClusterConfig()
-	config.MaxParallelTasks = 4
+	config.MaxParallelEvals = 4
 	config.GCPProjectPool = []string{"eval-tofu-proj-1"}
 	config.ServicePortal.AllowedHosts = []string{"github.com"}
 
@@ -4209,7 +4209,7 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 	run1 := newPendingTestRun("run-gke-set-1", "eval-runner", "gke-set-task-1", "gke-set-task-2")
 	run2 := newPendingTestRun("run-gke-set-2", "eval-runner", "gke-set-task-1")
 	config := DefaultClusterConfig()
-	config.MaxParallelTasks = 4
+	config.MaxParallelEvals = 4
 	config.GKEClusterPool = []string{clusterResourceName}
 	config.ServicePortal.AllowedHosts = []string{"github.com"}
 
@@ -4386,7 +4386,7 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		ArtifactSink:            artifacts.NewInMemorySink(),
 		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
-		Config:                  ClusterConfig{MaxParallelTasks: 1},
+		Config:                  ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -4543,7 +4543,7 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		ClientFactory:    factory,
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		Now:              func() time.Time { return now },
-		Config:           ClusterConfig{MaxParallelTasks: 1},
+		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -4727,7 +4727,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 		run := newPendingTestRun("run-multi-pool", "eval-runner", "noop-1", "noop-2", "noop-3", "noop-4", "tofu-1", "tofu-2", "tofu-3", "tofu-4")
 		config := DefaultClusterConfig()
-		config.MaxParallelTasks = 8
+		config.MaxParallelEvals = 8
 		config.GCPProjectPool = []string{"eval-pool-proj-1", "eval-pool-proj-2"}
 		config.ServicePortal.AllowedHosts = []string{"github.com"}
 
@@ -4786,7 +4786,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 		run := newPendingTestRun("run-tail-guard", "eval-runner", "noop-1", "noop-2", "tofu-1", "tofu-2", "tofu-3")
 		config := DefaultClusterConfig()
-		config.MaxParallelTasks = 8
+		config.MaxParallelEvals = 8
 		config.GCPProjectPool = []string{"eval-tail-proj-1", "eval-tail-proj-2", "eval-tail-proj-3", "eval-tail-proj-4"}
 		config.ServicePortal.AllowedHosts = []string{"github.com"}
 
@@ -4902,7 +4902,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		}
 	})
 
-	t.Run("bounded maxParallelTasks gives each ready taskSet one slot before scaling within one", func(t *testing.T) {
+	t.Run("bounded maxParallelEvals gives each ready taskSet one slot before scaling within one", func(t *testing.T) {
 		scheme := setupScheme(t)
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 		plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
@@ -4932,7 +4932,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 2},
+			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -5060,7 +5060,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		ArtifactSink:     artifacts.NewInMemorySink(),
 		SandboxClient:    podClient,
 		Now:              getNow,
-		Config:           ClusterConfig{MaxParallelTasks: 2, PollProgressInterval: 2 * time.Second},
+		Config:           ClusterConfig{MaxParallelEvals: 2, PollProgressInterval: 2 * time.Second},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -5324,7 +5324,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 			SandboxClient:    &sandboxclient.FakeClient{},
 			ArtifactSink:     artifacts.NewInMemorySink(),
 			Now:              func() time.Time { return now },
-			Config:           ClusterConfig{MaxParallelTasks: 1},
+			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}
 
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}

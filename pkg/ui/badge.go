@@ -367,14 +367,14 @@ func (s *Server) resolveRepoBadgeData(ctx context.Context, r *http.Request, ref 
 		if len(evalCommits) > 0 {
 			newestCommit := evalCommits[len(evalCommits)-1]
 			newestObs := obs.ByCommit[evalID][newestCommit.SHA]
-			var newestTasks []stats.EvalCounts
+			var newestEvals []stats.EvalCounts
 			for _, o := range newestObs {
-				newestTasks = append(newestTasks, stats.EvalCounts{
+				newestEvals = append(newestEvals, stats.EvalCounts{
 					Successes: o.Successes,
 					Samples:   o.Samples,
 				})
 			}
-			est = stats.PooledWilson(newestTasks, 0.95)
+			est = stats.PooledWilson(newestEvals, 0.95)
 			commitSHA = newestCommit.SHA
 			hasData = true
 		}

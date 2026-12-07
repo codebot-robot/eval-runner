@@ -191,7 +191,7 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 			ServicePortalClient: portalClient,
 			Now:                 func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks: 4,
+				MaxParallelEvals: 4,
 				ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 			},
 		}
@@ -336,7 +336,7 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 			ServicePortalClient: portalClient,
 			Now:                 func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks: 2,
+				MaxParallelEvals: 2,
 				ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 			},
 		}
@@ -504,7 +504,7 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 			ServicePortalClient: portalClient,
 			Now:                 func() time.Time { return now },
 			Config: ClusterConfig{
-				MaxParallelTasks: 2,
+				MaxParallelEvals: 2,
 				ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 			},
 		}
@@ -683,7 +683,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 		ServicePortalClient: portalClient,
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks: 2,
+			MaxParallelEvals: 2,
 			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 		},
 	}
@@ -813,7 +813,7 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 		ServicePortalClient: portalClient,
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks: 2,
+			MaxParallelEvals: 2,
 			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 		},
 	}
@@ -943,7 +943,7 @@ func TestServicePortal_ParallelChildAdvancement_Prebuilds(t *testing.T) {
 		ServicePortalClient: portalClient,
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks: 2,
+			MaxParallelEvals: 2,
 			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 		},
 	}
@@ -1090,7 +1090,7 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 		ServicePortalClient: portalClient,
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
-			MaxParallelTasks: 1,
+			MaxParallelEvals: 1,
 			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
 		},
 	}

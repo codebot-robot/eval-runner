@@ -310,7 +310,7 @@ func TestCheckRunStateForBranchHead_RichOutput(t *testing.T) {
 	if !strings.Contains(state.Text, "| eval | samples | successes | rate (95% CI) | tokens | cost |") {
 		t.Errorf("expected table header with all columns in state.Text, got:\n%s", state.Text)
 	}
-	if !strings.Contains(state.Text, "[task-1](https://dotevals.com/github.com/gke-labs/eval-runner/runs/base-head1/tasks/task-1/samples)") {
+	if !strings.Contains(state.Text, "[task-1](https://dotevals.com/github.com/gke-labs/eval-runner/runs/base-head1/evals/task-1/samples)") {
 		t.Errorf("expected repo-scoped sample link in state.Text, got:\n%s", state.Text)
 	}
 	if !strings.Contains(state.Text, "500 (+R 100)") {

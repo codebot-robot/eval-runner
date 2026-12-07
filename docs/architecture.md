@@ -20,14 +20,14 @@ This document describes the architecture of `eval-runner` as implemented on `mai
 
 Where [docs/concept/functionality.md](concept/functionality.md) describes the target product concept and end-state, this document records what is actually built and deployed today:
 - Discovery of eval manifests in isolated, zero-privilege sandboxes via `.evals/list`
-- Sample execution in isolated task sandboxes running Inspect (`inspect eval --limit a-b`)
+- Sample execution in isolated eval sandboxes running Inspect (`inspect eval --limit a-b`)
 - The `Run` custom resource representing an immutable commit $\times$ sample window
 - The `Comparison` custom resource pairing candidate and baseline Runs
 - Adaptive paired batch evaluation driven by statistical stopping rules (bootstrap percentile CIs on paired deltas, Rubin's Bayesian Bootstrap for P(improvement), tie-splitting, candidate-failure cap)
 - GitHub PR integration (in-place comment updates and check runs via GitHub App or PAT auth)
 - Automated webhook integration (`eval-runner-webhook`) handling `pull_request`, `push`, and `issue_comment` (`/eval more <n>`) events with baseline cache reuse and adaptive paired sampling
 - Web dashboard UI (`eval-runner-ui`) serving Runs and Comparisons
-- Read-only trajectory viewer UI (§6) serving per-task sample lists and sample transcripts from the artifact sink
+- Read-only trajectory viewer UI (§6) serving per-eval sample lists and sample transcripts from the artifact sink
 - Zero-trust artifact persistence (`ArtifactSink`: GCS, local directory, or in-memory) for manifests, Inspect logs, summaries, and comparison tables
 - Series and Cohorts UI (§9.2) tracking mean scores over commits with unpaired differences and pooled Wilson multi-cohort series
 
@@ -54,7 +54,7 @@ The system consists of the following components running inside a Kubernetes clus
 |  |  +------------------v------------------+  |    |  +-------------v--------------+  |  |
 |  |  | eval-runner Controller              +--+--->+--+ Sandbox Pods (mTLS)        |  |  |
 |  |  | (cmd/eval-runner)                   |  |gRPC|  | - Discovery (.evals/list)  |  |  |
-|  |  +--------+------------------+---------+  |9090|  | - Task (inspect eval)      |  |  |
+|  |  +--------+------------------+---------+  |9090|  | - Eval (inspect eval)      |  |  |
 |  |           |                  |            |REST|  | - sandboxd runtime daemon  |  |  |
 |  |  +--------v-------+  +-------v---------+  |8080|  | - automountToken: false    |  |  |
 |  |  | Webhook Service|  | Web UI          |  |    |  | - runAsUser: 1000          |  |  |
@@ -75,18 +75,18 @@ The system consists of the following components running inside a Kubernetes clus
 The controller is written in Go and built with [controller-runtime](https://github.com/kubernetes-sigs/controller-runtime) (v0.25.2). Its entrypoint is `cmd/eval-runner/main.go`.
 
 Key implementation details:
-- **Dual reconcilers**: Reconciles `Run` custom resources (discovery and task sample execution) and `Comparison` custom resources (paired statistical evaluation, adaptive batch extension, and GitHub reporting).
+- **Dual reconcilers**: Reconciles `Run` custom resources (discovery and eval sample execution) and `Comparison` custom resources (paired statistical evaluation, adaptive batch extension, and GitHub reporting).
 - **Prerequisite validation**: On startup, before launching manager loops, the controller checks the Kubernetes API discovery client for the `Sandbox` resource in group `agents.x-k8s.io/v1beta1`. If the CRD is absent, it logs an error and exits immediately (`os.Exit(1)`).
 - **Least-privilege caching**: The controller configures manager informers to cache only relevant objects in their specific namespaces:
   - `v1alpha1.Run` and `v1alpha1.Comparison` objects are cached solely in the controller namespace (`eval-runner`).
   - `sandboxv1beta1.Sandbox` and core `v1.Pod` objects are cached solely in the sandbox namespace (`eval-runner-sandbox`).
 - **Health probes**: Exposes HTTP health endpoints on port `:8081` (`/healthz` and `/readyz`).
-- **Pod execution**: Drives discovery and task execution through a typed client (`pkg/sandboxclient`) connecting directly to the sandbox pod IP over mutual TLS (mTLS): gRPC `ProcessService` on `:9090` and REST `FilesystemService` on `:8080`. Controller RBAC drops `pods/exec`.
+- **Pod execution**: Drives discovery and eval execution through a typed client (`pkg/sandboxclient`) connecting directly to the sandbox pod IP over mutual TLS (mTLS): gRPC `ProcessService` on `:9090` and REST `FilesystemService` on `:8080`. Controller RBAC drops `pods/exec`.
 - **Configurable limits**: Command-line flags `--max-stdout-bytes` (default: 1 MiB) and `--max-stderr-bytes` (default: 64 KiB) configure buffer caps for captured process streams; `--artifact-max-upload-bytes` (default: 10 MiB) configures the maximum upload size for artifacts (oversized files are refused).
 - **Leader election**: Enabled by default via `--leader-elect` using controller-runtime leader election on Lease `eval-runner-leader-election` in the controller namespace (`eval-runner`) with `LeaderElectionReleaseOnCancel: true`. Only one active controller instance reconciles Runs and Comparisons at any time. Lease timings are explicitly loosened (`LeaseDuration: 60s`, `RenewDeadline: 40s`, `RetryPeriod: 8s` vs controller-runtime defaults of 15s / 10s / 2s) because the controller is a single replica: fast failover buys nothing, and looser timings tolerate transient API-server stalls (such as regional control-plane upgrades on GKE Autopilot) without triggering process restarts and cold cache re-syncs. During clean rolling updates, the terminating replica voluntarily steps down and releases the lease on manager shutdown, making handover sub-second; in the event of an unclean termination, the newly scheduled replica acquires leadership after the lease duration expires (60s). Local development runs can disable leader election using `--leader-elect=false`.
 - **Startup API retry**: At startup prior to starting the controller-runtime manager, pre-manager API calls (the self-pod lookup used to derive sibling container images via ADR-015, and the cluster configuration ConfigMap load) retry transient API server errors using exponential backoff capped at about 2 minutes (`defaultStartupBackoff`: 8 steps starting at 1s with factor 2.0 and 10% jitter; `defaultStartupRetryTimeout`: 2m; `defaultStartupAttemptTimeout`: 10s per attempt). Failed attempts log at INFO level with the attempt number, tolerating brief API-server unavailability (such as during control-plane restarts) without crash-looping while preserving fast startup when the first attempt succeeds.
-- **Periodic Head Top-Up Loop**: Runs every `headTopUpInterval` (default `0` = disabled; e.g. `6h`; reloadable) to incrementally top up the baseline score of the current head commit on each tracked branch so head scores converge toward the true score (narrow confidence interval). Finds the newest branch-head commit from cluster state (`base-*` Runs) and creates an incremental Run (`base-<sha7>-<n>`, next sample window, label `evalrunner.gke-labs.dev/topup: "<n>"`) unless CI half-width is already `<= headTargetCIHalfWidth` (default `0.05`), samples per task `>= headMaxSamplesPerTask` (defaults to `defaultMaxSamplesPerTask`), USD budget would be exceeded, or a top-up run is currently in-flight. Failed Runs that scored samples count toward pooled observations and do not halt the loop; top-ups halt only when the last two Runs at head fail with zero scored samples.
-- **Per-cluster configuration (`eval-runner-config` ConfigMap)**: Deployment-specific settings (such as `artifactBucket`, `discoveryDeadline`, `executionDeadline`, `maxParallelTasks`, `sandboxdImage`, `uiBaseURL`, and GitHub secrets) are loaded from the `eval-runner-config` ConfigMap in the controller namespace (ADR-017, #70, #73, `pkg/configkeys`). Precedence order is explicit CLI flag > ConfigMap key > built-in default. Setting a key to the sentinel string `none` explicitly disables features or secrets without requiring flag modifications.
+- **Periodic Head Top-Up Loop**: Runs every `headTopUpInterval` (default `0` = disabled; e.g. `6h`; reloadable) to incrementally top up the baseline score of the current head commit on each tracked branch so head scores converge toward the true score (narrow confidence interval). Finds the newest branch-head commit from cluster state (`base-*` Runs) and creates an incremental Run (`base-<sha7>-<n>`, next sample window, label `evalrunner.gke-labs.dev/topup: "<n>"`) unless CI half-width is already `<= headTargetCIHalfWidth` (default `0.05`), samples per eval `>= headMaxSamplesPerEval` (defaults to `defaultMaxSamplesPerEval`), USD budget would be exceeded, or a top-up run is currently in-flight. Failed Runs that scored samples count toward pooled observations and do not halt the loop; top-ups halt only when the last two Runs at head fail with zero scored samples.
+- **Per-cluster configuration (`eval-runner-config` ConfigMap)**: Deployment-specific settings (such as `artifactBucket`, `discoveryDeadline`, `executionDeadline`, `maxParallelEvals`, `sandboxdImage`, `uiBaseURL`, and GitHub secrets) are loaded from the `eval-runner-config` ConfigMap in the controller namespace (ADR-017, #70, #73, `pkg/configkeys`). Precedence order is explicit CLI flag > ConfigMap key > built-in default. Setting a key to the sentinel string `none` explicitly disables features or secrets without requiring flag modifications.
 
 ### The `Run` CRD (`evalrunner.gke-labs.dev/v1alpha1`)
 
@@ -98,20 +98,20 @@ The `Run` custom resource represents an evaluation execution against a specific 
   - `repo.url`: The git clone URL for the repository under test.
   - `repo.commit`: The exact git commit SHA, strictly validated by regex `^[0-9a-fA-F]{7,64}$`. Branch and tag names are rejected by CRD validation.
   - `model`: Model identifier (e.g. `mockllm/model`, `google/gemini-2.5-flash`). When empty, the Run stops at `Discovered`.
-  - `sampleRange`: Optional 1-based inclusive sample window (`{start, end}`) evaluating a slice of each task's dataset. Mutually exclusive with `limit`.
+  - `sampleRange`: Optional 1-based inclusive sample window (`{start, end}`) evaluating a slice of each eval's dataset. Mutually exclusive with `limit`.
   - `limit`: Optional total sample count evaluating `1..limit`.
-  - `tasks`: Optional allow-list of task IDs to run. If empty, all discovered eligible tasks run.
+  - `evals`: Optional allow-list of eval IDs to run. If empty, all discovered eligible evals run.
 - **Status (`status`)**:
   - `phase`: Lifecycle phase: `Pending`, `Discovering`, `Discovered`, `Running`, `Completed`, or `Failed`. Terminal Runs are strictly immutable (ADR-025).
   - `message`: Human-readable status or bounded error description.
   - `conditions`: Kubernetes conditions, including condition `Discovered` (`True` or `False`).
-  - `discovery`: Pointers, hash, and counts for the discovered manifest (`manifestPath`, `manifestHash`, `taskCount`, `eligibleTaskCount`, and up to 50 `taskIDs`).
+  - `discovery`: Pointers, hash, and counts for the discovered manifest (`manifestPath`, `manifestHash`, `evalCount`, `eligibleEvalCount`, and up to 50 `evalIDs`).
   - `discoveryDeadline`: Overall deadline (`metav1.Time`) by which discovery must complete.
   - `executionDeadline`: Overall deadline (`metav1.Time`) by which sample execution must complete.
-  - `tasks`: Per-task execution results (`TaskStatus`), including `phase` (`Pending`, `Running`, `Completed`, `Failed`), `samples`, `successes`, `meanScore`, `successRate`, `successRateCI` (95% Wilson score or Student's t-interval), `sampleRange`, `tokens` (`{input, output, total}`), `logPath`, and `message`.
-  - `summary`: Aggregate statistics across tasks (`RunSummary`): `tasksCompleted`, `tasksFailed`, `tasksTotal`, `totalSamples`, `meanSuccessRate`, `successRateRange {min,max}`, and printer strings `tasks`/`rates`.
+  - `evals`: Per-eval execution results (`EvalStatus`), including `phase` (`Pending`, `Running`, `Completed`, `Failed`), `samples`, `successes`, `meanScore`, `successRate`, `successRateCI` (95% Wilson score or Student's t-interval), `sampleRange`, `tokens` (`{input, output, total}`), `logPath`, and `message`.
+  - `summary`: Aggregate statistics across evals (`RunSummary`): `evalsCompleted`, `evalsFailed`, `evalsTotal`, `totalSamples`, `meanSuccessRate`, `successRateRange {min,max}`, and printer strings `evals`/`rates`.
   - `artifacts`: Base URI or path prefix for stored artifacts (`runs/<commit>/`).
-- **Finalizer**: `evalrunner.gke-labs.dev/discovery-sandbox` ensures discovery and task sandboxes in `eval-runner-sandbox` are cleaned up if a Run is deleted.
+- **Finalizer**: `evalrunner.gke-labs.dev/discovery-sandbox` ensures discovery and eval sandboxes in `eval-runner-sandbox` are cleaned up if a Run is deleted.
 
 ### The `Comparison` CRD (`evalrunner.gke-labs.dev/v1alpha1`)
 
@@ -123,23 +123,23 @@ The `Comparison` custom resource pairs two `Run` resources, evaluates statistica
   - `baseline.run`: Name of the baseline `Run` resource in the same namespace.
   - `candidate.run`: Name of the candidate (e.g. PR head) `Run` resource.
   - `equivalenceMargin`: Equivalence margin (default: 0.05 for $\pm 0.05$).
-  - `sampling`: Optional adaptive batch configuration (`batchSize`, default 8; `maxSamplesPerTask`, default 64). When omitted, only the single pair of referenced Runs is compared.
-  - `tasks`: Optional allow-list of task IDs to compare.
+  - `sampling`: Optional adaptive batch configuration (`batchSize`, default 8; `maxSamplesPerEval`, default 64). When omitted, only the single pair of referenced Runs is compared.
+  - `evals`: Optional allow-list of eval IDs to compare.
   - `extraSamples`: Optional request to evaluate $N$ additional samples beyond the stopping rule.
   - `pullRequest`: Optional GitHub PR target (`repository`, `number`, `headSHA`, `baseSHA`).
 - **Status (`status`)**:
   - `phase`: Lifecycle phase: `Running` or `Completed`.
   - `verdict`: Aggregate run-level verdict: `IMPROVED`, `REGRESSED`, `UNCHANGED`, `INCONCLUSIVE`, or `RUNNING`.
   - `pImprovement`: Aggregate posterior probability of net improvement.
-  - `tasks`: Per-task paired metrics (`ComparisonTaskStatus`): `baseRate`, `candidateRate`, `delta`, `deltaCI` (95% bootstrap percentile interval with normal-approximation fallback), `pairs`, `wins`, `losses`, `ties`, `dropped: {candidate, baseline}`, `label`, `decision`, `samplesRun`, `suggestedNext`, and `tokens`.
+  - `evals`: Per-eval paired metrics (`ComparisonEvalStatus`): `baseRate`, `candidateRate`, `delta`, `deltaCI` (95% bootstrap percentile interval with normal-approximation fallback), `pairs`, `wins`, `losses`, `ties`, `dropped: {candidate, baseline}`, `label`, `decision`, `samplesRun`, `suggestedNext`, and `tokens`.
   - `batches`: List of completed and in-flight evaluation batch records (`ComparisonBatchStatus` structs with `index`, `sampleRange`, `candidateRun`, `baselineRun`, and `phase`).
   - `observedCandidateRun`: Candidate `Run` resource from which current status was computed.
   - `observedBaselineRun`: Baseline `Run` resource from which current status was computed.
   - `summaryPath`: Storage path or URI where `comparisons/<name>.json` was written to the artifact sink.
-  - `message`: Human-readable summary of verdicts, task notes, or candidate-task failure caps.
+  - `message`: Human-readable summary of verdicts, eval notes, or candidate-eval failure caps.
 
 **Comparison Re-scoring on Head Move**:
-When a pull request gets a new head commit, forge consumers create a candidate Run for the new commit and update `spec.candidate.run` (and `spec.pullRequest.headSHA`) on the existing Comparison. The Comparison controller detects the change against `status.observedCandidateRun` (or initial batch records), resets the scoring state (phase, verdict, summary, batches, completion time, extra samples applied, and per-task results), and re-scores against the new candidate Run while preserving `status.reporting.commentID` to edit the existing PR comment in place. Check runs are tracked per head commit in `status.reporting.checkRunIDs`, posting a new `in_progress` check run on each new head commit while leaving prior check runs intact. Existing completed baseline Runs are reused without re-execution.
+When a pull request gets a new head commit, forge consumers create a candidate Run for the new commit and update `spec.candidate.run` (and `spec.pullRequest.headSHA`) on the existing Comparison. The Comparison controller detects the change against `status.observedCandidateRun` (or initial batch records), resets the scoring state (phase, verdict, summary, batches, completion time, extra samples applied, and per-eval results), and re-scores against the new candidate Run while preserving `status.reporting.commentID` to edit the existing PR comment in place. Check runs are tracked per head commit in `status.reporting.checkRunIDs`, posting a new `in_progress` check run on each new head commit while leaving prior check runs intact. Existing completed baseline Runs are reused without re-execution.
 
 ### Webhook Service (`cmd/eval-runner-webhook`)
 
@@ -154,7 +154,7 @@ The `eval-runner-webhook` service (image `eval-runner-webhook`) receives GitHub 
 The `eval-runner-ui` service (image `eval-runner-ui`) serves an HTML web dashboard:
 - `GET /`: Repository index listing distinct repositories and counts in the namespace.
 - `GET /{host}/{owner}/{repo}`: Repository home page and Overview tab displaying overall eval score headline with 95% interval, eval suites and evals with main-branch scores, deltas, and observation trend sparklines.
-- `GET /{host}/{owner}/{repo}/badge.svg`: Embeddable Shields-style flat badge with pooled score and 95% CI. Supports `?branch=` (defaults to `main`), `?eval=` (narrows to task ID, capped at 40 chars), and `?cohort=`. *(Note: The badge displays the pooled Wilson estimate across tasks, whereas the repo overview headline displays the unweighted mean of suite points.)*
+- `GET /{host}/{owner}/{repo}/badge.svg`: Embeddable Shields-style flat badge with pooled score and 95% CI. Supports `?branch=` (defaults to `main`), `?eval=` (narrows to eval ID, capped at 40 chars), and `?cohort=`. *(Note: The badge displays the pooled Wilson estimate across evals, whereas the repo overview headline displays the unweighted mean of suite points.)*
 - `GET /{host}/{owner}/{repo}/sparkline.svg`: Embeddable SVG sparkline trend over the last ≤ 20 commits with shaded CI band. Supports `?w=`, `?h=`, `?branch=`, `?eval=`, and `?cohort=`.
 - `GET /{host}/{owner}/{repo}/badge.json`: Shields.io endpoint schema JSON for custom shields badge styling.
 - `GET /{host}/{owner}/{repo}/runs`: Repository-scoped Runs list.
@@ -165,46 +165,46 @@ The `eval-runner-ui` service (image `eval-runner-ui`) serves an HTML web dashboa
 - `GET /{host}/{owner}/{repo}/pulls/{number}`: Per-PR history page showing all Comparisons for a pull request across pushes with verdict progression and links to the Comparison, candidate Run, and baseline Run under the repo prefix.
 - `GET /pulls`: Overview table of pull requests derived from webhook-created Comparisons, grouped by repository and PR number with latest verdict, base → head commit SHAs, samples run, batches, completion time, and age.
 - `GET /pulls/{repohash}/{number}`: Per-PR history page showing all Comparisons for a pull request across pushes with verdict progression and links to the Comparison, candidate Run, and baseline Run.
-- `GET /runs`: Overview of all Runs in the namespace with phase, task counts, sample ranges, and success rates.
-- `GET /runs/{namespace}/{name}`: Detailed per-task breakdown for a single Run.
-- `GET /runs/{namespace}/{name}/tasks` and `GET /runs/{namespace}/{name}/tasks/{rest...}`: Per-task sample list (`.../tasks/{task}/samples`) and sample transcript viewer (`.../tasks/{task}/samples/{sample}`).
+- `GET /runs`: Overview of all Runs in the namespace with phase, eval counts, sample ranges, and success rates.
+- `GET /runs/{namespace}/{name}`: Detailed per-eval breakdown for a single Run.
+- `GET /runs/{namespace}/{name}/evals` and `GET /runs/{namespace}/{name}/evals/{rest...}`: Per-eval sample list (`.../evals/{eval}/samples`) and sample transcript viewer (`.../evals/{eval}/samples/{sample}`).
 - `GET /comparisons`: Overview of all Comparisons with verdicts, $P(\text{improvement})$, and batch progress.
-- `GET /comparisons/{namespace}/{name}`: Complete paired comparison table mirroring the PR comment layout, plus per-task CI-width-vs-n history chart and stopping rule decision table recomputed from the stored comparison artifact.
+- `GET /comparisons/{namespace}/{name}`: Complete paired comparison table mirroring the PR comment layout, plus per-eval CI-width-vs-n history chart and stopping rule decision table recomputed from the stored comparison artifact.
 - `GET /series`: Main-branch series list.
-- `GET /series/{repohash}/{branch...}`: Main-branch progression series chart with confidence interval bands and per-task rates over time.
+- `GET /series/{repohash}/{branch...}`: Main-branch progression series chart with confidence interval bands and per-eval rates over time.
 
-#### Task Routing and Proxy Decoding (`{rest...}`)
+#### Eval Routing and Proxy Decoding (`{rest...}`)
 
-Task IDs in `eval-runner` frequently contain slashes (for example, `docs/readme_comprehension` or `triage/runbook_lookup`). While the UI generates canonical links with URL-encoded task IDs (`url.PathEscape`, such as `/runs/{ns}/{name}/tasks/docs%2Freadme_comprehension/samples`), intermediate reverse proxies, ingress gateways, and load balancers often decode `%2F` into `/` before forwarding the HTTP request to the pod.
+Eval IDs in `eval-runner` frequently contain slashes (for example, `docs/readme_comprehension` or `triage/runbook_lookup`). While the UI generates canonical links with URL-encoded eval IDs (`url.PathEscape`, such as `/runs/{ns}/{name}/evals/docs%2Freadme_comprehension/samples`), intermediate reverse proxies, ingress gateways, and load balancers often decode `%2F` into `/` before forwarding the HTTP request to the pod.
 
-Because Go's router matches `{task}` against only a single path segment, a decoded multi-segment task path (such as `/runs/{ns}/{name}/tasks/docs/readme_comprehension/samples`) fails to match single-segment routes and produces a 404 error. To prevent this, the UI registers wildcard routes using `{rest...}`:
-- `GET /runs/{namespace}/{name}/tasks`
-- `GET /runs/{namespace}/{name}/tasks/{rest...}`
+Because Go's router matches `{eval}` against only a single path segment, a decoded multi-segment eval path (such as `/runs/{ns}/{name}/evals/docs/readme_comprehension/samples`) fails to match single-segment routes and produces a 404 error. To prevent this, the UI registers wildcard routes using `{rest...}`:
+- `GET /runs/{namespace}/{name}/evals`
+- `GET /runs/{namespace}/{name}/evals/{rest...}`
 
 The handler parses `rest` by searching backwards for the last `/samples` delimiter:
-1. Everything before the final `/samples` segment is parsed as the task ID (supporting both `%2F`-escaped and multi-segment decoded task names).
+1. Everything before the final `/samples` segment is parsed as the eval ID (supporting both `%2F`-escaped and multi-segment decoded eval names).
 2. Any trailing path segment after `/samples/` is parsed as the sample ID. Sample IDs containing `#` (such as epoch suffixes `sample-017#2`) survive escaping both ways.
-3. If no sample ID follows `/samples`, the handler renders the task's sample list. If a sample ID is present, it renders the sample transcript viewer.
+3. If no sample ID follows `/samples`, the handler renders the eval's sample list. If a sample ID is present, it renders the sample transcript viewer.
 
-**Query Parameter Escape Hatch**: As an explicit escape hatch that bypasses path parsing and proxy path rewriting, the handler accepts `?task=<task>` and `?sample=<sample>` query parameters:
-- `GET /runs/{namespace}/{name}/tasks?task=<task>`: renders the task sample list.
-- `GET /runs/{namespace}/{name}/tasks?task=<task>&sample=<sample>`: renders the sample transcript viewer.
+**Query Parameter Escape Hatch**: As an explicit escape hatch that bypasses path parsing and proxy path rewriting, the handler accepts `?eval=<eval>` and `?sample=<sample>` query parameters:
+- `GET /runs/{namespace}/{name}/evals?eval=<eval>`: renders the eval sample list.
+- `GET /runs/{namespace}/{name}/evals?eval=<eval>&sample=<sample>`: renders the sample transcript viewer.
 
 Query parameters take precedence over path-extracted values when provided.
 
-**Repository-Scoped Equivalents**: Once #241 merges, equivalent task routes will be registered under `/{host}/{owner}/{repo}/runs/{name}/tasks/{rest...}` (and `/tasks`), accepting the same canonical paths (`/{host}/{owner}/{repo}/runs/{name}/tasks/{task}/samples[/{sample}]`), proxy-decoded paths, and query escape hatches.
+**Repository-Scoped Equivalents**: Equivalent eval routes are registered under `/{host}/{owner}/{repo}/runs/{name}/evals/{rest...}` (and `/evals`), accepting the same canonical paths (`/{host}/{owner}/{repo}/runs/{name}/evals/{eval}/samples[/{sample}]`), proxy-decoded paths, and query escape hatches.
 
 #### Artifact Storage Diagnosis and Guidance
 
 The UI loads `artifactBucket` and `artifactDir` configuration from `eval-runner-config` at startup, connecting to the configured `ArtifactSink` (GCS using Application Default Credentials, or a local filesystem directory). An in-process LRU cache (bounded by byte size and TTL) caches immutable Inspect evaluation logs across page requests.
 
 When artifact storage is missing or unconfigured:
-- **Page Footer**: Every Run detail, task sample list, and sample transcript page displays an `artifacts: ...` footer line (`artifacts: gs://<bucket>`, `artifacts: dir <path>`, or `artifacts: none`). This allows operators to immediately check artifact sink status directly from the browser without `kubectl`.
+- **Page Footer**: Every Run detail, eval sample list, and sample transcript page displays an `artifacts: ...` footer line (`artifacts: gs://<bucket>`, `artifacts: dir <path>`, or `artifacts: none`). This allows operators to immediately check artifact sink status directly from the browser without `kubectl`.
 - **Nil-Sink Guidance Message**: If a user navigates to a sample list or transcript URL when artifact storage is unconfigured (`s.cfg.ArtifactSink == nil`), the server renders the page with a clear configuration message rather than a generic 404:
   > `artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config`
 
   The missing sink is also logged on the UI pod (`artifact storage not configured for UI`).
-- **Run Detail Links**: When `s.cfg.ArtifactSink` is nil, task IDs that have a log path are rendered on the Run detail page (`/runs/{namespace}/{name}`) without hyperlinks alongside an `(artifacts unavailable)` note, preventing navigation to dead ends.
+- **Run Detail Links**: When `s.cfg.ArtifactSink` is nil, eval IDs that have a log path are rendered on the Run detail page (`/runs/{namespace}/{name}`) without hyperlinks alongside an `(artifacts unavailable)` note, preventing navigation to dead ends.
 
 #### Informer-Backed Caching and API Traffic
 To eliminate per-request Kubernetes API traffic on list and detail views, the UI server runs a `controller-runtime` cache (`client.Reader`) backed by informers started once at process start:
@@ -291,7 +291,7 @@ The reconciliation loop in `pkg/controller/run_controller.go` operates as a stat
    - The raw manifest JSON is persisted to the configured `ArtifactSink` under `runs/<commit>/manifest.json` with metadata.
    - The parsed manifest is cached in the controller's per-Run in-memory cache.
 6. **Completion**:
-   - **On Success**: `status.phase` is set to `Discovered` (or `Running` if `spec.model` is set), condition `Discovered=True` is recorded (recording attempt count if retried), `status.discovery` is populated (`manifestPath`, `manifestHash`, `taskCount`, `eligibleTaskCount`, and up to 50 `taskIDs`), and the discovery sandbox CR is deleted.
+   - **On Success**: `status.phase` is set to `Discovered` (or `Running` if `spec.model` is set), condition `Discovered=True` is recorded (recording attempt count if retried), `status.discovery` is populated (`manifestPath`, `manifestHash`, `evalCount`, `eligibleEvalCount`, and up to 50 `evalIDs`), and the discovery sandbox CR is deleted.
    - **On Failure**: `status.phase` is set to `Failed`, condition `Discovered=False` (reason `DiscoveryFailed`) is recorded, `status.message` is populated with the failed step name, attempt count, error description, pod phase, container waiting reasons/messages (e.g. `ImagePullBackOff`, `ErrImagePull`, `CreateContainerConfigError`), and `PodScheduled=False` reason for unschedulable pods, appended to any bounded stderr tail (up to 10 lines / 3 KiB; total message bounded to 4 KiB), and the sandbox CR is deleted.
 
 ### Finalizer-Based Cleanup
@@ -317,32 +317,32 @@ The discovery sandbox pod implements deployment topology B and concept §3.2 ("e
 - **Pod Security Admission**: `eval-runner-sandbox` namespace is labeled with `pod-security.kubernetes.io/{enforce,warn,audit}: baseline` (runtime class plus NetworkPolicy provide the boundary).
 - **Resource requests and limits**: Requests 100m CPU / 128Mi RAM; limits 500m CPU / 512Mi RAM.
 
-### Task Sample Execution Flow
+### Eval Sample Execution Flow
 
-When a `Run` specifies `spec.model`, after discovery completes, the controller executes eval tasks inside sandboxes (ADR-016, ADR-025):
-- **One sandbox per task**: Each task executes in its own dedicated sandbox running `inspect eval --limit a-b` (evaluating a window specified by `spec.sampleRange`), **not one pod per sample**. The sandbox pod is reclaimed as soon as the task completes.
-- **Model Credentials**: Task sandboxes and pods NEVER receive or hold real model credentials; real credentials belong exclusively to the controller and service portals. Sample-runner pods hold placeholder values (set as literal environment variables like `GEMINI_API_KEY=placeholder-model-credential` by the controller) so that evaluation SDKs make requests normally; the service portal swaps in authentic credentials on egress. Sandbox tasks (non-sample-runner) are unchanged. Without a connected service portal, the provider rejects the placeholder at once and the task fails promptly with an authentication error.
-- **Inspect Execution**: The sandbox executes `inspect eval <spec> --model <model> --limit <start>-<end>` (or `1..limit`) and writes output logs to `/workspace/out/<task-log>.json`.
-- **Result Retrieval and Metrics**: The controller pulls the Inspect log via sandboxd REST `ReadFile`, parses sample scores, computes single-task success rate and 95% confidence intervals (Wilson score interval for binary scores, Student's t-interval for continuous scores), extracts token usage (`input`, `output`, `total`), writes the log and `summary.json` to the artifact sink, and updates `Run.status.tasks[]`.
-- **Terminal Immutability**: When all tasks complete, `Run.status.phase` is set to `Completed` (or `Failed`). Once terminal, Runs are strictly immutable (ADR-025); new sample windows are evaluated by spawning fresh batch Runs.
-- **Restart Resilience and Single Retry Rule**: Task status (`Phase=Completed`, sample counts, and log path) is persisted before task sandboxes are deleted, and controller restarts rescue already scored tasks whose sandboxes are missing rather than marking them failed. When status lacks sample counts and log path, the controller probes the artifact sink for summary.json at the task's derived storage path to rescue completed tasks. In-flight tasks interrupted by a controller restart are detected via sandbox process-instance tracking, their dirty sandboxes are deleted, and the tasks are reset to `Pending` with an incremented `restarts` count to re-run from scratch in a fresh, clean sandbox with a renewed per-task timeout under the remaining Run execution deadline. Furthermore, an in-flight task whose sandbox or pod is lost, failed, or finished before producing a result follows the same restart path: the old sandbox is deleted and the task is retried in a fresh sandbox. These infrastructure failure retries are bounded to a fixed limit (`maxTaskAttempts = 3`, 1 initial run plus up to 2 retries); if attempts are exhausted, the task fails terminally with its message reporting the attempt count and last failure reason. Restarts caused by controller restarts do not count toward this bound and remain limited only by the Run's execution deadline. Setup-step failures (init containers for clone/checkout), model-call failures, and errors while executing inside the pod stay terminal in this slice.
+When a `Run` specifies `spec.model`, after discovery completes, the controller executes evals inside sandboxes (ADR-016, ADR-025):
+- **One sandbox per eval**: Each eval executes in its own dedicated sandbox running `inspect eval --limit a-b` (evaluating a window specified by `spec.sampleRange`), **not one pod per sample**. The sandbox pod is reclaimed as soon as the eval completes.
+- **Model Credentials**: Eval sandboxes and pods NEVER receive or hold real model credentials; real credentials belong exclusively to the controller and service portals. Sample-runner pods hold placeholder values (set as literal environment variables like `GEMINI_API_KEY=placeholder-model-credential` by the controller) so that evaluation SDKs make requests normally; the service portal swaps in authentic credentials on egress. Sandbox evals (non-sample-runner) are unchanged. Without a connected service portal, the provider rejects the placeholder at once and the eval fails promptly with an authentication error.
+- **Inspect Execution**: The sandbox executes `inspect eval <spec> --model <model> --limit <start>-<end>` (or `1..limit`) and writes output logs to `/workspace/out/<eval-log>.json`.
+- **Result Retrieval and Metrics**: The controller pulls the Inspect log via sandboxd REST `ReadFile`, parses sample scores, computes single-eval success rate and 95% confidence intervals (Wilson score interval for binary scores, Student's t-interval for continuous scores), extracts token usage (`input`, `output`, `total`), writes the log and `summary.json` to the artifact sink, and updates `Run.status.evals[]`.
+- **Terminal Immutability**: When all evals complete, `Run.status.phase` is set to `Completed` (or `Failed`). Once terminal, Runs are strictly immutable (ADR-025); new sample windows are evaluated by spawning fresh batch Runs.
+- **Restart Resilience and Single Retry Rule**: Eval status (`Phase=Completed`, sample counts, and log path) is persisted before eval sandboxes are deleted, and controller restarts rescue already scored evals whose sandboxes are missing rather than marking them failed. When status lacks sample counts and log path, the controller probes the artifact sink for summary.json at the eval's derived storage path to rescue completed evals. In-flight evals interrupted by a controller restart are detected via sandbox process-instance tracking, their dirty sandboxes are deleted, and the evals are reset to `Pending` with an incremented `restarts` count to re-run from scratch in a fresh, clean sandbox with a renewed per-eval timeout under the remaining Run execution deadline. Furthermore, an in-flight eval whose sandbox or pod is lost, failed, or finished before producing a result follows the same restart path: the old sandbox is deleted and the eval is retried in a fresh sandbox. These infrastructure failure retries are bounded to a fixed limit (3 attempts: 1 initial run plus up to 2 retries); if attempts are exhausted, the eval fails terminally with its message reporting the attempt count and last failure reason. Restarts caused by controller restarts do not count toward this bound and remain limited only by the Run's execution deadline. Setup-step failures (init containers for clone/checkout), model-call failures, and errors while executing inside the pod stay terminal in this slice.
 
 ### Adaptive Paired Batches and Comparison Flow
 
 The `Comparison` reconciler pairs candidate and baseline Runs across batches (ADR-018, ADR-025, ADR-026):
-- **Task Intersection**: The controller only compares tasks that were Completed by both candidate and baseline Runs (#133); unexecuted tasks or tasks attempted by only one side are surfaced in `status.message` and the comparison summary rather than being counted as inconclusive or skewing the verdict.
+- **Eval Intersection**: The controller only compares evals that were Completed by both candidate and baseline Runs (#133); unexecuted evals or evals attempted by only one side are surfaced in `status.message` and the comparison summary rather than being counted as inconclusive or skewing the verdict.
 - **Sink-Based Sample Pairing**: Inspect logs for both candidate and baseline Runs are loaded from the artifact sink. Candidate and baseline samples are paired matching on stable Inspect `sample.id` extracted from Inspect logs (#131, ADR-018).
-- **Stopping Rule Evaluation**: Per-task differences are evaluated using `pkg/stats.Decide`. Stopping rules require a minimum of $n \ge 8$ pairs (`MinPairsToDecide = 8`) before CI stopping rules can fire. If the 95% CI on Δ (bootstrap percentile interval by default, normal approximation as fallback) excludes zero, the task stops as `improved` or `regressed`; if the CI lies entirely within $\pm \text{equivalenceMargin}$, the task stops as `unchanged`; if `maxSamplesPerTask` is reached, it stops as `inconclusive`.
-- **Batch Extension via Immutable Runs**: If any task remains undecided and under `maxSamplesPerTask`, the `Comparison` controller schedules new immutable Run pairs (`<comp>-b<k>-cand`, `<comp>-b<k>-base`) evaluating the next sample window (`[highestPosition + 1, nextEnd]`) for undecided tasks only. Existing Completed baseline Runs targeting the same commit and window are reused across PRs (ADR-023, ADR-026). During PR head-move status reset, the controller deletes any stale candidate extension Runs from prior candidate commits to avoid cleanup conflicts on subsequent batch extensions.
-- **Verdict Aggregation and Capping**: Once all tasks reach a terminal stopping decision, run-level verdict and headline $P(\text{improvement})$ are aggregated with tie splitting (ADR-019). If a candidate task failed while the baseline completed (or was not planned), the failure caps any `UNCHANGED` or `IMPROVED` verdict to `INCONCLUSIVE` with $P(\text{improvement})$ capped at 0.50 (issue #141). The complete comparison table is written to `comparisons/<name>.json` in the artifact sink.
+- **Stopping Rule Evaluation**: Per-eval differences are evaluated using `pkg/stats.Decide`. Stopping rules require a minimum of $n \ge 8$ pairs (`MinPairsToDecide = 8`) before CI stopping rules can fire. If the 95% CI on Δ (bootstrap percentile interval by default, normal approximation as fallback) excludes zero, the eval stops as `improved` or `regressed`; if the CI lies entirely within $\pm \text{equivalenceMargin}$, the eval stops as `unchanged`; if `maxSamplesPerEval` is reached, it stops as `inconclusive`.
+- **Batch Extension via Immutable Runs**: If any eval remains undecided and under `maxSamplesPerEval`, the `Comparison` controller schedules new immutable Run pairs (`<comp>-b<k>-cand`, `<comp>-b<k>-base`) evaluating the next sample window (`[highestPosition + 1, nextEnd]`) for undecided evals only. Existing Completed baseline Runs targeting the same commit and window are reused across PRs (ADR-023, ADR-026). During PR head-move status reset, the controller deletes any stale candidate extension Runs from prior candidate commits to avoid cleanup conflicts on subsequent batch extensions.
+- **Verdict Aggregation and Capping**: Once all evals reach a terminal stopping decision, run-level verdict and headline $P(\text{improvement})$ are aggregated with tie splitting (ADR-019). If a candidate eval failed while the baseline completed (or was not planned), the failure caps any `UNCHANGED` or `IMPROVED` verdict to `INCONCLUSIVE` with $P(\text{improvement})$ capped at 0.50 (issue #141). The complete comparison table is written to `comparisons/<name>.json` in the artifact sink.
 
 ### Artifact Layout
 
 All artifacts are persisted to the configured `ArtifactSink` (Google Cloud Storage, local directory in Kind, or in-memory) under a deterministic layout (ADR-018, ADR-022, ADR-025, ADR-026):
-- `runs/<commit>/manifest.json`: Discovered task manifest produced by `.evals/list`.
-- `runs/<commit>/<task>/<inspect-log>.json`: Full Inspect evaluation log containing sample outputs and trajectories.
-- `runs/<commit>/<task>/summary.json`: Task execution summary with sample window, scores, and token breakdown.
-- `comparisons/<name>.json`: Complete paired comparison table, per-task deltas, confidence intervals, aggregate verdict, and full lists of skipped, unexecuted, failed-in-both-runs, and candidate-failed task IDs.
+- `runs/<commit>/manifest.json`: Discovered eval manifest produced by `.evals/list`.
+- `runs/<commit>/<eval>/<inspect-log>.json`: Full Inspect evaluation log containing sample outputs and trajectories.
+- `runs/<commit>/<eval>/summary.json`: Eval execution summary with sample window, scores, and token breakdown.
+- `comparisons/<name>.json`: Complete paired comparison table, per-eval deltas, confidence intervals, aggregate verdict, and full lists of skipped, unexecuted, failed-in-both-runs, and candidate-failed eval IDs.
 
 ### GitHub Reporting and Check Run State Mapping
 
@@ -356,21 +356,21 @@ When `spec.pullRequest` is configured on a `Comparison`, the controller reports 
   - `REGRESSED`: status `completed`, conclusion `failure`, description `REGRESSED`
 - Descriptions differ from the original concept mockup as listed above. Authentication uses GitHub App credentials (preferred) or a personal access token stored in the controller namespace.
 - **Rich Check Run Output**:
-  - `output.text`: The complete per-task comparison table formatted identically to the PR comment, followed by deep links (`[web view]`, `[trajectories]`), and collapsed error details on scoring failures (`<details><summary>Error details</summary>`). Safe row-boundary truncation (`… N more rows (see web view)`) ensures the body never exceeds GitHub's 65535-character limit.
-  - `output.images`: Repo-scoped SVG sparklines for the base branch (`sparkline.svg?branch=<base>&w=600&h=80`, caption `<base>, last 20 commits`), with additional `?eval=` variants when the comparison has $\le 3$ tasks.
-  - `output.annotations`: Up to 50 `notice`-level annotations attached to files changed in the PR that map to sample failures reported in task logs, posted once when the comparison reaches a terminal phase.
+  - `output.text`: The complete per-eval comparison table formatted identically to the PR comment, followed by deep links (`[web view]`, `[trajectories]`), and collapsed error details on scoring failures (`<details><summary>Error details</summary>`). Safe row-boundary truncation (`… N more rows (see web view)`) ensures the body never exceeds GitHub's 65535-character limit.
+  - `output.images`: Repo-scoped SVG sparklines for the base branch (`sparkline.svg?branch=<base>&w=600&h=80`, caption `<base>, last 20 commits`), with additional `?eval=` variants when the comparison has $\le 3$ evals.
+  - `output.annotations`: Up to 50 `notice`-level annotations attached to files changed in the PR that map to sample failures reported in eval logs, posted once when the comparison reaches a terminal phase.
 
 #### Tracked-Branch Head Check Run Reporting
 
 In addition to PR comparison reporting, the controller posts and updates an `eval-runner / evals` check run on every tracked-branch head commit (not only on PRs):
 - **Commit Identification**: Identifies the commit SHA strictly via `run.Labels["evalrunner.gke-labs.dev/head-sha"]` (falling back to `run.Spec.Repo.Commit`), never by parsing the Run name.
 - **In-Progress Lifecycle**: When the seed baseline Run (`base-*`) starts running, the controller creates the check run with `status: in_progress` so the commit shows a yellow dot on GitHub while evals run.
-- **Pooled Score & Delta vs Parent**: Whenever a `base-*` Run (seed or top-up) at the head commit reaches a terminal phase, the controller computes the pooled estimate (`pkg/pooling`) across all completed runs at that commit, computes the informational delta vs the parent commit in the branch series, and creates or updates the check run (scored samples from tasks that terminated in `Failed` phase are retained as valid observations):
+- **Pooled Score & Delta vs Parent**: Whenever a `base-*` Run (seed or top-up) at the head commit reaches a terminal phase, the controller computes the pooled estimate (`pkg/pooling`) across all completed runs at that commit, computes the informational delta vs the parent commit in the branch series, and creates or updates the check run (scored samples from evals that terminated in `Failed` phase are retained as valid observations):
   - **Title**: `63% ± 21 · n=16 · Δ vs parent +2 (95% CI −9…+13)`
-  - **Summary**: Per-task markdown table (eval, score, samples, tokens) plus `"pooled from N Runs; next top-up in ~... "` when top-ups are enabled.
-  - **Conclusions**: `success` when the estimate exists; `neutral` while only partial; `failure` only if every task failed to run. Branch heads are never "regressed" by themselves; the Δ vs parent is informational.
+  - **Summary**: Per-eval markdown table (eval, score, samples, tokens) plus `"pooled from N Runs; next top-up in ~... "` when top-ups are enabled.
+  - **Conclusions**: `success` when the estimate exists; `neutral` while only partial; `failure` only if every eval failed to run. Branch heads are never "regressed" by themselves; the Δ vs parent is informational.
   - **Details URL**: Points to the repo-scoped series page for that branch, e.g. `{uiBaseURL}/{host}/{owner}/{repo}/series/{branch}`.
-  - **Rich Output**: Completed check runs populate `output.text` with the per-task table across pooled commit observations (eval, samples, successes, rate with 95% CI, tokens, cost) and a footer link to the series page, and attach the branch sparkline image to `output.images` (`{uiBaseURL}/{host}/{owner}/{repo}/sparkline.svg?branch=<branch>&w=600&h=80`, caption `<branch>, last 20 commits`).
+  - **Rich Output**: Completed check runs populate `output.text` with the per-eval table across pooled commit observations (eval, samples, successes, rate with 95% CI, tokens, cost) and a footer link to the series page, and attach the branch sparkline image to `output.images` (`{uiBaseURL}/{host}/{owner}/{repo}/sparkline.svg?branch=<branch>&w=600&h=80`, caption `<branch>, last 20 commits`).
 - **Idempotency & Restarts**: The check-run ID is persisted in the seed Run's `status.githubCheckRun.id` along with `status.githubCheckRun.lastPostedHash`, and non-retryable GitHub errors set `status.githubCheckRun.permanentError: true` with detail in `status.githubCheckRun.message`. Controller restarts and re-reconciles compute the state hash and avoid redundant GitHub API PATCH calls; on startup after leader election, a single backfill pass reports any terminal seed Run with an unset check-run ID (and without `permanentError`) for the newest head commit of each tracked repository and branch.
 
 ### The Forge Abstraction (`pkg/forge`)
@@ -474,7 +474,7 @@ sequenceDiagram
     Pod-->>Ctrl: gRPC ExecuteResponse (exit_code, stderr)
     Ctrl->>Pod: REST ReadFile: /out/manifest.json (10 MiB limit)
     Pod-->>Ctrl: Raw manifest.json bytes
-    Ctrl->>Ctrl: Verify size <= 1 MiB, parse and validate manifest (unique IDs, at most 1000 tasks)
+    Ctrl->>Ctrl: Verify size <= 1 MiB, parse and validate manifest (unique IDs, at most 1000 evals)
     Ctrl->>Storage: Store manifest in artifact store (runs/<commit>/manifest.json)
     Storage-->>Ctrl: manifestURI
     Ctrl->>API: Update Run status: phase=Discovered, status.discovery populated
@@ -588,7 +588,7 @@ IMAGE_PREFIX=<registry> ap deploy
   - `evalrunner.gke-labs.dev_comparisons.yaml`: Comparison CRD.
   - `evalrunner.gke-labs.dev_runs.yaml`: CRD generated by `controller-gen`.
   - `rbac.yaml`: Namespaced ServiceAccounts, Roles, and RoleBindings (including a namespaced Role in `eval-runner-service-portals` for reconciling per-repository OCI registry resources).
-  - `registry-service-portal.yaml`: Shared `eval-runner-service-portal` `PriorityClass` (`value: 1000000`) protecting caching service portals and controller-managed per-repository OCI registries in `eval-runner-service-portals`. When `registryServicePortalEnabled=true`, `eval-runner-controller` lazily reconciles a dedicated `PersistentVolumeClaim` (`50Gi`, `ReadWriteOnce`), `Deployment` (`registry:2` on `:5000` with `strategy.type: Recreate`, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, and required `nodeAffinity` excluding `eval-runner.gke-labs.dev/kind=true`), and `Service` on port `5000` per repository that uses prebuilds or `kind-cluster` tasks.
+  - `registry-service-portal.yaml`: Shared `eval-runner-service-portal` `PriorityClass` (`value: 1000000`) protecting caching service portals and controller-managed per-repository OCI registries in `eval-runner-service-portals`. When `registryServicePortalEnabled=true`, `eval-runner-controller` lazily reconciles a dedicated `PersistentVolumeClaim` (`50Gi`, `ReadWriteOnce`), `Deployment` (`registry:2` on `:5000` with `strategy.type: Recreate`, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`, and required `nodeAffinity` excluding `eval-runner.gke-labs.dev/kind=true`), and `Service` on port `5000` per repository that uses prebuilds or `kind-cluster` evals.
   - `runner-deployment.yaml`: Controller Deployment configured with securityContext, health probes on `:8081`, and resource requests/limits. The controller pod template is annotated with `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` to prevent cluster autoscaler node scale-down from evicting the single-replica controller (avoiding leader election handoff, loss of the forge store cache on emptyDir, and retrying in-flight Run steps; UI and webhook pods are stateless and can keep moving; leader-election lease timings are also loosened to 60s lease / 40s renew / 8s retry and pre-manager API calls retry with backoff capped at 2 minutes to tolerate transient API-server stalls without restarts).
   - `ui-deployment.yaml`: UI Deployment and Service.
   - `webhook-deployment.yaml`: Webhook Deployment and Service.

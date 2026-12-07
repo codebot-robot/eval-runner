@@ -1114,8 +1114,8 @@ spec:
 				t.Fatalf("expected at least 1 sample score for task %s, got 0", task.ID)
 			}
 
-			// 1. GET /runs/{ns}/{name}/tasks/{task}/samples
-			samplesURL := fmt.Sprintf("%s/runs/eval-runner/%s/tasks/%s/samples", baseURL, runName, url.PathEscape(task.ID))
+			// 1. GET /runs/{ns}/{name}/evals/{eval}/samples
+			samplesURL := fmt.Sprintf("%s/runs/eval-runner/%s/evals/%s/samples", baseURL, runName, url.PathEscape(task.ID))
 			resp, err := http.Get(samplesURL)
 			if err != nil {
 				t.Fatalf("failed to GET %s: %v", samplesURL, err)
@@ -1131,9 +1131,9 @@ spec:
 				}
 			}
 
-			// 2. GET /runs/{ns}/{name}/tasks/{task}/samples/{sample} for each sample
+			// 2. GET /runs/{ns}/{name}/evals/{eval}/samples/{sample} for each sample
 			for _, sc := range expectedScores {
-				transcriptURL := fmt.Sprintf("%s/runs/eval-runner/%s/tasks/%s/samples/%s", baseURL, runName, url.PathEscape(task.ID), url.PathEscape(sc.ID))
+				transcriptURL := fmt.Sprintf("%s/runs/eval-runner/%s/evals/%s/samples/%s", baseURL, runName, url.PathEscape(task.ID), url.PathEscape(sc.ID))
 				respT, err := http.Get(transcriptURL)
 				if err != nil {
 					t.Fatalf("failed to GET %s: %v", transcriptURL, err)

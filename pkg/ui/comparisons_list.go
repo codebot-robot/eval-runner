@@ -39,8 +39,8 @@ const (
 	// text is kept in a title attribute.
 	reasonMaxRunes = 140
 
-	// regressionSummaryTasks is the number of regressed tasks named in a derived reason.
-	regressionSummaryTasks = 3
+	// regressionSummaryEvals is the number of regressed evals named in a derived reason.
+	regressionSummaryEvals = 3
 )
 
 // ComparisonKind selects which labeled Comparisons the /comparisons page shows.
@@ -159,8 +159,8 @@ func TruncateAtWord(s string, maxRunes int) string {
 	return strings.TrimRight(string(runes[:cut]), " ,;:") + "…"
 }
 
-// evaluatedTaskCount counts the tasks of comp that were not skipped.
-func evaluatedTaskCount(comp *v1alpha1.Comparison) int {
+// evaluatedEvalCount counts the evals of comp that were not skipped.
+func evaluatedEvalCount(comp *v1alpha1.Comparison) int {
 	if comp == nil {
 		return 0
 	}
@@ -173,9 +173,9 @@ func evaluatedTaskCount(comp *v1alpha1.Comparison) int {
 	return n
 }
 
-// RegressedTasks returns the tasks of comp labeled regressed, ordered by delta from most
-// negative to least negative. Tasks without a delta sort last, and ties sort by task ID.
-func RegressedTasks(comp *v1alpha1.Comparison) []v1alpha1.ComparisonEvalStatus {
+// RegressedEvals returns the evals of comp labeled regressed, ordered by delta from most
+// negative to least negative. Evals without a delta sort last, and ties sort by eval ID.
+func RegressedEvals(comp *v1alpha1.Comparison) []v1alpha1.ComparisonEvalStatus {
 	if comp == nil {
 		return nil
 	}
@@ -208,27 +208,27 @@ func formatRatePercent(r *float64) string {
 	return fmt.Sprintf("%.0f%%", *r*100)
 }
 
-// RegressionFallback summarizes a REGRESSED Comparison from its task results as
-// "Regressed on N of M tasks: <id> (base% → cand%), ...". It names up to three regressed
-// tasks with the most negative delta. N counts tasks labeled regressed and M counts tasks
-// that were not skipped. It returns "" for other verdicts and when no task is labeled regressed.
+// RegressionFallback summarizes a REGRESSED Comparison from its eval results as
+// "Regressed on N of M evals: <id> (base% → cand%), ...". It names up to three regressed
+// evals with the most negative delta. N counts evals labeled regressed and M counts evals
+// that were not skipped. It returns "" for other verdicts and when no eval is labeled regressed.
 func RegressionFallback(comp *v1alpha1.Comparison) string {
 	if comp == nil || comp.Status.Verdict != v1alpha1.ComparisonVerdictRegressed {
 		return ""
 	}
-	regressed := RegressedTasks(comp)
+	regressed := RegressedEvals(comp)
 	if len(regressed) == 0 {
 		return ""
 	}
 	named := regressed
-	if len(named) > regressionSummaryTasks {
-		named = named[:regressionSummaryTasks]
+	if len(named) > regressionSummaryEvals {
+		named = named[:regressionSummaryEvals]
 	}
 	parts := make([]string, 0, len(named))
 	for _, t := range named {
 		parts = append(parts, fmt.Sprintf("%s (%s → %s)", t.ID, formatRatePercent(t.BaseRate), formatRatePercent(t.CandidateRate)))
 	}
-	return fmt.Sprintf("Regressed on %d of %d tasks: %s", len(regressed), evaluatedTaskCount(comp), strings.Join(parts, ", "))
+	return fmt.Sprintf("Regressed on %d of %d evals: %s", len(regressed), evaluatedEvalCount(comp), strings.Join(parts, ", "))
 }
 
 // ComparisonReason returns the reason line for comp. It uses status.message when set and
@@ -253,25 +253,25 @@ func ComparisonReason(comp *v1alpha1.Comparison) (display, full string) {
 	return TruncateAtWord(full, reasonMaxRunes), full
 }
 
-// RegressedTaskRow is one task labeled regressed on the Comparison detail page.
-type RegressedTaskRow struct {
+// RegressedEvalRow is one eval labeled regressed on the Comparison detail page.
+type RegressedEvalRow struct {
 	ID       string
 	BaseRate string // e.g. "0.60"
 	CandRate string // e.g. "0.20"
 	Delta    string // e.g. "-0.40"
-	CILabel  string // e.g. "[-0.50, -0.30]", or "—" when the task has no delta CI
+	CILabel  string // e.g. "[-0.50, -0.30]", or "—" when the eval has no delta CI
 }
 
-// RegressedTaskRows lists the regressed tasks of comp, most negative delta first, using the
-// same number formats as the task comparison table.
-func RegressedTaskRows(comp *v1alpha1.Comparison) []RegressedTaskRow {
-	tasks := RegressedTasks(comp)
-	if len(tasks) == 0 {
+// RegressedEvalRows lists the regressed evals of comp, most negative delta first, using the
+// same number formats as the eval comparison table.
+func RegressedEvalRows(comp *v1alpha1.Comparison) []RegressedEvalRow {
+	evals := RegressedEvals(comp)
+	if len(evals) == 0 {
 		return nil
 	}
-	rows := make([]RegressedTaskRow, 0, len(tasks))
-	for _, t := range tasks {
-		row := RegressedTaskRow{ID: t.ID, BaseRate: "—", CandRate: "—", Delta: "—", CILabel: "—"}
+	rows := make([]RegressedEvalRow, 0, len(evals))
+	for _, t := range evals {
+		row := RegressedEvalRow{ID: t.ID, BaseRate: "—", CandRate: "—", Delta: "—", CILabel: "—"}
 		if t.BaseRate != nil {
 			row.BaseRate = fmt.Sprintf("%.2f", *t.BaseRate)
 		}
@@ -316,9 +316,9 @@ func runsFor(comp *v1alpha1.Comparison, runs map[string]*v1alpha1.Run) (baseRun,
 // NewComparisonListItem builds the flat /comparisons row for comp. baseRun and candRun are
 // the Runs named in comp.Spec and may be nil when they are not found.
 func NewComparisonListItem(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) ComparisonListItem {
-	tasks := "—"
+	evals := "—"
 	if comp.Status.Summary != nil && comp.Status.Summary.Evals != "" {
-		tasks = comp.Status.Summary.Evals
+		evals = comp.Status.Summary.Evals
 	}
 	reason, reasonFull := ComparisonReason(comp)
 	return ComparisonListItem{
@@ -327,7 +327,7 @@ func NewComparisonListItem(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 		Verdict:      comp.Status.Verdict,
 		VerdictChip:  verdictChipClass(comp.Status.Verdict),
 		PImprovement: formatPImprovement(comp.Status.PImprovement),
-		Tasks:        tasks,
+		Evals:        evals,
 		BaselineRun:  comp.Spec.Baseline.Run,
 		CandidateRun: comp.Spec.Candidate.Run,
 		Completed:    FormatUTCTimestamp(comp.Status.CompletionTime),

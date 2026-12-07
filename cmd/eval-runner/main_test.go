@@ -515,7 +515,7 @@ func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
 		"--namespace=flag-namespace",
 		"--leader-elect=false",
 		"--artifact-bucket=gs://flag-bucket",
-		"--max-parallel-tasks=6",
+		"--max-parallel-evals=6",
 	}
 	if err := flagSet.Parse(arguments); err != nil {
 		t.Fatalf("flagSet.Parse failed: %v", err)
@@ -571,8 +571,8 @@ func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
 	if resolvedCluster.ArtifactBucket != "gs://flag-bucket" {
 		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolvedCluster.ArtifactBucket)
 	}
-	if resolvedCluster.MaxParallelTasks != 6 {
-		t.Errorf("MaxParallelTasks = %d, want 6", resolvedCluster.MaxParallelTasks)
+	if resolvedCluster.MaxParallelEvals != 6 {
+		t.Errorf("MaxParallelEvals = %d, want 6", resolvedCluster.MaxParallelEvals)
 	}
 	if resolvedCluster.DiscoveryDeadline != 18*time.Minute {
 		t.Errorf("DiscoveryDeadline = %v, want 18m", resolvedCluster.DiscoveryDeadline)

@@ -90,9 +90,9 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		}{
 			{name: "zero discoveryDeadline", key: ConfigMapKeyDiscoveryDeadline, value: "0s", errContains: ConfigMapKeyDiscoveryDeadline},
 			{name: "negative executionDeadline", key: ConfigMapKeyExecutionDeadline, value: "-5m", errContains: ConfigMapKeyExecutionDeadline},
-			{name: "zero taskGracePeriod", key: ConfigMapKeyTaskGracePeriod, value: "0s", errContains: ConfigMapKeyTaskGracePeriod},
+			{name: "zero evalGracePeriod", key: ConfigMapKeyEvalGracePeriod, value: "0s", errContains: ConfigMapKeyEvalGracePeriod},
 			{name: "sub-second pollProgressInterval", key: ConfigMapKeyPollProgressInterval, value: "500ms", errContains: ConfigMapKeyPollProgressInterval},
-			{name: "zero maxParallelTasks", key: ConfigMapKeyMaxParallelTasks, value: "0", errContains: ConfigMapKeyMaxParallelTasks},
+			{name: "zero maxParallelEvals", key: ConfigMapKeyMaxParallelEvals, value: "0", errContains: ConfigMapKeyMaxParallelEvals},
 			{name: "zero maxParallelKindSandboxes", key: ConfigMapKeyMaxParallelKindSandboxes, value: "0", errContains: ConfigMapKeyMaxParallelKindSandboxes},
 			{name: "invalid artifactBucket subpath", key: ConfigMapKeyArtifactBucket, value: "gs://my-bucket/subpath", errContains: ConfigMapKeyArtifactBucket},
 			{name: "disabled sandboxdImage", key: ConfigMapKeySandboxdImage, value: "NONE", errContains: ConfigMapKeySandboxdImage},
@@ -102,15 +102,15 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 			{name: "invalid inconclusivePolicy", key: ConfigMapKeyInconclusivePolicy, value: "bogus", errContains: ConfigMapKeyInconclusivePolicy},
 			{name: "invalid affinityMode", key: ConfigMapKeyAffinityMode, value: "bogus", errContains: ConfigMapKeyAffinityMode},
 			{name: "zero defaultBatchSize", key: ConfigMapKeyDefaultBatchSize, value: "0", errContains: ConfigMapKeyDefaultBatchSize},
-			{name: "zero defaultMaxSamplesPerTask", key: ConfigMapKeyDefaultMaxSamplesPerTask, value: "0", errContains: ConfigMapKeyDefaultMaxSamplesPerTask},
+			{name: "zero defaultMaxSamplesPerEval", key: ConfigMapKeyDefaultMaxSamplesPerEval, value: "0", errContains: ConfigMapKeyDefaultMaxSamplesPerEval},
 			{name: "zero lsRemoteInterval", key: configkeys.ConfigMapKeyLsRemoteInterval, value: "0s", errContains: configkeys.ConfigMapKeyLsRemoteInterval},
 			{name: "zero fullReconcileInterval", key: configkeys.ConfigMapKeyFullReconcileInterval, value: "0s", errContains: configkeys.ConfigMapKeyFullReconcileInterval},
 			{name: "zero rateLimitFloorPercent", key: configkeys.ConfigMapKeyRateLimitFloorPercent, value: "0", errContains: configkeys.ConfigMapKeyRateLimitFloorPercent},
 			{name: "zero headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
 			{name: "one headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "1.0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
-			{name: "zero headMaxSamplesPerTask", key: configkeys.ConfigMapKeyHeadMaxSamplesPerTask, value: "0", errContains: configkeys.ConfigMapKeyHeadMaxSamplesPerTask},
+			{name: "zero headMaxSamplesPerEval", key: configkeys.ConfigMapKeyHeadMaxSamplesPerEval, value: "0", errContains: configkeys.ConfigMapKeyHeadMaxSamplesPerEval},
 			{name: "negative headTopUpTimeBudget", key: configkeys.ConfigMapKeyHeadTopUpTimeBudget, value: "-10m", errContains: configkeys.ConfigMapKeyHeadTopUpTimeBudget},
-			{name: "negative headTopUpMaxTasks", key: configkeys.ConfigMapKeyHeadTopUpMaxTasks, value: "-1", errContains: configkeys.ConfigMapKeyHeadTopUpMaxTasks},
+			{name: "negative headTopUpMaxEvals", key: configkeys.ConfigMapKeyHeadTopUpMaxEvals, value: "-1", errContains: configkeys.ConfigMapKeyHeadTopUpMaxEvals},
 		}
 
 		for _, tc := range cases {
@@ -130,26 +130,26 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		}
 	})
 
-	t.Run("headMaxSamplesPerTask inherits defaultMaxSamplesPerTask when unset", func(t *testing.T) {
+	t.Run("headMaxSamplesPerEval inherits defaultMaxSamplesPerEval when unset", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data:       map[string]string{ConfigMapKeyDefaultMaxSamplesPerTask: "128"},
+			Data:       map[string]string{ConfigMapKeyDefaultMaxSamplesPerEval: "128"},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("Resolve failed: %v", err)
 		}
-		if cfg.HeadMaxSamplesPerTask != 128 {
-			t.Errorf("HeadMaxSamplesPerTask = %d, want 128", cfg.HeadMaxSamplesPerTask)
+		if cfg.HeadMaxSamplesPerEval != 128 {
+			t.Errorf("HeadMaxSamplesPerEval = %d, want 128", cfg.HeadMaxSamplesPerEval)
 		}
 	})
 
-	t.Run("headTopUpTimeBudget and headTopUpMaxTasks resolve and disable with none", func(t *testing.T) {
+	t.Run("headTopUpTimeBudget and headTopUpMaxEvals resolve and disable with none", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
 				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "15m",
-				configkeys.ConfigMapKeyHeadTopUpMaxTasks:   "12",
+				configkeys.ConfigMapKeyHeadTopUpMaxEvals:   "12",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -159,23 +159,23 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		if cfg.HeadTopUpTimeBudget != 15*time.Minute {
 			t.Errorf("HeadTopUpTimeBudget = %v, want 15m", cfg.HeadTopUpTimeBudget)
 		}
-		if cfg.HeadTopUpMaxTasks != 12 {
-			t.Errorf("HeadTopUpMaxTasks = %d, want 12", cfg.HeadTopUpMaxTasks)
+		if cfg.HeadTopUpMaxEvals != 12 {
+			t.Errorf("HeadTopUpMaxEvals = %d, want 12", cfg.HeadTopUpMaxEvals)
 		}
 
 		cmDisabled := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
 				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "none",
-				configkeys.ConfigMapKeyHeadTopUpMaxTasks:   "none",
+				configkeys.ConfigMapKeyHeadTopUpMaxEvals:   "none",
 			},
 		}
 		cfgDisabled, err := Resolve(cmDisabled, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("Resolve disabled failed: %v", err)
 		}
-		if cfgDisabled.HeadTopUpTimeBudget != 0 || cfgDisabled.HeadTopUpMaxTasks != 0 {
-			t.Errorf("expected disabled subset budgets (0, 0), got (%v, %d)", cfgDisabled.HeadTopUpTimeBudget, cfgDisabled.HeadTopUpMaxTasks)
+		if cfgDisabled.HeadTopUpTimeBudget != 0 || cfgDisabled.HeadTopUpMaxEvals != 0 {
+			t.Errorf("expected disabled subset budgets (0, 0), got (%v, %d)", cfgDisabled.HeadTopUpTimeBudget, cfgDisabled.HeadTopUpMaxEvals)
 		}
 	})
 
@@ -185,7 +185,7 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 			Data: map[string]string{
 				ConfigMapKeySandboxEgressHosts:  "github.com, *.googleapis.com, github.com",
 				ConfigMapKeyGCPProjectPool:      "proj-a, proj-b, proj-a",
-				ConfigMapKeyGCPProjectTaskRoles: "roles/viewer, roles/storage.admin, roles/viewer",
+				ConfigMapKeyGCPProjectEvalRoles: "roles/viewer, roles/storage.admin, roles/viewer",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -198,8 +198,8 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		if !reflect.DeepEqual(cfg.GCPProjectPool, []string{"proj-a", "proj-b"}) {
 			t.Errorf("GCPProjectPool = %v, want [proj-a proj-b]", cfg.GCPProjectPool)
 		}
-		if !reflect.DeepEqual(cfg.GCPProjectTaskRoles, []string{"roles/viewer", "roles/storage.admin"}) {
-			t.Errorf("GCPProjectTaskRoles = %v, want [roles/viewer roles/storage.admin]", cfg.GCPProjectTaskRoles)
+		if !reflect.DeepEqual(cfg.GCPProjectEvalRoles, []string{"roles/viewer", "roles/storage.admin"}) {
+			t.Errorf("GCPProjectEvalRoles = %v, want [roles/viewer roles/storage.admin]", cfg.GCPProjectEvalRoles)
 		}
 	})
 }
@@ -361,11 +361,11 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			ConfigMapKeyArtifactMaxUploadBytes:              "10485760",
 			ConfigMapKeyDiscoveryDeadline:                   "10m",
 			ConfigMapKeyExecutionDeadline:                   "30m",
-			ConfigMapKeyMaxParallelTasks:                    "4",
+			ConfigMapKeyMaxParallelEvals:                    "4",
 			ConfigMapKeyMaxParallelKindSandboxes:            "6",
 			ConfigMapKeyModelSecret:                         "sec",
 			ConfigMapKeySandboxdImage:                       "img:tag",
-			ConfigMapKeyTaskGracePeriod:                     "30s",
+			ConfigMapKeyEvalGracePeriod:                     "30s",
 			ConfigMapKeyGitHubTokenSecret:                   "gh-token",
 			ConfigMapKeyGitHubAppSecret:                     "gh-app",
 			ConfigMapKeyUIBaseURL:                           "https://ui",
@@ -376,15 +376,15 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			configkeys.ConfigMapKeyDefaultModel:             "model",
 			configkeys.ConfigMapKeyDefaultLimit:             "5",
 			configkeys.ConfigMapKeyDefaultBatchSize:         "8",
-			configkeys.ConfigMapKeyDefaultMaxSamplesPerTask: "64",
+			configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "64",
 			configkeys.ConfigMapKeyDefaultBudgetUSD:         "0.50",
 			configkeys.ConfigMapKeyCommandUsers:             "user1,user2",
 			ConfigMapKeySandboxEgressHosts:                  "*.googleapis.com,github.com",
 			configkeys.ConfigMapKeyHeadTopUpInterval:        "6h",
 			configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    "0.05",
-			configkeys.ConfigMapKeyHeadMaxSamplesPerTask:    "64",
+			configkeys.ConfigMapKeyHeadMaxSamplesPerEval:    "64",
 			configkeys.ConfigMapKeyHeadTopUpTimeBudget:      "15m",
-			configkeys.ConfigMapKeyHeadTopUpMaxTasks:        "12",
+			configkeys.ConfigMapKeyHeadTopUpMaxEvals:        "12",
 			ConfigMapKeyGoProxyServicePortalEnabled:         "true",
 			ConfigMapKeyRegistryServicePortalEnabled:        "true",
 			ConfigMapKeyHTTPCacheServicePortalEnabled:       "true",
@@ -1016,7 +1016,7 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 		Data: map[string]string{
 			configkeys.ConfigMapKeyArtifactBucket:    "initial-bucket",
 			configkeys.ConfigMapKeyDiscoveryDeadline: "5m",
-			configkeys.ConfigMapKeyMaxParallelTasks:  "6",
+			configkeys.ConfigMapKeyMaxParallelEvals:  "6",
 		},
 	}
 
@@ -1109,7 +1109,7 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 		Data: map[string]string{
 			configkeys.ConfigMapKeyArtifactBucket:    "new-bucket",
 			configkeys.ConfigMapKeyDiscoveryDeadline: "15m",
-			configkeys.ConfigMapKeyMaxParallelTasks:  "8",
+			configkeys.ConfigMapKeyMaxParallelEvals:  "8",
 		},
 	}
 	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, updatedCM, metav1.UpdateOptions{})
@@ -1146,8 +1146,8 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 	if runReconciler.discoveryDeadline() != 15*time.Minute {
 		t.Errorf("expected discoveryDeadline 15m, got %v", runReconciler.discoveryDeadline())
 	}
-	if runReconciler.maxParallelTasks() != 8 {
-		t.Errorf("expected maxParallelTasks 8, got %d", runReconciler.maxParallelTasks())
+	if runReconciler.maxParallelEvals() != 8 {
+		t.Errorf("expected maxParallelEvals 8, got %d", runReconciler.maxParallelEvals())
 	}
 
 	// Verify in-flight safety on next swap:
@@ -2017,12 +2017,12 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelTasks:                     "9",
+			ConfigMapKeyMaxParallelEvals:                     "9",
 			ConfigMapKeyMaxParallelKindSandboxes:             "3",
 			ConfigMapKeyComparisonTTL:                        "24h",
 			configkeys.ConfigMapKeyDefaultBudgetUSD:          "12.5",
 			configkeys.ConfigMapKeyHeadTopUpInterval:         "6h",
-			configkeys.ConfigMapKeyHeadMaxSamplesPerTask:     "32",
+			configkeys.ConfigMapKeyHeadMaxSamplesPerEval:     "32",
 			ConfigMapKeyModelCacheMode:                       "record",
 			ConfigMapKeyGitHubTokenSecret:                    "gh-token",
 			configkeys.ConfigMapKeyDefaultModel:              "google/gemini-2.5-pro",
@@ -2031,12 +2031,12 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 		},
 	}
 
-	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-tasks=10")
+	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-evals=10")
 	if err != nil {
 		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
-	if resolved.MaxParallelTasks != 10 {
-		t.Errorf("MaxParallelTasks = %d, want 10", resolved.MaxParallelTasks)
+	if resolved.MaxParallelEvals != 10 {
+		t.Errorf("MaxParallelEvals = %d, want 10", resolved.MaxParallelEvals)
 	}
 	if resolved.MaxParallelKindSandboxes != 3 {
 		t.Errorf("MaxParallelKindSandboxes = %d, want 3", resolved.MaxParallelKindSandboxes)
@@ -2050,8 +2050,8 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 	if resolved.HeadTopUpInterval != 6*time.Hour {
 		t.Errorf("HeadTopUpInterval = %v, want 6h", resolved.HeadTopUpInterval)
 	}
-	if resolved.HeadMaxSamplesPerTask != 32 {
-		t.Errorf("HeadMaxSamplesPerTask = %d, want 32", resolved.HeadMaxSamplesPerTask)
+	if resolved.HeadMaxSamplesPerEval != 32 {
+		t.Errorf("HeadMaxSamplesPerEval = %d, want 32", resolved.HeadMaxSamplesPerEval)
 	}
 	if resolved.ModelCacheMode != modelcache.ModeRecord {
 		t.Errorf("ModelCacheMode = %q, want record", resolved.ModelCacheMode)
@@ -2077,13 +2077,13 @@ func TestOptions_FourLayerPrecedence(t *testing.T) {
 			ConfigMapKeyArtifactBucket:    "gs://configmap-bucket",
 			ConfigMapKeyDiscoveryDeadline: "15m",
 			ConfigMapKeyExecutionDeadline: "40m",
-			ConfigMapKeyMaxParallelTasks:  "12",
+			ConfigMapKeyMaxParallelEvals:  "12",
 		},
 	}
 	environment := map[string]string{
 		"EVALRUNNER_ARTIFACT_BUCKET":    "gs://env-bucket",
 		"EVALRUNNER_DISCOVERY_DEADLINE": "20m",
-		"EVALRUNNER_MAX_PARALLEL_TASKS": "8",
+		"EVALRUNNER_MAX_PARALLEL_EVALS": "8",
 	}
 
 	flagSet := flag.NewFlagSet("precedence", flag.ContinueOnError)
@@ -2092,7 +2092,7 @@ func TestOptions_FourLayerPrecedence(t *testing.T) {
 		flagSet,
 		[]string{
 			"--artifact-bucket=gs://flag-bucket",
-			"--max-parallel-tasks=4", // explicitly set to built-in default; must still win over env and ConfigMap
+			"--max-parallel-evals=4", // explicitly set to built-in default; must still win over env and ConfigMap
 		},
 		configMap,
 		options.WithLookupEnv(mapEnvLookup(environment)),
@@ -2105,8 +2105,8 @@ func TestOptions_FourLayerPrecedence(t *testing.T) {
 	if resolved.ArtifactBucket != "gs://flag-bucket" {
 		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolved.ArtifactBucket)
 	}
-	if resolved.MaxParallelTasks != DefaultMaxParallelTasks {
-		t.Errorf("MaxParallelTasks = %d, want %d (explicit CLI default overrides env/ConfigMap)", resolved.MaxParallelTasks, DefaultMaxParallelTasks)
+	if resolved.MaxParallelEvals != DefaultMaxParallelEvals {
+		t.Errorf("MaxParallelEvals = %d, want %d (explicit CLI default overrides env/ConfigMap)", resolved.MaxParallelEvals, DefaultMaxParallelEvals)
 	}
 	// Layer 2: env var beats ConfigMap and defaults.
 	if resolved.DiscoveryDeadline != 20*time.Minute {
@@ -2117,8 +2117,8 @@ func TestOptions_FourLayerPrecedence(t *testing.T) {
 		t.Errorf("ExecutionDeadline = %v, want 40m (ConfigMap overrides default)", resolved.ExecutionDeadline)
 	}
 	// Layer 4: unset fields stay at InitDefaults().
-	if resolved.TaskGracePeriod != DefaultTaskGracePeriod {
-		t.Errorf("TaskGracePeriod = %v, want %v (built-in default)", resolved.TaskGracePeriod, DefaultTaskGracePeriod)
+	if resolved.EvalGracePeriod != DefaultEvalGracePeriod {
+		t.Errorf("EvalGracePeriod = %v, want %v (built-in default)", resolved.EvalGracePeriod, DefaultEvalGracePeriod)
 	}
 }
 
@@ -2149,7 +2149,7 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 		Data: map[string]string{
 			ConfigMapKeyDiscoveryDeadline:    "25m", // overridden by CLI flag
 			ConfigMapKeyPollProgressInterval: "30s", // overridden by env var
-			ConfigMapKeyMaxParallelTasks:     "10",
+			ConfigMapKeyMaxParallelEvals:     "10",
 			ConfigMapKeyArtifactDir:          t.TempDir(),
 			ConfigMapKeyModelPrices:          `{"custom-model":{"inputPer1M":1.25,"outputPer1M":2.5}}`,
 			ConfigMapKeyRepositories:         "- name: github.com/org/repo\n  branches: [main]\n",
@@ -2180,11 +2180,11 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 		InitialConfig:  &initialConfig,
 	})
 
-	// 1. Update ConfigMap: change maxParallelTasks, remove modelPrices, disable artifactDir via "none".
+	// 1. Update ConfigMap: change maxParallelEvals, remove modelPrices, disable artifactDir via "none".
 	updatedConfigMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelTasks: "6",
+			ConfigMapKeyMaxParallelEvals: "6",
 			ConfigMapKeyArtifactDir:      ConfigSentinelDisabled,
 			ConfigMapKeyComparisonTTL:    "12h",
 		},
@@ -2200,8 +2200,8 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	if runConfig.PollProgressInterval != 15*time.Second {
 		t.Errorf("PollProgressInterval = %v, want 15s (env var preserved)", runConfig.PollProgressInterval)
 	}
-	if runConfig.MaxParallelTasks != 6 {
-		t.Errorf("MaxParallelTasks = %d, want 6", runConfig.MaxParallelTasks)
+	if runConfig.MaxParallelEvals != 6 {
+		t.Errorf("MaxParallelEvals = %d, want 6", runConfig.MaxParallelEvals)
 	}
 	if runConfig.ArtifactDir != "" {
 		t.Errorf("ArtifactDir = %q, want empty after 'none' sentinel", runConfig.ArtifactDir)
@@ -2223,7 +2223,7 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	malformedConfigMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelTasks: "not-a-number",
+			ConfigMapKeyMaxParallelEvals: "not-a-number",
 			ConfigMapKeyComparisonTTL:    "24h",
 		},
 	}
@@ -2231,9 +2231,9 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 		t.Fatalf("expected error on malformed ConfigMap update, got nil")
 	}
 	afterMalformed := runReconciler.Config
-	if afterMalformed.MaxParallelTasks != 6 || afterMalformed.ComparisonTTL != 12*time.Hour {
-		t.Errorf("malformed update corrupted active config: MaxParallelTasks=%d ComparisonTTL=%v",
-			afterMalformed.MaxParallelTasks, afterMalformed.ComparisonTTL)
+	if afterMalformed.MaxParallelEvals != 6 || afterMalformed.ComparisonTTL != 12*time.Hour {
+		t.Errorf("malformed update corrupted active config: MaxParallelEvals=%d ComparisonTTL=%v",
+			afterMalformed.MaxParallelEvals, afterMalformed.ComparisonTTL)
 	}
 
 	// 3. ConfigMap deletion (nil): ConfigMap-only keys revert to defaults while CLI flag and env var stay active.
@@ -2241,8 +2241,8 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 		t.Fatalf("ReloadWait (ConfigMap deletion) failed: %v", err)
 	}
 	afterDelete := runReconciler.Config
-	if afterDelete.MaxParallelTasks != DefaultMaxParallelTasks {
-		t.Errorf("after deletion MaxParallelTasks = %d, want default %d", afterDelete.MaxParallelTasks, DefaultMaxParallelTasks)
+	if afterDelete.MaxParallelEvals != DefaultMaxParallelEvals {
+		t.Errorf("after deletion MaxParallelEvals = %d, want default %d", afterDelete.MaxParallelEvals, DefaultMaxParallelEvals)
 	}
 	if afterDelete.ComparisonTTL != 0 {
 		t.Errorf("after deletion ComparisonTTL = %v, want default 0", afterDelete.ComparisonTTL)

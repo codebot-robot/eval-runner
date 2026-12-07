@@ -1070,7 +1070,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 	trackedNames := collectTrackedTaskSetSandboxNames(runPools)
 
 	now := r.now()
-	gracePeriod := r.taskGracePeriod()
+	gracePeriod := r.evalGracePeriod()
 	sandboxesByName := make(map[string]sandboxv1beta1.Sandbox, len(taskSetSandboxList.Items))
 	for i := range taskSetSandboxList.Items {
 		sandbox := taskSetSandboxList.Items[i]

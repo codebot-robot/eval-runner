@@ -297,7 +297,7 @@ func TestFollowUISampleHops(t *testing.T) {
 
 	t.Run("SamplesPageNon200_Fails", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/runs/eval-runner/smoke-run/tasks/task-1/samples" {
+			if r.URL.Path == "/runs/eval-runner/smoke-run/evals/task-1/samples" {
 				http.Error(w, "internal server error", http.StatusInternalServerError)
 				return
 			}
@@ -306,7 +306,7 @@ func TestFollowUISampleHops(t *testing.T) {
 		defer server.Close()
 
 		logger := &fakeSmokeLogger{}
-		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples">task-1</a></body></html>`
+		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples">task-1</a></body></html>`
 		runURL := server.URL + "/runs/eval-runner/smoke-run"
 
 		followUISampleHops(logger, server.URL, bodyRun, runURL, true)
@@ -321,7 +321,7 @@ func TestFollowUISampleHops(t *testing.T) {
 
 	t.Run("SamplesPageNoSampleHref_RequireSamplesTrue_Fails", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/runs/eval-runner/smoke-run/tasks/task-1/samples" {
+			if r.URL.Path == "/runs/eval-runner/smoke-run/evals/task-1/samples" {
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`<html><body><h1>No samples</h1></body></html>`))
 				return
@@ -331,7 +331,7 @@ func TestFollowUISampleHops(t *testing.T) {
 		defer server.Close()
 
 		logger := &fakeSmokeLogger{}
-		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples">task-1</a></body></html>`
+		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples">task-1</a></body></html>`
 		runURL := server.URL + "/runs/eval-runner/smoke-run"
 
 		followUISampleHops(logger, server.URL, bodyRun, runURL, true)
@@ -346,7 +346,7 @@ func TestFollowUISampleHops(t *testing.T) {
 
 	t.Run("SamplesPageNoSampleHref_RequireSamplesFalse_LogsAndSkips", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/runs/eval-runner/smoke-run/tasks/task-1/samples" {
+			if r.URL.Path == "/runs/eval-runner/smoke-run/evals/task-1/samples" {
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`<html><body><h1>No samples</h1></body></html>`))
 				return
@@ -356,7 +356,7 @@ func TestFollowUISampleHops(t *testing.T) {
 		defer server.Close()
 
 		logger := &fakeSmokeLogger{}
-		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples">task-1</a></body></html>`
+		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples">task-1</a></body></html>`
 		runURL := server.URL + "/runs/eval-runner/smoke-run"
 
 		followUISampleHops(logger, server.URL, bodyRun, runURL, false)
@@ -372,10 +372,10 @@ func TestFollowUISampleHops(t *testing.T) {
 	t.Run("SampleTranscriptNon200_Fails", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/runs/eval-runner/smoke-run/tasks/task-1/samples":
+			case "/runs/eval-runner/smoke-run/evals/task-1/samples":
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples/sample-001">sample-001</a></body></html>`))
-			case "/runs/eval-runner/smoke-run/tasks/task-1/samples/sample-001":
+				_, _ = w.Write([]byte(`<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples/sample-001">sample-001</a></body></html>`))
+			case "/runs/eval-runner/smoke-run/evals/task-1/samples/sample-001":
 				http.Error(w, "transcript not found", http.StatusNotFound)
 			default:
 				http.NotFound(w, r)
@@ -384,7 +384,7 @@ func TestFollowUISampleHops(t *testing.T) {
 		defer server.Close()
 
 		logger := &fakeSmokeLogger{}
-		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples">task-1</a></body></html>`
+		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples">task-1</a></body></html>`
 		runURL := server.URL + "/runs/eval-runner/smoke-run"
 
 		followUISampleHops(logger, server.URL, bodyRun, runURL, true)
@@ -400,10 +400,10 @@ func TestFollowUISampleHops(t *testing.T) {
 	t.Run("BothHops200_Succeeds", func(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
-			case "/runs/eval-runner/smoke-run/tasks/task-1/samples":
+			case "/runs/eval-runner/smoke-run/evals/task-1/samples":
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write([]byte(`<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples/sample-001">sample-001</a></body></html>`))
-			case "/runs/eval-runner/smoke-run/tasks/task-1/samples/sample-001":
+				_, _ = w.Write([]byte(`<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples/sample-001">sample-001</a></body></html>`))
+			case "/runs/eval-runner/smoke-run/evals/task-1/samples/sample-001":
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write([]byte(`<html><body><h1>Transcript for sample-001</h1></body></html>`))
 			default:
@@ -413,7 +413,7 @@ func TestFollowUISampleHops(t *testing.T) {
 		defer server.Close()
 
 		logger := &fakeSmokeLogger{}
-		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/tasks/task-1/samples">task-1</a></body></html>`
+		bodyRun := `<html><body><a href="/runs/eval-runner/smoke-run/evals/task-1/samples">task-1</a></body></html>`
 		runURL := server.URL + "/runs/eval-runner/smoke-run"
 
 		followUISampleHops(logger, server.URL, bodyRun, runURL, true)

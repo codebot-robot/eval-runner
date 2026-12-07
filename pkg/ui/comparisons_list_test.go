@@ -84,7 +84,7 @@ func TestTruncateAtWord(t *testing.T) {
 	})
 
 	t.Run("trailing punctuation before the cut is dropped", func(t *testing.T) {
-		in := "Regressed on 5 of 21 tasks: alpha (60% → 20%), " + strings.Repeat("b", 30) + " (60% → 20%), gamma"
+		in := "Regressed on 5 of 21 evals: alpha (60% → 20%), " + strings.Repeat("b", 30) + " (60% → 20%), gamma"
 		got := TruncateAtWord(in, 60)
 		if strings.Contains(got, ",…") {
 			t.Errorf("expected trailing comma to be trimmed, got %q", got)
@@ -92,7 +92,7 @@ func TestTruncateAtWord(t *testing.T) {
 	})
 }
 
-func TestRegressedTasksAndFallback(t *testing.T) {
+func TestRegressedEvalsAndFallback(t *testing.T) {
 	comp := &v1alpha1.Comparison{
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictRegressed,
@@ -110,19 +110,19 @@ func TestRegressedTasksAndFallback(t *testing.T) {
 	}
 
 	var ids []string
-	for _, task := range RegressedTasks(comp) {
+	for _, task := range RegressedEvals(comp) {
 		ids = append(ids, task.ID)
 	}
 	if got, want := strings.Join(ids, ","), "prompt-14,prompt-18,prompt-11,prompt-15,prompt-31"; got != want {
-		t.Errorf("RegressedTasks order = %s, want %s", got, want)
+		t.Errorf("RegressedEvals order = %s, want %s", got, want)
 	}
 
-	want := "Regressed on 5 of 7 tasks: prompt-14 (60% → 20%), prompt-18 (60% → 20%), prompt-11 (60% → 40%)"
+	want := "Regressed on 5 of 7 evals: prompt-14 (60% → 20%), prompt-18 (60% → 20%), prompt-11 (60% → 40%)"
 	if got := RegressionFallback(comp); got != want {
 		t.Errorf("RegressionFallback() =\n  %q\nwant\n  %q", got, want)
 	}
 
-	rows := RegressedTaskRows(comp)
+	rows := RegressedEvalRows(comp)
 	if len(rows) != 5 {
 		t.Fatalf("expected 5 regressed task rows, got %d", len(rows))
 	}
@@ -196,7 +196,7 @@ func TestComparisonReason(t *testing.T) {
 
 	t.Run("regressed without message uses the fallback", func(t *testing.T) {
 		display, full := ComparisonReason(regressed)
-		if display != "Regressed on 1 of 1 tasks: a (80% → 40%)" || display != full {
+		if display != "Regressed on 1 of 1 evals: a (80% → 40%)" || display != full {
 			t.Errorf("got display=%q full=%q", display, full)
 		}
 	})
@@ -410,7 +410,7 @@ func TestNewComparisonListItem(t *testing.T) {
 	if item.Completed != "2026-10-20 10:35 UTC" {
 		t.Errorf("Completed = %q", item.Completed)
 	}
-	if want := "Regressed on 2 of 4 tasks: docs/readme_comprehension (80% → 40%), triage/runbook_lookup (70% → 54%)"; item.Reason != want || item.ReasonFull != want {
+	if want := "Regressed on 2 of 4 evals: docs/readme_comprehension (80% → 40%), triage/runbook_lookup (70% → 54%)"; item.Reason != want || item.ReasonFull != want {
 		t.Errorf("Reason = %q, ReasonFull = %q, want %q", item.Reason, item.ReasonFull, want)
 	}
 	if item.Deltas.Quality.Text == "" || item.Deltas.Quality.Class == deltaClassMissing {

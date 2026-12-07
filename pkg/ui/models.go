@@ -49,7 +49,7 @@ type RunListItem struct {
 	Namespace   string
 	Phase       v1alpha1.RunPhase
 	PhaseChip   string // good, bad, warn, neutral, pending
-	Tasks       string // e.g. "2/2"
+	Evals       string // e.g. "2/2"
 	Samples     int
 	SampleRange string // compact, e.g. "samples 9-16"
 	Rates       string
@@ -94,14 +94,14 @@ type RepoIndexView struct {
 	TotalCount    int
 }
 
-// SuiteOf returns the eval suite for a given task ID.
-// An eval suite is the first path segment of the task ID (e.g. "docs" for "docs/readme_comprehension").
-// A task ID without a "/" is a suite of one.
-func SuiteOf(taskID string) string {
-	if idx := strings.Index(taskID, "/"); idx != -1 {
-		return taskID[:idx]
+// SuiteOf returns the eval suite for a given eval ID.
+// An eval suite is the first path segment of the eval ID (e.g. "docs" for "docs/readme_comprehension").
+// An eval ID without a "/" is a suite of one.
+func SuiteOf(evalID string) string {
+	if idx := strings.Index(evalID, "/"); idx != -1 {
+		return evalID[:idx]
 	}
-	return taskID
+	return evalID
 }
 
 // RepoOverviewEvalRow represents a single eval in the RepoOverview table.
@@ -162,8 +162,8 @@ type RepoOverviewView struct {
 	PullsLink             string
 }
 
-// RunTaskRow represents a single eval task in the /runs/<ns>/<name> detail view.
-type RunTaskRow struct {
+// RunEvalRow represents a single eval in the /runs/<ns>/<name> detail view.
+type RunEvalRow struct {
 	ID                   string
 	Phase                v1alpha1.EvalPhase
 	PhaseChip            string // good, bad, warn, neutral, pending
@@ -180,7 +180,7 @@ type RunTaskRow struct {
 	Successes            int
 	Method               string // e.g. "wilson", "t"
 	LogPath              string // text path or URI
-	SamplesLink          string // e.g. "/runs/<ns>/<name>/tasks/<task>/samples"
+	SamplesLink          string // e.g. "/runs/<ns>/<name>/evals/<eval>/samples"
 	Message              string
 	ErrorSamples         int
 	ErrorSummary         string
@@ -202,8 +202,8 @@ type RunTaskRow struct {
 	ArtifactCount        int
 }
 
-// LogURL returns a browsable web URL for the task's LogPath if it is a gs:// or http(s):// URI.
-func (r RunTaskRow) LogURL() string {
+// LogURL returns a browsable web URL for the eval's LogPath if it is a gs:// or http(s):// URI.
+func (r RunEvalRow) LogURL() string {
 	return FormatLogURL(r.LogPath)
 }
 
@@ -269,19 +269,19 @@ type RunDetailView struct {
 	TokensSummary   string
 
 	// Summary
-	TasksSummary      string
-	TasksCompleted    int
-	TasksFailed       int
-	TasksTotal        int
+	EvalsSummary      string
+	EvalsCompleted    int
+	EvalsFailed       int
+	EvalsTotal        int
 	TotalSamples      int
-	ErrorTasks        int
+	ErrorEvals        int
 	TotalErrorSamples int
 	SampleRange       string // e.g. "samples 9-16"
 	MeanSuccessRate   string
 	SuccessRateRange  string
 	CompactRates      string
 
-	Tasks []RunTaskRow
+	Evals []RunEvalRow
 }
 
 // ComparisonListItem represents a single comparison row in the /comparisons list view.
@@ -291,14 +291,14 @@ type ComparisonListItem struct {
 	Verdict      v1alpha1.ComparisonVerdict
 	VerdictChip  string
 	PImprovement string
-	Tasks        string
+	Evals        string
 	BaselineRun  string
 	CandidateRun string
 	Completed    string // status.completionTime in UTC, e.g. "2026-10-20 10:35 UTC", or "—"
 	Age          string
 	Link         string
 
-	// Reason is status.message, or a regression summary derived from status.tasks when the
+	// Reason is status.message, or a regression summary derived from status.evals when the
 	// verdict is REGRESSED and the message is empty, truncated for display.
 	Reason string
 	// ReasonFull is the untruncated Reason for the title attribute.
@@ -480,7 +480,7 @@ func FormatCompletionTime(t *metav1.Time) string {
 
 // ComparisonTableView is the view model for rendering the comparison table sub-template.
 type ComparisonTableView struct {
-	Tasks       []ComparisonTaskRow
+	Evals       []ComparisonEvalRow
 	HasTokens   bool
 	HasLatency  bool
 	HasCost     bool
@@ -488,8 +488,8 @@ type ComparisonTableView struct {
 	Metric      MetricFilter
 }
 
-// ComparisonTaskRow represents a single task row in the PR-comment table.
-type ComparisonTaskRow struct {
+// ComparisonEvalRow represents a single eval row in the PR-comment table.
+type ComparisonEvalRow struct {
 	ID            string
 	BaseRate      string // e.g. "0.61"
 	CandRate      string // e.g. "0.84"
@@ -548,34 +548,34 @@ func FormatCostTooltip(source v1alpha1.CostSource) string {
 	}
 }
 
-// ComparisonRows maps a Comparison resource into a slice of ComparisonTaskRow
+// ComparisonRows maps a Comparison resource into a slice of ComparisonEvalRow
 // suitable for rendering in both HTML sub-templates and Markdown comments.
-func ComparisonRows(comp *v1alpha1.Comparison) []ComparisonTaskRow {
+func ComparisonRows(comp *v1alpha1.Comparison) []ComparisonEvalRow {
 	return ComparisonRowsWithRuns(comp, nil, nil, RepoRef{}, "")
 }
 
-// ComparisonRowsWithRuns maps a Comparison resource and resolves task latency,
+// ComparisonRowsWithRuns maps a Comparison resource and resolves eval latency,
 // tokens, and cost from the candidate and baseline Runs when available.
-// When ref has a non-empty Host, task sample links use repoLink with linkNS.
-func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run, ref RepoRef, linkNS string) []ComparisonTaskRow {
+// When ref has a non-empty Host, eval sample links use repoLink with linkNS.
+func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run, ref RepoRef, linkNS string) []ComparisonEvalRow {
 	if comp == nil {
 		return nil
 	}
 
-	candTasks := make(map[string]v1alpha1.EvalStatus)
+	candEvals := make(map[string]v1alpha1.EvalStatus)
 	if candRun != nil {
 		for _, t := range candRun.Status.Evals {
-			candTasks[t.ID] = t
+			candEvals[t.ID] = t
 		}
 	}
-	baseTasks := make(map[string]v1alpha1.EvalStatus)
+	baseEvals := make(map[string]v1alpha1.EvalStatus)
 	if baseRun != nil {
 		for _, t := range baseRun.Status.Evals {
-			baseTasks[t.ID] = t
+			baseEvals[t.ID] = t
 		}
 	}
 
-	rows := make([]ComparisonTaskRow, 0, len(comp.Status.Evals))
+	rows := make([]ComparisonEvalRow, 0, len(comp.Status.Evals))
 	for _, task := range comp.Status.Evals {
 		leftPx, widthPx, dotPx, hasCI := CalculateComparisonBarGeometry(task.Delta, task.DeltaCI, 340.0)
 
@@ -590,9 +590,9 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 				baseRate = fmt.Sprintf("%.2f", *task.BaseRate)
 			}
 			if ref.Host != "" {
-				baseLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", baseRunName, url.PathEscape(task.ID)), linkNS)
+				baseLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", baseRunName, url.PathEscape(task.ID)), linkNS)
 			} else {
-				baseLink = BuildTaskSamplesListLink(comp.Namespace, baseRunName, task.ID)
+				baseLink = BuildEvalSamplesListLink(comp.Namespace, baseRunName, task.ID)
 			}
 		} else if task.BaseRate != nil {
 			baseRate = fmt.Sprintf("%.2f", *task.BaseRate)
@@ -609,9 +609,9 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 				candRate = fmt.Sprintf("%.2f", *task.CandidateRate)
 			}
 			if ref.Host != "" {
-				candLink = repoLink(ref, fmt.Sprintf("/runs/%s/tasks/%s/samples", candRunName, url.PathEscape(task.ID)), linkNS)
+				candLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", candRunName, url.PathEscape(task.ID)), linkNS)
 			} else {
-				candLink = BuildTaskSamplesListLink(comp.Namespace, candRunName, task.ID)
+				candLink = BuildEvalSamplesListLink(comp.Namespace, candRunName, task.ID)
 			}
 		} else if task.CandidateRate != nil {
 			candRate = fmt.Sprintf("%.2f", *task.CandidateRate)
@@ -635,12 +635,12 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		// Latency resolution
 		candLat := task.Latency
 		if candLat == nil {
-			if ct, ok := candTasks[task.ID]; ok && ct.Latency != nil {
+			if ct, ok := candEvals[task.ID]; ok && ct.Latency != nil {
 				candLat = ct.Latency
 			}
 		}
 		var baseLat *v1alpha1.EvalLatency
-		if bt, ok := baseTasks[task.ID]; ok && bt.Latency != nil {
+		if bt, ok := baseEvals[task.ID]; ok && bt.Latency != nil {
 			baseLat = bt.Latency
 		}
 
@@ -660,12 +660,12 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		// Tokens resolution
 		tokens := task.Tokens
 		if tokens == nil {
-			if ct, ok := candTasks[task.ID]; ok && ct.Tokens != nil {
+			if ct, ok := candEvals[task.ID]; ok && ct.Tokens != nil {
 				tokens = ct.Tokens
 			}
 		}
 		var baseTokens *v1alpha1.EvalTokens
-		if bt, ok := baseTasks[task.ID]; ok && bt.Tokens != nil {
+		if bt, ok := baseEvals[task.ID]; ok && bt.Tokens != nil {
 			baseTokens = bt.Tokens
 		}
 
@@ -685,7 +685,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		costUSD := task.CostUSD
 		costSource := task.CostSource
 		var candCostSource v1alpha1.CostSource
-		if ct, ok := candTasks[task.ID]; ok {
+		if ct, ok := candEvals[task.ID]; ok {
 			if costUSD == nil && ct.CostUSD != nil {
 				costUSD = ct.CostUSD
 			}
@@ -700,7 +700,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 
 		var baseCostUSD *float64
 		var baseCostSource v1alpha1.CostSource
-		if bt, ok := baseTasks[task.ID]; ok {
+		if bt, ok := baseEvals[task.ID]; ok {
 			if bt.CostUSD != nil {
 				baseCostUSD = bt.CostUSD
 			}
@@ -730,7 +730,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 			}
 		}
 
-		rows = append(rows, ComparisonTaskRow{
+		rows = append(rows, ComparisonEvalRow{
 			ID:              task.ID,
 			BaseRate:        baseRate,
 			CandRate:        candRate,
@@ -1167,26 +1167,26 @@ func ComparisonBatches(comp *v1alpha1.Comparison) []ComparisonBatchRow {
 	return batchRows
 }
 
-// ComparisonActionRow represents an actionable recommendation for a comparison task.
+// ComparisonActionRow represents an actionable recommendation for a comparison eval.
 type ComparisonActionRow struct {
-	TaskID        string
+	EvalID        string
 	SuggestedNext int
-	ShowTaskID    bool
+	ShowEvalID    bool
 }
 
-// ComparisonActions returns structured action hints for inconclusive tasks in a Comparison.
+// ComparisonActions returns structured action hints for inconclusive evals in a Comparison.
 func ComparisonActions(comp *v1alpha1.Comparison) []ComparisonActionRow {
 	if comp == nil {
 		return nil
 	}
-	showTaskID := len(comp.Status.Evals) > 1
+	showEvalID := len(comp.Status.Evals) > 1
 	var actions []ComparisonActionRow
-	for _, task := range comp.Status.Evals {
-		if task.Label == v1alpha1.ComparisonEvalLabelInconclusive && task.SuggestedNext > 0 {
+	for _, eval := range comp.Status.Evals {
+		if eval.Label == v1alpha1.ComparisonEvalLabelInconclusive && eval.SuggestedNext > 0 {
 			actions = append(actions, ComparisonActionRow{
-				TaskID:        task.ID,
-				SuggestedNext: task.SuggestedNext,
-				ShowTaskID:    showTaskID,
+				EvalID:        eval.ID,
+				SuggestedNext: eval.SuggestedNext,
+				ShowEvalID:    showEvalID,
 			})
 		}
 	}
@@ -1208,7 +1208,7 @@ type ComparisonDetailView struct {
 	Message       string
 	Metric        MetricFilter
 
-	Tasks           []ComparisonTaskRow
+	Evals           []ComparisonEvalRow
 	HasTokens       bool
 	HasLatency      bool
 	HasCost         bool
@@ -1221,10 +1221,10 @@ type ComparisonDetailView struct {
 	// Deltas are the Quality, Tokens and Cost changes from the baseline Run to the candidate Run.
 	Deltas RunDeltas
 
-	// RegressedTasks lists tasks labeled regressed, most negative delta first.
-	RegressedTasks []RegressedTaskRow
-	// EvaluatedTasks counts the tasks in status.tasks that were not skipped.
-	EvaluatedTasks int
+	// RegressedEvals lists evals labeled regressed, most negative delta first.
+	RegressedEvals []RegressedEvalRow
+	// EvaluatedEvals counts the evals in status.evals that were not skipped.
+	EvaluatedEvals int
 
 	// Summary contains aggregate comparison headline and footer data.
 	Summary ComparisonSummaryData
@@ -1247,8 +1247,8 @@ type ComparisonDetailView struct {
 	PossibleSamples  int
 	SamplesSummary   string
 
-	// Histories contains per-task CI history points and inline SVG for tasks with pairs >= 2.
-	Histories []ComparisonTaskHistory
+	// Histories contains per-eval CI history points and inline SVG for evals with pairs >= 2.
+	Histories []ComparisonEvalHistory
 
 	// HistoryNote is set when comparison history cannot be loaded (e.g. "artifact storage unavailable" or "history not available").
 	HistoryNote string
@@ -1263,7 +1263,7 @@ type ComparisonDetailView struct {
 // TableView converts ComparisonDetailView to a ComparisonTableView for the comparison_table sub-template.
 func (v ComparisonDetailView) TableView() ComparisonTableView {
 	return ComparisonTableView{
-		Tasks:       v.Tasks,
+		Evals:       v.Evals,
 		HasTokens:   v.HasTokens,
 		HasLatency:  v.HasLatency,
 		HasCost:     v.HasCost,
@@ -1272,9 +1272,9 @@ func (v ComparisonDetailView) TableView() ComparisonTableView {
 	}
 }
 
-// ComparisonTaskHistory holds the recomputed CI width history and SVG for a single task.
-type ComparisonTaskHistory struct {
-	TaskID string
+// ComparisonEvalHistory holds the recomputed CI width history and SVG for a single eval.
+type ComparisonEvalHistory struct {
+	EvalID string
 	Points []ComparisonHistoryPoint
 	SVG    ComparisonHistorySVG
 }
@@ -1477,8 +1477,8 @@ type SeriesListView struct {
 	TotalCount    int
 }
 
-// SeriesTaskLink represents a task link in the task selector.
-type SeriesTaskLink struct {
+// SeriesEvalLink represents an eval link in the eval selector.
+type SeriesEvalLink struct {
 	ID     string
 	Link   string
 	Active bool
@@ -1545,8 +1545,8 @@ type SeriesDetailView struct {
 	Repository            string
 	RepoHash              string
 	Branch                string
-	SelectedTask          string
-	Tasks                 []SeriesTaskLink
+	SelectedEval          string
+	Evals                 []SeriesEvalLink
 	N                     int
 	Cohort                string
 	OrderedByCreationTime bool
@@ -1812,7 +1812,7 @@ func FormatMethodTooltip(method string) string {
 	case "welch":
 		return "Welch t interval from (mean, sd, n) (unpaired)"
 	case "pooled-wilson", "pooled_wilson":
-		return "Pooled Wilson score interval over summed successes and samples across cohort tasks"
+		return "Pooled Wilson score interval over summed successes and samples across cohort evals"
 	default:
 		return method
 	}
@@ -2163,7 +2163,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		SummaryPath:      comp.Status.SummaryPath,
 		Message:          comp.Status.Message,
 		Metric:           MetricFilterAll,
-		Tasks:            taskRows,
+		Evals:            taskRows,
 		HasTokens:        hasTokens,
 		HasLatency:       hasLatency,
 		HasCost:          hasCost,
@@ -2176,8 +2176,8 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		Batches:          ComparisonBatches(comp),
 		Actions:          ComparisonActions(comp),
 		Deltas:           ComputeRunDeltas(comp, baseRun, candRun),
-		RegressedTasks:   RegressedTaskRows(comp),
-		EvaluatedTasks:   evaluatedTaskCount(comp),
+		RegressedEvals:   RegressedEvalRows(comp),
+		EvaluatedEvals:   evaluatedEvalCount(comp),
 		Summary:          summary,
 		BaseRun:          summary.BaseRun,
 		BaseCommit:       summary.BaseCommit,
@@ -2225,7 +2225,7 @@ func phaseChipClass(phase v1alpha1.RunPhase) string {
 	}
 }
 
-func taskPhaseChipClass(phase v1alpha1.EvalPhase) string {
+func evalPhaseChipClass(phase v1alpha1.EvalPhase) string {
 	switch phase {
 	case v1alpha1.EvalPhaseCompleted:
 		return "neutral"
@@ -2240,7 +2240,7 @@ func taskPhaseChipClass(phase v1alpha1.EvalPhase) string {
 	}
 }
 
-type previousTaskResult struct {
+type previousEvalResult struct {
 	runName string
 	rate    float64
 }
@@ -2250,9 +2250,9 @@ func formatPassRatePercent(rate float64) string {
 	return fmt.Sprintf("%d%%", int(math.Round(rate*100)))
 }
 
-// taskTrend returns the trend text, CSS class ("good" or "bad"), and tooltip comparing
+// evalTrend returns the trend text, CSS class ("good" or "bad"), and tooltip comparing
 // currentRate to a prior completed run's rate. Unchanged rates return empty strings.
-func taskTrend(currentRate float64, previous previousTaskResult) (text, class, title string) {
+func evalTrend(currentRate float64, previous previousEvalResult) (text, class, title string) {
 	deltaPercent := int(math.Round((currentRate - previous.rate) * 100))
 	if deltaPercent == 0 {
 		return "", "", ""
@@ -2269,9 +2269,9 @@ func taskTrend(currentRate float64, previous previousTaskResult) (text, class, t
 	return fmt.Sprintf("▼ -%d%%", -deltaPercent), "bad", title
 }
 
-// previousTaskResults finds, for each scored task in currentRun, the rate from the most
+// previousEvalResults finds, for each scored eval in currentRun, the rate from the most
 // recent prior completed Run belonging to the same repository.
-func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repository RepoRef) map[string]previousTaskResult {
+func previousEvalResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repository RepoRef) map[string]previousEvalResult {
 	if currentRun == nil || len(currentRun.Status.Evals) == 0 || len(allRuns) == 0 {
 		return nil
 	}
@@ -2288,13 +2288,13 @@ func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 		return nil
 	}
 
-	neededTasks := make(map[string]struct{}, len(currentRun.Status.Evals))
-	for _, task := range currentRun.Status.Evals {
-		if taskRate(task) != nil {
-			neededTasks[task.ID] = struct{}{}
+	neededEvals := make(map[string]struct{}, len(currentRun.Status.Evals))
+	for _, eval := range currentRun.Status.Evals {
+		if evalRate(eval) != nil {
+			neededEvals[eval.ID] = struct{}{}
 		}
 	}
-	if len(neededTasks) == 0 {
+	if len(neededEvals) == 0 {
 		return nil
 	}
 
@@ -2326,28 +2326,28 @@ func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 		return priorRuns[i].Name < priorRuns[j].Name
 	})
 
-	results := make(map[string]previousTaskResult, len(neededTasks))
+	results := make(map[string]previousEvalResult, len(neededEvals))
 	for _, priorRun := range priorRuns {
-		for _, task := range priorRun.Status.Evals {
-			if _, needed := neededTasks[task.ID]; !needed {
+		for _, eval := range priorRun.Status.Evals {
+			if _, needed := neededEvals[eval.ID]; !needed {
 				continue
 			}
-			if _, found := results[task.ID]; found {
+			if _, found := results[eval.ID]; found {
 				continue
 			}
-			if task.Phase != v1alpha1.EvalPhaseCompleted {
+			if eval.Phase != v1alpha1.EvalPhaseCompleted {
 				continue
 			}
-			rate := taskRate(task)
+			rate := evalRate(eval)
 			if rate == nil {
 				continue
 			}
-			results[task.ID] = previousTaskResult{
+			results[eval.ID] = previousEvalResult{
 				runName: priorRun.Name,
 				rate:    *rate,
 			}
 		}
-		if len(results) == len(neededTasks) {
+		if len(results) == len(neededEvals) {
 			break
 		}
 	}
@@ -2508,8 +2508,8 @@ func ShortCommit(c string) string {
 	return c
 }
 
-// TaskSampleRow represents an individual sample row in the task samples list.
-type TaskSampleRow struct {
+// EvalSampleRow represents an individual sample row in the eval samples list.
+type EvalSampleRow struct {
 	ID            string
 	EscapedID     string
 	Score         string
@@ -2530,38 +2530,38 @@ type TaskSampleRow struct {
 	Link               string
 }
 
-// sampleNotePreviewRunes caps the pass rule and grader reason shown per row on the task
+// sampleNotePreviewRunes caps the pass rule and grader reason shown per row on the eval
 // samples list; tooltips are capped by maxSampleTooltipBytes and the full text (capped
 // by maxTranscriptFieldBytes) is on the transcript page.
 const sampleNotePreviewRunes = 140
 
-// TaskArtifactRow represents an extra diagnostic log or artifact captured for a task.
-type TaskArtifactRow struct {
+// EvalArtifactRow represents an extra diagnostic log or artifact captured for an eval.
+type EvalArtifactRow struct {
 	Name      string
 	SizeBytes int64
 	SizeText  string
 	Link      string
 }
 
-// TaskSamplesListView is the view model for GET /runs/{ns}/{name}/tasks/{task}/samples.
-type TaskSamplesListView struct {
+// EvalSamplesListView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples.
+type EvalSamplesListView struct {
 	ActiveTab        NavTab
 	Repo             RepoRef
 	Namespace        string
 	LinkNamespace    string
 	RunName          string
-	TaskID           string
-	EscapedTaskID    string
+	EvalID           string
+	EscapedEvalID    string
 	Phase            v1alpha1.EvalPhase
 	PhaseChip        string
-	TaskMessage      string
+	EvalMessage      string
 	ErrorSamples     int
 	ErrorSummary     string
 	Commit           string
 	Model            string
 	LogPath          string
-	Artifacts        []TaskArtifactRow
-	Samples          []TaskSampleRow
+	Artifacts        []EvalArtifactRow
+	Samples          []EvalSampleRow
 	TotalSamples     int
 	Page             int
 	PageSize         int
@@ -2675,15 +2675,15 @@ func FormatByteSize64(byteCount int64) string {
 	}
 }
 
-// SampleTranscriptView is the view model for GET /runs/{ns}/{name}/tasks/{task}/samples/{sample}.
+// SampleTranscriptView is the view model for GET /runs/{ns}/{name}/evals/{eval}/samples/{sample}.
 type SampleTranscriptView struct {
 	ActiveTab              NavTab
 	Repo                   RepoRef
 	Namespace              string
 	LinkNamespace          string
 	RunName                string
-	TaskID                 string
-	EscapedTaskID          string
+	EvalID                 string
+	EscapedEvalID          string
 	SampleID               string
 	EscapedSampleID        string
 	Score                  string
@@ -2694,8 +2694,8 @@ type SampleTranscriptView struct {
 	LatencyStr             string
 	TokensStr              string
 	LogPath                string
-	TaskLogsLink           string
-	Artifacts              []TaskArtifactRow
+	EvalLogsLink           string
+	Artifacts              []EvalArtifactRow
 	Target                 string // sample target, shown in full as "Pass rule"
 	Explanation            string // scorer explanation, shown in full as "Grader reason"
 	Rows                   []TranscriptRowView
@@ -2878,31 +2878,31 @@ func FormatLatency(sec *float64) string {
 	return fmt.Sprintf("%.1fs", *sec)
 }
 
-// BuildTaskSampleLink builds a path-escaped URL to a sample transcript page.
-func BuildTaskSampleLink(ns, runName, taskID, sampleID string) string {
-	return fmt.Sprintf("/runs/%s/%s/tasks/%s/samples/%s",
+// BuildEvalSampleLink builds a path-escaped URL to a sample transcript page.
+func BuildEvalSampleLink(ns, runName, evalID, sampleID string) string {
+	return fmt.Sprintf("/runs/%s/%s/evals/%s/samples/%s",
 		ns,
 		runName,
-		url.PathEscape(taskID),
+		url.PathEscape(evalID),
 		url.PathEscape(sampleID),
 	)
 }
 
-// BuildTaskSamplesListLink builds a path-escaped URL to a task samples list page.
-func BuildTaskSamplesListLink(ns, runName, taskID string) string {
-	return fmt.Sprintf("/runs/%s/%s/tasks/%s/samples",
+// BuildEvalSamplesListLink builds a path-escaped URL to an eval samples list page.
+func BuildEvalSamplesListLink(ns, runName, evalID string) string {
+	return fmt.Sprintf("/runs/%s/%s/evals/%s/samples",
 		ns,
 		runName,
-		url.PathEscape(taskID),
+		url.PathEscape(evalID),
 	)
 }
 
-// BuildTaskArtifactLink builds a path-escaped URL to a task artifact endpoint.
-func BuildTaskArtifactLink(namespace, runName, taskID, artifactName string) string {
-	return fmt.Sprintf("/runs/%s/%s/tasks/%s/artifacts/%s",
+// BuildEvalArtifactLink builds a path-escaped URL to an eval artifact endpoint.
+func BuildEvalArtifactLink(namespace, runName, evalID, artifactName string) string {
+	return fmt.Sprintf("/runs/%s/%s/evals/%s/artifacts/%s",
 		namespace,
 		runName,
-		url.PathEscape(taskID),
+		url.PathEscape(evalID),
 		url.PathEscape(artifactName),
 	)
 }
@@ -2913,11 +2913,11 @@ type CommitEntry struct {
 	CommitTime time.Time
 }
 
-// EvalObservation represents a completed task observation from a single Run.
+// EvalObservation represents a completed eval observation from a single Run.
 type EvalObservation struct {
 	RunName     string
 	Run         *v1alpha1.Run
-	TaskID      string
+	EvalID      string
 	CommitSHA   string
 	CommitTime  time.Time
 	Model       string

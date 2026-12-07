@@ -368,13 +368,13 @@ func TestRESTGCPProjectProvisioner_CreatePollLinkAndDelete(t *testing.T) {
 		t.Fatalf("saved IAM policy = %+v, want %+v", savedPolicy, wantPolicy)
 	}
 
-	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-conflict-sa", DefaultGCPProjectTaskRoles); err != nil {
+	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-conflict-sa", DefaultGCPProjectEvalRoles); err != nil {
 		t.Fatalf("CreateProject with 409 existing service account should succeed idempotently, got: %v", err)
 	}
-	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-billfail", DefaultGCPProjectTaskRoles); err == nil {
+	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-billfail", DefaultGCPProjectEvalRoles); err == nil {
 		t.Fatal("expected billing link failure")
 	}
-	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-iamfail", DefaultGCPProjectTaskRoles); err == nil {
+	if err := provisioner.CreateProject(t.Context(), "123456", "012345-6789AB-CDEF01", "eval-iamfail", DefaultGCPProjectEvalRoles); err == nil {
 		t.Fatal("expected IAM policy failure")
 	}
 	if err := provisioner.DeleteProject(t.Context(), "eval-deadbeef"); err != nil {
@@ -647,7 +647,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 			Config: ClusterConfig{
 				GCPProjectParentFolderID:   "987654321",
 				GCPProjectBillingAccountID: "01ABCD-23EF45-67GH89",
-				GCPProjectTaskRoles:        []string{"roles/editor"},
+				GCPProjectEvalRoles:        []string{"roles/editor"},
 				ServicePortal: ServicePortalOptions{
 					AllowedHosts: append([]string(nil), DefaultServicePortalAllowedHosts...),
 				},
@@ -1200,7 +1200,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Now:                   func() time.Time { return now },
 			Config: ClusterConfig{
 				GCPProjectPool:  []string{"pool-proj-1", "pool-proj-2"},
-				TaskGracePeriod: 10 * time.Second,
+				EvalGracePeriod: 10 * time.Second,
 			},
 		}
 		reconciler.SetCachedManifest(restartRun.Namespace, restartRun.Name, manifest)
@@ -1380,7 +1380,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			ServicePortalClient:   &fakeServicePortalClient{},
 			GCPProjectProvisioner: &fakeGCPProjectProvisioner{},
 			Config: ClusterConfig{
-				MaxParallelTasks: 2,
+				MaxParallelEvals: 2,
 				GCPProjectPool:   []string{"pool-proj-1"},
 			},
 		}

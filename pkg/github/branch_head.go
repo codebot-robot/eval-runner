@@ -84,7 +84,7 @@ func branchHeadTaskSampleLink(uiBaseURL string, repoRef forge.RepoRef, runName, 
 	if host == "" {
 		host = "github.com"
 	}
-	return fmt.Sprintf("%s/%s/%s/%s/runs/%s/tasks/%s/samples",
+	return fmt.Sprintf("%s/%s/%s/%s/runs/%s/evals/%s/samples",
 		trimmedUIBaseURL, host, repoRef.Owner, repoRef.Name, runName, url.PathEscape(taskID))
 }
 

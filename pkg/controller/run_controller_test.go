@@ -6605,7 +6605,7 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 		Client:           testClient,
 		Scheme:           scheme,
 		SandboxNamespace: "eval-runner-sandbox",
-		Config:           ClusterConfig{MaxParallelTasks: 4},
+		Config:           ClusterConfig{MaxParallelEvals: 4},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -8651,7 +8651,7 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 	}
 }
 
-func TestReconcileRunningTaskGracePeriodFromSecretCreationTimestamp(t *testing.T) {
+func TestReconcileRunningEvalGracePeriodFromSecretCreationTimestamp(t *testing.T) {
 	scheme := setupScheme(t)
 
 	startTime := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)

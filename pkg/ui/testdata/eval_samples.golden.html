@@ -285,7 +285,7 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifacts-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
 .artifacts-title { font-size: 13px; font-weight: 600; color: var(--ink-2); text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
 .artifacts-count { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-.artifacts-task-link { font-size: 12px; color: var(--indigo); }
+.artifacts-eval-link { font-size: 12px; color: var(--indigo); }
 .artifacts-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
 .artifact-info { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
@@ -336,13 +336,65 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
       </div>
 
       
-      <div class="msg-alert" style="margin-bottom:16px">
-        artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config
-      </div>
+      <table class="table" style="margin-top:16px">
+        <thead>
+          <tr>
+            <th style="width:140px">sample</th>
+            <th style="width:90px">score</th>
+            <th>input preview</th>
+            <th>output preview</th>
+            <th>pass rule</th>
+            <th>grader reason</th>
+            <th style="width:90px">latency</th>
+            <th style="width:90px">tokens</th>
+          </tr>
+        </thead>
+        <tbody>
+          
+          <tr>
+            <td class="mono">
+              <a href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/sample-017" class="sample-link">
+                <span class="st p"></span>
+                sample-017
+              </a>
+            </td>
+            <td>
+              <span class="chip chip-good">1.00</span>
+            </td>
+            <td class="preview-cell"><pre class="preview-text">Customer reports checkout returns HTTP 200 but images fail to load.</pre></td>
+            <td class="preview-cell"><pre class="preview-text">Cleared CDN cache. Images loading.</pre></td>
+            <td class="note-cell"><pre class="preview-text" title="Resolved">Resolved</pre></td>
+            <td class="note-cell"><pre class="preview-text" title="pass: the reply names the cache purge and the HTTP 200 recheck">pass: the reply names the cache purge and the HTTP 200 recheck</pre></td>
+            <td class="mono num">3.0s</td>
+            <td class="mono num">1,500</td>
+          </tr>
+          
+          <tr>
+            <td class="mono">
+              <a href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/triage%2Frunbook_lookup/samples/sample-019" class="sample-link">
+                <span class="st f"></span>
+                sample-019
+              </a>
+            </td>
+            <td>
+              <span class="chip chip-bad">0.00</span>
+            </td>
+            <td class="preview-cell"><pre class="preview-text">Customer reports checkout returns HTTP 502 for EU users since 09:40 UTC.</pre></td>
+            <td class="preview-cell"><pre class="preview-text">Escalated to on-call. Severity high. No further action.</pre></td>
+            <td class="note-cell"><pre class="preview-text" title="Resolved via runbook">Resolved via runbook</pre></td>
+            <td class="note-cell"><pre class="preview-text" title="failed runbook check">failed runbook check</pre></td>
+            <td class="mono num">13.0s</td>
+            <td class="mono num">41,200</td>
+          </tr>
+          
+        </tbody>
+      </table>
+
+      
       
 
       <div class="card-footer">
-        <span>artifacts: none</span>
+        <span>artifacts: dir /tmp/eval-runner-sink</span>
       </div>
     </div>
   </main>

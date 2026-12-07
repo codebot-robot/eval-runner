@@ -81,8 +81,8 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 		rest         string
 		query        url.Values
 		wantOK       bool
-		wantKind     runTaskRouteKind
-		wantTaskID   string
+		wantKind     runEvalRouteKind
+		wantEvalID   string
 		wantSampleID string
 		wantArtifact string
 		wantInvalid  bool
@@ -91,66 +91,66 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 			name:         "samples list",
 			rest:         "triage/runbook_lookup/samples",
 			wantOK:       true,
-			wantKind:     runTaskRouteSamples,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "triage/runbook_lookup",
 			wantSampleID: "",
 		},
 		{
 			name:         "sample detail",
 			rest:         "triage%2Frunbook_lookup/samples/sample-1",
 			wantOK:       true,
-			wantKind:     runTaskRouteSamples,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "triage/runbook_lookup",
 			wantSampleID: "sample-1",
 		},
 		{
 			name:         "artifact encoded task",
 			rest:         "triage%2Frunbook_lookup/artifacts/litellm.log",
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "litellm.log",
 		},
 		{
 			name:         "artifact decoded task",
 			rest:         "triage/runbook_lookup/artifacts/kind-up.log",
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "kind-up.log",
 		},
 		{
 			name:         "artifact query escape hatch",
 			rest:         "",
-			query:        url.Values{"task": {"triage/runbook_lookup"}, "artifact": {"bench.log"}},
+			query:        url.Values{"eval": {"triage/runbook_lookup"}, "artifact": {"bench.log"}},
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "bench.log",
 		},
 		{
 			name:         "artifact empty name in path",
 			rest:         "triage/runbook_lookup/artifacts/",
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "",
 		},
 		{
 			name:         "artifact empty name in query",
 			rest:         "",
-			query:        url.Values{"task": {"triage/runbook_lookup"}, "artifact": {""}},
+			query:        url.Values{"eval": {"triage/runbook_lookup"}, "artifact": {""}},
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "",
 		},
 		{
 			name:         "artifact invalid percent encoding",
 			rest:         "triage/runbook_lookup/artifacts/%ZZ",
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "triage/runbook_lookup",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "triage/runbook_lookup",
 			wantArtifact: "",
 			wantInvalid:  true,
 		},
@@ -158,31 +158,31 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 			name:         "task ID containing artifacts segment routed to samples",
 			rest:         "suite/artifacts/eval/samples",
 			wantOK:       true,
-			wantKind:     runTaskRouteSamples,
-			wantTaskID:   "suite/artifacts/eval",
+			wantKind:     runEvalRouteSamples,
+			wantEvalID:   "suite/artifacts/eval",
 			wantSampleID: "",
 		},
 		{
 			name:         "task ID containing samples segment routed to artifacts",
 			rest:         "suite/samples/eval/artifacts/litellm.log",
 			wantOK:       true,
-			wantKind:     runTaskRouteArtifact,
-			wantTaskID:   "suite/samples/eval",
+			wantKind:     runEvalRouteArtifact,
+			wantEvalID:   "suite/samples/eval",
 			wantArtifact: "litellm.log",
 		},
 		{
 			name:   "conflicting sample and artifact query params",
 			rest:   "",
-			query:  url.Values{"task": {"triage/runbook_lookup"}, "sample": {"s1"}, "artifact": {"litellm.log"}},
+			query:  url.Values{"eval": {"triage/runbook_lookup"}, "sample": {"s1"}, "artifact": {"litellm.log"}},
 			wantOK: false,
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got, ok := parseRunTaskRest(testCase.rest, testCase.query, "", "")
+			got, ok := parseRunEvalRest(testCase.rest, testCase.query, "", "")
 			if ok != testCase.wantOK {
-				t.Fatalf("parseRunTaskRest ok = %v, want %v (got %+v)", ok, testCase.wantOK, got)
+				t.Fatalf("parseRunEvalRest ok = %v, want %v (got %+v)", ok, testCase.wantOK, got)
 			}
 			if !ok {
 				return
@@ -190,8 +190,8 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 			if got.kind != testCase.wantKind {
 				t.Errorf("kind = %v, want %v", got.kind, testCase.wantKind)
 			}
-			if got.taskID != testCase.wantTaskID {
-				t.Errorf("taskID = %q, want %q", got.taskID, testCase.wantTaskID)
+			if got.evalID != testCase.wantEvalID {
+				t.Errorf("taskID = %q, want %q", got.evalID, testCase.wantEvalID)
 			}
 			if got.sampleID != testCase.wantSampleID {
 				t.Errorf("sampleID = %q, want %q", got.sampleID, testCase.wantSampleID)
@@ -473,9 +473,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 
 	t.Run("FetchValidArtifact_EncodedDecodedAndQueryEscapeHatch", func(t *testing.T) {
 		paths := []string{
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage/runbook_lookup/artifacts/litellm.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=litellm.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage/runbook_lookup/artifacts/litellm.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=litellm.log",
 		}
 		for _, requestPath := range paths {
 			req := httptest.NewRequest(http.MethodGet, requestPath, nil)
@@ -501,7 +501,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("FetchValidArtifact_FailedTaskWithoutResultsLog", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/artifacts/kind-up.log", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/artifacts/kind-up.log", nil)
 		resp := httptest.NewRecorder()
 		server.ServeHTTP(resp, req)
 
@@ -514,7 +514,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("FetchValidArtifact_LegacyRouteWithoutRepoRef", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/legacy-artifact-run/tasks/task-1/artifacts/bench.log", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/legacy-artifact-run/evals/task-1/artifacts/bench.log", nil)
 		resp := httptest.NewRecorder()
 		server.ServeHTTP(resp, req)
 
@@ -527,14 +527,14 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("LegacyRouteWithRepoRef_RedirectsToRepoScopedArtifactURL", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
+		req := httptest.NewRequest(http.MethodGet, "/runs/eval-runner/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		resp := httptest.NewRecorder()
 		server.ServeHTTP(resp, req)
 
 		if resp.Code != http.StatusPermanentRedirect {
 			t.Fatalf("status = %d, want 308", resp.Code)
 		}
-		wantLocation := "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log"
+		wantLocation := "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log"
 		if gotLocation := resp.Header().Get("Location"); gotLocation != wantLocation {
 			t.Errorf("Location = %q, want %q", gotLocation, wantLocation)
 		}
@@ -549,7 +549,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			"kind-up.log", // belongs to another task, not triage/runbook_lookup
 		}
 		for _, artifactName := range unlistedNames {
-			requestPath := "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/" + url.PathEscape(artifactName)
+			requestPath := "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/" + url.PathEscape(artifactName)
 			req := httptest.NewRequest(http.MethodGet, requestPath, nil)
 			resp := httptest.NewRecorder()
 			server.ServeHTTP(resp, req)
@@ -562,19 +562,19 @@ func TestServerTaskArtifacts(t *testing.T) {
 
 	t.Run("RejectsPathTraversalAndInvalidNames_400", func(t *testing.T) {
 		invalidRequests := []string{
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log/",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/subdir/litellm.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/..%5Cresults.json",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/a..b.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=.",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=..",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=../results.json",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=../../etc/passwd",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=subdir/litellm.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=litellm%00.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks?task=triage/runbook_lookup&artifact=litellm%0a.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log/",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/subdir/litellm.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/..%5Cresults.json",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/a..b.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=.",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=..",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=../results.json",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=../../etc/passwd",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=subdir/litellm.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=litellm%00.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals?eval=triage/runbook_lookup&artifact=litellm%0a.log",
 		}
 		for _, requestPath := range invalidRequests {
 			req := httptest.NewRequest(http.MethodGet, requestPath, nil)
@@ -589,9 +589,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 		// Encoded slash traversal in path: ServeMux may redirect cleaned paths or route to handler;
 		// ensure it never succeeds (never 200) and never leaks file contents.
 		encodedTraversalPaths := []string{
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/..%2Fresults.json",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/%2e%2e%2fresults.json",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/%2e%2e",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/..%2Fresults.json",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/%2e%2e%2fresults.json",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/%2e%2e",
 		}
 		for _, requestPath := range encodedTraversalPaths {
 			req := httptest.NewRequest(http.MethodGet, requestPath, nil)
@@ -621,7 +621,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 		for _, testCase := range testCases {
 			t.Run(testCase.name, func(t *testing.T) {
-				req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/"+testCase.artifactName, nil)
+				req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/"+testCase.artifactName, nil)
 				resp := httptest.NewRecorder()
 				server.ServeHTTP(resp, req)
 
@@ -641,7 +641,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 				data:         make([]byte, artifacts.DefaultMaxLoadBytes+1),
 			},
 		})
-		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		resp := httptest.NewRecorder()
 		oversizedServer.ServeHTTP(resp, req)
 
@@ -661,7 +661,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 				},
 			},
 		})
-		req2 := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
+		req2 := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		resp2 := httptest.NewRecorder()
 		tooLargeErrServer.ServeHTTP(resp2, req2)
 
@@ -676,7 +676,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			DefaultNamespace: "eval-runner",
 			ArtifactSink:     &errorSink{err: errors.New("gs://secret-bucket permission denied")},
 		})
-		reqErr := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
+		reqErr := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		respErr := httptest.NewRecorder()
 		errorServer.ServeHTTP(respErr, reqErr)
 
@@ -692,7 +692,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			DefaultNamespace: "eval-runner",
 			ArtifactSink:     nil,
 		})
-		reqNil := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
+		reqNil := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		respNil := httptest.NewRecorder()
 		nilSinkServer.ServeHTTP(respNil, reqNil)
 
@@ -701,7 +701,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 
 		// Task detail page with nil sink still renders storage guidance and lists artifact names without links.
-		reqTaskNil := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/samples", nil)
+		reqTaskNil := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/samples", nil)
 		respTaskNil := httptest.NewRecorder()
 		nilSinkServer.ServeHTTP(respTaskNil, reqTaskNil)
 
@@ -726,7 +726,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 
 	t.Run("TaskDetailAndSampleDetailPages_ShowLogsAndArtifacts", func(t *testing.T) {
 		// Completed task detail page.
-		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/samples", nil)
+		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/samples", nil)
 		respTask := httptest.NewRecorder()
 		server.ServeHTTP(respTask, reqTask)
 
@@ -734,7 +734,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			t.Fatalf("task page status = %d, want 200; body = %s", respTask.Code, respTask.Body.String())
 		}
 		taskBody := respTask.Body.String()
-		expectedArtifactHref := "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/artifacts/litellm.log"
+		expectedArtifactHref := "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log"
 		for _, expected := range []string{
 			"Logs &amp; Artifacts",
 			"litellm.log",
@@ -749,7 +749,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 
 		// Sample detail page links to both the task logs section and direct artifact URLs.
-		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/samples/sample-1", nil)
+		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/samples/sample-1", nil)
 		respSample := httptest.NewRecorder()
 		server.ServeHTTP(respSample, reqSample)
 
@@ -761,7 +761,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			"Logs &amp; Artifacts",
 			"litellm.log",
 			`href="` + expectedArtifactHref + `"`,
-			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/triage%2Frunbook_lookup/samples#logs-artifacts"`,
+			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/samples#logs-artifacts"`,
 			"all pods healthy",
 		} {
 			if !strings.Contains(sampleBody, expected) {
@@ -781,8 +781,8 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 		runBody := respRun.Body.String()
 		for _, expected := range []string{
-			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/samples"`,
-			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/samples#logs-artifacts"`,
+			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/samples"`,
+			`href="/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/samples#logs-artifacts"`,
 			"2 logs",
 		} {
 			if !strings.Contains(runBody, expected) {
@@ -791,7 +791,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 
 		// Failed task detail page renders cleanly with captured logs and failure message.
-		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/samples", nil)
+		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/samples", nil)
 		respTask := httptest.NewRecorder()
 		server.ServeHTTP(respTask, reqTask)
 
@@ -807,9 +807,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 			"2 files",
 			"kind-up.log",
 			"bench.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/artifacts/kind-up.log",
-			"/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/artifacts/bench.log",
-			"No evaluation results log recorded for this task.",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/artifacts/kind-up.log",
+			"/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/artifacts/bench.log",
+			"No evaluation results log recorded for this eval.",
 		} {
 			if !strings.Contains(taskBody, expected) {
 				t.Errorf("expected failed task page to contain %q", expected)
@@ -817,7 +817,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 
 		// Sample detail page for a task without LogPath still returns 404.
-		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fkind_setup/samples/sample-1", nil)
+		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fkind_setup/samples/sample-1", nil)
 		respSample := httptest.NewRecorder()
 		server.ServeHTTP(respSample, reqSample)
 		if respSample.Code != http.StatusNotFound {
@@ -825,7 +825,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 
 		// Failed task with neither LogPath nor Artifacts still returns 404.
-		reqNoLogs := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/failed%2Fno-logs/samples", nil)
+		reqNoLogs := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/failed%2Fno-logs/samples", nil)
 		respNoLogs := httptest.NewRecorder()
 		server.ServeHTTP(respNoLogs, reqNoLogs)
 		if respNoLogs.Code != http.StatusNotFound {
@@ -834,7 +834,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("FailedTaskWithCorruptOrMissingResultsLog_StillShowsArtifacts", func(t *testing.T) {
-		reqCorrupt := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fcorrupt_log/samples", nil)
+		reqCorrupt := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fcorrupt_log/samples", nil)
 		respCorrupt := httptest.NewRecorder()
 		server.ServeHTTP(respCorrupt, reqCorrupt)
 
@@ -848,7 +848,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			}
 		}
 
-		reqMissing := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/infra%2Fmissing_log/samples", nil)
+		reqMissing := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/infra%2Fmissing_log/samples", nil)
 		respMissing := httptest.NewRecorder()
 		server.ServeHTTP(respMissing, reqMissing)
 
@@ -864,7 +864,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("TaskWithoutArtifacts_OmitsLogsAndArtifactsSection", func(t *testing.T) {
-		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/plain%2Ftask/samples", nil)
+		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/plain%2Ftask/samples", nil)
 		respTask := httptest.NewRecorder()
 		server.ServeHTTP(respTask, reqTask)
 
@@ -875,7 +875,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 			t.Errorf("expected plain task page without artifacts to omit Logs & Artifacts section")
 		}
 
-		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/tasks/plain%2Ftask/samples/sample-1", nil)
+		reqSample := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/plain%2Ftask/samples/sample-1", nil)
 		respSample := httptest.NewRecorder()
 		server.ServeHTTP(respSample, reqSample)
 
@@ -944,13 +944,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 			ArtifactSink:     memorySink,
 		})
 
-		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/custom-ns-run/tasks/bench%2Fcustom/samples?namespace=custom-ns", nil)
+		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/custom-ns-run/evals/bench%2Fcustom/samples?namespace=custom-ns", nil)
 		respTask := httptest.NewRecorder()
 		customServer.ServeHTTP(respTask, reqTask)
 		if respTask.Code != http.StatusOK {
 			t.Fatalf("custom namespace task page status = %d, want 200; body = %s", respTask.Code, respTask.Body.String())
 		}
-		expectedLink := "/github.com/gke-labs/eval-runner/runs/custom-ns-run/tasks/bench%2Fcustom/artifacts/litellm.log?namespace=custom-ns"
+		expectedLink := "/github.com/gke-labs/eval-runner/runs/custom-ns-run/evals/bench%2Fcustom/artifacts/litellm.log?namespace=custom-ns"
 		if !strings.Contains(respTask.Body.String(), expectedLink) {
 			t.Errorf("expected custom namespace task page to contain %q", expectedLink)
 		}
@@ -971,20 +971,20 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
 
 	t.Run("TaskSamplesList_WithAndWithoutArtifacts", func(t *testing.T) {
-		withoutArtifacts := TaskSamplesListView{
+		withoutArtifacts := EvalSamplesListView{
 			ActiveTab:     NavTabRuns,
 			Repo:          repo,
 			Namespace:     "eval-runner",
 			RunName:       "run-1",
-			TaskID:        "bench/eval",
-			EscapedTaskID: "bench%2Feval",
+			EvalID:        "bench/eval",
+			EscapedEvalID: "bench%2Feval",
 			Commit:        "abc1234",
 			Model:         "gemini-2.5-pro",
 			LogPath:       "gs://bucket/runs/abc1234/bench/eval/results.json",
 		}
 		var withoutBuffer bytes.Buffer
-		if err := RenderTaskSamplesList(&withoutBuffer, withoutArtifacts); err != nil {
-			t.Fatalf("RenderTaskSamplesList without artifacts failed: %v", err)
+		if err := RenderEvalSamplesList(&withoutBuffer, withoutArtifacts); err != nil {
+			t.Fatalf("RenderEvalSamplesList without artifacts failed: %v", err)
 		}
 		if strings.Contains(withoutBuffer.String(), "Logs &amp; Artifacts") {
 			t.Errorf("expected no Logs & Artifacts section when Artifacts is empty")
@@ -993,26 +993,26 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		withArtifacts := withoutArtifacts
 		withArtifacts.Phase = v1alpha1.EvalPhaseFailed
 		withArtifacts.PhaseChip = "bad"
-		withArtifacts.TaskMessage = "exit 1 <script>alert(1)</script>"
+		withArtifacts.EvalMessage = "exit 1 <script>alert(1)</script>"
 		withArtifacts.LogPath = ""
-		withArtifacts.NoResultsMessage = "No evaluation results log recorded for this task."
-		withArtifacts.Artifacts = []TaskArtifactRow{
+		withArtifacts.NoResultsMessage = "No evaluation results log recorded for this eval."
+		withArtifacts.Artifacts = []EvalArtifactRow{
 			{
 				Name:      "litellm.log",
 				SizeBytes: 2048,
 				SizeText:  "2.0 KB",
-				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/tasks/bench%2Feval/artifacts/litellm.log",
+				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/litellm.log",
 			},
 			{
 				Name:      `bad<img src=x>.log`,
 				SizeBytes: 12,
 				SizeText:  "12 B",
-				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/tasks/bench%2Feval/artifacts/bad.log",
+				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/bad.log",
 			},
 		}
 		var withBuffer bytes.Buffer
-		if err := RenderTaskSamplesList(&withBuffer, withArtifacts); err != nil {
-			t.Fatalf("RenderTaskSamplesList with artifacts failed: %v", err)
+		if err := RenderEvalSamplesList(&withBuffer, withArtifacts); err != nil {
+			t.Fatalf("RenderEvalSamplesList with artifacts failed: %v", err)
 		}
 		rendered := withBuffer.String()
 		for _, expected := range []string{
@@ -1022,7 +1022,7 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 			"2.0 KB",
 			"&lt;script&gt;alert(1)&lt;/script&gt;",
 			"bad&lt;img src=x&gt;.log",
-			"No evaluation results log recorded for this task.",
+			"No evaluation results log recorded for this eval.",
 		} {
 			if !strings.Contains(rendered, expected) {
 				t.Errorf("expected rendered task page to contain %q", expected)
@@ -1041,8 +1041,8 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 			Repo:            repo,
 			Namespace:       "eval-runner",
 			RunName:         "run-1",
-			TaskID:          "bench/eval",
-			EscapedTaskID:   "bench%2Feval",
+			EvalID:          "bench/eval",
+			EscapedEvalID:   "bench%2Feval",
 			SampleID:        "sample-1",
 			EscapedSampleID: "sample-1",
 			Status:          "pass",
@@ -1061,19 +1061,19 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		}
 
 		withArtifacts := withoutArtifacts
-		withArtifacts.TaskLogsLink = "/github.com/gke-labs/eval-runner/runs/run-1/tasks/bench%2Feval/samples#logs-artifacts"
-		withArtifacts.Artifacts = []TaskArtifactRow{
+		withArtifacts.EvalLogsLink = "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/samples#logs-artifacts"
+		withArtifacts.Artifacts = []EvalArtifactRow{
 			{
 				Name:      "litellm.log",
 				SizeBytes: 512,
 				SizeText:  "512 B",
-				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/tasks/bench%2Feval/artifacts/litellm.log",
+				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/litellm.log",
 			},
 			{
 				Name:      `<script>evil</script>.log`,
 				SizeBytes: 64,
 				SizeText:  "64 B",
-				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/tasks/bench%2Feval/artifacts/evil.log",
+				Link:      "/github.com/gke-labs/eval-runner/runs/run-1/evals/bench%2Feval/artifacts/evil.log",
 			},
 		}
 		var withBuffer bytes.Buffer
@@ -1083,7 +1083,7 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		rendered := withBuffer.String()
 		for _, expected := range []string{
 			"Logs &amp; Artifacts",
-			"Task logs",
+			"Eval logs",
 			"litellm.log",
 			"512 B",
 			"&lt;script&gt;evil&lt;/script&gt;.log",

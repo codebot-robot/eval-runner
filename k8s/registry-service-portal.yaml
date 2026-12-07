@@ -27,4 +27,4 @@ globalDefault: false
 preemptionPolicy: PreemptLowerPriority
 description: >-
   Protects eval-runner service-portal registries and caches from kubelet
-  eviction ahead of default-priority task sandbox pods.
+  eviction ahead of default-priority eval sandbox pods.

@@ -209,13 +209,13 @@ func sampleRunDetailView() RunDetailView {
 		Age:             "10m",
 		ArtifactsPrefix: "gs://eval-bucket/runs/05ce4d8/",
 		ArtifactFooter:  "artifacts: gs://eval-bucket",
-		TasksSummary:    "1/1",
-		TasksCompleted:  1,
-		TasksFailed:     0,
-		TasksTotal:      1,
+		EvalsSummary:    "1/1",
+		EvalsCompleted:  1,
+		EvalsFailed:     0,
+		EvalsTotal:      1,
 		TotalSamples:    48,
 		MeanSuccessRate: "0.84",
-		Tasks: []RunTaskRow{
+		Evals: []RunEvalRow{
 			{
 				ID:          "triage/runbook_lookup",
 				Phase:       v1alpha1.EvalPhaseCompleted,
@@ -233,7 +233,7 @@ func sampleRunDetailView() RunDetailView {
 				Successes:   40,
 				Method:      "wilson",
 				LogPath:     "gs://eval-bucket/runs/05ce4d8/triage/runbook_lookup/inspect.json",
-				SamplesLink: "/runs/eval-runner/docs-eval-cand-05ce4d8/tasks/triage%2Frunbook_lookup/samples",
+				SamplesLink: "/runs/eval-runner/docs-eval-cand-05ce4d8/evals/triage%2Frunbook_lookup/samples",
 			},
 		},
 	}
@@ -248,7 +248,7 @@ func sampleComparisonDetailView() ComparisonDetailView {
 		VerdictChip:  "good",
 		Headline:     "05ce4d8 vs a81d0c4 · P(improvement) = 0.98",
 		PImprovement: "0.98",
-		Tasks: []ComparisonTaskRow{
+		Evals: []ComparisonEvalRow{
 			{
 				ID:          "triage/runbook_lookup",
 				BaseRate:    "0.61",
@@ -285,7 +285,7 @@ func sampleRunsListView() RunsListView {
 				Namespace: "eval-runner",
 				Phase:     v1alpha1.RunPhaseCompleted,
 				PhaseChip: "neutral",
-				Tasks:     "1/1",
+				Evals:     "1/1",
 				Samples:   48,
 				Rates:     "triage/runbook_lookup=0.84[0.71,0.92]",
 				Commit:    "05ce4d8",
@@ -297,7 +297,7 @@ func sampleRunsListView() RunsListView {
 				Namespace: "eval-runner",
 				Phase:     v1alpha1.RunPhaseCompleted,
 				PhaseChip: "neutral",
-				Tasks:     "1/1",
+				Evals:     "1/1",
 				Samples:   48,
 				Rates:     "triage/runbook_lookup=0.61[0.46,0.74]",
 				Commit:    "a81d0c4",
@@ -325,16 +325,16 @@ func sampleComparisonsListView() ComparisonsListView {
 				Verdict:      v1alpha1.ComparisonVerdictImproved,
 				VerdictChip:  "good",
 				PImprovement: "0.98",
-				Tasks:        "1/1",
+				Evals:        "1/1",
 				BaselineRun:  "docs-eval-base-05ce4d8",
 				CandidateRun: "docs-eval-cand-05ce4d8",
 				Completed:    "2026-10-20 10:35 UTC",
 				Age:          "5m",
 				Link:         "/comparisons/eval-runner/docs-eval-same-commit",
 				Deltas: RunDeltas{
-					Quality: MetricDelta{Text: "+23.0 pp", Title: "Mean success rate 61.0% → 84.0% over 1 shared task (Run success rates)", Class: deltaClassGood},
-					Tokens:  MetricDelta{Text: "−3.2%", Title: "−1.2K tokens (37.5K → 36.3K) over 1 shared task", Class: deltaClassGood},
-					Cost:    MetricDelta{Text: "+$0.07 (+1.8%)", Title: "$3.8900 → $3.9600 over 1 shared task", Class: deltaClassBad},
+					Quality: MetricDelta{Text: "+23.0 pp", Title: "Mean success rate 61.0% → 84.0% over 1 shared eval (Run success rates)", Class: deltaClassGood},
+					Tokens:  MetricDelta{Text: "−3.2%", Title: "−1.2K tokens (37.5K → 36.3K) over 1 shared eval", Class: deltaClassGood},
+					Cost:    MetricDelta{Text: "+$0.07 (+1.8%)", Title: "$3.8900 → $3.9600 over 1 shared eval", Class: deltaClassBad},
 				},
 			},
 			{
@@ -343,14 +343,14 @@ func sampleComparisonsListView() ComparisonsListView {
 				Verdict:      v1alpha1.ComparisonVerdictRegressed,
 				VerdictChip:  "bad",
 				PImprovement: "0.05",
-				Tasks:        "3/3",
+				Evals:        "3/3",
 				BaselineRun:  "docs-eval-base-a81d0c4",
 				CandidateRun: "docs-eval-cand-9f1e2d3",
 				Completed:    "—",
 				Age:          "2h",
 				Link:         "/comparisons/eval-runner/docs-eval-regressed",
-				Reason:       "Regressed on 1 of 3 tasks: docs/readme_comprehension (80% → 40%)",
-				ReasonFull:   "Regressed on 1 of 3 tasks: docs/readme_comprehension (80% → 40%)",
+				Reason:       "Regressed on 1 of 3 evals: docs/readme_comprehension (80% → 40%)",
+				ReasonFull:   "Regressed on 1 of 3 evals: docs/readme_comprehension (80% → 40%)",
 				Deltas: RunDeltas{
 					Quality: MetricDelta{Text: "0.0 pp", Class: deltaClassZero},
 					Tokens:  MetricDelta{Text: "—", Title: "Token counts are missing from one or both Runs", Class: deltaClassMissing},
@@ -453,7 +453,7 @@ func sampleComparisonsListGroupedView() ComparisonsListView {
 				Verdict:      v1alpha1.ComparisonVerdictRunning,
 				VerdictChip:  "pending",
 				PImprovement: "—",
-				Tasks:        "1/3",
+				Evals:        "1/3",
 				BaselineRun:  "base-a81d0c4",
 				CandidateRun: "pr-42-05ce4d8",
 				Completed:    "—",
@@ -683,7 +683,7 @@ func sampleRepoOverviewView() RepoOverviewView {
 	evalRows := []RepoOverviewEvalRow{
 		{
 			ID:          "triage/runbook_lookup",
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/evals/triage%2Frunbook_lookup/samples",
 			RunLink:     "/github.com/gke-labs/eval-runner/runs/base-2222222",
 			ScoreStr:    "0.85",
 			CILabel:     "[0.70, 0.94]",
@@ -1303,10 +1303,10 @@ func TestTemplateRenderingPullDetail_RepoScopedVsLegacy(t *testing.T) {
 }
 
 func TestTemplateRenderingComparisonTableGolden(t *testing.T) {
-	tasks := sampleComparisonDetailView().Tasks
+	tasks := sampleComparisonDetailView().Evals
 
 	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: tasks}); err != nil {
+	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks}); err != nil {
 		t.Fatalf("failed to execute comparison table sub-template: %v", err)
 	}
 
@@ -1314,7 +1314,7 @@ func TestTemplateRenderingComparisonTableGolden(t *testing.T) {
 }
 
 func TestTemplateRenderingComparisonTable_WithAffinity(t *testing.T) {
-	tasks := []ComparisonTaskRow{
+	tasks := []ComparisonEvalRow{
 		{
 			ID:          "docs/readme_comprehension",
 			Affinity:    "matched",
@@ -1343,7 +1343,7 @@ func TestTemplateRenderingComparisonTable_WithAffinity(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: tasks, HasAffinity: true}); err != nil {
+	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks, HasAffinity: true}); err != nil {
 		t.Fatalf("failed to execute comparison table with affinity: %v", err)
 	}
 
@@ -1362,7 +1362,7 @@ func TestTemplateRenderingComparisonTable_WithAffinity(t *testing.T) {
 func TestTemplateRenderingRunDetail_RunningProgress(t *testing.T) {
 	view := sampleRunDetailView()
 	view.Phase = v1alpha1.RunPhaseRunning
-	view.Tasks = []RunTaskRow{
+	view.Evals = []RunEvalRow{
 		{
 			ID:             "triage/runbook_lookup",
 			Phase:          v1alpha1.EvalPhaseRunning,
@@ -1417,7 +1417,7 @@ func TestTemplateRenderingRunsList_RunningTasks(t *testing.T) {
 		Namespace: "eval-runner",
 		Phase:     "Running",
 		PhaseChip: "warn",
-		Tasks:     "1/2 tasks running",
+		Evals:     "1/2 evals running",
 		Link:      "/runs/eval-runner/running-run",
 	})
 
@@ -1427,8 +1427,8 @@ func TestTemplateRenderingRunsList_RunningTasks(t *testing.T) {
 	}
 
 	html := buf.String()
-	if !strings.Contains(html, "1/2 tasks running") {
-		t.Errorf("expected '1/2 tasks running' in rendered HTML, got:\n%s", html)
+	if !strings.Contains(html, "1/2 evals running") {
+		t.Errorf("expected '1/2 evals running' in rendered HTML, got:\n%s", html)
 	}
 }
 
@@ -1453,7 +1453,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 			Age:             "1m",
 			ArtifactsPrefix: "gs://bucket/" + hostileScript,
 			Message:         "run failed: " + hostileScript + hostileImg,
-			Tasks: []RunTaskRow{
+			Evals: []RunEvalRow{
 				{
 					ID:        "task/" + hostileScript,
 					Phase:     v1alpha1.EvalPhaseFailed,
@@ -1503,7 +1503,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 			PImprovement: "0.00",
 			SummaryPath:  "gs://bucket/" + hostileImg,
 			Message:      "status: " + hostileIframe,
-			Tasks: []ComparisonTaskRow{
+			Evals: []ComparisonEvalRow{
 				{
 					ID:          "task/" + hostileScript,
 					BaseRate:    "0.50",
@@ -1592,7 +1592,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 				Verdict:      v1alpha1.ComparisonVerdictRegressed,
 				VerdictChip:  "bad",
 				PImprovement: "0.05",
-				Tasks:        "1/1",
+				Evals:        "1/1",
 				BaselineRun:  "base" + hostileScript,
 				CandidateRun: "cand" + hostileScript,
 				Completed:    "—" + hostileImg,
@@ -1643,7 +1643,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 		}
 	})
 
-	t.Run("ComparisonDetailRegressedTasksEscaping", func(t *testing.T) {
+	t.Run("ComparisonDetailRegressedEvalsEscaping", func(t *testing.T) {
 		comp, baseRun, candRun := regressedComparisonFixture()
 		comp.Status.Message = "reason " + hostileScript + hostileIframe
 		comp.Status.Evals[1].ID = "task/" + hostileImg
@@ -1666,7 +1666,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 	})
 
 	t.Run("ComparisonTableSubTemplateEscaping", func(t *testing.T) {
-		tasks := []ComparisonTaskRow{
+		tasks := []ComparisonEvalRow{
 			{
 				ID:          "hostile/" + hostileScript,
 				BaseRate:    "0.60",
@@ -1684,7 +1684,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 		}
 
 		var buf bytes.Buffer
-		if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: tasks}); err != nil {
+		if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks}); err != nil {
 			t.Fatalf("RenderComparisonTable error: %v", err)
 		}
 		html := buf.String()
@@ -1700,16 +1700,16 @@ func TestEscapingHostileFixtures(t *testing.T) {
 	})
 
 	t.Run("TaskSamplesListEscaping", func(t *testing.T) {
-		view := TaskSamplesListView{
+		view := EvalSamplesListView{
 			ActiveTab:     NavTabRuns,
 			Namespace:     "eval-runner",
 			RunName:       "hostile-run" + hostileScript,
-			TaskID:        "task/" + hostileImg,
-			EscapedTaskID: "task%2Fescaped",
+			EvalID:        "task/" + hostileImg,
+			EscapedEvalID: "task%2Fescaped",
 			Commit:        "c" + hostileScript,
 			Model:         "model" + hostileIframe,
 			LogPath:       "gs://bucket/" + hostileScript,
-			Samples: []TaskSampleRow{
+			Samples: []EvalSampleRow{
 				{
 					ID:                 "sample-" + hostileScript,
 					Score:              "0.00",
@@ -1727,8 +1727,8 @@ func TestEscapingHostileFixtures(t *testing.T) {
 		}
 
 		var buf bytes.Buffer
-		if err := RenderTaskSamplesList(&buf, view); err != nil {
-			t.Fatalf("RenderTaskSamplesList error: %v", err)
+		if err := RenderEvalSamplesList(&buf, view); err != nil {
+			t.Fatalf("RenderEvalSamplesList error: %v", err)
 		}
 		html := buf.String()
 
@@ -1747,7 +1747,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 			ActiveTab:   NavTabRuns,
 			Namespace:   "eval-runner",
 			RunName:     "hostile-run" + hostileScript,
-			TaskID:      "task/" + hostileImg,
+			EvalID:      "task/" + hostileImg,
 			SampleID:    "sample-" + hostileScript,
 			Score:       "0.00",
 			Status:      "fail",
@@ -2010,7 +2010,7 @@ func TestComparisonRows_SubTemplateConsumes(t *testing.T) {
 
 	rows := ComparisonRows(comp)
 	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: rows}); err != nil {
+	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: rows}); err != nil {
 		t.Fatalf("failed to render comparison table sub-template with ComparisonRows: %v", err)
 	}
 
@@ -2554,7 +2554,7 @@ func TestTemplateRendering_SampleRange(t *testing.T) {
 					Namespace:   "eval-runner",
 					Phase:       v1alpha1.RunPhaseCompleted,
 					PhaseChip:   "good",
-					Tasks:       "1/1",
+					Evals:       "1/1",
 					Samples:     8,
 					SampleRange: "samples 9-16",
 					Rates:       "task=0.80",
@@ -2584,7 +2584,7 @@ func TestTemplateRendering_SampleRange(t *testing.T) {
 			PhaseChip:    "good",
 			TotalSamples: 8,
 			SampleRange:  "samples 9-16",
-			Tasks: []RunTaskRow{
+			Evals: []RunEvalRow{
 				{
 					ID:          "task-1",
 					Phase:       v1alpha1.EvalPhaseCompleted,
@@ -2611,7 +2611,7 @@ func TestTemplateRendering_SampleRange(t *testing.T) {
 }
 
 func TestComparisonTable_Tokens(t *testing.T) {
-	tasks := []ComparisonTaskRow{
+	tasks := []ComparisonEvalRow{
 		{
 			ID:          "task-with-tokens",
 			BaseRate:    "0.60",
@@ -2657,7 +2657,7 @@ func TestComparisonTable_Tokens(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: tasks}); err != nil {
+	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks}); err != nil {
 		t.Fatalf("failed to render comparison table: %v", err)
 	}
 
@@ -2687,7 +2687,7 @@ func TestComparisonDetail_BatchesAndActions(t *testing.T) {
 		Verdict:     v1alpha1.ComparisonVerdictRunning,
 		VerdictChip: "pending",
 		Headline:    "Running batch 2 (1 tasks continuing)",
-		Tasks: []ComparisonTaskRow{
+		Evals: []ComparisonEvalRow{
 			{
 				ID:          "task-decided",
 				BaseRate:    "0.20",
@@ -2729,7 +2729,7 @@ func TestComparisonDetail_BatchesAndActions(t *testing.T) {
 			},
 		},
 		Actions: []ComparisonActionRow{
-			{TaskID: "task-continuing", SuggestedNext: 16, ShowTaskID: true},
+			{EvalID: "task-continuing", SuggestedNext: 16, ShowEvalID: true},
 		},
 	}
 
@@ -2794,10 +2794,10 @@ func TestComparisonActions(t *testing.T) {
 		if len(actions) != 1 {
 			t.Fatalf("expected 1 action, got %d", len(actions))
 		}
-		if actions[0].ShowTaskID {
+		if actions[0].ShowEvalID {
 			t.Errorf("expected ShowTaskID to be false for single-task comparison")
 		}
-		if actions[0].SuggestedNext != 32 || actions[0].TaskID != "only-task" {
+		if actions[0].SuggestedNext != 32 || actions[0].EvalID != "only-task" {
 			t.Errorf("unexpected action: %+v", actions[0])
 		}
 	})
@@ -2816,10 +2816,10 @@ func TestComparisonActions(t *testing.T) {
 		if len(actions) != 1 {
 			t.Fatalf("expected 1 action, got %d", len(actions))
 		}
-		if !actions[0].ShowTaskID {
+		if !actions[0].ShowEvalID {
 			t.Errorf("expected ShowTaskID to be true for multi-task comparison")
 		}
-		if actions[0].SuggestedNext != 16 || actions[0].TaskID != "task-2" {
+		if actions[0].SuggestedNext != 16 || actions[0].EvalID != "task-2" {
 			t.Errorf("unexpected action: %+v", actions[0])
 		}
 	})
@@ -2933,11 +2933,11 @@ func sampleSeriesDetailView() SeriesDetailView {
 		Repository:   "gke-labs/eval-runner",
 		RepoHash:     "2cc24c2",
 		Branch:       "main",
-		SelectedTask: "triage/runbook_lookup",
-		Tasks: []SeriesTaskLink{
+		SelectedEval: "triage/runbook_lookup",
+		Evals: []SeriesEvalLink{
 			{
 				ID:     "triage/runbook_lookup",
-				Link:   "/series/2cc24c2/main?task=triage%2Frunbook_lookup",
+				Link:   "/series/2cc24c2/main?eval=triage%2Frunbook_lookup",
 				Active: true,
 			},
 		},
@@ -2976,8 +2976,8 @@ func TestTemplateRenderingRepoSeriesGolden(t *testing.T) {
 	view := sampleSeriesDetailView()
 	view.Repo = ref
 	view.BackLink = "/github.com/gke-labs/eval-runner/series"
-	for i := range view.Tasks {
-		view.Tasks[i].Link = "/github.com/gke-labs/eval-runner/series/main?task=" + url.QueryEscape(view.Tasks[i].ID)
+	for i := range view.Evals {
+		view.Evals[i].Link = "/github.com/gke-labs/eval-runner/series/main?eval=" + url.QueryEscape(view.Evals[i].ID)
 	}
 	for i := range view.Items {
 		view.Items[i].RunLink = "/github.com/gke-labs/eval-runner/runs/" + view.Items[i].RunName
@@ -3038,7 +3038,7 @@ func sampleRepoSuiteDetailView() RepoSuiteDetailView {
 	obs := []EvalObservation{
 		{
 			RunName:     "base-1111111",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[0].SHA,
 			CommitTime:  t1,
 			Model:       "gemini-2.5-pro",
@@ -3047,11 +3047,11 @@ func sampleRepoSuiteDetailView() RepoSuiteDetailView {
 			ScoreStr:    "0.70",
 			CIStr:       "[0.48, 0.86]",
 			Est:         stats.PooledWilsonFromTotals(14, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-1111111/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-1111111/evals/triage%2Frunbook_lookup/samples",
 		},
 		{
 			RunName:     "base-2222222",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[1].SHA,
 			CommitTime:  t2,
 			Model:       "gemini-2.5-pro",
@@ -3060,7 +3060,7 @@ func sampleRepoSuiteDetailView() RepoSuiteDetailView {
 			ScoreStr:    "0.85",
 			CIStr:       "[0.64, 0.95]",
 			Est:         stats.PooledWilsonFromTotals(17, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/evals/triage%2Frunbook_lookup/samples",
 		},
 	}
 
@@ -3090,7 +3090,7 @@ func sampleRepoSuiteDetailView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.85",
 					CIStr:       "[0.64, 0.95]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-2222222/evals/triage%2Frunbook_lookup/samples",
 				},
 				{
 					CommitSHA:   commits[0].SHA,
@@ -3101,7 +3101,7 @@ func sampleRepoSuiteDetailView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.70",
 					CIStr:       "[0.48, 0.86]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-1111111/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-1111111/evals/triage%2Frunbook_lookup/samples",
 				},
 			},
 		},
@@ -3138,7 +3138,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 	obs := []EvalObservation{
 		{
 			RunName:     "base-flash-1",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[0].SHA,
 			CommitTime:  t1,
 			Model:       "gemini-2.5-flash",
@@ -3147,11 +3147,11 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 			ScoreStr:    "0.50",
 			CIStr:       "[0.30, 0.70]",
 			Est:         stats.PooledWilsonFromTotals(10, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-1/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-1/evals/triage%2Frunbook_lookup/samples",
 		},
 		{
 			RunName:     "base-pro-1",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[0].SHA,
 			CommitTime:  t1,
 			Model:       "gemini-2.5-pro",
@@ -3160,11 +3160,11 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 			ScoreStr:    "0.70",
 			CIStr:       "[0.48, 0.86]",
 			Est:         stats.PooledWilsonFromTotals(14, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-1/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-1/evals/triage%2Frunbook_lookup/samples",
 		},
 		{
 			RunName:     "base-flash-2",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[1].SHA,
 			CommitTime:  t2,
 			Model:       "gemini-2.5-flash",
@@ -3173,11 +3173,11 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 			ScoreStr:    "0.60",
 			CIStr:       "[0.39, 0.78]",
 			Est:         stats.PooledWilsonFromTotals(12, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-2/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-2/evals/triage%2Frunbook_lookup/samples",
 		},
 		{
 			RunName:     "base-pro-2",
-			TaskID:      "triage/runbook_lookup",
+			EvalID:      "triage/runbook_lookup",
 			CommitSHA:   commits[1].SHA,
 			CommitTime:  t2,
 			Model:       "gemini-2.5-pro",
@@ -3186,7 +3186,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 			ScoreStr:    "0.85",
 			CIStr:       "[0.64, 0.95]",
 			Est:         stats.PooledWilsonFromTotals(17, 20, 0.95),
-			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-2/tasks/triage%2Frunbook_lookup/samples",
+			SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-2/evals/triage%2Frunbook_lookup/samples",
 		},
 	}
 
@@ -3227,7 +3227,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.85",
 					CIStr:       "[0.64, 0.95]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-2/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-2/evals/triage%2Frunbook_lookup/samples",
 				},
 				{
 					CommitSHA:   commits[1].SHA,
@@ -3238,7 +3238,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.60",
 					CIStr:       "[0.39, 0.78]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-2/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-2/evals/triage%2Frunbook_lookup/samples",
 				},
 				{
 					CommitSHA:   commits[0].SHA,
@@ -3249,7 +3249,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.70",
 					CIStr:       "[0.48, 0.86]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-1/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-pro-1/evals/triage%2Frunbook_lookup/samples",
 				},
 				{
 					CommitSHA:   commits[0].SHA,
@@ -3260,7 +3260,7 @@ func sampleRepoSuiteDetailModelsView() RepoSuiteDetailView {
 					Samples:     20,
 					ScoreStr:    "0.50",
 					CIStr:       "[0.30, 0.70]",
-					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-1/tasks/triage%2Frunbook_lookup/samples",
+					SamplesLink: "/github.com/gke-labs/eval-runner/runs/base-flash-1/evals/triage%2Frunbook_lookup/samples",
 				},
 			},
 		},
@@ -3360,7 +3360,7 @@ func TestFormatLogURL(t *testing.T) {
 
 func TestRunDetail_CostTooltip(t *testing.T) {
 	view := sampleRunDetailView()
-	view.Tasks = []RunTaskRow{
+	view.Evals = []RunEvalRow{
 		{
 			ID:          "task-default-cost",
 			Phase:       v1alpha1.EvalPhaseCompleted,
@@ -3391,7 +3391,7 @@ func TestRunDetail_CostTooltip(t *testing.T) {
 }
 
 func TestComparisonTable_CostTooltip(t *testing.T) {
-	tasks := []ComparisonTaskRow{
+	tasks := []ComparisonEvalRow{
 		{
 			ID:              "task-cost-default",
 			CostStr:         "$0.0540",
@@ -3404,7 +3404,7 @@ func TestComparisonTable_CostTooltip(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Tasks: tasks, Metric: "cost", HasCost: true}); err != nil {
+	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks, Metric: "cost", HasCost: true}); err != nil {
 		t.Fatalf("failed to render comparison table: %v", err)
 	}
 	html := buf.String()
@@ -3495,7 +3495,7 @@ func TestHeaderWordmarkMarkup(t *testing.T) {
 		{
 			name: "task_samples_list",
 			render: func(w io.Writer) error {
-				return RenderTaskSamplesList(w, TaskSamplesListView{Repo: repoWithHost})
+				return RenderEvalSamplesList(w, EvalSamplesListView{Repo: repoWithHost})
 			},
 		},
 		{
@@ -3609,8 +3609,8 @@ func TestPhaseChipClasses(t *testing.T) {
 		{v1alpha1.EvalPhase("Unknown"), "neutral"},
 	}
 	for _, testCase := range taskCases {
-		if got := taskPhaseChipClass(testCase.phase); got != testCase.expected {
-			t.Errorf("taskPhaseChipClass(%q) = %q, want %q", testCase.phase, got, testCase.expected)
+		if got := evalPhaseChipClass(testCase.phase); got != testCase.expected {
+			t.Errorf("evalPhaseChipClass(%q) = %q, want %q", testCase.phase, got, testCase.expected)
 		}
 	}
 }
@@ -3635,7 +3635,7 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 	trendCases := []struct {
 		name          string
 		currentRate   float64
-		previous      previousTaskResult
+		previous      previousEvalResult
 		expectedText  string
 		expectedClass string
 		expectedTitle string
@@ -3643,7 +3643,7 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 		{
 			name:          "improved",
 			currentRate:   0.20,
-			previous:      previousTaskResult{runName: "run-1", rate: 0.10},
+			previous:      previousEvalResult{runName: "run-1", rate: 0.10},
 			expectedText:  "▲ +10%",
 			expectedClass: "good",
 			expectedTitle: "Previous run run-1: 10%",
@@ -3651,7 +3651,7 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 		{
 			name:          "regressed",
 			currentRate:   0.00,
-			previous:      previousTaskResult{runName: "run-1", rate: 0.25},
+			previous:      previousEvalResult{runName: "run-1", rate: 0.25},
 			expectedText:  "▼ -25%",
 			expectedClass: "bad",
 			expectedTitle: "Previous run run-1: 25%",
@@ -3659,7 +3659,7 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 		{
 			name:          "unchanged",
 			currentRate:   0.20,
-			previous:      previousTaskResult{runName: "run-1", rate: 0.20},
+			previous:      previousEvalResult{runName: "run-1", rate: 0.20},
 			expectedText:  "",
 			expectedClass: "",
 			expectedTitle: "",
@@ -3667,7 +3667,7 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 		{
 			name:          "tiny_difference_rounds_to_zero",
 			currentRate:   0.2004,
-			previous:      previousTaskResult{runName: "run-1", rate: 0.2000},
+			previous:      previousEvalResult{runName: "run-1", rate: 0.2000},
 			expectedText:  "",
 			expectedClass: "",
 			expectedTitle: "",
@@ -3675,9 +3675,9 @@ func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 	}
 	for _, testCase := range trendCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			text, class, title := taskTrend(testCase.currentRate, testCase.previous)
+			text, class, title := evalTrend(testCase.currentRate, testCase.previous)
 			if text != testCase.expectedText || class != testCase.expectedClass || title != testCase.expectedTitle {
-				t.Errorf("taskTrend(%v, %+v) = (%q, %q, %q), want (%q, %q, %q)",
+				t.Errorf("evalTrend(%v, %+v) = (%q, %q, %q), want (%q, %q, %q)",
 					testCase.currentRate, testCase.previous, text, class, title,
 					testCase.expectedText, testCase.expectedClass, testCase.expectedTitle)
 			}
@@ -3792,7 +3792,7 @@ func TestPreviousTaskResults(t *testing.T) {
 	}
 
 	allRuns := []v1alpha1.Run{newerCompleted, currentRun, otherRepoPrior, failedPrior, olderCompleted, recentCompleted}
-	got := previousTaskResults(&currentRun, allRuns, repoRef)
+	got := previousEvalResults(&currentRun, allRuns, repoRef)
 
 	if result, ok := got["task-a"]; !ok || result.runName != "run-recent" || result.rate != rate20 {
 		t.Errorf("task-a prior = (%+v, %v), want (run-recent, 0.20)", result, ok)
@@ -3807,11 +3807,11 @@ func TestPreviousTaskResults(t *testing.T) {
 
 func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 	view := sampleRunDetailView()
-	view.Tasks = []RunTaskRow{
+	view.Evals = []RunEvalRow{
 		{
 			ID:         "task/improved",
 			Phase:      v1alpha1.EvalPhaseCompleted,
-			PhaseChip:  taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
+			PhaseChip:  evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:    "20%",
 			TrendText:  "▲ +10%",
 			TrendClass: "good",
@@ -3822,7 +3822,7 @@ func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 		{
 			ID:         "task/regressed",
 			Phase:      v1alpha1.EvalPhaseCompleted,
-			PhaseChip:  taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
+			PhaseChip:  evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:    "0%",
 			TrendText:  "▼ -20%",
 			TrendClass: "bad",
@@ -3833,7 +3833,7 @@ func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 		{
 			ID:        "task/unchanged",
 			Phase:     v1alpha1.EvalPhaseCompleted,
-			PhaseChip: taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
+			PhaseChip: evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:   "100%",
 			Samples:   5,
 			Successes: 5,
@@ -4009,8 +4009,8 @@ func TestTemplateRenderingSampleTranscript_CollapsibleRowsAndSections(t *testing
 		Repo:            RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
 		Namespace:       "eval-runner",
 		RunName:         "sample-run",
-		TaskID:          "devops-bench/crashloop",
-		EscapedTaskID:   "devops-bench%2Fcrashloop",
+		EvalID:          "devops-bench/crashloop",
+		EscapedEvalID:   "devops-bench%2Fcrashloop",
 		SampleID:        "sample-001",
 		EscapedSampleID: "sample-001",
 		Score:           "0.00",
@@ -4022,8 +4022,8 @@ func TestTemplateRenderingSampleTranscript_CollapsibleRowsAndSections(t *testing
 		LogPath:         "/tmp/eval-runner-sink/runs/abcdef1234567890/devops-bench%2Fcrashloop/results.json",
 		Target:          "Deployment becomes Ready within 60s",
 		Explanation:     longGraderReason,
-		ExpandAllLink:   "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/devops-bench%2Fcrashloop/samples/sample-001?expand=all",
-		CollapseAllLink: "/github.com/gke-labs/eval-runner/runs/sample-run/tasks/devops-bench%2Fcrashloop/samples/sample-001",
+		ExpandAllLink:   "/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples/sample-001?expand=all",
+		CollapseAllLink: "/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples/sample-001",
 		Rows: []TranscriptRowView{
 			NewTranscriptRowView("user", "", "Fix the CrashLoopBackOff in namespace payments."),
 			NewTranscriptRowView("tool_call", "tool", "kubectl get pods -A"),
@@ -4061,7 +4061,7 @@ func TestTemplateRenderingSampleTranscript_CollapsibleRowsAndSections(t *testing
 		// Large grader reason section and large tool row render inside collapsed <details>.
 		for _, collapsedSnippet := range []string{
 			`<span class="transcript-toolbar-meta">2 large sections</span>`,
-			`href="/github.com/gke-labs/eval-runner/runs/sample-run/tasks/devops-bench%2Fcrashloop/samples/sample-001?expand=all">Expand all</a>`,
+			`href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples/sample-001?expand=all">Expand all</a>`,
 			`<details class="ev note">`,
 			`<span class="k">grader reason</span>`,
 			`<span class="ev-preview">Verification failed on 2 assertions:</span>`,
@@ -4093,7 +4093,7 @@ func TestTemplateRenderingSampleTranscript_CollapsibleRowsAndSections(t *testing
 		rendered := buf.String()
 
 		for _, snippet := range []string{
-			`href="/github.com/gke-labs/eval-runner/runs/sample-run/tasks/devops-bench%2Fcrashloop/samples/sample-001">Collapse all</a>`,
+			`href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples/sample-001">Collapse all</a>`,
 			`<details class="ev note" open>`,
 			`<details class="ev tool" open>`,
 		} {
@@ -4136,14 +4136,14 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 		Namespace:         "eval-runner",
 		Phase:             v1alpha1.RunPhaseCompleted,
 		PhaseChip:         "neutral",
-		TasksSummary:      "3/3",
-		TasksCompleted:    3,
-		TasksTotal:        3,
+		EvalsSummary:      "3/3",
+		EvalsCompleted:    3,
+		EvalsTotal:        3,
 		TotalSamples:      12,
-		ErrorTasks:        2,
+		ErrorEvals:        2,
 		TotalErrorSamples: 4,
 		Metric:            MetricFilterAll,
-		Tasks: []RunTaskRow{
+		Evals: []RunEvalRow{
 			{
 				ID:           "docs/rate_limited",
 				Phase:        v1alpha1.EvalPhaseCompleted,
@@ -4184,7 +4184,7 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 
 	for _, want := range []string{
 		`<span class="chip bad"><span class="dot"></span>4 sample errors</span>`,
-		`<div class="msg-alert"><b>Sample errors:</b> 4 samples errored across 2 tasks.</div>`,
+		`<div class="msg-alert"><b>Sample errors:</b> 4 samples errored across 2 evals.</div>`,
 		`<span class="chip bad" title="API call failed: HTTP 429 RESOURCE_EXHAUSTED"><span class="dot"></span>1 err</span>`,
 		`<span class="chip bad" title="503 UNAVAILABLE: backend overloaded"><span class="dot"></span>3 errs</span>`,
 		`<b>Error:</b> <span class="mono">API call failed: HTTP 429 RESOURCE_EXHAUSTED</span>`,
@@ -4198,16 +4198,16 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 }
 
 func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
-	listView := TaskSamplesListView{
+	listView := EvalSamplesListView{
 		ActiveTab:    NavTabRuns,
 		Namespace:    "eval-runner",
 		RunName:      "run-err",
-		TaskID:       "docs/readme",
+		EvalID:       "docs/readme",
 		Phase:        v1alpha1.EvalPhaseCompleted,
 		PhaseChip:    "neutral",
 		ErrorSamples: 1,
 		ErrorSummary: "429 RESOURCE_EXHAUSTED",
-		Samples: []TaskSampleRow{
+		Samples: []EvalSampleRow{
 			{
 				ID:            "s1",
 				Score:         "—",
@@ -4224,8 +4224,8 @@ func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
 	}
 
 	var listBuf bytes.Buffer
-	if err := tmplTaskSamplesList.Execute(&listBuf, listView); err != nil {
-		t.Fatalf("tmplTaskSamplesList.Execute failed: %v", err)
+	if err := tmplEvalSamplesList.Execute(&listBuf, listView); err != nil {
+		t.Fatalf("tmplEvalSamplesList.Execute failed: %v", err)
 	}
 	listHTML := listBuf.String()
 	for _, want := range []string{
@@ -4243,7 +4243,7 @@ func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
 		ActiveTab:   NavTabRuns,
 		Namespace:   "eval-runner",
 		RunName:     "run-err",
-		TaskID:      "docs/readme",
+		EvalID:      "docs/readme",
 		SampleID:    "s1",
 		Score:       "—",
 		Status:      "error",

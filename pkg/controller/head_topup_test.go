@@ -117,7 +117,7 @@ func TestHeadTopUp_StopCondition_TargetCIHalfWidth(t *testing.T) {
 	cfg := DefaultClusterConfig()
 	cfg.HeadTopUpInterval = 6 * time.Hour
 	cfg.HeadTargetCIHalfWidth = 0.05
-	cfg.HeadMaxSamplesPerTask = 1000
+	cfg.HeadMaxSamplesPerEval = 1000
 
 	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 		Client:    fakeClient,
@@ -160,7 +160,7 @@ func TestHeadTopUp_StopCondition_TargetCIHalfWidth(t *testing.T) {
 	}
 }
 
-// TestHeadTopUp_StopCondition_MaxSamplesPerTask verifies that top-up stops when any task reaches headMaxSamplesPerTask.
+// TestHeadTopUp_StopCondition_MaxSamplesPerTask verifies that top-up stops when any task reaches headMaxSamplesPerEval.
 func TestHeadTopUp_StopCondition_MaxSamplesPerTask(t *testing.T) {
 	s := setupScheme(t)
 	now := time.Now()
@@ -178,7 +178,7 @@ func TestHeadTopUp_StopCondition_MaxSamplesPerTask(t *testing.T) {
 	cfg := DefaultClusterConfig()
 	cfg.HeadTopUpInterval = 6 * time.Hour
 	cfg.HeadTargetCIHalfWidth = 0.01 // very small target so CI check doesn't trigger
-	cfg.HeadMaxSamplesPerTask = 64
+	cfg.HeadMaxSamplesPerEval = 64
 
 	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 		Client:    fakeClient,
@@ -214,7 +214,7 @@ func TestHeadTopUp_StopCondition_USDBudget(t *testing.T) {
 	cfg := DefaultClusterConfig()
 	cfg.HeadTopUpInterval = 6 * time.Hour
 	cfg.HeadTargetCIHalfWidth = 0.01
-	cfg.HeadMaxSamplesPerTask = 100
+	cfg.HeadMaxSamplesPerEval = 100
 	cfg.DefaultBudgetUSD = &budget
 
 	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
@@ -384,7 +384,7 @@ func TestHeadTopUp_LatestRunFailed_WithScoredSamples_SeenByStopConditions(t *tes
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runSeed, run2Failed).Build()
 	cfg := DefaultClusterConfig()
 	cfg.HeadTopUpInterval = 6 * time.Hour
-	cfg.HeadMaxSamplesPerTask = 16 // pooled samples (8 + 8 = 16) reaches this cap!
+	cfg.HeadMaxSamplesPerEval = 16 // pooled samples (8 + 8 = 16) reaches this cap!
 
 	runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 		Client:    fakeClient,
@@ -627,7 +627,7 @@ func TestHeadTopUp_ControllerAndSeriesPoolingIntegration(t *testing.T) {
 	cfg.HeadTopUpInterval = 6 * time.Hour
 	cfg.DefaultBatchSize = 8
 	cfg.HeadTargetCIHalfWidth = 0.01 // keep running top-ups
-	cfg.HeadMaxSamplesPerTask = 64
+	cfg.HeadMaxSamplesPerEval = 64
 	cfg.Repositories = []syncer.RepoConfig{
 		{
 			Name:     repo,
@@ -864,7 +864,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
 		cfg.HeadTopUpTimeBudget = 280 * time.Second
-		cfg.HeadTopUpMaxTasks = 2
+		cfg.HeadTopUpMaxEvals = 2
 
 		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 			Client:       fakeClient,
@@ -894,7 +894,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory(), failedRetry).Build()
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
-		cfg.HeadTopUpMaxTasks = 1
+		cfg.HeadTopUpMaxEvals = 1
 
 		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 			Client:       fakeClient,
@@ -925,7 +925,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(replaySeed).Build()
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
-		cfg.HeadTopUpMaxTasks = 1
+		cfg.HeadTopUpMaxEvals = 1
 
 		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
 			Client:       fakeClient,

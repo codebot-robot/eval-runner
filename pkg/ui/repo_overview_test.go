@@ -831,7 +831,7 @@ func TestRepoOverview_NamespaceLinks(t *testing.T) {
 	for _, expected := range []string{
 		"namespace: custom-ns",
 		"/github.com/gke-labs/eval-runner/runs/base-custom-ns?namespace=custom-ns",
-		"/github.com/gke-labs/eval-runner/runs/base-custom-ns/tasks/custom%2Ftask/samples?namespace=custom-ns",
+		"/github.com/gke-labs/eval-runner/runs/base-custom-ns/evals/custom%2Ftask/samples?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/pulls?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/comparisons?namespace=custom-ns",
 	} {
