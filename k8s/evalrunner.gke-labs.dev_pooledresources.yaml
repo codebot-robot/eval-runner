@@ -94,6 +94,14 @@ spec:
             description: PooledResourceStatus records the current lease state and
               owner of a PooledResource.
             properties:
+              evalID:
+                description: EvalID is the standalone eval ID currently holding the
+                  lease, if leased by a standalone eval.
+                type: string
+              evalSetName:
+                description: EvalSetName is the evalSet name currently holding the
+                  lease, if leased by a warm evalSet sandbox.
+                type: string
               leasedAt:
                 description: LeasedAt is the timestamp when the current lease was
                   acquired.
@@ -114,14 +122,6 @@ spec:
                 enum:
                 - Available
                 - Leased
-                type: string
-              taskID:
-                description: TaskID is the standalone task ID currently holding the
-                  lease, if leased by a standalone task.
-                type: string
-              taskSetName:
-                description: TaskSetName is the taskSet name currently holding the
-                  lease, if leased by a warm taskSet sandbox.
                 type: string
             type: object
         type: object

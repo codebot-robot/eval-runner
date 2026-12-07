@@ -38,8 +38,8 @@ spec:
     - jsonPath: .status.pImprovement
       name: P(imp)
       type: number
-    - jsonPath: .status.summary.tasks
-      name: Tasks
+    - jsonPath: .status.summary.evals
+      name: Evals
       type: string
     - jsonPath: .spec.baseline.run
       name: Baseline
@@ -89,7 +89,7 @@ spec:
                 type: object
               budgetUSD:
                 description: BudgetUSD is the optional maximum total evaluation cost
-                  in USD for this Comparison across all tasks and batches.
+                  in USD for this Comparison across all evals and batches.
                 minimum: 0
                 type: number
               candidate:
@@ -108,9 +108,16 @@ spec:
                 maximum: 0.5
                 minimum: 0
                 type: number
+              evals:
+                description: |-
+                  Evals is an optional allow-list of eval IDs to compare.
+                  If empty, all evals present in both candidate and baseline runs are compared.
+                items:
+                  type: string
+                type: array
               extraSamples:
                 description: ExtraSamples requests evaluating N additional samples
-                  per undecided task (or per all tasks if all are decided) beyond
+                  per undecided eval (or per all evals if all are decided) beyond
                   the stopping rule.
                 minimum: 0
                 type: integer
@@ -149,20 +156,13 @@ spec:
                       each subsequent batch (default: 8).'
                     minimum: 1
                     type: integer
-                  maxSamplesPerTask:
+                  maxSamplesPerEval:
                     default: 64
-                    description: 'MaxSamplesPerTask is the maximum total number of
-                      samples evaluated per task across all batches (default: 64).'
+                    description: 'MaxSamplesPerEval is the maximum total number of
+                      samples evaluated per eval across all batches (default: 64).'
                     minimum: 1
                     type: integer
                 type: object
-              tasks:
-                description: |-
-                  Tasks is an optional allow-list of task IDs to compare.
-                  If empty, all tasks present in both candidate and baseline runs are compared.
-                items:
-                  type: string
-                type: array
             required:
             - baseline
             - candidate
@@ -176,7 +176,7 @@ spec:
                 properties:
                   fallbackReason:
                     description: |-
-                      FallbackReason records why changed-file affinity fell back to order mode with all tasks always
+                      FallbackReason records why changed-file affinity fell back to order mode with all evals always
                       (e.g. GitHub API error or permissions).
                     type: string
                   filesCount:
@@ -260,7 +260,7 @@ spec:
                     type: string
                   spentUSD:
                     description: SpentUSD is the total USD spent so far across all
-                      batches and tasks.
+                      batches and evals.
                     type: number
                 type: object
               completionTime:
@@ -331,8 +331,186 @@ spec:
                 x-kubernetes-list-type: map
               costUSD:
                 description: CostUSD is the total estimated evaluation cost in USD
-                  across all tasks in this Comparison.
+                  across all evals in this Comparison.
                 type: number
+              evals:
+                description: Evals records the status and paired comparison results
+                  for each evaluated eval.
+                items:
+                  description: ComparisonEvalStatus records the paired comparison
+                    results for a single eval.
+                  properties:
+                    affinity:
+                      description: 'Affinity is the changed-file affinity for this
+                        eval: always, matched, or unmatched.'
+                      type: string
+                    baseRate:
+                      description: BaseRate is the mean score or success rate of baseline
+                        samples.
+                      maximum: 1
+                      minimum: 0
+                      type: number
+                    candidateRate:
+                      description: CandidateRate is the mean score or success rate
+                        of candidate samples.
+                      maximum: 1
+                      minimum: 0
+                      type: number
+                    costSource:
+                      description: CostSource is the provenance of model prices used
+                        to compute costUSD (configmap or default).
+                      enum:
+                      - configmap
+                      - default
+                      type: string
+                    costUSD:
+                      description: CostUSD is the estimated eval cost in USD from
+                        model prices across candidate and baseline.
+                      type: number
+                    decision:
+                      description: 'Decision is the stopping rule decision: improved,
+                        regressed, unchanged, inconclusive, or continue.'
+                      enum:
+                      - improved
+                      - regressed
+                      - unchanged
+                      - inconclusive
+                      - running
+                      - continue
+                      - skipped
+                      type: string
+                    delta:
+                      description: Delta is the sample mean difference (candidate
+                        - baseline).
+                      maximum: 1
+                      minimum: -1
+                      type: number
+                    deltaCI:
+                      description: DeltaCI is the confidence interval on the paired
+                        delta.
+                      properties:
+                        lower:
+                          description: Lower is the lower confidence bound.
+                          maximum: 1
+                          minimum: -1
+                          type: number
+                        upper:
+                          description: Upper is the upper confidence bound.
+                          maximum: 1
+                          minimum: -1
+                          type: number
+                      required:
+                      - lower
+                      - upper
+                      type: object
+                    dropped:
+                      description: Dropped records the number of unpaired samples
+                        dropped from candidate and baseline.
+                      properties:
+                        baseline:
+                          description: Baseline is the number of baseline samples
+                            dropped due to lack of a matching candidate.
+                          type: integer
+                        candidate:
+                          description: Candidate is the number of candidate samples
+                            dropped due to lack of a matching baseline.
+                          type: integer
+                      type: object
+                    id:
+                      description: ID is the unique identifier of the eval (e.g. docs/readme_comprehension).
+                      type: string
+                    label:
+                      description: 'Label is the decision outcome for this eval: improved,
+                        regressed, unchanged, inconclusive, or running.'
+                      enum:
+                      - improved
+                      - regressed
+                      - unchanged
+                      - inconclusive
+                      - running
+                      - continue
+                      - skipped
+                      type: string
+                    latency:
+                      description: Latency records sample latency percentiles (p50
+                        and p95 in seconds) aggregated across evaluated samples.
+                      properties:
+                        p50:
+                          description: P50 is the 50th percentile sample latency in
+                            seconds.
+                          type: number
+                        p95:
+                          description: P95 is the 95th percentile sample latency in
+                            seconds.
+                          type: number
+                      type: object
+                    losses:
+                      description: Losses is the number of paired samples where the
+                        candidate scored lower than baseline.
+                      type: integer
+                    pImprovement:
+                      description: PImprovement is the posterior probability that
+                        candidate is better than baseline for this eval.
+                      maximum: 1
+                      minimum: 0
+                      type: number
+                    pairs:
+                      description: Pairs is the number of matched (paired) sample
+                        pairs.
+                      type: integer
+                    possibleSamples:
+                      description: PossibleSamples is the total dataset size (possible
+                        samples) for this eval when known from the Inspect log.
+                      type: integer
+                    samplesRun:
+                      description: SamplesRun is the total number of samples evaluated
+                        for this eval across all batches.
+                      type: integer
+                    suggestedNext:
+                      description: SuggestedNext is the suggested number of additional
+                        samples to run if undecided.
+                      type: integer
+                    ties:
+                      description: Ties is the number of paired samples where candidate
+                        and baseline scored equally.
+                      type: integer
+                    tokens:
+                      description: Tokens is the token usage breakdown consumed for
+                        this eval across evaluated runs, when present in Inspect logs.
+                      properties:
+                        cacheRead:
+                          description: CacheRead is the number of cached input tokens
+                            read.
+                          type: integer
+                        cacheWrite:
+                          description: CacheWrite is the number of tokens written
+                            to the cache.
+                          type: integer
+                        input:
+                          description: Input is the number of input/prompt tokens
+                            consumed.
+                          type: integer
+                        output:
+                          description: Output is the number of output/completion tokens
+                            consumed.
+                          type: integer
+                        reasoning:
+                          description: Reasoning is the number of reasoning/thinking
+                            tokens consumed.
+                          type: integer
+                        total:
+                          description: Total is the total number of tokens consumed
+                            (input + output).
+                          type: integer
+                      type: object
+                    wins:
+                      description: Wins is the number of paired samples where the
+                        candidate scored higher than baseline.
+                      type: integer
+                  required:
+                  - id
+                  type: object
+                type: array
               extraSamplesApplied:
                 description: ExtraSamplesApplied records the number of extra samples
                   that have been consumed into extension batches.
@@ -473,7 +651,7 @@ spec:
                 type: string
               possibleSamples:
                 description: PossibleSamples is the total possible samples across
-                  tasks when known from the Inspect log.
+                  evals when known from the Inspect log.
                 type: integer
               reporting:
                 description: Reporting records the status of GitHub PR comment and
@@ -527,204 +705,26 @@ spec:
                     type: string
                 type: object
               summary:
-                description: Summary provides aggregate statistics across tasks in
+                description: Summary provides aggregate statistics across evals in
                   the Comparison.
                 properties:
                   affinityMatched:
-                    description: AffinityMatched is the count of tasks with affinity
+                    description: AffinityMatched is the count of evals with affinity
                       "matched".
                     type: integer
+                  evals:
+                    description: Evals is a compact string representing completed
+                      vs total evals (e.g. "2/2").
+                    type: string
                   skipped:
-                    description: Skipped is the count of tasks discovered in the manifest
+                    description: Skipped is the count of evals discovered in the manifest
                       but not planned by either Run.
                     type: integer
-                  tasks:
-                    description: Tasks is a compact string representing completed
-                      vs total tasks (e.g. "2/2").
-                    type: string
                 type: object
               summaryPath:
                 description: SummaryPath is the storage path or URI where comparisons/<name>.json
                   was written to the artifact sink.
                 type: string
-              tasks:
-                description: Tasks records the status and paired comparison results
-                  for each evaluated task.
-                items:
-                  description: ComparisonTaskStatus records the paired comparison
-                    results for a single task.
-                  properties:
-                    affinity:
-                      description: 'Affinity is the changed-file affinity for this
-                        task: always, matched, or unmatched.'
-                      type: string
-                    baseRate:
-                      description: BaseRate is the mean score or success rate of baseline
-                        samples.
-                      maximum: 1
-                      minimum: 0
-                      type: number
-                    candidateRate:
-                      description: CandidateRate is the mean score or success rate
-                        of candidate samples.
-                      maximum: 1
-                      minimum: 0
-                      type: number
-                    costSource:
-                      description: CostSource is the provenance of model prices used
-                        to compute costUSD (configmap or default).
-                      enum:
-                      - configmap
-                      - default
-                      type: string
-                    costUSD:
-                      description: CostUSD is the estimated task evaluation cost in
-                        USD from model prices across candidate and baseline.
-                      type: number
-                    decision:
-                      description: 'Decision is the stopping rule decision: improved,
-                        regressed, unchanged, inconclusive, or continue.'
-                      enum:
-                      - improved
-                      - regressed
-                      - unchanged
-                      - inconclusive
-                      - running
-                      - continue
-                      - skipped
-                      type: string
-                    delta:
-                      description: Delta is the sample mean difference (candidate
-                        - baseline).
-                      maximum: 1
-                      minimum: -1
-                      type: number
-                    deltaCI:
-                      description: DeltaCI is the confidence interval on the paired
-                        delta.
-                      properties:
-                        lower:
-                          description: Lower is the lower confidence bound.
-                          maximum: 1
-                          minimum: -1
-                          type: number
-                        upper:
-                          description: Upper is the upper confidence bound.
-                          maximum: 1
-                          minimum: -1
-                          type: number
-                      required:
-                      - lower
-                      - upper
-                      type: object
-                    dropped:
-                      description: Dropped records the number of unpaired samples
-                        dropped from candidate and baseline.
-                      properties:
-                        baseline:
-                          description: Baseline is the number of baseline samples
-                            dropped due to lack of a matching candidate.
-                          type: integer
-                        candidate:
-                          description: Candidate is the number of candidate samples
-                            dropped due to lack of a matching baseline.
-                          type: integer
-                      type: object
-                    id:
-                      description: ID is the unique identifier of the task (e.g. docs/readme_comprehension).
-                      type: string
-                    label:
-                      description: 'Label is the decision outcome for this task: improved,
-                        regressed, unchanged, inconclusive, or running.'
-                      enum:
-                      - improved
-                      - regressed
-                      - unchanged
-                      - inconclusive
-                      - running
-                      - continue
-                      - skipped
-                      type: string
-                    latency:
-                      description: Latency records sample latency percentiles (p50
-                        and p95 in seconds) aggregated across evaluated samples.
-                      properties:
-                        p50:
-                          description: P50 is the 50th percentile sample latency in
-                            seconds.
-                          type: number
-                        p95:
-                          description: P95 is the 95th percentile sample latency in
-                            seconds.
-                          type: number
-                      type: object
-                    losses:
-                      description: Losses is the number of paired samples where the
-                        candidate scored lower than baseline.
-                      type: integer
-                    pImprovement:
-                      description: PImprovement is the posterior probability that
-                        candidate is better than baseline for this task.
-                      maximum: 1
-                      minimum: 0
-                      type: number
-                    pairs:
-                      description: Pairs is the number of matched (paired) sample
-                        pairs.
-                      type: integer
-                    possibleSamples:
-                      description: PossibleSamples is the total dataset size (possible
-                        samples) for this task when known from the Inspect log.
-                      type: integer
-                    samplesRun:
-                      description: SamplesRun is the total number of samples evaluated
-                        for this task across all batches.
-                      type: integer
-                    suggestedNext:
-                      description: SuggestedNext is the suggested number of additional
-                        samples to run if undecided.
-                      type: integer
-                    ties:
-                      description: Ties is the number of paired samples where candidate
-                        and baseline scored equally.
-                      type: integer
-                    tokens:
-                      description: Tokens is the token usage breakdown consumed for
-                        this task across evaluated runs, when present in Inspect logs.
-                      properties:
-                        cacheRead:
-                          description: CacheRead is the number of cached input tokens
-                            read.
-                          type: integer
-                        cacheWrite:
-                          description: CacheWrite is the number of tokens written
-                            to the cache.
-                          type: integer
-                        input:
-                          description: Input is the number of input/prompt tokens
-                            consumed.
-                          type: integer
-                        output:
-                          description: Output is the number of output/completion tokens
-                            consumed.
-                          type: integer
-                        reasoning:
-                          description: Reasoning is the number of reasoning/thinking
-                            tokens consumed.
-                          type: integer
-                        total:
-                          description: Total is the total number of tokens consumed
-                            (input + output).
-                          type: integer
-                      type: object
-                    wins:
-                      description: Wins is the number of paired samples where the
-                        candidate scored higher than baseline.
-                      type: integer
-                  required:
-                  - id
-                  type: object
-                type: array
               verdict:
                 description: Verdict is the aggregate run-level verdict (IMPROVED,
                   REGRESSED, UNCHANGED, INCONCLUSIVE, RUNNING).
