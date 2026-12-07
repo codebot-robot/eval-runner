@@ -85,13 +85,13 @@ func TestJSONLStreamProcessing(t *testing.T) {
 
 	// For n=2 < MinPairsToDecide (8), stopping rule requires more data and continues.
 	decEscalation := stats.Decide(estEscalation, 0.05, 2, 10, 0, 10)
-	if decEscalation.Label != stats.TaskLabelContinue {
+	if decEscalation.Label != stats.EvalLabelContinue {
 		t.Errorf("Escalation label for n=2 = %v, want continue (< MinPairsToDecide)", decEscalation.Label)
 	}
 
 	// When cap is reached on unresolved data (e.g. -final mode), label is inconclusive.
 	decFinal := stats.Decide(estEscalation, 0.05, 2, 2, 0, 10)
-	if decFinal.Label != stats.TaskLabelInconclusive {
+	if decFinal.Label != stats.EvalLabelInconclusive {
 		t.Errorf("Escalation label for capped run = %v, want inconclusive", decFinal.Label)
 	}
 
@@ -104,7 +104,7 @@ func TestJSONLStreamProcessing(t *testing.T) {
 	}
 	est8 := stats.ComparePaired(cand8, base8, 0.95)
 	dec8 := stats.Decide(est8, 0.05, 8, 10, 0, 10)
-	if dec8.Label != stats.TaskLabelUnchanged {
+	if dec8.Label != stats.EvalLabelUnchanged {
 		t.Errorf("Escalation label for n=8 = %v, want unchanged", dec8.Label)
 	}
 }
@@ -121,10 +121,10 @@ func TestPrintRunTable(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/readme_comprehension",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     20,
 					Successes:   20,
 					SuccessRate: &rate1,
@@ -137,7 +137,7 @@ func TestPrintRunTable(t *testing.T) {
 				},
 				{
 					ID:          "docs/readme_comprehension_blind",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     20,
 					Successes:   3,
 					SuccessRate: &rate2,
@@ -150,7 +150,7 @@ func TestPrintRunTable(t *testing.T) {
 				},
 				{
 					ID:          "task/partial",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   0,
 					SuccessRate: &rate3,
@@ -163,16 +163,16 @@ func TestPrintRunTable(t *testing.T) {
 				},
 				{
 					ID:      "task/failed",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Samples: 0,
 					Message: "some failure",
 				},
 			},
 			Summary: &v1alpha1.RunSummary{
-				Tasks:           "3/4",
-				TasksCompleted:  3,
-				TasksFailed:     1,
-				TasksTotal:      4,
+				Evals:           "3/4",
+				EvalsCompleted:  3,
+				EvalsFailed:     1,
+				EvalsTotal:      4,
 				TotalSamples:    50,
 				MeanSuccessRate: &meanSuccess,
 				SuccessRateRange: &v1alpha1.ScoreRange{
@@ -223,10 +223,10 @@ func TestPrintRunJSON(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/readme_comprehension",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     20,
 					Successes:   20,
 					SuccessRate: &rate,
@@ -280,7 +280,7 @@ func TestPrintComparisonTable(t *testing.T) {
 			Verdict:      v1alpha1.ComparisonVerdictImproved,
 			PImprovement: &pImp,
 			Message:      "IMPROVED: 1 task(s) improved, 1 task(s) unchanged; net improvement probable",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "triage/runbook_lookup",
 					BaseRate:      &base1,
@@ -294,7 +294,7 @@ func TestPrintComparisonTable(t *testing.T) {
 					Wins:   15,
 					Losses: 4,
 					Ties:   29,
-					Label:  v1alpha1.ComparisonTaskLabelImproved,
+					Label:  v1alpha1.ComparisonEvalLabelImproved,
 				},
 				{
 					ID:            "triage/escalation_policy",
@@ -309,7 +309,7 @@ func TestPrintComparisonTable(t *testing.T) {
 					Wins:   2,
 					Losses: 1,
 					Ties:   29,
-					Label:  v1alpha1.ComparisonTaskLabelUnchanged,
+					Label:  v1alpha1.ComparisonEvalLabelUnchanged,
 				},
 				{
 					ID:            "triage/summary_quality",
@@ -324,7 +324,7 @@ func TestPrintComparisonTable(t *testing.T) {
 					Wins:   2,
 					Losses: 1,
 					Ties:   13,
-					Label:  v1alpha1.ComparisonTaskLabelInconclusive,
+					Label:  v1alpha1.ComparisonEvalLabelInconclusive,
 				},
 			},
 		},
@@ -380,7 +380,7 @@ func TestPrintComparisonJSON(t *testing.T) {
 			Verdict:      v1alpha1.ComparisonVerdictUnchanged,
 			PImprovement: &pImp,
 			SummaryPath:  "gs://bucket/comparisons/comp-json.json",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:    "docs/readme_comprehension",
 					Delta: &d,
@@ -389,7 +389,7 @@ func TestPrintComparisonJSON(t *testing.T) {
 						Upper: 0.0,
 					},
 					Pairs: 20,
-					Label: v1alpha1.ComparisonTaskLabelUnchanged,
+					Label: v1alpha1.ComparisonEvalLabelUnchanged,
 				},
 			},
 		},
@@ -413,7 +413,7 @@ func TestPrintComparisonJSON(t *testing.T) {
 	if parsed.PImprovement == nil || *parsed.PImprovement != 0.50 {
 		t.Errorf("Expected PImprovement 0.50, got %v", parsed.PImprovement)
 	}
-	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Label != v1alpha1.ComparisonTaskLabelUnchanged {
+	if len(parsed.Tasks) != 1 || parsed.Tasks[0].Label != v1alpha1.ComparisonEvalLabelUnchanged {
 		t.Errorf("Expected 1 unchanged task, got %+v", parsed.Tasks)
 	}
 }

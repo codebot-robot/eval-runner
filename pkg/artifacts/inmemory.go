@@ -99,7 +99,7 @@ func (s *InMemorySink) StoreManifest(ctx context.Context, meta RunMetadata, data
 	s.metadata[objKey] = map[string]string{
 		"run":        meta.RunName,
 		"commit":     meta.Commit,
-		"task-count": strconv.Itoa(meta.TaskCount),
+		"eval-count": strconv.Itoa(meta.EvalCount),
 	}
 
 	return uri, nil
@@ -112,9 +112,9 @@ func (s *InMemorySink) storeTaskFileLocked(meta RunMetadata, filename string, da
 
 	var objKey string
 	if meta.Commit != "" {
-		objKey = fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.TaskID, filename)
+		objKey = fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.EvalID, filename)
 	} else {
-		objKey = fmt.Sprintf("runs/%s/%s/%s/%s", meta.RunNamespace, meta.RunName, meta.TaskID, filename)
+		objKey = fmt.Sprintf("runs/%s/%s/%s/%s", meta.RunNamespace, meta.RunName, meta.EvalID, filename)
 	}
 
 	copied := make([]byte, len(data))
@@ -129,8 +129,8 @@ func (s *InMemorySink) storeTaskFileLocked(meta RunMetadata, filename string, da
 	return StoredArtifact{Location: fmt.Sprintf("mem://%s", objKey), Hash: hash}, nil
 }
 
-// StoreTaskFile implements TaskFileStorer for InMemorySink, writing filename next to task artifacts without modifying summary.json.
-func (s *InMemorySink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements EvalFileStorer for InMemorySink, writing filename next to task artifacts without modifying summary.json.
+func (s *InMemorySink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	stored, err := s.storeTaskFileLocked(meta, filename, data)
@@ -190,9 +190,9 @@ func (s *InMemorySink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 	}
 	sampleCount := meta.SampleCount
 
-	summary := TaskSummary{
+	summary := EvalSummary{
 		SchemaVersion:     1,
-		TaskID:            meta.TaskID,
+		EvalID:            meta.EvalID,
 		Model:             meta.Model,
 		Commit:            meta.Commit,
 		LogFilename:       filename,
@@ -225,9 +225,9 @@ func (s *InMemorySink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 	summaryBytes = append(summaryBytes, '\n')
 	var summaryKey string
 	if meta.Commit != "" {
-		summaryKey = fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.TaskID)
+		summaryKey = fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.EvalID)
 	} else {
-		summaryKey = fmt.Sprintf("runs/%s/%s/%s/summary.json", meta.RunNamespace, meta.RunName, meta.TaskID)
+		summaryKey = fmt.Sprintf("runs/%s/%s/%s/summary.json", meta.RunNamespace, meta.RunName, meta.EvalID)
 	}
 	s.objects[summaryKey] = summaryBytes
 

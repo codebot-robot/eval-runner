@@ -42,7 +42,7 @@ func TestUnavailableSink(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "commit-123",
-		TaskID:  "task-1",
+		EvalID:  "task-1",
 	}
 
 	t.Run("StoreManifest", func(t *testing.T) {

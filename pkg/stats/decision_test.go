@@ -27,7 +27,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 		sampleCap     int
 		spent         float64
 		budget        float64
-		expectedLabel TaskLabel
+		expectedLabel EvalLabel
 		expectedStop  bool
 	}{
 		{
@@ -42,7 +42,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         4.10,
 			budget:        10.0,
-			expectedLabel: TaskLabelImproved,
+			expectedLabel: EvalLabelImproved,
 			expectedStop:  true,
 		},
 		{
@@ -57,7 +57,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         2.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelRegressed,
+			expectedLabel: EvalLabelRegressed,
 			expectedStop:  true,
 		},
 		{
@@ -72,7 +72,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         2.50,
 			budget:        10.0,
-			expectedLabel: TaskLabelUnchanged,
+			expectedLabel: EvalLabelUnchanged,
 			expectedStop:  true,
 		},
 		{
@@ -87,7 +87,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     50,
 			spent:         2.50,
 			budget:        10.0,
-			expectedLabel: TaskLabelInconclusive,
+			expectedLabel: EvalLabelInconclusive,
 			expectedStop:  true,
 		},
 		{
@@ -102,7 +102,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         10.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelInconclusive,
+			expectedLabel: EvalLabelInconclusive,
 			expectedStop:  true,
 		},
 		{
@@ -117,7 +117,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         1.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelContinue,
+			expectedLabel: EvalLabelContinue,
 			expectedStop:  false,
 		},
 		{
@@ -132,7 +132,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         0.10,
 			budget:        10.0,
-			expectedLabel: TaskLabelContinue,
+			expectedLabel: EvalLabelContinue,
 			expectedStop:  false,
 		},
 		{
@@ -147,7 +147,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     3,
 			spent:         0.10,
 			budget:        10.0,
-			expectedLabel: TaskLabelInconclusive,
+			expectedLabel: EvalLabelInconclusive,
 			expectedStop:  true,
 		},
 		{
@@ -160,7 +160,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     100,
 			spent:         0.0,
 			budget:        10.0,
-			expectedLabel: TaskLabelContinue,
+			expectedLabel: EvalLabelContinue,
 			expectedStop:  false,
 		},
 		{
@@ -175,7 +175,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     20,
 			spent:         1.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelInconclusive,
+			expectedLabel: EvalLabelInconclusive,
 			expectedStop:  true,
 		},
 		{
@@ -190,7 +190,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     20,
 			spent:         1.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelUnchanged,
+			expectedLabel: EvalLabelUnchanged,
 			expectedStop:  true,
 		},
 		{
@@ -205,7 +205,7 @@ func TestDecideStoppingRuleTableDriven(t *testing.T) {
 			sampleCap:     20,
 			spent:         1.00,
 			budget:        10.0,
-			expectedLabel: TaskLabelUnchanged,
+			expectedLabel: EvalLabelUnchanged,
 			expectedStop:  true,
 		},
 	}

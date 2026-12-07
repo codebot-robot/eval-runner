@@ -42,7 +42,7 @@ import (
 // Note on P(improvement): Verdict evaluates discrete labels only and returns PImprovement: 0.0.
 // Callers requiring posterior probabilities must use AggregateVerdict, which computes
 // the headline P(improvement) from per-task estimates.
-func Verdict(labels []TaskLabel) RunVerdict {
+func Verdict(labels []EvalLabel) RunVerdict {
 	if len(labels) == 0 {
 		return RunVerdict{
 			Verdict: VerdictInconclusive,
@@ -54,15 +54,15 @@ func Verdict(labels []TaskLabel) RunVerdict {
 
 	for _, l := range labels {
 		switch l {
-		case TaskLabelRunning, TaskLabelQueued, TaskLabelContinue:
+		case EvalLabelRunning, EvalLabelQueued, EvalLabelContinue:
 			numRunning++
-		case TaskLabelRegressed:
+		case EvalLabelRegressed:
 			numRegressed++
-		case TaskLabelInconclusive:
+		case EvalLabelInconclusive:
 			numInconclusive++
-		case TaskLabelImproved:
+		case EvalLabelImproved:
 			numImproved++
-		case TaskLabelUnchanged:
+		case EvalLabelUnchanged:
 			numUnchanged++
 		default:
 			numInconclusive++
@@ -137,25 +137,25 @@ func Verdict(labels []TaskLabel) RunVerdict {
 //     min_k P(not_reg_k) (P_run = min(mean_k P_k, min_k P(not_reg_k))), so one risky task cannot be diluted
 //     by many unchanged ones.
 //   - Otherwise (IMPROVED, or mixed IMPROVED + INCONCLUSIVE), P(run improvement) = min( max_k P(imp_k), min_k P(not_reg_k) ).
-func AggregateVerdict(tasks []TaskReport) RunVerdict {
-	if len(tasks) == 0 {
+func AggregateVerdict(evals []EvalReport) RunVerdict {
+	if len(evals) == 0 {
 		return Verdict(nil)
 	}
 
-	labels := make([]TaskLabel, len(tasks))
+	labels := make([]EvalLabel, len(evals))
 	var numImproved, numRegressed, numUnchanged, numInconclusive, numRunning int
-	for i, t := range tasks {
-		labels[i] = t.Label
-		switch t.Label {
-		case TaskLabelRunning, TaskLabelQueued, TaskLabelContinue:
+	for i, eval := range evals {
+		labels[i] = eval.Label
+		switch eval.Label {
+		case EvalLabelRunning, EvalLabelQueued, EvalLabelContinue:
 			numRunning++
-		case TaskLabelRegressed:
+		case EvalLabelRegressed:
 			numRegressed++
-		case TaskLabelInconclusive:
+		case EvalLabelInconclusive:
 			numInconclusive++
-		case TaskLabelImproved:
+		case EvalLabelImproved:
 			numImproved++
-		case TaskLabelUnchanged:
+		case EvalLabelUnchanged:
 			numUnchanged++
 		default:
 			numInconclusive++
@@ -164,25 +164,25 @@ func AggregateVerdict(tasks []TaskReport) RunVerdict {
 
 	verdict := Verdict(labels)
 
-	if len(tasks) == 1 {
-		verdict.PImprovement = tasks[0].PImprovement
+	if len(evals) == 1 {
+		verdict.PImprovement = evals[0].PImprovement
 		return verdict
 	}
 
 	maxPImp := 0.0
 	minPNotReg := 1.0
 
-	for _, t := range tasks {
-		pImp := t.PImprovement
+	for _, eval := range evals {
+		pImp := eval.PImprovement
 		if pImp > maxPImp {
 			maxPImp = pImp
 		}
 
-		// Probability that task did not regress
+		// Probability that eval did not regress
 		pNotReg := pImp
-		if t.Label == TaskLabelUnchanged {
+		if eval.Label == EvalLabelUnchanged {
 			pNotReg = math.Max(pNotReg, 0.975)
-		} else if t.Label == TaskLabelImproved {
+		} else if eval.Label == EvalLabelImproved {
 			pNotReg = math.Max(pNotReg, 0.999)
 		}
 		if pNotReg < minPNotReg {
@@ -196,10 +196,10 @@ func AggregateVerdict(tasks []TaskReport) RunVerdict {
 		verdict.PImprovement = 0.50
 	} else if numImproved == 0 && numRegressed == 0 && numRunning == 0 && numInconclusive > 0 {
 		var sumP float64
-		for _, t := range tasks {
-			sumP += t.PImprovement
+		for _, eval := range evals {
+			sumP += eval.PImprovement
 		}
-		verdict.PImprovement = math.Min(sumP/float64(len(tasks)), minPNotReg)
+		verdict.PImprovement = math.Min(sumP/float64(len(evals)), minPNotReg)
 	} else {
 		verdict.PImprovement = math.Min(maxPImp, minPNotReg)
 	}

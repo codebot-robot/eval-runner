@@ -25,11 +25,11 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/stats"
 )
 
-func makeTaskEstimate(id, taskSet string, durationSeconds float64, samples, failures, observations int, lastObserved *time.Time) TaskEstimate {
+func makeEvalEstimate(id, taskSet string, durationSeconds float64, samples, failures, observations int, lastObserved *time.Time) EvalEstimate {
 	smoothed := stats.SmoothedProportion(failures, samples, stats.DefaultConfidence)
-	return TaskEstimate{
+	return EvalEstimate{
 		ID:                      id,
-		TaskSet:                 taskSet,
+		EvalSet:                 taskSet,
 		ExpectedDurationSeconds: durationSeconds,
 		FailureLikelihood:       smoothed.Point,
 		FailureLikelihoodCI:     smoothed.CI,
@@ -41,16 +41,16 @@ func makeTaskEstimate(id, taskSet string, durationSeconds float64, samples, fail
 	}
 }
 
-func TestSelectTasks_UnconfiguredOrNoHistoryReturnsEmpty(t *testing.T) {
+func TestSelectEvals_UnconfiguredOrNoHistoryReturnsEmpty(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{{ID: "task-a"}, {ID: "task-b"}},
 	}
 	history := &HistoryEstimate{
 		RunCount: 2,
-		Tasks: []TaskEstimate{
-			makeTaskEstimate("task-a", "", 20, 10, 5, 2, &now),
-			makeTaskEstimate("task-b", "", 20, 10, 0, 2, &now),
+		Evals: []EvalEstimate{
+			makeEvalEstimate("task-a", "", 20, 10, 5, 2, &now),
+			makeEvalEstimate("task-b", "", 20, 10, 0, 2, &now),
 		},
 	}
 
@@ -58,26 +58,26 @@ func TestSelectTasks_UnconfiguredOrNoHistoryReturnsEmpty(t *testing.T) {
 		name     string
 		manifest *v1alpha1.Manifest
 		history  *HistoryEstimate
-		options  TaskSelectionOptions
+		options  EvalSelectionOptions
 	}{
-		{name: "nil manifest", manifest: nil, history: history, options: TaskSelectionOptions{MaxTasks: 1}},
-		{name: "nil history", manifest: manifest, history: nil, options: TaskSelectionOptions{MaxTasks: 1}},
-		{name: "zero runs in history", manifest: manifest, history: &HistoryEstimate{RunCount: 0, Tasks: history.Tasks}, options: TaskSelectionOptions{MaxTasks: 1}},
-		{name: "no task observations yet", manifest: manifest, history: &HistoryEstimate{RunCount: 1, Tasks: []TaskEstimate{makeTaskEstimate("task-a", "", 0, 0, 0, 0, nil)}}, options: TaskSelectionOptions{MaxTasks: 1}},
-		{name: "no budget configured", manifest: manifest, history: history, options: TaskSelectionOptions{}},
+		{name: "nil manifest", manifest: nil, history: history, options: EvalSelectionOptions{MaxEvals: 1}},
+		{name: "nil history", manifest: manifest, history: nil, options: EvalSelectionOptions{MaxEvals: 1}},
+		{name: "zero runs in history", manifest: manifest, history: &HistoryEstimate{RunCount: 0, Evals: history.Evals}, options: EvalSelectionOptions{MaxEvals: 1}},
+		{name: "no task observations yet", manifest: manifest, history: &HistoryEstimate{RunCount: 1, Evals: []EvalEstimate{makeEvalEstimate("task-a", "", 0, 0, 0, 0, nil)}}, options: EvalSelectionOptions{MaxEvals: 1}},
+		{name: "no budget configured", manifest: manifest, history: history, options: EvalSelectionOptions{}},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			selection := SelectTasks(tc.manifest, tc.history, tc.options)
-			if len(selection.Tasks) != 0 {
-				t.Fatalf("expected empty selection, got %v", selection.Tasks)
+			selection := SelectEvals(tc.manifest, tc.history, tc.options)
+			if len(selection.Evals) != 0 {
+				t.Fatalf("expected empty selection, got %v", selection.Evals)
 			}
 		})
 	}
 }
 
-func TestSelectTasks_FavorsFailingFlakyAndUncertainWithinBudget(t *testing.T) {
+func TestSelectEvals_FavorsFailingFlakyAndUncertainWithinBudget(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -92,45 +92,45 @@ func TestSelectTasks_FavorsFailingFlakyAndUncertainWithinBudget(t *testing.T) {
 	}
 	history := &HistoryEstimate{
 		RunCount: 5,
-		Tasks: []TaskEstimate{
-			makeTaskEstimate("green-1", "", 20, 20, 0, 5, &now),
-			makeTaskEstimate("green-2", "", 20, 20, 0, 5, &now),
-			makeTaskEstimate("green-3", "", 20, 20, 0, 5, &now),
-			makeTaskEstimate("green-4", "", 20, 20, 0, 5, &now),
-			makeTaskEstimate("failing", "", 20, 20, 20, 5, &now),
-			makeTaskEstimate("flaky", "", 20, 20, 10, 5, &now),
+		Evals: []EvalEstimate{
+			makeEvalEstimate("green-1", "", 20, 20, 0, 5, &now),
+			makeEvalEstimate("green-2", "", 20, 20, 0, 5, &now),
+			makeEvalEstimate("green-3", "", 20, 20, 0, 5, &now),
+			makeEvalEstimate("green-4", "", 20, 20, 0, 5, &now),
+			makeEvalEstimate("failing", "", 20, 20, 20, 5, &now),
+			makeEvalEstimate("flaky", "", 20, 20, 10, 5, &now),
 		},
 	}
 
 	// Budget of 80s allows 4 tasks of 20s: 3 high-signal (unseen, flaky, failing) + 1 passing exploration task.
-	selection := SelectTasks(manifest, history, TaskSelectionOptions{
+	selection := SelectEvals(manifest, history, EvalSelectionOptions{
 		TimeBudget: 80 * time.Second,
 		Round:      1,
 	})
 
-	if len(selection.Tasks) != 4 {
-		t.Fatalf("expected 4 tasks within 80s budget, got %v", selection.Tasks)
+	if len(selection.Evals) != 4 {
+		t.Fatalf("expected 4 tasks within 80s budget, got %v", selection.Evals)
 	}
 	if selection.EstimatedDurationSeconds > 80 {
 		t.Fatalf("estimated duration %.1fs exceeds 80s budget", selection.EstimatedDurationSeconds)
 	}
 	for _, want := range []string{"unseen", "flaky", "failing"} {
-		if !slices.Contains(selection.Tasks, want) {
-			t.Errorf("expected high-signal task %q in selection %v", want, selection.Tasks)
+		if !slices.Contains(selection.Evals, want) {
+			t.Errorf("expected high-signal task %q in selection %v", want, selection.Evals)
 		}
 	}
 	greenCount := 0
-	for _, id := range selection.Tasks {
+	for _, id := range selection.Evals {
 		if strings.HasPrefix(id, "green-") {
 			greenCount++
 		}
 	}
 	if greenCount != 1 {
-		t.Errorf("expected 1 bounded exploration passing task, got %d in %v", greenCount, selection.Tasks)
+		t.Errorf("expected 1 bounded exploration passing task, got %d in %v", greenCount, selection.Evals)
 	}
 }
 
-func TestSelectTasks_FastStandalonePassingDoesNotCrowdOutExpensiveFailing(t *testing.T) {
+func TestSelectEvals_FastStandalonePassingDoesNotCrowdOutExpensiveFailing(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -141,32 +141,32 @@ func TestSelectTasks_FastStandalonePassingDoesNotCrowdOutExpensiveFailing(t *tes
 	}
 	history := &HistoryEstimate{
 		RunCount: 5,
-		Tasks: []TaskEstimate{
-			makeTaskEstimate("fast-green-1", "", 5, 20, 0, 5, &now),
-			makeTaskEstimate("fast-green-2", "", 5, 20, 0, 5, &now),
-			makeTaskEstimate("expensive-failing", "heavy", 10, 20, 20, 5, &now),
+		Evals: []EvalEstimate{
+			makeEvalEstimate("fast-green-1", "", 5, 20, 0, 5, &now),
+			makeEvalEstimate("fast-green-2", "", 5, 20, 0, 5, &now),
+			makeEvalEstimate("expensive-failing", "heavy", 10, 20, 20, 5, &now),
 		},
-		TaskSets: []TaskSetEstimate{
+		EvalSets: []EvalSetEstimate{
 			{Name: "heavy", ExpectedSetupDurationSeconds: 120, ExpectedResetDurationSeconds: 5, ExpectedTeardownDurationSeconds: 20},
 		},
 	}
 
-	t.Run("slot-only MaxTasks mode prioritizes expensive failing task", func(t *testing.T) {
-		selection := SelectTasks(manifest, history, TaskSelectionOptions{MaxTasks: 1, Round: 0})
-		if !slices.Equal(selection.Tasks, []string{"expensive-failing"}) {
-			t.Fatalf("selected tasks = %v, want [expensive-failing]", selection.Tasks)
+	t.Run("slot-only MaxEvals mode prioritizes expensive failing task", func(t *testing.T) {
+		selection := SelectEvals(manifest, history, EvalSelectionOptions{MaxEvals: 1, Round: 0})
+		if !slices.Equal(selection.Evals, []string{"expensive-failing"}) {
+			t.Fatalf("selected tasks = %v, want [expensive-failing]", selection.Evals)
 		}
 	})
 
 	t.Run("time-budget mode prioritizes expensive failing task before fast passing exploration", func(t *testing.T) {
-		selection := SelectTasks(manifest, history, TaskSelectionOptions{TimeBudget: 200 * time.Second, Round: 0})
-		if len(selection.Tasks) == 0 || selection.Tasks[0] != "expensive-failing" {
-			t.Fatalf("expected expensive-failing first, got %v", selection.Tasks)
+		selection := SelectEvals(manifest, history, EvalSelectionOptions{TimeBudget: 200 * time.Second, Round: 0})
+		if len(selection.Evals) == 0 || selection.Evals[0] != "expensive-failing" {
+			t.Fatalf("expected expensive-failing first, got %v", selection.Evals)
 		}
 	})
 }
 
-func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
+func TestSelectEvals_BoundedPeriodicExploration(t *testing.T) {
 	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -182,29 +182,29 @@ func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
 	}
 	history := &HistoryEstimate{
 		RunCount: 5,
-		Tasks: []TaskEstimate{
-			makeTaskEstimate("fail-1", "", 20, 20, 20, 5, &t0),
-			makeTaskEstimate("fail-2", "", 20, 20, 20, 5, &t0),
-			makeTaskEstimate("fail-3", "", 20, 20, 20, 5, &t0),
-			makeTaskEstimate("fail-4", "", 20, 20, 20, 5, &t0),
-			makeTaskEstimate("fail-5", "", 20, 20, 20, 5, &t0),
-			makeTaskEstimate("green-a", "", 20, 20, 0, 5, &t0),
-			makeTaskEstimate("green-b", "", 20, 20, 0, 5, &t0),
-			makeTaskEstimate("green-c", "", 20, 20, 0, 5, &t0),
+		Evals: []EvalEstimate{
+			makeEvalEstimate("fail-1", "", 20, 20, 20, 5, &t0),
+			makeEvalEstimate("fail-2", "", 20, 20, 20, 5, &t0),
+			makeEvalEstimate("fail-3", "", 20, 20, 20, 5, &t0),
+			makeEvalEstimate("fail-4", "", 20, 20, 20, 5, &t0),
+			makeEvalEstimate("fail-5", "", 20, 20, 20, 5, &t0),
+			makeEvalEstimate("green-a", "", 20, 20, 0, 5, &t0),
+			makeEvalEstimate("green-b", "", 20, 20, 0, 5, &t0),
+			makeEvalEstimate("green-c", "", 20, 20, 0, 5, &t0),
 		},
 	}
 
 	t.Run("rotates across passing tasks over rounds", func(t *testing.T) {
 		explored := make(map[string]bool)
 		for round := range 3 {
-			selection := SelectTasks(manifest, history, TaskSelectionOptions{
+			selection := SelectEvals(manifest, history, EvalSelectionOptions{
 				TimeBudget: 100 * time.Second,
 				Round:      round,
 			})
-			if len(selection.Tasks) != 5 {
-				t.Fatalf("round %d: expected 5 tasks, got %v", round, selection.Tasks)
+			if len(selection.Evals) != 5 {
+				t.Fatalf("round %d: expected 5 tasks, got %v", round, selection.Evals)
 			}
-			for _, id := range selection.Tasks {
+			for _, id := range selection.Evals {
 				if strings.HasPrefix(id, "green-") {
 					explored[id] = true
 				}
@@ -229,15 +229,15 @@ func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
 		}
 		setHistory := &HistoryEstimate{
 			RunCount: 5,
-			Tasks: []TaskEstimate{
-				makeTaskEstimate("a-fail-1", "set-a", 10, 20, 20, 5, &t0),
-				makeTaskEstimate("a-fail-2", "set-a", 10, 20, 20, 5, &t0),
-				makeTaskEstimate("a-fail-3", "set-a", 10, 20, 20, 5, &t0),
-				makeTaskEstimate("a-fail-4", "set-a", 10, 20, 20, 5, &t0),
-				makeTaskEstimate("a-green", "set-a", 10, 20, 0, 5, &t0),
-				makeTaskEstimate("b-green-stale", "set-b", 10, 20, 0, 5, &older),
+			Evals: []EvalEstimate{
+				makeEvalEstimate("a-fail-1", "set-a", 10, 20, 20, 5, &t0),
+				makeEvalEstimate("a-fail-2", "set-a", 10, 20, 20, 5, &t0),
+				makeEvalEstimate("a-fail-3", "set-a", 10, 20, 20, 5, &t0),
+				makeEvalEstimate("a-fail-4", "set-a", 10, 20, 20, 5, &t0),
+				makeEvalEstimate("a-green", "set-a", 10, 20, 0, 5, &t0),
+				makeEvalEstimate("b-green-stale", "set-b", 10, 20, 0, 5, &older),
 			},
-			TaskSets: []TaskSetEstimate{
+			EvalSets: []EvalSetEstimate{
 				{Name: "set-a", ExpectedSetupDurationSeconds: 100, ExpectedResetDurationSeconds: 5, ExpectedTeardownDurationSeconds: 20},
 				{Name: "set-b", ExpectedSetupDurationSeconds: 100, ExpectedResetDurationSeconds: 5, ExpectedTeardownDurationSeconds: 20},
 			},
@@ -245,44 +245,44 @@ func TestSelectTasks_BoundedPeriodicExploration(t *testing.T) {
 
 		// Exploit uses 4 slots for a-fail-1..4 (175s). Exploration slot chooses stale b-green-stale (130s)
 		// over fresher active-set a-green (15s), even though 130s exceeds 20% of 320s (64s).
-		selection := SelectTasks(setManifest, setHistory, TaskSelectionOptions{
+		selection := SelectEvals(setManifest, setHistory, EvalSelectionOptions{
 			TimeBudget: 320 * time.Second,
-			MaxTasks:   5,
+			MaxEvals:   5,
 			Round:      0,
 		})
-		if !slices.Contains(selection.Tasks, "b-green-stale") {
-			t.Fatalf("expected stale passing task b-green-stale in unopened TaskSet to be explored, got %v", selection.Tasks)
+		if !slices.Contains(selection.Evals, "b-green-stale") {
+			t.Fatalf("expected stale passing task b-green-stale in unopened EvalSet to be explored, got %v", selection.Evals)
 		}
 		if selection.EstimatedDurationSeconds > 320 {
 			t.Errorf("estimated duration %.1fs exceeds 320s budget", selection.EstimatedDurationSeconds)
 		}
 	})
 
-	t.Run("small MaxTasks still explores passing tasks periodically", func(t *testing.T) {
-		for _, maxTasks := range []int{1, 2} {
+	t.Run("small MaxEvals still explores passing tasks periodically", func(t *testing.T) {
+		for _, maxEvals := range []int{1, 2} {
 			exploredGreen := false
 			for round := range explorationCadenceRounds {
-				selection := SelectTasks(manifest, history, TaskSelectionOptions{
-					MaxTasks: maxTasks,
+				selection := SelectEvals(manifest, history, EvalSelectionOptions{
+					MaxEvals: maxEvals,
 					Round:    round,
 				})
-				for _, id := range selection.Tasks {
+				for _, id := range selection.Evals {
 					if strings.HasPrefix(id, "green-") {
 						exploredGreen = true
 					}
 				}
 			}
 			if !exploredGreen {
-				t.Errorf("MaxTasks=%d: expected at least one passing task explored across %d rounds", maxTasks, explorationCadenceRounds)
+				t.Errorf("MaxEvals=%d: expected at least one passing task explored across %d rounds", maxEvals, explorationCadenceRounds)
 			}
 		}
 	})
 }
 
-func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
+func TestSelectEvals_TaskSetSetupAmortization(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 
-	t.Run("prefers additional task in already-selected TaskSet when both candidates genuinely fit", func(t *testing.T) {
+	t.Run("prefers additional task in already-selected EvalSet when both candidates genuinely fit", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
 			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
@@ -302,36 +302,36 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 		}
 		history := &HistoryEstimate{
 			RunCount: 5,
-			Tasks: []TaskEstimate{
-				makeTaskEstimate("a-failing", "set-a", 10, 20, 20, 5, &now),
-				makeTaskEstimate("a-green", "set-a", 10, 20, 0, 5, &now),
+			Evals: []EvalEstimate{
+				makeEvalEstimate("a-failing", "set-a", 10, 20, 20, 5, &now),
+				makeEvalEstimate("a-green", "set-a", 10, 20, 0, 5, &now),
 				// b-low-signal has higher raw signal than a-green (1/20 failure vs 0/20),
 				// but opening set-b incurs 120s setup+teardown vs 5s reset on set-a.
-				makeTaskEstimate("b-low-signal", "set-b", 10, 20, 1, 5, &now),
+				makeEvalEstimate("b-low-signal", "set-b", 10, 20, 1, 5, &now),
 			},
-			TaskSets: []TaskSetEstimate{
+			EvalSets: []EvalSetEstimate{
 				{Name: "set-a", ExpectedSetupDurationSeconds: 100, ExpectedResetDurationSeconds: 5, ExpectedTeardownDurationSeconds: 20},
 				{Name: "set-b", ExpectedSetupDurationSeconds: 100, ExpectedResetDurationSeconds: 5, ExpectedTeardownDurationSeconds: 20},
 			},
 		}
 
-		// With MaxTasks=2 on Round=0, explorationSlots=0 so Phase 1 has the full 280s budget.
+		// With MaxEvals=2 on Round=0, explorationSlots=0 so Phase 1 has the full 280s budget.
 		// After a-failing (130s), 150s remains: BOTH a-green (15s) and b-low-signal (130s) genuinely fit.
-		selection := SelectTasks(manifest, history, TaskSelectionOptions{
+		selection := SelectEvals(manifest, history, EvalSelectionOptions{
 			TimeBudget: 280 * time.Second,
-			MaxTasks:   2,
+			MaxEvals:   2,
 			Round:      0,
 		})
 		want := []string{"a-failing", "a-green"}
-		if !slices.Equal(selection.Tasks, want) {
-			t.Fatalf("selected tasks = %v, want %v", selection.Tasks, want)
+		if !slices.Equal(selection.Evals, want) {
+			t.Fatalf("selected tasks = %v, want %v", selection.Evals, want)
 		}
 		if math.Abs(selection.EstimatedDurationSeconds-145) > 1e-6 {
 			t.Errorf("estimated duration = %.2fs, want 145s", selection.EstimatedDurationSeconds)
 		}
 	})
 
-	t.Run("unopened TaskSet single-task opening uses setup+teardown cost, not reset cost", func(t *testing.T) {
+	t.Run("unopened EvalSet single-task opening uses setup+teardown cost, not reset cost", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
 			Evals: []v1alpha1.ManifestEval{
 				{ID: "fast-low-signal", EvalSet: "expensive"},
@@ -340,24 +340,24 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 		}
 		history := &HistoryEstimate{
 			RunCount: 5,
-			Tasks: []TaskEstimate{
+			Evals: []EvalEstimate{
 				// fast-low-signal has higher reset-only density (0.48/1 = 0.48 vs 1.20/10 = 0.12),
 				// but actual single-task density with 100s setup favors slow-failing (1.20/110 vs 0.48/101).
-				makeTaskEstimate("fast-low-signal", "expensive", 1, 20, 1, 5, &now),
-				makeTaskEstimate("slow-failing", "expensive", 10, 20, 20, 5, &now),
+				makeEvalEstimate("fast-low-signal", "expensive", 1, 20, 1, 5, &now),
+				makeEvalEstimate("slow-failing", "expensive", 10, 20, 20, 5, &now),
 			},
-			TaskSets: []TaskSetEstimate{
+			EvalSets: []EvalSetEstimate{
 				{Name: "expensive", ExpectedSetupDurationSeconds: 100, ExpectedResetDurationSeconds: 0, ExpectedTeardownDurationSeconds: 0},
 			},
 		}
 
-		selection := SelectTasks(manifest, history, TaskSelectionOptions{MaxTasks: 1, Round: 0})
-		if !slices.Equal(selection.Tasks, []string{"slow-failing"}) {
-			t.Fatalf("selected tasks = %v, want [slow-failing]", selection.Tasks)
+		selection := SelectEvals(manifest, history, EvalSelectionOptions{MaxEvals: 1, Round: 0})
+		if !slices.Equal(selection.Evals, []string{"slow-failing"}) {
+			t.Fatalf("selected tasks = %v, want [slow-failing]", selection.Evals)
 		}
 	})
 
-	t.Run("amortizes expensive TaskSet across multiple high-signal tasks", func(t *testing.T) {
+	t.Run("amortizes expensive EvalSet across multiple high-signal tasks", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
 			Evals: []v1alpha1.ManifestEval{
 				{ID: "heavy-1", EvalSet: "heavy"},
@@ -368,27 +368,27 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 		}
 		history := &HistoryEstimate{
 			RunCount: 5,
-			Tasks: []TaskEstimate{
-				makeTaskEstimate("heavy-1", "heavy", 10, 20, 20, 5, &now),
-				makeTaskEstimate("heavy-2", "heavy", 10, 20, 20, 5, &now),
-				makeTaskEstimate("heavy-3", "heavy", 10, 20, 20, 5, &now),
+			Evals: []EvalEstimate{
+				makeEvalEstimate("heavy-1", "heavy", 10, 20, 20, 5, &now),
+				makeEvalEstimate("heavy-2", "heavy", 10, 20, 20, 5, &now),
+				makeEvalEstimate("heavy-3", "heavy", 10, 20, 20, 5, &now),
 				// Single heavy-1 density (1.20/110 = 0.0109) < light-low (0.48/20 = 0.024),
 				// but amortized across 3 failing tasks (3.60/134 = 0.0269) heavy beats light-low.
-				makeTaskEstimate("light-low", "light", 10, 20, 1, 5, &now),
+				makeEvalEstimate("light-low", "light", 10, 20, 1, 5, &now),
 			},
-			TaskSets: []TaskSetEstimate{
+			EvalSets: []EvalSetEstimate{
 				{Name: "heavy", ExpectedSetupDurationSeconds: 90, ExpectedResetDurationSeconds: 2, ExpectedTeardownDurationSeconds: 10},
 				{Name: "light", ExpectedSetupDurationSeconds: 5, ExpectedResetDurationSeconds: 2, ExpectedTeardownDurationSeconds: 5},
 			},
 		}
 
-		selection := SelectTasks(manifest, history, TaskSelectionOptions{TimeBudget: 135 * time.Second})
-		if len(selection.Tasks) != 3 {
-			t.Fatalf("expected all 3 heavy failing tasks, got %v", selection.Tasks)
+		selection := SelectEvals(manifest, history, EvalSelectionOptions{TimeBudget: 135 * time.Second})
+		if len(selection.Evals) != 3 {
+			t.Fatalf("expected all 3 heavy failing tasks, got %v", selection.Evals)
 		}
 		for _, id := range []string{"heavy-1", "heavy-2", "heavy-3"} {
-			if !slices.Contains(selection.Tasks, id) {
-				t.Errorf("expected %q in %v", id, selection.Tasks)
+			if !slices.Contains(selection.Evals, id) {
+				t.Errorf("expected %q in %v", id, selection.Evals)
 			}
 		}
 		if math.Abs(selection.EstimatedDurationSeconds-134) > 1e-6 {
@@ -397,7 +397,7 @@ func TestSelectTasks_TaskSetSetupAmortization(t *testing.T) {
 	})
 }
 
-func TestSelectTasks_TinyTimeBudgetSelectsSingleBestTask(t *testing.T) {
+func TestSelectEvals_TinyTimeBudgetSelectsSingleBestTask(t *testing.T) {
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -407,19 +407,19 @@ func TestSelectTasks_TinyTimeBudgetSelectsSingleBestTask(t *testing.T) {
 	}
 	history := &HistoryEstimate{
 		RunCount: 2,
-		Tasks: []TaskEstimate{
-			makeTaskEstimate("green", "expensive", 30, 20, 0, 2, &now),
-			makeTaskEstimate("failing", "expensive", 30, 20, 20, 2, &now),
+		Evals: []EvalEstimate{
+			makeEvalEstimate("green", "expensive", 30, 20, 0, 2, &now),
+			makeEvalEstimate("failing", "expensive", 30, 20, 20, 2, &now),
 		},
-		TaskSets: []TaskSetEstimate{
+		EvalSets: []EvalSetEstimate{
 			{Name: "expensive", ExpectedSetupDurationSeconds: 120, ExpectedTeardownDurationSeconds: 20},
 		},
 	}
 
-	selection := SelectTasks(manifest, history, TaskSelectionOptions{
+	selection := SelectEvals(manifest, history, EvalSelectionOptions{
 		TimeBudget: 10 * time.Second,
 	})
-	if !slices.Equal(selection.Tasks, []string{"failing"}) {
-		t.Fatalf("expected fallback single highest-signal task [failing], got %v", selection.Tasks)
+	if !slices.Equal(selection.Evals, []string{"failing"}) {
+		t.Fatalf("expected fallback single highest-signal task [failing], got %v", selection.Evals)
 	}
 }

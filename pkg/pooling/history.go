@@ -36,13 +36,13 @@ type HistoryEstimateOptions struct {
 	Branch     string
 	Model      string
 	MaxRuns    int
-	KnownTasks []string
+	KnownEvals []string
 }
 
-// TaskEstimate summarizes duration, failure likelihood, uncertainty, and error rate for a Task.
-type TaskEstimate struct {
+// EvalEstimate summarizes duration, failure likelihood, uncertainty, and error rate for a Task.
+type EvalEstimate struct {
 	ID                      string         `json:"id"`
-	TaskSet                 string         `json:"taskSet,omitempty"`
+	EvalSet                 string         `json:"evalSet,omitempty"`
 	ExpectedDurationSeconds float64        `json:"expectedDurationSeconds"`
 	FailureLikelihood       float64        `json:"failureLikelihood"`
 	FailureLikelihoodCI     stats.Interval `json:"failureLikelihoodCI"`
@@ -54,8 +54,8 @@ type TaskEstimate struct {
 	LastObservedAt          *time.Time     `json:"lastObservedAt,omitempty"`
 }
 
-// TaskSetEstimate summarizes lifecycle durations and setup failure rate for a TaskSet.
-type TaskSetEstimate struct {
+// EvalSetEstimate summarizes lifecycle durations and setup failure rate for a TaskSet.
+type EvalSetEstimate struct {
 	Name                            string     `json:"name"`
 	ExpectedSetupDurationSeconds    float64    `json:"expectedSetupDurationSeconds"`
 	ExpectedResetDurationSeconds    float64    `json:"expectedResetDurationSeconds"`
@@ -66,17 +66,17 @@ type TaskSetEstimate struct {
 	LastObservedAt                  *time.Time `json:"lastObservedAt,omitempty"`
 }
 
-// HistoryEstimate holds per-Task and per-TaskSet estimates derived from recent Run history.
+// HistoryEstimate holds per-Task and per-EvalSet estimates derived from recent Run history.
 type HistoryEstimate struct {
 	Repository string            `json:"repository,omitempty"`
 	Branch     string            `json:"branch,omitempty"`
 	Model      string            `json:"model,omitempty"`
 	RunCount   int               `json:"runCount"`
-	Tasks      []TaskEstimate    `json:"tasks"`
-	TaskSets   []TaskSetEstimate `json:"taskSets"`
+	Evals      []EvalEstimate    `json:"evals"`
+	EvalSets   []EvalSetEstimate `json:"evalSets"`
 }
 
-type taskAccumulator struct {
+type evalAccumulator struct {
 	taskSet                                                     string
 	scoredDurations, allDurations                               []float64
 	samples, failures, attempts, infrastructureErrors, observed int
@@ -84,17 +84,17 @@ type taskAccumulator struct {
 }
 
 // Task returns the estimate for taskID, or a sparse zero-observation prior if unseen.
-func (history *HistoryEstimate) Task(taskID string) TaskEstimate {
+func (history *HistoryEstimate) Eval(taskID string) EvalEstimate {
 	if history != nil {
-		if index := slices.IndexFunc(history.Tasks, func(task TaskEstimate) bool { return task.ID == taskID }); index >= 0 {
-			return history.Tasks[index]
+		if index := slices.IndexFunc(history.Evals, func(task EvalEstimate) bool { return task.ID == taskID }); index >= 0 {
+			return history.Evals[index]
 		}
 	}
-	return finalizeTaskEstimate(taskID, nil)
+	return finalizeEvalEstimate(taskID, nil)
 }
 
 // EstimateHistory aggregates recent completed and failed non-replay Runs for a tracked
-// (repository, branch, model) into per-Task and per-TaskSet estimates.
+// (repository, branch, model) into per-Task and per-EvalSet estimates.
 // When options.Model is empty, the newest matching Run's model is used.
 func EstimateHistory(runs []*v1alpha1.Run, options HistoryEstimateOptions) *HistoryEstimate {
 	matched, resolvedModel := selectHistoryRuns(runs, options)
@@ -102,8 +102,8 @@ func EstimateHistory(runs []*v1alpha1.Run, options HistoryEstimateOptions) *Hist
 		Branch:   options.Branch,
 		Model:    resolvedModel,
 		RunCount: len(matched),
-		Tasks:    estimateTasks(matched, options.KnownTasks),
-		TaskSets: estimateTaskSets(matched),
+		Evals:    estimateEvals(matched, options.KnownEvals),
+		EvalSets: estimateEvalSets(matched),
 	}
 	if !options.Repository.IsZero() {
 		result.Repository = options.Repository.String()
@@ -111,27 +111,27 @@ func EstimateHistory(runs []*v1alpha1.Run, options HistoryEstimateOptions) *Hist
 	return result
 }
 
-func estimateTasks(runs []*v1alpha1.Run, knownTasks []string) []TaskEstimate {
-	byID := make(map[string]*taskAccumulator, len(knownTasks))
-	for _, taskID := range knownTasks {
+func estimateEvals(runs []*v1alpha1.Run, knownEvals []string) []EvalEstimate {
+	byID := make(map[string]*evalAccumulator, len(knownEvals))
+	for _, taskID := range knownEvals {
 		if taskID != "" && byID[taskID] == nil {
-			byID[taskID] = &taskAccumulator{}
+			byID[taskID] = &evalAccumulator{}
 		}
 	}
 	for _, run := range runs {
 		runTime, _ := RunCommitTime(run)
-		for _, task := range run.Status.Tasks {
-			if task.ID == "" || (task.Phase != v1alpha1.TaskPhaseCompleted && task.Phase != v1alpha1.TaskPhaseFailed) {
+		for _, task := range run.Status.Evals {
+			if task.ID == "" || (task.Phase != v1alpha1.EvalPhaseCompleted && task.Phase != v1alpha1.EvalPhaseFailed) {
 				continue
 			}
 			accumulator := byID[task.ID]
 			if accumulator == nil {
-				accumulator = &taskAccumulator{}
+				accumulator = &evalAccumulator{}
 				byID[task.ID] = accumulator
 			}
 			accumulator.observed++
 			if accumulator.observed == 1 {
-				accumulator.taskSet = task.TaskSet
+				accumulator.taskSet = task.EvalSet
 			}
 			observedAt := runTime.UTC()
 			if task.FinishedAt != nil && !task.FinishedAt.IsZero() {
@@ -141,7 +141,7 @@ func estimateTasks(runs []*v1alpha1.Run, knownTasks []string) []TaskEstimate {
 				accumulator.lastObservedAt = observedAt
 			}
 			scoredSamples := 0
-			if counts, ok := ExtractTaskCounts(task); ok {
+			if counts, ok := ExtractEvalCounts(task); ok {
 				scoredSamples = max(counts.Successes, counts.Samples-max(task.ErrorSamples, 0))
 				accumulator.samples += scoredSamples
 				accumulator.failures += max(scoredSamples-counts.Successes, 0)
@@ -157,31 +157,31 @@ func estimateTasks(runs []*v1alpha1.Run, knownTasks []string) []TaskEstimate {
 			priorFailures := max(task.FailureAttempts, 0)
 			accumulator.attempts += 1 + priorFailures
 			accumulator.infrastructureErrors += priorFailures
-			if (task.Phase == v1alpha1.TaskPhaseFailed && scoredSamples == 0) || task.ErrorSamples > 0 {
+			if (task.Phase == v1alpha1.EvalPhaseFailed && scoredSamples == 0) || task.ErrorSamples > 0 {
 				accumulator.infrastructureErrors++
 			}
 		}
 	}
-	estimates := make([]TaskEstimate, 0, len(byID))
+	estimates := make([]EvalEstimate, 0, len(byID))
 	for taskID, accumulator := range byID {
-		estimates = append(estimates, finalizeTaskEstimate(taskID, accumulator))
+		estimates = append(estimates, finalizeEvalEstimate(taskID, accumulator))
 	}
-	slices.SortFunc(estimates, func(a, b TaskEstimate) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(estimates, func(a, b EvalEstimate) int { return strings.Compare(a.ID, b.ID) })
 	return estimates
 }
 
-func finalizeTaskEstimate(taskID string, accumulator *taskAccumulator) TaskEstimate {
+func finalizeEvalEstimate(taskID string, accumulator *evalAccumulator) EvalEstimate {
 	if accumulator == nil {
-		accumulator = &taskAccumulator{}
+		accumulator = &evalAccumulator{}
 	}
 	failure := stats.SmoothedProportion(accumulator.failures, accumulator.samples, stats.DefaultConfidence)
 	durations := accumulator.scoredDurations
 	if len(durations) == 0 {
 		durations = accumulator.allDurations
 	}
-	return TaskEstimate{
+	return EvalEstimate{
 		ID:                      taskID,
-		TaskSet:                 accumulator.taskSet,
+		EvalSet:                 accumulator.taskSet,
 		ExpectedDurationSeconds: stats.Median(durations),
 		FailureLikelihood:       failure.Point,
 		FailureLikelihoodCI:     failure.CI,
@@ -194,22 +194,22 @@ func finalizeTaskEstimate(taskID string, accumulator *taskAccumulator) TaskEstim
 	}
 }
 
-func estimateTaskSets(runs []*v1alpha1.Run) []TaskSetEstimate {
-	type taskSetAccumulator struct {
+func estimateEvalSets(runs []*v1alpha1.Run) []EvalSetEstimate {
+	type evalSetAccumulator struct {
 		setup, reset, teardown               []float64
 		setupAttempts, setupFailed, observed int
 		lastObservedAt                       time.Time
 	}
-	byName := make(map[string]*taskSetAccumulator)
+	byName := make(map[string]*evalSetAccumulator)
 	for _, run := range runs {
 		runTime, _ := RunCommitTime(run)
-		for _, pool := range run.Status.TaskSetPools {
+		for _, pool := range run.Status.EvalSetPools {
 			if pool.Name == "" || pool.Timing == nil {
 				continue
 			}
 			accumulator := byName[pool.Name]
 			if accumulator == nil {
-				accumulator = &taskSetAccumulator{}
+				accumulator = &evalSetAccumulator{}
 			}
 			setupCount, setupFailed := recordStepTiming(pool.Timing.Setup, &accumulator.setup)
 			resetCount, _ := recordStepTiming(pool.Timing.Reset, &accumulator.reset)
@@ -226,9 +226,9 @@ func estimateTaskSets(runs []*v1alpha1.Run) []TaskSetEstimate {
 			accumulator.setupFailed += setupFailed
 		}
 	}
-	estimates := make([]TaskSetEstimate, 0, len(byName))
+	estimates := make([]EvalSetEstimate, 0, len(byName))
 	for name, accumulator := range byName {
-		estimates = append(estimates, TaskSetEstimate{
+		estimates = append(estimates, EvalSetEstimate{
 			Name:                            name,
 			ExpectedSetupDurationSeconds:    stats.Median(accumulator.setup),
 			ExpectedResetDurationSeconds:    stats.Median(accumulator.reset),
@@ -239,7 +239,7 @@ func estimateTaskSets(runs []*v1alpha1.Run) []TaskSetEstimate {
 			LastObservedAt:                  timePointer(accumulator.lastObservedAt),
 		})
 	}
-	slices.SortFunc(estimates, func(a, b TaskSetEstimate) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(estimates, func(a, b EvalSetEstimate) int { return strings.Compare(a.Name, b.Name) })
 	return estimates
 }
 
@@ -304,7 +304,7 @@ func runMatchesRepository(run *v1alpha1.Run, ref forge.RepoRef) bool {
 	return false
 }
 
-func recordStepTiming(step *v1alpha1.TaskSetStepTiming, durations *[]float64) (int, int) {
+func recordStepTiming(step *v1alpha1.EvalSetStepTiming, durations *[]float64) (int, int) {
 	if step == nil || step.CompletedCount < 0 || step.FailedCount < 0 || step.TotalDurationMilliseconds < 0 {
 		return 0, 0
 	}

@@ -37,8 +37,8 @@ const (
 	// ConditionReasonExtraSamplesScheduled indicates that an extra-sample batch has been scheduled.
 	ConditionReasonExtraSamplesScheduled = "Scheduled"
 
-	// ConditionReasonExtraSamplesNoEligibleTasks indicates that no tasks are eligible for extra sampling.
-	ConditionReasonExtraSamplesNoEligibleTasks = "NoEligibleTasks"
+	// ConditionReasonExtraSamplesNoEligibleEvals indicates that no evals are eligible for extra sampling.
+	ConditionReasonExtraSamplesNoEligibleEvals = "NoEligibleEvals"
 
 	// ConditionReasonExtraSamplesArtifactMismatch indicates that an artifact sink prefix mismatch prevents running extra samples.
 	ConditionReasonExtraSamplesArtifactMismatch = "ArtifactPrefixMismatch"
@@ -47,18 +47,18 @@ const (
 	ConditionReasonExtraSamplesArtifactNotFound = "ArtifactNotFound"
 )
 
-// ComparisonTaskLabel represents the statistical decision label for a single task.
+// ComparisonEvalLabel represents the statistical decision label for a single eval.
 // +kubebuilder:validation:Enum=improved;regressed;unchanged;inconclusive;running;continue;skipped
-type ComparisonTaskLabel string
+type ComparisonEvalLabel string
 
 const (
-	ComparisonTaskLabelImproved     ComparisonTaskLabel = "improved"
-	ComparisonTaskLabelRegressed    ComparisonTaskLabel = "regressed"
-	ComparisonTaskLabelUnchanged    ComparisonTaskLabel = "unchanged"
-	ComparisonTaskLabelInconclusive ComparisonTaskLabel = "inconclusive"
-	ComparisonTaskLabelRunning      ComparisonTaskLabel = "running"
-	ComparisonTaskLabelContinue     ComparisonTaskLabel = "continue"
-	ComparisonTaskLabelSkipped      ComparisonTaskLabel = "skipped"
+	ComparisonEvalLabelImproved     ComparisonEvalLabel = "improved"
+	ComparisonEvalLabelRegressed    ComparisonEvalLabel = "regressed"
+	ComparisonEvalLabelUnchanged    ComparisonEvalLabel = "unchanged"
+	ComparisonEvalLabelInconclusive ComparisonEvalLabel = "inconclusive"
+	ComparisonEvalLabelRunning      ComparisonEvalLabel = "running"
+	ComparisonEvalLabelContinue     ComparisonEvalLabel = "continue"
+	ComparisonEvalLabelSkipped      ComparisonEvalLabel = "skipped"
 )
 
 // ComparisonVerdict represents the aggregate run-level verdict.
@@ -99,11 +99,11 @@ type ComparisonSamplingSpec struct {
 	// +optional
 	BatchSize int `json:"batchSize,omitempty"`
 
-	// MaxSamplesPerTask is the maximum total number of samples evaluated per task across all batches (default: 64).
+	// MaxSamplesPerEval is the maximum total number of samples evaluated per eval across all batches (default: 64).
 	// +kubebuilder:default=64
 	// +kubebuilder:validation:Minimum=1
 	// +optional
-	MaxSamplesPerTask int `json:"maxSamplesPerTask,omitempty"`
+	MaxSamplesPerEval int `json:"maxSamplesPerEval,omitempty"`
 }
 
 // EffectiveBatchSize returns the configured batch size, defaulting to 8 if unset or non-positive.
@@ -115,16 +115,16 @@ func (s *ComparisonSamplingSpec) EffectiveBatchSize() int {
 }
 
 const (
-	// DefaultMaxSamplesPerTask is the default maximum total samples per task across batches.
-	DefaultMaxSamplesPerTask = 64
+	// DefaultMaxSamplesPerEval is the default maximum total samples per eval across batches.
+	DefaultMaxSamplesPerEval = 64
 )
 
-// EffectiveMaxSamplesPerTask returns the maximum total samples per task, defaulting to DefaultMaxSamplesPerTask if unset or non-positive.
-func (s *ComparisonSamplingSpec) EffectiveMaxSamplesPerTask() int {
-	if s == nil || s.MaxSamplesPerTask <= 0 {
-		return DefaultMaxSamplesPerTask
+// EffectiveMaxSamplesPerEval returns the maximum total samples per eval, defaulting to DefaultMaxSamplesPerEval if unset or non-positive.
+func (s *ComparisonSamplingSpec) EffectiveMaxSamplesPerEval() int {
+	if s == nil || s.MaxSamplesPerEval <= 0 {
+		return DefaultMaxSamplesPerEval
 	}
-	return s.MaxSamplesPerTask
+	return s.MaxSamplesPerEval
 }
 
 // PullRequestSpec references a pull request target for reporting.
@@ -169,21 +169,21 @@ type ComparisonSpec struct {
 	// +optional
 	Sampling *ComparisonSamplingSpec `json:"sampling,omitempty"`
 
-	// Tasks is an optional allow-list of task IDs to compare.
-	// If empty, all tasks present in both candidate and baseline runs are compared.
+	// Evals is an optional allow-list of eval IDs to compare.
+	// If empty, all evals present in both candidate and baseline runs are compared.
 	// +optional
-	Tasks []string `json:"tasks,omitempty"`
+	Evals []string `json:"evals,omitempty"`
 
 	// PullRequest references an optional GitHub pull request to report results to.
 	// +optional
 	PullRequest *PullRequestSpec `json:"pullRequest,omitempty"`
 
-	// ExtraSamples requests evaluating N additional samples per undecided task (or per all tasks if all are decided) beyond the stopping rule.
+	// ExtraSamples requests evaluating N additional samples per undecided eval (or per all evals if all are decided) beyond the stopping rule.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	ExtraSamples int `json:"extraSamples,omitempty"`
 
-	// BudgetUSD is the optional maximum total evaluation cost in USD for this Comparison across all tasks and batches.
+	// BudgetUSD is the optional maximum total evaluation cost in USD for this Comparison across all evals and batches.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	BudgetUSD *float64 `json:"budgetUSD,omitempty"`
@@ -213,9 +213,9 @@ type ComparisonDropped struct {
 	Baseline int `json:"baseline"`
 }
 
-// ComparisonTaskStatus records the paired comparison results for a single task.
-type ComparisonTaskStatus struct {
-	// ID is the unique identifier of the task (e.g. docs/readme_comprehension).
+// ComparisonEvalStatus records the paired comparison results for a single eval.
+type ComparisonEvalStatus struct {
+	// ID is the unique identifier of the eval (e.g. docs/readme_comprehension).
 	// +kubebuilder:validation:Required
 	ID string `json:"id"`
 
@@ -241,7 +241,7 @@ type ComparisonTaskStatus struct {
 	// +optional
 	DeltaCI *DeltaConfidenceInterval `json:"deltaCI,omitempty"`
 
-	// PImprovement is the posterior probability that candidate is better than baseline for this task.
+	// PImprovement is the posterior probability that candidate is better than baseline for this eval.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=1
 	// +optional
@@ -267,31 +267,31 @@ type ComparisonTaskStatus struct {
 	// +optional
 	Dropped ComparisonDropped `json:"dropped"`
 
-	// Label is the decision outcome for this task: improved, regressed, unchanged, inconclusive, or running.
+	// Label is the decision outcome for this eval: improved, regressed, unchanged, inconclusive, or running.
 	// +optional
-	Label ComparisonTaskLabel `json:"label,omitempty"`
+	Label ComparisonEvalLabel `json:"label,omitempty"`
 
-	// SamplesRun is the total number of samples evaluated for this task across all batches.
+	// SamplesRun is the total number of samples evaluated for this eval across all batches.
 	// +optional
 	SamplesRun int `json:"samplesRun,omitempty"`
 
 	// Decision is the stopping rule decision: improved, regressed, unchanged, inconclusive, or continue.
 	// +optional
-	Decision ComparisonTaskLabel `json:"decision,omitempty"`
+	Decision ComparisonEvalLabel `json:"decision,omitempty"`
 
 	// SuggestedNext is the suggested number of additional samples to run if undecided.
 	// +optional
 	SuggestedNext int `json:"suggestedNext,omitempty"`
 
-	// Tokens is the token usage breakdown consumed for this task across evaluated runs, when present in Inspect logs.
+	// Tokens is the token usage breakdown consumed for this eval across evaluated runs, when present in Inspect logs.
 	// +optional
-	Tokens *TaskTokens `json:"tokens,omitempty"`
+	Tokens *EvalTokens `json:"tokens,omitempty"`
 
 	// Latency records sample latency percentiles (p50 and p95 in seconds) aggregated across evaluated samples.
 	// +optional
-	Latency *TaskLatency `json:"latency,omitempty"`
+	Latency *EvalLatency `json:"latency,omitempty"`
 
-	// CostUSD is the estimated task evaluation cost in USD from model prices across candidate and baseline.
+	// CostUSD is the estimated eval cost in USD from model prices across candidate and baseline.
 	// +optional
 	CostUSD *float64 `json:"costUSD,omitempty"`
 
@@ -299,24 +299,24 @@ type ComparisonTaskStatus struct {
 	// +optional
 	CostSource CostSource `json:"costSource,omitempty"`
 
-	// PossibleSamples is the total dataset size (possible samples) for this task when known from the Inspect log.
+	// PossibleSamples is the total dataset size (possible samples) for this eval when known from the Inspect log.
 	// +optional
 	PossibleSamples int `json:"possibleSamples,omitempty"`
 
-	// Affinity is the changed-file affinity for this task: always, matched, or unmatched.
+	// Affinity is the changed-file affinity for this eval: always, matched, or unmatched.
 	// +optional
 	Affinity string `json:"affinity,omitempty"`
 }
 
 const (
-	// ComparisonTaskAffinityAlways indicates the task runs regardless of changed files (e.g. no paths declared).
-	ComparisonTaskAffinityAlways = "always"
+	// ComparisonEvalAffinityAlways indicates the eval runs regardless of changed files (e.g. no paths declared).
+	ComparisonEvalAffinityAlways = "always"
 
-	// ComparisonTaskAffinityMatched indicates the task's path globs matched at least one changed file.
-	ComparisonTaskAffinityMatched = "matched"
+	// ComparisonEvalAffinityMatched indicates the eval's path globs matched at least one changed file.
+	ComparisonEvalAffinityMatched = "matched"
 
-	// ComparisonTaskAffinityUnmatched indicates the task declares path globs but none matched changed files.
-	ComparisonTaskAffinityUnmatched = "unmatched"
+	// ComparisonEvalAffinityUnmatched indicates the eval declares path globs but none matched changed files.
+	ComparisonEvalAffinityUnmatched = "unmatched"
 )
 
 // ComparisonBatchStatus records the execution state of one paired batch of Runs.
@@ -354,23 +354,23 @@ type ComparisonAffinityStatus struct {
 	// +optional
 	Truncated bool `json:"truncated,omitempty"`
 
-	// FallbackReason records why changed-file affinity fell back to order mode with all tasks always
+	// FallbackReason records why changed-file affinity fell back to order mode with all evals always
 	// (e.g. GitHub API error or permissions).
 	// +optional
 	FallbackReason string `json:"fallbackReason,omitempty"`
 }
 
-// ComparisonSummary provides aggregate statistics across tasks in a Comparison.
+// ComparisonSummary provides aggregate statistics across evals in a Comparison.
 type ComparisonSummary struct {
-	// Tasks is a compact string representing completed vs total tasks (e.g. "2/2").
+	// Evals is a compact string representing completed vs total evals (e.g. "2/2").
 	// +optional
-	Tasks string `json:"tasks,omitempty"`
+	Evals string `json:"evals,omitempty"`
 
-	// Skipped is the count of tasks discovered in the manifest but not planned by either Run.
+	// Skipped is the count of evals discovered in the manifest but not planned by either Run.
 	// +optional
 	Skipped int `json:"skipped,omitempty"`
 
-	// AffinityMatched is the count of tasks with affinity "matched".
+	// AffinityMatched is the count of evals with affinity "matched".
 	// +optional
 	AffinityMatched int `json:"affinityMatched,omitempty"`
 }
@@ -521,7 +521,7 @@ type ComparisonBudgetStatus struct {
 	// +optional
 	LimitUSD *float64 `json:"limitUSD,omitempty"`
 
-	// SpentUSD is the total USD spent so far across all batches and tasks.
+	// SpentUSD is the total USD spent so far across all batches and evals.
 	// +optional
 	SpentUSD *float64 `json:"spentUSD,omitempty"`
 
@@ -571,11 +571,11 @@ type ComparisonStatus struct {
 	// +optional
 	ObservedBaselineRun string `json:"observedBaselineRun,omitempty"`
 
-	// Tasks records the status and paired comparison results for each evaluated task.
+	// Evals records the status and paired comparison results for each evaluated eval.
 	// +optional
-	Tasks []ComparisonTaskStatus `json:"tasks,omitempty"`
+	Evals []ComparisonEvalStatus `json:"evals,omitempty"`
 
-	// Summary provides aggregate statistics across tasks in the Comparison.
+	// Summary provides aggregate statistics across evals in the Comparison.
 	// +optional
 	Summary *ComparisonSummary `json:"summary,omitempty"`
 
@@ -591,11 +591,11 @@ type ComparisonStatus struct {
 	// +optional
 	SummaryPath string `json:"summaryPath,omitempty"`
 
-	// CostUSD is the total estimated evaluation cost in USD across all tasks in this Comparison.
+	// CostUSD is the total estimated evaluation cost in USD across all evals in this Comparison.
 	// +optional
 	CostUSD *float64 `json:"costUSD,omitempty"`
 
-	// PossibleSamples is the total possible samples across tasks when known from the Inspect log.
+	// PossibleSamples is the total possible samples across evals when known from the Inspect log.
 	// +optional
 	PossibleSamples int `json:"possibleSamples,omitempty"`
 
@@ -629,7 +629,7 @@ type ComparisonStatus struct {
 // +kubebuilder:resource:scope=Namespaced,shortName=comp;comparison
 // +kubebuilder:printcolumn:name="Verdict",type="string",JSONPath=".status.verdict"
 // +kubebuilder:printcolumn:name="P(imp)",type="number",JSONPath=".status.pImprovement"
-// +kubebuilder:printcolumn:name="Tasks",type="string",JSONPath=".status.summary.tasks"
+// +kubebuilder:printcolumn:name="Evals",type="string",JSONPath=".status.summary.evals"
 // +kubebuilder:printcolumn:name="Baseline",type="string",JSONPath=".spec.baseline.run"
 // +kubebuilder:printcolumn:name="Candidate",type="string",JSONPath=".spec.candidate.run"
 // +kubebuilder:printcolumn:name="Completed",type="date",JSONPath=".status.completionTime"

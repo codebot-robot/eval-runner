@@ -48,14 +48,14 @@ func Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent
 	if est.NumPairs >= MinPairsToDecide {
 		if est.CI.Lower > 0 {
 			return Decision{
-				Label:  TaskLabelImproved,
+				Label:  EvalLabelImproved,
 				Stop:   true,
 				Reason: fmt.Sprintf("CI [%+.2f, %+.2f] excludes zero: improved", est.CI.Lower, est.CI.Upper),
 			}
 		}
 		if est.CI.Upper < 0 {
 			return Decision{
-				Label:  TaskLabelRegressed,
+				Label:  EvalLabelRegressed,
 				Stop:   true,
 				Reason: fmt.Sprintf("CI [%+.2f, %+.2f] excludes zero: regressed", est.CI.Lower, est.CI.Upper),
 			}
@@ -63,7 +63,7 @@ func Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent
 
 		if est.CI.Lower >= -margin && est.CI.Upper <= margin {
 			return Decision{
-				Label:  TaskLabelUnchanged,
+				Label:  EvalLabelUnchanged,
 				Stop:   true,
 				Reason: fmt.Sprintf("CI [%+.2f, %+.2f] is entirely within equivalence margin ±%.2f: unchanged", est.CI.Lower, est.CI.Upper, margin),
 			}
@@ -88,7 +88,7 @@ func Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent
 		}
 
 		return Decision{
-			Label:            TaskLabelInconclusive,
+			Label:            EvalLabelInconclusive,
 			Stop:             true,
 			Reason:           reason,
 			EstimatedSamples: estMore,
@@ -106,7 +106,7 @@ func Decide(est PairedEstimate, margin float64, samplesRun, sampleCap int, spent
 	}
 
 	return Decision{
-		Label:            TaskLabelContinue,
+		Label:            EvalLabelContinue,
 		Stop:             false,
 		Reason:           reason,
 		NextBatchSize:    nextBatch,

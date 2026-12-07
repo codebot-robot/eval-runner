@@ -89,9 +89,9 @@ func branchHeadTaskSampleLink(uiBaseURL string, repoRef forge.RepoRef, runName, 
 }
 
 // formatTaskRateWithCI formats a pooled task's rate as percent plus CI, matching FormatTitle.
-func formatTaskRateWithCI(t pooling.PooledTask) string {
+func formatTaskRateWithCI(t pooling.PooledEval) string {
 	if t.SuccessRate == nil {
-		if t.Phase == v1alpha1.TaskPhaseFailed {
+		if t.Phase == v1alpha1.EvalPhaseFailed {
 			return "failed"
 		}
 		return "—"
@@ -102,7 +102,7 @@ func formatTaskRateWithCI(t pooling.PooledTask) string {
 		halfWidth := int(math.Round(((t.Estimate.CI.Upper - t.Estimate.CI.Lower) / 2.0) * 100))
 		rateStr = fmt.Sprintf("%d%% ± %d", pct, halfWidth)
 	}
-	if t.Phase == v1alpha1.TaskPhaseFailed {
+	if t.Phase == v1alpha1.EvalPhaseFailed {
 		return fmt.Sprintf("%s (failed after %d samples)", rateStr, t.Samples)
 	}
 	return rateStr
@@ -110,13 +110,13 @@ func formatTaskRateWithCI(t pooling.PooledTask) string {
 
 type branchHeadCol struct {
 	header string
-	cell   func(t pooling.PooledTask) string
+	cell   func(t pooling.PooledEval) string
 }
 
 func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge.RepoRef) []branchHeadCol {
 	hasTokens := false
 	hasCost := false
-	for _, t := range pool.Tasks {
+	for _, t := range pool.Evals {
 		if t.Tokens != nil && t.Tokens.Total > 0 {
 			hasTokens = true
 		}
@@ -128,7 +128,7 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 	cols := []branchHeadCol{
 		{
 			header: "eval",
-			cell: func(t pooling.PooledTask) string {
+			cell: func(t pooling.PooledEval) string {
 				escapedID := EscapeCell(t.ID)
 				if link := branchHeadTaskSampleLink(uiBaseURL, repoRef, t.RunName, t.ID); link != "" {
 					return fmt.Sprintf("[%s](%s)", escapedID, link)
@@ -138,7 +138,7 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 		},
 		{
 			header: "samples",
-			cell: func(t pooling.PooledTask) string {
+			cell: func(t pooling.PooledEval) string {
 				if t.Samples > 0 {
 					return fmt.Sprintf("%d", t.Samples)
 				}
@@ -147,8 +147,8 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 		},
 		{
 			header: "successes",
-			cell: func(t pooling.PooledTask) string {
-				if t.Samples > 0 || t.Phase == v1alpha1.TaskPhaseCompleted {
+			cell: func(t pooling.PooledEval) string {
+				if t.Samples > 0 || t.Phase == v1alpha1.EvalPhaseCompleted {
 					return fmt.Sprintf("%d", t.Successes)
 				}
 				return "—"
@@ -163,7 +163,7 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 	if hasTokens {
 		cols = append(cols, branchHeadCol{
 			header: "tokens",
-			cell: func(t pooling.PooledTask) string {
+			cell: func(t pooling.PooledEval) string {
 				if t.Tokens != nil && t.Tokens.Total > 0 {
 					if t.Tokens.Reasoning > 0 {
 						return fmt.Sprintf("%d (+R %d)", t.Tokens.Total, t.Tokens.Reasoning)
@@ -178,7 +178,7 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 	if hasCost {
 		cols = append(cols, branchHeadCol{
 			header: "cost",
-			cell: func(t pooling.PooledTask) string {
+			cell: func(t pooling.PooledEval) string {
 				if t.CostUSD != nil {
 					return fmt.Sprintf("$%.4f", *t.CostUSD)
 				}
@@ -193,7 +193,7 @@ func branchHeadColumns(pool *pooling.CommitPool, uiBaseURL string, repoRef forge
 // BuildBranchHeadTable constructs the markdown table header and row strings for a branch-head CommitPool:
 // columns: eval, samples, successes, rate (95% CI), tokens (if present), cost (if present).
 func BuildBranchHeadTable(pool *pooling.CommitPool, uiBaseURL string, repoRef forge.RepoRef) (string, []string) {
-	if pool == nil || len(pool.Tasks) == 0 {
+	if pool == nil || len(pool.Evals) == 0 {
 		return "", nil
 	}
 
@@ -207,8 +207,8 @@ func BuildBranchHeadTable(pool *pooling.CommitPool, uiBaseURL string, repoRef fo
 	}
 	tableHeader := fmt.Sprintf("| %s |\n| %s |\n", strings.Join(headers, " | "), strings.Join(seps, " | "))
 
-	rowStrings := make([]string, len(pool.Tasks))
-	for i, t := range pool.Tasks {
+	rowStrings := make([]string, len(pool.Evals))
+	for i, t := range pool.Evals {
 		cells := make([]string, len(cols))
 		for j, col := range cols {
 			cells[j] = col.cell(t)
@@ -228,7 +228,7 @@ func RenderBranchHeadSummary(
 	topUpsEnabled bool,
 	nextTopUpIn time.Duration,
 ) string {
-	if pool == nil || len(pool.Tasks) == 0 {
+	if pool == nil || len(pool.Evals) == 0 {
 		return "No task evaluations recorded."
 	}
 
@@ -306,17 +306,17 @@ func CheckRunStateForBranchHead(
 	// Keeps raw internal error messages/paths out of the check run.
 	if pool == nil || pool.OverallEstimate == nil {
 		state.Conclusion = "failure"
-		if pool != nil && pool.TotalTasks > 0 {
-			if pool.TotalTasks == 1 {
+		if pool != nil && pool.TotalEvals > 0 {
+			if pool.TotalEvals == 1 {
 				state.Title = "evals failed: 1 task failed"
 			} else {
-				state.Title = fmt.Sprintf("evals failed: all %d tasks failed", pool.TotalTasks)
+				state.Title = fmt.Sprintf("evals failed: all %d tasks failed", pool.TotalEvals)
 			}
 		} else {
 			state.Title = "evals failed"
 		}
 
-		if pool != nil && len(pool.Tasks) > 0 {
+		if pool != nil && len(pool.Evals) > 0 {
 			state.Summary = RenderBranchHeadSummary(pool, uiBaseURL, repoRef, branch, topUpsEnabled, nextTopUpIn)
 			state.Text = RenderBranchHeadText(pool, uiBaseURL, repoRef, branch)
 		} else {
@@ -327,7 +327,7 @@ func CheckRunStateForBranchHead(
 	}
 
 	// Neutral if partial
-	if pool.CompletedTasks < pool.TotalTasks {
+	if pool.CompletedEvals < pool.TotalEvals {
 		state.Conclusion = "neutral"
 	} else {
 		state.Conclusion = "success"
@@ -353,7 +353,7 @@ func RenderBranchHeadText(
 	repoRef forge.RepoRef,
 	branch string,
 ) string {
-	if pool == nil || len(pool.Tasks) == 0 {
+	if pool == nil || len(pool.Evals) == 0 {
 		return ""
 	}
 

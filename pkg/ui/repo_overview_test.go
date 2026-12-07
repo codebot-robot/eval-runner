@@ -74,11 +74,11 @@ func TestRepoOverview_SuiteGrouping(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "docs/a", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, SuccessRate: &rate},
-				{ID: "docs/b", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, SuccessRate: &rate},
-				{ID: "other/c", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, SuccessRate: &rate},
-				{ID: "solo", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, SuccessRate: &rate},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: &rate},
+				{ID: "docs/b", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: &rate},
+				{ID: "other/c", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: &rate},
+				{ID: "solo", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: &rate},
 			},
 		},
 	}
@@ -159,24 +159,24 @@ func TestRepoOverview_StatisticsFixture(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/a",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   8,
 					SuccessRate: &rateA,
 				},
 				{
 					ID:          "docs/b",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   6,
 					SuccessRate: &rateB,
 				},
 				{
 					ID:          "solo",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     20,
 					Successes:   18,
 					SuccessRate: &rateSolo,
@@ -296,10 +296,10 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/valid_eval",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     100,
 					Successes:   85,
 					SuccessRate: &rate,
@@ -326,10 +326,10 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "distractor/other_repo_eval",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &rate,
 				},
@@ -355,10 +355,10 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "distractor/dev_branch_eval",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &rate,
 				},
@@ -384,10 +384,10 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "distractor/candidate_eval",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &rate,
 				},
@@ -417,17 +417,17 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/valid_eval",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     100,
 					Successes:   10,
 					SuccessRate: &rateRunning,
 				},
 				{
 					ID:    "docs/in_flight",
-					Phase: v1alpha1.TaskPhaseRunning,
+					Phase: v1alpha1.EvalPhaseRunning,
 				},
 			},
 		},
@@ -516,9 +516,9 @@ func TestRepoOverview_DeltaSignAndInterval(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "suite-test/a", Phase: v1alpha1.TaskPhaseCompleted, Samples: 20, Successes: 10, SuccessRate: &rateA1},
-				{ID: "suite-test/b", Phase: v1alpha1.TaskPhaseCompleted, Samples: 20, Successes: 16, SuccessRate: &rateB1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite-test/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 10, SuccessRate: &rateA1},
+				{ID: "suite-test/b", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 16, SuccessRate: &rateB1},
 			},
 		},
 	}
@@ -543,9 +543,9 @@ func TestRepoOverview_DeltaSignAndInterval(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "suite-test/a", Phase: v1alpha1.TaskPhaseCompleted, Samples: 20, Successes: 16, SuccessRate: &rateA2},
-				{ID: "suite-test/b", Phase: v1alpha1.TaskPhaseCompleted, Samples: 20, Successes: 8, SuccessRate: &rateB2},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite-test/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 16, SuccessRate: &rateA2},
+				{ID: "suite-test/b", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 8, SuccessRate: &rateB2},
 			},
 		},
 	}
@@ -721,10 +721,10 @@ func TestRepoOverview_CohortFilter(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "suite/task-nightly",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &rateNightly,
 				},
@@ -750,10 +750,10 @@ func TestRepoOverview_CohortFilter(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "suite/task-pr",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &ratePR,
 				},
@@ -803,10 +803,10 @@ func TestRepoOverview_NamespaceLinks(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "custom/task",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					SuccessRate: &rate,
 					LogPath:     "gs://bucket/runs/aaaa111/custom/task/transcript.json",
@@ -869,10 +869,10 @@ func TestRepoOverview_HeadTopUpObservationCount2(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:        "eval/docs",
-					Phase:     v1alpha1.TaskPhaseCompleted,
+					Phase:     v1alpha1.EvalPhaseCompleted,
 					Samples:   8,
 					Successes: 6,
 				},
@@ -903,10 +903,10 @@ func TestRepoOverview_HeadTopUpObservationCount2(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:        "eval/docs",
-					Phase:     v1alpha1.TaskPhaseCompleted,
+					Phase:     v1alpha1.EvalPhaseCompleted,
 					Samples:   8,
 					Successes: 7,
 				},

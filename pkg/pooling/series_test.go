@@ -67,14 +67,14 @@ func TestPoolRunsForCommit_SeedAndTopUp(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     8,
 					Successes:   5,
 					SuccessRate: &rate1,
-					Tokens: &v1alpha1.TaskTokens{
+					Tokens: &v1alpha1.EvalTokens{
 						Total: 400,
 					},
 				},
@@ -93,14 +93,14 @@ func TestPoolRunsForCommit_SeedAndTopUp(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     8,
 					Successes:   5,
 					SuccessRate: &rate2,
-					Tokens: &v1alpha1.TaskTokens{
+					Tokens: &v1alpha1.EvalTokens{
 						Total: 400,
 					},
 				},
@@ -112,10 +112,10 @@ func TestPoolRunsForCommit_SeedAndTopUp(t *testing.T) {
 	if pool.CommitSHA != "abc123456789" {
 		t.Errorf("CommitSHA = %q, want abc123456789", pool.CommitSHA)
 	}
-	if len(pool.Tasks) != 1 {
-		t.Fatalf("len(pool.Tasks) = %d, want 1", len(pool.Tasks))
+	if len(pool.Evals) != 1 {
+		t.Fatalf("len(pool.Evals) = %d, want 1", len(pool.Evals))
 	}
-	task := pool.Tasks[0]
+	task := pool.Evals[0]
 	if task.Samples != 16 {
 		t.Errorf("task.Samples = %d, want 16", task.Samples)
 	}
@@ -147,10 +147,10 @@ func TestComputeSeriesLastMove(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &parentRate,
@@ -172,10 +172,10 @@ func TestComputeSeriesLastMove(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   12,
 					SuccessRate: &headRate,

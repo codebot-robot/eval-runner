@@ -67,9 +67,9 @@ func sameCommitComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 			PImprovement: &pImp,
 			SummaryPath:  "gs://eval-bucket/comparisons/docs-eval-same-commit.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: "2/2",
+				Evals: "2/2",
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme_comprehension",
 					BaseRate:      &rate1,
@@ -79,7 +79,7 @@ func sameCommitComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 						Lower: 0.00,
 						Upper: 0.00,
 					},
-					Label:  v1alpha1.ComparisonTaskLabelUnchanged,
+					Label:  v1alpha1.ComparisonEvalLabelUnchanged,
 					Pairs:  20,
 					Wins:   0,
 					Losses: 0,
@@ -94,7 +94,7 @@ func sameCommitComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 						Lower: -0.15,
 						Upper: 0.00,
 					},
-					Label:  v1alpha1.ComparisonTaskLabelInconclusive,
+					Label:  v1alpha1.ComparisonEvalLabelInconclusive,
 					Pairs:  20,
 					Wins:   0,
 					Losses: 1,
@@ -171,10 +171,10 @@ func candidateFailedComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v
 			PImprovement: &pImp,
 			SummaryPath:  "gs://eval-bucket/comparisons/docs-eval-candidate-failed.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: "1/1",
+				Evals: "1/1",
 			},
 			Message: "INCONCLUSIVE: candidate task failed: docs/readme_comprehension_blind; otherwise IMPROVED: 1 task(s) improved, 0 unchanged",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme_comprehension",
 					BaseRate:      &rateBase,
@@ -184,7 +184,7 @@ func candidateFailedComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v
 						Lower: 0.60,
 						Upper: 1.00,
 					},
-					Label:  v1alpha1.ComparisonTaskLabelImproved,
+					Label:  v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:  20,
 					Wins:   16,
 					Losses: 0,
@@ -261,11 +261,11 @@ func skippedTaskComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alp
 			PImprovement: &pImp,
 			SummaryPath:  "gs://eval-bucket/comparisons/docs-eval-skipped-task.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks:   "1/1",
+				Evals:   "1/1",
 				Skipped: 1,
 			},
 			Message: "IMPROVED: 1 task(s) improved, 0 unchanged; skipped (not planned): docs/readme_comprehension_blind",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme_comprehension",
 					BaseRate:      &rateBase,
@@ -275,7 +275,7 @@ func skippedTaskComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alp
 						Lower: 0.60,
 						Upper: 1.00,
 					},
-					Label:  v1alpha1.ComparisonTaskLabelImproved,
+					Label:  v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:  20,
 					Wins:   16,
 					Losses: 0,
@@ -382,7 +382,7 @@ func runMoreSamplesComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1
 	comp, baseRun, candRun := sameCommitComparisonFixture()
 	comp.Name = "docs-eval-run-more-samples"
 	comp.Status.SummaryPath = "gs://eval-bucket/comparisons/docs-eval-run-more-samples.json"
-	comp.Status.Tasks[1].SuggestedNext = 16
+	comp.Status.Evals[1].SuggestedNext = 16
 	return comp, baseRun, candRun
 }
 
@@ -503,7 +503,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 			Message:     "Running batch 2 (1 tasks continuing)",
 			SummaryPath: "gs://eval-bucket/comparisons/docs-eval-batches-tokens.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: "1/3",
+				Evals: "1/3",
 			},
 			Batches: []v1alpha1.ComparisonBatchStatus{
 				{
@@ -521,7 +521,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 					BaselineRun:  "docs-eval-base-05ce4d8-b2",
 				},
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme_comprehension",
 					BaseRate:      &rateImprovedBase,
@@ -531,20 +531,20 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 						Lower: 0.10,
 						Upper: 0.50,
 					},
-					Label:      v1alpha1.ComparisonTaskLabelImproved,
-					Decision:   v1alpha1.ComparisonTaskLabelImproved,
+					Label:      v1alpha1.ComparisonEvalLabelImproved,
+					Decision:   v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:      16,
 					SamplesRun: 16,
 					Wins:       8,
 					Losses:     2,
 					Ties:       6,
-					Tokens: &v1alpha1.TaskTokens{
+					Tokens: &v1alpha1.EvalTokens{
 						Input:     600,
 						Output:    200,
 						Total:     800,
 						Reasoning: 100,
 					},
-					Latency: &v1alpha1.TaskLatency{
+					Latency: &v1alpha1.EvalLatency{
 						P50: 0.25,
 						P95: 0.50,
 					},
@@ -561,8 +561,8 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 						Lower: -0.15,
 						Upper: 0.00,
 					},
-					Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-					Decision:        v1alpha1.ComparisonTaskLabelContinue,
+					Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+					Decision:        v1alpha1.ComparisonEvalLabelContinue,
 					Pairs:           16,
 					SamplesRun:      16,
 					Wins:            1,
@@ -573,7 +573,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 				},
 				{
 					ID:    "docs/readme_summary",
-					Label: v1alpha1.ComparisonTaskLabelRunning,
+					Label: v1alpha1.ComparisonEvalLabelRunning,
 				},
 			},
 			CostUSD:         ptr(0.01),
@@ -682,7 +682,7 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 			Verdict:      v1alpha1.ComparisonVerdictImproved,
 			PImprovement: &overallPImp,
 			SummaryPath:  "gs://eval-bucket/comparisons/pr-418-eval.json",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "triage/runbook_lookup",
 					BaseRate:      &rateLookupBase,
@@ -692,7 +692,7 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 						Lower: 0.11,
 						Upper: 0.35,
 					},
-					Label:        v1alpha1.ComparisonTaskLabelImproved,
+					Label:        v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:        48,
 					Wins:         15,
 					Losses:       4,
@@ -708,7 +708,7 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 						Lower: -0.05,
 						Upper: 0.09,
 					},
-					Label:        v1alpha1.ComparisonTaskLabelUnchanged,
+					Label:        v1alpha1.ComparisonEvalLabelUnchanged,
 					Pairs:        32,
 					Wins:         2,
 					Losses:       1,
@@ -724,7 +724,7 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 						Lower: -0.08,
 						Upper: 0.14,
 					},
-					Label:        v1alpha1.ComparisonTaskLabelInconclusive,
+					Label:        v1alpha1.ComparisonEvalLabelInconclusive,
 					Pairs:        16,
 					Wins:         2,
 					Losses:       1,
@@ -750,10 +750,10 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 				TotalSamples: 96,
 			},
 			CostUSD: &costBase,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID: "triage/runbook_lookup",
-					Latency: &v1alpha1.TaskLatency{
+					Latency: &v1alpha1.EvalLatency{
 						P50: 10.0,
 						P95: 15.0,
 					},
@@ -777,10 +777,10 @@ func statisticsComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alph
 				TotalSamples: 96,
 			},
 			CostUSD: &costCand,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID: "triage/runbook_lookup",
-					Latency: &v1alpha1.TaskLatency{
+					Latency: &v1alpha1.EvalLatency{
 						P50: 6.2,
 						P95: 9.0,
 					},
@@ -886,13 +886,13 @@ func TestRenderComparisonMarkdown_ZeroPairsRowShowsDashes(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "zero-pairs-comp", Namespace: "eval-runner"},
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictInconclusive,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "evals/normal_task",
 					BaseRate:      &rate,
 					CandidateRate: &rate,
 					Delta:         &delta,
-					Label:         v1alpha1.ComparisonTaskLabelImproved,
+					Label:         v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:         10,
 					Wins:          7,
 					Losses:        1,
@@ -901,7 +901,7 @@ func TestRenderComparisonMarkdown_ZeroPairsRowShowsDashes(t *testing.T) {
 				},
 				{
 					ID:           "evals/zero_pairs_task",
-					Label:        v1alpha1.ComparisonTaskLabelInconclusive,
+					Label:        v1alpha1.ComparisonEvalLabelInconclusive,
 					Pairs:        0,
 					PImprovement: nil,
 				},
@@ -1084,10 +1084,10 @@ func TestCheckRunStateForComparison_Matrix(t *testing.T) {
 		pImp               *float64
 		candSamples        int
 		candLimit          *int
-		candTasks          []v1alpha1.TaskStatus
+		candTasks          []v1alpha1.EvalStatus
 		baseSamples        int
 		baseLimit          *int
-		baseTasks          []v1alpha1.TaskStatus
+		baseTasks          []v1alpha1.EvalStatus
 		expectedStatus     string
 		expectedConclusion string
 		expectedTitle      string
@@ -1095,12 +1095,12 @@ func TestCheckRunStateForComparison_Matrix(t *testing.T) {
 		{
 			name:    "RunningWithSamples",
 			verdict: v1alpha1.ComparisonVerdictRunning,
-			candTasks: []v1alpha1.TaskStatus{
+			candTasks: []v1alpha1.EvalStatus{
 				{ID: "task1"},
 			},
 			candLimit:   ptr(48),
 			candSamples: 24,
-			baseTasks: []v1alpha1.TaskStatus{
+			baseTasks: []v1alpha1.EvalStatus{
 				{ID: "task1"},
 			},
 			baseLimit:          ptr(48),
@@ -1166,7 +1166,7 @@ func TestCheckRunStateForComparison_Matrix(t *testing.T) {
 					},
 					Status: v1alpha1.RunStatus{
 						Summary: &v1alpha1.RunSummary{TotalSamples: tt.candSamples},
-						Tasks:   tt.candTasks,
+						Evals:   tt.candTasks,
 					},
 				}
 			}
@@ -1177,7 +1177,7 @@ func TestCheckRunStateForComparison_Matrix(t *testing.T) {
 					},
 					Status: v1alpha1.RunStatus{
 						Summary: &v1alpha1.RunSummary{TotalSamples: tt.baseSamples},
-						Tasks:   tt.baseTasks,
+						Evals:   tt.baseTasks,
 					},
 				}
 			}
@@ -1203,64 +1203,64 @@ func TestCheckRunStateForComparison_TitleCountsMixed(t *testing.T) {
 	tests := []struct {
 		name          string
 		verdict       v1alpha1.ComparisonVerdict
-		tasks         []v1alpha1.ComparisonTaskStatus
+		tasks         []v1alpha1.ComparisonEvalStatus
 		expectedTitle string
 	}{
 		{
 			name:    "AllFourBucketsNonZero",
 			verdict: v1alpha1.ComparisonVerdictInconclusive,
-			tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "t1", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t2", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t3", Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "t4", Label: v1alpha1.ComparisonTaskLabelRegressed},
-				{ID: "t5", Label: v1alpha1.ComparisonTaskLabelInconclusive},
-				{ID: "t6", Label: v1alpha1.ComparisonTaskLabelInconclusive},
-				{ID: "t7", Label: v1alpha1.ComparisonTaskLabelInconclusive},
+			tasks: []v1alpha1.ComparisonEvalStatus{
+				{ID: "t1", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t2", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t3", Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "t4", Label: v1alpha1.ComparisonEvalLabelRegressed},
+				{ID: "t5", Label: v1alpha1.ComparisonEvalLabelInconclusive},
+				{ID: "t6", Label: v1alpha1.ComparisonEvalLabelInconclusive},
+				{ID: "t7", Label: v1alpha1.ComparisonEvalLabelInconclusive},
 			},
 			expectedTitle: "INCONCLUSIVE: 2 improved, 1 unchanged, 1 regressed, 3 inconclusive",
 		},
 		{
 			name:    "OmitZeroBuckets_ImprovedAndRegressedOnly",
 			verdict: v1alpha1.ComparisonVerdictInconclusive,
-			tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "t1", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t2", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t3", Label: v1alpha1.ComparisonTaskLabelRegressed},
+			tasks: []v1alpha1.ComparisonEvalStatus{
+				{ID: "t1", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t2", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t3", Label: v1alpha1.ComparisonEvalLabelRegressed},
 			},
 			expectedTitle: "INCONCLUSIVE: 2 improved, 1 regressed",
 		},
 		{
 			name:    "SingleBucket_Regressed",
 			verdict: v1alpha1.ComparisonVerdictRegressed,
-			tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "t1", Label: v1alpha1.ComparisonTaskLabelRegressed},
+			tasks: []v1alpha1.ComparisonEvalStatus{
+				{ID: "t1", Label: v1alpha1.ComparisonEvalLabelRegressed},
 			},
 			expectedTitle: "REGRESSED: 1 regressed",
 		},
 		{
 			name:    "SingleBucket_Unchanged",
 			verdict: v1alpha1.ComparisonVerdictUnchanged,
-			tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "t1", Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "t2", Label: v1alpha1.ComparisonTaskLabelUnchanged},
+			tasks: []v1alpha1.ComparisonEvalStatus{
+				{ID: "t1", Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "t2", Label: v1alpha1.ComparisonEvalLabelUnchanged},
 			},
 			expectedTitle: "UNCHANGED: 2 unchanged",
 		},
 		{
 			name:    "MixedImprovedAndUnchanged",
 			verdict: v1alpha1.ComparisonVerdictImproved,
-			tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "t1", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t2", Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "t3", Label: v1alpha1.ComparisonTaskLabelUnchanged},
+			tasks: []v1alpha1.ComparisonEvalStatus{
+				{ID: "t1", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t2", Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "t3", Label: v1alpha1.ComparisonEvalLabelUnchanged},
 			},
 			expectedTitle: "IMPROVED: 2 improved, 1 unchanged",
 		},
 		{
 			name:    "NoMatchingBuckets_FallsBackToStandardTitle",
 			verdict: v1alpha1.ComparisonVerdictUnchanged,
-			tasks: []v1alpha1.ComparisonTaskStatus{
+			tasks: []v1alpha1.ComparisonEvalStatus{
 				{ID: "t1", Label: "custom_label"},
 			},
 			expectedTitle: "UNCHANGED",
@@ -1272,7 +1272,7 @@ func TestCheckRunStateForComparison_TitleCountsMixed(t *testing.T) {
 			comp := &v1alpha1.Comparison{
 				Status: v1alpha1.ComparisonStatus{
 					Verdict: tt.verdict,
-					Tasks:   tt.tasks,
+					Evals:   tt.tasks,
 				},
 			}
 			state := CheckRunStateForComparison(comp, nil, nil, "", "")
@@ -1358,10 +1358,10 @@ func TestCheckRunStateForComparison_SummaryHints(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				Verdict: v1alpha1.ComparisonVerdictInconclusive,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:            "task-1",
-						Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 						SuggestedNext: 12,
 					},
 				},
@@ -1378,15 +1378,15 @@ func TestCheckRunStateForComparison_SummaryHints(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				Verdict: v1alpha1.ComparisonVerdictInconclusive,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:            "task-a",
-						Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 						SuggestedNext: 8,
 					},
 					{
 						ID:            "task-b",
-						Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 						SuggestedNext: 16,
 					},
 				},
@@ -1404,15 +1404,15 @@ func TestCheckRunStateForComparison_SummaryHints(t *testing.T) {
 			Status: v1alpha1.ComparisonStatus{
 				Verdict: v1alpha1.ComparisonVerdictInconclusive,
 				Message: "candidate task failed: task-a",
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:            "task-b",
-						Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 						SuggestedNext: 10,
 					},
 					{
 						ID:    "task-a",
-						Label: v1alpha1.ComparisonTaskLabelRegressed,
+						Label: v1alpha1.ComparisonEvalLabelRegressed,
 					},
 				},
 			},
@@ -1425,18 +1425,18 @@ func TestCheckRunStateForComparison_SummaryHints(t *testing.T) {
 	})
 
 	t.Run("Over20InconclusiveTasksBounded", func(t *testing.T) {
-		var tasks []v1alpha1.ComparisonTaskStatus
+		var tasks []v1alpha1.ComparisonEvalStatus
 		for i := 1; i <= 25; i++ {
-			tasks = append(tasks, v1alpha1.ComparisonTaskStatus{
+			tasks = append(tasks, v1alpha1.ComparisonEvalStatus{
 				ID:            fmt.Sprintf("task-%02d", i),
-				Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+				Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 				SuggestedNext: 8,
 			})
 		}
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				Verdict: v1alpha1.ComparisonVerdictInconclusive,
-				Tasks:   tasks,
+				Evals:   tasks,
 			},
 		}
 		state := CheckRunStateForComparison(comp, nil, nil, "", "")
@@ -1642,10 +1642,10 @@ func TestRenderComparisonMarkdown_HostileID(t *testing.T) {
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictRunning,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:    hostileID,
-					Label: v1alpha1.ComparisonTaskLabelRunning,
+					Label: v1alpha1.ComparisonEvalLabelRunning,
 				},
 			},
 		},
@@ -2006,8 +2006,8 @@ func TestRenderComparisonMarkdown_UIBaseURL(t *testing.T) {
 func TestRenderComparisonMarkdown_SamplesRun(t *testing.T) {
 	comp, baseRun, candRun := sameCommitComparisonFixture()
 	// Set explicit SamplesRun on the tasks
-	comp.Status.Tasks[0].SamplesRun = 32
-	comp.Status.Tasks[1].SamplesRun = 16
+	comp.Status.Evals[0].SamplesRun = 32
+	comp.Status.Evals[1].SamplesRun = 16
 
 	got := RenderComparisonMarkdown(comp, baseRun, candRun, "")
 	if !strings.Contains(got, "| docs/readme\\_comprehension | 1.00 | 1.00 | +0.00 [+0.00, +0.00] | unchanged | 32 |") {
@@ -2020,8 +2020,8 @@ func TestRenderComparisonMarkdown_SamplesRun(t *testing.T) {
 
 func TestRenderComparisonMarkdown_RunMoreSamples(t *testing.T) {
 	comp, baseRun, candRun := sameCommitComparisonFixture()
-	comp.Status.Tasks[1].Label = v1alpha1.ComparisonTaskLabelInconclusive
-	comp.Status.Tasks[1].SuggestedNext = 32
+	comp.Status.Evals[1].Label = v1alpha1.ComparisonEvalLabelInconclusive
+	comp.Status.Evals[1].SuggestedNext = 32
 
 	got := RenderComparisonMarkdown(comp, baseRun, candRun, "")
 	if !strings.Contains(got, "- comment `/eval more 32` to run 32 more samples (docs/readme\\_comprehension\\_blind)") {
@@ -2030,7 +2030,7 @@ func TestRenderComparisonMarkdown_RunMoreSamples(t *testing.T) {
 
 	// Single-task comparison should omit task ID in the hint
 	singleComp := comp.DeepCopy()
-	singleComp.Status.Tasks = []v1alpha1.ComparisonTaskStatus{comp.Status.Tasks[1]}
+	singleComp.Status.Evals = []v1alpha1.ComparisonEvalStatus{comp.Status.Evals[1]}
 	gotSingle := RenderComparisonMarkdown(singleComp, baseRun, candRun, "")
 	if !strings.Contains(gotSingle, "- comment `/eval more 32` to run 32 more samples\n") {
 		t.Errorf("expected single-task markdown to contain action without task ID, got:\n%s", gotSingle)
@@ -2039,10 +2039,10 @@ func TestRenderComparisonMarkdown_RunMoreSamples(t *testing.T) {
 
 func TestRenderComparisonMarkdown_SingleTaskAction(t *testing.T) {
 	comp, baseRun, candRun := sameCommitComparisonFixture()
-	comp.Status.Tasks = []v1alpha1.ComparisonTaskStatus{
+	comp.Status.Evals = []v1alpha1.ComparisonEvalStatus{
 		{
 			ID:            "single_task",
-			Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+			Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 			SuggestedNext: 20,
 			Pairs:         10,
 		},
@@ -2059,13 +2059,13 @@ func TestRenderComparisonMarkdown_SingleTaskAction(t *testing.T) {
 func TestRenderComparisonMarkdown_Tokens(t *testing.T) {
 	comp, baseRun, candRun := sameCommitComparisonFixture()
 	// Set explicit tokens on task 0 with reasoning, nil on task 1
-	comp.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{
+	comp.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{
 		Input:     600,
 		Output:    200,
 		Total:     800,
 		Reasoning: 150,
 	}
-	comp.Status.Tasks[1].Tokens = nil
+	comp.Status.Evals[1].Tokens = nil
 
 	got := RenderComparisonMarkdown(comp, baseRun, candRun, "")
 	if !strings.Contains(got, "| eval | base | this PR | Δ (95% CI) | label | samples | tokens |") {
@@ -2079,7 +2079,7 @@ func TestRenderComparisonMarkdown_Tokens(t *testing.T) {
 	}
 
 	// Task 0 without reasoning displays plain total
-	comp.Status.Tasks[0].Tokens.Reasoning = 0
+	comp.Status.Evals[0].Tokens.Reasoning = 0
 	gotNoReasoning := RenderComparisonMarkdown(comp, baseRun, candRun, "")
 	if !strings.Contains(gotNoReasoning, "| docs/readme\\_comprehension | 1.00 | 1.00 | +0.00 [+0.00, +0.00] | unchanged | 20 | 800 |") {
 		t.Errorf("expected markdown to display 800 tokens for task 0 when reasoning=0, got:\n%s", gotNoReasoning)
@@ -2329,16 +2329,16 @@ func TestTruncateNoteIDLists(t *testing.T) {
 
 func TestRenderComparisonMarkdown_500Tasks_Bounded(t *testing.T) {
 	const totalTasks = 500
-	tasks := make([]v1alpha1.ComparisonTaskStatus, totalTasks)
+	tasks := make([]v1alpha1.ComparisonEvalStatus, totalTasks)
 	rate := 1.0
 	delta := 0.0
 	for i := 0; i < totalTasks; i++ {
-		tasks[i] = v1alpha1.ComparisonTaskStatus{
+		tasks[i] = v1alpha1.ComparisonEvalStatus{
 			ID:            fmt.Sprintf("evals/task_%04d/long_benchmark_scenario_for_evalrunner_%s", i, strings.Repeat("x", 80)),
 			BaseRate:      &rate,
 			CandidateRate: &rate,
 			Delta:         &delta,
-			Label:         v1alpha1.ComparisonTaskLabelUnchanged,
+			Label:         v1alpha1.ComparisonEvalLabelUnchanged,
 			Pairs:         20,
 		}
 	}
@@ -2358,9 +2358,9 @@ func TestRenderComparisonMarkdown_500Tasks_Bounded(t *testing.T) {
 			Verdict:      v1alpha1.ComparisonVerdictUnchanged,
 			PImprovement: &pImp,
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
+				Evals: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
 			},
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 
@@ -2409,16 +2409,16 @@ func TestRenderComparisonMarkdown_500Tasks_Bounded(t *testing.T) {
 
 func TestRenderComparisonMarkdown_500InconclusiveTasks_Bounded(t *testing.T) {
 	const totalTasks = 500
-	tasks := make([]v1alpha1.ComparisonTaskStatus, totalTasks)
+	tasks := make([]v1alpha1.ComparisonEvalStatus, totalTasks)
 	rate := 0.20
 	delta := 0.0
 	for i := 0; i < totalTasks; i++ {
-		tasks[i] = v1alpha1.ComparisonTaskStatus{
+		tasks[i] = v1alpha1.ComparisonEvalStatus{
 			ID:            fmt.Sprintf("evals/task_%04d/long_benchmark_scenario_for_evalrunner_%s", i, strings.Repeat("x", 60)),
 			BaseRate:      &rate,
 			CandidateRate: &rate,
 			Delta:         &delta,
-			Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+			Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 			Pairs:         16,
 			SuggestedNext: 16,
 		}
@@ -2440,9 +2440,9 @@ func TestRenderComparisonMarkdown_500InconclusiveTasks_Bounded(t *testing.T) {
 			PImprovement: &pImp,
 			Message:      "INCONCLUSIVE: 500 task(s) inconclusive; more samples recommended",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
+				Evals: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
 			},
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 
@@ -2476,12 +2476,12 @@ func TestRenderComparisonMarkdown_500InconclusiveTasks_Bounded(t *testing.T) {
 
 func TestRenderComparisonMarkdown_WiderTableTruncation(t *testing.T) {
 	const totalTasks = 500
-	tasks := make([]v1alpha1.ComparisonTaskStatus, totalTasks)
+	tasks := make([]v1alpha1.ComparisonEvalStatus, totalTasks)
 	rate := 0.85
 	delta := 0.20
 	pImpTask := 0.95
 	for i := 0; i < totalTasks; i++ {
-		tasks[i] = v1alpha1.ComparisonTaskStatus{
+		tasks[i] = v1alpha1.ComparisonEvalStatus{
 			ID:            fmt.Sprintf("evals/task_%04d/long_scenario_%s", i, strings.Repeat("y", 70)),
 			BaseRate:      &rate,
 			CandidateRate: &rate,
@@ -2490,13 +2490,13 @@ func TestRenderComparisonMarkdown_WiderTableTruncation(t *testing.T) {
 				Lower: 0.10,
 				Upper: 0.30,
 			},
-			Label:        v1alpha1.ComparisonTaskLabelImproved,
+			Label:        v1alpha1.ComparisonEvalLabelImproved,
 			Pairs:        20,
 			Wins:         12,
 			Losses:       3,
 			Ties:         5,
 			PImprovement: &pImpTask,
-			Tokens: &v1alpha1.TaskTokens{
+			Tokens: &v1alpha1.EvalTokens{
 				Input:     500,
 				Output:    200,
 				Total:     700,
@@ -2520,9 +2520,9 @@ func TestRenderComparisonMarkdown_WiderTableTruncation(t *testing.T) {
 			Verdict:      v1alpha1.ComparisonVerdictImproved,
 			PImprovement: &overallPImp,
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
+				Evals: fmt.Sprintf("%d/%d", totalTasks, totalTasks),
 			},
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 
@@ -2556,16 +2556,16 @@ func TestRenderComparisonMarkdown_WiderTableTruncation(t *testing.T) {
 func TestRenderComparisonMarkdown_InconclusiveActions_SingularVsPlural(t *testing.T) {
 	// Exactly 21 inconclusive tasks -> 20 rendered + 1 more inconclusive task
 	const totalTasks = 21
-	tasks := make([]v1alpha1.ComparisonTaskStatus, totalTasks)
+	tasks := make([]v1alpha1.ComparisonEvalStatus, totalTasks)
 	rate := 0.20
 	delta := 0.0
 	for i := 0; i < totalTasks; i++ {
-		tasks[i] = v1alpha1.ComparisonTaskStatus{
+		tasks[i] = v1alpha1.ComparisonEvalStatus{
 			ID:            fmt.Sprintf("task_%02d", i),
 			BaseRate:      &rate,
 			CandidateRate: &rate,
 			Delta:         &delta,
-			Label:         v1alpha1.ComparisonTaskLabelInconclusive,
+			Label:         v1alpha1.ComparisonEvalLabelInconclusive,
 			Pairs:         16,
 			SuggestedNext: 16,
 		}
@@ -2576,7 +2576,7 @@ func TestRenderComparisonMarkdown_InconclusiveActions_SingularVsPlural(t *testin
 		Status: v1alpha1.ComparisonStatus{
 			Phase:   v1alpha1.ComparisonPhaseCompleted,
 			Verdict: v1alpha1.ComparisonVerdictInconclusive,
-			Tasks:   tasks,
+			Evals:   tasks,
 		},
 	}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner"}}
@@ -2591,8 +2591,8 @@ func TestRenderComparisonMarkdown_InconclusiveActions_SingularVsPlural(t *testin
 
 func TestRenderComparisonMarkdown_3Tasks_ByteIdenticalToGolden(t *testing.T) {
 	comp, baseRun, candRun := batchesTokensComparisonFixture()
-	if len(comp.Status.Tasks) != 3 {
-		t.Fatalf("expected 3 tasks in fixture, got %d", len(comp.Status.Tasks))
+	if len(comp.Status.Evals) != 3 {
+		t.Fatalf("expected 3 tasks in fixture, got %d", len(comp.Status.Evals))
 	}
 
 	got := RenderComparisonMarkdown(comp, baseRun, candRun, "")
@@ -2737,10 +2737,10 @@ func TestRenderComparisonMarkdown_WithAffinity(t *testing.T) {
 				FilesHash:  "sha256:123456",
 			},
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks:           "2/2",
+				Evals:           "2/2",
 				AffinityMatched: 1,
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme",
 					Affinity:      "matched",
@@ -2748,13 +2748,13 @@ func TestRenderComparisonMarkdown_WithAffinity(t *testing.T) {
 					CandidateRate: &candMean,
 					Delta:         &delta,
 					DeltaCI:       &v1alpha1.DeltaConfidenceInterval{Lower: 0.05, Upper: 0.35},
-					Label:         v1alpha1.ComparisonTaskLabelImproved,
+					Label:         v1alpha1.ComparisonEvalLabelImproved,
 					SamplesRun:    16,
 				},
 				{
 					ID:         "src/logic",
 					Affinity:   "unmatched",
-					Label:      v1alpha1.ComparisonTaskLabelUnchanged,
+					Label:      v1alpha1.ComparisonEvalLabelUnchanged,
 					SamplesRun: 16,
 				},
 			},
@@ -3200,7 +3200,7 @@ func TestSanitizeArtifactPaths(t *testing.T) {
 			runs: []*v1alpha1.Run{
 				{
 					Status: v1alpha1.RunStatus{
-						Tasks: []v1alpha1.TaskStatus{
+						Evals: []v1alpha1.EvalStatus{
 							{ID: "evals/task1", LogPath: "https://custom.storage.com/runs/123/eval.json"},
 						},
 					},
@@ -3750,10 +3750,10 @@ func TestCheckRunState_RichOutput(t *testing.T) {
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictImproved,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:     "docs/readme",
-					Label:  v1alpha1.ComparisonTaskLabelImproved,
+					Label:  v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:  10,
 					Wins:   8,
 					Losses: 1,
@@ -3761,7 +3761,7 @@ func TestCheckRunState_RichOutput(t *testing.T) {
 				},
 				{
 					ID:     "triage/lookup",
-					Label:  v1alpha1.ComparisonTaskLabelUnchanged,
+					Label:  v1alpha1.ComparisonEvalLabelUnchanged,
 					Pairs:  10,
 					Wins:   5,
 					Losses: 5,
@@ -3870,11 +3870,11 @@ func TestCheckRunState_SparklineOverallFourTasks(t *testing.T) {
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictUnchanged,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "task1", Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "task2", Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "task3", Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "task4", Label: v1alpha1.ComparisonTaskLabelUnchanged},
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "task1", Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "task2", Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "task3", Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "task4", Label: v1alpha1.ComparisonEvalLabelUnchanged},
 			},
 		},
 	}
@@ -3909,11 +3909,11 @@ func TestCheckRunState_SparklineOverallFourTasks(t *testing.T) {
 }
 
 func TestCheckRunText_TruncationAtRowBoundary(t *testing.T) {
-	var tasks []v1alpha1.ComparisonTaskStatus
+	var tasks []v1alpha1.ComparisonEvalStatus
 	for i := 0; i < 1500; i++ {
-		tasks = append(tasks, v1alpha1.ComparisonTaskStatus{
+		tasks = append(tasks, v1alpha1.ComparisonEvalStatus{
 			ID:     fmt.Sprintf("suite/subsystem_evaluation_task_long_name_%04d", i),
-			Label:  v1alpha1.ComparisonTaskLabelUnchanged,
+			Label:  v1alpha1.ComparisonEvalLabelUnchanged,
 			Pairs:  32,
 			Wins:   16,
 			Losses: 16,
@@ -3933,7 +3933,7 @@ func TestCheckRunText_TruncationAtRowBoundary(t *testing.T) {
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictUnchanged,
-			Tasks:   tasks,
+			Evals:   tasks,
 		},
 	}
 

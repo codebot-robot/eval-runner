@@ -273,7 +273,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 		// Stop Condition B: samples per task at that commit >= headMaxSamplesPerTask.
 		maxSamplesPerTask := cfg.HeadMaxSamplesPerTask
 		maxReached := false
-		for taskID, count := range pool.SamplesPerTask {
+		for taskID, count := range pool.SamplesPerEval {
 			if count >= maxSamplesPerTask {
 				maxReached = true
 				r.logger.V(1).Info("skipping head top-up: task sample cap reached",
@@ -299,7 +299,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 				if batchSize <= 0 {
 					batchSize = 8
 				}
-				numTasks := len(pool.SamplesPerTask)
+				numTasks := len(pool.SamplesPerEval)
 				if numTasks == 0 {
 					numTasks = 1
 				}
@@ -370,7 +370,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 				Repo:        seedRun.Spec.Repo,
 				Model:       model,
 				Cohort:      cohort,
-				Tasks:       selectedTasks,
+				Evals:       selectedTasks,
 				SampleRange: nextSampleRange,
 			},
 		}
@@ -399,15 +399,15 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 
 func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns, commitRuns []*v1alpha1.Run, seedRun *v1alpha1.Run) []string {
 	if (cfg.HeadTopUpTimeBudget <= 0 && cfg.HeadTopUpMaxTasks <= 0) || r.artifactSink == nil {
-		return seedRun.Spec.Tasks
+		return seedRun.Spec.Evals
 	}
 	manifest := r.loadManifestForRuns(ctx, commitRuns)
 	if manifest == nil {
-		return seedRun.Spec.Tasks
+		return seedRun.Spec.Evals
 	}
-	if len(seedRun.Spec.Tasks) > 0 {
+	if len(seedRun.Spec.Evals) > 0 {
 		manifest.Evals = slices.DeleteFunc(manifest.Evals, func(task v1alpha1.ManifestEval) bool {
-			return !slices.Contains(seedRun.Spec.Tasks, task.ID)
+			return !slices.Contains(seedRun.Spec.Evals, task.ID)
 		})
 	}
 	var repository forge.RepoRef
@@ -419,15 +419,15 @@ func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterCo
 		Branch:     target.branch,
 		Model:      model,
 	})
-	selection := pooling.SelectTasks(manifest, history, pooling.TaskSelectionOptions{
+	selection := pooling.SelectEvals(manifest, history, pooling.EvalSelectionOptions{
 		TimeBudget: cfg.HeadTopUpTimeBudget,
-		MaxTasks:   cfg.HeadTopUpMaxTasks,
+		MaxEvals:   cfg.HeadTopUpMaxTasks,
 		Round:      round,
 	})
-	if len(selection.Tasks) == 0 {
-		return seedRun.Spec.Tasks
+	if len(selection.Evals) == 0 {
+		return seedRun.Spec.Evals
 	}
-	return selection.Tasks
+	return selection.Evals
 }
 
 func (r *HeadTopUpRunner) loadManifestForRuns(ctx context.Context, runs []*v1alpha1.Run) *v1alpha1.Manifest {
@@ -666,11 +666,11 @@ func runScoredSamples(run *v1alpha1.Run) int {
 		return 0
 	}
 	total := 0
-	for _, t := range run.Status.Tasks {
+	for _, t := range run.Status.Evals {
 		if t.ID == "" {
 			continue
 		}
-		if tc, ok := pooling.ExtractTaskCounts(t); ok {
+		if tc, ok := pooling.ExtractEvalCounts(t); ok {
 			total += tc.Samples
 		}
 	}
@@ -743,14 +743,14 @@ func determineNextSampleRange(prevRun *v1alpha1.Run, batchSize int) *v1alpha1.Sa
 	}
 
 	datasetExhausted := false
-	if len(prevRun.Status.Tasks) > 0 {
-		for _, t := range prevRun.Status.Tasks {
+	if len(prevRun.Status.Evals) > 0 {
+		for _, t := range prevRun.Status.Evals {
 			if t.PossibleSamples > 0 {
 				if prevEnd >= t.PossibleSamples {
 					datasetExhausted = true
 					break
 				}
-			} else if t.Phase == v1alpha1.TaskPhaseCompleted && t.Samples < requestedSamples {
+			} else if t.Phase == v1alpha1.EvalPhaseCompleted && t.Samples < requestedSamples {
 				datasetExhausted = true
 				break
 			}

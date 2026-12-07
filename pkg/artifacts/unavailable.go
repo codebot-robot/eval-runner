@@ -56,8 +56,8 @@ func (s *UnavailableSink) StoreArtifact(ctx context.Context, meta RunMetadata, f
 	return StoredArtifact{}, fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
 }
 
-// StoreTaskFile implements TaskFileStorer, failing immediately with the unavailability error.
-func (s *UnavailableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements EvalFileStorer, failing immediately with the unavailability error.
+func (s *UnavailableSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	return "", fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
 }
 

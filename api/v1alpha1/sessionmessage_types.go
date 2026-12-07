@@ -179,7 +179,7 @@ type SessionMessageStatus struct {
 
 	// Tokens records token usage for the model call that produced an assistant message.
 	// +optional
-	Tokens *TaskTokens `json:"tokens,omitempty"`
+	Tokens *EvalTokens `json:"tokens,omitempty"`
 
 	// ActiveToolExecution records the currently running asynchronous sandbox command for a tool message.
 	// Cleared once all tool calls in the message have finished.

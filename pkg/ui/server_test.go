@@ -85,16 +85,16 @@ func sampleFixtures() (*v1alpha1.Run, *v1alpha1.Run, *v1alpha1.Comparison) {
 			Phase:     v1alpha1.RunPhaseCompleted,
 			Artifacts: "gs://eval-bucket/runs/a81d0c4/",
 			Summary: &v1alpha1.RunSummary{
-				Tasks:          "1/1",
-				TasksCompleted: 1,
-				TasksTotal:     1,
+				Evals:          "1/1",
+				EvalsCompleted: 1,
+				EvalsTotal:     1,
 				TotalSamples:   48,
 				Rates:          "triage/runbook_lookup=0.61[0.46,0.74]",
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "triage/runbook_lookup",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     48,
 					Successes:   29,
 					SuccessRate: &rate061,
@@ -127,16 +127,16 @@ func sampleFixtures() (*v1alpha1.Run, *v1alpha1.Run, *v1alpha1.Comparison) {
 			Phase:     v1alpha1.RunPhaseCompleted,
 			Artifacts: "gs://eval-bucket/runs/05ce4d8/",
 			Summary: &v1alpha1.RunSummary{
-				Tasks:          "1/1",
-				TasksCompleted: 1,
-				TasksTotal:     1,
+				Evals:          "1/1",
+				EvalsCompleted: 1,
+				EvalsTotal:     1,
 				TotalSamples:   48,
 				Rates:          "triage/runbook_lookup=0.84[0.71,0.92]",
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "triage/runbook_lookup",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     48,
 					Successes:   40,
 					SuccessRate: &rate084,
@@ -172,9 +172,9 @@ func sampleFixtures() (*v1alpha1.Run, *v1alpha1.Run, *v1alpha1.Comparison) {
 			PImprovement: &pImp,
 			SummaryPath:  "gs://eval-bucket/comparisons/docs-eval-same-commit.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: "1/1",
+				Evals: "1/1",
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "triage/runbook_lookup",
 					BaseRate:      &rate061,
@@ -189,7 +189,7 @@ func sampleFixtures() (*v1alpha1.Run, *v1alpha1.Run, *v1alpha1.Comparison) {
 						Candidate: 0,
 						Baseline:  0,
 					},
-					Label: v1alpha1.ComparisonTaskLabelImproved,
+					Label: v1alpha1.ComparisonEvalLabelImproved,
 				},
 			},
 		},
@@ -785,14 +785,14 @@ func TestServerRunsList_RunningRunTasksRunningString(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    "task-1",
-					Phase: v1alpha1.TaskPhaseRunning,
+					Phase: v1alpha1.EvalPhaseRunning,
 				},
 				{
 					ID:    "task-2",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				},
 			},
 		},
@@ -826,10 +826,10 @@ func TestServerRunDetail_LiveProgressAndMetaRefresh(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             "docs/readme_comprehension",
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					SamplesDone:    12,
 					SamplesPlanned: 50,
 				},
@@ -870,10 +870,10 @@ func TestServerRunDetail_LiveProgressUnknownPlanned(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseRunning,
+					Phase:       v1alpha1.EvalPhaseRunning,
 					SamplesDone: 3,
 				},
 			},
@@ -912,10 +912,10 @@ func TestServerRunDetail_LiveProgressClampsToPossibleSamples(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:              "task-1",
-					Phase:           v1alpha1.TaskPhaseRunning,
+					Phase:           v1alpha1.EvalPhaseRunning,
 					SamplesDone:     10,
 					PossibleSamples: 21,
 				},
@@ -1084,13 +1084,13 @@ func TestServerComparisonDetail_BatchesAndTokens(t *testing.T) {
 			BaselineRun:  "base-b2-run",
 		},
 	}
-	comp.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{
+	comp.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{
 		Input:  600,
 		Output: 250,
 		Total:  850,
 	}
-	comp.Status.Tasks[0].Label = v1alpha1.ComparisonTaskLabelInconclusive
-	comp.Status.Tasks[0].SuggestedNext = 16
+	comp.Status.Evals[0].Label = v1alpha1.ComparisonEvalLabelInconclusive
+	comp.Status.Evals[0].SuggestedNext = 16
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
 	server := NewServer(Config{Client: fakeClient})
@@ -1181,7 +1181,7 @@ func TestServerPullsList(t *testing.T) {
 			Batches: []v1alpha1.ComparisonBatchStatus{
 				{Index: 1}, {Index: 2},
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{ID: "task-1", SamplesRun: 96, Pairs: 48},
 			},
 		},
@@ -1337,7 +1337,7 @@ func TestServerPullDetail(t *testing.T) {
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictInconclusive,
 			Batches: []v1alpha1.ComparisonBatchStatus{{Index: 1}},
-			Tasks:   []v1alpha1.ComparisonTaskStatus{{ID: "task-1", SamplesRun: 48}},
+			Evals:   []v1alpha1.ComparisonEvalStatus{{ID: "task-1", SamplesRun: 48}},
 		},
 	}
 
@@ -1360,7 +1360,7 @@ func TestServerPullDetail(t *testing.T) {
 			PImprovement:   &pImp98,
 			CompletionTime: &compTime,
 			Batches:        []v1alpha1.ComparisonBatchStatus{{Index: 1}, {Index: 2}},
-			Tasks:          []v1alpha1.ComparisonTaskStatus{{ID: "task-1", SamplesRun: 96}},
+			Evals:          []v1alpha1.ComparisonEvalStatus{{ID: "task-1", SamplesRun: 96}},
 		},
 	}
 
@@ -1752,7 +1752,7 @@ func TestServerWebhookE2EFixture(t *testing.T) {
 			},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 64,
+				MaxSamplesPerEval: 64,
 			},
 			PullRequest: &v1alpha1.PullRequestSpec{
 				Repository: "gke-labs/eval-runner",
@@ -2222,15 +2222,15 @@ func TestServerRunsList_SampleRange(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Summary: &v1alpha1.RunSummary{
-				Tasks:          "1/1",
-				TasksCompleted: 1,
-				TasksTotal:     1,
+				Evals:          "1/1",
+				EvalsCompleted: 1,
+				EvalsTotal:     1,
 				TotalSamples:   8,
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "triage/task",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					Samples: 8,
 					SampleRange: &v1alpha1.SampleRange{
 						Start: 9,
@@ -2286,15 +2286,15 @@ func TestServerRunDetail_SampleRange(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Summary: &v1alpha1.RunSummary{
-				Tasks:          "1/1",
-				TasksCompleted: 1,
-				TasksTotal:     1,
+				Evals:          "1/1",
+				EvalsCompleted: 1,
+				EvalsTotal:     1,
 				TotalSamples:   8,
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "triage/task",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					Samples: 8,
 					SampleRange: &v1alpha1.SampleRange{
 						Start: 9,
@@ -2371,7 +2371,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	meanScore := 0.5
 	now := time.Now()
 	meta := artifacts.RunMetadata{
-		TaskID:      taskID,
+		EvalID:      taskID,
 		Commit:      commit,
 		Model:       "gemini-2.5-pro",
 		SampleCount: 2,
@@ -2396,7 +2396,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		]
 	}`)
 	sandboxMeta := artifacts.RunMetadata{
-		TaskID:      sandboxTaskID,
+		EvalID:      sandboxTaskID,
 		Commit:      commit,
 		Model:       "gemini-2.5-pro",
 		SampleCount: 2,
@@ -2425,34 +2425,34 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logURI,
 				},
 				{
 					ID:      sandboxTaskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: sandboxLogURI,
 				},
 				{
 					ID:    "task/no-log",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				},
 				{
 					ID:      "task/bad-prefix",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: filepath.Join(baseDir, "runs", "othercommit12345", "inspect.json"),
 				},
 				{
 					ID:      "task/stored-elsewhere",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://other-eval-bucket/runs/" + commit + "/triage/runbook_lookup/inspect.json",
 				},
 				{
 					ID:      "task/file-not-found",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: filepath.Join(baseDir, "runs", commit, "missing", "inspect.json"),
 				},
 			},
@@ -2633,7 +2633,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			t.Fatalf("failed to marshal results JSON: %v", err)
 		}
 		longMeta := artifacts.RunMetadata{
-			TaskID:      "devops/crashloop",
+			EvalID:      "devops/crashloop",
 			Commit:      commit,
 			Model:       "gemini-2.5-pro",
 			SampleCount: 1,
@@ -2660,10 +2660,10 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "devops/crashloop",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						Samples: 1,
 						LogPath: longStored.Location,
 					},
@@ -2898,7 +2898,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	t.Run("Negative_CappedOrTruncatedLog_FriendlyPage", func(t *testing.T) {
 		// Store truncated invalid JSON
 		metaTrunc := artifacts.RunMetadata{
-			TaskID:      "task/truncated",
+			EvalID:      "task/truncated",
 			Commit:      commit,
 			Model:       "gemini-2.5-pro",
 			SampleCount: 1,
@@ -2924,10 +2924,10 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task/truncated",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: truncURI,
 					},
 				},
@@ -2993,7 +2993,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			]
 		}`
 		metaHostile := artifacts.RunMetadata{
-			TaskID:      "task/hostile",
+			EvalID:      "task/hostile",
 			Commit:      commit,
 			Model:       "gemini-2.5-pro",
 			SampleCount: 1,
@@ -3016,10 +3016,10 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task/hostile",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: hostileURI,
 					},
 				},
@@ -3112,7 +3112,7 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 
 	now := time.Now()
 	meta := artifacts.RunMetadata{
-		TaskID:      taskID,
+		EvalID:      taskID,
 		Commit:      commit,
 		Model:       "gemini-2.5-pro",
 		SampleCount: 2,
@@ -3139,10 +3139,10 @@ func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: uri,
 				},
 			},
@@ -3273,7 +3273,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	taskID := "task/corrupt"
 
 	scoreVal := 1.0
-	sampleSummaries := []artifacts.TaskSampleSummary{
+	sampleSummaries := []artifacts.EvalSampleSummary{
 		{
 			ID:     "sample-corrupt-1",
 			Score:  &scoreVal,
@@ -3284,7 +3284,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:           "corrupt-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Commit:            commit,
 		Model:             "gemini-2.5-pro",
 		ControllerVersion: "v1.0.0",
@@ -3312,10 +3312,10 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logPath,
 				},
 			},
@@ -3369,14 +3369,14 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 
 	// Verify the cache key used is the summary URI, never the logPath
-	summaryURI := artifacts.TaskSummaryURI(logPath)
+	summaryURI := artifacts.EvalSummaryURI(logPath)
 	if _, _, ok := srv.cache.get(summaryURI); !ok {
 		t.Errorf("expected summaryURI %q to be cached in srv.cache", summaryURI)
 	}
 
 	// Verify truncation banner is rendered if samplesTruncated is true
 	metaTrunc := meta
-	metaTrunc.TaskID = "task/truncated"
+	metaTrunc.EvalID = "task/truncated"
 	metaTrunc.SamplesTruncated = true
 	storedTrunc, err := sink.StoreArtifact(t.Context(), metaTrunc, "inspect.json", invalidLog)
 	if err != nil {
@@ -3391,10 +3391,10 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 		Spec: run.Spec,
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task/truncated",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: truncLogPath,
 				},
 			},
@@ -3430,7 +3430,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t 
 	taskID := "task/unparsable"
 
 	scoreVal := 1.0
-	sampleSummaries := []artifacts.TaskSampleSummary{
+	sampleSummaries := []artifacts.EvalSampleSummary{
 		{
 			ID:     "sample-unparsable-1",
 			Score:  &scoreVal,
@@ -3446,7 +3446,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t 
 	meta := artifacts.RunMetadata{
 		RunName:           "unparsable-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Commit:            commit,
 		Model:             "gemini-2.5-pro",
 		ControllerVersion: "v1.0.0",
@@ -3474,10 +3474,10 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t 
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logPath,
 				},
 			},
@@ -3614,7 +3614,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 
 	largeStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
-		RunName: "large-run", RunNamespace: "eval-runner", TaskID: taskID, Commit: commit, Model: "gemini-2.5-pro",
+		RunName: "large-run", RunNamespace: "eval-runner", EvalID: taskID, Commit: commit, Model: "gemini-2.5-pro",
 	}, "inspect.json", largeLog)
 	if err != nil {
 		testingT.Fatalf("StoreArtifact large inspect log failed: %v", err)
@@ -3622,14 +3622,14 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 
 	resultsLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-results-1", "passed": true, "score": 1.0, "message": "all checks passed"}]}`)
 	resultsStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
-		RunName: "results-run", RunNamespace: "eval-runner", TaskID: "task/results", Commit: commit, Model: "gemini-2.5-pro",
+		RunName: "results-run", RunNamespace: "eval-runner", EvalID: "task/results", Commit: commit, Model: "gemini-2.5-pro",
 	}, "results.json", resultsLog)
 	if err != nil {
 		testingT.Fatalf("StoreArtifact results.json failed: %v", err)
 	}
 
 	badStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
-		RunName: "bad-run", RunNamespace: "eval-runner", TaskID: "task/bad", Commit: commit, Model: "gemini-2.5-pro",
+		RunName: "bad-run", RunNamespace: "eval-runner", EvalID: "task/bad", Commit: commit, Model: "gemini-2.5-pro",
 	}, "inspect.json", []byte("{invalid json"))
 	if err != nil {
 		testingT.Fatalf("StoreArtifact invalid log failed: %v", err)
@@ -3637,8 +3637,8 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 
 	scoreOne := 1.0
 	readErrorStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
-		RunName: "read-error-run", RunNamespace: "eval-runner", TaskID: "task/read-error", Commit: commit, Model: "gemini-2.5-pro",
-		Scorer: "choice", Samples: []artifacts.TaskSampleSummary{{ID: "sample-read-error-1", Score: &scoreOne, Status: "pass"}}, SampleCount: 1,
+		RunName: "read-error-run", RunNamespace: "eval-runner", EvalID: "task/read-error", Commit: commit, Model: "gemini-2.5-pro",
+		Scorer: "choice", Samples: []artifacts.EvalSampleSummary{{ID: "sample-read-error-1", Score: &scoreOne, Status: "pass"}}, SampleCount: 1,
 	}, "inspect.json", []byte(`{"version": 2, "status": "success", "eval": {"scorers": [{"name": "choice"}]}, "samples": [{"id": "sample-read-error-1", "scores": {"choice": {"value": 1.0}}}]}`))
 	if err != nil {
 		testingT.Fatalf("StoreArtifact read-error log failed: %v", err)
@@ -3650,7 +3650,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{{ID: id, Phase: v1alpha1.TaskPhaseCompleted, LogPath: path, LogHash: hash}},
+				Evals: []v1alpha1.EvalStatus{{ID: id, Phase: v1alpha1.EvalPhaseCompleted, LogPath: path, LogHash: hash}},
 			},
 		}
 	}
@@ -3775,7 +3775,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 	taskID := "task/gcs"
 
 	scoreVal := 1.0
-	sampleSummaries := []artifacts.TaskSampleSummary{
+	sampleSummaries := []artifacts.EvalSampleSummary{
 		{
 			ID:     "sample-gcs-1",
 			Score:  &scoreVal,
@@ -3786,7 +3786,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 	meta := artifacts.RunMetadata{
 		RunName:           "gcs-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Commit:            commit,
 		Model:             "gemini-2.5-pro",
 		ControllerVersion: "v1.0.0",
@@ -3820,10 +3820,10 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: gcsLogPath,
 				},
 			},
@@ -3869,7 +3869,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	taskID := "task/missing"
 
 	scoreVal := 1.0
-	sampleSummaries := []artifacts.TaskSampleSummary{
+	sampleSummaries := []artifacts.EvalSampleSummary{
 		{
 			ID:     "sample-missing-1",
 			Score:  &scoreVal,
@@ -3880,7 +3880,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:           "missing-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Commit:            commit,
 		Model:             "gemini-2.5-pro",
 		ControllerVersion: "v1.0.0",
@@ -3910,10 +3910,10 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: missingLogPath,
 				},
 			},
@@ -3968,7 +3968,7 @@ func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.
 
 	scoreVal := 1.0
 	// Summary only has ID, Score, Status - no preview columns!
-	sampleSummaries := []artifacts.TaskSampleSummary{
+	sampleSummaries := []artifacts.EvalSampleSummary{
 		{
 			ID:     "sample-prev-1",
 			Score:  &scoreVal,
@@ -3979,7 +3979,7 @@ func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.
 	meta := artifacts.RunMetadata{
 		RunName:           "preview-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Commit:            commit,
 		Model:             "gemini-2.5-pro",
 		ControllerVersion: "v1.0.0",
@@ -4026,10 +4026,10 @@ func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logPath,
 				},
 			},
@@ -4237,7 +4237,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 	meanScore := 1.0
 	now := time.Now()
 	meta := artifacts.RunMetadata{
-		TaskID:      taskID,
+		EvalID:      taskID,
 		Commit:      commit,
 		Model:       "gemini-2.5-pro",
 		SampleCount: 2,
@@ -4300,10 +4300,10 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logURI,
 				},
 			},
@@ -4372,7 +4372,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 	meanScore := 1.0
 	now := time.Now()
 	meta := artifacts.RunMetadata{
-		TaskID:      taskID,
+		EvalID:      taskID,
 		Commit:      commit,
 		Model:       "gemini-2.5-pro",
 		SampleCount: 2,
@@ -4435,10 +4435,10 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: logURI,
 				},
 			},
@@ -4516,7 +4516,7 @@ func TestComparisonCIHistory(t *testing.T) {
 		Comparison: "comp-history-fixture",
 		Namespace:  "eval-runner",
 		Verdict:    "IMPROVED",
-		Tasks: []artifacts.ComparisonTaskArtifact{
+		Evals: []artifacts.ComparisonEvalArtifact{
 			{
 				ID:         taskID,
 				Pairs:      12,
@@ -4548,11 +4548,11 @@ func TestComparisonCIHistory(t *testing.T) {
 			Phase:       v1alpha1.ComparisonPhaseCompleted,
 			Verdict:     v1alpha1.ComparisonVerdictImproved,
 			SummaryPath: summaryPath,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:         taskID,
 					SamplesRun: 12,
-					Decision:   v1alpha1.ComparisonTaskLabelImproved,
+					Decision:   v1alpha1.ComparisonEvalLabelImproved,
 				},
 			},
 			Batches: []v1alpha1.ComparisonBatchStatus{
@@ -4723,7 +4723,7 @@ func TestComparisonCIHistory(t *testing.T) {
 			Comparison: "comp-single-pair",
 			Namespace:  "eval-runner",
 			Verdict:    "INCONCLUSIVE",
-			Tasks: []artifacts.ComparisonTaskArtifact{
+			Evals: []artifacts.ComparisonEvalArtifact{
 				{
 					ID:    taskID,
 					Pairs: 1,
@@ -4751,11 +4751,11 @@ func TestComparisonCIHistory(t *testing.T) {
 				Phase:       v1alpha1.ComparisonPhaseCompleted,
 				Verdict:     v1alpha1.ComparisonVerdictInconclusive,
 				SummaryPath: p,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         taskID,
 						SamplesRun: 1,
-						Decision:   v1alpha1.ComparisonTaskLabelInconclusive,
+						Decision:   v1alpha1.ComparisonEvalLabelInconclusive,
 					},
 				},
 			},
@@ -4879,10 +4879,10 @@ func TestServerSeries_Selection(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-a",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					SuccessRate: ratePtr,
 					Samples:     10,
 				},
@@ -5050,7 +5050,7 @@ func TestServerSeries_Ordering(t *testing.T) {
 				},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+				Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 			},
 		}
 
@@ -5075,7 +5075,7 @@ func TestServerSeries_Ordering(t *testing.T) {
 				},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+				Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 			},
 		}
 
@@ -5122,7 +5122,7 @@ func TestServerSeries_Ordering(t *testing.T) {
 				},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+				Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 			},
 		}
 
@@ -5168,10 +5168,10 @@ func TestServer_SeriesDetail_FailedTaskWithSamples(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-fail-scored",
-					Phase:       v1alpha1.TaskPhaseFailed,
+					Phase:       v1alpha1.EvalPhaseFailed,
 					Samples:     8,
 					Successes:   6,
 					SuccessRate: &rate,
@@ -5229,7 +5229,7 @@ func TestServerSeries_NCap(t *testing.T) {
 				},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{{ID: "eval-task", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+				Evals: []v1alpha1.EvalStatus{{ID: "eval-task", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 			},
 		}
 		runs = append(runs, run)
@@ -5311,7 +5311,7 @@ func TestServerSeries_CohortFilter(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+			Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 		},
 	}
 
@@ -5332,7 +5332,7 @@ func TestServerSeries_CohortFilter(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate}},
+			Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate}},
 		},
 	}
 
@@ -5393,10 +5393,10 @@ func TestServerSeries_HostileEscaping(t *testing.T) {
 			},
 		},
 		Status: v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          hostilePayload,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					SuccessRate: &rate,
 				},
 			},
@@ -5459,10 +5459,10 @@ func TestServerSeries_ThreeRunGoldenWithSignificantMoveAndGap(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/readme_comprehension",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     100,
 					Successes:   20,
 					SuccessRate: &est1.Point,
@@ -5498,10 +5498,10 @@ func TestServerSeries_ThreeRunGoldenWithSignificantMoveAndGap(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "docs/readme_comprehension",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     100,
 					Successes:   80,
 					SuccessRate: &est2.Point,
@@ -5537,10 +5537,10 @@ func TestServerSeries_ThreeRunGoldenWithSignificantMoveAndGap(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "docs/readme_comprehension",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "task deadline exceeded",
 				},
 			},
@@ -5654,11 +5654,11 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5667,7 +5667,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/escalation_policy",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5699,11 +5699,11 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5712,7 +5712,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/escalation_policy",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5721,7 +5721,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/summary_quality",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     2,
 						SuccessRate:   &rate020,
@@ -5730,7 +5730,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/edge_case",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     2,
 						SuccessRate:   &rate020,
@@ -5761,11 +5761,11 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5774,7 +5774,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/escalation_policy",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5783,7 +5783,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/summary_quality",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     4,
 						SuccessRate:   &rate040,
@@ -5792,7 +5792,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/edge_case",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     4,
 						SuccessRate:   &rate040,
@@ -5823,11 +5823,11 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5836,7 +5836,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/escalation_policy",
 						Cohort:        "default",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     10,
 						SuccessRate:   &rate100,
@@ -5845,7 +5845,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/summary_quality",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     6,
 						SuccessRate:   &rate060,
@@ -5854,7 +5854,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 					{
 						ID:            "triage/edge_case",
 						Cohort:        "customer-reported",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     6,
 						SuccessRate:   &rate060,
@@ -5953,10 +5953,10 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     8,
 						SuccessRate:   &rate,
@@ -5986,10 +5986,10 @@ func TestServerSeries_CohortsView(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:            "triage/runbook_lookup",
-						Phase:         v1alpha1.TaskPhaseCompleted,
+						Phase:         v1alpha1.EvalPhaseCompleted,
 						Samples:       10,
 						Successes:     8,
 						SuccessRate:   &rate,
@@ -6036,8 +6036,8 @@ func TestServerSeries_CohortsView(t *testing.T) {
 func TestServerRunDetail_MetricFilter(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseRun, candRun, comp := sampleFixtures()
-	candRun.Status.Tasks[0].Latency = &v1alpha1.TaskLatency{P50: 6.01, P95: 9.78}
-	candRun.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{
+	candRun.Status.Evals[0].Latency = &v1alpha1.EvalLatency{P50: 6.01, P95: 9.78}
+	candRun.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{
 		Input:     2868,
 		Output:    1531,
 		Total:     4399,
@@ -6045,7 +6045,7 @@ func TestServerRunDetail_MetricFilter(t *testing.T) {
 		CacheRead: 512,
 	}
 	cost := 0.001349
-	candRun.Status.Tasks[0].CostUSD = &cost
+	candRun.Status.Evals[0].CostUSD = &cost
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
 	server := NewServer(Config{Client: fakeClient})
@@ -6127,27 +6127,27 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 	baseRun, candRun, comp := sampleFixtures()
 
 	// Configure base run metrics
-	baseRun.Status.Tasks[0].Latency = &v1alpha1.TaskLatency{P50: 8.5, P95: 12.0}
-	baseRun.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{Total: 2000}
+	baseRun.Status.Evals[0].Latency = &v1alpha1.EvalLatency{P50: 8.5, P95: 12.0}
+	baseRun.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{Total: 2000}
 	baseCost := 0.0015
-	baseRun.Status.Tasks[0].CostUSD = &baseCost
+	baseRun.Status.Evals[0].CostUSD = &baseCost
 
 	// Configure candidate run metrics
-	candRun.Status.Tasks[0].Latency = &v1alpha1.TaskLatency{P50: 6.01, P95: 9.78}
-	candRun.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{
+	candRun.Status.Evals[0].Latency = &v1alpha1.EvalLatency{P50: 6.01, P95: 9.78}
+	candRun.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{
 		Total:     3500,
 		Reasoning: 120,
 	}
 	candCost := 0.0025
-	candRun.Status.Tasks[0].CostUSD = &candCost
+	candRun.Status.Evals[0].CostUSD = &candCost
 
 	// Configure comparison resource
-	comp.Status.Tasks[0].Latency = &v1alpha1.TaskLatency{P50: 6.01, P95: 9.78}
-	comp.Status.Tasks[0].Tokens = &v1alpha1.TaskTokens{
+	comp.Status.Evals[0].Latency = &v1alpha1.EvalLatency{P50: 6.01, P95: 9.78}
+	comp.Status.Evals[0].Tokens = &v1alpha1.EvalTokens{
 		Total:     3500,
 		Reasoning: 120,
 	}
-	comp.Status.Tasks[0].CostUSD = &candCost
+	comp.Status.Evals[0].CostUSD = &candCost
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
 	server := NewServer(Config{Client: fakeClient})
@@ -8070,10 +8070,10 @@ func TestServerRepoSeries(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:            "triage/lookup",
-					Phase:         v1alpha1.TaskPhaseCompleted,
+					Phase:         v1alpha1.EvalPhaseCompleted,
 					Samples:       10,
 					SuccessRate:   &rate,
 					SuccessRateCI: ci,
@@ -8100,10 +8100,10 @@ func TestServerRepoSeries(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:            "triage/lookup",
-					Phase:         v1alpha1.TaskPhaseCompleted,
+					Phase:         v1alpha1.EvalPhaseCompleted,
 					Samples:       10,
 					SuccessRate:   &rate,
 					SuccessRateCI: ci,
@@ -8212,10 +8212,10 @@ func TestServerLegacyRedirects(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:            "triage/lookup",
-					Phase:         v1alpha1.TaskPhaseCompleted,
+					Phase:         v1alpha1.EvalPhaseCompleted,
 					Samples:       5,
 					SuccessRate:   &rate,
 					SuccessRateCI: ci,
@@ -8240,10 +8240,10 @@ func TestServerLegacyRedirects(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:            "triage/lookup",
-					Phase:         v1alpha1.TaskPhaseCompleted,
+					Phase:         v1alpha1.EvalPhaseCompleted,
 					Samples:       5,
 					SuccessRate:   &rate,
 					SuccessRateCI: ci,
@@ -8268,8 +8268,8 @@ func TestServerLegacyRedirects(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "triage/lookup", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate, SuccessRateCI: ci},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "triage/lookup", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate, SuccessRateCI: ci},
 			},
 		},
 	}
@@ -8481,8 +8481,8 @@ func TestServerLegacyUnresolvableRepo(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted, LogPath: "/var/log/artifacts/inspect.json"},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted, LogPath: "/var/log/artifacts/inspect.json"},
 			},
 		},
 	}
@@ -8575,8 +8575,8 @@ func TestServerLegacyUnresolvableRepo(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted},
 				},
 			},
 		}
@@ -8597,8 +8597,8 @@ func TestServerLegacyUnresolvableRepo(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Phase: v1alpha1.TaskPhaseCompleted},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Phase: v1alpha1.EvalPhaseCompleted},
 				},
 			},
 		}
@@ -8753,10 +8753,10 @@ func TestServerRepoRunDetail_ForkSourcedRun(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "docs/readme_comprehension",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					Samples: 8,
 					LogPath: "gs://eval-bucket/runs/184dfbc/docs/readme_comprehension/inspect.json",
 				},
@@ -9006,10 +9006,10 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "eval/zero-pass", Phase: v1alpha1.TaskPhaseCompleted, Samples: 5, Successes: 1, SuccessRate: &rate20},
-				{ID: "eval/improved", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, Successes: 1, SuccessRate: &rate10},
-				{ID: "eval/unchanged", Phase: v1alpha1.TaskPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: &rate100},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/zero-pass", Phase: v1alpha1.EvalPhaseCompleted, Samples: 5, Successes: 1, SuccessRate: &rate20},
+				{ID: "eval/improved", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 1, SuccessRate: &rate10},
+				{ID: "eval/unchanged", Phase: v1alpha1.EvalPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: &rate100},
 			},
 		},
 	}
@@ -9026,8 +9026,8 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "eval/improved", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/improved", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100},
 			},
 		},
 	}
@@ -9044,8 +9044,8 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "eval/improved", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/improved", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100},
 			},
 		},
 	}
@@ -9062,11 +9062,11 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "eval/zero-pass", Phase: v1alpha1.TaskPhaseCompleted, Samples: 1, Successes: 0, SuccessRate: &rate0},
-				{ID: "eval/improved", Phase: v1alpha1.TaskPhaseCompleted, Samples: 10, Successes: 2, SuccessRate: &rate20},
-				{ID: "eval/unchanged", Phase: v1alpha1.TaskPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: &rate100},
-				{ID: "eval/first-time", Phase: v1alpha1.TaskPhaseCompleted, Samples: 4, Successes: 2, SuccessRate: &rate50},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/zero-pass", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 0, SuccessRate: &rate0},
+				{ID: "eval/improved", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 2, SuccessRate: &rate20},
+				{ID: "eval/unchanged", Phase: v1alpha1.EvalPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: &rate100},
+				{ID: "eval/first-time", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2, SuccessRate: &rate50},
 			},
 		},
 	}
@@ -9133,7 +9133,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	storedInspect, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
 		RunName:      "run-errors",
 		RunNamespace: "eval-runner",
-		TaskID:       "docs/inspect",
+		EvalID:       "docs/inspect",
 		Commit:       "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
 	}, "inspect.json", inspectLog)
 	if err != nil {
@@ -9149,7 +9149,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	storedSandbox, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
 		RunName:      "run-errors",
 		RunNamespace: "eval-runner",
-		TaskID:       "sandbox/eval",
+		EvalID:       "sandbox/eval",
 		Commit:       "aaaa1111bbbb2222cccc3333dddd4444eeee5555",
 	}, "results.json", sandboxResults)
 	if err != nil {
@@ -9171,15 +9171,15 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Summary: &v1alpha1.RunSummary{
-				Tasks:          "2/2",
-				TasksCompleted: 2,
-				TasksTotal:     2,
+				Evals:          "2/2",
+				EvalsCompleted: 2,
+				EvalsTotal:     2,
 				TotalSamples:   2,
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:           "docs/inspect",
-					Phase:        v1alpha1.TaskPhaseCompleted,
+					Phase:        v1alpha1.EvalPhaseCompleted,
 					Samples:      1,
 					Successes:    1,
 					SuccessRate:  &rate50,
@@ -9190,7 +9190,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 				},
 				{
 					ID:           "sandbox/eval",
-					Phase:        v1alpha1.TaskPhaseCompleted,
+					Phase:        v1alpha1.EvalPhaseCompleted,
 					Samples:      1,
 					Successes:    0,
 					SuccessRate:  &rate0,

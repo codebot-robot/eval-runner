@@ -74,7 +74,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/plain-repo.git", Commit: "1111111"}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{{ID: "docs", Phase: v1alpha1.TaskPhasePending}},
+			Evals: []v1alpha1.EvalStatus{{ID: "docs", Phase: v1alpha1.EvalPhasePending}},
 		},
 	}
 	if err := kubeClient.Create(t.Context(), plainRun); err != nil {
@@ -107,7 +107,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "2222222"}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{{ID: "e2e", Phase: v1alpha1.TaskPhasePending}},
+			Evals: []v1alpha1.EvalStatus{{ID: "e2e", Phase: v1alpha1.EvalPhasePending}},
 		},
 	}
 	if err := kubeClient.Create(t.Context(), kindRun); err != nil {
@@ -132,8 +132,8 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}, &updatedKindRun); err != nil {
 		t.Fatalf("get kindRun: %v", err)
 	}
-	if updatedKindRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("expected task to remain Pending while registry Deployment is unready, got %s", updatedKindRun.Status.Tasks[0].Phase)
+	if updatedKindRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected task to remain Pending while registry Deployment is unready, got %s", updatedKindRun.Status.Evals[0].Phase)
 	}
 
 	// Mark Deployment ready.
@@ -154,8 +154,8 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: kindRun.Namespace, Name: kindRun.Name}, &updatedKindRun); err != nil {
 		t.Fatalf("get kindRun after ready: %v", err)
 	}
-	if updatedKindRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Fatalf("expected task Running after registry Deployment ready, got %s", updatedKindRun.Status.Tasks[0].Phase)
+	if updatedKindRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected task Running after registry Deployment ready, got %s", updatedKindRun.Status.Evals[0].Phase)
 	}
 
 	// Subsequent ensureRepoRegistry calls hit the in-memory cache with zero API-server Gets.

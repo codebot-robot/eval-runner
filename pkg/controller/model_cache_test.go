@@ -652,7 +652,7 @@ func TestModelCacheEndToEnd_SessionPath(t *testing.T) {
 		if err := fakeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("%s reload run: %v", runName, err)
 		}
-		sessionName := updatedRun.Status.Tasks[0].SessionName
+		sessionName := updatedRun.Status.Evals[0].SessionName
 		if sessionName == "" {
 			t.Fatalf("%s expected child SessionName on task status", runName)
 		}

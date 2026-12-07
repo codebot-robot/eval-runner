@@ -202,7 +202,7 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "run-ts-refresh", Namespace: "eval-runner", Generation: 1},
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"}, Model: "mockllm/model"},
-		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Tasks: []v1alpha1.TaskStatus{{ID: "task-1", Phase: v1alpha1.TaskPhasePending}}},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "task-1", Phase: v1alpha1.EvalPhasePending}}},
 	}
 
 	clusterName := "projects/gke-proj-1/locations/us-central1/clusters/cluster-1"
@@ -219,7 +219,7 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 1 error: %v", err)
 	}
-	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSetSandboxNameForRun(run.Name, "gcp-gke-suite", "1"), "pod-ts-1", "10.0.1.1")
+	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.EvalSetSandboxNameForRun(run.Name, "gcp-gke-suite", "1"), "pod-ts-1", "10.0.1.1")
 
 	// Turn 2: initial bind sets ServicePortalBoundPodUID and persists SecretMetadata.ExpiresAt on both tokens.
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
@@ -236,7 +236,7 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	}
 	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gcpAccessTokenCredentialName, startTime.Add(30*time.Minute))
 	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gkeAccessTokenCredentialName, startTime.Add(60*time.Minute))
-	warmStatus := harness.getRun().Status.TaskSetPools[0].Sandboxes[0]
+	warmStatus := harness.getRun().Status.EvalSetPools[0].Sandboxes[0]
 	if warmStatus.ServicePortalBoundPodUID != "pod-ts-1" {
 		t.Fatalf("expected ServicePortalBoundPodUID=pod-ts-1, got %q", warmStatus.ServicePortalBoundPodUID)
 	}
@@ -266,8 +266,8 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected transient get error at 15m")
 	}
 	updated := harness.getRun()
-	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
-		t.Fatalf("expected healthy Busy warm sandbox preserved after transient get failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	if len(updated.Status.EvalSetPools[0].Sandboxes) != 1 || updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateBusy {
+		t.Fatalf("expected healthy Busy warm sandbox preserved after transient get failure, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 	}
 
 	// Transient Bind error: returns error, preserves healthy Busy pod and persisted original ExpiresAt.
@@ -277,8 +277,8 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected transient bind error at 15m")
 	}
 	updated = harness.getRun()
-	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
-		t.Fatalf("expected healthy Busy warm sandbox preserved after transient bind failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	if len(updated.Status.EvalSetPools[0].Sandboxes) != 1 || updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateBusy {
+		t.Fatalf("expected healthy Busy warm sandbox preserved after transient bind failure, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 	}
 
 	// Transient mint error: also preserves healthy pod.
@@ -288,8 +288,8 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected transient mint error")
 	}
 	updated = harness.getRun()
-	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBusy {
-		t.Fatalf("expected healthy Busy warm sandbox preserved after transient mint failure, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	if len(updated.Status.EvalSetPools[0].Sandboxes) != 1 || updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateBusy {
+		t.Fatalf("expected healthy Busy warm sandbox preserved after transient mint failure, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 	}
 
 	// Clear transient error and omit explicit expiry on GCP token (falls back to 1h lifetime):
@@ -342,7 +342,7 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "run-standalone-refresh", Namespace: "eval-runner", Generation: 1},
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"}, Model: "mockllm/model"},
-		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Tasks: []v1alpha1.TaskStatus{{ID: "task-gcp-gke", Phase: v1alpha1.TaskPhasePending}}},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "task-gcp-gke", Phase: v1alpha1.EvalPhasePending}}},
 	}
 
 	clusterName := "projects/gke-proj-2/locations/us-east1/clusters/cluster-2"
@@ -373,7 +373,7 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 1 error: %v", err)
 	}
-	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSandboxNameForRun(run.Name, "task-gcp-gke"), "pod-standalone-gcp-gke", "10.0.2.1")
+	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.EvalSandboxNameForRun(run.Name, "task-gcp-gke"), "pod-standalone-gcp-gke", "10.0.2.1")
 
 	// Turn 2: initial bind populates fallback 1h Metadata.ExpiresAt on both GCP and GKE tokens.
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
@@ -411,9 +411,9 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 		t.Fatalf("expected transient mint error during refresh")
 	}
 	updated := harness.getRun()
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updated.Status.Tasks[0].Restarts != 0 {
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updated.Status.Evals[0].Restarts != 0 {
 		t.Fatalf("expected task Running with 0 restarts on transient refresh failure, got phase=%s restarts=%d",
-			updated.Status.Tasks[0].Phase, updated.Status.Tasks[0].Restarts)
+			updated.Status.Evals[0].Phase, updated.Status.Evals[0].Restarts)
 	}
 
 	// Clear error: refresh succeeds with updated GCP and GKE tokens and updated Metadata.ExpiresAt.
@@ -450,8 +450,8 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 		t.Fatalf("completion reconcile error: %v", err)
 	}
 	updated = harness.getRun()
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Fatalf("expected Completed task, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Fatalf("expected Completed task, got %s", updated.Status.Evals[0].Phase)
 	}
 }
 
@@ -478,9 +478,9 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"}, Model: "google/gemini-2.5-pro"},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-standalone", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-pooled", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-standalone", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-pooled", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -491,8 +491,8 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 1 error: %v", err)
 	}
-	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSandboxNameForRun(run.Name, "task-standalone"), "pod-standalone-static", "10.0.3.1")
-	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.TaskSetSandboxNameForRun(run.Name, "plain-suite", "1"), "pod-pooled-static", "10.0.3.2")
+	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.EvalSandboxNameForRun(run.Name, "task-standalone"), "pod-standalone-static", "10.0.3.1")
+	createScheduledReadySandboxPod(t, harness.kubeClient, discovery.EvalSetSandboxNameForRun(run.Name, "plain-suite", "1"), "pod-pooled-static", "10.0.3.2")
 
 	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
@@ -517,8 +517,8 @@ func TestServicePortalTokenRefresh_NonGCPGKEPodsNotRebound(t *testing.T) {
 	if len(harness.portalClient.gets) != 0 {
 		t.Fatalf("expected no ServicePortalClient.Get calls for non-GCP/GKE pods, got %v", harness.portalClient.gets)
 	}
-	for _, task := range harness.getRun().Status.Tasks {
-		if task.Phase != v1alpha1.TaskPhaseRunning {
+	for _, task := range harness.getRun().Status.Evals {
+		if task.Phase != v1alpha1.EvalPhaseRunning {
 			t.Fatalf("expected task %s to remain Running after 90m, got %s", task.ID, task.Phase)
 		}
 	}
@@ -541,19 +541,19 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		},
 	}
 
-	sandboxName := discovery.TaskSetSandboxNameForRun("run-idle-refresh", "gcp-idle-suite", "1")
+	sandboxName := discovery.EvalSetSandboxNameForRun("run-idle-refresh", "gcp-idle-suite", "1")
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "run-idle-refresh", Namespace: "eval-runner", Generation: 1},
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"}, Model: "mockllm/model"},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{{ID: "task-next", Phase: v1alpha1.TaskPhasePending}},
-			TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+			Evals: []v1alpha1.EvalStatus{{ID: "task-next", Phase: v1alpha1.EvalPhasePending}},
+			EvalSetPools: []v1alpha1.EvalSetPoolStatus{
 				{
 					Name: "gcp-idle-suite", NextSandboxSequence: 1,
-					Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+					Sandboxes: []v1alpha1.EvalSetSandboxStatus{
 						{
-							SandboxID: "1", SandboxName: sandboxName, State: v1alpha1.TaskSetSandboxStateIdle,
+							SandboxID: "1", SandboxName: sandboxName, State: v1alpha1.EvalSetSandboxStateIdle,
 							CreatedAt: &createdAt, ServicePortalBoundPodUID: "pod-idle-gcp",
 							GCPProject: "gcp-proj-idle",
 						},
@@ -568,12 +568,12 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 			Labels: map[string]string{
 				discovery.LabelRunName:      run.Name,
 				discovery.LabelRunNamespace: run.Namespace,
-				discovery.LabelRole:         discovery.RoleTaskSet,
+				discovery.LabelRole:         discovery.RoleEvalSet,
 			},
 			Annotations: map[string]string{
 				discovery.AnnotationControllerInstance: "controller-1",
-				discovery.AnnotationTaskSetName:        "gcp-idle-suite",
-				discovery.AnnotationTaskSetSandboxID:   "1",
+				discovery.AnnotationEvalSetName:        "gcp-idle-suite",
+				discovery.AnnotationEvalSetSandboxID:   "1",
 			},
 		},
 		Status: sandboxv1beta1.SandboxStatus{
@@ -600,11 +600,11 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		t.Fatalf("expected transient get error")
 	}
 	updated := harness.getRun()
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("expected task-next Pending while idle sandbox token expiry check fails, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected task-next Pending while idle sandbox token expiry check fails, got %s", updated.Status.Evals[0].Phase)
 	}
-	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateIdle {
-		t.Fatalf("expected healthy Idle sandbox preserved after failed get, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	if len(updated.Status.EvalSetPools[0].Sandboxes) != 1 || updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateIdle {
+		t.Fatalf("expected healthy Idle sandbox preserved after failed get, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 	}
 
 	// Turn 2: transient Bind error -> healthy Idle sandbox preserved and task-next stays Pending.
@@ -614,11 +614,11 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		t.Fatalf("expected transient bind error")
 	}
 	updated = harness.getRun()
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("expected task-next Pending while idle sandbox token refresh fails, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected task-next Pending while idle sandbox token refresh fails, got %s", updated.Status.Evals[0].Phase)
 	}
-	if len(updated.Status.TaskSetPools[0].Sandboxes) != 1 || updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateIdle {
-		t.Fatalf("expected healthy Idle sandbox preserved after failed refresh, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+	if len(updated.Status.EvalSetPools[0].Sandboxes) != 1 || updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateIdle {
+		t.Fatalf("expected healthy Idle sandbox preserved after failed refresh, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 	}
 
 	// Turn 3: clear error -> refresh succeeds with fresh ExpiresAt and task-next is leased immediately.
@@ -627,11 +627,11 @@ func TestServicePortalTokenRefresh_IdleTaskSetSandbox_GatesLeaseUntilRefreshed(t
 		t.Fatalf("turn 3 error: %v", err)
 	}
 	updated = harness.getRun()
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Fatalf("expected task-next Running after refresh succeeds, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected task-next Running after refresh succeeds, got %s", updated.Status.Evals[0].Phase)
 	}
-	warmStatus := updated.Status.TaskSetPools[0].Sandboxes[0]
-	if warmStatus.State != v1alpha1.TaskSetSandboxStateBusy {
+	warmStatus := updated.Status.EvalSetPools[0].Sandboxes[0]
+	if warmStatus.State != v1alpha1.EvalSetSandboxStateBusy {
 		t.Fatalf("expected warm sandbox Busy after leasing task-next, got %s", warmStatus.State)
 	}
 	latestBind := harness.portalClient.binds[len(harness.portalClient.binds)-1]

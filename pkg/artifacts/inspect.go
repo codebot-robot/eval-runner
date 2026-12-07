@@ -290,10 +290,10 @@ type InspectSampleScore struct {
 	Reason      string `json:"reason,omitempty"`
 }
 
-// TaskAggregates holds per-task scored samples, successes, mean score, and sample error counts.
+// EvalAggregates holds per-task scored samples, successes, mean score, and sample error counts.
 // Successes counts samples with score >= 1.0 (for binary scorers).
 // Numeric scores are taken as-is (unclamped), while 'P'/'PARTIAL' evaluates to 0.5.
-type TaskAggregates struct {
+type EvalAggregates struct {
 	Samples      int
 	Successes    int
 	MeanScore    *float64
@@ -304,7 +304,7 @@ type TaskAggregates struct {
 
 // IsBinary reports whether all parsed sample scores are binary (0.0 or 1.0),
 // or if no individual sample scores were recorded (e.g. results fallback).
-func (a *TaskAggregates) IsBinary() bool {
+func (a *EvalAggregates) IsBinary() bool {
 	if len(a.Scores) == 0 {
 		return true
 	}
@@ -369,8 +369,8 @@ func ScoreToFloat(val any) (float64, bool) {
 	}
 }
 
-// ParseInspectLog parses raw Inspect log JSON bytes and computes TaskAggregates.
-func ParseInspectLog(data []byte) (*TaskAggregates, error) {
+// ParseInspectLog parses raw Inspect log JSON bytes and computes EvalAggregates.
+func ParseInspectLog(data []byte) (*EvalAggregates, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("empty log data")
 	}
@@ -380,7 +380,7 @@ func ParseInspectLog(data []byte) (*TaskAggregates, error) {
 		return nil, fmt.Errorf("failed to unmarshal inspect log: %w", err)
 	}
 
-	agg := &TaskAggregates{}
+	agg := &EvalAggregates{}
 
 	// Determine preferred scorer name if declared
 	primaryScorer := ""
@@ -749,9 +749,9 @@ func ParseInspectSampleScores(data []byte) ([]stats.SampleScore, error) {
 	return sampleScores, nil
 }
 
-// ExtractTaskSampleSummaries parses raw Inspect JSON log bytes and returns sample summaries
+// ExtractEvalSampleSummaries parses raw Inspect JSON log bytes and returns sample summaries
 // along with the primary scorer name used.
-func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error) {
+func ExtractEvalSampleSummaries(data []byte) ([]EvalSampleSummary, string, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, "", fmt.Errorf("empty log data")
 	}
@@ -785,7 +785,7 @@ func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error
 		return nil, primaryScorer, nil
 	}
 
-	summaries := make([]TaskSampleSummary, 0, len(log.Samples))
+	summaries := make([]EvalSampleSummary, 0, len(log.Samples))
 	for _, s := range log.Samples {
 		idStr := FormatSampleID(s.ID, s.Epoch)
 		if idStr == "" {
@@ -820,7 +820,7 @@ func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error
 			latencySec = &dur
 		}
 
-		var tokens *TaskSampleTokens
+		var tokens *EvalSampleTokens
 		if s.ModelUsage != nil {
 			var totalIn, totalOut int
 			for _, usage := range s.ModelUsage {
@@ -828,14 +828,14 @@ func ExtractTaskSampleSummaries(data []byte) ([]TaskSampleSummary, string, error
 				totalOut += usage.OutputTokens
 			}
 			if totalIn > 0 || totalOut > 0 {
-				tokens = &TaskSampleTokens{
+				tokens = &EvalSampleTokens{
 					Input:  totalIn,
 					Output: totalOut,
 				}
 			}
 		}
 
-		summaries = append(summaries, TaskSampleSummary{
+		summaries = append(summaries, EvalSampleSummary{
 			ID:             idStr,
 			Epoch:          s.Epoch,
 			Score:          score,
@@ -1019,7 +1019,7 @@ func scoreInspectSample(sample *ParsedInspectSample, scores map[string]InspectSa
 // It enforces the token accounting invariant Total = Input + Output across all tasks, dropping
 // any provider-specific total_tokens from Inspect logs.
 // Returns nil if no token counts or model usage are present in the log.
-func ExtractInspectTokens(data []byte) (*TaskTokens, error) {
+func ExtractInspectTokens(data []byte) (*EvalTokens, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("empty log data")
 	}
@@ -1049,7 +1049,7 @@ func ExtractInspectTokens(data []byte) (*TaskTokens, error) {
 			}
 		}
 		if foundTokens {
-			return &TaskTokens{
+			return &EvalTokens{
 				Input:      inputTokens,
 				Output:     outputTokens,
 				Total:      inputTokens + outputTokens,
@@ -1077,7 +1077,7 @@ func ExtractInspectTokens(data []byte) (*TaskTokens, error) {
 	}
 
 	if foundTokens {
-		return &TaskTokens{
+		return &EvalTokens{
 			Input:      inputTokens,
 			Output:     outputTokens,
 			Total:      inputTokens + outputTokens,
@@ -1131,11 +1131,11 @@ func ExtractInspectSampleLatencies(data []byte) ([]float64, error) {
 
 // CalculateLatencyPercentiles computes p50 and p95 latency in seconds from a slice of latencies.
 // Returns nil if latencies is empty.
-func CalculateLatencyPercentiles(latencies []float64) *TaskLatency {
+func CalculateLatencyPercentiles(latencies []float64) *EvalLatency {
 	if len(latencies) == 0 {
 		return nil
 	}
-	return &TaskLatency{
+	return &EvalLatency{
 		P50: stats.Percentile(latencies, 0.50),
 		P95: stats.Percentile(latencies, 0.95),
 	}
@@ -1143,7 +1143,7 @@ func CalculateLatencyPercentiles(latencies []float64) *TaskLatency {
 
 // ExtractInspectLatency parses raw Inspect log JSON bytes and returns the aggregated p50 and p95
 // latencies in seconds if sample timestamps are present.
-func ExtractInspectLatency(data []byte) (*TaskLatency, error) {
+func ExtractInspectLatency(data []byte) (*EvalLatency, error) {
 	latencies, err := ExtractInspectSampleLatencies(data)
 	if err != nil {
 		return nil, err

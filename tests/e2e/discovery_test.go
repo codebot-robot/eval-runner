@@ -80,14 +80,14 @@ spec:
 			if run.Status.Discovery == nil {
 				t.Fatalf("Expected status.discovery to be populated")
 			}
-			if run.Status.Discovery.TaskCount != 5 {
-				t.Fatalf("Expected 5 tasks in status.discovery.taskCount, got %d", run.Status.Discovery.TaskCount)
+			if run.Status.Discovery.EvalCount != 5 {
+				t.Fatalf("Expected 5 tasks in status.discovery.taskCount, got %d", run.Status.Discovery.EvalCount)
 			}
-			if run.Status.Discovery.EligibleTaskCount != 3 {
-				t.Fatalf("Expected 3 eligible tasks, got %d", run.Status.Discovery.EligibleTaskCount)
+			if run.Status.Discovery.EligibleEvalCount != 3 {
+				t.Fatalf("Expected 3 eligible tasks, got %d", run.Status.Discovery.EligibleEvalCount)
 			}
-			if len(run.Status.Discovery.TaskIDs) != 5 {
-				t.Fatalf("Expected 5 taskIDs in status.discovery, got %d", len(run.Status.Discovery.TaskIDs))
+			if len(run.Status.Discovery.EvalIDs) != 5 {
+				t.Fatalf("Expected 5 taskIDs in status.discovery, got %d", len(run.Status.Discovery.EvalIDs))
 			}
 			if run.Status.Discovery.ManifestPath == "" || run.Status.Discovery.ManifestHash == "" {
 				t.Fatalf("Expected ManifestPath and ManifestHash populated, got: %+v", run.Status.Discovery)
@@ -103,7 +103,7 @@ spec:
 				"triage/sandbox_eval":      false,
 				"triage/sandbox_root_eval": false,
 			}
-			for _, id := range run.Status.Discovery.TaskIDs {
+			for _, id := range run.Status.Discovery.EvalIDs {
 				if _, ok := expectedTasks[id]; !ok {
 					t.Errorf("Unexpected task id: %s", id)
 				} else {
@@ -395,7 +395,7 @@ spec:
     url: http://git-server.eval-runner-sandbox.svc/support-agent.git
     commit: %s
   model: mockllm/model
-  tasks:
+  evals:
   - triage/sandbox_eval
   - triage/sandbox_root_eval
 `, runName, supportAgentCommit)
@@ -408,16 +408,16 @@ spec:
 			if run.Status.Discovery == nil {
 				t.Fatalf("Expected status.discovery to be populated")
 			}
-			if run.Status.Discovery.TaskCount != 5 {
-				t.Fatalf("Expected 5 tasks in discovery, got %d", run.Status.Discovery.TaskCount)
+			if run.Status.Discovery.EvalCount != 5 {
+				t.Fatalf("Expected 5 tasks in discovery, got %d", run.Status.Discovery.EvalCount)
 			}
 
-			if len(run.Status.Tasks) != 2 {
-				t.Fatalf("Expected 2 tasks in status.tasks, got %d: %+v", len(run.Status.Tasks), run.Status.Tasks)
+			if len(run.Status.Evals) != 2 {
+				t.Fatalf("Expected 2 tasks in status.tasks, got %d: %+v", len(run.Status.Evals), run.Status.Evals)
 			}
 
-			tasksByID := make(map[string]v1alpha1.TaskStatus)
-			for _, task := range run.Status.Tasks {
+			tasksByID := make(map[string]v1alpha1.EvalStatus)
+			for _, task := range run.Status.Evals {
 				tasksByID[task.ID] = task
 			}
 			for _, expectedTaskID := range []string{"triage/sandbox_eval", "triage/sandbox_root_eval"} {
@@ -425,7 +425,7 @@ spec:
 				if !ok {
 					t.Fatalf("Expected task %s in status.tasks", expectedTaskID)
 				}
-				if task.Phase != v1alpha1.TaskPhaseCompleted {
+				if task.Phase != v1alpha1.EvalPhaseCompleted {
 					t.Errorf("Expected task %s Completed, got %s (msg: %s)", expectedTaskID, task.Phase, task.Message)
 				}
 				if task.Samples != 1 {
@@ -477,14 +477,14 @@ spec:
     url: http://git-server.eval-runner-sandbox.svc/terminal-bench.git
     commit: %s
   model: mockllm/model
-  tasks:
+  evals:
   - terminal-bench/regex-log/oracle
 `, runName, terminalBenchCommit)
 
 			harness.KubectlApplyContent(manifest)
 
 			// Assert that the regex-log sandbox pod's task container has limits cpu: 1, memory: 2G
-			sandboxName := discovery.TaskSandboxNameForRun(runName, "terminal-bench/regex-log/oracle")
+			sandboxName := discovery.EvalSandboxNameForRun(runName, "terminal-bench/regex-log/oracle")
 			var observedCPULimit, observedMemoryLimit string
 			var observedPod *corev1.Pod
 			podObservedDeadline := time.Now().Add(180 * time.Second)
@@ -496,7 +496,7 @@ spec:
 						podCopy := pod
 						observedPod = &podCopy
 						for _, container := range pod.Spec.Containers {
-							if container.Name == discovery.TaskContainerName {
+							if container.Name == discovery.EvalContainerName {
 								observedCPULimit = container.Resources.Limits.Cpu().String()
 								observedMemoryLimit = container.Resources.Limits.Memory().String()
 								break
@@ -524,19 +524,19 @@ spec:
 			if run.Status.Discovery == nil {
 				t.Fatalf("Expected status.discovery to be populated")
 			}
-			if run.Status.Discovery.TaskCount != 180 {
-				t.Fatalf("Expected 180 tasks in discovery, got %d", run.Status.Discovery.TaskCount)
+			if run.Status.Discovery.EvalCount != 180 {
+				t.Fatalf("Expected 180 tasks in discovery, got %d", run.Status.Discovery.EvalCount)
 			}
 
-			if len(run.Status.Tasks) != 1 {
-				t.Fatalf("Expected 1 task in status.tasks, got %d: %+v", len(run.Status.Tasks), run.Status.Tasks)
+			if len(run.Status.Evals) != 1 {
+				t.Fatalf("Expected 1 task in status.tasks, got %d: %+v", len(run.Status.Evals), run.Status.Evals)
 			}
 
-			task := run.Status.Tasks[0]
+			task := run.Status.Evals[0]
 			if task.ID != "terminal-bench/regex-log/oracle" {
 				t.Errorf("Expected task ID terminal-bench/regex-log/oracle, got %s", task.ID)
 			}
-			if task.Phase != v1alpha1.TaskPhaseCompleted {
+			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("Expected task %s Completed, got %s (msg: %s)", task.ID, task.Phase, task.Message)
 			}
 			if task.Samples != 1 {
@@ -583,7 +583,7 @@ spec:
     url: http://git-server.eval-runner-sandbox.svc/terminal-bench.git
     commit: %s
   model: mockllm/model
-  tasks:
+  evals:
   - terminal-bench/regex-log-agent
   - terminal-bench/regex-log-noop
 `, runName, terminalBenchCommit)
@@ -591,12 +591,12 @@ spec:
 			harness.KubectlApplyContent(manifest)
 
 			run := harness.WaitForRunPhase("eval-runner", runName, string(v1alpha1.RunPhaseCompleted), 600*time.Second)
-			if len(run.Status.Tasks) != 2 {
-				t.Fatalf("Expected 2 tasks in status.tasks, got %d", len(run.Status.Tasks))
+			if len(run.Status.Evals) != 2 {
+				t.Fatalf("Expected 2 tasks in status.tasks, got %d", len(run.Status.Evals))
 			}
 
-			taskByID := make(map[string]v1alpha1.TaskStatus)
-			for _, task := range run.Status.Tasks {
+			taskByID := make(map[string]v1alpha1.EvalStatus)
+			for _, task := range run.Status.Evals {
 				taskByID[task.ID] = task
 			}
 
@@ -604,7 +604,7 @@ spec:
 			if !ok {
 				t.Fatalf("task terminal-bench/regex-log-agent not found in status.tasks")
 			}
-			if solveTask.Phase != v1alpha1.TaskPhaseCompleted {
+			if solveTask.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("Expected solve task Completed, got %s (msg: %s)", solveTask.Phase, solveTask.Message)
 			}
 			if solveTask.Samples != 1 {
@@ -644,7 +644,7 @@ spec:
 			if !ok {
 				t.Fatalf("task terminal-bench/regex-log-noop not found in status.tasks")
 			}
-			if noopTask.Phase != v1alpha1.TaskPhaseCompleted {
+			if noopTask.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("Expected noop task Completed, got %s", noopTask.Phase)
 			}
 			if noopTask.Message != "" {
@@ -658,7 +658,7 @@ spec:
 			}
 
 			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
-			loadAgentRecord := func(task v1alpha1.TaskStatus) agent.Result {
+			loadAgentRecord := func(task v1alpha1.EvalStatus) agent.Result {
 				if task.LogPath == "" {
 					t.Fatalf("task %s has empty logPath", task.ID)
 				}

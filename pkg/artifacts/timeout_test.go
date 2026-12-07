@@ -247,7 +247,7 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "abcdef12",
-		TaskID:  "task-abc",
+		EvalID:  "task-abc",
 	}
 
 	t.Run("StoreManifestWithTimeout names operation and target", func(t *testing.T) {
@@ -334,7 +334,7 @@ func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "abcdef12",
-		TaskID:  "task-abc",
+		EvalID:  "task-abc",
 	}
 
 	t.Run("StoreManifestWithTimeout returns sink error", func(t *testing.T) {

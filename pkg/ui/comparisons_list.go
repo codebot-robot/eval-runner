@@ -165,8 +165,8 @@ func evaluatedTaskCount(comp *v1alpha1.Comparison) int {
 		return 0
 	}
 	n := 0
-	for _, t := range comp.Status.Tasks {
-		if t.Label != v1alpha1.ComparisonTaskLabelSkipped {
+	for _, t := range comp.Status.Evals {
+		if t.Label != v1alpha1.ComparisonEvalLabelSkipped {
 			n++
 		}
 	}
@@ -175,13 +175,13 @@ func evaluatedTaskCount(comp *v1alpha1.Comparison) int {
 
 // RegressedTasks returns the tasks of comp labeled regressed, ordered by delta from most
 // negative to least negative. Tasks without a delta sort last, and ties sort by task ID.
-func RegressedTasks(comp *v1alpha1.Comparison) []v1alpha1.ComparisonTaskStatus {
+func RegressedTasks(comp *v1alpha1.Comparison) []v1alpha1.ComparisonEvalStatus {
 	if comp == nil {
 		return nil
 	}
-	var regressed []v1alpha1.ComparisonTaskStatus
-	for _, t := range comp.Status.Tasks {
-		if t.Label == v1alpha1.ComparisonTaskLabelRegressed {
+	var regressed []v1alpha1.ComparisonEvalStatus
+	for _, t := range comp.Status.Evals {
+		if t.Label == v1alpha1.ComparisonEvalLabelRegressed {
 			regressed = append(regressed, t)
 		}
 	}
@@ -317,8 +317,8 @@ func runsFor(comp *v1alpha1.Comparison, runs map[string]*v1alpha1.Run) (baseRun,
 // the Runs named in comp.Spec and may be nil when they are not found.
 func NewComparisonListItem(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) ComparisonListItem {
 	tasks := "—"
-	if comp.Status.Summary != nil && comp.Status.Summary.Tasks != "" {
-		tasks = comp.Status.Summary.Tasks
+	if comp.Status.Summary != nil && comp.Status.Summary.Evals != "" {
+		tasks = comp.Status.Summary.Evals
 	}
 	reason, reasonFull := ComparisonReason(comp)
 	return ComparisonListItem{

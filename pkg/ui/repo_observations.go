@@ -54,7 +54,7 @@ type EvalScore struct {
 	DeltaStr    string
 	DeltaClass  string
 	Delta       *stats.DeltaEstimate
-	NewestTasks []stats.TaskCounts
+	NewestTasks []stats.EvalCounts
 	NewestTime  time.Time
 	NewestRun   *v1alpha1.Run
 	CommitSHA   string
@@ -79,7 +79,7 @@ type SuiteScore struct {
 	CommitShort string
 	NewestTime  time.Time
 	NewestRun   *v1alpha1.Run
-	NewestTasks []stats.TaskCounts
+	NewestTasks []stats.EvalCounts
 	Commits     []CommitEntry
 	Evals       []EvalScore
 }
@@ -155,12 +155,12 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, branch, cohort stri
 		if commit == "" {
 			continue
 		}
-		for idx := range run.Status.Tasks {
-			t := &run.Status.Tasks[idx]
+		for idx := range run.Status.Evals {
+			t := &run.Status.Evals[idx]
 			if t.ID == "" {
 				continue
 			}
-			if tc, ok := pooling.ExtractTaskCounts(*t); ok {
+			if tc, ok := pooling.ExtractEvalCounts(*t); ok {
 				samples := tc.Samples
 				succ := tc.Successes
 				est := stats.PooledWilsonFromTotals(succ, samples, 0.95)
@@ -259,11 +259,11 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			newestCommit := evalCommits[len(evalCommits)-1]
 			newestObs := obs.ByCommit[eID][newestCommit.SHA]
 
-			var newestTasks []stats.TaskCounts
+			var newestTasks []stats.EvalCounts
 			var latestRun *v1alpha1.Run
 			var newestTime time.Time
 			for _, o := range newestObs {
-				newestTasks = append(newestTasks, stats.TaskCounts{
+				newestTasks = append(newestTasks, stats.EvalCounts{
 					Successes: o.Successes,
 					Samples:   o.Samples,
 				})
@@ -290,9 +290,9 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			if len(evalCommits) > 1 {
 				prevCommit := evalCommits[len(evalCommits)-2]
 				prevObs := obs.ByCommit[eID][prevCommit.SHA]
-				var prevTasks []stats.TaskCounts
+				var prevTasks []stats.EvalCounts
 				for _, o := range prevObs {
-					prevTasks = append(prevTasks, stats.TaskCounts{
+					prevTasks = append(prevTasks, stats.EvalCounts{
 						Successes: o.Successes,
 						Samples:   o.Samples,
 					})
@@ -343,7 +343,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 
 		// Suite score at main = mean of its evals' scores with interval from pooled samples
 		var sumEvalScores float64
-		var suiteTasks []stats.TaskCounts
+		var suiteTasks []stats.EvalCounts
 		var newestSuiteTime time.Time
 		var newestSuiteRun *v1alpha1.Run
 		for _, es := range evalScoresInSuite {
@@ -389,14 +389,14 @@ func suiteScores(obs *RepoObservations) RepoScores {
 		if len(suiteCommits) > 1 {
 			prevCommit := suiteCommits[len(suiteCommits)-2]
 			var prevEvalScores []float64
-			var prevSuiteTasks []stats.TaskCounts
+			var prevSuiteTasks []stats.EvalCounts
 			for _, eID := range evalIDsInSuite {
 				eObs := obs.ByCommit[eID][prevCommit.SHA]
 				if len(eObs) > 0 {
-					var eTasks []stats.TaskCounts
+					var eTasks []stats.EvalCounts
 					for _, o := range eObs {
-						eTasks = append(eTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
-						prevSuiteTasks = append(prevSuiteTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+						eTasks = append(eTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
+						prevSuiteTasks = append(prevSuiteTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 					}
 					eEst := stats.PooledWilson(eTasks, 0.95)
 					prevEvalScores = append(prevEvalScores, eEst.Point)
@@ -455,7 +455,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 
 	// Overall headline score across all suites
 	var overallPoint float64
-	var allTasks []stats.TaskCounts
+	var allTasks []stats.EvalCounts
 	for _, sName := range sortedSuiteNames {
 		sr := suitesResult[sName]
 		overallPoint += sr.Point
@@ -524,9 +524,9 @@ func (obs *RepoObservations) EvalSparklineItems(evalID string, sparklineCommits 
 			CommitTime:     sc.CommitTime,
 		}
 		if len(obsList) > 0 {
-			var cTasks []stats.TaskCounts
+			var cTasks []stats.EvalCounts
 			for _, o := range obsList {
-				cTasks = append(cTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+				cTasks = append(cTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 			}
 			cEst := stats.PooledWilson(cTasks, 0.95)
 			p := cEst.Point
@@ -557,16 +557,16 @@ func (obs *RepoObservations) SuiteSparklineItems(suiteName string, sparklineComm
 			CommitTime:     sc.CommitTime,
 		}
 		var cEvalsScores []float64
-		var cSuiteTasks []stats.TaskCounts
+		var cSuiteTasks []stats.EvalCounts
 		obsInSuite := 0
 		for _, eID := range evalIDs {
 			obsList := obs.ByCommit[eID][sc.SHA]
 			if len(obsList) > 0 {
 				obsInSuite += len(obsList)
-				var eTasks []stats.TaskCounts
+				var eTasks []stats.EvalCounts
 				for _, o := range obsList {
-					eTasks = append(eTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
-					cSuiteTasks = append(cSuiteTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+					eTasks = append(eTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
+					cSuiteTasks = append(cSuiteTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 				}
 				eEst := stats.PooledWilson(eTasks, 0.95)
 				cEvalsScores = append(cEvalsScores, eEst.Point)
@@ -604,10 +604,10 @@ func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntr
 			CommitSHAShort: ShortCommit(sc.SHA),
 			CommitTime:     sc.CommitTime,
 		}
-		var cTasks []stats.TaskCounts
+		var cTasks []stats.EvalCounts
 		for _, obsList := range obs.ByCommit {
 			for _, o := range obsList[sc.SHA] {
-				cTasks = append(cTasks, stats.TaskCounts{
+				cTasks = append(cTasks, stats.EvalCounts{
 					Successes: o.Successes,
 					Samples:   o.Samples,
 				})

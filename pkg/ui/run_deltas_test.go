@@ -36,14 +36,14 @@ func deltaRun(name string, runCost *float64, tasks ...deltaTask) *v1alpha1.Run {
 		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, CostUSD: runCost},
 	}
 	for _, dt := range tasks {
-		task := v1alpha1.TaskStatus{ID: dt.id, Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: floatPtr(dt.rate)}
+		task := v1alpha1.EvalStatus{ID: dt.id, Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: floatPtr(dt.rate)}
 		if dt.tokens >= 0 {
-			task.Tokens = &v1alpha1.TaskTokens{Total: dt.tokens}
+			task.Tokens = &v1alpha1.EvalTokens{Total: dt.tokens}
 		}
 		if dt.cost >= 0 {
 			task.CostUSD = floatPtr(dt.cost)
 		}
-		run.Status.Tasks = append(run.Status.Tasks, task)
+		run.Status.Evals = append(run.Status.Evals, task)
 	}
 	return run
 }
@@ -149,7 +149,7 @@ func TestComputeRunDeltas(t *testing.T) {
 		}
 
 		// The Comparison's task list narrows the set further: only b is in both Runs.
-		comp := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{Tasks: []v1alpha1.ComparisonTaskStatus{{ID: "a"}, {ID: "b"}}}}
+		comp := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{Evals: []v1alpha1.ComparisonEvalStatus{{ID: "a"}, {ID: "b"}}}}
 		d = ComputeRunDeltas(comp, base, cand)
 		assertDelta(t, "quality (comparison tasks)", d.Quality, "+20.0 pp", deltaClassGood)
 		if !strings.Contains(d.Quality.Title, "over 1 shared task ") {
@@ -167,7 +167,7 @@ func TestComputeRunDeltas(t *testing.T) {
 	})
 
 	t.Run("deleted runs fall back to comparison rates for quality", func(t *testing.T) {
-		comp := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{Tasks: []v1alpha1.ComparisonTaskStatus{
+		comp := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{Evals: []v1alpha1.ComparisonEvalStatus{
 			{ID: "a", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.2)},
 			{ID: "b", BaseRate: floatPtr(0.4), CandidateRate: floatPtr(0.6)},
 			{ID: "c"}, // still running
@@ -190,8 +190,8 @@ func TestComputeRunDeltas(t *testing.T) {
 	})
 
 	t.Run("mean score is used when success rate is unset", func(t *testing.T) {
-		base := &v1alpha1.Run{Status: v1alpha1.RunStatus{Tasks: []v1alpha1.TaskStatus{{ID: "a", MeanScore: floatPtr(0.25)}}}}
-		cand := &v1alpha1.Run{Status: v1alpha1.RunStatus{Tasks: []v1alpha1.TaskStatus{{ID: "a", MeanScore: floatPtr(0.75)}}}}
+		base := &v1alpha1.Run{Status: v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "a", MeanScore: floatPtr(0.25)}}}}
+		cand := &v1alpha1.Run{Status: v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "a", MeanScore: floatPtr(0.75)}}}}
 		assertDelta(t, "quality", ComputeRunDeltas(nil, base, cand).Quality, "+50.0 pp", deltaClassGood)
 	})
 }

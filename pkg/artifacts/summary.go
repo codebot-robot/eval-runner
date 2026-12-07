@@ -21,9 +21,9 @@ import (
 	"strings"
 )
 
-// TaskSummaryURI resolves the summary.json URI or path for a given artifact or log URI.
+// EvalSummaryURI resolves the summary.json URI or path for a given artifact or log URI.
 // If uri is already a summary.json URI or path, it is returned trimmed.
-func TaskSummaryURI(uri string) string {
+func EvalSummaryURI(uri string) string {
 	cleanURI := strings.TrimSpace(uri)
 	if strings.HasSuffix(cleanURI, "/summary.json") || cleanURI == "summary.json" {
 		return cleanURI
@@ -35,9 +35,9 @@ func TaskSummaryURI(uri string) string {
 	return cleanURI[:idx+1] + "summary.json"
 }
 
-// ReadTaskSummary loads and parses summary.json for a task from the specified ArtifactSink.
+// ReadEvalSummary loads and parses summary.json for a task from the specified ArtifactSink.
 // uri may be the direct summary.json URI or an Inspect log file URI.
-func ReadTaskSummary(ctx context.Context, sink ArtifactSink, uri string) (*TaskSummary, error) {
+func ReadEvalSummary(ctx context.Context, sink ArtifactSink, uri string) (*EvalSummary, error) {
 	if sink == nil {
 		return nil, fmt.Errorf("artifact sink cannot be nil")
 	}
@@ -46,18 +46,18 @@ func ReadTaskSummary(ctx context.Context, sink ArtifactSink, uri string) (*TaskS
 		return nil, fmt.Errorf("summary uri cannot be empty")
 	}
 
-	summaryURI := TaskSummaryURI(cleanURI)
+	summaryURI := EvalSummaryURI(cleanURI)
 	data, err := sink.Load(ctx, summaryURI)
 	if err != nil {
 		return nil, err
 	}
 
-	var summary TaskSummary
+	var summary EvalSummary
 	if err := json.Unmarshal(data, &summary); err != nil {
 		return nil, fmt.Errorf("failed to parse summary.json from %s: %w", summaryURI, err)
 	}
 
-	if err := ValidateTaskSummary(summary); err != nil {
+	if err := ValidateEvalSummary(summary); err != nil {
 		return nil, fmt.Errorf("invalid summary.json at %s: %w", summaryURI, err)
 	}
 

@@ -118,7 +118,7 @@ func TestMeanStudentT(t *testing.T) {
 func TestPooledWilson(t *testing.T) {
 	// Acceptance criterion:
 	// Pooled Wilson sums successes and samples across tasks and calculates Wilson score interval.
-	tasks := []TaskCounts{
+	tasks := []EvalCounts{
 		{Successes: 8, Samples: 10},
 		{Successes: 7, Samples: 10},
 	}
@@ -148,7 +148,7 @@ func TestPooledWilson(t *testing.T) {
 	}
 
 	// Zero samples
-	estZero := PooledWilson([]TaskCounts{}, 0.95)
+	estZero := PooledWilson([]EvalCounts{}, 0.95)
 	if estZero.Point != 0.0 || estZero.N != 0 || estZero.CI.Lower != 0.0 || estZero.CI.Upper != 1.0 {
 		t.Errorf("PooledWilson zero samples = %+v, want [0, 1] point 0", estZero)
 	}
@@ -157,12 +157,12 @@ func TestPooledWilson(t *testing.T) {
 	}
 
 	// Extreme 0/20 and 20/20
-	estNone := PooledWilson([]TaskCounts{{Successes: 0, Samples: 10}, {Successes: 0, Samples: 10}}, 0.95)
+	estNone := PooledWilson([]EvalCounts{{Successes: 0, Samples: 10}, {Successes: 0, Samples: 10}}, 0.95)
 	if estNone.Point != 0.0 || estNone.CI.Lower != 0.0 || estNone.CI.Upper <= 0.0 {
 		t.Errorf("PooledWilson 0/20 = %+v", estNone)
 	}
 
-	estAll := PooledWilson([]TaskCounts{{Successes: 10, Samples: 10}, {Successes: 10, Samples: 10}}, 0.95)
+	estAll := PooledWilson([]EvalCounts{{Successes: 10, Samples: 10}, {Successes: 10, Samples: 10}}, 0.95)
 	if estAll.Point != 1.0 || estAll.CI.Upper != 1.0 || estAll.CI.Lower >= 1.0 {
 		t.Errorf("PooledWilson 20/20 = %+v", estAll)
 	}

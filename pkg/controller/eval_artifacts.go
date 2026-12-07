@@ -124,7 +124,7 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 	run *v1alpha1.Run,
 	taskID string,
 	sandboxClient sandboxclient.Client,
-) []v1alpha1.TaskArtifact {
+) []v1alpha1.EvalArtifact {
 	if sandboxClient == nil || ctx.Err() != nil || r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		return nil
 	}
@@ -166,11 +166,11 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 	metadata := artifacts.RunMetadata{
 		RunName:      run.Name,
 		RunNamespace: run.Namespace,
-		TaskID:       taskID,
+		EvalID:       taskID,
 		Commit:       run.Spec.Repo.Commit,
 	}
 
-	var capturedArtifacts []v1alpha1.TaskArtifact
+	var capturedArtifacts []v1alpha1.EvalArtifact
 	for _, fileName := range fileNames {
 		if ctx.Err() != nil || r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			break
@@ -190,7 +190,7 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 
 		storedFilename := taskArtifactStoragePrefix + fileName
 		sinkContext, sinkCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
-		storedPath, storeError := artifacts.StoreTaskFileWithTimeout(sinkContext, sink, metadata, storedFilename, data)
+		storedPath, storeError := artifacts.StoreEvalFileWithTimeout(sinkContext, sink, metadata, storedFilename, data)
 		sinkCancel()
 		if storeError != nil {
 			logger.Error(storeError, "Failed to store extra task log", "file", fileName, "storedFilename", storedFilename)
@@ -200,7 +200,7 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 			continue
 		}
 
-		capturedArtifacts = append(capturedArtifacts, v1alpha1.TaskArtifact{
+		capturedArtifacts = append(capturedArtifacts, v1alpha1.EvalArtifact{
 			Name:      fileName,
 			Path:      storedPath,
 			SizeBytes: int64(len(data)),
@@ -219,7 +219,7 @@ func (r *RunReconciler) captureTaskExtraArtifactsFromSandbox(
 	taskID string,
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
-) []v1alpha1.TaskArtifact {
+) []v1alpha1.EvalArtifact {
 	if sandbox == nil || pod == nil || ctx.Err() != nil || r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		return nil
 	}

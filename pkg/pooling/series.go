@@ -127,8 +127,8 @@ func FormatTitle(est *stats.Estimate, lastMove *stats.DeltaEstimate) string {
 	return title
 }
 
-// EstimateFromTaskStatus converts a TaskStatus into a stats.Estimate.
-func EstimateFromTaskStatus(t *v1alpha1.TaskStatus) stats.Estimate {
+// EstimateFromEvalStatus converts a EvalStatus into a stats.Estimate.
+func EstimateFromEvalStatus(t *v1alpha1.EvalStatus) stats.Estimate {
 	if t == nil || t.SuccessRate == nil {
 		return stats.Estimate{}
 	}
@@ -197,12 +197,12 @@ func ComputeSeriesLastMove(runs []*v1alpha1.Run) (*stats.DeltaEstimate, string, 
 	taskSet := make(map[string]bool)
 	for _, cg := range groups {
 		for _, r := range cg.runs {
-			for _, t := range r.Status.Tasks {
+			for _, t := range r.Status.Evals {
 				if t.ID != "" {
 					taskSet[t.ID] = true
 				}
 			}
-			for _, tid := range r.Spec.Tasks {
+			for _, tid := range r.Spec.Evals {
 				if tid != "" {
 					taskSet[tid] = true
 				}

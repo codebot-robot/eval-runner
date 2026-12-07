@@ -33,35 +33,35 @@ const (
 	// RunPhaseDiscovered means discovery completed successfully and the manifest is populated.
 	RunPhaseDiscovered RunPhase = "Discovered"
 
-	// RunPhaseRunning means sample tasks are actively executing in sandboxes.
+	// RunPhaseRunning means sample evals are actively executing in sandboxes.
 	RunPhaseRunning RunPhase = "Running"
 
-	// RunPhaseCompleted means all sample tasks have finished executing.
+	// RunPhaseCompleted means all sample evals have finished executing.
 	RunPhaseCompleted RunPhase = "Completed"
 
 	// RunPhaseFailed means discovery or execution encountered an error.
 	RunPhaseFailed RunPhase = "Failed"
 )
 
-// TaskPhase defines the lifecycle phase of an individual eval task.
+// EvalPhase defines the lifecycle phase of an individual eval.
 // +kubebuilder:validation:Enum=Pending;Running;Completed;Failed;Skipped
-type TaskPhase string
+type EvalPhase string
 
 const (
-	// TaskPhasePending means the task is waiting to run in a sandbox.
-	TaskPhasePending TaskPhase = "Pending"
+	// EvalPhasePending means the eval is waiting to run in a sandbox.
+	EvalPhasePending EvalPhase = "Pending"
 
-	// TaskPhaseRunning means the task is currently executing in a sandbox.
-	TaskPhaseRunning TaskPhase = "Running"
+	// EvalPhaseRunning means the eval is currently executing in a sandbox.
+	EvalPhaseRunning EvalPhase = "Running"
 
-	// TaskPhaseCompleted means the task completed execution and scores were recorded.
-	TaskPhaseCompleted TaskPhase = "Completed"
+	// EvalPhaseCompleted means the eval completed execution and scores were recorded.
+	EvalPhaseCompleted EvalPhase = "Completed"
 
-	// TaskPhaseFailed means the task encountered an error or failed to run.
-	TaskPhaseFailed TaskPhase = "Failed"
+	// EvalPhaseFailed means the eval encountered an error or failed to run.
+	EvalPhaseFailed EvalPhase = "Failed"
 
-	// TaskPhaseSkipped means the task was skipped and not executed.
-	TaskPhaseSkipped TaskPhase = "Skipped"
+	// EvalPhaseSkipped means the eval was skipped and not executed.
+	EvalPhaseSkipped EvalPhase = "Skipped"
 )
 
 // PrebuildPhase defines the lifecycle phase of a manifest prebuild.
@@ -75,10 +75,10 @@ const (
 	// PrebuildPhaseRunning means the prebuild is currently executing in a sandbox.
 	PrebuildPhaseRunning PrebuildPhase = "Running"
 
-	// PrebuildPhaseCompleted means the prebuild completed (or hit cache) and dependent tasks may start.
+	// PrebuildPhaseCompleted means the prebuild completed (or hit cache) and dependent evals may start.
 	PrebuildPhaseCompleted PrebuildPhase = "Completed"
 
-	// PrebuildPhaseFailed means the prebuild encountered an error and dependent tasks will be failed.
+	// PrebuildPhaseFailed means the prebuild encountered an error and dependent evals will be failed.
 	PrebuildPhaseFailed PrebuildPhase = "Failed"
 )
 
@@ -115,35 +115,35 @@ type PrebuildStatus struct {
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 }
 
-// TaskSetSandboxState defines the lifecycle state of a warm sandbox in a taskSet pool.
+// EvalSetSandboxState defines the lifecycle state of a warm sandbox in an evalSet pool.
 // +kubebuilder:validation:Enum=Booting;SettingUp;Idle;Busy;Resetting;Unhealthy;Deleting
-type TaskSetSandboxState string
+type EvalSetSandboxState string
 
 const (
-	// TaskSetSandboxStateBooting means the warm sandbox has been created and is waiting for its pod to become ready.
-	TaskSetSandboxStateBooting TaskSetSandboxState = "Booting"
+	// EvalSetSandboxStateBooting means the warm sandbox has been created and is waiting for its pod to become ready.
+	EvalSetSandboxStateBooting EvalSetSandboxState = "Booting"
 
-	// TaskSetSandboxStateSettingUp means the taskSet setupCommand is running inside the warm sandbox.
-	TaskSetSandboxStateSettingUp TaskSetSandboxState = "SettingUp"
+	// EvalSetSandboxStateSettingUp means the evalSet setupCommand is running inside the warm sandbox.
+	EvalSetSandboxStateSettingUp EvalSetSandboxState = "SettingUp"
 
-	// TaskSetSandboxStateIdle means the warm sandbox is ready to accept the next pending task in the taskSet.
-	TaskSetSandboxStateIdle TaskSetSandboxState = "Idle"
+	// EvalSetSandboxStateIdle means the warm sandbox is ready to accept the next pending eval in the evalSet.
+	EvalSetSandboxStateIdle EvalSetSandboxState = "Idle"
 
-	// TaskSetSandboxStateBusy means the warm sandbox is actively executing a task.
-	TaskSetSandboxStateBusy TaskSetSandboxState = "Busy"
+	// EvalSetSandboxStateBusy means the warm sandbox is actively executing an eval.
+	EvalSetSandboxStateBusy EvalSetSandboxState = "Busy"
 
-	// TaskSetSandboxStateResetting means the taskSet resetCommand is running between tasks in the warm sandbox.
-	TaskSetSandboxStateResetting TaskSetSandboxState = "Resetting"
+	// EvalSetSandboxStateResetting means the evalSet resetCommand is running between evals in the warm sandbox.
+	EvalSetSandboxStateResetting EvalSetSandboxState = "Resetting"
 
-	// TaskSetSandboxStateUnhealthy means the warm sandbox encountered a fatal error and is awaiting teardown.
-	TaskSetSandboxStateUnhealthy TaskSetSandboxState = "Unhealthy"
+	// EvalSetSandboxStateUnhealthy means the warm sandbox encountered a fatal error and is awaiting teardown.
+	EvalSetSandboxStateUnhealthy EvalSetSandboxState = "Unhealthy"
 
-	// TaskSetSandboxStateDeleting means the warm sandbox is being torn down.
-	TaskSetSandboxStateDeleting TaskSetSandboxState = "Deleting"
+	// EvalSetSandboxStateDeleting means the warm sandbox is being torn down.
+	EvalSetSandboxStateDeleting EvalSetSandboxState = "Deleting"
 )
 
-// TaskSetSandboxStatus records the persisted state of a single warm sandbox in a taskSet pool.
-type TaskSetSandboxStatus struct {
+// EvalSetSandboxStatus records the persisted state of a single warm sandbox in an evalSet pool.
+type EvalSetSandboxStatus struct {
 	// SandboxID is the per-pool identifier for this warm sandbox (e.g. "1", "2").
 	// +kubebuilder:validation:Required
 	SandboxID string `json:"sandboxID"`
@@ -154,21 +154,21 @@ type TaskSetSandboxStatus struct {
 
 	// State is the current lifecycle state of this warm sandbox.
 	// +kubebuilder:validation:Required
-	State TaskSetSandboxState `json:"state"`
+	State EvalSetSandboxState `json:"state"`
 
 	// CreatedAt is the timestamp when this warm sandbox was created.
 	// +optional
 	CreatedAt *metav1.Time `json:"createdAt,omitempty"`
 
-	// CurrentTaskID is the ID of the task currently executing in this sandbox when State is Busy.
+	// CurrentEvalID is the ID of the eval currently executing in this sandbox when State is Busy.
 	// +optional
-	CurrentTaskID string `json:"currentTaskID,omitempty"`
+	CurrentEvalID string `json:"currentEvalID,omitempty"`
 
-	// ExecutionID is the identifier of the in-flight async command (setup, task, or reset) running in this sandbox.
+	// ExecutionID is the identifier of the in-flight async command (setup, eval, or reset) running in this sandbox.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
 
-	// StepStartedAt is the timestamp when the current setup, task, or reset step began.
+	// StepStartedAt is the timestamp when the current setup, eval, or reset step began.
 	// +optional
 	StepStartedAt *metav1.Time `json:"stepStartedAt,omitempty"`
 
@@ -200,9 +200,9 @@ type TaskSetSandboxStatus struct {
 	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
 }
 
-// TaskSetStepTiming summarizes cumulative durations and outcome counts for a
+// EvalSetStepTiming summarizes cumulative durations and outcome counts for a
 // warm sandbox lifecycle step (boot+setup, reset, or teardown) over a Run.
-type TaskSetStepTiming struct {
+type EvalSetStepTiming struct {
 	// CompletedCount is the number of succeeded executions of this lifecycle step.
 	// +optional
 	CompletedCount int32 `json:"completedCount,omitempty"`
@@ -224,24 +224,24 @@ type TaskSetStepTiming struct {
 	MaxDurationMilliseconds int64 `json:"maxDurationMilliseconds,omitempty"`
 }
 
-// TaskSetTimingSummary persists compact warm sandbox lifecycle timing telemetry
-// for a TaskSet pool over the lifetime of a Run.
-type TaskSetTimingSummary struct {
+// EvalSetTimingSummary persists compact warm sandbox lifecycle timing telemetry
+// for an EvalSet pool over the lifetime of a Run.
+type EvalSetTimingSummary struct {
 	// Setup summarizes warm sandbox boot + setupCommand durations and counts (including failures).
 	// +optional
-	Setup *TaskSetStepTiming `json:"setup,omitempty"`
+	Setup *EvalSetStepTiming `json:"setup,omitempty"`
 
-	// Reset summarizes per-task resetCommand durations and counts (including failures).
+	// Reset summarizes per-eval resetCommand durations and counts (including failures).
 	// +optional
-	Reset *TaskSetStepTiming `json:"reset,omitempty"`
+	Reset *EvalSetStepTiming `json:"reset,omitempty"`
 
 	// Teardown summarizes warm sandbox teardown durations and counts.
 	// +optional
-	Teardown *TaskSetStepTiming `json:"teardown,omitempty"`
+	Teardown *EvalSetStepTiming `json:"teardown,omitempty"`
 }
 
-// TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest evalSet.
-type TaskSetPoolStatus struct {
+// EvalSetPoolStatus records the persisted warm sandbox pool state for a single manifest evalSet.
+type EvalSetPoolStatus struct {
 	// Name is the evalSet name from Manifest.EvalSets.
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
@@ -250,7 +250,7 @@ type TaskSetPoolStatus struct {
 	// +optional
 	NextSandboxSequence int32 `json:"nextSandboxSequence,omitempty"`
 
-	// ConsecutiveSetupFailures is the number of consecutive warm sandbox boot/setup failures for this taskSet.
+	// ConsecutiveSetupFailures is the number of consecutive warm sandbox boot/setup failures for this evalSet.
 	// +optional
 	ConsecutiveSetupFailures int32 `json:"consecutiveSetupFailures,omitempty"`
 
@@ -261,11 +261,11 @@ type TaskSetPoolStatus struct {
 	// Timing summarizes warm sandbox boot+setup, reset, and teardown durations and counts over the lifetime of this Run.
 	// Retained after all warm sandboxes are torn down.
 	// +optional
-	Timing *TaskSetTimingSummary `json:"timing,omitempty"`
+	Timing *EvalSetTimingSummary `json:"timing,omitempty"`
 
 	// Sandboxes lists the currently tracked warm sandboxes in this pool.
 	// +optional
-	Sandboxes []TaskSetSandboxStatus `json:"sandboxes,omitempty"`
+	Sandboxes []EvalSetSandboxStatus `json:"sandboxes,omitempty"`
 }
 
 // CostSource represents the provenance of model prices used to compute costUSD.
@@ -301,21 +301,21 @@ type ConfidenceInterval struct {
 	Method string `json:"method"`
 }
 
-// TaskStatus records the execution status and scores for a single eval task.
-type TaskStatus struct {
-	// ID is the unique identifier of the task (e.g. docs/readme_comprehension).
+// EvalStatus records the execution status and scores for a single eval.
+type EvalStatus struct {
+	// ID is the unique identifier of the eval (e.g. docs/readme_comprehension).
 	// +kubebuilder:validation:Required
 	ID string `json:"id"`
 
-	// Phase is the current execution phase of this task.
+	// Phase is the current execution phase of this eval.
 	// +optional
-	Phase TaskPhase `json:"phase,omitempty"`
+	Phase EvalPhase `json:"phase,omitempty"`
 
-	// StartedAt is the time when the task transitioned to Running.
+	// StartedAt is the time when the eval transitioned to Running.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
 
-	// FinishedAt is the time when the task reached a terminal phase (Completed, Failed).
+	// FinishedAt is the time when the eval reached a terminal phase (Completed, Failed).
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 
@@ -349,11 +349,11 @@ type TaskStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
-	// ErrorSamples is the number of samples in this task that encountered an LLM or infrastructure error.
+	// ErrorSamples is the number of samples in this eval that encountered an LLM or infrastructure error.
 	// +optional
 	ErrorSamples int `json:"errorSamples,omitempty"`
 
-	// ErrorSummary is a bounded, single-line representative error message from errored samples in this task.
+	// ErrorSummary is a bounded, single-line representative error message from errored samples in this eval.
 	// +optional
 	ErrorSummary string `json:"errorSummary,omitempty"`
 
@@ -361,23 +361,23 @@ type TaskStatus struct {
 	// +optional
 	LogPath string `json:"logPath,omitempty"`
 
-	// LogHash is the sha256 checksum (in sha256:<hex> format) of the stored task artifact's content as produced.
+	// LogHash is the sha256 checksum (in sha256:<hex> format) of the stored eval artifact's content as produced.
 	// +optional
 	LogHash string `json:"logHash,omitempty"`
 
-	// SampleRange is the sample window evaluated for this task.
+	// SampleRange is the sample window evaluated for this eval.
 	// +optional
 	SampleRange *SampleRange `json:"sampleRange,omitempty"`
 
-	// Tokens is the token usage breakdown consumed for this task, when present in Inspect logs.
+	// Tokens is the token usage breakdown consumed for this eval, when present in Inspect logs.
 	// +optional
-	Tokens *TaskTokens `json:"tokens,omitempty"`
+	Tokens *EvalTokens `json:"tokens,omitempty"`
 
 	// Latency records sample latency percentiles (p50 and p95 in seconds) aggregated across evaluated samples.
 	// +optional
-	Latency *TaskLatency `json:"latency,omitempty"`
+	Latency *EvalLatency `json:"latency,omitempty"`
 
-	// CostUSD is the estimated task evaluation cost in USD from model prices.
+	// CostUSD is the estimated eval cost in USD from model prices.
 	// +optional
 	CostUSD *float64 `json:"costUSD,omitempty"`
 
@@ -389,11 +389,11 @@ type TaskStatus struct {
 	// +optional
 	PossibleSamples int `json:"possibleSamples,omitempty"`
 
-	// SamplesDone is the number of samples completed so far while the task is running.
+	// SamplesDone is the number of samples completed so far while the eval is running.
 	// +optional
 	SamplesDone int `json:"samplesDone,omitempty"`
 
-	// SamplesPlanned is the expected total number of samples to be evaluated for this task.
+	// SamplesPlanned is the expected total number of samples to be evaluated for this eval.
 	// +optional
 	SamplesPlanned int `json:"samplesPlanned,omitempty"`
 
@@ -401,26 +401,26 @@ type TaskStatus struct {
 	// +optional
 	LastProgressAt *metav1.Time `json:"lastProgressAt,omitempty"`
 
-	// Cohort is the cohort identifier of the task (defaults to "default").
+	// Cohort is the cohort identifier of the eval (defaults to "default").
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
 
-	// TaskSet is the optional name of the ManifestEvalSet this task belongs to.
-	// Omitted for standalone tasks.
+	// EvalSet is the optional name of the ManifestEvalSet this eval belongs to.
+	// Omitted for standalone evals.
 	// +optional
-	TaskSet string `json:"taskSet,omitempty"`
+	EvalSet string `json:"evalSet,omitempty"`
 
-	// TimeoutSeconds records the effective execution timeout applied to the task command in seconds.
+	// TimeoutSeconds records the effective execution timeout applied to the eval command in seconds.
 	// +optional
 	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
 
-	// Resources records the compute resource limits applied to the task sandbox container.
-	// Only set for sandbox tasks.
+	// Resources records the compute resource limits applied to the eval sandbox container.
+	// Only set for sandbox evals.
 	// +optional
-	Resources *TaskResources `json:"resources,omitempty"`
+	Resources *EvalResources `json:"resources,omitempty"`
 
-	// Restarts records the number of times the task was restarted after being interrupted.
+	// Restarts records the number of times the eval was restarted after being interrupted.
 	// +optional
 	Restarts int `json:"restarts,omitempty"`
 
@@ -429,44 +429,44 @@ type TaskStatus struct {
 	// +optional
 	FailureAttempts int `json:"failureAttempts,omitempty"`
 
-	// RestartReason records the reason why the last task restart occurred.
+	// RestartReason records the reason why the last eval restart occurred.
 	// +optional
 	RestartReason string `json:"restartReason,omitempty"`
 
-	// ExecutionID is the identifier of an in-flight asynchronous command running in the task sandbox.
+	// ExecutionID is the identifier of an in-flight asynchronous command running in the eval sandbox.
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
 
-	// SessionName is the name of the Session resource running the controller-hosted agent loop for this task.
+	// SessionName is the name of the Session resource running the controller-hosted agent loop for this eval.
 	// +optional
 	SessionName string `json:"sessionName,omitempty"`
 
-	// ServicePortalBoundPodUID records the UID of the task pod that has already
+	// ServicePortalBoundPodUID records the UID of the eval pod that has already
 	// had its service portal egress policy bound.
 	// +optional
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
 
-	// GCPProject records the leased GCP project ID currently assigned to this task while running.
+	// GCPProject records the leased GCP project ID currently assigned to this eval while running.
 	// +optional
 	GCPProject string `json:"gcpProject,omitempty"`
 
 	// GKECluster records the leased GKE cluster resource name
-	// (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this task while running.
+	// (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this eval while running.
 	// +optional
 	GKECluster string `json:"gkeCluster,omitempty"`
 
 	// GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
-	// assigned to this task while running.
+	// assigned to this eval while running.
 	// +optional
 	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
 
-	// Artifacts records extra diagnostic logs and artifacts captured from /workspace/out/logs/ for this task.
+	// Artifacts records extra diagnostic logs and artifacts captured from /workspace/out/logs/ for this eval.
 	// +optional
-	Artifacts []TaskArtifact `json:"artifacts,omitempty"`
+	Artifacts []EvalArtifact `json:"artifacts,omitempty"`
 }
 
-// TaskArtifact records an extra diagnostic log or artifact captured for a task.
-type TaskArtifact struct {
+// EvalArtifact records an extra diagnostic log or artifact captured for an eval.
+type EvalArtifact struct {
 	// Name is the safe relative filename captured from /workspace/out/logs/ (for example, litellm.log).
 	Name string `json:"name"`
 
@@ -478,15 +478,15 @@ type TaskArtifact struct {
 	SizeBytes int64 `json:"sizeBytes,omitempty"`
 }
 
-// TaskResources describes compute resource requirements and limits for a task container.
-type TaskResources struct {
+// EvalResources describes compute resource requirements and limits for an eval container.
+type EvalResources struct {
 	// Limits describes the maximum amount of compute resources allowed.
 	// +optional
 	Limits corev1.ResourceList `json:"limits,omitempty"`
 }
 
-// TaskLatency records latency percentiles (in seconds) aggregated across evaluated samples.
-type TaskLatency struct {
+// EvalLatency records latency percentiles (in seconds) aggregated across evaluated samples.
+type EvalLatency struct {
 	// P50 is the 50th percentile sample latency in seconds.
 	// +optional
 	P50 float64 `json:"p50,omitempty"`
@@ -496,8 +496,8 @@ type TaskLatency struct {
 	P95 float64 `json:"p95,omitempty"`
 }
 
-// TaskTokens records token usage breakdown for an evaluation task.
-type TaskTokens struct {
+// EvalTokens records token usage breakdown for an eval.
+type EvalTokens struct {
 	// Input is the number of input/prompt tokens consumed.
 	// +optional
 	Input int `json:"input,omitempty"`
@@ -538,7 +538,7 @@ type SampleRange struct {
 // ConditionTypeDiscovered is the condition type reporting whether discovery succeeded.
 const ConditionTypeDiscovered = "Discovered"
 
-// FinalizerDiscoverySandbox is the finalizer placed on Runs to ensure discovery and task sandboxes are deleted.
+// FinalizerDiscoverySandbox is the finalizer placed on Runs to ensure discovery and eval sandboxes are deleted.
 const FinalizerDiscoverySandbox = "evalrunner.gke-labs.dev/discovery-sandbox"
 
 // RepoSpec specifies the git repository and commit to evaluate.
@@ -565,12 +565,12 @@ type RunSpec struct {
 	// +optional
 	Model string `json:"model,omitempty"`
 
-	// Tasks is an optional allow-list of task IDs to run.
-	// If empty, all tasks with empty resources are eligible.
+	// Evals is an optional allow-list of eval IDs to run.
+	// If empty, all evals with empty resources are eligible.
 	// +optional
-	Tasks []string `json:"tasks,omitempty"`
+	Evals []string `json:"evals,omitempty"`
 
-	// Limit is an optional per-task cap on samples (passed to Inspect as --limit).
+	// Limit is an optional per-eval cap on samples (passed to Inspect as --limit).
 	// Mutually exclusive with SampleRange.
 	// +kubebuilder:validation:Minimum=1
 	// +optional
@@ -852,17 +852,17 @@ type RunDiscoveryStatus struct {
 	// +optional
 	ManifestHash string `json:"manifestHash,omitempty"`
 
-	// TaskCount is the total number of tasks in the discovered manifest.
+	// EvalCount is the total number of evals in the discovered manifest.
 	// +optional
-	TaskCount int `json:"taskCount,omitempty"`
+	EvalCount int `json:"evalCount,omitempty"`
 
-	// EligibleTaskCount is the number of tasks in the manifest eligible for evaluation.
+	// EligibleEvalCount is the number of evals in the manifest eligible for evaluation.
 	// +optional
-	EligibleTaskCount int `json:"eligibleTaskCount,omitempty"`
+	EligibleEvalCount int `json:"eligibleEvalCount,omitempty"`
 
-	// TaskIDs is a list of discovered task IDs, capped at 50 to bound status size.
+	// EvalIDs is a list of discovered eval IDs, capped at 50 to bound status size.
 	// +optional
-	TaskIDs []string `json:"taskIDs,omitempty"`
+	EvalIDs []string `json:"evalIDs,omitempty"`
 }
 
 // ScoreRange represents the minimum and maximum values of a score or rate.
@@ -874,33 +874,33 @@ type ScoreRange struct {
 	Max float64 `json:"max"`
 }
 
-// RunSummary provides aggregate statistics across tasks in a Run.
+// RunSummary provides aggregate statistics across evals in a Run.
 type RunSummary struct {
-	// Tasks is a compact string representing completed vs total tasks (e.g. "2/2").
+	// Evals is a compact string representing completed vs total evals (e.g. "2/2").
 	// +optional
-	Tasks string `json:"tasks,omitempty"`
+	Evals string `json:"evals,omitempty"`
 
-	// TasksCompleted is the number of tasks that completed successfully.
-	TasksCompleted int `json:"tasksCompleted"`
+	// EvalsCompleted is the number of evals that completed successfully.
+	EvalsCompleted int `json:"evalsCompleted"`
 
-	// TasksFailed is the number of tasks that failed.
-	TasksFailed int `json:"tasksFailed"`
+	// EvalsFailed is the number of evals that failed.
+	EvalsFailed int `json:"evalsFailed"`
 
-	// TasksTotal is the total number of tasks.
-	TasksTotal int `json:"tasksTotal"`
+	// EvalsTotal is the total number of evals.
+	EvalsTotal int `json:"evalsTotal"`
 
-	// TotalSamples is the total number of samples evaluated across all tasks.
+	// TotalSamples is the total number of samples evaluated across all evals.
 	TotalSamples int `json:"totalSamples"`
 
-	// MeanSuccessRate is the simple mean of task success rates across completed tasks.
+	// MeanSuccessRate is the simple mean of eval success rates across completed evals.
 	// +optional
 	MeanSuccessRate *float64 `json:"meanSuccessRate,omitempty"`
 
-	// SuccessRateRange is the min and max of task success rates across completed tasks.
+	// SuccessRateRange is the min and max of eval success rates across completed evals.
 	// +optional
 	SuccessRateRange *ScoreRange `json:"successRateRange,omitempty"`
 
-	// Rates is a compact string of per-task rates and confidence intervals for wide printer column display.
+	// Rates is a compact string of per-eval rates and confidence intervals for wide printer column display.
 	// +optional
 	Rates string `json:"rates,omitempty"`
 }
@@ -937,19 +937,19 @@ type RunStatus struct {
 	// +optional
 	Prebuilds []PrebuildStatus `json:"prebuilds,omitempty"`
 
-	// TaskSetPools records the warm sandbox pool state for manifest taskSets in this Run.
+	// EvalSetPools records the warm sandbox pool state for manifest evalSets in this Run.
 	// +optional
-	TaskSetPools []TaskSetPoolStatus `json:"taskSetPools,omitempty"`
+	EvalSetPools []EvalSetPoolStatus `json:"evalSetPools,omitempty"`
 
-	// Tasks records the status and results for each executed eval task.
+	// Evals records the status and results for each executed eval.
 	// +optional
-	Tasks []TaskStatus `json:"tasks,omitempty"`
+	Evals []EvalStatus `json:"evals,omitempty"`
 
 	// Artifacts is the base URI or prefix where artifacts for this Run are stored (e.g. gs://bucket/runs/<commit>/).
 	// +optional
 	Artifacts string `json:"artifacts,omitempty"`
 
-	// Summary provides aggregate statistics across tasks in the Run.
+	// Summary provides aggregate statistics across evals in the Run.
 	// +optional
 	Summary *RunSummary `json:"summary,omitempty"`
 
@@ -986,7 +986,7 @@ type RunGitHubCheckRunStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=run
 // +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
-// +kubebuilder:printcolumn:name="Tasks",type="string",JSONPath=".status.summary.tasks"
+// +kubebuilder:printcolumn:name="Evals",type="string",JSONPath=".status.summary.evals"
 // +kubebuilder:printcolumn:name="Samples",type="integer",JSONPath=".status.summary.totalSamples"
 // +kubebuilder:printcolumn:name="Rates",type="string",priority=1,JSONPath=".status.summary.rates"
 // +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"

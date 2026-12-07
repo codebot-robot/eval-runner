@@ -66,7 +66,7 @@ func setupBadgeTestServerWithNamespace(t *testing.T, ns string, runs ...*v1alpha
 	})
 }
 
-func createTestRun(name, branch, commit string, commitTime time.Time, tasks []v1alpha1.TaskStatus) *v1alpha1.Run {
+func createTestRun(name, branch, commit string, commitTime time.Time, tasks []v1alpha1.EvalStatus) *v1alpha1.Run {
 	return &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
@@ -87,7 +87,7 @@ func createTestRun(name, branch, commit string, commitTime time.Time, tasks []v1
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 }
@@ -99,10 +99,10 @@ func TestBadgeHandler_DataPresent(t *testing.T) {
 	rate65 := 0.65
 
 	// 1. High score (>= 80% -> green)
-	runGreen := createTestRun("base-green", "main", "c0ffee1111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	runGreen := createTestRun("base-green", "main", "c0ffee1111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "suite/task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     200,
 			Successes:   162,
 			SuccessRate: &rate81,
@@ -233,10 +233,10 @@ func TestBadgeHandler_DataPresent(t *testing.T) {
 	})
 
 	// 2. Yellow score (< 80, >= 50)
-	runYellow := createTestRun("base-yellow", "main", "2222222222222222222222222222222222222222", now, []v1alpha1.TaskStatus{
+	runYellow := createTestRun("base-yellow", "main", "2222222222222222222222222222222222222222", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "suite/task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   65,
 			SuccessRate: &rate65,
@@ -251,10 +251,10 @@ func TestBadgeHandler_DataPresent(t *testing.T) {
 	}
 
 	// 3. Red score (< 50)
-	runRed := createTestRun("base-red", "main", "3333333333333333333333333333333333333333", now, []v1alpha1.TaskStatus{
+	runRed := createTestRun("base-red", "main", "3333333333333333333333333333333333333333", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "suite/task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   40,
 			SuccessRate: &rate40,
@@ -335,17 +335,17 @@ func TestBadgeHandler_EvalFilter(t *testing.T) {
 	rateA := 0.90
 	rateB := 0.30
 
-	run := createTestRun("base-eval-filter", "main", "abcdef1111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	run := createTestRun("base-eval-filter", "main", "abcdef1111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "suite/task-a",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   90,
 			SuccessRate: &rateA,
 		},
 		{
 			ID:          "suite/task-b",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   30,
 			SuccessRate: &rateB,
@@ -505,10 +505,10 @@ func TestBadgeHandler_UnknownRepo_404SVG(t *testing.T) {
 func TestBadgeHandler_SizeBounds(t *testing.T) {
 	now := time.Now()
 	rate := 0.75
-	run := createTestRun("base-size", "main", "1234567890123456789012345678901234567890", now, []v1alpha1.TaskStatus{
+	run := createTestRun("base-size", "main", "1234567890123456789012345678901234567890", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     50,
 			Successes:   38,
 			SuccessRate: &rate,
@@ -577,10 +577,10 @@ func TestBadgeHandler_SizeBounds(t *testing.T) {
 func TestBadgeHandler_CachingAndETag(t *testing.T) {
 	now := time.Now()
 	rate := 0.85
-	run := createTestRun("base-etag", "main", "etag111111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	run := createTestRun("base-etag", "main", "etag111111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   85,
 			SuccessRate: &rate,
@@ -618,19 +618,19 @@ func TestBadgeHandler_DefaultBranchResolution(t *testing.T) {
 	now := time.Now()
 	rateMain := 0.88
 	rateDev := 0.66
-	runMain := createTestRun("base-main", "main", "main111111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	runMain := createTestRun("base-main", "main", "main111111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   88,
 			SuccessRate: &rateMain,
 		},
 	})
-	runDev := createTestRun("base-dev", "develop", "dev1111111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	runDev := createTestRun("base-dev", "develop", "dev1111111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   66,
 			SuccessRate: &rateDev,
@@ -738,10 +738,10 @@ func TestBadgeHandler_InternalError_DegradesGracefully(t *testing.T) {
 func TestBadgeLabel_WordmarkDotAndJSON(t *testing.T) {
 	now := time.Now()
 	rate := 0.85
-	run := createTestRun("run-wordmark", "main", "1111111111111111111111111111111111111111", now, []v1alpha1.TaskStatus{
+	run := createTestRun("run-wordmark", "main", "1111111111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
 		{
 			ID:          "suite/task-1",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     100,
 			Successes:   85,
 			SuccessRate: &rate,

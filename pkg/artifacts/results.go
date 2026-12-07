@@ -49,8 +49,8 @@ type SampleResult struct {
 }
 
 // ParseSandboxResults parses raw JSON bytes from /out/results.json, validates the schema,
-// and computes TaskAggregates and per-sample TaskSampleSummary entries.
-func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, error) {
+// and computes EvalAggregates and per-sample EvalSampleSummary entries.
+func ParseSandboxResults(data []byte) (*EvalAggregates, []EvalSampleSummary, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, nil, fmt.Errorf("empty results data")
 	}
@@ -69,7 +69,7 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 	errorSamples := 0
 	errorSummary := ""
 	scores := make([]float64, totalSamples)
-	summaries := make([]TaskSampleSummary, totalSamples)
+	summaries := make([]EvalSampleSummary, totalSamples)
 
 	for i, sample := range file.Samples {
 		if strings.TrimSpace(sample.ID) == "" {
@@ -109,7 +109,7 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 			status = "error"
 		}
 
-		summaries[i] = TaskSampleSummary{
+		summaries[i] = EvalSampleSummary{
 			ID:     sample.ID,
 			Score:  &scores[i],
 			Status: status,
@@ -127,7 +127,7 @@ func ParseSandboxResults(data []byte) (*TaskAggregates, []TaskSampleSummary, err
 		meanScore = &mean
 	}
 
-	aggregate := &TaskAggregates{
+	aggregate := &EvalAggregates{
 		Samples:      totalSamples,
 		Successes:    successes,
 		MeanScore:    meanScore,

@@ -111,23 +111,23 @@ type PairedEstimate struct {
 	DroppedBaseline int `json:"dropped_baseline"`
 }
 
-// TaskLabel categorizes the status or outcome of an individual eval task.
-type TaskLabel string
+// EvalLabel categorizes the status or outcome of an individual eval.
+type EvalLabel string
 
 const (
-	TaskLabelImproved     TaskLabel = "improved"
-	TaskLabelRegressed    TaskLabel = "regressed"
-	TaskLabelUnchanged    TaskLabel = "unchanged"
-	TaskLabelInconclusive TaskLabel = "inconclusive"
-	TaskLabelContinue     TaskLabel = "continue"
-	TaskLabelRunning      TaskLabel = "running"
-	TaskLabelQueued       TaskLabel = "queued"
+	EvalLabelImproved     EvalLabel = "improved"
+	EvalLabelRegressed    EvalLabel = "regressed"
+	EvalLabelUnchanged    EvalLabel = "unchanged"
+	EvalLabelInconclusive EvalLabel = "inconclusive"
+	EvalLabelContinue     EvalLabel = "continue"
+	EvalLabelRunning      EvalLabel = "running"
+	EvalLabelQueued       EvalLabel = "queued"
 )
 
-// Decision represents the stopping rule outcome for an eval task.
+// Decision represents the stopping rule outcome for an eval.
 type Decision struct {
-	// Label is the task status: "improved", "regressed", "unchanged", "inconclusive", or "continue".
-	Label TaskLabel `json:"label"`
+	// Label is the eval status: "improved", "regressed", "unchanged", "inconclusive", or "continue".
+	Label EvalLabel `json:"label"`
 
 	// Stop is true if sampling should terminate, false if more samples should be gathered.
 	Stop bool `json:"stop"`
@@ -142,7 +142,7 @@ type Decision struct {
 	EstimatedSamples int `json:"estimated_samples,omitempty"`
 }
 
-// VerdictType represents the run-level verdict across all tasks.
+// VerdictType represents the run-level verdict across all evals.
 type VerdictType string
 
 const (
@@ -158,17 +158,17 @@ type RunVerdict struct {
 	// Verdict is one of IMPROVED, REGRESSED, UNCHANGED, INCONCLUSIVE, or RUNNING.
 	Verdict VerdictType `json:"verdict"`
 
-	// PImprovement is the headline posterior probability of net improvement across tasks.
+	// PImprovement is the headline posterior probability of net improvement across evals.
 	PImprovement float64 `json:"p_improvement"`
 
 	// Summary is a human-readable explanation of the verdict.
 	Summary string `json:"summary,omitempty"`
 }
 
-// TaskReport encapsulates the evaluation result of an individual task for run-level aggregation.
-type TaskReport struct {
+// EvalReport encapsulates the evaluation result of an individual eval for run-level aggregation.
+type EvalReport struct {
 	ID           string         `json:"id,omitempty"`
-	Label        TaskLabel      `json:"label"`
+	Label        EvalLabel      `json:"label"`
 	Estimate     PairedEstimate `json:"estimate"`
 	PImprovement float64        `json:"p_improvement"`
 }

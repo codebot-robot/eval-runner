@@ -61,8 +61,8 @@ const (
 	// DefaultBatchSize is the default initial sample batch size.
 	DefaultBatchSize = 8
 
-	// DefaultMaxSamplesPerTask is the default cap for adaptive task samples.
-	DefaultMaxSamplesPerTask = 64
+	// DefaultMaxSamplesPerEval is the default cap for adaptive eval samples.
+	DefaultMaxSamplesPerEval = 64
 )
 
 // EventKind identifies the kind of event emitted by the Syncer or webhook.
@@ -165,7 +165,7 @@ type Config struct {
 	DefaultModel             string
 	DefaultCohort            string
 	DefaultBatchSize         int
-	DefaultMaxSamplesPerTask int
+	DefaultMaxSamplesPerEval int
 	DefaultBudgetUSD         *float64
 	TrackedRepos             []RepoConfig
 	IsMultiRepo              bool

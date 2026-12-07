@@ -60,7 +60,7 @@ const (
 	DefaultBatchSize = 8
 
 	// DefaultMaxSamplesPerTask is the default maximum samples per task across batches.
-	DefaultMaxSamplesPerTask = v1alpha1.DefaultMaxSamplesPerTask
+	DefaultMaxSamplesPerTask = v1alpha1.DefaultMaxSamplesPerEval
 
 	// DefaultAllowedCloneHosts is the default comma-separated allow-list of clone URL hosts.
 	DefaultAllowedCloneHosts = "github.com"

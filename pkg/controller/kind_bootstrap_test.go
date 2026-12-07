@@ -89,10 +89,10 @@ func TestKindBootstrapConfigMapReconciliation_TaskSandbox(t *testing.T) {
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:    "kind-task",
-							Phase: v1alpha1.TaskPhasePending,
+							Phase: v1alpha1.EvalPhasePending,
 						},
 					},
 				},
@@ -127,7 +127,7 @@ func TestKindBootstrapConfigMapReconciliation_TaskSandbox(t *testing.T) {
 			var createdSandbox sandboxv1beta1.Sandbox
 			sandboxKey := types.NamespacedName{
 				Namespace: "custom-sandbox-ns",
-				Name:      discovery.TaskSandboxNameForRun(run.Name, "kind-task"),
+				Name:      discovery.EvalSandboxNameForRun(run.Name, "kind-task"),
 			}
 			if err := kubeClient.Get(t.Context(), sandboxKey, &createdSandbox); err != nil {
 				t.Fatalf("expected task sandbox to be created: %v", err)
@@ -229,10 +229,10 @@ func TestKindBootstrapConfigMapReconciliation_PrebuildSandbox(t *testing.T) {
 							Phase: v1alpha1.PrebuildPhasePending,
 						},
 					},
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:    "task-1",
-							Phase: v1alpha1.TaskPhasePending,
+							Phase: v1alpha1.EvalPhasePending,
 						},
 					},
 				},

@@ -83,15 +83,15 @@ func MatchAny(patterns []string, files []string) bool {
 // - "unmatched" if patterns were declared but none matched
 func DetermineAffinity(taskPaths []string, changedFiles []string, truncated bool) string {
 	if len(taskPaths) == 0 {
-		return v1alpha1.ComparisonTaskAffinityAlways
+		return v1alpha1.ComparisonEvalAffinityAlways
 	}
 	if truncated {
-		return v1alpha1.ComparisonTaskAffinityMatched
+		return v1alpha1.ComparisonEvalAffinityMatched
 	}
 	if MatchAny(taskPaths, changedFiles) {
-		return v1alpha1.ComparisonTaskAffinityMatched
+		return v1alpha1.ComparisonEvalAffinityMatched
 	}
-	return v1alpha1.ComparisonTaskAffinityUnmatched
+	return v1alpha1.ComparisonEvalAffinityUnmatched
 }
 
 // ComputeFilesHash returns the sha256 checksum (in sha256:<hex> format) of the sorted list of changed files.

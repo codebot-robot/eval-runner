@@ -143,7 +143,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 		baseScores     []stats.SampleScore
 		candPhase      v1alpha1.RunPhase
 		basePhase      v1alpha1.RunPhase
-		expectedLabel  v1alpha1.ComparisonTaskLabel
+		expectedLabel  v1alpha1.ComparisonEvalLabel
 		expectedVerd   v1alpha1.ComparisonVerdict
 		expectedPhase  v1alpha1.ComparisonPhase
 		expectedPairs  int
@@ -171,7 +171,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			}(),
 			candPhase:      v1alpha1.RunPhaseCompleted,
 			basePhase:      v1alpha1.RunPhaseCompleted,
-			expectedLabel:  v1alpha1.ComparisonTaskLabelImproved,
+			expectedLabel:  v1alpha1.ComparisonEvalLabelImproved,
 			expectedVerd:   v1alpha1.ComparisonVerdictImproved,
 			expectedPhase:  v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs:  20,
@@ -197,7 +197,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			}(),
 			candPhase:      v1alpha1.RunPhaseCompleted,
 			basePhase:      v1alpha1.RunPhaseCompleted,
-			expectedLabel:  v1alpha1.ComparisonTaskLabelRegressed,
+			expectedLabel:  v1alpha1.ComparisonEvalLabelRegressed,
 			expectedVerd:   v1alpha1.ComparisonVerdictRegressed,
 			expectedPhase:  v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs:  20,
@@ -223,7 +223,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			}(),
 			candPhase:      v1alpha1.RunPhaseCompleted,
 			basePhase:      v1alpha1.RunPhaseCompleted,
-			expectedLabel:  v1alpha1.ComparisonTaskLabelUnchanged,
+			expectedLabel:  v1alpha1.ComparisonEvalLabelUnchanged,
 			expectedVerd:   v1alpha1.ComparisonVerdictUnchanged,
 			expectedPhase:  v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs:  20,
@@ -247,7 +247,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			},
 			candPhase:      v1alpha1.RunPhaseCompleted,
 			basePhase:      v1alpha1.RunPhaseCompleted,
-			expectedLabel:  v1alpha1.ComparisonTaskLabelInconclusive,
+			expectedLabel:  v1alpha1.ComparisonEvalLabelInconclusive,
 			expectedVerd:   v1alpha1.ComparisonVerdictInconclusive,
 			expectedPhase:  v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs:  4,
@@ -273,7 +273,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			},
 			candPhase:      v1alpha1.RunPhaseCompleted,
 			basePhase:      v1alpha1.RunPhaseCompleted,
-			expectedLabel:  v1alpha1.ComparisonTaskLabelInconclusive,
+			expectedLabel:  v1alpha1.ComparisonEvalLabelInconclusive,
 			expectedVerd:   v1alpha1.ComparisonVerdictInconclusive,
 			expectedPhase:  v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs:  4,
@@ -295,7 +295,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			},
 			candPhase:     v1alpha1.RunPhaseCompleted,
 			basePhase:     v1alpha1.RunPhaseCompleted,
-			expectedLabel: v1alpha1.ComparisonTaskLabelInconclusive,
+			expectedLabel: v1alpha1.ComparisonEvalLabelInconclusive,
 			expectedVerd:  v1alpha1.ComparisonVerdictInconclusive,
 			expectedPhase: v1alpha1.ComparisonPhaseCompleted,
 			expectedPairs: 0,
@@ -320,7 +320,7 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			}(),
 			candPhase:     v1alpha1.RunPhaseRunning,
 			basePhase:     v1alpha1.RunPhaseCompleted,
-			expectedLabel: v1alpha1.ComparisonTaskLabelRunning,
+			expectedLabel: v1alpha1.ComparisonEvalLabelRunning,
 			expectedVerd:  v1alpha1.ComparisonVerdictRunning,
 			expectedPhase: v1alpha1.ComparisonPhaseRunning,
 			expectedPairs: 0,
@@ -360,10 +360,10 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: tt.candPhase,
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:      taskID,
-							Phase:   v1alpha1.TaskPhaseCompleted,
+							Phase:   v1alpha1.EvalPhaseCompleted,
 							LogPath: candLogPath,
 						},
 					},
@@ -381,10 +381,10 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: tt.basePhase,
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:      taskID,
-							Phase:   v1alpha1.TaskPhaseCompleted,
+							Phase:   v1alpha1.EvalPhaseCompleted,
 							LogPath: baseLogPath,
 						},
 					},
@@ -431,14 +431,14 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 			if updatedComp.Status.Verdict != tt.expectedVerd {
 				t.Errorf("Verdict: got %s, want %s", updatedComp.Status.Verdict, tt.expectedVerd)
 			}
-			if updatedComp.Status.Summary == nil || updatedComp.Status.Summary.Tasks == "" {
+			if updatedComp.Status.Summary == nil || updatedComp.Status.Summary.Evals == "" {
 				t.Errorf("Expected non-empty Status.Summary.Tasks")
 			}
 
-			if len(updatedComp.Status.Tasks) != 1 {
-				t.Fatalf("Expected 1 task status, got %d", len(updatedComp.Status.Tasks))
+			if len(updatedComp.Status.Evals) != 1 {
+				t.Fatalf("Expected 1 task status, got %d", len(updatedComp.Status.Evals))
 			}
-			taskRes := updatedComp.Status.Tasks[0]
+			taskRes := updatedComp.Status.Evals[0]
 			if taskRes.Label != tt.expectedLabel {
 				t.Errorf("Task label: got %s, want %s", taskRes.Label, tt.expectedLabel)
 			}
@@ -479,31 +479,31 @@ func TestComparisonReconciler_SyntheticPairedData(t *testing.T) {
 				if artifact.Verdict != string(tt.expectedVerd) {
 					t.Errorf("Artifact verdict: got %s, want %s", artifact.Verdict, tt.expectedVerd)
 				}
-				if len(artifact.Tasks) != 1 {
-					t.Fatalf("Artifact tasks: got %d, want 1", len(artifact.Tasks))
+				if len(artifact.Evals) != 1 {
+					t.Fatalf("Artifact tasks: got %d, want 1", len(artifact.Evals))
 				}
-				if artifact.Tasks[0].Wins != tt.expectedWins {
-					t.Errorf("Artifact task Wins: got %d, want %d", artifact.Tasks[0].Wins, tt.expectedWins)
+				if artifact.Evals[0].Wins != tt.expectedWins {
+					t.Errorf("Artifact task Wins: got %d, want %d", artifact.Evals[0].Wins, tt.expectedWins)
 				}
-				if artifact.Tasks[0].Losses != tt.expectedLosses {
-					t.Errorf("Artifact task Losses: got %d, want %d", artifact.Tasks[0].Losses, tt.expectedLosses)
+				if artifact.Evals[0].Losses != tt.expectedLosses {
+					t.Errorf("Artifact task Losses: got %d, want %d", artifact.Evals[0].Losses, tt.expectedLosses)
 				}
-				if artifact.Tasks[0].Ties != tt.expectedTies {
-					t.Errorf("Artifact task Ties: got %d, want %d", artifact.Tasks[0].Ties, tt.expectedTies)
+				if artifact.Evals[0].Ties != tt.expectedTies {
+					t.Errorf("Artifact task Ties: got %d, want %d", artifact.Evals[0].Ties, tt.expectedTies)
 				}
 				if tt.expectedPairs > 0 {
 					if taskRes.PImprovement == nil {
 						t.Errorf("Task PImprovement: got nil, want non-nil")
-					} else if artifact.Tasks[0].PImprovement != *taskRes.PImprovement {
-						t.Errorf("Artifact task PImprovement: got %v, want %v", artifact.Tasks[0].PImprovement, *taskRes.PImprovement)
+					} else if artifact.Evals[0].PImprovement != *taskRes.PImprovement {
+						t.Errorf("Artifact task PImprovement: got %v, want %v", artifact.Evals[0].PImprovement, *taskRes.PImprovement)
 					}
 				} else {
 					if taskRes.PImprovement != nil {
 						t.Errorf("Task PImprovement: got %v, want nil for 0 pairs", *taskRes.PImprovement)
 					}
 				}
-				if tt.expectedPairs > 0 && len(artifact.Tasks[0].PairsTable) != tt.expectedPairs {
-					t.Errorf("Artifact pairsTable length: got %d, want %d", len(artifact.Tasks[0].PairsTable), tt.expectedPairs)
+				if tt.expectedPairs > 0 && len(artifact.Evals[0].PairsTable) != tt.expectedPairs {
+					t.Errorf("Artifact pairsTable length: got %d, want %d", len(artifact.Evals[0].PairsTable), tt.expectedPairs)
 				}
 			}
 		})
@@ -541,8 +541,8 @@ func TestComparisonReconciler_TaskPImprovementSetAndRoundTrips(t *testing.T) {
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "cand-commit-pimp"}, Model: "mockllm/model"},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: candLogPath},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: candLogPath},
 			},
 		},
 	}
@@ -551,8 +551,8 @@ func TestComparisonReconciler_TaskPImprovementSetAndRoundTrips(t *testing.T) {
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "base-commit-pimp"}, Model: "mockllm/model"},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogPath},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogPath},
 			},
 		},
 	}
@@ -593,11 +593,11 @@ func TestComparisonReconciler_TaskPImprovementSetAndRoundTrips(t *testing.T) {
 	if updatedComp.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Fatalf("Expected phase Completed, got %s", updatedComp.Status.Phase)
 	}
-	if len(updatedComp.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(updatedComp.Status.Tasks))
+	if len(updatedComp.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task, got %d", len(updatedComp.Status.Evals))
 	}
 
-	task := updatedComp.Status.Tasks[0]
+	task := updatedComp.Status.Evals[0]
 	if task.PImprovement == nil {
 		t.Fatalf("Expected tasks[0].pImprovement to be non-nil")
 	}
@@ -614,12 +614,12 @@ func TestComparisonReconciler_TaskPImprovementSetAndRoundTrips(t *testing.T) {
 	if err := json.Unmarshal(data, &roundtripped); err != nil {
 		t.Fatalf("Failed to unmarshal Comparison with tasks[].pImprovement: %v", err)
 	}
-	if roundtripped.Status.Tasks[0].PImprovement == nil {
+	if roundtripped.Status.Evals[0].PImprovement == nil {
 		t.Fatalf("Expected tasks[0].pImprovement to survive JSON round-trip")
 	}
-	if *roundtripped.Status.Tasks[0].PImprovement != *task.PImprovement {
+	if *roundtripped.Status.Evals[0].PImprovement != *task.PImprovement {
 		t.Errorf("PImprovement mismatch after JSON round-trip: got %v, want %v",
-			*roundtripped.Status.Tasks[0].PImprovement, *task.PImprovement)
+			*roundtripped.Status.Evals[0].PImprovement, *task.PImprovement)
 	}
 
 	// 2. Verify stored comparison artifact matches
@@ -631,12 +631,12 @@ func TestComparisonReconciler_TaskPImprovementSetAndRoundTrips(t *testing.T) {
 	if err := json.Unmarshal(artObj.Data, &artifact); err != nil {
 		t.Fatalf("Failed to parse stored comparison artifact: %v", err)
 	}
-	if len(artifact.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in artifact, got %d", len(artifact.Tasks))
+	if len(artifact.Evals) != 1 {
+		t.Fatalf("Expected 1 task in artifact, got %d", len(artifact.Evals))
 	}
-	if artifact.Tasks[0].PImprovement != *task.PImprovement {
+	if artifact.Evals[0].PImprovement != *task.PImprovement {
 		t.Errorf("Artifact task PImprovement %v does not match task status %v",
-			artifact.Tasks[0].PImprovement, *task.PImprovement)
+			artifact.Evals[0].PImprovement, *task.PImprovement)
 	}
 }
 
@@ -685,10 +685,10 @@ func TestComparisonReconciler_PairsTableExecutionOrder(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: candLogPath,
 				},
 			},
@@ -706,10 +706,10 @@ func TestComparisonReconciler_PairsTableExecutionOrder(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: baseLogPath,
 				},
 			},
@@ -760,11 +760,11 @@ func TestComparisonReconciler_PairsTableExecutionOrder(t *testing.T) {
 		t.Fatalf("Failed to parse stored comparison artifact: %v", err)
 	}
 
-	if len(artifact.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in artifact, got %d", len(artifact.Tasks))
+	if len(artifact.Evals) != 1 {
+		t.Fatalf("Expected 1 task in artifact, got %d", len(artifact.Evals))
 	}
 
-	pairs := artifact.Tasks[0].PairsTable
+	pairs := artifact.Evals[0].PairsTable
 	if len(pairs) != len(executionOrder) {
 		t.Fatalf("Expected %d pairs, got %d", len(executionOrder), len(pairs))
 	}
@@ -887,10 +887,10 @@ func TestComparisonReconciler_CommitPrefixMismatch(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    taskID,
-					Phase: v1alpha1.TaskPhaseCompleted,
+					Phase: v1alpha1.EvalPhaseCompleted,
 					// Wrong commit prefix!
 					LogPath: "gs://test-bucket/runs/other-commit/docs/readme_comprehension/log.json",
 				},
@@ -905,10 +905,10 @@ func TestComparisonReconciler_CommitPrefixMismatch(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -995,10 +995,10 @@ func TestComparisonReconciler_UnreadableArtifacts_PrefixMismatch_CompletesInconc
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    taskID,
-					Phase: v1alpha1.TaskPhaseCompleted,
+					Phase: v1alpha1.EvalPhaseCompleted,
 					// Wrong commit prefix (e.g. from local /tmp/artifacts or another commit/sink)
 					LogPath: "gs://test-bucket/runs/other-commit/docs/readme_comprehension/log.json",
 				},
@@ -1013,10 +1013,10 @@ func TestComparisonReconciler_UnreadableArtifacts_PrefixMismatch_CompletesInconc
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1029,7 +1029,7 @@ func TestComparisonReconciler_UnreadableArtifacts_PrefixMismatch_CompletesInconc
 			Candidate: v1alpha1.ComparisonRunRef{Run: "cand-run"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         4,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 			PullRequest: &v1alpha1.PullRequestSpec{
 				Repository: "gke-labs/eval-runner",
@@ -1177,10 +1177,10 @@ func TestComparisonReconciler_UnreadableArtifacts_NotFound_CompletesInconclusive
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1194,10 +1194,10 @@ func TestComparisonReconciler_UnreadableArtifacts_NotFound_CompletesInconclusive
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1326,10 +1326,10 @@ func TestComparisonReconciler_UnreadableArtifacts_TransientSinkError_Retries(t *
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1343,10 +1343,10 @@ func TestComparisonReconciler_UnreadableArtifacts_TransientSinkError_Retries(t *
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1434,10 +1434,10 @@ func TestComparisonReconciler_UnreadableArtifacts_BaselineVariants(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 					},
 				},
@@ -1451,10 +1451,10 @@ func TestComparisonReconciler_UnreadableArtifacts_BaselineVariants(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/foreign-prefix/docs/readme_comprehension/log.json",
 					},
 				},
@@ -1533,10 +1533,10 @@ func TestComparisonReconciler_UnreadableArtifacts_BaselineVariants(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 					},
 				},
@@ -1550,10 +1550,10 @@ func TestComparisonReconciler_UnreadableArtifacts_BaselineVariants(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 					},
 				},
@@ -1637,10 +1637,10 @@ func TestComparisonReconciler_UnreadableArtifacts_InconclusivePolicyFailure(t *t
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/other-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1654,10 +1654,10 @@ func TestComparisonReconciler_UnreadableArtifacts_InconclusivePolicyFailure(t *t
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 				},
 			},
@@ -1743,10 +1743,10 @@ func TestComparisonReconciler_TerminalComparison_NotFound_PreservesVerdict(t *te
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task1",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/cand-sha/task1/inspect.json",
 				},
 			},
@@ -1760,10 +1760,10 @@ func TestComparisonReconciler_TerminalComparison_NotFound_PreservesVerdict(t *te
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task1",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://test-bucket/runs/base-sha/task1/inspect.json",
 				},
 			},
@@ -1806,10 +1806,10 @@ func TestComparisonReconciler_TerminalComparison_NotFound_PreservesVerdict(t *te
 					ReceivedAt: metav1.NewTime(now),
 				},
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:         "task1",
-					Label:      v1alpha1.ComparisonTaskLabelImproved,
+					Label:      v1alpha1.ComparisonEvalLabelImproved,
 					SamplesRun: 8,
 				},
 			},
@@ -1933,10 +1933,10 @@ func TestComparisonReconciler_BatchRun_NotFound_TreatsBatchAsFailed(t *testing.T
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: candSeedLog,
 				},
 			},
@@ -1950,10 +1950,10 @@ func TestComparisonReconciler_BatchRun_NotFound_TreatsBatchAsFailed(t *testing.T
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: baseSeedLog,
 				},
 			},
@@ -1969,10 +1969,10 @@ func TestComparisonReconciler_BatchRun_NotFound_TreatsBatchAsFailed(t *testing.T
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: candB2Log, // missing from fakeGCS
 				},
 			},
@@ -1986,10 +1986,10 @@ func TestComparisonReconciler_BatchRun_NotFound_TreatsBatchAsFailed(t *testing.T
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: baseB2Log,
 				},
 			},
@@ -2052,8 +2052,8 @@ func TestComparisonReconciler_BatchRun_NotFound_TreatsBatchAsFailed(t *testing.T
 	if updated.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive {
 		t.Errorf("expected verdict %s, got %s", v1alpha1.ComparisonVerdictInconclusive, updated.Status.Verdict)
 	}
-	if len(updated.Status.Tasks) != 1 || updated.Status.Tasks[0].SamplesRun != 1 {
-		t.Errorf("expected seed batch sample to be preserved (SamplesRun == 1), got %+v", updated.Status.Tasks)
+	if len(updated.Status.Evals) != 1 || updated.Status.Evals[0].SamplesRun != 1 {
+		t.Errorf("expected seed batch sample to be preserved (SamplesRun == 1), got %+v", updated.Status.Evals)
 	}
 	if !strings.Contains(updated.Status.Message, "failed batch run") || !strings.Contains(updated.Status.Message, "cand-run-b2") {
 		t.Errorf("expected status message to note failed batch run cand-run-b2, got %q", updated.Status.Message)
@@ -2237,8 +2237,8 @@ func TestComparisonReconciler_EpochAwarePairing(t *testing.T) {
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseCompleted,
-					Tasks: []v1alpha1.TaskStatus{
-						{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: candLogPath},
+					Evals: []v1alpha1.EvalStatus{
+						{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: candLogPath},
 					},
 				},
 			}
@@ -2250,8 +2250,8 @@ func TestComparisonReconciler_EpochAwarePairing(t *testing.T) {
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseCompleted,
-					Tasks: []v1alpha1.TaskStatus{
-						{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogPath},
+					Evals: []v1alpha1.EvalStatus{
+						{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogPath},
 					},
 				},
 			}
@@ -2290,10 +2290,10 @@ func TestComparisonReconciler_EpochAwarePairing(t *testing.T) {
 			if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 				t.Fatalf("Expected phase Completed, got %v", updated.Status.Phase)
 			}
-			if len(updated.Status.Tasks) != 1 {
-				t.Fatalf("Expected 1 task status, got %d", len(updated.Status.Tasks))
+			if len(updated.Status.Evals) != 1 {
+				t.Fatalf("Expected 1 task status, got %d", len(updated.Status.Evals))
 			}
-			ts := updated.Status.Tasks[0]
+			ts := updated.Status.Evals[0]
 			if ts.Pairs != tc.expectedPairs {
 				t.Errorf("Pairs = %d, want %d", ts.Pairs, tc.expectedPairs)
 			}
@@ -2350,8 +2350,8 @@ func TestComparisonReconciler_ExplicitMarginZero(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: candLogPath},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: candLogPath},
 			},
 		},
 	}
@@ -2363,8 +2363,8 @@ func TestComparisonReconciler_ExplicitMarginZero(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogPath},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogPath},
 			},
 		},
 	}
@@ -2475,8 +2475,8 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: candLogPath, Samples: 2},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: candLogPath, Samples: 2},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 2},
 		},
@@ -2489,8 +2489,8 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogPath, Samples: 2},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogPath, Samples: 2},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 2},
 		},
@@ -2560,7 +2560,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		candRunLocal := candRun.DeepCopy()
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseRunning
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 
 		comp := makeComp("comp-post")
 		cl := fake.NewClientBuilder().
@@ -2627,7 +2627,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		// 3. Second reconcile when candidate completes updates comment and check run in place
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseCompleted
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
 		if err := cl.Status().Update(t.Context(), candRunLocal); err != nil {
 			t.Fatalf("failed updating candidate run status: %v", err)
 		}
@@ -2713,8 +2713,8 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 				Discovery: &v1alpha1.RunDiscoveryStatus{
 					ManifestPath: "gs://eval-bucket/runs/cand-commit-annot/manifest.json",
 				},
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: candLogP, Samples: 2, Successes: 1},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: candLogP, Samples: 2, Successes: 1},
 				},
 				Summary: &v1alpha1.RunSummary{TotalSamples: 2},
 			},
@@ -2727,8 +2727,8 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogP, Samples: 2, Successes: 2},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogP, Samples: 2, Successes: 2},
 				},
 				Summary: &v1alpha1.RunSummary{TotalSamples: 2},
 			},
@@ -2814,7 +2814,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		candRunLocal := candRun.DeepCopy()
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseRunning
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 
 		comp := makeComp("comp-retry-completion")
 		cl := fake.NewClientBuilder().
@@ -2856,7 +2856,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		// 2. Candidate Run completes; GitHub fails transiently (500) during completion reporting
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseCompleted
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
 		if err := cl.Status().Update(t.Context(), candRunLocal); err != nil {
 			t.Fatalf("failed updating candidate run status: %v", err)
 		}
@@ -3907,7 +3907,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		candRunLocal := candRun.DeepCopy()
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseRunning
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 
 		comp := makeComp("comp-running-blips")
 		cl := fake.NewClientBuilder().
@@ -3954,7 +3954,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 
 		// Candidate Run completes; 1 blip at completion: attempts bumps to 1, message remains empty
 		candRunLocal.Status.Phase = v1alpha1.RunPhaseCompleted
-		candRunLocal.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+		candRunLocal.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
 		if err := cl.Status().Update(ctx, candRunLocal); err != nil {
 			t.Fatalf("failed updating candidate run status: %v", err)
 		}
@@ -4048,10 +4048,10 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 						Samples:     10,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 10},
@@ -4072,10 +4072,10 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 						Samples:     10,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 10},
@@ -4118,17 +4118,17 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison, got %d", len(updated.Status.Tasks))
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison, got %d", len(updated.Status.Evals))
 		}
-		task := updated.Status.Tasks[0]
+		task := updated.Status.Evals[0]
 		if task.Pairs != 10 {
 			t.Errorf("Expected 10 pairs for identical ranges, got %d", task.Pairs)
 		}
 		if task.Dropped.Candidate != 0 || task.Dropped.Baseline != 0 {
 			t.Errorf("Expected 0 dropped samples, got cand=%d, base=%d", task.Dropped.Candidate, task.Dropped.Baseline)
 		}
-		if task.Label != v1alpha1.ComparisonTaskLabelUnchanged {
+		if task.Label != v1alpha1.ComparisonEvalLabelUnchanged {
 			t.Errorf("Expected label unchanged, got %s", task.Label)
 		}
 	})
@@ -4170,10 +4170,10 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/docs/readme_comprehension/log.json",
 						Samples:     5,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 5},
@@ -4194,10 +4194,10 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/docs/readme_comprehension/log.json",
 						Samples:     5,
 						SampleRange: &v1alpha1.SampleRange{Start: 6, End: 10},
@@ -4240,17 +4240,17 @@ func TestComparisonReconcile_SampleRangePairing(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison, got %d", len(updated.Status.Tasks))
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison, got %d", len(updated.Status.Evals))
 		}
-		task := updated.Status.Tasks[0]
+		task := updated.Status.Evals[0]
 		if task.Pairs != 0 {
 			t.Errorf("Expected 0 pairs for disjoint ranges, got %d", task.Pairs)
 		}
 		if task.Dropped.Candidate != 5 || task.Dropped.Baseline != 5 {
 			t.Errorf("Expected 5 dropped cand and 5 dropped base, got cand=%d, base=%d", task.Dropped.Candidate, task.Dropped.Baseline)
 		}
-		if task.Label != v1alpha1.ComparisonTaskLabelInconclusive {
+		if task.Label != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("Expected label inconclusive for disjoint ranges, got %s", task.Label)
 		}
 	})
@@ -4295,20 +4295,20 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 				Model: "mockllm/model",
-				Tasks: []string{execTaskID},
+				Evals: []string{execTaskID},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         2,
-					EligibleTaskCount: 2,
-					TaskIDs:           []string{execTaskID, blindTaskID},
+					EvalCount:         2,
+					EligibleEvalCount: 2,
+					EvalIDs:           []string{execTaskID, blindTaskID},
 					ManifestPath:      "gs://test-bucket/runs/cand-commit/manifest.json",
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      execTaskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: candLogPath,
 					},
 				},
@@ -4320,20 +4320,20 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 				Model: "mockllm/model",
-				Tasks: []string{execTaskID},
+				Evals: []string{execTaskID},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         2,
-					EligibleTaskCount: 2,
-					TaskIDs:           []string{execTaskID, blindTaskID},
+					EvalCount:         2,
+					EligibleEvalCount: 2,
+					EvalIDs:           []string{execTaskID, blindTaskID},
 					ManifestPath:      "gs://test-bucket/runs/base-commit/manifest.json",
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      execTaskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: baseLogPath,
 					},
 				},
@@ -4371,19 +4371,19 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Tasks), updated.Status.Tasks)
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Evals), updated.Status.Evals)
 		}
-		if updated.Status.Tasks[0].ID != execTaskID {
-			t.Errorf("Expected task %s, got %s", execTaskID, updated.Status.Tasks[0].ID)
+		if updated.Status.Evals[0].ID != execTaskID {
+			t.Errorf("Expected task %s, got %s", execTaskID, updated.Status.Evals[0].ID)
 		}
-		if updated.Status.Tasks[0].Label != v1alpha1.ComparisonTaskLabelUnchanged {
-			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonTaskLabelUnchanged, updated.Status.Tasks[0].Label)
+		if updated.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelUnchanged {
+			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonEvalLabelUnchanged, updated.Status.Evals[0].Label)
 		}
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictUnchanged {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictUnchanged, updated.Status.Verdict)
 		}
-		if updated.Status.Summary == nil || updated.Status.Summary.Tasks != "1/1" {
+		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "1/1" {
 			t.Errorf("Expected summary tasks 1/1, got %+v", updated.Status.Summary)
 		}
 		if updated.Status.Summary.Skipped != 1 {
@@ -4400,14 +4400,14 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 				Model: "mockllm/model",
-				Tasks: []string{execTaskID},
+				Evals: []string{execTaskID},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      execTaskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: candLogPath,
 					},
 				},
@@ -4419,14 +4419,14 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 				Model: "mockllm/model",
-				Tasks: []string{execTaskID},
+				Evals: []string{execTaskID},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      execTaskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: baseLogPath,
 					},
 				},
@@ -4438,7 +4438,7 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			Spec: v1alpha1.ComparisonSpec{
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-spec"},
 				Candidate: v1alpha1.ComparisonRunRef{Run: "cand-run-spec"},
-				Tasks:     []string{execTaskID, "docs/never_executed_task"},
+				Evals:     []string{execTaskID, "docs/never_executed_task"},
 			},
 		}
 
@@ -4465,11 +4465,11 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Tasks), updated.Status.Tasks)
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Evals), updated.Status.Evals)
 		}
-		if updated.Status.Tasks[0].ID != execTaskID {
-			t.Errorf("Expected task %s, got %s", execTaskID, updated.Status.Tasks[0].ID)
+		if updated.Status.Evals[0].ID != execTaskID {
+			t.Errorf("Expected task %s, got %s", execTaskID, updated.Status.Evals[0].ID)
 		}
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictUnchanged {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictUnchanged, updated.Status.Verdict)
@@ -4502,15 +4502,15 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskA,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + taskA + "/log.json",
 					},
 					{
 						ID:      taskB,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + taskB + "/log.json",
 					},
 				},
@@ -4525,15 +4525,15 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskA,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + taskA + "/log.json",
 					},
 					{
 						ID:    taskB,
-						Phase: v1alpha1.TaskPhaseFailed,
+						Phase: v1alpha1.EvalPhaseFailed,
 					},
 				},
 			},
@@ -4570,11 +4570,11 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Tasks), updated.Status.Tasks)
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status.tasks, got %d: %+v", len(updated.Status.Evals), updated.Status.Evals)
 		}
-		if updated.Status.Tasks[0].ID != taskA {
-			t.Errorf("Expected task %s, got %s", taskA, updated.Status.Tasks[0].ID)
+		if updated.Status.Evals[0].ID != taskA {
+			t.Errorf("Expected task %s, got %s", taskA, updated.Status.Evals[0].ID)
 		}
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictUnchanged {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictUnchanged, updated.Status.Verdict)
@@ -4612,19 +4612,19 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task-cand-only",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/task-cand-only/log.json",
 					},
 					{
 						ID:    "task-neither",
-						Phase: v1alpha1.TaskPhasePending,
+						Phase: v1alpha1.EvalPhasePending,
 					},
 					{
 						ID:    "task-failed-both",
-						Phase: v1alpha1.TaskPhaseFailed,
+						Phase: v1alpha1.EvalPhaseFailed,
 					},
 				},
 			},
@@ -4638,19 +4638,19 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task-base-only",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/task-base-only/log.json",
 					},
 					{
 						ID:    "task-neither",
-						Phase: v1alpha1.TaskPhasePending,
+						Phase: v1alpha1.EvalPhasePending,
 					},
 					{
 						ID:    "task-failed-both",
-						Phase: v1alpha1.TaskPhaseFailed,
+						Phase: v1alpha1.EvalPhaseFailed,
 					},
 				},
 			},
@@ -4687,13 +4687,13 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Tasks) != 0 {
-			t.Fatalf("Expected 0 tasks in comparison status.tasks, got %d: %+v", len(updated.Status.Tasks), updated.Status.Tasks)
+		if len(updated.Status.Evals) != 0 {
+			t.Fatalf("Expected 0 tasks in comparison status.tasks, got %d: %+v", len(updated.Status.Evals), updated.Status.Evals)
 		}
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictInconclusive, updated.Status.Verdict)
 		}
-		if updated.Status.Summary == nil || updated.Status.Summary.Tasks != "0/0" {
+		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "0/0" {
 			t.Errorf("Expected summary tasks 0/0, got %+v", updated.Status.Summary)
 		}
 		if !strings.Contains(updated.Status.Message, "no tasks evaluated") {
@@ -4767,15 +4767,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -4790,15 +4790,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task2 + "/log.json",
 					},
 				},
@@ -4837,14 +4837,14 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 		}
 
 		// Only task1 was completed by both runs
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status.tasks, got %d", len(updated.Status.Tasks))
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status.tasks, got %d", len(updated.Status.Evals))
 		}
-		if updated.Status.Tasks[0].ID != task1 {
-			t.Errorf("Expected task %s, got %s", task1, updated.Status.Tasks[0].ID)
+		if updated.Status.Evals[0].ID != task1 {
+			t.Errorf("Expected task %s, got %s", task1, updated.Status.Evals[0].ID)
 		}
-		if updated.Status.Tasks[0].Label != v1alpha1.ComparisonTaskLabelUnchanged {
-			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonTaskLabelUnchanged, updated.Status.Tasks[0].Label)
+		if updated.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelUnchanged {
+			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonEvalLabelUnchanged, updated.Status.Evals[0].Label)
 		}
 
 		// Verdict is capped to INCONCLUSIVE because candidate task2 failed while baseline completed
@@ -4854,7 +4854,7 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 		if !strings.Contains(updated.Status.Message, "candidate task failed: docs/task_two") {
 			t.Errorf("Expected status.message to mention 'candidate task failed: docs/task_two', got %q", updated.Status.Message)
 		}
-		if updated.Status.Summary == nil || updated.Status.Summary.Tasks != "1/1" {
+		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "1/1" {
 			t.Errorf("Expected summary tasks 1/1, got %+v", updated.Status.Summary)
 		}
 	})
@@ -4884,15 +4884,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -4907,15 +4907,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task2 + "/log.json",
 					},
 				},
@@ -4954,11 +4954,11 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 		}
 
 		// task1 is improved
-		if len(updated.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status.tasks, got %d", len(updated.Status.Tasks))
+		if len(updated.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status.tasks, got %d", len(updated.Status.Evals))
 		}
-		if updated.Status.Tasks[0].Label != v1alpha1.ComparisonTaskLabelImproved {
-			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonTaskLabelImproved, updated.Status.Tasks[0].Label)
+		if updated.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelImproved {
+			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonEvalLabelImproved, updated.Status.Evals[0].Label)
 		}
 
 		// Verdict is capped to INCONCLUSIVE and PImprovement capped to 0.50
@@ -4998,15 +4998,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -5021,15 +5021,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task2 + "/log.json",
 					},
 				},
@@ -5100,15 +5100,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task2 + "/log.json",
 					},
 				},
@@ -5123,15 +5123,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -5200,15 +5200,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -5223,15 +5223,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -5318,15 +5318,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:    task2,
-						Phase: v1alpha1.TaskPhasePending,
+						Phase: v1alpha1.EvalPhasePending,
 					},
 				},
 			},
@@ -5340,15 +5340,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:    task2,
-						Phase: v1alpha1.TaskPhasePending,
+						Phase: v1alpha1.EvalPhasePending,
 					},
 				},
 			},
@@ -5442,15 +5442,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseSkipped,
+						Phase:   v1alpha1.EvalPhaseSkipped,
 						Message: "per-sample sandboxes are not supported by this controller yet",
 					},
 				},
@@ -5465,15 +5465,15 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      task1,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 					},
 					{
 						ID:      task2,
-						Phase:   v1alpha1.TaskPhaseSkipped,
+						Phase:   v1alpha1.EvalPhaseSkipped,
 						Message: "per-sample sandboxes are not supported by this controller yet",
 					},
 				},
@@ -5526,11 +5526,11 @@ func TestComparisonReconciler_TaskFailedPolicy(t *testing.T) {
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictImproved {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictImproved, updated.Status.Verdict)
 		}
-		if len(updated.Status.Tasks) != 1 || updated.Status.Tasks[0].ID != task1 {
-			t.Fatalf("Expected 1 evaluated task %s, got %+v", task1, updated.Status.Tasks)
+		if len(updated.Status.Evals) != 1 || updated.Status.Evals[0].ID != task1 {
+			t.Fatalf("Expected 1 evaluated task %s, got %+v", task1, updated.Status.Evals)
 		}
-		if updated.Status.Tasks[0].Label != v1alpha1.ComparisonTaskLabelImproved {
-			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonTaskLabelImproved, updated.Status.Tasks[0].Label)
+		if updated.Status.Evals[0].Label != v1alpha1.ComparisonEvalLabelImproved {
+			t.Errorf("Expected task label %s, got %s", v1alpha1.ComparisonEvalLabelImproved, updated.Status.Evals[0].Label)
 		}
 		if !strings.Contains(updated.Status.Message, "tasks not executed: docs/task_two") {
 			t.Errorf("Expected status.message to list 'tasks not executed: docs/task_two', got %q", updated.Status.Message)
@@ -5596,10 +5596,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -5616,10 +5616,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -5635,7 +5635,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -5671,11 +5671,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if len(updated.Status.Batches) != 1 {
 			t.Fatalf("expected 1 batch, got %d", len(updated.Status.Batches))
 		}
-		if updated.Status.Tasks[0].SamplesRun != 8 {
-			t.Errorf("expected samplesRun 8, got %d", updated.Status.Tasks[0].SamplesRun)
+		if updated.Status.Evals[0].SamplesRun != 8 {
+			t.Errorf("expected samplesRun 8, got %d", updated.Status.Evals[0].SamplesRun)
 		}
-		if updated.Status.Tasks[0].Decision != v1alpha1.ComparisonTaskLabelImproved {
-			t.Errorf("expected decision improved, got %s", updated.Status.Tasks[0].Decision)
+		if updated.Status.Evals[0].Decision != v1alpha1.ComparisonEvalLabelImproved {
+			t.Errorf("expected decision improved, got %s", updated.Status.Evals[0].Decision)
 		}
 
 		// Ensure no batch 2 Run was created
@@ -5713,10 +5713,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -5733,10 +5733,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -5752,7 +5752,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-unchanged"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -5812,10 +5812,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -5826,10 +5826,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -5854,11 +5854,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictUnchanged {
 			t.Errorf("expected verdict UNCHANGED, got %s", updated.Status.Verdict)
 		}
-		if updated.Status.Tasks[0].SamplesRun != 8 {
-			t.Errorf("expected samplesRun 8, got %d", updated.Status.Tasks[0].SamplesRun)
+		if updated.Status.Evals[0].SamplesRun != 8 {
+			t.Errorf("expected samplesRun 8, got %d", updated.Status.Evals[0].SamplesRun)
 		}
-		if updated.Status.Tasks[0].Decision != v1alpha1.ComparisonTaskLabelUnchanged {
-			t.Errorf("expected decision unchanged, got %s", updated.Status.Tasks[0].Decision)
+		if updated.Status.Evals[0].Decision != v1alpha1.ComparisonEvalLabelUnchanged {
+			t.Errorf("expected decision unchanged, got %s", updated.Status.Evals[0].Decision)
 		}
 		if len(updated.Status.Batches) != 2 {
 			t.Errorf("expected 2 batches, got %d", len(updated.Status.Batches))
@@ -5895,10 +5895,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -5914,10 +5914,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -5933,7 +5933,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-noisy"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 8, // Cap at 8
+					MaxSamplesPerEval: 8, // Cap at 8
 				},
 			},
 		}
@@ -5974,10 +5974,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-noisy-b2-cand"}, &b2Cand)
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-noisy-b2-base"}, &b2Base)
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -5985,10 +5985,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 		_ = cl.Status().Update(t.Context(), &b2Cand)
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -6012,11 +6012,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive {
 			t.Errorf("expected verdict INCONCLUSIVE, got %s", updated.Status.Verdict)
 		}
-		if updated.Status.Tasks[0].SamplesRun != 8 {
-			t.Errorf("expected samplesRun 8, got %d", updated.Status.Tasks[0].SamplesRun)
+		if updated.Status.Evals[0].SamplesRun != 8 {
+			t.Errorf("expected samplesRun 8, got %d", updated.Status.Evals[0].SamplesRun)
 		}
-		if updated.Status.Tasks[0].Decision != v1alpha1.ComparisonTaskLabelInconclusive {
-			t.Errorf("expected decision inconclusive, got %s", updated.Status.Tasks[0].Decision)
+		if updated.Status.Evals[0].Decision != v1alpha1.ComparisonEvalLabelInconclusive {
+			t.Errorf("expected decision inconclusive, got %s", updated.Status.Evals[0].Decision)
 		}
 	})
 
@@ -6050,10 +6050,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     3, // fewer than window (8)
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6070,10 +6070,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     3, // fewer than window (8)
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6089,7 +6089,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-exhausted"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -6155,10 +6155,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6175,10 +6175,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6194,7 +6194,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-idem"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 			},
 		}
@@ -6282,21 +6282,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "cand-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6310,21 +6310,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "base-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6340,7 +6340,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-mixed"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 			},
 		}
@@ -6372,11 +6372,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			t.Fatalf("expected batch 2 baseline Run: %v", err)
 		}
 
-		if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskB {
-			t.Errorf("expected batch 2 candidate to only evaluate [%s], got %v", taskB, b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskB {
+			t.Errorf("expected batch 2 candidate to only evaluate [%s], got %v", taskB, b2Cand.Spec.Evals)
 		}
-		if len(b2Base.Spec.Tasks) != 1 || b2Base.Spec.Tasks[0] != taskB {
-			t.Errorf("expected batch 2 baseline to only evaluate [%s], got %v", taskB, b2Base.Spec.Tasks)
+		if len(b2Base.Spec.Evals) != 1 || b2Base.Spec.Evals[0] != taskB {
+			t.Errorf("expected batch 2 baseline to only evaluate [%s], got %v", taskB, b2Base.Spec.Evals)
 		}
 
 		// Provide batch 2 logs for Task B (samples 9..16 with candidate=1.0, baseline=0.0) -> Task B reaches cap
@@ -6393,10 +6393,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskB,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/log2.json",
 				Samples:     8,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -6405,10 +6405,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		_ = cl.Status().Update(t.Context(), &b2Cand)
 
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskB,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/log2.json",
 				Samples:     8,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -6429,17 +6429,17 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 			t.Errorf("expected phase Completed after both tasks decided, got %s", updated.Status.Phase)
 		}
-		if len(updated.Status.Tasks) != 2 {
-			t.Fatalf("expected 2 tasks in status, got %d", len(updated.Status.Tasks))
+		if len(updated.Status.Evals) != 2 {
+			t.Fatalf("expected 2 tasks in status, got %d", len(updated.Status.Evals))
 		}
 
-		taskAStatus := findComparisonTaskStatus(updated.Status.Tasks, taskA)
-		taskBStatus := findComparisonTaskStatus(updated.Status.Tasks, taskB)
+		taskAStatus := findComparisonTaskStatus(updated.Status.Evals, taskA)
+		taskBStatus := findComparisonTaskStatus(updated.Status.Evals, taskB)
 		if taskAStatus == nil || taskBStatus == nil {
 			t.Fatalf("missing task in comparison status")
 		}
 
-		if taskAStatus.Decision != v1alpha1.ComparisonTaskLabelImproved {
+		if taskAStatus.Decision != v1alpha1.ComparisonEvalLabelImproved {
 			t.Errorf("expected taskA decision improved, got %s", taskAStatus.Decision)
 		}
 		if taskAStatus.SamplesRun != 8 {
@@ -6494,21 +6494,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "cand-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6522,21 +6522,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "base-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6552,7 +6552,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-survive"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 			},
 		}
@@ -6579,11 +6579,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if err := cl.Get(t.Context(), req.NamespacedName, &compPostB1); err != nil {
 			t.Fatalf("failed to get comparison after reconcile 1: %v", err)
 		}
-		if compPostB1.Status.Summary == nil || compPostB1.Status.Summary.Tasks != "1/2" {
+		if compPostB1.Status.Summary == nil || compPostB1.Status.Summary.Evals != "1/2" {
 			t.Errorf("expected summary.tasks 1/2 after batch 1, got %+v", compPostB1.Status.Summary)
 		}
-		taskAPost1 := findComparisonTaskStatus(compPostB1.Status.Tasks, taskA)
-		if taskAPost1 == nil || taskAPost1.Label != v1alpha1.ComparisonTaskLabelImproved {
+		taskAPost1 := findComparisonTaskStatus(compPostB1.Status.Evals, taskA)
+		if taskAPost1 == nil || taskAPost1.Label != v1alpha1.ComparisonEvalLabelImproved {
 			t.Fatalf("expected taskA label improved after batch 1, got %+v", taskAPost1)
 		}
 
@@ -6616,28 +6616,28 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		// Task A's decided label MUST SURVIVE as 'improved', not reset to 'running'!
-		taskADuring := findComparisonTaskStatus(compDuringB2.Status.Tasks, taskA)
+		taskADuring := findComparisonTaskStatus(compDuringB2.Status.Evals, taskA)
 		if taskADuring == nil {
 			t.Fatalf("taskA missing in status during batch 2")
 		}
-		if taskADuring.Label != v1alpha1.ComparisonTaskLabelImproved {
+		if taskADuring.Label != v1alpha1.ComparisonEvalLabelImproved {
 			t.Errorf("expected taskA label to remain 'improved' while batch 2 runs, got %q", taskADuring.Label)
 		}
-		if taskADuring.Decision != v1alpha1.ComparisonTaskLabelImproved {
+		if taskADuring.Decision != v1alpha1.ComparisonEvalLabelImproved {
 			t.Errorf("expected taskA decision to remain 'improved', got %q", taskADuring.Decision)
 		}
 
 		// Task B is continuing in batch 2, so its label is 'running'
-		taskBDuring := findComparisonTaskStatus(compDuringB2.Status.Tasks, taskB)
+		taskBDuring := findComparisonTaskStatus(compDuringB2.Status.Evals, taskB)
 		if taskBDuring == nil {
 			t.Fatalf("taskB missing in status during batch 2")
 		}
-		if taskBDuring.Label != v1alpha1.ComparisonTaskLabelRunning {
+		if taskBDuring.Label != v1alpha1.ComparisonEvalLabelRunning {
 			t.Errorf("expected taskB label to be 'running', got %q", taskBDuring.Label)
 		}
 
 		// summary.tasks must count the decided task (1/2), not reset to 0/2!
-		if compDuringB2.Status.Summary == nil || compDuringB2.Status.Summary.Tasks != "1/2" {
+		if compDuringB2.Status.Summary == nil || compDuringB2.Status.Summary.Evals != "1/2" {
 			t.Errorf("expected summary.tasks to be '1/2' during batch 2, got %+v", compDuringB2.Status.Summary)
 		}
 
@@ -6681,10 +6681,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6701,10 +6701,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -6721,7 +6721,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-clamp"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 8,
+					MaxSamplesPerEval: 8,
 				},
 			},
 		}
@@ -6769,10 +6769,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-clamp-b2-cand"}, &b2Cand)
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-clamp-b2-base"}, &b2Base)
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log2.json",
 				Samples:     1,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 9},
@@ -6780,10 +6780,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 		_ = cl.Status().Update(t.Context(), &b2Cand)
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log2.json",
 				Samples:     1,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 9},
@@ -6833,10 +6833,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6853,10 +6853,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6872,7 +6872,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-disappear"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 			},
 		}
@@ -6950,10 +6950,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6970,10 +6970,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -6989,7 +6989,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-failfast"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 64, // Large cap
+					MaxSamplesPerEval: 64, // Large cap
 				},
 			},
 		}
@@ -7017,10 +7017,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-failfast-b2-cand"}, &b2Cand)
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-failfast-b2-base"}, &b2Base)
 		b2Cand.Status.Phase = v1alpha1.RunPhaseFailed
-		b2Cand.Status.Tasks = nil
+		b2Cand.Status.Evals = nil
 		_ = cl.Status().Update(t.Context(), &b2Cand)
 		b2Base.Status.Phase = v1alpha1.RunPhaseFailed
-		b2Base.Status.Tasks = nil
+		b2Base.Status.Evals = nil
 		_ = cl.Status().Update(t.Context(), &b2Base)
 
 		// Reconcile 2 should stop and NOT create batch 3
@@ -7073,10 +7073,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/cand-commit/" + taskID + "/log.json",
 						Samples: 20,
 					},
@@ -7091,10 +7091,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      taskID,
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "gs://test-bucket/runs/base-commit/" + taskID + "/log.json",
 						Samples: 20,
 					},
@@ -7109,7 +7109,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-unwindowed"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 64,
+					MaxSamplesPerEval: 64,
 				},
 			},
 		}
@@ -7183,21 +7183,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "cand-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
-				Tasks:       []string{taskOK, taskFailed},
+				Evals:       []string{taskOK, taskFailed},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskOK,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskOK + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:      taskFailed,
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						Message: "exit status 1",
 					},
 				},
@@ -7209,21 +7209,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "base-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
-				Tasks:       []string{taskOK, taskFailed},
+				Evals:       []string{taskOK, taskFailed},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskOK,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskOK + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:          taskFailed,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskFailed + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -7239,7 +7239,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-seed-failed"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -7280,11 +7280,11 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-seed-failed-b2-base"}, &b2Base); err != nil {
 			t.Fatalf("expected batch 2 baseline Run to exist: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskOK {
-			t.Errorf("expected batch 2 candidate to only evaluate [%s], got %v", taskOK, b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskOK {
+			t.Errorf("expected batch 2 candidate to only evaluate [%s], got %v", taskOK, b2Cand.Spec.Evals)
 		}
-		if len(b2Base.Spec.Tasks) != 1 || b2Base.Spec.Tasks[0] != taskOK {
-			t.Errorf("expected batch 2 baseline to only evaluate [%s], got %v", taskOK, b2Base.Spec.Tasks)
+		if len(b2Base.Spec.Evals) != 1 || b2Base.Spec.Evals[0] != taskOK {
+			t.Errorf("expected batch 2 baseline to only evaluate [%s], got %v", taskOK, b2Base.Spec.Evals)
 		}
 
 		// Complete batch 2 for taskOK with identical scores (samples 5..8)
@@ -7300,10 +7300,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskOK,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/cand-commit/" + taskOK + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -7313,10 +7313,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			t.Fatalf("Failed to update b2Cand status: %v", err)
 		}
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskOK,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskOK + "/log2.json",
 				Samples:     4,
 				SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -7346,16 +7346,16 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if updated.Status.PImprovement == nil || *updated.Status.PImprovement > 0.50 {
 			t.Errorf("expected P(improvement) capped at 0.50, got %v", updated.Status.PImprovement)
 		}
-		if len(updated.Status.Tasks) != 1 || updated.Status.Tasks[0].ID != taskOK {
-			t.Fatalf("expected only %s in status.tasks, got %+v", taskOK, updated.Status.Tasks)
+		if len(updated.Status.Evals) != 1 || updated.Status.Evals[0].ID != taskOK {
+			t.Fatalf("expected only %s in status.tasks, got %+v", taskOK, updated.Status.Evals)
 		}
-		if updated.Status.Tasks[0].Decision != v1alpha1.ComparisonTaskLabelUnchanged {
-			t.Errorf("expected %s decision unchanged, got %s", taskOK, updated.Status.Tasks[0].Decision)
+		if updated.Status.Evals[0].Decision != v1alpha1.ComparisonEvalLabelUnchanged {
+			t.Errorf("expected %s decision unchanged, got %s", taskOK, updated.Status.Evals[0].Decision)
 		}
-		if updated.Status.Tasks[0].SamplesRun != 8 {
-			t.Errorf("expected samplesRun 8, got %d", updated.Status.Tasks[0].SamplesRun)
+		if updated.Status.Evals[0].SamplesRun != 8 {
+			t.Errorf("expected samplesRun 8, got %d", updated.Status.Evals[0].SamplesRun)
 		}
-		if updated.Status.Summary == nil || updated.Status.Summary.Tasks != "1/1" {
+		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "1/1" {
 			t.Errorf("expected summary tasks 1/1, got %+v", updated.Status.Summary)
 		}
 		if len(updated.Status.Batches) != 2 {
@@ -7414,21 +7414,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "cand-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -7442,21 +7442,21 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{Commit: "base-commit"},
 				SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-				Tasks:       []string{taskA, taskB},
+				Evals:       []string{taskA, taskB},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskA,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskA + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 					{
 						ID:          taskB,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -7472,7 +7472,7 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b2-failed"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -7501,8 +7501,8 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-b2-failed-b2-base"}, &b2Base); err != nil {
 			t.Fatalf("expected batch 2 baseline Run: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskB {
-			t.Fatalf("expected batch 2 candidate to only evaluate [%s], got %v", taskB, b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskB {
+			t.Fatalf("expected batch 2 candidate to only evaluate [%s], got %v", taskB, b2Cand.Spec.Evals)
 		}
 
 		// Batch 2: baseline completes taskB, candidate fails taskB
@@ -7515,10 +7515,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		}
 
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:      taskB,
-				Phase:   v1alpha1.TaskPhaseFailed,
+				Phase:   v1alpha1.EvalPhaseFailed,
 				Message: "exit status 1",
 			},
 		}
@@ -7526,10 +7526,10 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 			t.Fatalf("Failed to update b2Cand status: %v", err)
 		}
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskB,
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/log2.json",
 				Samples:     8,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -7557,15 +7557,15 @@ func TestComparisonReconciler_PairedBatchLoop(t *testing.T) {
 		if !strings.Contains(updated.Status.Message, "candidate task failed: "+taskB) {
 			t.Errorf("expected message to name failed candidate task %s, got %q", taskB, updated.Status.Message)
 		}
-		taskAStatus := findComparisonTaskStatus(updated.Status.Tasks, taskA)
-		taskBStatus := findComparisonTaskStatus(updated.Status.Tasks, taskB)
+		taskAStatus := findComparisonTaskStatus(updated.Status.Evals, taskA)
+		taskBStatus := findComparisonTaskStatus(updated.Status.Evals, taskB)
 		if taskAStatus == nil || taskBStatus == nil {
-			t.Fatalf("missing task in comparison status: %+v", updated.Status.Tasks)
+			t.Fatalf("missing task in comparison status: %+v", updated.Status.Evals)
 		}
-		if taskAStatus.Decision != v1alpha1.ComparisonTaskLabelImproved {
+		if taskAStatus.Decision != v1alpha1.ComparisonEvalLabelImproved {
 			t.Errorf("expected taskA decision improved, got %s", taskAStatus.Decision)
 		}
-		if taskBStatus.Decision != v1alpha1.ComparisonTaskLabelInconclusive {
+		if taskBStatus.Decision != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("expected taskB decision inconclusive, got %s", taskBStatus.Decision)
 		}
 		if len(updated.Status.Batches) != 2 {
@@ -7657,8 +7657,8 @@ func TestAdaptivePairedSampling_ExtraSamplesOnDecidedComparison(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -7671,8 +7671,8 @@ func TestAdaptivePairedSampling_ExtraSamplesOnDecidedComparison(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -7684,7 +7684,7 @@ func TestAdaptivePairedSampling_ExtraSamplesOnDecidedComparison(t *testing.T) {
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-b1"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 64,
+				MaxSamplesPerEval: 64,
 			},
 		},
 	}
@@ -7755,14 +7755,14 @@ func TestAdaptivePairedSampling_ExtraSamplesOnDecidedComparison(t *testing.T) {
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-extra-b2-base"}, &baseB2)
 
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	_ = cl.Status().Update(t.Context(), &candB2)
 
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	_ = cl.Status().Update(t.Context(), &baseB2)
 
@@ -7777,8 +7777,8 @@ func TestAdaptivePairedSampling_ExtraSamplesOnDecidedComparison(t *testing.T) {
 	if compAfterB2.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Errorf("Expected Completed after batch 2, got %s", compAfterB2.Status.Phase)
 	}
-	if compAfterB2.Status.Tasks[0].SamplesRun != 16 {
-		t.Errorf("Expected samplesRun 16, got %d", compAfterB2.Status.Tasks[0].SamplesRun)
+	if compAfterB2.Status.Evals[0].SamplesRun != 16 {
+		t.Errorf("Expected samplesRun 16, got %d", compAfterB2.Status.Evals[0].SamplesRun)
 	}
 	if len(compAfterB2.Status.Batches) != 2 {
 		t.Errorf("Expected exactly 2 batches, got %d", len(compAfterB2.Status.Batches))
@@ -7834,8 +7834,8 @@ func TestAdaptivePairedSampling_ExtraSamples_LargerThanBatchSize(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -7848,8 +7848,8 @@ func TestAdaptivePairedSampling_ExtraSamples_LargerThanBatchSize(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -7863,7 +7863,7 @@ func TestAdaptivePairedSampling_ExtraSamples_LargerThanBatchSize(t *testing.T) {
 			ExtraSamples: 8,
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         4,
-				MaxSamplesPerTask: 64,
+				MaxSamplesPerEval: 64,
 			},
 		},
 	}
@@ -7912,13 +7912,13 @@ func TestAdaptivePairedSampling_ExtraSamples_LargerThanBatchSize(t *testing.T) {
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ceil-b2-cand"}, &candB2)
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ceil-b2-base"}, &baseB2)
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 12}},
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 12}},
 	}
 	_ = cl.Status().Update(t.Context(), &candB2)
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 12}},
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 12}},
 	}
 	_ = cl.Status().Update(t.Context(), &baseB2)
 
@@ -7952,13 +7952,13 @@ func TestAdaptivePairedSampling_ExtraSamples_LargerThanBatchSize(t *testing.T) {
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ceil-b3-cand"}, &candB3)
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ceil-b3-base"}, &baseB3)
 	candB3.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB3.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b3.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 13, End: 16}},
+	candB3.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b3.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 13, End: 16}},
 	}
 	_ = cl.Status().Update(t.Context(), &candB3)
 	baseB3.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB3.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b3.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 13, End: 16}},
+	baseB3.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b3.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 13, End: 16}},
 	}
 	_ = cl.Status().Update(t.Context(), &baseB3)
 
@@ -8015,15 +8015,15 @@ func TestAdaptivePairedSampling_BaselineReuse(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit-hash/pre_existing.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -8061,13 +8061,13 @@ func TestAdaptivePairedSampling_BaselineReuse(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8076,13 +8076,13 @@ func TestAdaptivePairedSampling_BaselineReuse(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8094,7 +8094,7 @@ func TestAdaptivePairedSampling_BaselineReuse(t *testing.T) {
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-b1"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 96,
+				MaxSamplesPerEval: 96,
 			},
 		},
 	}
@@ -8196,13 +8196,13 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand1-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8211,13 +8211,13 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8229,7 +8229,7 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -8289,16 +8289,16 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 		t.Fatalf("Get comp-1-b2-cand failed: %v", err)
 	}
 	candB2Run.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2Run.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	candB2Run.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	if err := cl.Status().Update(t.Context(), &candB2Run); err != nil {
 		t.Fatalf("Status update candB2Run failed: %v", err)
 	}
 
 	b2BaseRun.Status.Phase = v1alpha1.RunPhaseCompleted
-	b2BaseRun.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	b2BaseRun.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	if err := cl.Status().Update(t.Context(), &b2BaseRun); err != nil {
 		t.Fatalf("Status update b2BaseRun failed: %v", err)
@@ -8328,13 +8328,13 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand2-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand2-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand2-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8349,7 +8349,7 @@ func TestAdaptivePairedSampling_BaselineReuse_AcrossCompletedComparison(t *testi
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -8438,13 +8438,13 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand1-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8453,13 +8453,13 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8471,7 +8471,7 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -8509,8 +8509,8 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 		t.Fatalf("Get comp-1-b2-cand failed: %v", err)
 	}
 	candB2Run.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2Run.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	candB2Run.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand1-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	if err := cl.Status().Update(t.Context(), &candB2Run); err != nil {
 		t.Fatalf("Status update candB2Run failed: %v", err)
@@ -8520,8 +8520,8 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 		t.Fatalf("Get comp-1-b2-base failed: %v", err)
 	}
 	b2BaseRun.Status.Phase = v1alpha1.RunPhaseCompleted
-	b2BaseRun.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	b2BaseRun.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	if err := cl.Status().Update(t.Context(), &b2BaseRun); err != nil {
 		t.Fatalf("Status update b2BaseRun failed: %v", err)
@@ -8539,13 +8539,13 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand2-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand2-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand2-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8560,7 +8560,7 @@ func TestAdaptivePairedSampling_BaselineReuse_StaleReadStateRecovery(t *testing.
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -8657,8 +8657,8 @@ func TestAdaptivePairedSampling_CostAccountingAndTokens(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8671,8 +8671,8 @@ func TestAdaptivePairedSampling_CostAccountingAndTokens(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -8709,10 +8709,10 @@ func TestAdaptivePairedSampling_CostAccountingAndTokens(t *testing.T) {
 	var compFinal v1alpha1.Comparison
 	_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-	if len(compFinal.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(compFinal.Status.Tasks))
+	if len(compFinal.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task, got %d", len(compFinal.Status.Evals))
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if task.Tokens == nil || task.Tokens.Input != 600 || task.Tokens.Output != 200 || task.Tokens.Total != 800 {
 		t.Errorf("Expected task.Tokens to be {600, 200, 800}, got %+v", task.Tokens)
 	}
@@ -8729,10 +8729,10 @@ func TestAdaptivePairedSampling_CostAccountingAndTokens(t *testing.T) {
 	if err := json.Unmarshal(artData.Data, &art); err != nil {
 		t.Fatalf("Failed to unmarshal artifact: %v", err)
 	}
-	if len(art.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in artifact, got %d", len(art.Tasks))
+	if len(art.Evals) != 1 {
+		t.Fatalf("Expected 1 task in artifact, got %d", len(art.Evals))
 	}
-	artTask := art.Tasks[0]
+	artTask := art.Evals[0]
 	if artTask.Tokens == nil || artTask.Tokens.Input != 600 || artTask.Tokens.Output != 200 || artTask.Tokens.Total != 800 {
 		t.Errorf("Expected artifact task.Tokens {600, 200, 800}, got %+v", artTask.Tokens)
 	}
@@ -8797,8 +8797,8 @@ func TestComparison_Tokens_AccountingInvariantWithFixture(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 			},
 		},
 	}
@@ -8811,8 +8811,8 @@ func TestComparison_Tokens_AccountingInvariantWithFixture(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 			},
 		},
 	}
@@ -8846,10 +8846,10 @@ func TestComparison_Tokens_AccountingInvariantWithFixture(t *testing.T) {
 	var compFinal v1alpha1.Comparison
 	_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-	if len(compFinal.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+	if len(compFinal.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if task.Tokens == nil {
 		t.Fatalf("Expected non-nil task.Tokens in comparison status")
 	}
@@ -8882,10 +8882,10 @@ func TestComparison_Tokens_AccountingInvariantWithFixture(t *testing.T) {
 	if err := json.Unmarshal(artData.Data, &art); err != nil {
 		t.Fatalf("Failed to unmarshal artifact: %v", err)
 	}
-	if len(art.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in artifact, got %d", len(art.Tasks))
+	if len(art.Evals) != 1 {
+		t.Fatalf("Expected 1 task in artifact, got %d", len(art.Evals))
 	}
-	artTask := art.Tasks[0]
+	artTask := art.Evals[0]
 
 	// Check candidate tokens invariant in artifact
 	if artTask.CandidateTokens == nil {
@@ -9028,8 +9028,8 @@ func TestComparison_Tokens_AccountingFallbackPerSample(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 			},
 		},
 	}
@@ -9042,8 +9042,8 @@ func TestComparison_Tokens_AccountingFallbackPerSample(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 			},
 		},
 	}
@@ -9077,10 +9077,10 @@ func TestComparison_Tokens_AccountingFallbackPerSample(t *testing.T) {
 	var compFinal v1alpha1.Comparison
 	_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-	if len(compFinal.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+	if len(compFinal.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if task.Tokens == nil {
 		t.Fatalf("Expected non-nil task.Tokens in comparison status")
 	}
@@ -9103,7 +9103,7 @@ func TestComparison_Tokens_AccountingFallbackPerSample(t *testing.T) {
 	if err := json.Unmarshal(artData.Data, &art); err != nil {
 		t.Fatalf("Failed to unmarshal artifact: %v", err)
 	}
-	artTask := art.Tasks[0]
+	artTask := art.Evals[0]
 
 	if artTask.CandidateTokens.Input != 150 || artTask.CandidateTokens.Output != 30 || artTask.CandidateTokens.Total != 180 {
 		t.Errorf("Expected candidateTokens {150, 30, 180}, got %+v", artTask.CandidateTokens)
@@ -9155,8 +9155,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9170,8 +9170,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9210,10 +9210,10 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		var compFinal v1alpha1.Comparison
 		_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-		if len(compFinal.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+		if len(compFinal.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 		}
-		task := compFinal.Status.Tasks[0]
+		task := compFinal.Status.Evals[0]
 
 		// Cost: 0.14 cand + 0.14 base = 0.28
 		expectedCost := 0.28
@@ -9249,7 +9249,7 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		if err := json.Unmarshal(artData.Data, &art); err != nil {
 			t.Fatalf("Failed to unmarshal artifact: %v", err)
 		}
-		artTask := art.Tasks[0]
+		artTask := art.Evals[0]
 
 		if artTask.CostUSD == nil || math.Abs(*artTask.CostUSD-expectedCost) > 1e-9 {
 			t.Errorf("Expected artTask.CostUSD=%f, got %v", expectedCost, artTask.CostUSD)
@@ -9302,8 +9302,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9317,8 +9317,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9353,10 +9353,10 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		var compFinal v1alpha1.Comparison
 		_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-		if len(compFinal.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+		if len(compFinal.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 		}
-		task := compFinal.Status.Tasks[0]
+		task := compFinal.Status.Evals[0]
 
 		// 100k input ($0.30/1M), 20k output ($2.50/1M) -> 0.08 cand + 0.08 base = 0.16
 		expectedCost := 0.16
@@ -9379,7 +9379,7 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		if err := json.Unmarshal(artData.Data, &art); err != nil {
 			t.Fatalf("Failed to unmarshal artifact: %v", err)
 		}
-		artTask := art.Tasks[0]
+		artTask := art.Evals[0]
 
 		if artTask.CostUSD == nil || math.Abs(*artTask.CostUSD-expectedCost) > 1e-9 {
 			t.Errorf("Expected artTask.CostUSD=%f, got %v", expectedCost, artTask.CostUSD)
@@ -9408,8 +9408,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9423,8 +9423,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/log.json", Samples: 2, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 2}},
 				},
 			},
 		}
@@ -9463,7 +9463,7 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		var compFinal v1alpha1.Comparison
 		_ = cl.Get(t.Context(), req.NamespacedName, &compFinal)
 
-		task := compFinal.Status.Tasks[0]
+		task := compFinal.Status.Evals[0]
 		if task.CostUSD != nil {
 			t.Errorf("Expected nil task.CostUSD, got %v", task.CostUSD)
 		}
@@ -9479,8 +9479,8 @@ func TestComparison_CostAndLatencyAccountingWithFixture(t *testing.T) {
 		if err := json.Unmarshal(artData.Data, &art); err != nil {
 			t.Fatalf("Failed to unmarshal artifact: %v", err)
 		}
-		if art.Tasks[0].CostUSD != nil {
-			t.Errorf("Expected nil artTask.CostUSD, got %v", art.Tasks[0].CostUSD)
+		if art.Evals[0].CostUSD != nil {
+			t.Errorf("Expected nil artTask.CostUSD, got %v", art.Evals[0].CostUSD)
 		}
 		if art.CostUSD != nil {
 			t.Errorf("Expected nil art.CostUSD, got %v", art.CostUSD)
@@ -9514,8 +9514,8 @@ func TestAdaptivePairedSampling_DatasetExhausted_ZeroSuggestedNext(t *testing.T)
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 			},
 		},
 	}
@@ -9528,8 +9528,8 @@ func TestAdaptivePairedSampling_DatasetExhausted_ZeroSuggestedNext(t *testing.T)
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 			},
 		},
 	}
@@ -9541,7 +9541,7 @@ func TestAdaptivePairedSampling_DatasetExhausted_ZeroSuggestedNext(t *testing.T)
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-ex"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         4,
-				MaxSamplesPerTask: 64,
+				MaxSamplesPerEval: 64,
 			},
 		},
 	}
@@ -9574,13 +9574,13 @@ func TestAdaptivePairedSampling_DatasetExhausted_ZeroSuggestedNext(t *testing.T)
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ex-b2-cand"}, &candB2)
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-ex-b2-base"}, &baseB2)
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
 	}
 	_ = cl.Status().Update(t.Context(), &candB2)
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
 	}
 	_ = cl.Status().Update(t.Context(), &baseB2)
 
@@ -9595,7 +9595,7 @@ func TestAdaptivePairedSampling_DatasetExhausted_ZeroSuggestedNext(t *testing.T)
 	if compFinal.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Errorf("Expected Completed phase, got %s", compFinal.Status.Phase)
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if task.SuggestedNext != 0 {
 		t.Errorf("Expected suggestedNext to be 0 for dataset-exhausted task, got %d", task.SuggestedNext)
 	}
@@ -9647,21 +9647,21 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 			Model:       "mockllm/model",
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-			Tasks:       []string{taskA, taskB},
+			Evals:       []string{taskA, taskB},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskA,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/cand-commit/" + taskA + "/b1.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 				},
 				{
 					ID:          taskB,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/b1.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -9676,21 +9676,21 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 			Model:       "mockllm/model",
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
-			Tasks:       []string{taskA, taskB},
+			Evals:       []string{taskA, taskB},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskA,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit/" + taskA + "/b1.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 				},
 				{
 					ID:          taskB,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/b1.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -9706,7 +9706,7 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-mixed"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -9738,11 +9738,11 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 		t.Fatalf("expected batch 2 baseline Run: %v", err)
 	}
 
-	if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskB {
-		t.Errorf("expected batch 2 candidate to have spec.tasks: [%s], got %v", taskB, b2Cand.Spec.Tasks)
+	if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskB {
+		t.Errorf("expected batch 2 candidate to have spec.tasks: [%s], got %v", taskB, b2Cand.Spec.Evals)
 	}
-	if len(b2Base.Spec.Tasks) != 1 || b2Base.Spec.Tasks[0] != taskB {
-		t.Errorf("expected batch 2 baseline to have spec.tasks: [%s], got %v", taskB, b2Base.Spec.Tasks)
+	if len(b2Base.Spec.Evals) != 1 || b2Base.Spec.Evals[0] != taskB {
+		t.Errorf("expected batch 2 baseline to have spec.tasks: [%s], got %v", taskB, b2Base.Spec.Evals)
 	}
 
 	// Verify status after batch 1: task A keeps its label and samplesRun
@@ -9750,14 +9750,14 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &compAfterB1); err != nil {
 		t.Fatalf("failed to get comparison after reconcile 1: %v", err)
 	}
-	taskAPost1 := findComparisonTaskStatus(compAfterB1.Status.Tasks, taskA)
+	taskAPost1 := findComparisonTaskStatus(compAfterB1.Status.Evals, taskA)
 	if taskAPost1 == nil {
 		t.Fatalf("missing taskA in status after batch 1")
 	}
-	if taskAPost1.Decision != v1alpha1.ComparisonTaskLabelImproved {
+	if taskAPost1.Decision != v1alpha1.ComparisonEvalLabelImproved {
 		t.Errorf("expected taskA decision improved after batch 1, got %s", taskAPost1.Decision)
 	}
-	if taskAPost1.Label != v1alpha1.ComparisonTaskLabelImproved {
+	if taskAPost1.Label != v1alpha1.ComparisonEvalLabelImproved {
 		t.Errorf("expected taskA label improved after batch 1, got %s", taskAPost1.Label)
 	}
 	if taskAPost1.SamplesRun != 8 {
@@ -9778,10 +9778,10 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 	}
 
 	b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-	b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+	b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 		{
 			ID:          taskB,
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			LogPath:     "gs://test-bucket/runs/cand-commit/" + taskB + "/b2.json",
 			Samples:     8,
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -9792,10 +9792,10 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 	}
 
 	b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-	b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+	b2Base.Status.Evals = []v1alpha1.EvalStatus{
 		{
 			ID:          taskB,
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			LogPath:     "gs://test-bucket/runs/base-commit/" + taskB + "/b2.json",
 			Samples:     8,
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -9818,21 +9818,21 @@ func TestAdaptivePairedSampling_MixedPerTaskStopping(t *testing.T) {
 	if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Errorf("expected phase Completed after both tasks resolved, got %s", updated.Status.Phase)
 	}
-	if len(updated.Status.Tasks) != 2 {
-		t.Fatalf("expected 2 tasks in status, got %d", len(updated.Status.Tasks))
+	if len(updated.Status.Evals) != 2 {
+		t.Fatalf("expected 2 tasks in status, got %d", len(updated.Status.Evals))
 	}
 
-	taskAFinal := findComparisonTaskStatus(updated.Status.Tasks, taskA)
-	taskBFinal := findComparisonTaskStatus(updated.Status.Tasks, taskB)
+	taskAFinal := findComparisonTaskStatus(updated.Status.Evals, taskA)
+	taskBFinal := findComparisonTaskStatus(updated.Status.Evals, taskB)
 	if taskAFinal == nil || taskBFinal == nil {
 		t.Fatalf("missing task in comparison status")
 	}
 
 	// Task A keeps its label and samplesRun
-	if taskAFinal.Decision != v1alpha1.ComparisonTaskLabelImproved {
+	if taskAFinal.Decision != v1alpha1.ComparisonEvalLabelImproved {
 		t.Errorf("expected taskA decision improved, got %s", taskAFinal.Decision)
 	}
-	if taskAFinal.Label != v1alpha1.ComparisonTaskLabelImproved {
+	if taskAFinal.Label != v1alpha1.ComparisonEvalLabelImproved {
 		t.Errorf("expected taskA label improved, got %s", taskAFinal.Label)
 	}
 	if taskAFinal.SamplesRun != 8 {
@@ -9882,8 +9882,8 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -9896,8 +9896,8 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -9909,7 +9909,7 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-ex13"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -9951,16 +9951,16 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 		}
 
 		candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-		candB2.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 5, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+		candB2.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 5, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 		}
 		if err := cl.Status().Update(t.Context(), &candB2); err != nil {
 			t.Fatalf("failed to update candB2 status: %v", err)
 		}
 
 		baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-		baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 5, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+		baseB2.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 5, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 		}
 		if err := cl.Status().Update(t.Context(), &baseB2); err != nil {
 			t.Fatalf("failed to update baseB2 status: %v", err)
@@ -9992,15 +9992,15 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			t.Errorf("expected verdict INCONCLUSIVE, got %s", compFinal.Status.Verdict)
 		}
 
-		if len(compFinal.Status.Tasks) != 1 {
-			t.Fatalf("expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+		if len(compFinal.Status.Evals) != 1 {
+			t.Fatalf("expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 		}
-		task := compFinal.Status.Tasks[0]
+		task := compFinal.Status.Evals[0]
 		// When still undecided, stopping rule labels task as inconclusive due to dataset exhaustion
-		if task.Decision != v1alpha1.ComparisonTaskLabelInconclusive {
+		if task.Decision != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("expected task decision inconclusive, got %s", task.Decision)
 		}
-		if task.Label != v1alpha1.ComparisonTaskLabelInconclusive {
+		if task.Label != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("expected task label inconclusive, got %s", task.Label)
 		}
 		if task.SamplesRun != 13 {
@@ -10040,8 +10040,8 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -10054,8 +10054,8 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -10067,7 +10067,7 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-pastend"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -10100,10 +10100,10 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 		}
 
 		candB2.Status.Phase = v1alpha1.RunPhaseFailed
-		candB2.Status.Tasks = []v1alpha1.TaskStatus{
+		candB2.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseFailed,
+				Phase:       v1alpha1.EvalPhaseFailed,
 				Message:     "no scored samples",
 				Samples:     0,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -10114,10 +10114,10 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 		}
 
 		baseB2.Status.Phase = v1alpha1.RunPhaseFailed
-		baseB2.Status.Tasks = []v1alpha1.TaskStatus{
+		baseB2.Status.Evals = []v1alpha1.EvalStatus{
 			{
 				ID:          taskID,
-				Phase:       v1alpha1.TaskPhaseFailed,
+				Phase:       v1alpha1.EvalPhaseFailed,
 				Message:     "no scored samples",
 				Samples:     0,
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -10153,14 +10153,14 @@ func TestAdaptivePairedSampling_DatasetExhaustion(t *testing.T) {
 			t.Errorf("expected verdict INCONCLUSIVE, got %s", compFinal.Status.Verdict)
 		}
 
-		if len(compFinal.Status.Tasks) != 1 {
-			t.Fatalf("expected 1 task in comparison status, got %d", len(compFinal.Status.Tasks))
+		if len(compFinal.Status.Evals) != 1 {
+			t.Fatalf("expected 1 task in comparison status, got %d", len(compFinal.Status.Evals))
 		}
-		task := compFinal.Status.Tasks[0]
-		if task.Decision != v1alpha1.ComparisonTaskLabelInconclusive {
+		task := compFinal.Status.Evals[0]
+		if task.Decision != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("expected task decision inconclusive, got %s", task.Decision)
 		}
-		if task.Label != v1alpha1.ComparisonTaskLabelInconclusive {
+		if task.Label != v1alpha1.ComparisonEvalLabelInconclusive {
 			t.Errorf("expected task label inconclusive, got %s", task.Label)
 		}
 		if task.SamplesRun != 8 {
@@ -10205,8 +10205,8 @@ func TestAdaptivePairedSampling_CapBySampleCountNotPosition(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 101, End: 108}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 101, End: 108}},
 			},
 		},
 	}
@@ -10219,8 +10219,8 @@ func TestAdaptivePairedSampling_CapBySampleCountNotPosition(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 101, End: 108}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 101, End: 108}},
 			},
 		},
 	}
@@ -10232,7 +10232,7 @@ func TestAdaptivePairedSampling_CapBySampleCountNotPosition(t *testing.T) {
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-offset"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -10279,15 +10279,15 @@ func TestAdaptivePairedSampling_CapBySampleCountNotPosition(t *testing.T) {
 	fakeGCS.Objects["test-bucket/runs/base-commit/b2.json"] = fakes.FakeObject{Data: makeSyntheticInspectLog(taskID, b2Base)}
 
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 109, End: 116}},
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 109, End: 116}},
 	}
 	if err := cl.Status().Update(t.Context(), &candB2); err != nil {
 		t.Fatalf("failed to update candB2: %v", err)
 	}
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 109, End: 116}},
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 109, End: 116}},
 	}
 	if err := cl.Status().Update(t.Context(), &baseB2); err != nil {
 		t.Fatalf("failed to update baseB2: %v", err)
@@ -10305,14 +10305,14 @@ func TestAdaptivePairedSampling_CapBySampleCountNotPosition(t *testing.T) {
 	if compFinal.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Errorf("expected comparison phase Completed, got %s", compFinal.Status.Phase)
 	}
-	if len(compFinal.Status.Tasks) != 1 {
-		t.Fatalf("expected 1 task status, got %d", len(compFinal.Status.Tasks))
+	if len(compFinal.Status.Evals) != 1 {
+		t.Fatalf("expected 1 task status, got %d", len(compFinal.Status.Evals))
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if task.SamplesRun != 16 {
 		t.Errorf("expected samplesRun 16, got %d", task.SamplesRun)
 	}
-	if task.Decision != v1alpha1.ComparisonTaskLabelInconclusive {
+	if task.Decision != v1alpha1.ComparisonEvalLabelInconclusive {
 		t.Errorf("expected task decision inconclusive, got %s", task.Decision)
 	}
 }
@@ -10335,8 +10335,8 @@ func TestAdaptivePairedSampling_TransientErrorFetchingBatchRun(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8},
 			},
 		},
 	}
@@ -10349,8 +10349,8 @@ func TestAdaptivePairedSampling_TransientErrorFetchingBatchRun(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8},
 			},
 		},
 	}
@@ -10382,7 +10382,7 @@ func TestAdaptivePairedSampling_TransientErrorFetchingBatchRun(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 			Status: v1alpha1.ComparisonStatus{
@@ -10439,7 +10439,7 @@ func TestAdaptivePairedSampling_TransientErrorFetchingBatchRun(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 			Status: v1alpha1.ComparisonStatus{
@@ -10509,8 +10509,8 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -10523,8 +10523,8 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -10536,7 +10536,7 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-crash"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 32,
+				MaxSamplesPerEval: 32,
 			},
 		},
 	}
@@ -10569,10 +10569,10 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 
 	// In batch 2: candidate crashes with exit status 137 (OOM), Samples: 0. Baseline succeeds.
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
 		{
 			ID:          taskID,
-			Phase:       v1alpha1.TaskPhaseFailed,
+			Phase:       v1alpha1.EvalPhaseFailed,
 			Message:     "container killed (exit status 137)",
 			Samples:     0,
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -10588,10 +10588,10 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 	}
 	fakeGCS.Objects["test-bucket/runs/base-commit/b2.json"] = fakes.FakeObject{Data: makeSyntheticInspectLog(taskID, b2Base)}
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
 		{
 			ID:          taskID,
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			LogPath:     "gs://test-bucket/runs/base-commit/b2.json",
 			Samples:     8,
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -10613,10 +10613,10 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 	if compFinal.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 		t.Errorf("expected comparison phase Completed, got %s", compFinal.Status.Phase)
 	}
-	if len(compFinal.Status.Tasks) != 1 {
-		t.Fatalf("expected 1 task status, got %d", len(compFinal.Status.Tasks))
+	if len(compFinal.Status.Evals) != 1 {
+		t.Fatalf("expected 1 task status, got %d", len(compFinal.Status.Evals))
 	}
-	task := compFinal.Status.Tasks[0]
+	task := compFinal.Status.Evals[0]
 	if !strings.Contains(compFinal.Status.Message, "candidate task failed: "+taskID) {
 		t.Errorf("comparison status message should report candidate task failed per #136 policy, got: %s", compFinal.Status.Message)
 	}
@@ -10625,7 +10625,7 @@ func TestAdaptivePairedSampling_ZeroSampleCrashNotDatasetExhausted(t *testing.T)
 	}
 }
 
-func findComparisonTaskStatus(tasks []v1alpha1.ComparisonTaskStatus, id string) *v1alpha1.ComparisonTaskStatus {
+func findComparisonTaskStatus(tasks []v1alpha1.ComparisonEvalStatus, id string) *v1alpha1.ComparisonEvalStatus {
 	for i := range tasks {
 		if tasks[i].ID == id {
 			return &tasks[i]
@@ -10674,18 +10674,18 @@ func TestComparisonReconciler_StatusMessageBoundedWithMarker(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 			Model: "mockllm/model",
-			Tasks: []string{execTaskID},
+			Evals: []string{execTaskID},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         len(allTaskIDs),
-				EligibleTaskCount: len(allTaskIDs),
-				TaskIDs:           allTaskIDs,
+				EvalCount:         len(allTaskIDs),
+				EligibleEvalCount: len(allTaskIDs),
+				EvalIDs:           allTaskIDs,
 				ManifestPath:      "gs://test-bucket/runs/cand-commit/manifest.json",
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: execTaskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + execTaskID + "/log.json"},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: execTaskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + execTaskID + "/log.json"},
 			},
 		},
 	}
@@ -10695,18 +10695,18 @@ func TestComparisonReconciler_StatusMessageBoundedWithMarker(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 			Model: "mockllm/model",
-			Tasks: []string{execTaskID},
+			Evals: []string{execTaskID},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         len(allTaskIDs),
-				EligibleTaskCount: len(allTaskIDs),
-				TaskIDs:           allTaskIDs,
+				EvalCount:         len(allTaskIDs),
+				EligibleEvalCount: len(allTaskIDs),
+				EvalIDs:           allTaskIDs,
 				ManifestPath:      "gs://test-bucket/runs/base-commit/manifest.json",
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: execTaskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + execTaskID + "/log.json"},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: execTaskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + execTaskID + "/log.json"},
 			},
 		},
 	}
@@ -10831,16 +10831,16 @@ func TestComparisonReconciler_ArtifactRecordsAllUnexecutedAndFailedLists(t *test
 		Spec: v1alpha1.RunSpec{
 			Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 			Model: "mockllm/model",
-			Tasks: []string{execTaskID, candFailedTask, notBothTask, neitherTask, failedBothTask},
+			Evals: []string{execTaskID, candFailedTask, notBothTask, neitherTask, failedBothTask},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: execTaskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + execTaskID + "/log.json"},
-				{ID: candFailedTask, Phase: v1alpha1.TaskPhaseFailed},
-				{ID: notBothTask, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + notBothTask + "/log.json"},
-				{ID: neitherTask, Phase: v1alpha1.TaskPhasePending},
-				{ID: failedBothTask, Phase: v1alpha1.TaskPhaseFailed},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: execTaskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + execTaskID + "/log.json"},
+				{ID: candFailedTask, Phase: v1alpha1.EvalPhaseFailed},
+				{ID: notBothTask, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/" + notBothTask + "/log.json"},
+				{ID: neitherTask, Phase: v1alpha1.EvalPhasePending},
+				{ID: failedBothTask, Phase: v1alpha1.EvalPhaseFailed},
 			},
 		},
 	}
@@ -10850,16 +10850,16 @@ func TestComparisonReconciler_ArtifactRecordsAllUnexecutedAndFailedLists(t *test
 		Spec: v1alpha1.RunSpec{
 			Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 			Model: "mockllm/model",
-			Tasks: []string{execTaskID, candFailedTask, notBothTask, neitherTask, failedBothTask},
+			Evals: []string{execTaskID, candFailedTask, notBothTask, neitherTask, failedBothTask},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: execTaskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + execTaskID + "/log.json"},
-				{ID: candFailedTask, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + candFailedTask + "/log.json"},
-				{ID: notBothTask, Phase: v1alpha1.TaskPhasePending},
-				{ID: neitherTask, Phase: v1alpha1.TaskPhasePending},
-				{ID: failedBothTask, Phase: v1alpha1.TaskPhaseFailed},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: execTaskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + execTaskID + "/log.json"},
+				{ID: candFailedTask, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/" + candFailedTask + "/log.json"},
+				{ID: notBothTask, Phase: v1alpha1.EvalPhasePending},
+				{ID: neitherTask, Phase: v1alpha1.EvalPhasePending},
+				{ID: failedBothTask, Phase: v1alpha1.EvalPhaseFailed},
 			},
 		},
 	}
@@ -11396,8 +11396,8 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -11410,8 +11410,8 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -11423,7 +11423,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-clear"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 64,
+					MaxSamplesPerEval: 64,
 				},
 			},
 		}
@@ -11510,10 +11510,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignBaseLog,
 					},
 				},
@@ -11527,10 +11527,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignCandLog,
 					},
 				},
@@ -11573,10 +11573,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task1",
-						Label:      v1alpha1.ComparisonTaskLabelImproved,
+						Label:      v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun: 8,
 					},
 				},
@@ -11738,10 +11738,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignBaseLog,
 					},
 				},
@@ -11755,10 +11755,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignCandLog,
 					},
 				},
@@ -11811,10 +11811,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task1",
-						Label:      v1alpha1.ComparisonTaskLabelImproved,
+						Label:      v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun: 8,
 					},
 				},
@@ -11919,10 +11919,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignBaseLog,
 					},
 				},
@@ -11936,10 +11936,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignCandLog,
 					},
 				},
@@ -11984,10 +11984,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 						Outcome:    "applied",
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task1",
-						Label:      v1alpha1.ComparisonTaskLabelImproved,
+						Label:      v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun: 8,
 					},
 				},
@@ -12090,10 +12090,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignBaseLog,
 					},
 				},
@@ -12107,10 +12107,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignCandLog,
 					},
 				},
@@ -12136,10 +12136,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 				Message:             verdictMsg,
 				CompletionTime:      &compTime,
 				ExtraSamplesApplied: 4,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task1",
-						Label:      v1alpha1.ComparisonTaskLabelImproved,
+						Label:      v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun: 8,
 					},
 				},
@@ -12214,10 +12214,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignBaseLog,
 					},
 				},
@@ -12231,10 +12231,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task1",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: foreignCandLog,
 					},
 				},
@@ -12260,10 +12260,10 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 				Message:             verdictMsg,
 				CompletionTime:      &compTime,
 				ExtraSamplesApplied: 0,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task1",
-						Label:      v1alpha1.ComparisonTaskLabelImproved,
+						Label:      v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun: 8,
 					},
 				},
@@ -12344,7 +12344,7 @@ func TestComparisonReconciler_TTLReconcile(t *testing.T) {
 	})
 }
 
-func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
+func TestComparisonReconciler_TerminalComparisonNoEligibleEvals(t *testing.T) {
 	scheme := setupScheme(t)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -12393,10 +12393,10 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     baseLog,
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -12414,10 +12414,10 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     candLog,
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -12445,7 +12445,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 8,
+					MaxSamplesPerEval: 8,
 				},
 				ExtraSamples: 0,
 			},
@@ -12466,11 +12466,11 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:              taskID,
-						Label:           v1alpha1.ComparisonTaskLabelImproved,
-						Decision:        v1alpha1.ComparisonTaskLabelImproved,
+						Label:           v1alpha1.ComparisonEvalLabelImproved,
+						Decision:        v1alpha1.ComparisonEvalLabelImproved,
 						SamplesRun:      8,
 						PossibleSamples: 8,
 					},
@@ -12552,8 +12552,8 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 		if cond.Status != metav1.ConditionFalse {
 			t.Errorf("expected condition status False, got %s", cond.Status)
 		}
-		if cond.Reason != "NoEligibleTasks" {
-			t.Errorf("expected condition reason NoEligibleTasks, got %s", cond.Reason)
+		if cond.Reason != "NoEligibleEvals" {
+			t.Errorf("expected condition reason NoEligibleEvals, got %s", cond.Reason)
 		}
 		if !strings.Contains(cond.Message, "extra samples cannot be run: no eligible tasks") {
 			t.Errorf("expected condition message to contain prefix, got %q", cond.Message)
@@ -12636,10 +12636,10 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     baseLog,
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -12657,10 +12657,10 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     candLog,
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -12688,7 +12688,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 				ExtraSamples: 0,
 			},
@@ -12709,11 +12709,11 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:              taskID,
-						Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun:      4,
 						PossibleSamples: 4,
 					},
@@ -12795,8 +12795,8 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 		if cond.Status != metav1.ConditionFalse {
 			t.Errorf("expected condition status False, got %s", cond.Status)
 		}
-		if cond.Reason != "NoEligibleTasks" {
-			t.Errorf("expected condition reason NoEligibleTasks, got %s", cond.Reason)
+		if cond.Reason != "NoEligibleEvals" {
+			t.Errorf("expected condition reason NoEligibleEvals, got %s", cond.Reason)
 		}
 		if !strings.Contains(cond.Message, "extra samples cannot be run: no eligible tasks") {
 			t.Errorf("expected condition message to contain prefix, got %q", cond.Message)
@@ -12889,17 +12889,17 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          task1,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + task1 + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:          task2,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + task2 + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -12917,17 +12917,17 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          task1,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + task1 + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:          task2,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + task2 + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -12942,15 +12942,15 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "base-commit"},
 				Model:       "mockllm/model",
-				Tasks:       []string{task2},
+				Evals:       []string{task2},
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          task2,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + task2 + "/log-b2.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -12963,15 +12963,15 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand-commit"},
 				Model:       "mockllm/model",
-				Tasks:       []string{task2},
+				Evals:       []string{task2},
 				SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseFailed,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          task2,
-						Phase:       v1alpha1.TaskPhaseFailed,
+						Phase:       v1alpha1.EvalPhaseFailed,
 						Message:     "task failed",
 						Samples:     0,
 						SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -12998,7 +12998,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 				ExtraSamples: 0,
 			},
@@ -13019,18 +13019,18 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:              task1,
-						Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun:      4,
 						PossibleSamples: 4,
 					},
 					{
 						ID:         task2,
-						Label:      v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:   v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:      v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:   v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun: 8,
 					},
 				},
@@ -13087,8 +13087,8 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 		if cond == nil {
 			t.Fatalf("expected ConditionTypeExtraSamples condition on status")
 		}
-		if cond.Reason != "NoEligibleTasks" {
-			t.Errorf("expected reason NoEligibleTasks, got %s", cond.Reason)
+		if cond.Reason != "NoEligibleEvals" {
+			t.Errorf("expected reason NoEligibleEvals, got %s", cond.Reason)
 		}
 		if !strings.Contains(cond.Message, "dataset exhausted: task1") {
 			t.Errorf("expected message to contain 'dataset exhausted: task1', got %q", cond.Message)
@@ -13145,17 +13145,17 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskExhausted,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskExhausted + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:          taskEligible,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-commit/" + taskEligible + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -13173,17 +13173,17 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskExhausted,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskExhausted + "/log.json",
 						Samples:     4,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 					},
 					{
 						ID:          taskEligible,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-commit/" + taskEligible + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -13210,7 +13210,7 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 				ExtraSamples: 0,
 			},
@@ -13231,18 +13231,18 @@ func TestComparisonReconciler_TerminalComparisonNoEligibleTasks(t *testing.T) {
 						ReceivedAt: metav1.NewTime(now),
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:              taskExhausted,
-						Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun:      4,
 						PossibleSamples: 4,
 					},
 					{
 						ID:              taskEligible,
-						Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun:      8,
 						PossibleSamples: 16,
 					},
@@ -13325,8 +13325,8 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 		initialMessage string
 	}{
 		{
-			name:           "NoEligibleTasks",
-			initialReason:  v1alpha1.ConditionReasonExtraSamplesNoEligibleTasks,
+			name:           "NoEligibleEvals",
+			initialReason:  v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals,
 			initialMessage: "extra samples cannot be run: no eligible tasks (dataset exhausted: task1)",
 		},
 		{
@@ -13393,10 +13393,10 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseCompleted,
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:          taskID,
-							Phase:       v1alpha1.TaskPhaseCompleted,
+							Phase:       v1alpha1.EvalPhaseCompleted,
 							LogPath:     "gs://test-bucket/runs/base-commit/task1/b1.json",
 							Samples:     8,
 							SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -13414,10 +13414,10 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseCompleted,
-					Tasks: []v1alpha1.TaskStatus{
+					Evals: []v1alpha1.EvalStatus{
 						{
 							ID:          taskID,
-							Phase:       v1alpha1.TaskPhaseCompleted,
+							Phase:       v1alpha1.EvalPhaseCompleted,
 							LogPath:     "gs://test-bucket/runs/cand-commit/task1/b1.json",
 							Samples:     8,
 							SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -13445,7 +13445,7 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 					},
 					Sampling: &v1alpha1.ComparisonSamplingSpec{
 						BatchSize:         8,
-						MaxSamplesPerTask: 16,
+						MaxSamplesPerEval: 16,
 					},
 					ExtraSamples: 8,
 				},
@@ -13475,11 +13475,11 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 							ReceivedAt: metav1.NewTime(now),
 						},
 					},
-					Tasks: []v1alpha1.ComparisonTaskStatus{
+					Evals: []v1alpha1.ComparisonEvalStatus{
 						{
 							ID:              taskID,
-							Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-							Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+							Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+							Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 							SamplesRun:      8,
 							PossibleSamples: 16,
 						},
@@ -13563,10 +13563,10 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 			}
 
 			b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
+			b2Cand.Status.Evals = []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/cand-commit/task1/b2.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -13577,10 +13577,10 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 			}
 
 			b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Base.Status.Tasks = []v1alpha1.TaskStatus{
+			b2Base.Status.Evals = []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit/task1/b2.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -13636,10 +13636,10 @@ func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testin
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "/tmp/artifacts/runs/cand-commit/docs%2Freadme_comprehension/log.json",
 				},
 			},
@@ -13653,10 +13653,10 @@ func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testin
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      taskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "/tmp/artifacts/runs/base-commit/docs%2Freadme_comprehension/log.json",
 				},
 			},
@@ -13672,10 +13672,10 @@ func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testin
 			Phase:   v1alpha1.ComparisonPhaseCompleted,
 			Verdict: v1alpha1.ComparisonVerdictUnchanged,
 			Message: "Evaluated 1 task(s): 1 unchanged",
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:    taskID,
-					Label: v1alpha1.ComparisonTaskLabelUnchanged,
+					Label: v1alpha1.ComparisonEvalLabelUnchanged,
 				},
 			},
 		},
@@ -14586,7 +14586,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 				ExtraSamples: 0,
 			},
@@ -14783,10 +14783,10 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/cand-sha/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -14803,10 +14803,10 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          taskID,
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						LogPath:     "gs://test-bucket/runs/base-sha/" + taskID + "/log.json",
 						Samples:     8,
 						SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
@@ -14829,7 +14829,7 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 				},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8,
-					MaxSamplesPerTask: 64,
+					MaxSamplesPerEval: 64,
 				},
 				ExtraSamples: 0,
 			},
@@ -14847,11 +14847,11 @@ func TestComparisonController_PendingCommands(t *testing.T) {
 						SampleRange:  &v1alpha1.SampleRange{Start: 1, End: 8},
 					},
 				},
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:              taskID,
-						Label:           v1alpha1.ComparisonTaskLabelInconclusive,
-						Decision:        v1alpha1.ComparisonTaskLabelInconclusive,
+						Label:           v1alpha1.ComparisonEvalLabelInconclusive,
+						Decision:        v1alpha1.ComparisonEvalLabelInconclusive,
 						SamplesRun:      8,
 						PossibleSamples: 64,
 					},
@@ -15203,15 +15203,15 @@ func TestAdaptivePairedSampling_BaselineReuse_AddOwnerReferenceErrorRequeues(t *
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit-hash/pre_existing.json",
 					Samples:     8,
 					SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16},
@@ -15236,13 +15236,13 @@ func TestAdaptivePairedSampling_BaselineReuse_AddOwnerReferenceErrorRequeues(t *
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: "cand-commit"},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -15251,13 +15251,13 @@ func TestAdaptivePairedSampling_BaselineReuse_AddOwnerReferenceErrorRequeues(t *
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-hash/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -15269,7 +15269,7 @@ func TestAdaptivePairedSampling_BaselineReuse_AddOwnerReferenceErrorRequeues(t *
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-run-b1"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         8,
-				MaxSamplesPerTask: 96,
+				MaxSamplesPerEval: 96,
 			},
 		},
 	}
@@ -15340,14 +15340,14 @@ func TestAdaptivePairedSampling_ExtraSamples_ConsumedRequestMarker_ShortOrFailed
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand"},
 			Model:       "mockllm/model",
-			Tasks:       []string{task1, task2},
+			Evals:       []string{task1, task2},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: task1, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1-t1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
-				{ID: task2, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: task1, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1-t1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				{ID: task2, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -15356,14 +15356,14 @@ func TestAdaptivePairedSampling_ExtraSamples_ConsumedRequestMarker_ShortOrFailed
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "base"},
 			Model:       "mockllm/model",
-			Tasks:       []string{task1, task2},
+			Evals:       []string{task1, task2},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: task1, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1-t1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
-				{ID: task2, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: task1, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1-t1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				{ID: task2, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 			},
 		},
 	}
@@ -15373,7 +15373,7 @@ func TestAdaptivePairedSampling_ExtraSamples_ConsumedRequestMarker_ShortOrFailed
 		Spec: v1alpha1.ComparisonSpec{
 			Candidate:    v1alpha1.ComparisonRunRef{Run: "cand-run-b1"},
 			Baseline:     v1alpha1.ComparisonRunRef{Run: "base-run-b1"},
-			Sampling:     &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerTask: 8},
+			Sampling:     &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerEval: 8},
 			ExtraSamples: 8,
 		},
 	}
@@ -15431,14 +15431,14 @@ func TestAdaptivePairedSampling_ExtraSamples_ConsumedRequestMarker_ShortOrFailed
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-extra-short-b2-cand"}, &candB2)
 	_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-extra-short-b2-base"}, &baseB2)
 	candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	candB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: task1, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b2-t1.json", Samples: 3, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
-		{ID: task2, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b2-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	candB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: task1, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b2-t1.json", Samples: 3, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+		{ID: task2, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b2-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-	baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: task1, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b2-t1.json", Samples: 3, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
-		{ID: task2, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b2-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+	baseB2.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: task1, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b2-t1.json", Samples: 3, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
+		{ID: task2, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b2-t2.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 9, End: 16}},
 	}
 	_ = cl.Status().Update(t.Context(), &candB2)
 	_ = cl.Status().Update(t.Context(), &baseB2)
@@ -15504,13 +15504,13 @@ func TestComparisonReconciler_MissingBatchRunMessage(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand"},
 			Model:       "mockllm/model",
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 			},
 		},
 	}
@@ -15519,13 +15519,13 @@ func TestComparisonReconciler_MissingBatchRunMessage(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "base"},
 			Model:       "mockllm/model",
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 			},
 		},
 	}
@@ -15536,13 +15536,13 @@ func TestComparisonReconciler_MissingBatchRunMessage(t *testing.T) {
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: "git://repo", Commit: "cand"},
 			Model:       "mockllm/model",
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand/b1.json", Samples: 1, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
 			},
 		},
 	}
@@ -15552,7 +15552,7 @@ func TestComparisonReconciler_MissingBatchRunMessage(t *testing.T) {
 		Spec: v1alpha1.ComparisonSpec{
 			Candidate: v1alpha1.ComparisonRunRef{Run: "cand-b1"},
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b1"},
-			Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerTask: 16},
+			Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 16},
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Phase: v1alpha1.ComparisonPhaseRunning,
@@ -15619,7 +15619,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskID,
+		EvalID:       taskID,
 	}, "b1.json", makeSyntheticInspectLog(taskID, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
@@ -15629,7 +15629,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskID,
+		EvalID:       taskID,
 	}, "b1.json", makeSyntheticInspectLog(taskID, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store baseline b1 log: %v", err)
@@ -15641,15 +15641,15 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     candB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -15662,15 +15662,15 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     baseB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -15691,15 +15691,15 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &b2Window,
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/pre_existing.json",
 					Samples:     4,
 					SampleRange: &b2Window,
@@ -15715,7 +15715,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b1"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         4,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -15775,7 +15775,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskID,
+		EvalID:       taskID,
 	}, "b1.json", makeSyntheticInspectLog(taskID, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
@@ -15785,7 +15785,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskID,
+		EvalID:       taskID,
 	}, "b1.json", makeSyntheticInspectLog(taskID, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store baseline b1 log: %v", err)
@@ -15796,7 +15796,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Commit:       candCommit,
 		RunName:      "cand-b2",
 		RunNamespace: "eval-runner",
-		TaskID:       taskID,
+		EvalID:       taskID,
 	}, "b2.json", makeSyntheticInspectLog(taskID, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store candidate b2 log: %v", err)
@@ -15808,15 +15808,15 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     candB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -15829,15 +15829,15 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     baseB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -15851,15 +15851,15 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     candB2Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -15874,15 +15874,15 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskID},
+			Evals:       []string{taskID},
 			SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskID,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     "gs://test-bucket/runs/base-commit/" + taskID + "/b2.json",
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
@@ -15896,7 +15896,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		Spec: v1alpha1.ComparisonSpec{
 			Candidate: v1alpha1.ComparisonRunRef{Run: "cand-b1"},
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b1"},
-			Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerTask: 16},
+			Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 16},
 		},
 		Status: v1alpha1.ComparisonStatus{
 			Phase: v1alpha1.ComparisonPhaseRunning,
@@ -15970,15 +15970,15 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task-A",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: goodLogPath,
 					},
 					{
 						ID:      "task-B",
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						LogPath: "",
 					},
 				},
@@ -16023,15 +16023,15 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task-A",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: goodLogPath,
 					},
 					{
 						ID:      "task-B",
-						Phase:   v1alpha1.TaskPhaseFailed,
+						Phase:   v1alpha1.EvalPhaseFailed,
 						LogPath: "",
 					},
 				},
@@ -16072,10 +16072,10 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "task-A",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: "",
 					},
 				},
@@ -16125,7 +16125,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskA,
+		EvalID:       taskA,
 	}, "b1.json", makeSyntheticInspectLog(taskA, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
@@ -16135,7 +16135,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
-		TaskID:       taskA,
+		EvalID:       taskA,
 	}, "b1.json", makeSyntheticInspectLog(taskA, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store baseline b1 log: %v", err)
@@ -16146,7 +16146,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Commit:       baseCommit,
 		RunName:      "reused-base-run",
 		RunNamespace: "eval-runner",
-		TaskID:       taskA,
+		EvalID:       taskA,
 	}, "b2.json", makeSyntheticInspectLog(taskA, b1Scores))
 	if err != nil {
 		t.Fatalf("Failed to store baseline b2 taskA log: %v", err)
@@ -16158,15 +16158,15 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
 			Model:       model,
-			Tasks:       []string{taskA},
+			Evals:       []string{taskA},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskA,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     candB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -16179,15 +16179,15 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskA},
+			Evals:       []string{taskA},
 			SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskA,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     baseB1Path,
 					Samples:     4,
 					SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4},
@@ -16208,22 +16208,22 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		Spec: v1alpha1.RunSpec{
 			Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 			Model:       model,
-			Tasks:       []string{taskA},
+			Evals:       []string{taskA},
 			SampleRange: &b2Window,
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          taskA,
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					LogPath:     baseB2TaskAPath,
 					Samples:     4,
 					SampleRange: &b2Window,
 				},
 				{
 					ID:      "other-task-B",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					LogPath: "",
 				},
 			},
@@ -16237,7 +16237,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b1"},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         4,
-				MaxSamplesPerTask: 16,
+				MaxSamplesPerEval: 16,
 			},
 		},
 	}
@@ -16342,7 +16342,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
 				Model:       model,
-				Tasks:       []string{taskSrc, taskDocs}, // Seed order has taskSrc first
+				Evals:       []string{taskSrc, taskDocs}, // Seed order has taskSrc first
 				SampleRange: &b1Range,
 			},
 			Status: v1alpha1.RunStatus{
@@ -16350,9 +16350,9 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				Discovery: &v1alpha1.RunDiscoveryStatus{
 					ManifestPath: "gs://test-bucket/runs/cand-commit-sha/manifest.json",
 				},
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
-					{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
+					{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
 				},
 			},
 		}
@@ -16362,14 +16362,14 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			Spec: v1alpha1.RunSpec{
 				Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: baseCommit},
 				Model:       model,
-				Tasks:       []string{taskSrc, taskDocs},
+				Evals:       []string{taskSrc, taskDocs},
 				SampleRange: &b1Range,
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
-					{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
+					{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
 				},
 			},
 		}
@@ -16381,7 +16381,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				Baseline:  v1alpha1.ComparisonRunRef{Run: "base-b1"},
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 16,
+					MaxSamplesPerEval: 16,
 				},
 				PullRequest: &v1alpha1.PullRequestSpec{
 					Repository: "gke-labs/eval-runner",
@@ -16447,14 +16447,14 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		}
 
 		// Verify per-task affinity
-		for _, task := range updatedComp.Status.Tasks {
+		for _, task := range updatedComp.Status.Evals {
 			switch task.ID {
 			case taskDocs:
-				if task.Affinity != v1alpha1.ComparisonTaskAffinityMatched {
+				if task.Affinity != v1alpha1.ComparisonEvalAffinityMatched {
 					t.Errorf("expected taskDocs affinity 'matched', got %q", task.Affinity)
 				}
 			case taskSrc:
-				if task.Affinity != v1alpha1.ComparisonTaskAffinityUnmatched {
+				if task.Affinity != v1alpha1.ComparisonEvalAffinityUnmatched {
 					t.Errorf("expected taskSrc affinity 'unmatched', got %q", task.Affinity)
 				}
 			}
@@ -16466,14 +16466,14 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: b2CandName}, &b2Cand); err != nil {
 			t.Fatalf("failed to get batch 2 candidate run: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 2 {
-			t.Fatalf("expected 2 tasks in batch 2, got %v", b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 2 {
+			t.Fatalf("expected 2 tasks in batch 2, got %v", b2Cand.Spec.Evals)
 		}
-		if b2Cand.Spec.Tasks[0] != taskDocs {
-			t.Errorf("expected matched task %q first in batch 2 spec.tasks, got %q", taskDocs, b2Cand.Spec.Tasks[0])
+		if b2Cand.Spec.Evals[0] != taskDocs {
+			t.Errorf("expected matched task %q first in batch 2 spec.tasks, got %q", taskDocs, b2Cand.Spec.Evals[0])
 		}
-		if b2Cand.Spec.Tasks[1] != taskSrc {
-			t.Errorf("expected unmatched task %q second in batch 2 spec.tasks, got %q", taskSrc, b2Cand.Spec.Tasks[1])
+		if b2Cand.Spec.Evals[1] != taskSrc {
+			t.Errorf("expected unmatched task %q second in batch 2 spec.tasks, got %q", taskSrc, b2Cand.Spec.Evals[1])
 		}
 	})
 
@@ -16492,8 +16492,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: b2CandName}, &b2Cand); err != nil {
 			t.Fatalf("failed to get batch 2 candidate run: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskDocs {
-			t.Errorf("expected batch 2 spec.tasks to contain only matched task [%s], got %v", taskDocs, b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskDocs {
+			t.Errorf("expected batch 2 spec.tasks to contain only matched task [%s], got %v", taskDocs, b2Cand.Spec.Evals)
 		}
 
 		// Verify comparison status reports taskSrc as skipped with reason unmatched
@@ -16527,8 +16527,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: b2CandName}, &b2Cand); err != nil {
 			t.Fatalf("failed to get batch 2 candidate run: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 2 {
-			t.Errorf("expected both tasks in batch 2 after fallback, got %v", b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 2 {
+			t.Errorf("expected both tasks in batch 2 after fallback, got %v", b2Cand.Spec.Evals)
 		}
 
 		// Verify status tasks have affinity "always"
@@ -16536,8 +16536,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), req.NamespacedName, &updatedComp); err != nil {
 			t.Fatalf("Get comparison failed: %v", err)
 		}
-		for _, task := range updatedComp.Status.Tasks {
-			if task.Affinity != v1alpha1.ComparisonTaskAffinityAlways {
+		for _, task := range updatedComp.Status.Evals {
+			if task.Affinity != v1alpha1.ComparisonEvalAffinityAlways {
 				t.Errorf("expected task %s affinity 'always' after API error fallback, got %q", task.ID, task.Affinity)
 			}
 		}
@@ -16610,8 +16610,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: b2CandName}, &b2Cand); err != nil {
 			t.Fatalf("failed to get batch 2 candidate run: %v", err)
 		}
-		if len(b2Cand.Spec.Tasks) != 1 || b2Cand.Spec.Tasks[0] != taskDocs {
-			t.Fatalf("expected batch 2 spec.tasks to be [%s], got %v", taskDocs, b2Cand.Spec.Tasks)
+		if len(b2Cand.Spec.Evals) != 1 || b2Cand.Spec.Evals[0] != taskDocs {
+			t.Fatalf("expected batch 2 spec.tasks to be [%s], got %v", taskDocs, b2Cand.Spec.Evals)
 		}
 
 		// Simulate batch 2 completing with inconclusive samples for taskDocs
@@ -16632,8 +16632,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		fakeGCS.Objects["test-bucket/runs/base-commit-sha/b2-docs.json"] = fakes.FakeObject{Data: makeSyntheticInspectLog(taskDocs, b2BaseScores)}
 
 		b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+		b2Cand.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
 		}
 		if err := cl.Status().Update(t.Context(), &b2Cand); err != nil {
 			t.Fatalf("failed to update b2Cand status: %v", err)
@@ -16645,8 +16645,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			t.Fatalf("failed to get batch 2 baseline run: %v", err)
 		}
 		b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-		b2Base.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+		b2Base.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
 		}
 		if err := cl.Status().Update(t.Context(), &b2Base); err != nil {
 			t.Fatalf("failed to update b2Base status: %v", err)
@@ -16663,8 +16663,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: b3CandName}, &b3Cand); err != nil {
 			t.Fatalf("failed to get batch 3 candidate run: %v", err)
 		}
-		if len(b3Cand.Spec.Tasks) != 1 || b3Cand.Spec.Tasks[0] != taskDocs {
-			t.Errorf("expected batch 3 spec.tasks to still contain ONLY [%s], got %v", taskDocs, b3Cand.Spec.Tasks)
+		if len(b3Cand.Spec.Evals) != 1 || b3Cand.Spec.Evals[0] != taskDocs {
+			t.Errorf("expected batch 3 spec.tasks to still contain ONLY [%s], got %v", taskDocs, b3Cand.Spec.Evals)
 		}
 
 		// Verify comparison status still reports taskSrc as skipped
@@ -16757,16 +16757,16 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compRunning.Status.Summary == nil {
 				t.Fatalf("expected non-nil Status.Summary")
 			}
-			if compRunning.Status.Summary.Tasks != "0/1" {
-				t.Errorf("expected Running summary.tasks '0/1', got %q", compRunning.Status.Summary.Tasks)
+			if compRunning.Status.Summary.Evals != "0/1" {
+				t.Errorf("expected Running summary.tasks '0/1', got %q", compRunning.Status.Summary.Evals)
 			}
 			if compRunning.Status.Summary.Skipped != 1 {
 				t.Errorf("expected Running summary.skipped 1, got %d", compRunning.Status.Summary.Skipped)
 			}
 
-			runningParts := strings.Split(compRunning.Status.Summary.Tasks, "/")
+			runningParts := strings.Split(compRunning.Status.Summary.Evals, "/")
 			if len(runningParts) != 2 {
-				t.Fatalf("malformed running summary.tasks: %q", compRunning.Status.Summary.Tasks)
+				t.Fatalf("malformed running summary.tasks: %q", compRunning.Status.Summary.Evals)
 			}
 			runningDenominator := runningParts[1]
 
@@ -16788,8 +16788,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if err := cl.Get(t.Context(), req.NamespacedName, &compRunning); err != nil {
 				t.Fatalf("Get comparison failed: %v", err)
 			}
-			if compRunning.Status.Summary.Tasks != "0/1" {
-				t.Errorf("expected summary.tasks '0/1' while batch 2 executes, got %q", compRunning.Status.Summary.Tasks)
+			if compRunning.Status.Summary.Evals != "0/1" {
+				t.Errorf("expected summary.tasks '0/1' while batch 2 executes, got %q", compRunning.Status.Summary.Evals)
 			}
 
 			// Complete batch 2 with decisive scores for taskDocs
@@ -16810,8 +16810,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			fakeGCS.Objects["test-bucket/runs/base-commit-sha/b2-docs.json"] = fakes.FakeObject{Data: makeSyntheticInspectLog(taskDocs, decisiveBaseScores)}
 
 			b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+			b2Cand.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
 			}
 			if err := cl.Status().Update(t.Context(), &b2Cand); err != nil {
 				t.Fatalf("failed to update b2Cand status: %v", err)
@@ -16823,8 +16823,8 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Fatalf("failed to get batch 2 baseline run: %v", err)
 			}
 			b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Base.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+			b2Base.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
 			}
 			if err := cl.Status().Update(t.Context(), &b2Base); err != nil {
 				t.Fatalf("failed to update b2Base status: %v", err)
@@ -16845,16 +16845,16 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compTerminal.Status.Summary == nil {
 				t.Fatalf("expected non-nil terminal Status.Summary")
 			}
-			if compTerminal.Status.Summary.Tasks != "1/1" {
-				t.Errorf("expected Completed summary.tasks '1/1', got %q", compTerminal.Status.Summary.Tasks)
+			if compTerminal.Status.Summary.Evals != "1/1" {
+				t.Errorf("expected Completed summary.tasks '1/1', got %q", compTerminal.Status.Summary.Evals)
 			}
 			if compTerminal.Status.Summary.Skipped != 1 {
 				t.Errorf("expected Completed summary.skipped 1, got %d", compTerminal.Status.Summary.Skipped)
 			}
 
-			terminalParts := strings.Split(compTerminal.Status.Summary.Tasks, "/")
+			terminalParts := strings.Split(compTerminal.Status.Summary.Evals, "/")
 			if len(terminalParts) != 2 {
-				t.Fatalf("malformed terminal summary.tasks: %q", compTerminal.Status.Summary.Tasks)
+				t.Fatalf("malformed terminal summary.tasks: %q", compTerminal.Status.Summary.Evals)
 			}
 			terminalDenominator := terminalParts[1]
 
@@ -16884,16 +16884,16 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compRunning.Status.Summary == nil {
 				t.Fatalf("expected non-nil Status.Summary")
 			}
-			if compRunning.Status.Summary.Tasks != "0/2" {
-				t.Errorf("expected Running summary.tasks '0/2', got %q", compRunning.Status.Summary.Tasks)
+			if compRunning.Status.Summary.Evals != "0/2" {
+				t.Errorf("expected Running summary.tasks '0/2', got %q", compRunning.Status.Summary.Evals)
 			}
 			if compRunning.Status.Summary.Skipped != 0 {
 				t.Errorf("expected Running summary.skipped 0, got %d", compRunning.Status.Summary.Skipped)
 			}
 
-			runningParts := strings.Split(compRunning.Status.Summary.Tasks, "/")
+			runningParts := strings.Split(compRunning.Status.Summary.Evals, "/")
 			if len(runningParts) != 2 {
-				t.Fatalf("malformed running summary.tasks: %q", compRunning.Status.Summary.Tasks)
+				t.Fatalf("malformed running summary.tasks: %q", compRunning.Status.Summary.Evals)
 			}
 			runningDenominator := runningParts[1]
 
@@ -16922,9 +16922,9 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Fatalf("failed to get batch 2 candidate run: %v", err)
 			}
 			b2Cand.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Cand.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
-				{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-src.json", Samples: 4, SampleRange: &b2Range},
+			b2Cand.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+				{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/b2-src.json", Samples: 4, SampleRange: &b2Range},
 			}
 			if err := cl.Status().Update(t.Context(), &b2Cand); err != nil {
 				t.Fatalf("failed to update b2Cand status: %v", err)
@@ -16936,9 +16936,9 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Fatalf("failed to get batch 2 baseline run: %v", err)
 			}
 			b2Base.Status.Phase = v1alpha1.RunPhaseCompleted
-			b2Base.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
-				{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-src.json", Samples: 4, SampleRange: &b2Range},
+			b2Base.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-docs.json", Samples: 4, SampleRange: &b2Range},
+				{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/b2-src.json", Samples: 4, SampleRange: &b2Range},
 			}
 			if err := cl.Status().Update(t.Context(), &b2Base); err != nil {
 				t.Fatalf("failed to update b2Base status: %v", err)
@@ -16959,16 +16959,16 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compTerminal.Status.Summary == nil {
 				t.Fatalf("expected non-nil terminal Status.Summary")
 			}
-			if compTerminal.Status.Summary.Tasks != "2/2" {
-				t.Errorf("expected Completed summary.tasks '2/2', got %q", compTerminal.Status.Summary.Tasks)
+			if compTerminal.Status.Summary.Evals != "2/2" {
+				t.Errorf("expected Completed summary.tasks '2/2', got %q", compTerminal.Status.Summary.Evals)
 			}
 			if compTerminal.Status.Summary.Skipped != 0 {
 				t.Errorf("expected Completed summary.skipped 0, got %d", compTerminal.Status.Summary.Skipped)
 			}
 
-			terminalParts := strings.Split(compTerminal.Status.Summary.Tasks, "/")
+			terminalParts := strings.Split(compTerminal.Status.Summary.Evals, "/")
 			if len(terminalParts) != 2 {
-				t.Fatalf("malformed terminal summary.tasks: %q", compTerminal.Status.Summary.Tasks)
+				t.Fatalf("malformed terminal summary.tasks: %q", compTerminal.Status.Summary.Evals)
 			}
 			terminalDenominator := terminalParts[1]
 
@@ -16987,7 +16987,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Fatalf("Get cand-b1 failed: %v", err)
 			}
 			candRun.Status.Phase = v1alpha1.RunPhaseRunning
-			candRun.Status.Tasks = nil
+			candRun.Status.Evals = nil
 			if err := cl.Status().Update(t.Context(), &candRun); err != nil {
 				t.Fatalf("Update cand-b1 failed: %v", err)
 			}
@@ -16997,7 +16997,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Fatalf("Get base-b1 failed: %v", err)
 			}
 			baseRun.Status.Phase = v1alpha1.RunPhaseRunning
-			baseRun.Status.Tasks = nil
+			baseRun.Status.Evals = nil
 			if err := cl.Status().Update(t.Context(), &baseRun); err != nil {
 				t.Fatalf("Update base-b1 failed: %v", err)
 			}
@@ -17022,7 +17022,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compRunning.Status.Phase != v1alpha1.ComparisonPhaseRunning {
 				t.Fatalf("expected Phase %q, got %q", v1alpha1.ComparisonPhaseRunning, compRunning.Status.Phase)
 			}
-			if compRunning.Status.Summary == nil || compRunning.Status.Summary.Tasks != "0/1" {
+			if compRunning.Status.Summary == nil || compRunning.Status.Summary.Evals != "0/1" {
 				t.Errorf("expected initial running summary.tasks '0/1', got %+v", compRunning.Status.Summary)
 			}
 			if compRunning.Status.Summary.Skipped != 1 {
@@ -17047,18 +17047,18 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 
 			b1Range := v1alpha1.SampleRange{Start: 1, End: 4}
 			candRun.Status.Phase = v1alpha1.RunPhaseCompleted
-			candRun.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
-				{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
+			candRun.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
+				{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
 			}
 			if err := cl.Status().Update(t.Context(), &candRun); err != nil {
 				t.Fatalf("Update candRun to Completed failed: %v", err)
 			}
 
 			baseRun.Status.Phase = v1alpha1.RunPhaseCompleted
-			baseRun.Status.Tasks = []v1alpha1.TaskStatus{
-				{ID: taskDocs, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
-				{ID: taskSrc, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
+			baseRun.Status.Evals = []v1alpha1.EvalStatus{
+				{ID: taskDocs, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/docs.json", Samples: 4, SampleRange: &b1Range},
+				{ID: taskSrc, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit-sha/src.json", Samples: 4, SampleRange: &b1Range},
 			}
 			if err := cl.Status().Update(t.Context(), &baseRun); err != nil {
 				t.Fatalf("Update baseRun to Completed failed: %v", err)
@@ -17076,7 +17076,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			if compTerminal.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
 				t.Fatalf("expected terminal Phase %q, got %q", v1alpha1.ComparisonPhaseCompleted, compTerminal.Status.Phase)
 			}
-			if compTerminal.Status.Summary == nil || compTerminal.Status.Summary.Tasks != "1/1" {
+			if compTerminal.Status.Summary == nil || compTerminal.Status.Summary.Evals != "1/1" {
 				t.Errorf("expected Completed summary.tasks '1/1', got %+v", compTerminal.Status.Summary)
 			}
 			if compTerminal.Status.Summary.Skipped != 1 {
@@ -17121,8 +17121,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17135,8 +17135,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17150,7 +17150,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &budgetUSD,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -17196,13 +17196,13 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-budget-b2-cand"}, &candB2)
 		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "comp-budget-b2-base"}, &baseB2)
 		candB2.Status.Phase = v1alpha1.RunPhaseCompleted
-		candB2.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
+		candB2.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
 		}
 		_ = cl.Status().Update(t.Context(), &candB2)
 		baseB2.Status.Phase = v1alpha1.RunPhaseCompleted
-		baseB2.Status.Tasks = []v1alpha1.TaskStatus{
-			{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
+		baseB2.Status.Evals = []v1alpha1.EvalStatus{
+			{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b2.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8}},
 		}
 		_ = cl.Status().Update(t.Context(), &baseB2)
 
@@ -17280,8 +17280,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17294,8 +17294,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17309,7 +17309,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &budgetUSD,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -17383,8 +17383,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -17397,8 +17397,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 8, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 8}},
 				},
 			},
 		}
@@ -17412,7 +17412,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &budgetUSD,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         8, // Wants 8, but only 2 fit
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -17476,8 +17476,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17490,8 +17490,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17505,7 +17505,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &budgetUSD,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -17579,8 +17579,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17593,8 +17593,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17607,7 +17607,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &zeroBudget,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -17667,8 +17667,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/cand-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17681,8 +17681,8 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://test-bucket/runs/base-commit/b1.json", Samples: 4, SampleRange: &v1alpha1.SampleRange{Start: 1, End: 4}},
 				},
 			},
 		}
@@ -17696,7 +17696,7 @@ func TestAdaptivePairedSampling_Budget(t *testing.T) {
 				BudgetUSD: &budgetUSD,
 				Sampling: &v1alpha1.ComparisonSamplingSpec{
 					BatchSize:         4,
-					MaxSamplesPerTask: 32,
+					MaxSamplesPerEval: 32,
 				},
 			},
 		}
@@ -18081,12 +18081,12 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskIDs: []string{"task-1"},
+				EvalIDs: []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://bucket/runs/c123456/task-1/eval.json",
 				},
 			},
@@ -18108,12 +18108,12 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskIDs: []string{"task-1"},
+				EvalIDs: []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://bucket/runs/b123456/task-1/eval.json",
 				},
 			},
@@ -18273,8 +18273,8 @@ func newHeadMoveFixture(t *testing.T, withGitHub bool, interceptorFuncs ...inter
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: baseLogPath, Samples: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: baseLogPath, Samples: 1},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 1},
 		},
@@ -18287,8 +18287,8 @@ func newHeadMoveFixture(t *testing.T, withGitHub bool, interceptorFuncs ...inter
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: cand1LogPath, Samples: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: cand1LogPath, Samples: 1},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 1},
 		},
@@ -18301,8 +18301,8 @@ func newHeadMoveFixture(t *testing.T, withGitHub bool, interceptorFuncs ...inter
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: cand2LogPath, Samples: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: cand2LogPath, Samples: 1},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 1},
 		},
@@ -18500,7 +18500,7 @@ func TestComparisonReconciler_HeadMove_PostsNewCheckRun(t *testing.T) {
 
 	// 2. Head moves to cand2, but cand2 is not completed yet (still running)
 	f.cand2Run.Status.Phase = v1alpha1.RunPhaseRunning
-	f.cand2Run.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+	f.cand2Run.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 	f.cand2Run.Status.Summary = nil
 	if err := f.client.Status().Update(ctx, f.cand2Run); err != nil {
 		t.Fatalf("failed updating cand2 status: %v", err)
@@ -18574,7 +18574,7 @@ func TestComparisonReconciler_HeadMove_PostsNewCheckRun(t *testing.T) {
 
 	// 3. Candidate 2 completes; re-score completes
 	f.cand2Run.Status.Phase = v1alpha1.RunPhaseCompleted
-	f.cand2Run.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+	f.cand2Run.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
 	f.cand2Run.Status.Summary = &v1alpha1.RunSummary{TotalSamples: 1}
 	if err := f.client.Status().Update(ctx, f.cand2Run); err != nil {
 		t.Fatalf("failed updating cand2 status: %v", err)
@@ -18632,7 +18632,7 @@ func TestComparisonReconciler_HeadMove_StatusConflictDoesNotDuplicateCheckRun(t 
 
 	// 2. Head moves to cand2, which is still running
 	f.cand2Run.Status.Phase = v1alpha1.RunPhaseRunning
-	f.cand2Run.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+	f.cand2Run.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 	f.cand2Run.Status.Summary = nil
 	if err := f.client.Status().Update(ctx, f.cand2Run); err != nil {
 		t.Fatalf("failed updating cand2 status: %v", err)
@@ -18674,7 +18674,7 @@ func TestComparisonReconciler_CheckRun_UncachedRefreshPreventsDuplicateCreateOnS
 
 	// Cand1 starts running, not completed yet
 	f.cand1Run.Status.Phase = v1alpha1.RunPhaseRunning
-	f.cand1Run.Status.Tasks[0].Phase = v1alpha1.TaskPhaseRunning
+	f.cand1Run.Status.Evals[0].Phase = v1alpha1.EvalPhaseRunning
 	f.cand1Run.Status.Summary = nil
 	if err := f.client.Status().Update(ctx, f.cand1Run); err != nil {
 		t.Fatalf("failed updating cand1 status: %v", err)
@@ -18737,7 +18737,7 @@ func TestComparisonReconciler_CheckRun_UncachedRefreshPreventsDuplicateCreateOnS
 
 	// 3. Second reconcile: queued by Run events while cand1 finishes.
 	f.cand1Run.Status.Phase = v1alpha1.RunPhaseCompleted
-	f.cand1Run.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
+	f.cand1Run.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
 	f.cand1Run.Status.Summary = &v1alpha1.RunSummary{TotalSamples: 1}
 	if err := f.client.Status().Update(ctx, f.cand1Run); err != nil {
 		t.Fatalf("failed updating cand1 status: %v", err)
@@ -18870,8 +18870,8 @@ func TestComparisonReconciler_BaselineOnly_PatchesExistingCheckRun(t *testing.T)
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: f.taskID, Phase: v1alpha1.TaskPhaseRunning},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: f.taskID, Phase: v1alpha1.EvalPhaseRunning},
 			},
 		},
 	}
@@ -19107,8 +19107,8 @@ func TestComparisonReconciler_HeadMove_ExtraSamplesWorksAfterReset(t *testing.T)
 	// Update baseRun, cand1Run, cand2Run with 8 samples
 	for _, r := range []*v1alpha1.Run{f.baseRun, f.cand1Run, f.cand2Run} {
 		r.Spec.SampleRange = &v1alpha1.SampleRange{Start: 1, End: 8}
-		r.Status.Tasks[0].Samples = 8
-		r.Status.Tasks[0].SampleRange = &v1alpha1.SampleRange{Start: 1, End: 8}
+		r.Status.Evals[0].Samples = 8
+		r.Status.Evals[0].SampleRange = &v1alpha1.SampleRange{Start: 1, End: 8}
 		r.Status.Summary.TotalSamples = 8
 		if err := f.client.Update(ctx, r); err != nil {
 			t.Fatalf("update run failed: %v", err)
@@ -19121,7 +19121,7 @@ func TestComparisonReconciler_HeadMove_ExtraSamplesWorksAfterReset(t *testing.T)
 	}
 	curComp.Spec.Sampling = &v1alpha1.ComparisonSamplingSpec{
 		BatchSize:         8,
-		MaxSamplesPerTask: 32,
+		MaxSamplesPerEval: 32,
 	}
 	if err := f.client.Update(ctx, &curComp); err != nil {
 		t.Fatalf("update comp failed: %v", err)
@@ -19440,8 +19440,8 @@ func TestComparisonReconciler_BaseMove_SharedBaselineBatchRunSurvives(t *testing
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: f.taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://eval-bucket/runs/" + newBaseSHA + "/" + f.taskID + "/inspect.json", Samples: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: f.taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://eval-bucket/runs/" + newBaseSHA + "/" + f.taskID + "/inspect.json", Samples: 1},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 1},
 		},
@@ -19546,8 +19546,8 @@ func TestComparisonReconciler_HeadMove_CandidateRunNotFound(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: f.taskID, Phase: v1alpha1.TaskPhaseCompleted, LogPath: "gs://eval-bucket/runs/" + f.cand2SHA + "/" + f.taskID + "/inspect.json", Samples: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: f.taskID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: "gs://eval-bucket/runs/" + f.cand2SHA + "/" + f.taskID + "/inspect.json", Samples: 1},
 			},
 			Summary: &v1alpha1.RunSummary{TotalSamples: 1},
 		},

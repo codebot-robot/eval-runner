@@ -364,7 +364,7 @@ func BuildComparisonFooter(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 
 	footerParts := []string{samplesStr, pairedAgainstStr}
 	hasAffinity := false
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		if task.Affinity != "" {
 			hasAffinity = true
 			break

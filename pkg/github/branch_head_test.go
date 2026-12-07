@@ -59,10 +59,10 @@ func TestCheckRunStateForBranchHead_FullCycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &rate,
@@ -117,10 +117,10 @@ func TestCheckRunStateForBranchHead_FullCycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "syntax error",
 				},
 			},
@@ -146,10 +146,10 @@ func TestCheckRunStateForBranchHead_FullCycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseFailed,
+					Phase:       v1alpha1.EvalPhaseFailed,
 					Samples:     8,
 					Successes:   8,
 					SuccessRate: &rateFailScored,
@@ -189,10 +189,10 @@ func TestHashCheckRunState_NoCountdownChurn(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   10,
 					SuccessRate: &rate,
@@ -269,14 +269,14 @@ func TestCheckRunStateForBranchHead_RichOutput(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &rate,
-					Tokens: &v1alpha1.TaskTokens{
+					Tokens: &v1alpha1.EvalTokens{
 						Total:     500,
 						Reasoning: 100,
 					},

@@ -1093,7 +1093,7 @@ func TestSessionMessageReconciler_RestartRecovery(t *testing.T) {
 			Status: v1alpha1.SessionMessageStatus{
 				Phase:     v1alpha1.SessionMessagePhaseCompleted,
 				ToolCalls: []v1alpha1.SessionToolCall{{ID: "c1", Command: "echo 1"}},
-				Tokens:    &v1alpha1.TaskTokens{Input: 40, Output: 10, Total: 50},
+				Tokens:    &v1alpha1.EvalTokens{Input: 40, Output: 10, Total: 50},
 			},
 		}
 		msg2 := &v1alpha1.SessionMessage{

@@ -683,8 +683,8 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run: %v", err)
 		}
-		if len(updatedRun.Status.Tasks) != 1 || updatedRun.Status.Tasks[0].GCPProject != created.projectID {
-			t.Fatalf("expected persisted GCPProject %q, got %+v", created.projectID, updatedRun.Status.Tasks)
+		if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].GCPProject != created.projectID {
+			t.Fatalf("expected persisted GCPProject %q, got %+v", created.projectID, updatedRun.Status.Evals)
 		}
 
 		var sandboxList sandboxv1beta1.SandboxList
@@ -758,8 +758,8 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get completed run: %v", err)
 		}
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted || updatedRun.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected Completed task with empty GCPProject, got %+v", updatedRun.Status.Tasks[0])
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || updatedRun.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected Completed task with empty GCPProject, got %+v", updatedRun.Status.Evals[0])
 		}
 	})
 
@@ -801,8 +801,8 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run: %v", err)
 		}
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending || updatedRun.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected Pending task with cleared GCPProject after restart, got %+v", updatedRun.Status.Tasks[0])
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending || updatedRun.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected Pending task with cleared GCPProject after restart, got %+v", updatedRun.Status.Evals[0])
 		}
 
 		// Next turn starts fresh attempt with a newly provisioned project.
@@ -815,8 +815,8 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run after re-provision: %v", err)
 		}
-		if updatedRun.Status.Tasks[0].GCPProject != provisioner.created[1].projectID {
-			t.Fatalf("expected persisted second project %q, got %+v", provisioner.created[1].projectID, updatedRun.Status.Tasks[0])
+		if updatedRun.Status.Evals[0].GCPProject != provisioner.created[1].projectID {
+			t.Fatalf("expected persisted second project %q, got %+v", provisioner.created[1].projectID, updatedRun.Status.Evals[0])
 		}
 	})
 
@@ -906,14 +906,14 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 
 		var run v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &run)
-		if run.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-			t.Fatalf("expected task to stay Running for reconciler retry, got %+v", run.Status.Tasks[0])
+		if run.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+			t.Fatalf("expected task to stay Running for reconciler retry, got %+v", run.Status.Evals[0])
 		}
-		if run.Status.Tasks[0].FailureAttempts != 0 {
-			t.Fatalf("expected FailureAttempts=0 on transient bind error, got %d", run.Status.Tasks[0].FailureAttempts)
+		if run.Status.Evals[0].FailureAttempts != 0 {
+			t.Fatalf("expected FailureAttempts=0 on transient bind error, got %d", run.Status.Evals[0].FailureAttempts)
 		}
-		if run.Status.Tasks[0].ServicePortalBoundPodUID != "" {
-			t.Fatalf("expected empty ServicePortalBoundPodUID on bind error, got %q", run.Status.Tasks[0].ServicePortalBoundPodUID)
+		if run.Status.Evals[0].ServicePortalBoundPodUID != "" {
+			t.Fatalf("expected empty ServicePortalBoundPodUID on bind error, got %q", run.Status.Evals[0].ServicePortalBoundPodUID)
 		}
 	})
 }
@@ -971,7 +971,7 @@ func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 				Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{ID: "gcp-task", Phase: v1alpha1.TaskPhasePending}},
+					Evals: []v1alpha1.EvalStatus{{ID: "gcp-task", Phase: v1alpha1.EvalPhasePending}},
 				},
 			}
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
@@ -990,7 +990,7 @@ func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 
 			// 1. initializeTasks fails closed.
 			initialized := reconciler.initializeTasks(t.Context(), run.Spec, manifest)
-			if len(initialized) != 1 || initialized[0].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(initialized[0].Message, testCase.wantMessagePart) {
+			if len(initialized) != 1 || initialized[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(initialized[0].Message, testCase.wantMessagePart) {
 				t.Fatalf("initializeTasks = %+v, want Failed containing %q", initialized, testCase.wantMessagePart)
 			}
 
@@ -1003,8 +1003,8 @@ func TestGCPProjectTask_FailClosedGuards(t *testing.T) {
 			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 				t.Fatalf("get run: %v", err)
 			}
-			if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(updatedRun.Status.Tasks[0].Message, testCase.wantMessagePart) {
-				t.Fatalf("task status = %+v, want Failed containing %q", updatedRun.Status.Tasks[0], testCase.wantMessagePart)
+			if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(updatedRun.Status.Evals[0].Message, testCase.wantMessagePart) {
+				t.Fatalf("task status = %+v, want Failed containing %q", updatedRun.Status.Evals[0], testCase.wantMessagePart)
 			}
 			if len(provisioner.created) != 0 {
 				t.Fatalf("expected no GCP projects created, got %+v", provisioner.created)
@@ -1091,8 +1091,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run: %v", err)
 		}
-		if len(updatedRun.Status.Tasks) != 1 || updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updatedRun.Status.Tasks[0].GCPProject != "pool-proj-1" {
-			t.Fatalf("expected Running task with leased pool-proj-1, got %+v", updatedRun.Status.Tasks)
+		if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].GCPProject != "pool-proj-1" {
+			t.Fatalf("expected Running task with leased pool-proj-1, got %+v", updatedRun.Status.Evals)
 		}
 
 		var sandboxList sandboxv1beta1.SandboxList
@@ -1148,8 +1148,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get completed run: %v", err)
 		}
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted || updatedRun.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected Completed task with cleared GCPProject, got %+v", updatedRun.Status.Tasks[0])
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || updatedRun.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected Completed task with cleared GCPProject, got %+v", updatedRun.Status.Evals[0])
 		}
 	})
 
@@ -1164,9 +1164,9 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
-				Tasks: []v1alpha1.TaskStatus{{
+				Evals: []v1alpha1.EvalStatus{{
 					ID:         "kube-agents/kind-cluster",
-					Phase:      v1alpha1.TaskPhaseRunning,
+					Phase:      v1alpha1.EvalPhaseRunning,
 					StartedAt:  &startedAt,
 					GCPProject: "pool-proj-1",
 				}},
@@ -1178,9 +1178,9 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase:             v1alpha1.RunPhaseRunning,
 				ExecutionDeadline: &pastDeadline,
-				Tasks: []v1alpha1.TaskStatus{{
+				Evals: []v1alpha1.EvalStatus{{
 					ID:         "kube-agents/kind-cluster",
-					Phase:      v1alpha1.TaskPhaseRunning,
+					Phase:      v1alpha1.EvalPhaseRunning,
 					StartedAt:  &startedAt,
 					GCPProject: "pool-proj-2",
 				}},
@@ -1215,8 +1215,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), restartRequest.NamespacedName, &updatedRestart); err != nil {
 			t.Fatalf("get restart run: %v", err)
 		}
-		if updatedRestart.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending || updatedRestart.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected restarted Pending task with cleared GCPProject, got %+v", updatedRestart.Status.Tasks[0])
+		if updatedRestart.Status.Evals[0].Phase != v1alpha1.EvalPhasePending || updatedRestart.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected restarted Pending task with cleared GCPProject, got %+v", updatedRestart.Status.Evals[0])
 		}
 
 		// Exceeded execution deadline cuts off running task.
@@ -1228,8 +1228,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), cutoffRequest.NamespacedName, &updatedCutoff); err != nil {
 			t.Fatalf("get cutoff run: %v", err)
 		}
-		if updatedCutoff.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed || updatedCutoff.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected cut-off Failed task with cleared GCPProject, got %+v", updatedCutoff.Status.Tasks[0])
+		if updatedCutoff.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || updatedCutoff.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected cut-off Failed task with cleared GCPProject, got %+v", updatedCutoff.Status.Evals[0])
 		}
 		if len(provisioner.deleted) != 0 {
 			t.Fatalf("expected no DeleteProject calls on restart or cutoff, got %v", provisioner.deleted)
@@ -1243,9 +1243,9 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
-				Tasks: []v1alpha1.TaskStatus{{
+				Evals: []v1alpha1.EvalStatus{{
 					ID:         "kube-agents/kind-cluster",
-					Phase:      v1alpha1.TaskPhaseRunning,
+					Phase:      v1alpha1.EvalPhaseRunning,
 					GCPProject: "pool-proj-1",
 				}},
 			},
@@ -1255,9 +1255,9 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
-				Tasks: []v1alpha1.TaskStatus{{
+				Evals: []v1alpha1.EvalStatus{{
 					ID:    "kube-agents/kind-cluster",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				}},
 			},
 		}
@@ -1278,7 +1278,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			Status: v1alpha1.PooledResourceStatus{
 				State:    v1alpha1.PooledResourceStateLeased,
 				RunName:  activeRun.Name,
-				TaskID:   "kube-agents/kind-cluster",
+				EvalID:   "kube-agents/kind-cluster",
 				LeasedAt: &leasedAt,
 			},
 		}
@@ -1312,8 +1312,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), waitingRequest.NamespacedName, &updatedWaiting); err != nil {
 			t.Fatalf("get waiting run: %v", err)
 		}
-		if updatedWaiting.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending || updatedWaiting.Status.Tasks[0].GCPProject != "" {
-			t.Fatalf("expected waiting task to stay Pending with empty GCPProject, got %+v", updatedWaiting.Status.Tasks[0])
+		if updatedWaiting.Status.Evals[0].Phase != v1alpha1.EvalPhasePending || updatedWaiting.Status.Evals[0].GCPProject != "" {
+			t.Fatalf("expected waiting task to stay Pending with empty GCPProject, got %+v", updatedWaiting.Status.Evals[0])
 		}
 		var sandboxList sandboxv1beta1.SandboxList
 		if err := kubeClient.List(t.Context(), &sandboxList, client.InNamespace("eval-runner-sandbox")); err != nil || len(sandboxList.Items) != 0 {
@@ -1322,8 +1322,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 
 		// Free the pooled project on run-holder; run-waiter can now lease pool-proj-1.
 		activeRun.Status.Phase = v1alpha1.RunPhaseCompleted
-		activeRun.Status.Tasks[0].Phase = v1alpha1.TaskPhaseCompleted
-		activeRun.Status.Tasks[0].GCPProject = ""
+		activeRun.Status.Evals[0].Phase = v1alpha1.EvalPhaseCompleted
+		activeRun.Status.Evals[0].GCPProject = ""
 		if err := kubeClient.Status().Update(t.Context(), activeRun); err != nil {
 			t.Fatalf("update active run status: %v", err)
 		}
@@ -1334,8 +1334,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), waitingRequest.NamespacedName, &updatedWaiting); err != nil {
 			t.Fatalf("get waiting run after release: %v", err)
 		}
-		if updatedWaiting.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updatedWaiting.Status.Tasks[0].GCPProject != "pool-proj-1" {
-			t.Fatalf("expected waiting task to lease pool-proj-1 once free, got %+v", updatedWaiting.Status.Tasks[0])
+		if updatedWaiting.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedWaiting.Status.Evals[0].GCPProject != "pool-proj-1" {
+			t.Fatalf("expected waiting task to lease pool-proj-1 once free, got %+v", updatedWaiting.Status.Evals[0])
 		}
 		if len(provisioner.created) != 0 || len(provisioner.deleted) != 0 {
 			t.Fatalf("expected no CreateProject/DeleteProject calls, got created=%v deleted=%v", provisioner.created, provisioner.deleted)
@@ -1394,14 +1394,14 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run: %v", err)
 		}
-		if len(updatedRun.Status.Tasks) != 2 {
-			t.Fatalf("expected 2 tasks, got %+v", updatedRun.Status.Tasks)
+		if len(updatedRun.Status.Evals) != 2 {
+			t.Fatalf("expected 2 tasks, got %+v", updatedRun.Status.Evals)
 		}
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updatedRun.Status.Tasks[0].GCPProject != "pool-proj-1" {
-			t.Fatalf("expected task-1 Running with pool-proj-1, got %+v", updatedRun.Status.Tasks[0])
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].GCPProject != "pool-proj-1" {
+			t.Fatalf("expected task-1 Running with pool-proj-1, got %+v", updatedRun.Status.Evals[0])
 		}
-		if updatedRun.Status.Tasks[1].Phase != v1alpha1.TaskPhasePending || updatedRun.Status.Tasks[1].GCPProject != "" {
-			t.Fatalf("expected task-2 Pending with empty GCPProject, got %+v", updatedRun.Status.Tasks[1])
+		if updatedRun.Status.Evals[1].Phase != v1alpha1.EvalPhasePending || updatedRun.Status.Evals[1].GCPProject != "" {
+			t.Fatalf("expected task-2 Pending with empty GCPProject, got %+v", updatedRun.Status.Evals[1])
 		}
 	})
 }

@@ -50,8 +50,8 @@ func New(cl client.Client, cfg Config) *Consumer {
 	if cfg.DefaultBatchSize <= 0 {
 		cfg.DefaultBatchSize = DefaultBatchSize
 	}
-	if cfg.DefaultMaxSamplesPerTask <= 0 {
-		cfg.DefaultMaxSamplesPerTask = DefaultMaxSamplesPerTask
+	if cfg.DefaultMaxSamplesPerEval <= 0 {
+		cfg.DefaultMaxSamplesPerEval = DefaultMaxSamplesPerEval
 	}
 	return &Consumer{
 		client: cl,
@@ -70,8 +70,8 @@ func (c *Consumer) UpdateConfig(cfg Config) {
 	if cfg.DefaultBatchSize <= 0 {
 		cfg.DefaultBatchSize = c.cfg.DefaultBatchSize
 	}
-	if cfg.DefaultMaxSamplesPerTask <= 0 {
-		cfg.DefaultMaxSamplesPerTask = c.cfg.DefaultMaxSamplesPerTask
+	if cfg.DefaultMaxSamplesPerEval <= 0 {
+		cfg.DefaultMaxSamplesPerEval = c.cfg.DefaultMaxSamplesPerEval
 	}
 	if cfg.Store != nil {
 		c.store = cfg.Store
@@ -442,7 +442,7 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 			},
 			Sampling: &v1alpha1.ComparisonSamplingSpec{
 				BatchSize:         cfg.DefaultBatchSize,
-				MaxSamplesPerTask: cfg.DefaultMaxSamplesPerTask,
+				MaxSamplesPerEval: cfg.DefaultMaxSamplesPerEval,
 			},
 			BudgetUSD: cfg.DefaultBudgetUSD,
 			PullRequest: &v1alpha1.PullRequestSpec{
@@ -707,7 +707,7 @@ func (c *Consumer) CreateOrUpdateComparison(ctx context.Context, comp *v1alpha1.
 	if comp.Spec.Sampling != nil {
 		if existing.Spec.Sampling == nil ||
 			existing.Spec.Sampling.BatchSize != comp.Spec.Sampling.BatchSize ||
-			existing.Spec.Sampling.MaxSamplesPerTask != comp.Spec.Sampling.MaxSamplesPerTask {
+			existing.Spec.Sampling.MaxSamplesPerEval != comp.Spec.Sampling.MaxSamplesPerEval {
 			existing.Spec.Sampling = comp.Spec.Sampling.DeepCopy()
 			needsUpdate = true
 		}

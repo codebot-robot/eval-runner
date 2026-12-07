@@ -79,7 +79,7 @@ type prebuildChildOutcome struct {
 	reconcileErr  error
 }
 
-func initializePrebuilds(tasks []v1alpha1.TaskStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
+func initializePrebuilds(tasks []v1alpha1.EvalStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
 	if manifest == nil || len(tasks) == 0 {
 		return nil
 	}
@@ -92,7 +92,7 @@ func initializePrebuilds(tasks []v1alpha1.TaskStatus, manifest *v1alpha1.Manifes
 	seenPrebuilds := make(map[string]struct{})
 	var prebuildNames []string
 	for _, task := range tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
+		if task.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		manifestTask, exists := manifestTasksByID[task.ID]
@@ -320,7 +320,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		kindClusterLimits = discovery.PrebuildKindClusterResourceLimits(manifestPrebuild)
 	}
 
-	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.TaskSandboxConfig{
+	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
 		Image:                  manifestPrebuild.Image,
@@ -330,7 +330,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		SandboxdImage:          r.sandboxdImage(),
 		CloneRepo:              run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
-		SandboxTask:            true,
+		SandboxEval:            true,
 		KindCluster:            requiresKindCluster,
 		KindClusterLimits:      kindClusterLimits,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
@@ -538,7 +538,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 
 	// Determine whether any Pending tasks need to be failed due to a Failed prebuild.
 	effectivePrebuilds := applyPrebuildUpdatesCopy(run.Status.Prebuilds, updates)
-	failedDependentTasks := collectFailedDependentTasks(run.Status.Tasks, effectivePrebuilds, manifest, maxMessageBytes)
+	failedDependentTasks := collectFailedDependentTasks(run.Status.Evals, effectivePrebuilds, manifest, maxMessageBytes)
 
 	if len(updates) > 0 || len(failedDependentTasks) > 0 {
 		if hasPhaseOrExecutionUpdate || len(failedDependentTasks) > 0 {
@@ -1022,7 +1022,7 @@ func applyPrebuildUpdatesInPlace(prebuilds []v1alpha1.PrebuildStatus, updates ma
 }
 
 func collectFailedDependentTasks(
-	tasks []v1alpha1.TaskStatus,
+	tasks []v1alpha1.EvalStatus,
 	prebuilds []v1alpha1.PrebuildStatus,
 	manifest *v1alpha1.Manifest,
 	maxMessageBytes int,
@@ -1040,7 +1040,7 @@ func collectFailedDependentTasks(
 	prebuildsByTask := taskPrebuildByID(manifest)
 	failedTasks := make(map[string]string)
 	for _, task := range tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
+		if task.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		prebuildName := prebuildsByTask[task.ID]
@@ -1068,15 +1068,15 @@ func applyPrebuildStatusUpdates(
 ) {
 	applyPrebuildUpdatesInPlace(status.Prebuilds, updates)
 	if len(failedDependentTasks) > 0 {
-		for i := range status.Tasks {
-			failureMessage, shouldFail := failedDependentTasks[status.Tasks[i].ID]
-			if !shouldFail || status.Tasks[i].Phase != v1alpha1.TaskPhasePending {
+		for i := range status.Evals {
+			failureMessage, shouldFail := failedDependentTasks[status.Evals[i].ID]
+			if !shouldFail || status.Evals[i].Phase != v1alpha1.EvalPhasePending {
 				continue
 			}
-			status.Tasks[i].Phase = v1alpha1.TaskPhaseFailed
-			status.Tasks[i].FinishedAt = &now
-			status.Tasks[i].Message = failureMessage
+			status.Evals[i].Phase = v1alpha1.EvalPhaseFailed
+			status.Evals[i].FinishedAt = &now
+			status.Evals[i].Message = failureMessage
 		}
-		status.Summary = ComputeRunSummary(status.Tasks)
+		status.Summary = ComputeRunSummary(status.Evals)
 	}
 }

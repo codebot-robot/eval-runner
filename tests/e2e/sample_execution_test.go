@@ -102,8 +102,8 @@ spec:
 				if err == nil {
 					var r v1alpha1.Run
 					if json.Unmarshal(out, &r) == nil {
-						for _, task := range r.Status.Tasks {
-							if task.Phase == v1alpha1.TaskPhaseRunning {
+						for _, task := range r.Status.Evals {
+							if task.Phase == v1alpha1.EvalPhaseRunning {
 								if firstSeenRunning.IsZero() {
 									if task.StartedAt != nil {
 										firstSeenRunning = task.StartedAt.Time
@@ -118,7 +118,7 @@ spec:
 										task.ID, task.Phase, task.SamplesDone, task.SamplesPlanned, task.LastProgressAt, progressObservedAt)
 								}
 								if !podObserved {
-									sandboxName := discovery.TaskSandboxNameForRun(runName, task.ID)
+									sandboxName := discovery.EvalSandboxNameForRun(runName, task.ID)
 									podOut, podErr := exec.Command("kubectl", "get", "pod", sandboxName, "-n", "eval-runner-sandbox", "-o", "json").CombinedOutput()
 									if podErr == nil {
 										var pod corev1.Pod
@@ -160,12 +160,12 @@ spec:
 			if run.Status.Discovery == nil {
 				t.Fatalf("Expected status.discovery to be populated")
 			}
-			if run.Status.Discovery.TaskCount != 2 {
-				t.Fatalf("Expected 2 tasks in discovery, got %d", run.Status.Discovery.TaskCount)
+			if run.Status.Discovery.EvalCount != 2 {
+				t.Fatalf("Expected 2 tasks in discovery, got %d", run.Status.Discovery.EvalCount)
 			}
 
-			if len(run.Status.Tasks) != 2 {
-				t.Fatalf("Expected 2 tasks in status.tasks, got %d: %+v", len(run.Status.Tasks), run.Status.Tasks)
+			if len(run.Status.Evals) != 2 {
+				t.Fatalf("Expected 2 tasks in status.tasks, got %d: %+v", len(run.Status.Evals), run.Status.Evals)
 			}
 
 			expectedTasks := map[string]bool{
@@ -173,14 +173,14 @@ spec:
 				"docs/readme_comprehension_blind": false,
 			}
 
-			for _, task := range run.Status.Tasks {
+			for _, task := range run.Status.Evals {
 				if _, ok := expectedTasks[task.ID]; !ok {
 					t.Errorf("Unexpected task ID in status.tasks: %s", task.ID)
 				} else {
 					expectedTasks[task.ID] = true
 				}
 
-				if task.Phase != v1alpha1.TaskPhaseCompleted {
+				if task.Phase != v1alpha1.EvalPhaseCompleted {
 					t.Errorf("Expected task %s to be Completed, got %s (message: %s)", task.ID, task.Phase, task.Message)
 				}
 				if task.Samples <= 0 {
@@ -201,8 +201,8 @@ spec:
 			harness.WaitForAllSandboxesDeletedForRun("eval-runner-sandbox", runName, 30*time.Second)
 
 			// Assert that per-sandbox server cert secrets were deleted
-			for _, task := range run.Status.Tasks {
-				sandboxName := discovery.TaskSandboxNameForRun(runName, task.ID)
+			for _, task := range run.Status.Evals {
+				sandboxName := discovery.EvalSandboxNameForRun(runName, task.ID)
 				secretName := "sb-tls-" + sandboxName
 				tlsSecret := harness.runCmd("kubectl", "get", "secret", secretName, "-n", "eval-runner-sandbox", "--ignore-not-found")
 				if strings.TrimSpace(tlsSecret) != "" {
@@ -285,11 +285,11 @@ spec:
 			if comp.Status.PImprovement == nil || math.Abs(*comp.Status.PImprovement-0.50) > 1e-4 {
 				t.Errorf("Expected pImprovement 0.50, got %v", comp.Status.PImprovement)
 			}
-			if len(comp.Status.Tasks) != 2 {
-				t.Fatalf("Expected 2 tasks in comparison status, got %d", len(comp.Status.Tasks))
+			if len(comp.Status.Evals) != 2 {
+				t.Fatalf("Expected 2 tasks in comparison status, got %d", len(comp.Status.Evals))
 			}
-			for _, task := range comp.Status.Tasks {
-				if task.Label != v1alpha1.ComparisonTaskLabelUnchanged {
+			for _, task := range comp.Status.Evals {
+				if task.Label != v1alpha1.ComparisonEvalLabelUnchanged {
 					t.Errorf("Expected task %s label unchanged, got %s", task.ID, task.Label)
 				}
 				if task.Pairs != 10 {
@@ -411,11 +411,11 @@ spec:
 			harness.WaitForRunPhase("eval-runner", candRunName, string(v1alpha1.RunPhaseCompleted), 240*time.Second)
 
 			// Assert status.tasks[].samples is 5 each
-			if len(run1.Status.Tasks) == 0 {
+			if len(run1.Status.Evals) == 0 {
 				t.Fatalf("Expected tasks in run1 status.tasks, got 0")
 			}
-			for _, task := range run1.Status.Tasks {
-				if task.Phase != v1alpha1.TaskPhaseCompleted {
+			for _, task := range run1.Status.Evals {
+				if task.Phase != v1alpha1.EvalPhaseCompleted {
 					t.Errorf("Expected run1 task %s to be Completed, got %s", task.ID, task.Phase)
 				}
 				if task.Samples != 5 {
@@ -426,11 +426,11 @@ spec:
 				}
 			}
 
-			if len(run2.Status.Tasks) == 0 {
+			if len(run2.Status.Evals) == 0 {
 				t.Fatalf("Expected tasks in run2 status.tasks, got 0")
 			}
-			for _, task := range run2.Status.Tasks {
-				if task.Phase != v1alpha1.TaskPhaseCompleted {
+			for _, task := range run2.Status.Evals {
+				if task.Phase != v1alpha1.EvalPhaseCompleted {
 					t.Errorf("Expected run2 task %s to be Completed, got %s", task.ID, task.Phase)
 				}
 				if task.Samples != 5 {
@@ -443,7 +443,7 @@ spec:
 
 			// Read stored Inspect logs for run1 and run2 to assert disjoint sample IDs
 			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
-			loadInspectSampleIDs := func(task v1alpha1.TaskStatus) map[string]bool {
+			loadInspectSampleIDs := func(task v1alpha1.EvalStatus) map[string]bool {
 				logSuffix := strings.TrimPrefix(task.LogPath, "/tmp/")
 				findCmd := fmt.Sprintf("find /var/lib/kubelet/pods -ignore_readdir_race -path '*/%s' -type f", logSuffix)
 				foundFile := strings.TrimSpace(harness.runCmd("docker", "exec", nodeContainer, "sh", "-c", findCmd))
@@ -463,8 +463,8 @@ spec:
 				return ids
 			}
 
-			idsRun1 := loadInspectSampleIDs(run1.Status.Tasks[0])
-			idsRun2 := loadInspectSampleIDs(run2.Status.Tasks[0])
+			idsRun1 := loadInspectSampleIDs(run1.Status.Evals[0])
+			idsRun2 := loadInspectSampleIDs(run2.Status.Evals[0])
 
 			if len(idsRun1) != 5 {
 				t.Errorf("Expected 5 sample IDs in run1, got %d: %+v", len(idsRun1), idsRun1)
@@ -481,10 +481,10 @@ spec:
 
 			// Wait for Comparison to reach Completed phase
 			comp := harness.WaitForComparisonPhase("eval-runner", compName, string(v1alpha1.ComparisonPhaseCompleted), 60*time.Second)
-			if len(comp.Status.Tasks) == 0 {
+			if len(comp.Status.Evals) == 0 {
 				t.Fatalf("Expected comparison tasks, got 0")
 			}
-			for _, task := range comp.Status.Tasks {
+			for _, task := range comp.Status.Evals {
 				if task.Pairs != 5 {
 					t.Errorf("Expected task %s comparison pairs=5, got %d", task.ID, task.Pairs)
 				}
@@ -696,7 +696,7 @@ spec:
     run: %s
   sampling:
     batchSize: 4
-    maxSamplesPerTask: 12
+    maxSamplesPerEval: 12
   equivalenceMargin: 0.05
 `, compName, candRunName, baseRunName)
 
@@ -724,10 +724,10 @@ spec:
 				t.Errorf("Expected batch 2 range [5, 8], got %v", b2.SampleRange)
 			}
 
-			if len(comp.Status.Tasks) == 0 {
+			if len(comp.Status.Evals) == 0 {
 				t.Fatalf("Expected status.tasks to be populated, got 0")
 			}
-			for _, task := range comp.Status.Tasks {
+			for _, task := range comp.Status.Evals {
 				if task.SamplesRun < 8 {
 					t.Errorf("Expected task %s samplesRun >= 8 across batches, got %d", task.ID, task.SamplesRun)
 				}
@@ -808,7 +808,7 @@ spec:
     run: %s
   sampling:
     batchSize: 4
-    maxSamplesPerTask: 12
+    maxSamplesPerEval: 12
 `, cand1RunName, reuseCommit, baseRunName, reuseCommit, comp1Name, cand1RunName, baseRunName)
 
 			harness.KubectlApplyContent(manifest1)
@@ -849,7 +849,7 @@ spec:
     run: %s
   sampling:
     batchSize: 4
-    maxSamplesPerTask: 12
+    maxSamplesPerEval: 12
 `, cand2RunName, reuseCommit, comp2Name, cand2RunName, baseRunName)
 
 			harness.KubectlApplyContent(manifest2)
@@ -1029,7 +1029,7 @@ spec:
     run: %s
   sampling:
     batchSize: 4
-    maxSamplesPerTask: 12
+    maxSamplesPerEval: 12
   equivalenceMargin: 0.05
 `, samplingCompName, compCandRun, compBaseRun)
 
@@ -1055,11 +1055,11 @@ spec:
 		}
 
 		// Verify sample task completed and stored log in GCS
-		if len(run.Status.Tasks) == 0 {
+		if len(run.Status.Evals) == 0 {
 			t.Fatalf("Expected tasks in status.tasks, got 0")
 		}
-		for _, task := range run.Status.Tasks {
-			if task.Phase != v1alpha1.TaskPhaseCompleted {
+		for _, task := range run.Status.Evals {
+			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("Expected task %s to be Completed, got %s (message: %s)", task.ID, task.Phase, task.Message)
 			}
 			expectedLogPrefix := fmt.Sprintf("gs://%s/runs/%s/%s/", bucket, commit, task.ID)
@@ -1074,7 +1074,7 @@ spec:
 		if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/manifest.json", commit)) {
 			t.Errorf("Expected manifest.json to be stored in fake-gcs-server, but object list was:\n%s", objectsJSON)
 		}
-		for _, task := range run.Status.Tasks {
+		for _, task := range run.Status.Evals {
 			if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/%s/summary.json", commit, task.ID)) {
 				t.Errorf("Expected summary.json for task %s to be stored in fake-gcs-server", task.ID)
 			}
@@ -1100,7 +1100,7 @@ spec:
 		baseURL, uiCleanup := harness.PortForwardUI(0)
 		defer uiCleanup()
 
-		for _, task := range run.Status.Tasks {
+		for _, task := range run.Status.Evals {
 			objectPath := strings.TrimPrefix(task.LogPath, fmt.Sprintf("gs://%s/", bucket))
 			if encoding := encodingByName[objectPath]; encoding != "gzip" {
 				t.Errorf("expected GCS object %s contentEncoding to be %q, got %q", objectPath, "gzip", encoding)
@@ -1226,8 +1226,8 @@ spec:
 				var runObj v1alpha1.Run
 				if json.Unmarshal(out, &runObj) == nil {
 					if runObj.Status.Phase == v1alpha1.RunPhaseRunning {
-						for _, task := range runObj.Status.Tasks {
-							if task.Phase == v1alpha1.TaskPhaseRunning && task.SamplesDone > 0 {
+						for _, task := range runObj.Status.Evals {
+							if task.Phase == v1alpha1.EvalPhaseRunning && task.SamplesDone > 0 {
 								observedProgress = true
 								break
 							}

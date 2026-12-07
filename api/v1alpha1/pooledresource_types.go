@@ -40,7 +40,7 @@ const (
 	// PooledResourceStateAvailable means the pooled resource is idle and can be leased.
 	PooledResourceStateAvailable PooledResourceState = "Available"
 
-	// PooledResourceStateLeased means the pooled resource is currently leased to a Run task or warm taskSet sandbox.
+	// PooledResourceStateLeased means the pooled resource is currently leased to a Run eval or warm evalSet sandbox.
 	PooledResourceStateLeased PooledResourceState = "Leased"
 )
 
@@ -73,13 +73,13 @@ type PooledResourceStatus struct {
 	// +optional
 	RunName string `json:"runName,omitempty"`
 
-	// TaskID is the standalone task ID currently holding the lease, if leased by a standalone task.
+	// EvalID is the standalone eval ID currently holding the lease, if leased by a standalone eval.
 	// +optional
-	TaskID string `json:"taskID,omitempty"`
+	EvalID string `json:"evalID,omitempty"`
 
-	// TaskSetName is the taskSet name currently holding the lease, if leased by a warm taskSet sandbox.
+	// EvalSetName is the evalSet name currently holding the lease, if leased by a warm evalSet sandbox.
 	// +optional
-	TaskSetName string `json:"taskSetName,omitempty"`
+	EvalSetName string `json:"evalSetName,omitempty"`
 
 	// SandboxName is the Sandbox resource name currently holding the lease.
 	// +optional

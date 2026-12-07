@@ -71,7 +71,7 @@ func listTaskSetSandboxes(t *testing.T, kubeClient client.Client) []sandboxv1bet
 	t.Helper()
 	var list sandboxv1beta1.SandboxList
 	if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
-		discovery.LabelRole: discovery.RoleTaskSet,
+		discovery.LabelRole: discovery.RoleEvalSet,
 	}); err != nil {
 		t.Fatalf("list taskSet sandboxes: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 		t.Fatalf("get final run: %v", err)
 	}
 	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
-		t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Tasks)
+		t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Evals)
 	}
 	if setupRuns != 1 {
 		t.Errorf("setupCommand ran %d times, want 1", setupRuns)
@@ -294,8 +294,8 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 	}
 
 	// Verify each task completed and captured ONLY its own log artifact (no leaks).
-	for _, taskStatus := range finalRun.Status.Tasks {
-		if taskStatus.Phase != v1alpha1.TaskPhaseCompleted {
+	for _, taskStatus := range finalRun.Status.Evals {
+		if taskStatus.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("task %s phase = %s, want Completed (msg: %s)", taskStatus.ID, taskStatus.Phase, taskStatus.Message)
 		}
 		if len(taskStatus.Artifacts) != 1 || taskStatus.Artifacts[0].Name != taskStatus.ID+".log" {
@@ -310,7 +310,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 	var authSecret corev1.Secret
 	authSecretKey := types.NamespacedName{
 		Namespace: run.Namespace,
-		Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "kind-suite", "1"),
+		Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "kind-suite", "1"),
 	}
 	if err := kubeClient.Get(t.Context(), authSecretKey, &authSecret); err == nil {
 		t.Errorf("expected taskSet auth secret %s to be deleted after drain", authSecretKey.Name)
@@ -384,7 +384,7 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
 		ArtifactSink:            artifacts.NewInMemorySink(),
-		MaxTaskSetSetupFailures: 2,
+		MaxEvalSetSetupFailures: 2,
 		Now:                     func() time.Time { return now },
 		Config: ClusterConfig{
 			MaxParallelTasks:     1,
@@ -419,16 +419,16 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 		t.Fatalf("get final run: %v", err)
 	}
 	if finalRun.Status.Phase != v1alpha1.RunPhaseFailed {
-		t.Fatalf("Run phase = %s, want Failed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Tasks)
+		t.Fatalf("Run phase = %s, want Failed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Evals)
 	}
 	if setupAttempts != 2 {
-		t.Errorf("setupAttempts = %d, want 2 (bounded by MaxTaskSetSetupFailures)", setupAttempts)
+		t.Errorf("setupAttempts = %d, want 2 (bounded by MaxEvalSetSetupFailures)", setupAttempts)
 	}
 	if taskAttempts != 0 {
 		t.Errorf("taskAttempts = %d, want 0 (tasks should never run after setup failure)", taskAttempts)
 	}
-	for _, taskStatus := range finalRun.Status.Tasks {
-		if taskStatus.Phase != v1alpha1.TaskPhaseFailed {
+	for _, taskStatus := range finalRun.Status.Evals {
+		if taskStatus.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("task %s phase = %s, want Failed", taskStatus.ID, taskStatus.Phase)
 		}
 		if !strings.Contains(taskStatus.Message, "kind cluster bootstrap exploded") {
@@ -438,10 +438,10 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 		t.Errorf("expected 0 remaining warm sandboxes after setup failure exhaustion, got %d", len(remaining))
 	}
-	if len(finalRun.Status.TaskSetPools) != 1 {
-		t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", finalRun.Status.TaskSetPools)
+	if len(finalRun.Status.EvalSetPools) != 1 {
+		t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", finalRun.Status.EvalSetPools)
 	}
-	poolStatus := finalRun.Status.TaskSetPools[0]
+	poolStatus := finalRun.Status.EvalSetPools[0]
 	if poolStatus.ConsecutiveSetupFailures != 2 || poolStatus.NextSandboxSequence != 2 || len(poolStatus.Sandboxes) != 0 {
 		t.Errorf("unexpected TaskSetPoolStatus after setup exhaustion: %+v", poolStatus)
 	}
@@ -499,7 +499,7 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
 		ArtifactSink:            artifacts.NewInMemorySink(),
-		MaxTaskSetSetupFailures: 1,
+		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
 		Config:                  ClusterConfig{MaxParallelTasks: 1},
 	}
@@ -531,11 +531,11 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-		t.Fatalf("task phase = %s, want Failed", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Fatalf("task phase = %s, want Failed", updated.Status.Evals[0].Phase)
 	}
-	if !strings.Contains(updated.Status.Tasks[0].Message, "setupCommand timed out") {
-		t.Errorf("task message = %q, want setupCommand timed out", updated.Status.Tasks[0].Message)
+	if !strings.Contains(updated.Status.Evals[0].Message, "setupCommand timed out") {
+		t.Errorf("task message = %q, want setupCommand timed out", updated.Status.Evals[0].Message)
 	}
 	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 		t.Errorf("expected timed-out warm sandbox to be deleted, found %d", len(remaining))
@@ -682,11 +682,11 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("Run phase = %s, want Completed (task-2 passed, task-1 failed)", finalRun.Status.Phase)
 	}
-	if finalRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-		t.Errorf("task-1 phase = %s, want Failed", finalRun.Status.Tasks[0].Phase)
+	if finalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Errorf("task-1 phase = %s, want Failed", finalRun.Status.Evals[0].Phase)
 	}
-	if finalRun.Status.Tasks[1].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Errorf("task-2 phase = %s, want Completed", finalRun.Status.Tasks[1].Phase)
+	if finalRun.Status.Evals[1].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Errorf("task-2 phase = %s, want Completed", finalRun.Status.Evals[1].Phase)
 	}
 	if taskPodByTaskID["task-1"] != "10.0.3.1" {
 		t.Errorf("task-1 ran on %q, want 10.0.3.1", taskPodByTaskID["task-1"])
@@ -913,11 +913,11 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		if updated.Status.Phase != v1alpha1.RunPhaseFailed {
 			t.Errorf("Run phase = %s, want Failed", updated.Status.Phase)
 		}
-		if len(updated.Status.TaskSetPools) != 1 {
-			t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", updated.Status.TaskSetPools)
+		if len(updated.Status.EvalSetPools) != 1 {
+			t.Fatalf("expected 1 TaskSetPoolStatus entry, got %+v", updated.Status.EvalSetPools)
 		}
-		if len(updated.Status.TaskSetPools[0].Sandboxes) != 0 {
-			t.Errorf("expected TaskSetPools[0].Sandboxes cleared on execution deadline, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+		if len(updated.Status.EvalSetPools[0].Sandboxes) != 0 {
+			t.Errorf("expected TaskSetPools[0].Sandboxes cleared on execution deadline, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 		}
 	})
 
@@ -997,7 +997,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		var authSecret corev1.Secret
 		authSecretKey := types.NamespacedName{
 			Namespace: run.Namespace,
-			Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "delete-set", "1"),
+			Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "delete-set", "1"),
 		}
 		if err := kubeClient.Get(t.Context(), authSecretKey, &authSecret); err == nil {
 			t.Errorf("expected taskSet auth secret %s deleted on Run deletion", authSecretKey.Name)
@@ -1222,13 +1222,13 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 
 	// Simulate Run already past prebuild completion, interrupted mid-task by a controller restart
 	// with a stale RoleTaskSet sandbox from old-controller-instance.
-	staleSandbox := discovery.BuildTaskSetSandbox(
+	staleSandbox := discovery.BuildEvalSetSandbox(
 		&v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-restart", Namespace: "eval-runner", UID: "uid-restart"},
 		},
 		"prebuilt-set",
 		"9",
-		discovery.TaskSandboxConfig{
+		discovery.EvalSandboxConfig{
 			Namespace:          "eval-runner-sandbox",
 			ControllerInstance: "old-controller-instance",
 			Image:              "suite-runner:v1",
@@ -1247,10 +1247,10 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 			Prebuilds: []v1alpha1.PrebuildStatus{
 				{Name: "build-stack", Phase: v1alpha1.PrebuildPhaseRunning},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseRunning,
+					Phase:       v1alpha1.EvalPhaseRunning,
 					StartedAt:   &startedAt,
 					ExecutionID: "old-exec-id",
 				},
@@ -1302,12 +1302,12 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterRestart); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if afterRestart.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("task-1 phase = %s, want Pending after controller restart", afterRestart.Status.Tasks[0].Phase)
+	if afterRestart.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("task-1 phase = %s, want Pending after controller restart", afterRestart.Status.Evals[0].Phase)
 	}
-	if afterRestart.Status.Tasks[0].Restarts != 1 || afterRestart.Status.Tasks[0].FailureAttempts != 0 {
+	if afterRestart.Status.Evals[0].Restarts != 1 || afterRestart.Status.Evals[0].FailureAttempts != 0 {
 		t.Errorf("expected Restarts=1 FailureAttempts=0 after controller restart, got Restarts=%d FailureAttempts=%d",
-			afterRestart.Status.Tasks[0].Restarts, afterRestart.Status.Tasks[0].FailureAttempts)
+			afterRestart.Status.Evals[0].Restarts, afterRestart.Status.Evals[0].FailureAttempts)
 	}
 
 	// Mark prebuild Completed; warm sandbox should now boot and finish task-1.
@@ -1482,9 +1482,9 @@ func TestTaskSetPool_BusyPodDeathRetriesTaskOnFreshSandbox(t *testing.T) {
 	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
 	}
-	if finalRun.Status.Tasks[0].Restarts != 1 || finalRun.Status.Tasks[0].FailureAttempts != 1 {
+	if finalRun.Status.Evals[0].Restarts != 1 || finalRun.Status.Evals[0].FailureAttempts != 1 {
 		t.Errorf("expected Restarts=1 FailureAttempts=1 after pod crash, got Restarts=%d FailureAttempts=%d",
-			finalRun.Status.Tasks[0].Restarts, finalRun.Status.Tasks[0].FailureAttempts)
+			finalRun.Status.Evals[0].Restarts, finalRun.Status.Evals[0].FailureAttempts)
 	}
 }
 
@@ -1612,7 +1612,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 			Spec: v1alpha1.RunSpec{
 				Repo:  v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"},
 				Model: "mockllm/model",
-				Tasks: []string{"t2"},
+				Evals: []string{"t2"},
 			},
 			Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
 		}
@@ -1787,11 +1787,11 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("Run phase = %s, want Completed", finalRun.Status.Phase)
 	}
-	if finalRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-		t.Errorf("task-timeout phase = %s, want Failed", finalRun.Status.Tasks[0].Phase)
+	if finalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Errorf("task-timeout phase = %s, want Failed", finalRun.Status.Evals[0].Phase)
 	}
-	if finalRun.Status.Tasks[1].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Errorf("task-next phase = %s, want Completed", finalRun.Status.Tasks[1].Phase)
+	if finalRun.Status.Evals[1].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Errorf("task-next phase = %s, want Completed", finalRun.Status.Evals[1].Phase)
 	}
 	if taskPodByID["task-timeout"] != "10.0.9.1" || taskPodByID["task-next"] != "10.0.9.2" {
 		t.Errorf("expected task-next to run on fresh sandbox 10.0.9.2, got %v", taskPodByID)
@@ -1899,15 +1899,15 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 1: %v", err)
 	}
 	current := getRun(t)
-	if len(current.Status.TaskSetPools) != 1 {
-		t.Fatalf("turn 1: TaskSetPools = %+v, want 1 pool", current.Status.TaskSetPools)
+	if len(current.Status.EvalSetPools) != 1 {
+		t.Fatalf("turn 1: TaskSetPools = %+v, want 1 pool", current.Status.EvalSetPools)
 	}
-	pool := current.Status.TaskSetPools[0]
+	pool := current.Status.EvalSetPools[0]
 	if pool.Name != "lifecycle-set" || pool.NextSandboxSequence != 1 || len(pool.Sandboxes) != 1 {
 		t.Fatalf("turn 1: unexpected pool status %+v", pool)
 	}
 	sandboxStatus := pool.Sandboxes[0]
-	if sandboxStatus.SandboxID != "1" || sandboxStatus.State != v1alpha1.TaskSetSandboxStateBooting || sandboxStatus.CreatedAt == nil {
+	if sandboxStatus.SandboxID != "1" || sandboxStatus.State != v1alpha1.EvalSetSandboxStateBooting || sandboxStatus.CreatedAt == nil {
 		t.Fatalf("turn 1: unexpected sandbox status %+v", sandboxStatus)
 	}
 
@@ -1920,8 +1920,8 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 2: %v", err)
 	}
 	current = getRun(t)
-	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
-	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateSettingUp || sandboxStatus.ExecutionID != setupExecutionID || sandboxStatus.StepStartedAt == nil {
+	sandboxStatus = current.Status.EvalSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.EvalSetSandboxStateSettingUp || sandboxStatus.ExecutionID != setupExecutionID || sandboxStatus.StepStartedAt == nil {
 		t.Fatalf("turn 2: expected SettingUp with executionID=%q and stepStartedAt, got %+v", setupExecutionID, sandboxStatus)
 	}
 
@@ -1932,8 +1932,8 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 3: %v", err)
 	}
 	current = getRun(t)
-	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
-	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateBusy || sandboxStatus.CurrentTaskID != "task-1" || sandboxStatus.ExecutionID != task1ExecutionID || sandboxStatus.StepStartedAt == nil {
+	sandboxStatus = current.Status.EvalSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.EvalSetSandboxStateBusy || sandboxStatus.CurrentEvalID != "task-1" || sandboxStatus.ExecutionID != task1ExecutionID || sandboxStatus.StepStartedAt == nil {
 		t.Fatalf("turn 3: expected Busy(task-1, exec=%q), got %+v", task1ExecutionID, sandboxStatus)
 	}
 
@@ -1944,8 +1944,8 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 4: %v", err)
 	}
 	current = getRun(t)
-	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
-	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateResetting || sandboxStatus.CurrentTaskID != "" || sandboxStatus.ExecutionID != resetExecutionID || sandboxStatus.ResetCount != 1 || sandboxStatus.StepStartedAt == nil {
+	sandboxStatus = current.Status.EvalSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.EvalSetSandboxStateResetting || sandboxStatus.CurrentEvalID != "" || sandboxStatus.ExecutionID != resetExecutionID || sandboxStatus.ResetCount != 1 || sandboxStatus.StepStartedAt == nil {
 		t.Fatalf("turn 4: expected Resetting(exec=%q, resetCount=1), got %+v", resetExecutionID, sandboxStatus)
 	}
 
@@ -1956,8 +1956,8 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 5: %v", err)
 	}
 	current = getRun(t)
-	sandboxStatus = current.Status.TaskSetPools[0].Sandboxes[0]
-	if sandboxStatus.State != v1alpha1.TaskSetSandboxStateBusy || sandboxStatus.CurrentTaskID != "task-2" || sandboxStatus.ExecutionID != task2ExecutionID || sandboxStatus.ResetCount != 1 {
+	sandboxStatus = current.Status.EvalSetPools[0].Sandboxes[0]
+	if sandboxStatus.State != v1alpha1.EvalSetSandboxStateBusy || sandboxStatus.CurrentEvalID != "task-2" || sandboxStatus.ExecutionID != task2ExecutionID || sandboxStatus.ResetCount != 1 {
 		t.Fatalf("turn 5: expected Busy(task-2, exec=%q, resetCount=1), got %+v", task2ExecutionID, sandboxStatus)
 	}
 
@@ -1968,8 +1968,8 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		t.Fatalf("turn 6: %v", err)
 	}
 	current = getRun(t)
-	if len(current.Status.TaskSetPools) != 1 || len(current.Status.TaskSetPools[0].Sandboxes) != 0 || current.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-		t.Fatalf("turn 6: expected drained pool with nextSandboxSequence=1 and 0 sandboxes, got %+v", current.Status.TaskSetPools)
+	if len(current.Status.EvalSetPools) != 1 || len(current.Status.EvalSetPools[0].Sandboxes) != 0 || current.Status.EvalSetPools[0].NextSandboxSequence != 1 {
+		t.Fatalf("turn 6: expected drained pool with nextSandboxSequence=1 and 0 sandboxes, got %+v", current.Status.EvalSetPools)
 	}
 
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
@@ -1979,15 +1979,15 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 	if current.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("turn 7: Run phase = %s, want Completed", current.Status.Phase)
 	}
-	if len(current.Status.TaskSetPools[0].Sandboxes) != 0 {
-		t.Errorf("expected 0 sandboxes in completed Run.Status.TaskSetPools, got %+v", current.Status.TaskSetPools[0].Sandboxes)
+	if len(current.Status.EvalSetPools[0].Sandboxes) != 0 {
+		t.Errorf("expected 0 sandboxes in completed Run.Status.TaskSetPools, got %+v", current.Status.EvalSetPools[0].Sandboxes)
 	}
-	for _, taskStatus := range current.Status.Tasks {
-		if taskStatus.TaskSet != "lifecycle-set" {
-			t.Errorf("task %s TaskSet = %q, want %q", taskStatus.ID, taskStatus.TaskSet, "lifecycle-set")
+	for _, taskStatus := range current.Status.Evals {
+		if taskStatus.EvalSet != "lifecycle-set" {
+			t.Errorf("task %s TaskSet = %q, want %q", taskStatus.ID, taskStatus.EvalSet, "lifecycle-set")
 		}
 	}
-	timing := current.Status.TaskSetPools[0].Timing
+	timing := current.Status.EvalSetPools[0].Timing
 	if timing == nil || timing.Setup == nil || timing.Reset == nil || timing.Teardown == nil {
 		t.Fatalf("expected persisted Setup/Reset/Teardown timing summaries after completion, got %+v", timing)
 	}
@@ -2141,10 +2141,10 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if setupRuns != 1 {
 			t.Errorf("setupCommand ran %d times across restart, want 1", setupRuns)
 		}
-		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-			t.Errorf("NextSandboxSequence = %d, want 1 (no replacement sandbox created)", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		if finalRun.Status.EvalSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1 (no replacement sandbox created)", finalRun.Status.EvalSetPools[0].NextSandboxSequence)
 		}
-		timing := finalRun.Status.TaskSetPools[0].Timing
+		timing := finalRun.Status.EvalSetPools[0].Timing
 		if timing == nil || timing.Setup == nil || timing.Reset == nil || timing.Teardown == nil {
 			t.Fatalf("expected persisted Setup/Reset/Teardown timing after controller restart, got %+v", timing)
 		}
@@ -2190,13 +2190,13 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 				},
 			},
 		}
 
-		existingSandbox := discovery.BuildTaskSetSandbox(run, "restart-idle-set", "1", discovery.TaskSandboxConfig{
+		existingSandbox := discovery.BuildEvalSetSandbox(run, "restart-idle-set", "1", discovery.EvalSandboxConfig{
 			Namespace:              "eval-runner-sandbox",
 			ControllerInstance:     "controller-instance-1",
 			Image:                  "suite-runner:v1",
@@ -2205,15 +2205,15 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			CAConfigMap:            "sandbox-ca",
 			ServicePortalIntercept: true,
 		})
-		run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
+		run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{
 			{
 				Name:                "restart-idle-set",
 				NextSandboxSequence: 1,
-				Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+				Sandboxes: []v1alpha1.EvalSetSandboxStatus{
 					{
 						SandboxID:   "1",
 						SandboxName: existingSandbox.Name,
-						State:       v1alpha1.TaskSetSandboxStateIdle,
+						State:       v1alpha1.EvalSetSandboxStateIdle,
 						CreatedAt:   &createdAt,
 					},
 				},
@@ -2222,7 +2222,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 
 		authSecret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "restart-idle-set", "1"),
+				Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "restart-idle-set", "1"),
 				Namespace: run.Namespace,
 			},
 			Data: map[string][]byte{"token": []byte("persisted-token")},
@@ -2297,8 +2297,8 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if taskRuns != 1 {
 			t.Errorf("task-1 ran %d times, want 1", taskRuns)
 		}
-		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		if finalRun.Status.EvalSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.EvalSetPools[0].NextSandboxSequence)
 		}
 		if len(servicePortalClient.binds) != 1 || servicePortalClient.binds[0].podUID != "pod-restart-idle-uid" {
 			t.Errorf("expected service portal policy re-bound once for pod-restart-idle-uid, got %+v", servicePortalClient.binds)
@@ -2432,8 +2432,8 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
 			t.Fatalf("get mid run: %v", err)
 		}
-		if midRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || midRun.Status.Tasks[0].Restarts != 0 {
-			t.Fatalf("expected task-1 still Running with Restarts=0 across restart, got %+v", midRun.Status.Tasks[0])
+		if midRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || midRun.Status.Evals[0].Restarts != 0 {
+			t.Fatalf("expected task-1 still Running with Restarts=0 across restart, got %+v", midRun.Status.Evals[0])
 		}
 		sandboxesAfterRestart := listTaskSetSandboxes(t, kubeClient)
 		if len(sandboxesAfterRestart) != 1 || sandboxesAfterRestart[0].Name != originalSandbox.Name {
@@ -2466,11 +2466,11 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if setupRuns != 1 || resetRuns != 1 || task1Starts != 1 || task2Starts != 1 {
 			t.Errorf("unexpected execution counts: setup=%d reset=%d task1=%d task2=%d (want 1 each)", setupRuns, resetRuns, task1Starts, task2Starts)
 		}
-		if finalRun.Status.Tasks[0].Restarts != 0 {
-			t.Errorf("task-1 Restarts = %d, want 0", finalRun.Status.Tasks[0].Restarts)
+		if finalRun.Status.Evals[0].Restarts != 0 {
+			t.Errorf("task-1 Restarts = %d, want 0", finalRun.Status.Evals[0].Restarts)
 		}
-		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		if finalRun.Status.EvalSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.EvalSetPools[0].NextSandboxSequence)
 		}
 	})
 
@@ -2623,8 +2623,8 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if !slices.Equal(resetExecutionIDs, wantResets) {
 			t.Errorf("resetExecutionIDs = %v, want %v", resetExecutionIDs, wantResets)
 		}
-		if finalRun.Status.TaskSetPools[0].NextSandboxSequence != 1 {
-			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.TaskSetPools[0].NextSandboxSequence)
+		if finalRun.Status.EvalSetPools[0].NextSandboxSequence != 1 {
+			t.Errorf("NextSandboxSequence = %d, want 1", finalRun.Status.EvalSetPools[0].NextSandboxSequence)
 		}
 	})
 }
@@ -2693,19 +2693,19 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			WithStatusSubresource(run).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.CreateOption) error {
-					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet {
+					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleEvalSet {
 						var persistedRun v1alpha1.Run
 						if err := underlyingClient.Get(ctx, runKey, &persistedRun); err != nil {
 							t.Fatalf("get persisted run before sandbox create: %v", err)
 						}
-						if len(persistedRun.Status.TaskSetPools) != 1 || len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 2 {
+						if len(persistedRun.Status.EvalSetPools) != 1 || len(persistedRun.Status.EvalSetPools[0].Sandboxes) != 2 {
 							t.Errorf("expected both Booting sandboxes persisted in Run.Status.TaskSetPools before creating %q, got %+v",
-								sandbox.Name, persistedRun.Status.TaskSetPools)
+								sandbox.Name, persistedRun.Status.EvalSetPools)
 						}
 						found := false
-						for _, poolStatus := range persistedRun.Status.TaskSetPools {
+						for _, poolStatus := range persistedRun.Status.EvalSetPools {
 							for _, sandboxStatus := range poolStatus.Sandboxes {
-								if sandboxStatus.SandboxName == sandbox.Name && sandboxStatus.State == v1alpha1.TaskSetSandboxStateBooting {
+								if sandboxStatus.SandboxName == sandbox.Name && sandboxStatus.State == v1alpha1.EvalSetSandboxStateBooting {
 									found = true
 								}
 							}
@@ -2803,14 +2803,14 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			WithStatusSubresource(run).
 			WithInterceptorFuncs(interceptor.Funcs{
 				Create: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.CreateOption) error {
-					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleTaskSet {
+					if sandbox, ok := object.(*sandboxv1beta1.Sandbox); ok && sandbox.Labels[discovery.LabelRole] == discovery.RoleEvalSet {
 						createAttempts++
 						var persistedRun v1alpha1.Run
 						if err := underlyingClient.Get(ctx, runKey, &persistedRun); err != nil {
 							t.Fatalf("get persisted run before failed sandbox create: %v", err)
 						}
-						if len(persistedRun.Status.TaskSetPools) != 1 || len(persistedRun.Status.TaskSetPools[0].Sandboxes) != 2 {
-							t.Errorf("expected 2 reserved sandboxes persisted before create failure, got %+v", persistedRun.Status.TaskSetPools)
+						if len(persistedRun.Status.EvalSetPools) != 1 || len(persistedRun.Status.EvalSetPools[0].Sandboxes) != 2 {
+							t.Errorf("expected 2 reserved sandboxes persisted before create failure, got %+v", persistedRun.Status.EvalSetPools)
 						}
 						return errors.New("injected sandbox create error")
 					}
@@ -2845,10 +2845,10 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), runKey, &updatedRun); err != nil {
 			t.Fatalf("get updated run: %v", err)
 		}
-		if len(updatedRun.Status.TaskSetPools) != 1 {
-			t.Fatalf("expected 1 taskSetPool status entry, got %+v", updatedRun.Status.TaskSetPools)
+		if len(updatedRun.Status.EvalSetPools) != 1 {
+			t.Fatalf("expected 1 evalSetPool status entry, got %+v", updatedRun.Status.EvalSetPools)
 		}
-		poolStatus := updatedRun.Status.TaskSetPools[0]
+		poolStatus := updatedRun.Status.EvalSetPools[0]
 		if len(poolStatus.Sandboxes) != 0 {
 			t.Errorf("expected failed reserved sandboxes rolled back from pool, got %+v", poolStatus.Sandboxes)
 		}
@@ -2863,7 +2863,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			var authSecret corev1.Secret
 			err := kubeClient.Get(t.Context(), types.NamespacedName{
 				Namespace: run.Namespace,
-				Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "rollback-set", sandboxID),
+				Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "rollback-set", sandboxID),
 			}, &authSecret)
 			if err == nil {
 				t.Errorf("expected reserved auth secret for sandbox %s cleaned up on rollback", sandboxID)
@@ -2913,13 +2913,13 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 			Prebuilds: []v1alpha1.PrebuildStatus{
 				{Name: "build-stack", Phase: v1alpha1.PrebuildPhaseRunning},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
 
-	prebuildSandbox := discovery.BuildPrebuildSandbox(run, "build-stack", discovery.TaskSandboxConfig{
+	prebuildSandbox := discovery.BuildPrebuildSandbox(run, "build-stack", discovery.EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		ControllerInstance: "controller-instance-1",
 		Image:              "builder:v1",
@@ -2929,7 +2929,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 	})
 
 	// Untracked RoleTaskSet sandbox created 10 seconds ago (within the 30s taskGracePeriod).
-	untrackedSandbox := discovery.BuildTaskSetSandbox(run, "grace-set", "7", discovery.TaskSandboxConfig{
+	untrackedSandbox := discovery.BuildEvalSetSandbox(run, "grace-set", "7", discovery.EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		ControllerInstance: "controller-instance-1",
 		Image:              "suite-runner:v1",
@@ -2941,7 +2941,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 
 	orphanAuthSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSetAuthSecretNameForRun(run.Name, "grace-set", "7"),
+			Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "grace-set", "7"),
 			Namespace: run.Namespace,
 		},
 		Data: map[string][]byte{"token": []byte("orphan-token")},
@@ -3008,56 +3008,56 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 	testCases := []struct {
 		name              string
-		sandboxState      v1alpha1.TaskSetSandboxState
+		sandboxState      v1alpha1.EvalSetSandboxState
 		includeSandbox    bool
 		wantTasksFailed   bool
 		wantSandboxExists bool
 	}{
 		{
 			name:              "Booting sandbox blocks exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateBooting,
+			sandboxState:      v1alpha1.EvalSetSandboxStateBooting,
 			includeSandbox:    true,
 			wantTasksFailed:   false,
 			wantSandboxExists: true,
 		},
 		{
 			name:              "SettingUp sandbox blocks exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateSettingUp,
+			sandboxState:      v1alpha1.EvalSetSandboxStateSettingUp,
 			includeSandbox:    true,
 			wantTasksFailed:   false,
 			wantSandboxExists: true,
 		},
 		{
 			name:              "Idle sandbox blocks exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateIdle,
+			sandboxState:      v1alpha1.EvalSetSandboxStateIdle,
 			includeSandbox:    true,
 			wantTasksFailed:   false,
 			wantSandboxExists: true,
 		},
 		{
 			name:              "Busy sandbox blocks exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateBusy,
+			sandboxState:      v1alpha1.EvalSetSandboxStateBusy,
 			includeSandbox:    true,
 			wantTasksFailed:   false,
 			wantSandboxExists: true,
 		},
 		{
 			name:              "Resetting sandbox blocks exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateResetting,
+			sandboxState:      v1alpha1.EvalSetSandboxStateResetting,
 			includeSandbox:    true,
 			wantTasksFailed:   false,
 			wantSandboxExists: true,
 		},
 		{
 			name:              "Unhealthy sandbox does not block exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateUnhealthy,
+			sandboxState:      v1alpha1.EvalSetSandboxStateUnhealthy,
 			includeSandbox:    true,
 			wantTasksFailed:   true,
 			wantSandboxExists: false,
 		},
 		{
 			name:              "Deleting sandbox does not block exhaustion",
-			sandboxState:      v1alpha1.TaskSetSandboxStateDeleting,
+			sandboxState:      v1alpha1.EvalSetSandboxStateDeleting,
 			includeSandbox:    true,
 			wantTasksFailed:   true,
 			wantSandboxExists: false,
@@ -3101,15 +3101,15 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 				Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "commit1"}, Model: "mockllm/model"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{
-						{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+					Evals: []v1alpha1.EvalStatus{
+						{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 					},
 				},
 			}
 
 			objects := []client.Object{run}
 			sandboxesByName := map[string]sandboxv1beta1.Sandbox{}
-			pool := &taskSetPool{
+			pool := &evalSetPool{
 				taskSetName:              "pool-set",
 				nextSandboxSequence:      4,
 				consecutiveSetupFailures: 3,
@@ -3118,7 +3118,7 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 			}
 
 			if testCase.includeSandbox {
-				sandboxObject := discovery.BuildTaskSetSandbox(run, "pool-set", "4", discovery.TaskSandboxConfig{
+				sandboxObject := discovery.BuildEvalSetSandbox(run, "pool-set", "4", discovery.EvalSandboxConfig{
 					Namespace:          "eval-runner-sandbox",
 					ControllerInstance: "controller-1",
 					Image:              "suite-runner:v1",
@@ -3135,10 +3135,10 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 				}
 			}
 
-			runPools := &runTaskSetPools{
-				pools: map[string]*taskSetPool{"pool-set": pool},
+			runPools := &runEvalSetPools{
+				pools: map[string]*evalSetPool{"pool-set": pool},
 			}
-			run.Status.TaskSetPools = runPools.toStatus()
+			run.Status.EvalSetPools = runPools.toStatus()
 
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(run).Build()
 			reconciler := &RunReconciler{
@@ -3146,13 +3146,13 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 				Scheme:                  scheme,
 				InstanceID:              "controller-1",
 				SandboxNamespace:        "eval-runner-sandbox",
-				MaxTaskSetSetupFailures: 3,
+				MaxEvalSetSetupFailures: 3,
 				Now:                     func() time.Time { return now },
 			}
 
-			plan := buildTaskSetPlan(manifest)
+			plan := buildEvalSetPlan(manifest)
 			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-			var result taskSetReconcileResult
+			var result evalSetReconcileResult
 			if err := reconciler.failExhaustedTaskSets(t.Context(), req, run, runPools, plan, sandboxesByName, reconciler.maxMessageBytes(), &result); err != nil {
 				t.Fatalf("failExhaustedTaskSets: %v", err)
 			}
@@ -3163,18 +3163,18 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 			}
 
 			if testCase.wantTasksFailed {
-				if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-					t.Errorf("task-1 phase = %s, want Failed", updatedRun.Status.Tasks[0].Phase)
+				if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+					t.Errorf("task-1 phase = %s, want Failed", updatedRun.Status.Evals[0].Phase)
 				}
-				if !strings.Contains(updatedRun.Status.Tasks[0].Message, "setupCommand exited 2") {
-					t.Errorf("task-1 message = %q, want substring %q", updatedRun.Status.Tasks[0].Message, "setupCommand exited 2")
+				if !strings.Contains(updatedRun.Status.Evals[0].Message, "setupCommand exited 2") {
+					t.Errorf("task-1 message = %q, want substring %q", updatedRun.Status.Evals[0].Message, "setupCommand exited 2")
 				}
 				if !result.hasStatusUpdates {
 					t.Errorf("expected result.hasStatusUpdates = true")
 				}
 			} else {
-				if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-					t.Errorf("task-1 phase = %s, want Pending", updatedRun.Status.Tasks[0].Phase)
+				if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+					t.Errorf("task-1 phase = %s, want Pending", updatedRun.Status.Evals[0].Phase)
 				}
 				if result.hasStatusUpdates {
 					t.Errorf("expected result.hasStatusUpdates = false")
@@ -3294,7 +3294,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
 			ArtifactSink:            artifacts.NewInMemorySink(),
-			MaxTaskSetSetupFailures: 3,
+			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
 				MaxParallelTasks:     5,
@@ -3314,7 +3314,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		}
 		sandboxByID := map[string]sandboxv1beta1.Sandbox{}
 		for _, sandbox := range initialSandboxes {
-			sandboxByID[sandbox.Annotations[discovery.AnnotationTaskSetSandboxID]] = sandbox
+			sandboxByID[sandbox.Annotations[discovery.AnnotationEvalSetSandboxID]] = sandbox
 		}
 
 		// Make pods 1..4 ready; leave sandbox 5 without a pod so it stays Booting.
@@ -3328,7 +3328,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("turn 2: %v", err)
 		}
 
-		// Turn 3: sandboxes 1, 2, 3 fail setupCommand (consecutiveSetupFailures == 3 == MaxTaskSetSetupFailures),
+		// Turn 3: sandboxes 1, 2, 3 fail setupCommand (consecutiveSetupFailures == 3 == MaxEvalSetSetupFailures),
 		// while sandbox 4 is still SettingUp and sandbox 5 is still Booting.
 		now = now.Add(2 * time.Second)
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
@@ -3339,15 +3339,15 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
 			t.Fatalf("get mid run: %v", err)
 		}
-		for _, taskStatus := range midRun.Status.Tasks {
-			if taskStatus.Phase != v1alpha1.TaskPhasePending {
+		for _, taskStatus := range midRun.Status.Evals {
+			if taskStatus.Phase != v1alpha1.EvalPhasePending {
 				t.Errorf("turn 3: task %s phase = %s, want Pending while sandboxes 4 and 5 are still alive", taskStatus.ID, taskStatus.Phase)
 			}
 		}
-		if len(midRun.Status.TaskSetPools) != 1 {
-			t.Fatalf("turn 3: expected 1 pool status, got %+v", midRun.Status.TaskSetPools)
+		if len(midRun.Status.EvalSetPools) != 1 {
+			t.Fatalf("turn 3: expected 1 pool status, got %+v", midRun.Status.EvalSetPools)
 		}
-		midPool := midRun.Status.TaskSetPools[0]
+		midPool := midRun.Status.EvalSetPools[0]
 		if midPool.ConsecutiveSetupFailures != 3 {
 			t.Errorf("turn 3: ConsecutiveSetupFailures = %d, want 3", midPool.ConsecutiveSetupFailures)
 		}
@@ -3380,8 +3380,8 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &recoveredRun); err != nil {
 			t.Fatalf("get recovered run: %v", err)
 		}
-		if recoveredRun.Status.TaskSetPools[0].ConsecutiveSetupFailures != 0 {
-			t.Errorf("turn 4: ConsecutiveSetupFailures = %d, want 0 after sandbox 4 setup succeeded", recoveredRun.Status.TaskSetPools[0].ConsecutiveSetupFailures)
+		if recoveredRun.Status.EvalSetPools[0].ConsecutiveSetupFailures != 0 {
+			t.Errorf("turn 4: ConsecutiveSetupFailures = %d, want 0 after sandbox 4 setup succeeded", recoveredRun.Status.EvalSetPools[0].ConsecutiveSetupFailures)
 		}
 
 		// Drive remaining turns to Run completion.
@@ -3419,10 +3419,10 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("get final run: %v", err)
 		}
 		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
-			t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Tasks)
+			t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Evals)
 		}
-		for _, taskStatus := range finalRun.Status.Tasks {
-			if taskStatus.Phase != v1alpha1.TaskPhaseCompleted {
+		for _, taskStatus := range finalRun.Status.Evals {
+			if taskStatus.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("task %s phase = %s, want Completed", taskStatus.ID, taskStatus.Phase)
 			}
 		}
@@ -3535,7 +3535,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
 			ArtifactSink:            artifacts.NewInMemorySink(),
-			MaxTaskSetSetupFailures: 3,
+			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
 				MaxParallelTasks:     4,
@@ -3554,7 +3554,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("turn 1: expected 4 warm sandboxes, got %d", len(initialSandboxes))
 		}
 		for _, sandbox := range initialSandboxes {
-			sandboxID := sandbox.Annotations[discovery.AnnotationTaskSetSandboxID]
+			sandboxID := sandbox.Annotations[discovery.AnnotationEvalSetSandboxID]
 			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, "pod-busy-reset-"+sandboxID, "node-1", "10.0.13."+sandboxID)
 		}
 
@@ -3592,14 +3592,14 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &turn4Run); err != nil {
 			t.Fatalf("get turn 4 run: %v", err)
 		}
-		if turn4Run.Status.TaskSetPools[0].ConsecutiveSetupFailures != 3 {
-			t.Fatalf("turn 4: ConsecutiveSetupFailures = %d, want 3", turn4Run.Status.TaskSetPools[0].ConsecutiveSetupFailures)
+		if turn4Run.Status.EvalSetPools[0].ConsecutiveSetupFailures != 3 {
+			t.Fatalf("turn 4: ConsecutiveSetupFailures = %d, want 3", turn4Run.Status.EvalSetPools[0].ConsecutiveSetupFailures)
 		}
-		if turn4Run.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-			t.Errorf("turn 4: task-1 phase = %s, want Running", turn4Run.Status.Tasks[0].Phase)
+		if turn4Run.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+			t.Errorf("turn 4: task-1 phase = %s, want Running", turn4Run.Status.Evals[0].Phase)
 		}
-		for _, taskStatus := range turn4Run.Status.Tasks[1:] {
-			if taskStatus.Phase != v1alpha1.TaskPhasePending {
+		for _, taskStatus := range turn4Run.Status.Evals[1:] {
+			if taskStatus.Phase != v1alpha1.EvalPhasePending {
 				t.Errorf("turn 4: task %s phase = %s, want Pending while sandbox 4 is Busy", taskStatus.ID, taskStatus.Phase)
 			}
 		}
@@ -3620,11 +3620,11 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &turn5Run); err != nil {
 			t.Fatalf("get turn 5 run: %v", err)
 		}
-		if len(turn5Run.Status.TaskSetPools[0].Sandboxes) != 1 || turn5Run.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateResetting {
-			t.Fatalf("turn 5: expected sandbox 4 preserved in Resetting state, got %+v", turn5Run.Status.TaskSetPools[0].Sandboxes)
+		if len(turn5Run.Status.EvalSetPools[0].Sandboxes) != 1 || turn5Run.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateResetting {
+			t.Fatalf("turn 5: expected sandbox 4 preserved in Resetting state, got %+v", turn5Run.Status.EvalSetPools[0].Sandboxes)
 		}
-		for _, taskStatus := range turn5Run.Status.Tasks[1:] {
-			if taskStatus.Phase != v1alpha1.TaskPhasePending {
+		for _, taskStatus := range turn5Run.Status.Evals[1:] {
+			if taskStatus.Phase != v1alpha1.EvalPhasePending {
 				t.Errorf("turn 5: task %s phase = %s, want Pending while sandbox 4 is Resetting", taskStatus.ID, taskStatus.Phase)
 			}
 		}
@@ -3656,10 +3656,10 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("get final run: %v", err)
 		}
 		if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
-			t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Tasks)
+			t.Fatalf("Run phase = %s, want Completed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Evals)
 		}
-		for _, taskStatus := range finalRun.Status.Tasks {
-			if taskStatus.Phase != v1alpha1.TaskPhaseCompleted {
+		for _, taskStatus := range finalRun.Status.Evals {
+			if taskStatus.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("task %s phase = %s, want Completed", taskStatus.ID, taskStatus.Phase)
 			}
 		}
@@ -3738,7 +3738,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
 			ArtifactSink:            artifacts.NewInMemorySink(),
-			MaxTaskSetSetupFailures: 3,
+			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
 				MaxParallelTasks:     4,
@@ -3753,7 +3753,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("turn 1: %v", err)
 		}
 		for _, sandbox := range listTaskSetSandboxes(t, kubeClient) {
-			sandboxID := sandbox.Annotations[discovery.AnnotationTaskSetSandboxID]
+			sandboxID := sandbox.Annotations[discovery.AnnotationEvalSetSandboxID]
 			createReadySandboxPodWithNode(t, kubeClient, sandbox.Name, "pod-persist-"+sandboxID, "node-1", "10.0.14."+sandboxID)
 		}
 
@@ -3771,8 +3771,8 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &midRun); err != nil {
 			t.Fatalf("get mid run: %v", err)
 		}
-		for _, taskStatus := range midRun.Status.Tasks {
-			if taskStatus.Phase != v1alpha1.TaskPhasePending {
+		for _, taskStatus := range midRun.Status.Evals {
+			if taskStatus.Phase != v1alpha1.EvalPhasePending {
 				t.Errorf("turn 3: task %s phase = %s, want Pending while sandbox 4 is still SettingUp", taskStatus.ID, taskStatus.Phase)
 			}
 		}
@@ -3808,10 +3808,10 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			t.Fatalf("get final run: %v", err)
 		}
 		if finalRun.Status.Phase != v1alpha1.RunPhaseFailed {
-			t.Fatalf("Run phase = %s, want Failed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Tasks)
+			t.Fatalf("Run phase = %s, want Failed (tasks: %+v)", finalRun.Status.Phase, finalRun.Status.Evals)
 		}
-		for _, taskStatus := range finalRun.Status.Tasks {
-			if taskStatus.Phase != v1alpha1.TaskPhaseFailed {
+		for _, taskStatus := range finalRun.Status.Evals {
+			if taskStatus.Phase != v1alpha1.EvalPhaseFailed {
 				t.Errorf("task %s phase = %s, want Failed", taskStatus.ID, taskStatus.Phase)
 			}
 			if !strings.Contains(taskStatus.Message, "persistent setup failure") {
@@ -3821,8 +3821,8 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 			t.Errorf("expected 0 remaining sandboxes after exhaustion, got %d", len(remaining))
 		}
-		if len(finalRun.Status.TaskSetPools) != 1 || finalRun.Status.TaskSetPools[0].ConsecutiveSetupFailures != 4 {
-			t.Errorf("expected ConsecutiveSetupFailures=4, got %+v", finalRun.Status.TaskSetPools)
+		if len(finalRun.Status.EvalSetPools) != 1 || finalRun.Status.EvalSetPools[0].ConsecutiveSetupFailures != 4 {
+			t.Errorf("expected ConsecutiveSetupFailures=4, got %+v", finalRun.Status.EvalSetPools)
 		}
 	})
 }
@@ -3925,20 +3925,20 @@ func TestPlanSlotAllocations_ConcurrencyCaps(t *testing.T) {
 
 			run := &v1alpha1.Run{}
 			for _, task := range manifest.Evals {
-				run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+				run.Status.Evals = append(run.Status.Evals, v1alpha1.EvalStatus{ID: task.ID, Phase: v1alpha1.EvalPhasePending})
 			}
 			if testCase.existingKindActive > 0 {
-				var sandboxes []v1alpha1.TaskSetSandboxStatus
+				var sandboxes []v1alpha1.EvalSetSandboxStatus
 				for i := 0; i < testCase.existingKindActive; i++ {
-					sandboxes = append(sandboxes, v1alpha1.TaskSetSandboxStatus{
+					sandboxes = append(sandboxes, v1alpha1.EvalSetSandboxStatus{
 						SandboxID: strconv.Itoa(i + 1),
-						State:     v1alpha1.TaskSetSandboxStateBusy,
+						State:     v1alpha1.EvalSetSandboxStateBusy,
 					})
 				}
-				run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{{Name: "kind-set", Sandboxes: sandboxes}}
+				run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{Name: "kind-set", Sandboxes: sandboxes}}
 			}
 
-			allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots)
+			allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots)
 			bootCounts := make(map[string]int)
 			for _, taskSetName := range allocations.taskSetBootOrder {
 				bootCounts[taskSetName]++
@@ -3964,7 +3964,7 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
 				Namespace: "eval-runner-sandbox",
-				Labels:    map[string]string{discovery.LabelRunName: "other-run", discovery.LabelRunNamespace: "eval-runner", discovery.LabelRole: discovery.RoleTaskSet},
+				Labels:    map[string]string{discovery.LabelRunName: "other-run", discovery.LabelRunNamespace: "eval-runner", discovery.LabelRole: discovery.RoleEvalSet},
 			},
 			Spec: sandboxv1beta1.SandboxSpec{
 				SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
@@ -4007,7 +4007,7 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	countOwnWarmSandboxes := func() int {
 		var list sandboxv1beta1.SandboxList
 		if err := kubeClient.List(t.Context(), &list, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
-			discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRole: discovery.RoleTaskSet,
+			discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRole: discovery.RoleEvalSet,
 		}); err != nil {
 			t.Fatalf("list own sandboxes: %v", err)
 		}
@@ -4071,7 +4071,7 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 	key2 := types.NamespacedName{Namespace: run2.Namespace, Name: run2.Name}
 
 	currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
-	warmStatus := currentRun1.Status.TaskSetPools[0].Sandboxes[0]
+	warmStatus := currentRun1.Status.EvalSetPools[0].Sandboxes[0]
 	if warmStatus.GCPProject != "eval-tofu-proj-1" {
 		t.Fatalf("warm sandbox GCPProject = %q, want eval-tofu-proj-1", warmStatus.GCPProject)
 	}
@@ -4088,8 +4088,8 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 	if err := harness.kubeClient.Get(t.Context(), key2, &currentRun2); err != nil {
 		t.Fatalf("get run2: %v", err)
 	}
-	if len(currentRun2.Status.TaskSetPools) != 0 || currentRun2.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("expected run2 deferred while pool is busy, got pools=%+v task=%+v", currentRun2.Status.TaskSetPools, currentRun2.Status.Tasks[0])
+	if len(currentRun2.Status.EvalSetPools) != 0 || currentRun2.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected run2 deferred while pool is busy, got pools=%+v task=%+v", currentRun2.Status.EvalSetPools, currentRun2.Status.Evals[0])
 	}
 
 	harness.createReadyPod(t, warmStatus.SandboxName, "pod-tofu-warm-1", "10.0.0.21")
@@ -4128,8 +4128,8 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 
 	// Released project is immediately leased by run2.
 	reconciledRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
-	if len(reconciledRun2.Status.TaskSetPools) != 1 || reconciledRun2.Status.TaskSetPools[0].Sandboxes[0].GCPProject != "eval-tofu-proj-1" {
-		t.Fatalf("expected run2 to lease released eval-tofu-proj-1, got %+v", reconciledRun2.Status.TaskSetPools)
+	if len(reconciledRun2.Status.EvalSetPools) != 1 || reconciledRun2.Status.EvalSetPools[0].Sandboxes[0].GCPProject != "eval-tofu-proj-1" {
+		t.Fatalf("expected run2 to lease released eval-tofu-proj-1, got %+v", reconciledRun2.Status.EvalSetPools)
 	}
 }
 
@@ -4165,7 +4165,7 @@ func TestTaskSetPool_GCPProjectEphemeralCreateAndCleanup(t *testing.T) {
 	createdProjectID := harness.provisioner.created[0].projectID
 	harness.provisioner.mu.Unlock()
 
-	harness.createReadyPod(t, currentRun.Status.TaskSetPools[0].Sandboxes[0].SandboxName, "pod-ephemeral-1", "10.0.0.22")
+	harness.createReadyPod(t, currentRun.Status.EvalSetPools[0].Sandboxes[0].SandboxName, "pod-ephemeral-1", "10.0.0.22")
 	currentRun = harness.reconcileUntil(t, key, 15, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
 	if currentRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("expected Completed, got %s", currentRun.Status.Phase)
@@ -4221,14 +4221,14 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 	key2 := types.NamespacedName{Namespace: run2.Namespace, Name: run2.Name}
 
 	currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
-	warmStatus := currentRun1.Status.TaskSetPools[0].Sandboxes[0]
+	warmStatus := currentRun1.Status.EvalSetPools[0].Sandboxes[0]
 	if warmStatus.GKECluster != clusterResourceName || warmStatus.GKEClusterEndpoint != clusterEndpoint {
 		t.Fatalf("unexpected warm sandbox GKE lease: %+v", warmStatus)
 	}
 
 	currentRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
-	if len(currentRun2.Status.TaskSetPools) != 0 {
-		t.Fatalf("expected run2 to defer while gke cluster is busy, got %+v", currentRun2.Status.TaskSetPools)
+	if len(currentRun2.Status.EvalSetPools) != 0 {
+		t.Fatalf("expected run2 to defer while gke cluster is busy, got %+v", currentRun2.Status.EvalSetPools)
 	}
 
 	sandbox := harness.createReadyPod(t, warmStatus.SandboxName, "pod-gke-set-1", "10.0.0.31")
@@ -4238,7 +4238,7 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 
 	currentRun1 = harness.reconcileUntil(t, key1, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
 	if currentRun1.Status.Phase != v1alpha1.RunPhaseCompleted {
-		t.Fatalf("expected run1 Completed, got phase=%s pools=%+v", currentRun1.Status.Phase, currentRun1.Status.TaskSetPools)
+		t.Fatalf("expected run1 Completed, got phase=%s pools=%+v", currentRun1.Status.Phase, currentRun1.Status.EvalSetPools)
 	}
 
 	starts := harness.recordedStarts()
@@ -4252,8 +4252,8 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 	}
 
 	reconciledRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
-	if len(reconciledRun2.Status.TaskSetPools) != 1 || reconciledRun2.Status.TaskSetPools[0].Sandboxes[0].GKECluster != clusterResourceName {
-		t.Fatalf("expected run2 to lease released GKE cluster, got %+v", reconciledRun2.Status.TaskSetPools)
+	if len(reconciledRun2.Status.EvalSetPools) != 1 || reconciledRun2.Status.EvalSetPools[0].Sandboxes[0].GKECluster != clusterResourceName {
+		t.Fatalf("expected run2 to lease released GKE cluster, got %+v", reconciledRun2.Status.EvalSetPools)
 	}
 }
 
@@ -4384,7 +4384,7 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
 		ArtifactSink:            artifacts.NewInMemorySink(),
-		MaxTaskSetSetupFailures: 1,
+		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
 		Config:                  ClusterConfig{MaxParallelTasks: 1},
 	}
@@ -4418,17 +4418,17 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 	if finalRun.Status.Phase != v1alpha1.RunPhaseFailed {
 		t.Fatalf("Run phase = %s, want Failed", finalRun.Status.Phase)
 	}
-	if len(finalRun.Status.TaskSetPools) != 1 {
-		t.Fatalf("expected 1 TaskSetPoolStatus, got %+v", finalRun.Status.TaskSetPools)
+	if len(finalRun.Status.EvalSetPools) != 1 {
+		t.Fatalf("expected 1 TaskSetPoolStatus, got %+v", finalRun.Status.EvalSetPools)
 	}
-	poolMessage := finalRun.Status.TaskSetPools[0].LastSetupFailureMessage
+	poolMessage := finalRun.Status.EvalSetPools[0].LastSetupFailureMessage
 	if !strings.Contains(poolMessage, "bootstrap failed on stdout") {
 		t.Errorf("LastSetupFailureMessage = %q, want stdout fallback tail", poolMessage)
 	}
 	if strings.Contains(poolMessage, "setup-stdout-line-01") {
 		t.Errorf("LastSetupFailureMessage = %q, expected early stdout line to be truncated", poolMessage)
 	}
-	taskMessage := finalRun.Status.Tasks[0].Message
+	taskMessage := finalRun.Status.Evals[0].Message
 	if !strings.Contains(taskMessage, "bootstrap failed on stdout") {
 		t.Errorf("task message = %q, want stdout fallback tail", taskMessage)
 	}
@@ -4632,24 +4632,24 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 
 		run := &v1alpha1.Run{
 			Status: v1alpha1.RunStatus{
-				TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+				EvalSetPools: []v1alpha1.EvalSetPoolStatus{
 					{
 						Name: "set-a",
-						Sandboxes: []v1alpha1.TaskSetSandboxStatus{
-							{SandboxID: "1", State: v1alpha1.TaskSetSandboxStateBusy},
-							{SandboxID: "2", State: v1alpha1.TaskSetSandboxStateBusy},
+						Sandboxes: []v1alpha1.EvalSetSandboxStatus{
+							{SandboxID: "1", State: v1alpha1.EvalSetSandboxStateBusy},
+							{SandboxID: "2", State: v1alpha1.EvalSetSandboxStateBusy},
 						},
 					},
 				},
 			},
 		}
 		for _, task := range manifest.Evals {
-			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+			run.Status.Evals = append(run.Status.Evals, v1alpha1.EvalStatus{ID: task.ID, Phase: v1alpha1.EvalPhasePending})
 		}
 
 		// Phase 1 gives 0-active set-b its 1st slot, Phase 2 gives standalone-1 a slot,
 		// Phase 3 water-fills set-b (1 -> 2) before scaling set-a (2 -> 3).
-		allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), 4, 4)
+		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 4, 4)
 		wantOrder := []string{"set-b", "set-b", "set-a"}
 		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
 			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
@@ -4677,11 +4677,11 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 
 		run := &v1alpha1.Run{}
 		for _, task := range manifest.Evals {
-			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
+			run.Status.Evals = append(run.Status.Evals, v1alpha1.EvalStatus{ID: task.ID, Phase: v1alpha1.EvalPhasePending})
 		}
 
 		// 3 kind slots: kind-a (1st), kind-b (1st), then standalone-kind (not starved by kind-a scaling to 2).
-		allocations := reconciler.planSlotAllocations(run, buildTaskSetPlan(manifest), 5, 3)
+		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 5, 3)
 		wantOrder := []string{"kind-a", "kind-b", "plain-c"}
 		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
 			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
@@ -4738,9 +4738,9 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		key := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
 		current := harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
 
-		sandboxesByTaskSet := make(map[string][]v1alpha1.TaskSetSandboxStatus, len(current.Status.TaskSetPools))
+		sandboxesByTaskSet := make(map[string][]v1alpha1.EvalSetSandboxStatus, len(current.Status.EvalSetPools))
 		leasedProjects := make(map[string]string)
-		for _, poolStatus := range current.Status.TaskSetPools {
+		for _, poolStatus := range current.Status.EvalSetPools {
 			sandboxesByTaskSet[poolStatus.Name] = poolStatus.Sandboxes
 			for _, sandboxStatus := range poolStatus.Sandboxes {
 				if sandboxStatus.GCPProject != "" {
@@ -4750,10 +4750,10 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		}
 
 		if len(sandboxesByTaskSet["gcp-fleet-noop"]) != 1 {
-			t.Fatalf("gcp-fleet-noop sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-noop"]), current.Status.TaskSetPools)
+			t.Fatalf("gcp-fleet-noop sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-noop"]), current.Status.EvalSetPools)
 		}
 		if len(sandboxesByTaskSet["gcp-fleet-tofu"]) != 1 {
-			t.Fatalf("gcp-fleet-tofu sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-tofu"]), current.Status.TaskSetPools)
+			t.Fatalf("gcp-fleet-tofu sandboxes = %d, want 1 (%+v)", len(sandboxesByTaskSet["gcp-fleet-tofu"]), current.Status.EvalSetPools)
 		}
 		if len(leasedProjects) != 2 {
 			t.Fatalf("expected 2 distinct leased GCP projects across both taskSets, got %v", leasedProjects)
@@ -4822,7 +4822,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		// Turn 1: even with 4 projects and 8 slots available, fresh gcp-fleet-tofu (activeCount=0,
 		// 3 tasks, setupCommand set) boots only 1 sandbox while gcp-fleet-noop (no setupCommand) boots 2.
 		current := harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
-		for _, poolStatus := range current.Status.TaskSetPools {
+		for _, poolStatus := range current.Status.EvalSetPools {
 			switch poolStatus.Name {
 			case "gcp-fleet-noop":
 				if len(poolStatus.Sandboxes) != 2 {
@@ -4838,7 +4838,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		podIndex := 1
 		createdPods := make(map[string]bool)
 		ensurePods := func(r *v1alpha1.Run) {
-			for _, poolStatus := range r.Status.TaskSetPools {
+			for _, poolStatus := range r.Status.EvalSetPools {
 				for _, sandboxStatus := range poolStatus.Sandboxes {
 					if !createdPods[sandboxStatus.SandboxName] {
 						createdPods[sandboxStatus.SandboxName] = true
@@ -4856,11 +4856,11 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 			ensurePods(r)
 			noopDone := 0
 			tofuRunning := false
-			for _, taskStatus := range r.Status.Tasks {
-				if strings.HasPrefix(taskStatus.ID, "noop-") && taskStatus.Phase == v1alpha1.TaskPhaseCompleted {
+			for _, taskStatus := range r.Status.Evals {
+				if strings.HasPrefix(taskStatus.ID, "noop-") && taskStatus.Phase == v1alpha1.EvalPhaseCompleted {
 					noopDone++
 				}
-				if taskStatus.ID == "tofu-1" && taskStatus.Phase == v1alpha1.TaskPhaseRunning {
+				if taskStatus.ID == "tofu-1" && taskStatus.Phase == v1alpha1.EvalPhaseRunning {
 					tofuRunning = true
 				}
 			}
@@ -4869,7 +4869,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 		// Run one more reconcile after projects are free to confirm tofu does not scale out for its 2-task tail.
 		current = harness.reconcileUntil(t, key, 1, func(*v1alpha1.Run) bool { return true })
-		for _, poolStatus := range current.Status.TaskSetPools {
+		for _, poolStatus := range current.Status.EvalSetPools {
 			if poolStatus.Name == "gcp-fleet-tofu" {
 				if poolStatus.NextSandboxSequence != 1 || len(poolStatus.Sandboxes) != 1 {
 					t.Fatalf("expected gcp-fleet-tofu to keep 1 warm sandbox for 2-task tail, got %+v", poolStatus)
@@ -4943,7 +4943,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 		countsByTaskSet := make(map[string]int)
 		for _, sandbox := range listTaskSetSandboxes(t, kubeClient) {
-			countsByTaskSet[sandbox.Annotations[discovery.AnnotationTaskSetName]]++
+			countsByTaskSet[sandbox.Annotations[discovery.AnnotationEvalSetName]]++
 		}
 		if countsByTaskSet["set-alpha"] != 1 || countsByTaskSet["set-beta"] != 1 {
 			t.Fatalf("booted sandboxes by taskSet = %v, want set-alpha=1 set-beta=1", countsByTaskSet)
@@ -4992,10 +4992,10 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
 	}
 
-	sandbox1Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "1")
-	sandbox2Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "2")
-	sandbox3Name := discovery.TaskSetSandboxNameForRun(run.Name, "suite-alpha", "3")
-	standaloneSandboxName := discovery.TaskSandboxNameForRun(run.Name, "standalone/basic")
+	sandbox1Name := discovery.EvalSetSandboxNameForRun(run.Name, "suite-alpha", "1")
+	sandbox2Name := discovery.EvalSetSandboxNameForRun(run.Name, "suite-alpha", "2")
+	sandbox3Name := discovery.EvalSetSandboxNameForRun(run.Name, "suite-alpha", "3")
+	standaloneSandboxName := discovery.EvalSandboxNameForRun(run.Name, "standalone/basic")
 
 	var deleteMu sync.Mutex
 	failSandbox3Delete := true
@@ -5087,7 +5087,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 	// Step 2: standalone/basic completes; warm sandbox 1 setupCommand fails at +11s total (11000ms), teardown +1s, boots sandbox 2.
 	advanceNow(7 * time.Second)
 	podClient.SetAsyncTaskStatus(
-		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "standalone/basic"}),
+		asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "standalone/basic"}),
 		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
 	)
 	podClient.SetAsyncTaskStatus(setup1ID, sandboxclient.AsyncTaskStatus{
@@ -5111,7 +5111,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 	// Step 4: alpha/task-1 completes -> starts resetCommand, fails after 6s (6000ms), teardown +2s, boots sandbox 3.
 	advanceNow(5 * time.Second)
 	podClient.SetAsyncTaskStatus(
-		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-1"}),
+		asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "alpha/task-1"}),
 		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
 	)
 	reconcileStep("task-1-complete-and-start-reset-2")
@@ -5136,7 +5136,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 
 	advanceNow(4 * time.Second)
 	podClient.SetAsyncTaskStatus(
-		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-2"}),
+		asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "alpha/task-2"}),
 		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
 	)
 	reconcileStep("task-2-complete-and-start-reset-3")
@@ -5151,13 +5151,13 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 	// Step 6: alpha/task-3 completes -> sandbox 3 drain fails Delete once (persists Deleting), then succeeds 2s later (+250ms in interceptor = 2250ms).
 	advanceNow(4 * time.Second)
 	podClient.SetAsyncTaskStatus(
-		asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "alpha/task-3"}),
+		asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "alpha/task-3"}),
 		sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0},
 	)
 	deletingRun := reconcileStep("task-3-complete-first-delete-fails")
-	if len(deletingRun.Status.TaskSetPools) != 1 || len(deletingRun.Status.TaskSetPools[0].Sandboxes) != 1 ||
-		deletingRun.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateDeleting {
-		t.Fatalf("expected sandbox 3 persisted in Deleting state after transient delete error, got %+v", deletingRun.Status.TaskSetPools)
+	if len(deletingRun.Status.EvalSetPools) != 1 || len(deletingRun.Status.EvalSetPools[0].Sandboxes) != 1 ||
+		deletingRun.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateDeleting {
+		t.Fatalf("expected sandbox 3 persisted in Deleting state after transient delete error, got %+v", deletingRun.Status.EvalSetPools)
 	}
 
 	deleteMu.Lock()
@@ -5178,32 +5178,32 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 	}
 
 	// Verify TaskSet membership on Run.status.tasks[] (present for TaskSet tasks, omitted for standalone tasks).
-	tasksByID := make(map[string]v1alpha1.TaskStatus, len(finalRun.Status.Tasks))
-	for _, taskStatus := range finalRun.Status.Tasks {
+	tasksByID := make(map[string]v1alpha1.EvalStatus, len(finalRun.Status.Evals))
+	for _, taskStatus := range finalRun.Status.Evals {
 		tasksByID[taskStatus.ID] = taskStatus
 	}
 	for _, taskID := range []string{"alpha/task-1", "alpha/task-2", "alpha/task-3"} {
 		taskStatus := tasksByID[taskID]
-		if taskStatus.Phase != v1alpha1.TaskPhaseCompleted {
+		if taskStatus.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("task %s phase = %s, want Completed", taskID, taskStatus.Phase)
 		}
-		if taskStatus.TaskSet != "suite-alpha" {
-			t.Errorf("task %s TaskSet = %q, want %q", taskID, taskStatus.TaskSet, "suite-alpha")
+		if taskStatus.EvalSet != "suite-alpha" {
+			t.Errorf("task %s TaskSet = %q, want %q", taskID, taskStatus.EvalSet, "suite-alpha")
 		}
 	}
 	standaloneStatus := tasksByID["standalone/basic"]
-	if standaloneStatus.Phase != v1alpha1.TaskPhaseCompleted {
+	if standaloneStatus.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("standalone/basic phase = %s, want Completed", standaloneStatus.Phase)
 	}
-	if standaloneStatus.TaskSet != "" {
-		t.Errorf("standalone/basic TaskSet = %q, want empty", standaloneStatus.TaskSet)
+	if standaloneStatus.EvalSet != "" {
+		t.Errorf("standalone/basic TaskSet = %q, want empty", standaloneStatus.EvalSet)
 	}
 
 	// Verify TaskSetPoolStatus retains compact timing summaries with 0 active sandboxes.
-	if len(finalRun.Status.TaskSetPools) != 1 {
-		t.Fatalf("len(TaskSetPools) = %d, want 1 (%+v)", len(finalRun.Status.TaskSetPools), finalRun.Status.TaskSetPools)
+	if len(finalRun.Status.EvalSetPools) != 1 {
+		t.Fatalf("len(TaskSetPools) = %d, want 1 (%+v)", len(finalRun.Status.EvalSetPools), finalRun.Status.EvalSetPools)
 	}
-	poolStatus := finalRun.Status.TaskSetPools[0]
+	poolStatus := finalRun.Status.EvalSetPools[0]
 	if poolStatus.Name != "suite-alpha" {
 		t.Errorf("pool Name = %q, want %q", poolStatus.Name, "suite-alpha")
 	}
@@ -5214,7 +5214,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		t.Fatalf("expected non-nil Timing summary on completed TaskSetPoolStatus")
 	}
 
-	wantSetup := v1alpha1.TaskSetStepTiming{
+	wantSetup := v1alpha1.EvalSetStepTiming{
 		CompletedCount:            2,
 		FailedCount:               1,
 		TotalDurationMilliseconds: 45000,
@@ -5225,7 +5225,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		t.Errorf("Timing.Setup = %+v, want %+v", poolStatus.Timing.Setup, wantSetup)
 	}
 
-	wantReset := v1alpha1.TaskSetStepTiming{
+	wantReset := v1alpha1.EvalSetStepTiming{
 		CompletedCount:            1,
 		FailedCount:               1,
 		TotalDurationMilliseconds: 9000,
@@ -5236,7 +5236,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		t.Errorf("Timing.Reset = %+v, want %+v", poolStatus.Timing.Reset, wantReset)
 	}
 
-	wantTeardown := v1alpha1.TaskSetStepTiming{
+	wantTeardown := v1alpha1.EvalSetStepTiming{
 		CompletedCount:            3,
 		FailedCount:               0,
 		TotalDurationMilliseconds: 5250,
@@ -5254,7 +5254,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 		deadline := metav1.NewTime(now.Add(-1 * time.Second))
 		createdAt := metav1.NewTime(now.Add(-30 * time.Second))
-		sandboxName := discovery.TaskSetSandboxNameForRun("run-deadline-delete-fail", "deadline-set", "2")
+		sandboxName := discovery.EvalSetSandboxNameForRun("run-deadline-delete-fail", "deadline-set", "2")
 
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-deadline-delete-fail", Namespace: "eval-runner", UID: "uid-deadline-delete-fail"},
@@ -5262,26 +5262,26 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 			Status: v1alpha1.RunStatus{
 				Phase:             v1alpha1.RunPhaseRunning,
 				ExecutionDeadline: &deadline,
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", TaskSet: "deadline-set", Phase: v1alpha1.TaskPhasePending},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", EvalSet: "deadline-set", Phase: v1alpha1.EvalPhasePending},
 				},
-				TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+				EvalSetPools: []v1alpha1.EvalSetPoolStatus{
 					{
 						Name:                "deadline-set",
 						NextSandboxSequence: 2,
-						Timing: &v1alpha1.TaskSetTimingSummary{
-							Teardown: &v1alpha1.TaskSetStepTiming{
+						Timing: &v1alpha1.EvalSetTimingSummary{
+							Teardown: &v1alpha1.EvalSetStepTiming{
 								CompletedCount:            1,
 								TotalDurationMilliseconds: 1500,
 								MinDurationMilliseconds:   1500,
 								MaxDurationMilliseconds:   1500,
 							},
 						},
-						Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+						Sandboxes: []v1alpha1.EvalSetSandboxStatus{
 							{
 								SandboxID:   "2",
 								SandboxName: sandboxName,
-								State:       v1alpha1.TaskSetSandboxStateBooting,
+								State:       v1alpha1.EvalSetSandboxStateBooting,
 								CreatedAt:   &createdAt,
 							},
 						},
@@ -5296,7 +5296,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 				Labels: map[string]string{
 					discovery.LabelRunName:      run.Name,
 					discovery.LabelRunNamespace: run.Namespace,
-					discovery.LabelRole:         discovery.RoleTaskSet,
+					discovery.LabelRole:         discovery.RoleEvalSet,
 				},
 			},
 		}
@@ -5339,17 +5339,17 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 		if updated.Status.Phase != v1alpha1.RunPhaseFailed {
 			t.Fatalf("Run phase = %s, want Failed", updated.Status.Phase)
 		}
-		if len(updated.Status.TaskSetPools[0].Sandboxes) != 0 {
-			t.Errorf("expected Sandboxes cleared, got %+v", updated.Status.TaskSetPools[0].Sandboxes)
+		if len(updated.Status.EvalSetPools[0].Sandboxes) != 0 {
+			t.Errorf("expected Sandboxes cleared, got %+v", updated.Status.EvalSetPools[0].Sandboxes)
 		}
-		wantTeardown := v1alpha1.TaskSetStepTiming{
+		wantTeardown := v1alpha1.EvalSetStepTiming{
 			CompletedCount:            1,
 			FailedCount:               1,
 			TotalDurationMilliseconds: 2300,
 			MinDurationMilliseconds:   800,
 			MaxDurationMilliseconds:   1500,
 		}
-		if got := updated.Status.TaskSetPools[0].Timing.Teardown; got == nil || *got != wantTeardown {
+		if got := updated.Status.EvalSetPools[0].Timing.Teardown; got == nil || *got != wantTeardown {
 			t.Errorf("Timing.Teardown = %+v, want %+v", got, wantTeardown)
 		}
 	})
@@ -5357,7 +5357,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 	t.Run("unhealthy pod before reset tears down without fabricating a 0ms failed reset", func(t *testing.T) {
 		scheme := setupScheme(t)
 		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-		sandboxName := discovery.TaskSetSandboxNameForRun("run-unhealthy-before-reset", "reset-set", "1")
+		sandboxName := discovery.EvalSetSandboxNameForRun("run-unhealthy-before-reset", "reset-set", "1")
 		sandboxObj := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox"},
 		}
@@ -5385,8 +5385,8 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 			Now:              func() time.Time { return now },
 		}
 		run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-unhealthy-before-reset", Namespace: "eval-runner"}}
-		pool := &taskSetPool{taskSetName: "reset-set", sandboxes: map[string]*warmSandbox{}}
-		warm := &warmSandbox{sandboxID: "1", sandboxName: sandboxName, state: v1alpha1.TaskSetSandboxStateIdle}
+		pool := &evalSetPool{taskSetName: "reset-set", sandboxes: map[string]*warmSandbox{}}
+		warm := &warmSandbox{sandboxID: "1", sandboxName: sandboxName, state: v1alpha1.EvalSetSandboxStateIdle}
 		taskSet := v1alpha1.ManifestEvalSet{Name: "reset-set", ResetCommand: []string{"./reset.sh"}}
 
 		outcome := reconciler.startWarmSandboxReset(t.Context(), run, pool, warm, taskSet, sandboxObj, failedPod)
@@ -5398,7 +5398,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 		if pool.timing == nil || pool.timing.Reset != nil {
 			t.Errorf("expected no Reset timing recorded when pod already failed before reset, got %+v", pool.timing)
 		}
-		wantTeardown := v1alpha1.TaskSetStepTiming{
+		wantTeardown := v1alpha1.EvalSetStepTiming{
 			CompletedCount:            1,
 			TotalDurationMilliseconds: 400,
 			MinDurationMilliseconds:   400,

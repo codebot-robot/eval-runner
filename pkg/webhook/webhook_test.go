@@ -519,7 +519,7 @@ func TestProcessPullRequest_CreateAndIdempotency(t *testing.T) {
 	if err := cl.Get(ctx, types.NamespacedName{Namespace: "eval-runner", Name: compName}, &comp); err != nil {
 		t.Fatalf("Comparison %s not found: %v", compName, err)
 	}
-	if comp.Spec.Sampling == nil || comp.Spec.Sampling.BatchSize != 8 || comp.Spec.Sampling.MaxSamplesPerTask != 64 {
+	if comp.Spec.Sampling == nil || comp.Spec.Sampling.BatchSize != 8 || comp.Spec.Sampling.MaxSamplesPerEval != 64 {
 		t.Errorf("expected Comparison sampling {8, 64}, got %+v", comp.Spec.Sampling)
 	}
 	if comp.Spec.Candidate.Run != candRunName {
@@ -1954,7 +1954,7 @@ func TestWorker_SetsSamplingFromConfigMap(t *testing.T) {
 	if comp.Spec.Sampling == nil {
 		t.Fatalf("expected comp.Spec.Sampling to be non-nil")
 	}
-	if comp.Spec.Sampling.BatchSize != 12 || comp.Spec.Sampling.MaxSamplesPerTask != 48 {
+	if comp.Spec.Sampling.BatchSize != 12 || comp.Spec.Sampling.MaxSamplesPerEval != 48 {
 		t.Errorf("expected Sampling {12, 48}, got %+v", comp.Spec.Sampling)
 	}
 	if comp.Spec.BudgetUSD == nil || *comp.Spec.BudgetUSD != 0.75 {
@@ -4033,7 +4033,7 @@ func TestWebhookAndSyncer_ByteIdenticalObjects(t *testing.T) {
 		Namespace:                "eval-runner",
 		DefaultModel:             "mockllm/model",
 		DefaultBatchSize:         8,
-		DefaultMaxSamplesPerTask: 64,
+		DefaultMaxSamplesPerEval: 64,
 		TrackedRepos: []consumer.RepoConfig{
 			{Name: repoFullName, Ref: ref, Branches: []string{"main"}},
 		},

@@ -22,16 +22,16 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/stats"
 )
 
-// PooledTask contains pooled results for a single task at a commit.
-type PooledTask struct {
+// PooledEval contains pooled results for a single task at a commit.
+type PooledEval struct {
 	ID          string
 	Samples     int
 	Successes   int
 	SuccessRate *float64
 	Estimate    stats.Estimate
-	Tokens      *v1alpha1.TaskTokens
+	Tokens      *v1alpha1.EvalTokens
 	CostUSD     *float64
-	Phase       v1alpha1.TaskPhase
+	Phase       v1alpha1.EvalPhase
 	Message     string
 	RunName     string
 
@@ -45,11 +45,11 @@ type CommitPool struct {
 	CommitSHA       string
 	CommitTime      time.Time
 	Runs            []*v1alpha1.Run
-	Tasks           []PooledTask
+	Evals           []PooledEval
 	OverallEstimate *stats.Estimate
-	CompletedTasks  int
-	TotalTasks      int
-	FailedTasks     int
+	CompletedEvals  int
+	TotalEvals      int
+	FailedEvals     int
 	ObservationPool *CommitObservationPool
 
 	// ObservationCount counts pooled task observations, one per Run that contributed the task.
@@ -57,7 +57,7 @@ type CommitPool struct {
 }
 
 // PoolRunsForCommit combines task results across all Runs (seed and top-up) for a single commit,
-// building on top of PoolCommitRuns and ExtractTaskCounts.
+// building on top of PoolCommitRuns and ExtractEvalCounts.
 func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 	pool := &CommitPool{
 		Runs: runs,
@@ -80,12 +80,12 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 		if r == nil {
 			continue
 		}
-		for _, t := range r.Status.Tasks {
+		for _, t := range r.Status.Evals {
 			if t.ID != "" {
 				taskSet[t.ID] = true
 			}
 		}
-		for _, tid := range r.Spec.Tasks {
+		for _, tid := range r.Spec.Evals {
 			if tid != "" {
 				taskSet[tid] = true
 			}
@@ -96,15 +96,15 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 		sortedTaskIDs = append(sortedTaskIDs, tid)
 	}
 	sort.Strings(sortedTaskIDs)
-	pool.TotalTasks = len(sortedTaskIDs)
+	pool.TotalEvals = len(sortedTaskIDs)
 
 	for _, tid := range sortedTaskIDs {
-		counts := observationPool.TaskCounts[tid]
-		totalSamples := observationPool.SamplesPerTask[tid]
+		counts := observationPool.EvalCounts[tid]
+		totalSamples := observationPool.SamplesPerEval[tid]
 
-		var totalTokens *v1alpha1.TaskTokens
+		var totalTokens *v1alpha1.EvalTokens
 		var totalCostUSD *float64
-		var lastPhase v1alpha1.TaskPhase
+		var lastPhase v1alpha1.EvalPhase
 		var lastMsg string
 		var lastRunName string
 		allFailed := true
@@ -116,8 +116,8 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 			if r == nil {
 				continue
 			}
-			for idx := range r.Status.Tasks {
-				t := &r.Status.Tasks[idx]
+			for idx := range r.Status.Evals {
+				t := &r.Status.Evals[idx]
 				if t.ID != tid {
 					continue
 				}
@@ -126,10 +126,10 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 					lastMsg = t.Message
 				}
 
-				if t.Phase == v1alpha1.TaskPhaseCompleted || t.Phase == v1alpha1.TaskPhaseFailed {
+				if t.Phase == v1alpha1.EvalPhaseCompleted || t.Phase == v1alpha1.EvalPhaseFailed {
 					if t.Tokens != nil {
 						if totalTokens == nil {
-							totalTokens = &v1alpha1.TaskTokens{}
+							totalTokens = &v1alpha1.EvalTokens{}
 						}
 						totalTokens.Input += t.Tokens.Input
 						totalTokens.Output += t.Tokens.Output
@@ -148,16 +148,16 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 						singleRunSD = t.SuccessRateSD
 					}
 				}
-				if t.Phase == v1alpha1.TaskPhaseCompleted {
+				if t.Phase == v1alpha1.EvalPhaseCompleted {
 					allFailed = false
-				} else if t.Phase != v1alpha1.TaskPhaseFailed {
+				} else if t.Phase != v1alpha1.EvalPhaseFailed {
 					allFailed = false
 					lastPhase = t.Phase
 				}
 			}
 		}
 
-		pt := PooledTask{
+		pt := PooledEval{
 			ID:      tid,
 			RunName: lastRunName,
 			Message: lastMsg,
@@ -170,11 +170,11 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 			}
 			rate := float64(totalSuccesses) / float64(totalSamples)
 			if allFailed {
-				pt.Phase = v1alpha1.TaskPhaseFailed
-				pool.FailedTasks++
+				pt.Phase = v1alpha1.EvalPhaseFailed
+				pool.FailedEvals++
 			} else {
-				pt.Phase = v1alpha1.TaskPhaseCompleted
-				pool.CompletedTasks++
+				pt.Phase = v1alpha1.EvalPhaseCompleted
+				pool.CompletedEvals++
 			}
 			pt.Samples = totalSamples
 			pt.Successes = totalSuccesses
@@ -196,16 +196,16 @@ func PoolRunsForCommit(runs []*v1alpha1.Run) *CommitPool {
 			pt.Tokens = totalTokens
 			pt.CostUSD = totalCostUSD
 		} else if allFailed {
-			pt.Phase = v1alpha1.TaskPhaseFailed
-			pool.FailedTasks++
+			pt.Phase = v1alpha1.EvalPhaseFailed
+			pool.FailedEvals++
 		} else {
 			pt.Phase = lastPhase
 		}
 
-		pool.Tasks = append(pool.Tasks, pt)
+		pool.Evals = append(pool.Evals, pt)
 	}
 
-	if len(observationPool.AllTasks) > 0 {
+	if len(observationPool.AllEvals) > 0 {
 		overall := observationPool.OverallEstimate()
 		pool.OverallEstimate = &overall
 	}

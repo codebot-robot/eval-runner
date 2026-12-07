@@ -78,9 +78,9 @@ type pooledResourceTestHarness struct {
 }
 
 func newPendingTestRun(name, namespace string, taskIDs ...string) *v1alpha1.Run {
-	tasks := make([]v1alpha1.TaskStatus, 0, len(taskIDs))
+	tasks := make([]v1alpha1.EvalStatus, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
-		tasks = append(tasks, v1alpha1.TaskStatus{ID: taskID, Phase: v1alpha1.TaskPhasePending})
+		tasks = append(tasks, v1alpha1.EvalStatus{ID: taskID, Phase: v1alpha1.EvalPhasePending})
 	}
 	return &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -95,7 +95,7 @@ func newPendingTestRun(name, namespace string, taskIDs ...string) *v1alpha1.Run 
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 }
@@ -485,14 +485,14 @@ func TestRunReconciler_GKEClusterStandaloneTaskLifecycle(t *testing.T) {
 
 	// Reconcile 1: gke-task-1 leases the single cluster; gke-task-2 stays Pending.
 	currentRun := harness.reconcileUntil(t, key, 1, func(r *v1alpha1.Run) bool { return true })
-	if currentRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || currentRun.Status.Tasks[0].GKECluster != clusterResourceName || currentRun.Status.Tasks[0].GKEClusterEndpoint != clusterEndpoint {
-		t.Fatalf("expected gke-task-1 Running with leased GKE cluster, got %+v", currentRun.Status.Tasks[0])
+	if currentRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || currentRun.Status.Evals[0].GKECluster != clusterResourceName || currentRun.Status.Evals[0].GKEClusterEndpoint != clusterEndpoint {
+		t.Fatalf("expected gke-task-1 Running with leased GKE cluster, got %+v", currentRun.Status.Evals[0])
 	}
-	if currentRun.Status.Tasks[1].Phase != v1alpha1.TaskPhasePending || currentRun.Status.Tasks[1].GKECluster != "" {
-		t.Fatalf("expected gke-task-2 Pending while single cluster is leased, got %+v", currentRun.Status.Tasks[1])
+	if currentRun.Status.Evals[1].Phase != v1alpha1.EvalPhasePending || currentRun.Status.Evals[1].GKECluster != "" {
+		t.Fatalf("expected gke-task-2 Pending while single cluster is leased, got %+v", currentRun.Status.Evals[1])
 	}
 
-	sandboxName1 := discovery.TaskSandboxNameForRun(run.Name, "gke-task-1")
+	sandboxName1 := discovery.EvalSandboxNameForRun(run.Name, "gke-task-1")
 	sandbox1 := harness.createReadyPod(t, sandboxName1, "pod-gke-1-uid", "10.0.0.11")
 	sandboxJSON, _ := json.Marshal(sandbox1)
 	if strings.Contains(string(sandboxJSON), "ya29.gke-impersonated-secret") {
@@ -500,10 +500,10 @@ func TestRunReconciler_GKEClusterStandaloneTaskLifecycle(t *testing.T) {
 	}
 
 	currentRun = harness.reconcileUntil(t, key, 5, func(r *v1alpha1.Run) bool {
-		return r.Status.Tasks[0].Phase == v1alpha1.TaskPhaseCompleted
+		return r.Status.Evals[0].Phase == v1alpha1.EvalPhaseCompleted
 	})
-	if currentRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted || currentRun.Status.Tasks[0].GKECluster != "" || currentRun.Status.Tasks[0].GKEClusterEndpoint != "" {
-		t.Fatalf("expected gke-task-1 Completed with cleared GKE lease, got %+v", currentRun.Status.Tasks[0])
+	if currentRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || currentRun.Status.Evals[0].GKECluster != "" || currentRun.Status.Evals[0].GKEClusterEndpoint != "" {
+		t.Fatalf("expected gke-task-1 Completed with cleared GKE lease, got %+v", currentRun.Status.Evals[0])
 	}
 
 	harness.portalClient.mu.Lock()
@@ -526,11 +526,11 @@ func TestRunReconciler_GKEClusterStandaloneTaskLifecycle(t *testing.T) {
 	}
 
 	// Released cluster is immediately leased by gke-task-2.
-	if currentRun.Status.Tasks[1].Phase != v1alpha1.TaskPhaseRunning {
+	if currentRun.Status.Evals[1].Phase != v1alpha1.EvalPhaseRunning {
 		currentRun = harness.reconcileUntil(t, key, 1, func(r *v1alpha1.Run) bool { return true })
 	}
-	if currentRun.Status.Tasks[1].Phase != v1alpha1.TaskPhaseRunning || currentRun.Status.Tasks[1].GKECluster != clusterResourceName {
-		t.Fatalf("expected gke-task-2 to lease released GKE cluster, got %+v", currentRun.Status.Tasks[1])
+	if currentRun.Status.Evals[1].Phase != v1alpha1.EvalPhaseRunning || currentRun.Status.Evals[1].GKECluster != clusterResourceName {
+		t.Fatalf("expected gke-task-2 to lease released GKE cluster, got %+v", currentRun.Status.Evals[1])
 	}
 }
 
@@ -551,13 +551,13 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 		reconcilerNoPortal := &RunReconciler{Config: DefaultClusterConfig()}
 		reconcilerNoPortal.Config.GKEClusterPool = []string{clusterResourceName}
 		statusNoPortal := reconcilerNoPortal.initializeTaskStatus(t.Context(), task, nil, 0)
-		if statusNoPortal.Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(statusNoPortal.Message, "service portal") {
+		if statusNoPortal.Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(statusNoPortal.Message, "service portal") {
 			t.Fatalf("expected discovery-time failure mentioning service portal, got %+v", statusNoPortal)
 		}
 
 		reconcilerNoPool := &RunReconciler{Config: DefaultClusterConfig(), ServicePortalClient: &fakeServicePortalClient{}}
 		statusNoPool := reconcilerNoPool.initializeTaskStatus(t.Context(), task, nil, 0)
-		if statusNoPool.Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(statusNoPool.Message, "gkeClusterPool") {
+		if statusNoPool.Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(statusNoPool.Message, "gkeClusterPool") {
 			t.Fatalf("expected discovery-time failure mentioning gkeClusterPool, got %+v", statusNoPool)
 		}
 	})
@@ -570,8 +570,8 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 		run := newPendingTestRun("run-gke-no-pool", "eval-runner", "t1")
 		harness := newPooledResourceTestHarness(t, DefaultClusterConfig(), manifest, run)
 		updated := harness.reconcileUntil(t, types.NamespacedName{Namespace: run.Namespace, Name: run.Name}, 1, func(*v1alpha1.Run) bool { return true })
-		if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(updated.Status.Tasks[0].Message, "gkeClusterPool") {
-			t.Fatalf("expected task t1 Failed mentioning gkeClusterPool, got %+v", updated.Status.Tasks[0])
+		if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(updated.Status.Evals[0].Message, "gkeClusterPool") {
+			t.Fatalf("expected task t1 Failed mentioning gkeClusterPool, got %+v", updated.Status.Evals[0])
 		}
 	})
 
@@ -601,38 +601,38 @@ func TestRunReconciler_GKEClusterConfigErrorsAndDeadlineRelease(t *testing.T) {
 
 		// Run1 leases the cluster; Run2 must wait while the single pooled cluster is held.
 		currentRun1 := harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
-		if currentRun1.Status.Tasks[0].GKECluster != clusterResourceName {
-			t.Fatalf("expected run1 to lease cluster, got %+v", currentRun1.Status.Tasks[0])
+		if currentRun1.Status.Evals[0].GKECluster != clusterResourceName {
+			t.Fatalf("expected run1 to lease cluster, got %+v", currentRun1.Status.Evals[0])
 		}
 		currentRun2 := harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
-		if currentRun2.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending || currentRun2.Status.Tasks[0].GKECluster != "" {
-			t.Fatalf("expected run2 to stay Pending while cluster is leased, got %+v", currentRun2.Status.Tasks[0])
+		if currentRun2.Status.Evals[0].Phase != v1alpha1.EvalPhasePending || currentRun2.Status.Evals[0].GKECluster != "" {
+			t.Fatalf("expected run2 to stay Pending while cluster is leased, got %+v", currentRun2.Status.Evals[0])
 		}
 
 		// Advance clock past Run1's execution deadline: Run1 fails and clears GKECluster/GKEClusterEndpoint.
 		harness.now = harness.now.Add(10 * time.Minute)
 		currentRun1 = harness.reconcileUntil(t, key1, 1, func(*v1alpha1.Run) bool { return true })
-		if currentRun1.Status.Phase != v1alpha1.RunPhaseFailed || currentRun1.Status.Tasks[0].GKECluster != "" || currentRun1.Status.Tasks[0].GKEClusterEndpoint != "" {
-			t.Fatalf("expected run1 cut off with cleared GKE lease, got phase=%s task=%+v", currentRun1.Status.Phase, currentRun1.Status.Tasks[0])
+		if currentRun1.Status.Phase != v1alpha1.RunPhaseFailed || currentRun1.Status.Evals[0].GKECluster != "" || currentRun1.Status.Evals[0].GKEClusterEndpoint != "" {
+			t.Fatalf("expected run1 cut off with cleared GKE lease, got phase=%s task=%+v", currentRun1.Status.Phase, currentRun1.Status.Evals[0])
 		}
 
 		// Run2 can now immediately lease the released cluster!
 		currentRun2 = harness.reconcileUntil(t, key2, 1, func(*v1alpha1.Run) bool { return true })
-		if currentRun2.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || currentRun2.Status.Tasks[0].GKECluster != clusterResourceName {
-			t.Fatalf("expected run2 to lease cluster after run1 deadline cutoff, got %+v", currentRun2.Status.Tasks[0])
+		if currentRun2.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || currentRun2.Status.Evals[0].GKECluster != clusterResourceName {
+			t.Fatalf("expected run2 to lease cluster after run1 deadline cutoff, got %+v", currentRun2.Status.Evals[0])
 		}
 	})
 
 	t.Run("failRun deletes ephemeral GCP project held by warm taskSet sandbox before clearing status", func(t *testing.T) {
 		run := newPendingTestRun("run-fail-cleanup", "eval-runner", "t1")
-		run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
+		run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{
 			{
 				Name: "tofu-ephemeral",
-				Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+				Sandboxes: []v1alpha1.EvalSetSandboxStatus{
 					{
 						SandboxID:   "1",
 						SandboxName: "eval-taskset-run-fail-cleanup-tofu-ephemeral-1",
-						State:       v1alpha1.TaskSetSandboxStateSettingUp,
+						State:       v1alpha1.EvalSetSandboxStateSettingUp,
 						GCPProject:  "eval-ephemeral-9999",
 					},
 				},

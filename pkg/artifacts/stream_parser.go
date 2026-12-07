@@ -168,10 +168,10 @@ func ParseResultsSamplesStream(reader io.Reader) ([]ParsedInspectSample, error) 
 	return parsedSamples, nil
 }
 
-// ParseTaskSamplesStream parses samples from either a sandbox results.json artifact or an
+// ParseEvalSamplesStream parses samples from either a sandbox results.json artifact or an
 // Inspect JSON evaluation log from an io.Reader stream one sample at a time, dispatching on
 // top-level schemaVersion regardless of key order.
-func ParseTaskSamplesStream(reader io.Reader) ([]ParsedInspectSample, error) {
+func ParseEvalSamplesStream(reader io.Reader) ([]ParsedInspectSample, error) {
 	var (
 		inspectCollector inspectSampleCollector
 		inspectErr       error

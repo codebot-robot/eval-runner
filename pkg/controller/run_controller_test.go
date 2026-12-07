@@ -222,7 +222,7 @@ func TestReconcilePodReadySuccess(t *testing.T) {
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered {
 		t.Errorf("Expected phase Discovered, got %s", updatedRun.Status.Phase)
 	}
-	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.TaskCount != 2 {
+	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.EvalCount != 2 {
 		t.Fatalf("Expected 2 tasks in discovery, got: %+v", updatedRun.Status.Discovery)
 	}
 	if updatedRun.Status.Discovery.ManifestPath == "" || updatedRun.Status.Discovery.ManifestHash == "" {
@@ -324,7 +324,7 @@ func TestReconcilePodReadySuccess_GCSSink_EmptyBucketFirstWrite(t *testing.T) {
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered {
 		t.Fatalf("Expected phase Discovered, got %s (message: %s)", updatedRun.Status.Phase, updatedRun.Status.Message)
 	}
-	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.TaskCount != 2 {
+	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.EvalCount != 2 {
 		t.Fatalf("Expected 2 tasks in discovery, got: %+v", updatedRun.Status.Discovery)
 	}
 	expectedURI := "gs://justinbs-knotai-dev-eval-runner/runs/a1b23a0/manifest.json"
@@ -563,10 +563,10 @@ func TestReconcileCompletedRun_ForeignPrefixClean(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase:     v1alpha1.RunPhaseCompleted,
 			Artifacts: "gs://old-bucket/runs/abc1234/",
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: "gs://old-bucket/runs/abc1234/task-1/log.json",
 				},
 			},
@@ -1183,7 +1183,7 @@ func TestReconcileTransientCloneFailureRetriesAndSucceeds(t *testing.T) {
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered {
 		t.Errorf("Expected phase Discovered, got %s", updatedRun.Status.Phase)
 	}
-	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.TaskCount != 2 {
+	if updatedRun.Status.Discovery == nil || updatedRun.Status.Discovery.EvalCount != 2 {
 		t.Fatalf("Expected 2 tasks in discovery, got: %+v", updatedRun.Status.Discovery)
 	}
 	if updatedRun.Status.Discovery.ManifestPath == "" || updatedRun.Status.Discovery.ManifestHash == "" {
@@ -3516,42 +3516,42 @@ func TestTaskEligibilityAndFiltering(t *testing.T) {
 	if len(tasks1) != 5 {
 		t.Fatalf("Expected 5 tasks, got %d", len(tasks1))
 	}
-	if tasks1[0].Phase != v1alpha1.TaskPhasePending {
+	if tasks1[0].Phase != v1alpha1.EvalPhasePending {
 		t.Errorf("Expected task-eligible-1 to be Pending, got %s", tasks1[0].Phase)
 	}
-	if tasks1[1].Phase != v1alpha1.TaskPhasePending {
+	if tasks1[1].Phase != v1alpha1.EvalPhasePending {
 		t.Errorf("Expected task-eligible-2 to be Pending, got %s", tasks1[1].Phase)
 	}
-	if tasks1[2].Phase != v1alpha1.TaskPhaseFailed || tasks1[2].Message != "resources not supported yet" {
+	if tasks1[2].Phase != v1alpha1.EvalPhaseFailed || tasks1[2].Message != "resources not supported yet" {
 		t.Errorf("Expected task-with-resources to be Failed with 'resources not supported yet', got %s (%s)", tasks1[2].Phase, tasks1[2].Message)
 	}
-	if tasks1[3].Phase != v1alpha1.TaskPhasePending {
+	if tasks1[3].Phase != v1alpha1.EvalPhasePending {
 		t.Errorf("Expected task-sandbox to be Pending, got %s", tasks1[3].Phase)
 	}
-	if tasks1[4].Phase != v1alpha1.TaskPhaseFailed || tasks1[4].Message != "resources not supported yet" {
+	if tasks1[4].Phase != v1alpha1.EvalPhaseFailed || tasks1[4].Message != "resources not supported yet" {
 		t.Errorf("Expected task-mixed to be Failed with 'resources not supported yet', got %s (%s)", tasks1[4].Phase, tasks1[4].Message)
 	}
 
 	// Case 2: spec.Tasks allow-list
 	tasks2 := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
-		Tasks: []string{"task-eligible-1", "nonexistent-task", "task-with-resources", "task-sandbox", "task-mixed"},
+		Evals: []string{"task-eligible-1", "nonexistent-task", "task-with-resources", "task-sandbox", "task-mixed"},
 	}, manifest)
 	if len(tasks2) != 5 {
 		t.Fatalf("Expected 5 tasks, got %d", len(tasks2))
 	}
-	if tasks2[0].ID != "task-eligible-1" || tasks2[0].Phase != v1alpha1.TaskPhasePending {
+	if tasks2[0].ID != "task-eligible-1" || tasks2[0].Phase != v1alpha1.EvalPhasePending {
 		t.Errorf("Expected task-eligible-1 to be Pending, got %+v", tasks2[0])
 	}
-	if tasks2[1].ID != "nonexistent-task" || tasks2[1].Phase != v1alpha1.TaskPhaseFailed || tasks2[1].Message != "task not found in manifest" {
+	if tasks2[1].ID != "nonexistent-task" || tasks2[1].Phase != v1alpha1.EvalPhaseFailed || tasks2[1].Message != "task not found in manifest" {
 		t.Errorf("Expected nonexistent-task to be Failed, got %+v", tasks2[1])
 	}
-	if tasks2[2].ID != "task-with-resources" || tasks2[2].Phase != v1alpha1.TaskPhaseFailed || tasks2[2].Message != "resources not supported yet" {
+	if tasks2[2].ID != "task-with-resources" || tasks2[2].Phase != v1alpha1.EvalPhaseFailed || tasks2[2].Message != "resources not supported yet" {
 		t.Errorf("Expected task-with-resources to be Failed, got %+v", tasks2[2])
 	}
-	if tasks2[3].ID != "task-sandbox" || tasks2[3].Phase != v1alpha1.TaskPhasePending {
+	if tasks2[3].ID != "task-sandbox" || tasks2[3].Phase != v1alpha1.EvalPhasePending {
 		t.Errorf("Expected task-sandbox to be Pending, got %+v", tasks2[3])
 	}
-	if tasks2[4].ID != "task-mixed" || tasks2[4].Phase != v1alpha1.TaskPhaseFailed || tasks2[4].Message != "resources not supported yet" {
+	if tasks2[4].ID != "task-mixed" || tasks2[4].Phase != v1alpha1.EvalPhaseFailed || tasks2[4].Message != "resources not supported yet" {
 		t.Errorf("Expected task-mixed to be Failed, got %+v", tasks2[4])
 	}
 }
@@ -3677,11 +3677,11 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("get run error: %v", err)
 		}
 
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 		}
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task Completed, got %s (msg: %s)", task.Phase, task.Message)
 		}
 		if task.ExecutionID != "" {
@@ -3798,8 +3798,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "exit code 42") || !strings.Contains(task.Message, "fatal: test suite crashed") {
@@ -3886,8 +3886,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "failed to read results file") || !strings.Contains(task.Message, "not found") {
@@ -3974,8 +3974,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "failed to parse results file") || !strings.Contains(task.Message, "unsupported results schemaVersion 99") {
@@ -4077,11 +4077,11 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 		}
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "step git checkout failed") {
@@ -4179,8 +4179,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "step git clone failed") {
@@ -4284,8 +4284,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task Completed, got %s (msg: %s)", task.Phase, task.Message)
 		}
 		if task.TimeoutSeconds != 600 {
@@ -4385,8 +4385,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task Completed, got %s", task.Phase)
 		}
 		if task.TimeoutSeconds != 120 {
@@ -4491,8 +4491,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task Completed, got %s", task.Phase)
 		}
 		if task.TimeoutSeconds != 300 {
@@ -4561,12 +4561,12 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if len(updatedRun.Status.Tasks) != 2 {
-			t.Fatalf("Expected 2 tasks, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 2 {
+			t.Fatalf("Expected 2 tasks, got %d", len(updatedRun.Status.Evals))
 		}
 
-		taskZero := updatedRun.Status.Tasks[0]
-		if taskZero.Phase != v1alpha1.TaskPhaseFailed {
+		taskZero := updatedRun.Status.Evals[0]
+		if taskZero.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected taskZero Phase to be Failed, got %s", taskZero.Phase)
 		}
 		expectedZeroMessage := "invalid timeoutSeconds 0: must be between 1 and 7200"
@@ -4574,8 +4574,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Errorf("Expected taskZero message %q, got %q", expectedZeroMessage, taskZero.Message)
 		}
 
-		taskExcessive := updatedRun.Status.Tasks[1]
-		if taskExcessive.Phase != v1alpha1.TaskPhaseFailed {
+		taskExcessive := updatedRun.Status.Evals[1]
+		if taskExcessive.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected taskExcessive Phase to be Failed, got %s", taskExcessive.Phase)
 		}
 		expectedExcessiveMessage := "invalid timeoutSeconds 9000: must be between 1 and 7200"
@@ -4665,8 +4665,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task Failed, got %s", task.Phase)
 		}
 		expectedTimeoutMessage := "step task command failed: sandbox did not report completion"
@@ -4757,7 +4757,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		expectedDefaultMemoryLimit := resource.MustParse("512Mi")
 
 		for _, sandbox := range sandboxList.Items {
-			taskID := sandbox.Annotations[discovery.AnnotationTaskID]
+			taskID := sandbox.Annotations[discovery.AnnotationEvalID]
 			container := sandbox.Spec.PodTemplate.Spec.Containers[0]
 			switch taskID {
 			case "task-custom-limits":
@@ -4781,7 +4781,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var midRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &midRun)
-		for _, task := range midRun.Status.Tasks {
+		for _, task := range midRun.Status.Evals {
 			if task.Resources == nil || task.Resources.Limits == nil {
 				t.Fatalf("midRun task %s missing Resources.Limits", task.ID)
 			}
@@ -4828,8 +4828,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		for _, task := range updatedRun.Status.Tasks {
-			if task.Phase != v1alpha1.TaskPhaseCompleted {
+		for _, task := range updatedRun.Status.Evals {
+			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("task %s expected Completed, got %s (msg: %s)", task.ID, task.Phase, task.Message)
 			}
 			if task.Resources == nil || task.Resources.Limits == nil {
@@ -4917,8 +4917,8 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if len(updatedRun.Status.Tasks) != 4 {
-			t.Fatalf("Expected 4 tasks, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 4 {
+			t.Fatalf("Expected 4 tasks, got %d", len(updatedRun.Status.Evals))
 		}
 
 		if updatedRun.Status.Phase != v1alpha1.RunPhaseRunning {
@@ -4926,16 +4926,16 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		var foundValid bool
-		for _, task := range updatedRun.Status.Tasks {
+		for _, task := range updatedRun.Status.Evals {
 			if task.ID == "task-valid" {
 				foundValid = true
-				if task.Phase == v1alpha1.TaskPhaseFailed {
+				if task.Phase == v1alpha1.EvalPhaseFailed {
 					t.Errorf("task-valid should not have Failed, got phase %s", task.Phase)
 				}
 				continue
 			}
 
-			if task.Phase != v1alpha1.TaskPhaseFailed {
+			if task.Phase != v1alpha1.EvalPhaseFailed {
 				t.Errorf("task %s Phase expected Failed, got %s", task.ID, task.Phase)
 			}
 			switch task.ID {
@@ -5045,13 +5045,13 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		if updatedRun.Status.Phase != v1alpha1.RunPhaseRunning {
 			t.Errorf("expected Run to remain Running, got %s", updatedRun.Status.Phase)
 		}
-		if len(updatedRun.Status.Tasks) != 2 {
-			t.Fatalf("expected 2 tasks, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 2 {
+			t.Fatalf("expected 2 tasks, got %d", len(updatedRun.Status.Evals))
 		}
-		if t0 := updatedRun.Status.Tasks[0]; t0.Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(t0.Message, "invalid agent.instructionPath") {
+		if t0 := updatedRun.Status.Evals[0]; t0.Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(t0.Message, "invalid agent.instructionPath") {
 			t.Errorf("expected task-invalid-agent Failed, got phase=%s msg=%q", t0.Phase, t0.Message)
 		}
-		if t1 := updatedRun.Status.Tasks[1]; t1.Phase != v1alpha1.TaskPhaseRunning {
+		if t1 := updatedRun.Status.Evals[1]; t1.Phase != v1alpha1.EvalPhaseRunning {
 			t.Errorf("expected task-valid-agent Running, got %s", t1.Phase)
 		}
 
@@ -5078,7 +5078,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("turn 2 error: %v", err)
 		}
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		sessionName := updatedRun.Status.Tasks[1].SessionName
+		sessionName := updatedRun.Status.Evals[1].SessionName
 		if sessionName == "" {
 			t.Fatalf("expected task-valid-agent SessionName to be recorded")
 		}
@@ -5102,7 +5102,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if t1 := updatedRun.Status.Tasks[1]; t1.Phase != v1alpha1.TaskPhaseCompleted {
+		if t1 := updatedRun.Status.Evals[1]; t1.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("expected task-valid-agent Completed, got %s", t1.Phase)
 		}
 	})
@@ -5228,7 +5228,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		sessionName := updatedRun.Status.Tasks[0].SessionName
+		sessionName := updatedRun.Status.Evals[0].SessionName
 		if sessionName == "" {
 			t.Fatalf("expected SessionName to be recorded on task status")
 		}
@@ -5259,11 +5259,11 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("expected 1 task in status, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("expected 1 task in status, got %d", len(updatedRun.Status.Evals))
 		}
-		task0 := updatedRun.Status.Tasks[0]
-		if task0.Phase != v1alpha1.TaskPhaseCompleted {
+		task0 := updatedRun.Status.Evals[0]
+		if task0.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("expected task Completed, got %s (msg: %s)", task0.Phase, task0.Message)
 		}
 		if task0.Tokens == nil {
@@ -5280,7 +5280,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		}
 
 		// Verify artifact metadata has tokens and cost
-		summary, err := artifacts.ReadTaskSummary(t.Context(), sink, task0.LogPath)
+		summary, err := artifacts.ReadEvalSummary(t.Context(), sink, task0.LogPath)
 		if err != nil {
 			t.Fatalf("failed to read task summary from sink: %v", err)
 		}
@@ -5417,11 +5417,11 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 				}
 				var updatedRun v1alpha1.Run
 				_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-				if len(updatedRun.Status.Tasks) != 1 || updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-					t.Fatalf("expected task Failed, got %+v", updatedRun.Status.Tasks)
+				if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+					t.Fatalf("expected task Failed, got %+v", updatedRun.Status.Evals)
 				}
-				if !strings.Contains(updatedRun.Status.Tasks[0].Message, testCase.expectedMsg) {
-					t.Errorf("expected message to contain %q, got %q", testCase.expectedMsg, updatedRun.Status.Tasks[0].Message)
+				if !strings.Contains(updatedRun.Status.Evals[0].Message, testCase.expectedMsg) {
+					t.Errorf("expected message to contain %q, got %q", testCase.expectedMsg, updatedRun.Status.Evals[0].Message)
 				}
 			})
 		}
@@ -5632,11 +5632,11 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"task-orig", "task-cohort"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"task-orig", "task-cohort"},
 			},
-			Tasks: initTasks,
+			Evals: initTasks,
 		},
 	}
 
@@ -5716,16 +5716,16 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	if len(updatedRun.Status.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks in status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks in status, got %d", len(updatedRun.Status.Evals))
 	}
-	taskMap := make(map[string]v1alpha1.TaskStatus)
-	for _, tStat := range updatedRun.Status.Tasks {
+	taskMap := make(map[string]v1alpha1.EvalStatus)
+	for _, tStat := range updatedRun.Status.Evals {
 		taskMap[tStat.ID] = tStat
 	}
 
 	tOrig := taskMap["task-orig"]
-	if tOrig.Phase != v1alpha1.TaskPhaseCompleted {
+	if tOrig.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task-orig Completed, got %s", tOrig.Phase)
 	}
 	if tOrig.Cohort != "default" {
@@ -5733,7 +5733,7 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 	}
 
 	tCohort := taskMap["task-cohort"]
-	if tCohort.Phase != v1alpha1.TaskPhaseCompleted {
+	if tCohort.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task-cohort Completed, got %s", tCohort.Phase)
 	}
 	if tCohort.Cohort != "customer-reported" {
@@ -5839,11 +5839,11 @@ func TestReconcileDiscoveryToRunningWhenModelSet(t *testing.T) {
 	if updatedRun.Status.ExecutionDeadline == nil {
 		t.Errorf("Expected ExecutionDeadline to be set")
 	}
-	if len(updatedRun.Status.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks initialized in status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks initialized in status, got %d", len(updatedRun.Status.Evals))
 	}
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Errorf("Expected task 0 to be Pending, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("Expected task 0 to be Pending, got %s", updatedRun.Status.Evals[0].Phase)
 	}
 }
 
@@ -5871,12 +5871,12 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-1"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -5982,11 +5982,11 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Errorf("Expected Run phase Completed, got %s", updatedRun.Status.Phase)
 	}
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 	}
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseCompleted {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task phase Completed, got %s", t1.Phase)
 	}
 	if t1.Samples != 2 {
@@ -6032,13 +6032,13 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"task-fail", "task-ok"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"task-fail", "task-ok"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-fail", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-ok", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-fail", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-ok", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -6132,13 +6132,13 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 		t.Errorf("Expected Run to be Completed, got %s", updatedRun.Status.Phase)
 	}
 
-	taskMap := make(map[string]v1alpha1.TaskStatus)
-	for _, t := range updatedRun.Status.Tasks {
+	taskMap := make(map[string]v1alpha1.EvalStatus)
+	for _, t := range updatedRun.Status.Evals {
 		taskMap[t.ID] = t
 	}
 
 	tFail := taskMap["task-fail"]
-	if tFail.Phase != v1alpha1.TaskPhaseFailed {
+	if tFail.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task-fail to be Failed, got %s", tFail.Phase)
 	}
 	expectedFailMsg := "step inspect eval failed with exit code 1: syntax error in task-fail"
@@ -6147,7 +6147,7 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 	}
 
 	tOk := taskMap["task-ok"]
-	if tOk.Phase != v1alpha1.TaskPhaseCompleted {
+	if tOk.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task-ok to be Completed, got %s", tOk.Phase)
 	}
 	if tOk.Samples != 1 || tOk.Successes != 1 {
@@ -6180,13 +6180,13 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"task-1", "task-2"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"task-1", "task-2"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-2", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -6282,13 +6282,13 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 		t.Errorf("Expected Run message %q, got %q", expectedRunMsg, updatedRun.Status.Message)
 	}
 
-	taskMap := make(map[string]v1alpha1.TaskStatus)
-	for _, t := range updatedRun.Status.Tasks {
+	taskMap := make(map[string]v1alpha1.EvalStatus)
+	for _, t := range updatedRun.Status.Evals {
 		taskMap[t.ID] = t
 	}
 
 	t1 := taskMap["task-1"]
-	if t1.Phase != v1alpha1.TaskPhaseFailed {
+	if t1.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task-1 to be Failed, got %s", t1.Phase)
 	}
 	expectedT1Msg := "step inspect eval failed with exit code 1: ERROR: Google API requires optional dependencies. Install with:\npip install google-genai"
@@ -6297,7 +6297,7 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 	}
 
 	t2 := taskMap["task-2"]
-	if t2.Phase != v1alpha1.TaskPhaseFailed {
+	if t2.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task-2 to be Failed, got %s", t2.Phase)
 	}
 	expectedT2Msg := "step inspect eval failed with exit code 2: SyntaxError: invalid syntax"
@@ -6331,9 +6331,9 @@ func TestReconcileExecutionDeadlineExceeded(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase:             v1alpha1.RunPhaseRunning,
 			ExecutionDeadline: &pastDeadline,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-running", Phase: v1alpha1.TaskPhaseRunning, StartedAt: &runningStartedAt},
-				{ID: "task-pending", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-running", Phase: v1alpha1.EvalPhaseRunning, StartedAt: &runningStartedAt},
+				{ID: "task-pending", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -6369,11 +6369,11 @@ func TestReconcileExecutionDeadlineExceeded(t *testing.T) {
 	if updatedRun.Status.Message != expectedRunMessage {
 		t.Errorf("Expected deadline exceeded message %q, got %q", expectedRunMessage, updatedRun.Status.Message)
 	}
-	if len(updatedRun.Status.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks, got %d", len(updatedRun.Status.Evals))
 	}
-	taskRunning := updatedRun.Status.Tasks[0]
-	if taskRunning.Phase != v1alpha1.TaskPhaseFailed {
+	taskRunning := updatedRun.Status.Evals[0]
+	if taskRunning.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task-running Phase Failed, got %s", taskRunning.Phase)
 	}
 	expectedRunningMessage := "cut off by Run execution deadline after running for 3m0s"
@@ -6386,8 +6386,8 @@ func TestReconcileExecutionDeadlineExceeded(t *testing.T) {
 	if taskRunning.FinishedAt == nil || !taskRunning.FinishedAt.Equal(&metav1.Time{Time: now}) {
 		t.Errorf("Expected task-running FinishedAt %v, got %v", now, taskRunning.FinishedAt)
 	}
-	taskPending := updatedRun.Status.Tasks[1]
-	if taskPending.Phase != v1alpha1.TaskPhaseFailed {
+	taskPending := updatedRun.Status.Evals[1]
+	if taskPending.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task-pending Phase Failed, got %s", taskPending.Phase)
 	}
 	expectedPendingMessage := "cut off by Run execution deadline (not started)"
@@ -6443,10 +6443,10 @@ func TestReconcileExecutionDeadline_TaskCutOffDuringCommandExecution(t *testing.
 		Status: v1alpha1.RunStatus{
 			Phase:             v1alpha1.RunPhaseRunning,
 			ExecutionDeadline: &deadlineTime,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    "polyglot-c-py",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				},
 			},
 		},
@@ -6531,11 +6531,11 @@ func TestReconcileExecutionDeadline_TaskCutOffDuringCommandExecution(t *testing.
 		t.Errorf("Expected Run Message %q, got %q", expectedRunMessage, updatedRun.Status.Message)
 	}
 
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Evals))
 	}
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task Phase Failed, got %s", task.Phase)
 	}
 	if task.ExecutionID != "" {
@@ -6584,13 +6584,13 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"sample-runner-task", "sandbox-only-task"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"sample-runner-task", "sandbox-only-task"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "sample-runner-task", Phase: v1alpha1.TaskPhasePending},
-				{ID: "sandbox-only-task", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "sample-runner-task", Phase: v1alpha1.EvalPhasePending},
+				{ID: "sandbox-only-task", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -6624,7 +6624,7 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 	}
 
 	for _, taskSandbox := range sandboxList.Items {
-		taskID := taskSandbox.Annotations[discovery.AnnotationTaskID]
+		taskID := taskSandbox.Annotations[discovery.AnnotationEvalID]
 		for _, container := range taskSandbox.Spec.PodTemplate.Spec.Containers {
 			if len(container.EnvFrom) != 0 {
 				t.Errorf("[%s] Expected no EnvFrom in container %q, got: %+v", taskID, container.Name, container.EnvFrom)
@@ -6681,14 +6681,14 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"docs/readme_comprehension"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"docs/readme_comprehension"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    "docs/readme_comprehension",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				},
 			},
 		},
@@ -6788,8 +6788,8 @@ func TestExecuteTask_SampleRunnerPromptAuthFailureWithPlaceholderCredential(t *t
 		t.Fatalf("Get run error: %v", err)
 	}
 
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("Expected task Phase Failed, got %s", task.Phase)
 	}
 	if !strings.Contains(task.Message, "API_KEY_INVALID") {
@@ -6821,12 +6821,12 @@ func TestReconcileRunningTaskWithMissingSandboxFailsFast(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-missing"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-missing"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-missing", Phase: v1alpha1.TaskPhaseRunning, FailureAttempts: 2},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-missing", Phase: v1alpha1.EvalPhaseRunning, FailureAttempts: 2},
 			},
 		},
 	}
@@ -6853,11 +6853,11 @@ func TestReconcileRunningTaskWithMissingSandboxFailsFast(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Evals))
 	}
-	tMissing := updatedRun.Status.Tasks[0]
-	if tMissing.Phase != v1alpha1.TaskPhaseFailed {
+	tMissing := updatedRun.Status.Evals[0]
+	if tMissing.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task to fail fast when sandbox missing, got phase %s", tMissing.Phase)
 	}
 	if tMissing.FailureAttempts != 3 {
@@ -6894,14 +6894,14 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-rescued"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-rescued"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "task-rescued",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        8,
 						Successes:      8,
 						SamplesPlanned: 8,
@@ -6937,11 +6937,11 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Evals))
 		}
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task to be Completed via restart rescue, got phase %s (msg: %s)", task.Phase, task.Message)
 		}
 		if !strings.Contains(task.Message, "restart rescue") {
@@ -6985,14 +6985,14 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-zero"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-zero"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:              "task-zero",
-						Phase:           v1alpha1.TaskPhaseRunning,
+						Phase:           v1alpha1.EvalPhaseRunning,
 						FailureAttempts: 2,
 						Samples:         0,
 						SamplesPlanned:  8,
@@ -7025,11 +7025,11 @@ func TestReconcileRunningTask_RestartRescue(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("Expected 1 task, got %d", len(updatedRun.Status.Evals))
 		}
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task to fail with Samples==0, got phase %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "task sandbox missing") {
@@ -7071,8 +7071,8 @@ type orderRecordingStatusWriter struct {
 
 func (w *orderRecordingStatusWriter) Update(ctx context.Context, obj client.Object, opts ...client.SubResourceUpdateOption) error {
 	if run, ok := obj.(*v1alpha1.Run); ok {
-		for _, t := range run.Status.Tasks {
-			if t.Phase == v1alpha1.TaskPhaseCompleted {
+		for _, t := range run.Status.Evals {
+			if t.Phase == v1alpha1.EvalPhaseCompleted {
 				w.parent.record(fmt.Sprintf("status-update-task-completed:%s:samples=%d", t.ID, t.Samples))
 			}
 		}
@@ -7100,12 +7100,12 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-1"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -7247,19 +7247,19 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"task-completed", "task-running"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"task-completed", "task-running"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-completed",
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					Samples: 8,
 				},
 				{
 					ID:    "task-running",
-					Phase: v1alpha1.TaskPhaseRunning,
+					Phase: v1alpha1.EvalPhaseRunning,
 				},
 			},
 		},
@@ -7268,7 +7268,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 	// Lingering sandbox for task-completed
 	sbDone := &sandboxv1beta1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun(run.Name, "task-completed"),
+			Name:      discovery.EvalSandboxNameForRun(run.Name, "task-completed"),
 			Namespace: "eval-runner-sandbox",
 			Labels: map[string]string{
 				discovery.LabelRunName:      run.Name,
@@ -7276,7 +7276,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 				discovery.LabelRole:         discovery.RoleSample,
 			},
 			Annotations: map[string]string{
-				discovery.AnnotationTaskID: "task-completed",
+				discovery.AnnotationEvalID: "task-completed",
 			},
 		},
 	}
@@ -7284,7 +7284,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 	// Sandbox and Pod for task-running
 	sbRun := &sandboxv1beta1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun(run.Name, "task-running"),
+			Name:      discovery.EvalSandboxNameForRun(run.Name, "task-running"),
 			Namespace: "eval-runner-sandbox",
 			Labels: map[string]string{
 				discovery.LabelRunName:      run.Name,
@@ -7292,7 +7292,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 				discovery.LabelRole:         discovery.RoleSample,
 			},
 			Annotations: map[string]string{
-				discovery.AnnotationTaskID: "task-running",
+				discovery.AnnotationEvalID: "task-running",
 			},
 		},
 	}
@@ -7372,7 +7372,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 		meta := artifacts.RunMetadata{
 			RunName:      "test-run-log-rescue",
 			RunNamespace: "eval-runner",
-			TaskID:       "task-log-rescue",
+			EvalID:       "task-log-rescue",
 			Commit:       "c0ffee1",
 		}
 		stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(inspectLog))
@@ -7397,14 +7397,14 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-log-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-log-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "task-log-rescue",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        0,
 						SamplesPlanned: 2,
 						LogPath:        logURI,
@@ -7447,8 +7447,8 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task to be Completed via log rescue, got %s (msg: %s)", task.Phase, task.Message)
 		}
 		if !strings.Contains(task.Message, "restart rescue") {
@@ -7474,14 +7474,14 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-missing-log"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-missing-log"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:              "task-missing-log",
-						Phase:           v1alpha1.TaskPhaseRunning,
+						Phase:           v1alpha1.EvalPhaseRunning,
 						FailureAttempts: 2,
 						Samples:         0,
 						SamplesPlanned:  2,
@@ -7522,8 +7522,8 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task to fail with missing log, got %s", task.Phase)
 		}
 	})
@@ -7593,7 +7593,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		meta := artifacts.RunMetadata{
 			RunName:         "test-run-probe-rescue",
 			RunNamespace:    "eval-runner",
-			TaskID:          "task-probe-rescue",
+			EvalID:          "task-probe-rescue",
 			Commit:          "c0ffee1",
 			SampleCount:     2,
 			Successes:       2,
@@ -7626,14 +7626,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-probe-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "task-probe-rescue",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        0,
 						SamplesPlanned: 2,
 						LogPath:        "",
@@ -7676,8 +7676,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task to be Completed via restart rescue, got %s (msg: %s)", task.Phase, task.Message)
 		}
 		if !strings.Contains(task.Message, "restart rescue") {
@@ -7707,7 +7707,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		meta := artifacts.RunMetadata{
 			RunName:         "test-run-local-rescue",
 			RunNamespace:    "eval-runner",
-			TaskID:          "docs/readme_comprehension",
+			EvalID:          "docs/readme_comprehension",
 			Commit:          "c0ffee1",
 			SampleCount:     2,
 			Successes:       2,
@@ -7739,14 +7739,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"docs/readme_comprehension"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"docs/readme_comprehension"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "docs/readme_comprehension",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        0,
 						SamplesPlanned: 2,
 						LogPath:        "",
@@ -7789,8 +7789,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Errorf("Expected task to be Completed via restart rescue, got %s (msg: %s)", task.Phase, task.Message)
 		}
 		if task.LogPath != expectedLogPath {
@@ -7819,14 +7819,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-probe-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:              "task-probe-rescue",
-						Phase:           v1alpha1.TaskPhaseRunning,
+						Phase:           v1alpha1.EvalPhaseRunning,
 						FailureAttempts: 2,
 						Samples:         0,
 						SamplesPlanned:  2,
@@ -7867,8 +7867,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task to fail with missing log, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "task sandbox missing while in Running phase") {
@@ -7882,7 +7882,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		meta := artifacts.RunMetadata{
 			RunName:      "test-run-probe-partial",
 			RunNamespace: "eval-runner",
-			TaskID:       "task-probe-rescue",
+			EvalID:       "task-probe-rescue",
 			Commit:       "c0ffee1",
 			SampleCount:  1,
 			Successes:    1,
@@ -7911,14 +7911,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-probe-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:              "task-probe-rescue",
-						Phase:           v1alpha1.TaskPhaseRunning,
+						Phase:           v1alpha1.EvalPhaseRunning,
 						FailureAttempts: 2,
 						Samples:         0,
 						SamplesPlanned:  2,
@@ -7959,8 +7959,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("Expected task to fail with partial log, got %s", task.Phase)
 		}
 		if !strings.Contains(task.Message, "task sandbox missing while in Running phase") {
@@ -7989,14 +7989,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-probe-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "task-probe-rescue",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        0,
 						SamplesPlanned: 2,
 						LogPath:        "",
@@ -8039,8 +8039,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		if getErr := cl.Get(t.Context(), req.NamespacedName, &updatedRun); getErr != nil {
 			t.Fatalf("Failed to get updated run: %v", getErr)
 		}
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseRunning {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseRunning {
 			t.Errorf("Expected task to remain Running on transient probe error, got phase %s", task.Phase)
 		}
 	})
@@ -8052,7 +8052,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		meta := artifacts.RunMetadata{
 			RunName:         "earlier-run",
 			RunNamespace:    "eval-runner",
-			TaskID:          "task-probe-rescue",
+			EvalID:          "task-probe-rescue",
 			Commit:          "c0ffee1",
 			SampleCount:     2,
 			Successes:       2,
@@ -8081,14 +8081,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					TaskCount:         1,
-					EligibleTaskCount: 1,
-					TaskIDs:           []string{"task-probe-rescue"},
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:             "task-probe-rescue",
-						Phase:          v1alpha1.TaskPhaseRunning,
+						Phase:          v1alpha1.EvalPhaseRunning,
 						Samples:        0,
 						SamplesPlanned: 2,
 						LogPath:        "",
@@ -8105,7 +8105,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 
 		dirtySB := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSandboxNameForRun("second-run", "task-probe-rescue"),
+				Name:      discovery.EvalSandboxNameForRun("second-run", "task-probe-rescue"),
 				Namespace: "eval-runner-sandbox",
 				Labels: map[string]string{
 					discovery.LabelRunName:      "second-run",
@@ -8113,7 +8113,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 					discovery.LabelRole:         discovery.RoleSample,
 				},
 				Annotations: map[string]string{
-					discovery.AnnotationTaskID:             "task-probe-rescue",
+					discovery.AnnotationEvalID:             "task-probe-rescue",
 					discovery.AnnotationControllerInstance: "instance-old",
 				},
 			},
@@ -8145,8 +8145,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhasePending {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("Expected task to be reset to Pending, got phase %s (msg: %s)", task.Phase, task.Message)
 		}
 		if task.Restarts != 1 {
@@ -8178,12 +8178,12 @@ func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-lag"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-lag"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-lag", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-lag", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -8233,10 +8233,10 @@ func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("Failed to get run after Turn 1: %v", err)
 	}
-	if len(updatedRun.Status.Tasks) != 1 || updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Fatalf("Expected task to be Running, got %+v", updatedRun.Status.Tasks)
+	if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("Expected task to be Running, got %+v", updatedRun.Status.Evals)
 	}
-	if updatedRun.Status.Tasks[0].StartedAt == nil {
+	if updatedRun.Status.Evals[0].StartedAt == nil {
 		t.Fatalf("Expected StartedAt to be set on Running task")
 	}
 
@@ -8257,8 +8257,8 @@ func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("Failed to get run after Turn 2: %v", err)
 	}
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Errorf("Expected task to remain Running during grace period, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Errorf("Expected task to remain Running during grace period, got %s", updatedRun.Status.Evals[0].Phase)
 	}
 
 	// Turn 3: Grace period has now elapsed (35 seconds after start > 30s default grace period).
@@ -8274,17 +8274,17 @@ func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("Failed to get run after Turn 3: %v", err)
 	}
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Errorf("Expected task to restart to Pending after grace period elapsed, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("Expected task to restart to Pending after grace period elapsed, got %s", updatedRun.Status.Evals[0].Phase)
 	}
-	if updatedRun.Status.Tasks[0].Restarts != 1 {
-		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Tasks[0].Restarts)
+	if updatedRun.Status.Evals[0].Restarts != 1 {
+		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Evals[0].Restarts)
 	}
-	if updatedRun.Status.Tasks[0].FailureAttempts != 1 {
-		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Tasks[0].FailureAttempts)
+	if updatedRun.Status.Evals[0].FailureAttempts != 1 {
+		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Evals[0].FailureAttempts)
 	}
-	if !strings.Contains(updatedRun.Status.Tasks[0].RestartReason, "task sandbox missing") {
-		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Tasks[0].RestartReason)
+	if !strings.Contains(updatedRun.Status.Evals[0].RestartReason, "task sandbox missing") {
+		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Evals[0].RestartReason)
 	}
 }
 
@@ -8311,12 +8311,12 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-recover"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-recover"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-recover", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-recover", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -8423,8 +8423,8 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 	if finalRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Errorf("Expected Run to be Completed, got %s", finalRun.Status.Phase)
 	}
-	if finalRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Errorf("Expected task to be Completed, got %s", finalRun.Status.Tasks[0].Phase)
+	if finalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Errorf("Expected task to be Completed, got %s", finalRun.Status.Evals[0].Phase)
 	}
 }
 
@@ -8448,12 +8448,12 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-direct"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-direct"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-direct", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-direct", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -8508,7 +8508,7 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun(run.Name, "task-direct"),
+			Name:      discovery.EvalSandboxNameForRun(run.Name, "task-direct"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -8543,8 +8543,8 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Errorf("Expected task to complete via APIReader uncached read, got %s (msg: %s)", updatedRun.Status.Tasks[0].Phase, updatedRun.Status.Tasks[0].Message)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Errorf("Expected task to complete via APIReader uncached read, got %s (msg: %s)", updatedRun.Status.Evals[0].Phase, updatedRun.Status.Evals[0].Message)
 	}
 }
 
@@ -8571,12 +8571,12 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-del"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-del"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-del", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-del", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -8604,7 +8604,7 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 	}
 
 	// Genuinely delete the sandbox from the API server
-	sbName := discovery.TaskSandboxNameForRun(run.Name, "task-del")
+	sbName := discovery.EvalSandboxNameForRun(run.Name, "task-del")
 	var sb sandboxv1beta1.Sandbox
 	if err := cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: sbName}, &sb); err != nil {
 		t.Fatalf("Failed to get created sandbox: %v", err)
@@ -8625,8 +8625,8 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Errorf("Expected task to remain Running within grace period, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Errorf("Expected task to remain Running within grace period, got %s", updatedRun.Status.Evals[0].Phase)
 	}
 
 	// Turn 3: Reconcile at t = 35s (past grace period). Genuinely deleted sandbox now causes task to restart in fresh sandbox.
@@ -8637,17 +8637,17 @@ func TestReconcileRunningTaskGenuinelyDeletedRestartsAfterGracePeriod(t *testing
 	}
 
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Errorf("Expected genuinely deleted sandbox to restart task to Pending after grace period, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("Expected genuinely deleted sandbox to restart task to Pending after grace period, got %s", updatedRun.Status.Evals[0].Phase)
 	}
-	if updatedRun.Status.Tasks[0].Restarts != 1 {
-		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Tasks[0].Restarts)
+	if updatedRun.Status.Evals[0].Restarts != 1 {
+		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Evals[0].Restarts)
 	}
-	if updatedRun.Status.Tasks[0].FailureAttempts != 1 {
-		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Tasks[0].FailureAttempts)
+	if updatedRun.Status.Evals[0].FailureAttempts != 1 {
+		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Evals[0].FailureAttempts)
 	}
-	if !strings.Contains(updatedRun.Status.Tasks[0].RestartReason, "task sandbox missing") {
-		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Tasks[0].RestartReason)
+	if !strings.Contains(updatedRun.Status.Evals[0].RestartReason, "task sandbox missing") {
+		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Evals[0].RestartReason)
 	}
 }
 
@@ -8675,17 +8675,17 @@ func TestReconcileRunningTaskGracePeriodFromSecretCreationTimestamp(t *testing.T
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-secret-time"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-secret-time"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-secret-time", Phase: v1alpha1.TaskPhaseRunning}, // StartedAt is nil
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-secret-time", Phase: v1alpha1.EvalPhaseRunning}, // StartedAt is nil
 			},
 		},
 	}
 
-	secretName := discovery.TaskAuthSecretNameForRun(run.Name, "task-secret-time")
+	secretName := discovery.EvalAuthSecretNameForRun(run.Name, "task-secret-time")
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              secretName,
@@ -8723,8 +8723,8 @@ func TestReconcileRunningTaskGracePeriodFromSecretCreationTimestamp(t *testing.T
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Errorf("Expected task to remain Running within grace period, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Errorf("Expected task to remain Running within grace period, got %s", updatedRun.Status.Evals[0].Phase)
 	}
 
 	// At t = 35s (past grace period): restarts
@@ -8735,17 +8735,17 @@ func TestReconcileRunningTaskGracePeriodFromSecretCreationTimestamp(t *testing.T
 	}
 
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Errorf("Expected task to restart to Pending after grace period, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("Expected task to restart to Pending after grace period, got %s", updatedRun.Status.Evals[0].Phase)
 	}
-	if updatedRun.Status.Tasks[0].Restarts != 1 {
-		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Tasks[0].Restarts)
+	if updatedRun.Status.Evals[0].Restarts != 1 {
+		t.Errorf("Expected task Restarts 1, got %d", updatedRun.Status.Evals[0].Restarts)
 	}
-	if updatedRun.Status.Tasks[0].FailureAttempts != 1 {
-		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Tasks[0].FailureAttempts)
+	if updatedRun.Status.Evals[0].FailureAttempts != 1 {
+		t.Errorf("Expected task FailureAttempts 1, got %d", updatedRun.Status.Evals[0].FailureAttempts)
 	}
-	if !strings.Contains(updatedRun.Status.Tasks[0].RestartReason, "task sandbox missing") {
-		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Tasks[0].RestartReason)
+	if !strings.Contains(updatedRun.Status.Evals[0].RestartReason, "task sandbox missing") {
+		t.Errorf("Expected restart reason to mention sandbox missing, got: %s", updatedRun.Status.Evals[0].RestartReason)
 	}
 }
 
@@ -8773,12 +8773,12 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"docs/readme_comprehension"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"docs/readme_comprehension"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "docs/readme_comprehension", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme_comprehension", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -8840,7 +8840,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-gcs", "docs/readme_comprehension"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-gcs", "docs/readme_comprehension"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -8896,11 +8896,11 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 		t.Errorf("Expected status.artifacts %q, got %q", expectedArtifactPrefix, updatedRun.Status.Artifacts)
 	}
 
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 	}
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseCompleted {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task phase Completed, got %s", t1.Phase)
 	}
 	expectedLogPath := "gs://justinbs-knotai-dev-eval-runner/runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json"
@@ -8940,7 +8940,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
 
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 		t.Fatalf("Failed to parse summary.json: %v", err)
 	}
@@ -8950,8 +8950,8 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	if summary.SchemaVersion != 1 {
 		t.Errorf("Expected SchemaVersion 1, got %d", summary.SchemaVersion)
 	}
-	if summary.TaskID != "docs/readme_comprehension" {
-		t.Errorf("Expected TaskID docs/readme_comprehension, got %s", summary.TaskID)
+	if summary.EvalID != "docs/readme_comprehension" {
+		t.Errorf("Expected TaskID docs/readme_comprehension, got %s", summary.EvalID)
 	}
 	if summary.RunName != "test-run-gcs" {
 		t.Errorf("Expected RunName test-run-gcs, got %s", summary.RunName)
@@ -9023,12 +9023,12 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"continuous/partial_credit"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"continuous/partial_credit"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "continuous/partial_credit", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "continuous/partial_credit", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -9099,7 +9099,7 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-partial", "continuous/partial_credit"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-partial", "continuous/partial_credit"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -9134,7 +9134,7 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
 
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 		t.Fatalf("Failed to parse summary.json: %v", err)
 	}
@@ -9163,10 +9163,10 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 	if err := cl.Get(t.Context(), client.ObjectKeyFromObject(run), &updatedRun); err != nil {
 		t.Fatalf("Failed to fetch updated Run: %v", err)
 	}
-	if len(updatedRun.Status.Tasks) == 0 {
+	if len(updatedRun.Status.Evals) == 0 {
 		t.Fatalf("Expected at least 1 task in updated Run status")
 	}
-	t1 := updatedRun.Status.Tasks[0]
+	t1 := updatedRun.Status.Evals[0]
 
 	if t1.SuccessRate == nil || summary.SuccessRate == nil || *summary.SuccessRate != *t1.SuccessRate {
 		t.Errorf("SuccessRate mismatch: summary=%v, task=%v", summary.SuccessRate, t1.SuccessRate)
@@ -9213,12 +9213,12 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"docs/readme_comprehension"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"docs/readme_comprehension"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "docs/readme_comprehension", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme_comprehension", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -9276,7 +9276,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-token-invariant", "docs/readme_comprehension"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-token-invariant", "docs/readme_comprehension"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -9326,11 +9326,11 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Fatalf("Expected Run phase Completed, got %s", updatedRun.Status.Phase)
 	}
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 	}
 
-	taskTokens := updatedRun.Status.Tasks[0].Tokens
+	taskTokens := updatedRun.Status.Evals[0].Tokens
 	if taskTokens == nil {
 		t.Fatalf("Expected non-nil task Tokens in Run status")
 	}
@@ -9359,7 +9359,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 		t.Fatalf("Failed to parse summary.json: %v", err)
 	}
@@ -9411,12 +9411,12 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"docs/readme_comprehension"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"docs/readme_comprehension"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "docs/readme_comprehension", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme_comprehension", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -9504,7 +9504,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-token-fallback", "docs/readme_comprehension"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-token-fallback", "docs/readme_comprehension"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -9551,7 +9551,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 		t.Fatalf("Failed to get updated run: %v", err)
 	}
 
-	taskTokens := updatedRun.Status.Tasks[0].Tokens
+	taskTokens := updatedRun.Status.Evals[0].Tokens
 	if taskTokens == nil {
 		t.Fatalf("Expected non-nil task Tokens in Run status")
 	}
@@ -9566,7 +9566,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 		t.Fatalf("Failed to parse summary.json: %v", err)
 	}
@@ -9666,7 +9666,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSandboxNameForRun("test-run-cost-latency", "docs/readme_comprehension"),
+				Name:      discovery.EvalSandboxNameForRun("test-run-cost-latency", "docs/readme_comprehension"),
 				Namespace: "eval-runner-sandbox",
 			},
 			Status: corev1.PodStatus{
@@ -9713,7 +9713,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
+		task := updatedRun.Status.Evals[0]
 		if task.CostUSD == nil {
 			t.Fatalf("Expected non-nil task.CostUSD")
 		}
@@ -9748,7 +9748,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
-		var summary artifacts.TaskSummary
+		var summary artifacts.EvalSummary
 		if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 			t.Fatalf("Failed to parse summary.json: %v", err)
 		}
@@ -9834,7 +9834,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSandboxNameForRun("test-run-cost-default", "docs/readme_comprehension"),
+				Name:      discovery.EvalSandboxNameForRun("test-run-cost-default", "docs/readme_comprehension"),
 				Namespace: "eval-runner-sandbox",
 			},
 			Status: corev1.PodStatus{
@@ -9875,7 +9875,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
+		task := updatedRun.Status.Evals[0]
 		if task.CostUSD == nil {
 			t.Fatalf("Expected non-nil task.CostUSD for default model")
 		}
@@ -9895,7 +9895,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
-		var summary artifacts.TaskSummary
+		var summary artifacts.EvalSummary
 		if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 			t.Fatalf("Failed to parse summary.json: %v", err)
 		}
@@ -9978,7 +9978,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      discovery.TaskSandboxNameForRun("test-run-cost-omitted", "docs/readme_comprehension"),
+				Name:      discovery.EvalSandboxNameForRun("test-run-cost-omitted", "docs/readme_comprehension"),
 				Namespace: "eval-runner-sandbox",
 			},
 			Status: corev1.PodStatus{
@@ -10019,7 +10019,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
-		task := updatedRun.Status.Tasks[0]
+		task := updatedRun.Status.Evals[0]
 		if task.CostUSD != nil {
 			t.Errorf("Expected nil task.CostUSD when no price known, got %v", task.CostUSD)
 		}
@@ -10031,7 +10031,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
-		var summary artifacts.TaskSummary
+		var summary artifacts.EvalSummary
 		if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 			t.Fatalf("Failed to parse summary.json: %v", err)
 		}
@@ -10138,7 +10138,7 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-gcs-capped", "docs/readme_comprehension"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-gcs-capped", "docs/readme_comprehension"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -10189,11 +10189,11 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 		t.Errorf("Expected Run phase Failed, got %s", updatedRun.Status.Phase)
 	}
 
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task in Run status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task in Run status, got %d", len(updatedRun.Status.Evals))
 	}
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task phase Failed, got %s", task.Phase)
 	}
 	expectedSize := fmt.Sprintf("%d", len(inspectLog))
@@ -10289,7 +10289,7 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun(run.Name, "task-agent-oversized"),
+			Name:      discovery.EvalSandboxNameForRun(run.Name, "task-agent-oversized"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -10310,7 +10310,7 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("failed to get updated run: %v", err)
 	}
-	sessionName := updatedRun.Status.Tasks[0].SessionName
+	sessionName := updatedRun.Status.Evals[0].SessionName
 	if sessionName == "" {
 		t.Fatalf("expected SessionName to be recorded")
 	}
@@ -10340,11 +10340,11 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	if updatedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		t.Errorf("expected Run phase Completed, got %s", updatedRun.Status.Phase)
 	}
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("expected 1 task in Run status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("expected 1 task in Run status, got %d", len(updatedRun.Status.Evals))
 	}
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("expected task Phase Completed despite agent record refusal, got %s (message: %s)", task.Phase, task.Message)
 	}
 	if _, exists := fakeGCSClient.GetObject("my-bucket", "runs/abcdef123456/task-agent-oversized/agent.json"); exists {
@@ -10379,12 +10379,12 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-1"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -10443,7 +10443,7 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-gcs-err", "task-1"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-gcs-err", "task-1"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -10474,11 +10474,11 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 	}
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseFailed {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task phase Failed, got %s", t1.Phase)
 	}
 	if !strings.Contains(t1.Message, "failed to store artifact") || !strings.Contains(t1.Message, "permission denied") {
@@ -10522,12 +10522,12 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-binary"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-binary"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-binary", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-binary", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -10607,8 +10607,8 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseCompleted {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("Expected Completed, got %s", t1.Phase)
 	}
 	if t1.Samples != 4 {
@@ -10644,14 +10644,14 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 	if updatedRun.Status.Summary == nil {
 		t.Fatalf("Expected non-nil status.Summary")
 	}
-	if updatedRun.Status.Summary.Tasks != "1/1" {
-		t.Errorf("Expected Summary.Tasks 1/1, got %s", updatedRun.Status.Summary.Tasks)
+	if updatedRun.Status.Summary.Evals != "1/1" {
+		t.Errorf("Expected Summary.Tasks 1/1, got %s", updatedRun.Status.Summary.Evals)
 	}
-	if updatedRun.Status.Summary.TasksCompleted != 1 {
-		t.Errorf("Expected TasksCompleted 1, got %d", updatedRun.Status.Summary.TasksCompleted)
+	if updatedRun.Status.Summary.EvalsCompleted != 1 {
+		t.Errorf("Expected TasksCompleted 1, got %d", updatedRun.Status.Summary.EvalsCompleted)
 	}
-	if updatedRun.Status.Summary.TasksFailed != 0 {
-		t.Errorf("Expected TasksFailed 0, got %d", updatedRun.Status.Summary.TasksFailed)
+	if updatedRun.Status.Summary.EvalsFailed != 0 {
+		t.Errorf("Expected TasksFailed 0, got %d", updatedRun.Status.Summary.EvalsFailed)
 	}
 	if updatedRun.Status.Summary.TotalSamples != 4 {
 		t.Errorf("Expected TotalSamples 4, got %d", updatedRun.Status.Summary.TotalSamples)
@@ -10688,12 +10688,12 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-partial"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-partial"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-partial", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-partial", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -10773,8 +10773,8 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseCompleted {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("Expected Completed, got %s", t1.Phase)
 	}
 	if t1.Samples != 4 {
@@ -10836,12 +10836,12 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-perfect"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-perfect"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-perfect", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-perfect", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -10920,7 +10920,7 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	t1 := updatedRun.Status.Tasks[0]
+	t1 := updatedRun.Status.Evals[0]
 	if t1.Samples != 20 || t1.Successes != 20 {
 		t.Fatalf("Expected 20/20, got %d/%d", t1.Successes, t1.Samples)
 	}
@@ -10967,12 +10967,12 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-fail"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-fail"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-fail", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-fail", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -11039,8 +11039,8 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseFailed {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("Expected Failed phase, got %s", t1.Phase)
 	}
 	if t1.Samples != 0 {
@@ -11056,14 +11056,14 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 	if updatedRun.Status.Summary == nil {
 		t.Fatalf("Expected non-nil Summary")
 	}
-	if updatedRun.Status.Summary.Tasks != "0/1" {
-		t.Errorf("Expected Tasks '0/1', got %s", updatedRun.Status.Summary.Tasks)
+	if updatedRun.Status.Summary.Evals != "0/1" {
+		t.Errorf("Expected Tasks '0/1', got %s", updatedRun.Status.Summary.Evals)
 	}
-	if updatedRun.Status.Summary.TasksCompleted != 0 {
-		t.Errorf("Expected TasksCompleted 0, got %d", updatedRun.Status.Summary.TasksCompleted)
+	if updatedRun.Status.Summary.EvalsCompleted != 0 {
+		t.Errorf("Expected TasksCompleted 0, got %d", updatedRun.Status.Summary.EvalsCompleted)
 	}
-	if updatedRun.Status.Summary.TasksFailed != 1 {
-		t.Errorf("Expected TasksFailed 1, got %d", updatedRun.Status.Summary.TasksFailed)
+	if updatedRun.Status.Summary.EvalsFailed != 1 {
+		t.Errorf("Expected TasksFailed 1, got %d", updatedRun.Status.Summary.EvalsFailed)
 	}
 	if updatedRun.Status.Summary.TotalSamples != 0 {
 		t.Errorf("Expected TotalSamples 0, got %d", updatedRun.Status.Summary.TotalSamples)
@@ -11103,12 +11103,12 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-scoreless"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-scoreless"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-scoreless", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-scoreless", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -11187,8 +11187,8 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseFailed {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("Expected Failed phase, got %s", t1.Phase)
 	}
 	if t1.Message != "no scored samples" {
@@ -11207,14 +11207,14 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 	if updatedRun.Status.Summary == nil {
 		t.Fatalf("Expected non-nil Summary")
 	}
-	if updatedRun.Status.Summary.Tasks != "0/1" {
-		t.Errorf("Expected Tasks '0/1', got %s", updatedRun.Status.Summary.Tasks)
+	if updatedRun.Status.Summary.Evals != "0/1" {
+		t.Errorf("Expected Tasks '0/1', got %s", updatedRun.Status.Summary.Evals)
 	}
-	if updatedRun.Status.Summary.TasksCompleted != 0 {
-		t.Errorf("Expected TasksCompleted 0, got %d", updatedRun.Status.Summary.TasksCompleted)
+	if updatedRun.Status.Summary.EvalsCompleted != 0 {
+		t.Errorf("Expected TasksCompleted 0, got %d", updatedRun.Status.Summary.EvalsCompleted)
 	}
-	if updatedRun.Status.Summary.TasksFailed != 1 {
-		t.Errorf("Expected TasksFailed 1, got %d", updatedRun.Status.Summary.TasksFailed)
+	if updatedRun.Status.Summary.EvalsFailed != 1 {
+		t.Errorf("Expected TasksFailed 1, got %d", updatedRun.Status.Summary.EvalsFailed)
 	}
 	if updatedRun.Status.Summary.TotalSamples != 0 {
 		t.Errorf("Expected TotalSamples 0, got %d", updatedRun.Status.Summary.TotalSamples)
@@ -11229,10 +11229,10 @@ func TestPrinterColumnFormatting(t *testing.T) {
 
 	// 2. Single completed task with Wilson CI
 	rate1 := 0.85
-	tasks := []v1alpha1.TaskStatus{
+	tasks := []v1alpha1.EvalStatus{
 		{
 			ID:          "docs/readme_comprehension",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     20,
 			Successes:   17,
 			SuccessRate: &rate1,
@@ -11245,8 +11245,8 @@ func TestPrinterColumnFormatting(t *testing.T) {
 		},
 	}
 	s1 := ComputeRunSummary(tasks)
-	if s1.Tasks != "1/1" {
-		t.Errorf("Expected Tasks '1/1', got %s", s1.Tasks)
+	if s1.Evals != "1/1" {
+		t.Errorf("Expected Tasks '1/1', got %s", s1.Evals)
 	}
 	if s1.TotalSamples != 20 {
 		t.Errorf("Expected TotalSamples 20, got %d", s1.TotalSamples)
@@ -11263,9 +11263,9 @@ func TestPrinterColumnFormatting(t *testing.T) {
 
 	// 3. Two completed tasks
 	rate2 := 0.15
-	tasks = append(tasks, v1alpha1.TaskStatus{
+	tasks = append(tasks, v1alpha1.EvalStatus{
 		ID:          "docs/readme_comprehension_blind",
-		Phase:       v1alpha1.TaskPhaseCompleted,
+		Phase:       v1alpha1.EvalPhaseCompleted,
 		Samples:     20,
 		Successes:   3,
 		SuccessRate: &rate2,
@@ -11277,8 +11277,8 @@ func TestPrinterColumnFormatting(t *testing.T) {
 		},
 	})
 	s2 := ComputeRunSummary(tasks)
-	if s2.Tasks != "2/2" {
-		t.Errorf("Expected Tasks '2/2', got %s", s2.Tasks)
+	if s2.Evals != "2/2" {
+		t.Errorf("Expected Tasks '2/2', got %s", s2.Evals)
 	}
 	if s2.TotalSamples != 40 {
 		t.Errorf("Expected TotalSamples 40, got %d", s2.TotalSamples)
@@ -11688,10 +11688,10 @@ func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             "task-1",
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					StartedAt:      &startedAt,
 					SamplesPlanned: 10,
 				},
@@ -11735,41 +11735,41 @@ func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
 	}
 
 	pollOnce := func() {
-		decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil)
+		decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil)
 		if decision != nil {
-			applyRunningTaskDecision(&run.Status.Tasks[0], *decision, metav1.NewTime(currentTime))
+			applyRunningTaskDecision(&run.Status.Evals[0], *decision, metav1.NewTime(currentTime))
 		}
 	}
 
 	// 1. Initial snapshot with 0 samples: verify no write without change
 	pollOnce()
-	if run.Status.Tasks[0].SamplesDone != 0 {
-		t.Errorf("expected 0 samplesDone initially, got %d", run.Status.Tasks[0].SamplesDone)
+	if run.Status.Evals[0].SamplesDone != 0 {
+		t.Errorf("expected 0 samplesDone initially, got %d", run.Status.Evals[0].SamplesDone)
 	}
 
 	// 2. Set snapshot to 2 samples, but advance time only 5 seconds (less than 10s write limit)
 	currentTime = currentTime.Add(5 * time.Second)
 	setLog(2)
 	pollOnce()
-	if run.Status.Tasks[0].SamplesDone != 0 {
-		t.Errorf("expected at most one write per 10s: should NOT write after only 5s, got %d", run.Status.Tasks[0].SamplesDone)
+	if run.Status.Evals[0].SamplesDone != 0 {
+		t.Errorf("expected at most one write per 10s: should NOT write after only 5s, got %d", run.Status.Evals[0].SamplesDone)
 	}
 
 	// 3. Now advance time by another 5 seconds (total 10s since start): write should happen!
 	currentTime = currentTime.Add(5 * time.Second)
 	pollOnce()
-	if run.Status.Tasks[0].SamplesDone != 2 {
-		t.Fatalf("expected 2 samplesDone after 10s, got %d", run.Status.Tasks[0].SamplesDone)
+	if run.Status.Evals[0].SamplesDone != 2 {
+		t.Fatalf("expected 2 samplesDone after 10s, got %d", run.Status.Evals[0].SamplesDone)
 	}
-	if run.Status.Tasks[0].LastProgressAt == nil {
+	if run.Status.Evals[0].LastProgressAt == nil {
 		t.Fatalf("expected lastProgressAt to be set")
 	}
 
 	// 4. Leave snapshot at 2 samples, advance time by 15s. No write without change!
 	currentTime = currentTime.Add(15 * time.Second)
-	firstProgressTime := run.Status.Tasks[0].LastProgressAt.DeepCopy()
+	firstProgressTime := run.Status.Evals[0].LastProgressAt.DeepCopy()
 	pollOnce()
-	if !run.Status.Tasks[0].LastProgressAt.Equal(firstProgressTime) {
+	if !run.Status.Evals[0].LastProgressAt.Equal(firstProgressTime) {
 		t.Errorf("expected no write without change, but lastProgressAt was updated")
 	}
 
@@ -11777,15 +11777,15 @@ func TestLiveTaskProgressPolling_SuccessiveSnapshots(t *testing.T) {
 	currentTime = currentTime.Add(15 * time.Second)
 	setLog(1)
 	pollOnce()
-	if run.Status.Tasks[0].SamplesDone != 2 {
-		t.Errorf("expected monotonicity preserved (still 2), got %d", run.Status.Tasks[0].SamplesDone)
+	if run.Status.Evals[0].SamplesDone != 2 {
+		t.Errorf("expected monotonicity preserved (still 2), got %d", run.Status.Evals[0].SamplesDone)
 	}
 
 	// 6. Set snapshot to 5 samples. Total time advanced > 10s: write should happen!
 	setLog(5)
 	pollOnce()
-	if run.Status.Tasks[0].SamplesDone != 5 {
-		t.Fatalf("expected 5 samplesDone, got %d", run.Status.Tasks[0].SamplesDone)
+	if run.Status.Evals[0].SamplesDone != 5 {
+		t.Fatalf("expected 5 samplesDone, got %d", run.Status.Evals[0].SamplesDone)
 	}
 }
 
@@ -11836,10 +11836,10 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             "task-1",
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					StartedAt:      &startedAt,
 					SamplesDone:    0,
 					SamplesPlanned: 10,
@@ -11887,19 +11887,19 @@ func TestLiveTaskProgressPolling_WriteFloorFollowsInterval(t *testing.T) {
 	// 1. Advance virtual time by 1s (less than 2s write floor), update log to 1 sample:
 	currentTime = currentTime.Add(1 * time.Second)
 	setLog(1)
-	if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+	if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil); decision != nil {
 		t.Errorf("expected nil decision after only 1s (less than 2s write floor), got %+v", decision)
 	}
 
 	// 2. Advance virtual time by another 1.5s (total 2.5s >= 2s): write should happen!
 	currentTime = currentTime.Add(1500 * time.Millisecond)
-	decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil)
+	decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil)
 	if decision == nil || decision.action != runningTaskActionUpdateProgress {
 		t.Fatalf("expected update-progress decision after 2.5s, got %+v", decision)
 	}
-	applyRunningTaskDecision(&run.Status.Tasks[0], *decision, metav1.NewTime(currentTime))
-	if run.Status.Tasks[0].SamplesDone != 1 {
-		t.Fatalf("expected 1 samplesDone after 2.5s, got %d", run.Status.Tasks[0].SamplesDone)
+	applyRunningTaskDecision(&run.Status.Evals[0], *decision, metav1.NewTime(currentTime))
+	if run.Status.Evals[0].SamplesDone != 1 {
+		t.Fatalf("expected 1 samplesDone after 2.5s, got %d", run.Status.Evals[0].SamplesDone)
 	}
 }
 
@@ -11917,10 +11917,10 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             "task-1",
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					StartedAt:      &startedAt,
 					SamplesDone:    3,
 					SamplesPlanned: 10,
@@ -11951,14 +11951,14 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 			},
 		}
 
-		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil); decision != nil {
 			t.Errorf("expected nil decision on 404, got %+v", decision)
 		}
-		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil); decision != nil {
 			t.Errorf("expected nil decision on parse error, got %+v", decision)
 		}
-		if run.Status.Tasks[0].SamplesDone != 3 {
-			t.Errorf("expected samplesDone to stay at 3, got %d", run.Status.Tasks[0].SamplesDone)
+		if run.Status.Evals[0].SamplesDone != 3 {
+			t.Errorf("expected samplesDone to stay at 3, got %d", run.Status.Evals[0].SamplesDone)
 		}
 	})
 
@@ -11982,11 +11982,11 @@ func TestLiveTaskProgressPolling_FailureModes(t *testing.T) {
 			},
 		}
 
-		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Tasks[0], nil, nil, nil); decision != nil {
+		if decision := r.pollInspectTaskProgress(t.Context(), fc, run, run.Status.Evals[0], nil, nil, nil); decision != nil {
 			t.Errorf("expected nil decision on LimitError, got %+v", decision)
 		}
-		if run.Status.Tasks[0].SamplesDone != 3 {
-			t.Errorf("expected samplesDone to keep last value 3, got %d", run.Status.Tasks[0].SamplesDone)
+		if run.Status.Evals[0].SamplesDone != 3 {
+			t.Errorf("expected samplesDone to keep last value 3, got %d", run.Status.Evals[0].SamplesDone)
 		}
 	})
 }
@@ -12017,12 +12017,12 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-1"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending, SamplesPlanned: 5},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending, SamplesPlanned: 5},
 			},
 		},
 	}
@@ -12157,11 +12157,11 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 	}
 	var midRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &midRun)
-	if midRun.Status.Tasks[0].SamplesDone != 2 {
-		t.Errorf("expected live samplesDone to be 2 mid-execution, got %d", midRun.Status.Tasks[0].SamplesDone)
+	if midRun.Status.Evals[0].SamplesDone != 2 {
+		t.Errorf("expected live samplesDone to be 2 mid-execution, got %d", midRun.Status.Evals[0].SamplesDone)
 	}
-	if midRun.Status.Tasks[0].SamplesPlanned != 5 {
-		t.Errorf("expected samplesPlanned to be 5, got %d", midRun.Status.Tasks[0].SamplesPlanned)
+	if midRun.Status.Evals[0].SamplesPlanned != 5 {
+		t.Errorf("expected samplesPlanned to be 5, got %d", midRun.Status.Evals[0].SamplesPlanned)
 	}
 
 	// Turn 4: PollAsync reports completed; controller harvests final log and completes task.
@@ -12173,11 +12173,11 @@ func TestReconcileSampleExecution_LiveProgressPollerLifecycle(t *testing.T) {
 	// Check final run status after execution
 	var completedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &completedRun)
-	if completedRun.Status.Tasks[0].SamplesDone != 5 {
-		t.Errorf("expected final samplesDone == samples == 5, got %d", completedRun.Status.Tasks[0].SamplesDone)
+	if completedRun.Status.Evals[0].SamplesDone != 5 {
+		t.Errorf("expected final samplesDone == samples == 5, got %d", completedRun.Status.Evals[0].SamplesDone)
 	}
-	if completedRun.Status.Tasks[0].Samples != 5 {
-		t.Errorf("expected final samples == 5, got %d", completedRun.Status.Tasks[0].Samples)
+	if completedRun.Status.Evals[0].Samples != 5 {
+		t.Errorf("expected final samples == 5, got %d", completedRun.Status.Evals[0].Samples)
 	}
 }
 
@@ -12208,14 +12208,14 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-fail"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-fail"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             "task-fail",
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					ExecutionID:    "exec-task-fail-0",
 					SamplesDone:    7,
 					SamplesPlanned: 10,
@@ -12255,7 +12255,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
 	// Create ready pod and sandbox for running task
-	sbName := discovery.TaskSandboxNameForRun(run.Name, "task-fail")
+	sbName := discovery.EvalSandboxNameForRun(run.Name, "task-fail")
 	sb := &sandboxv1beta1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      sbName,
@@ -12266,7 +12266,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 				discovery.LabelRole:         discovery.RoleSample,
 			},
 			Annotations: map[string]string{
-				discovery.AnnotationTaskID: "task-fail",
+				discovery.AnnotationEvalID: "task-fail",
 			},
 		},
 	}
@@ -12295,15 +12295,15 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-		t.Errorf("expected task to be Failed, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Errorf("expected task to be Failed, got %s", updatedRun.Status.Evals[0].Phase)
 	}
 	// Assert samplesDone stays 7 (preserved from live progress) and lastProgressAt remains set!
-	if updatedRun.Status.Tasks[0].SamplesDone != 7 {
-		t.Errorf("expected failed task to preserve samplesDone=7, got %d", updatedRun.Status.Tasks[0].SamplesDone)
+	if updatedRun.Status.Evals[0].SamplesDone != 7 {
+		t.Errorf("expected failed task to preserve samplesDone=7, got %d", updatedRun.Status.Evals[0].SamplesDone)
 	}
-	if updatedRun.Status.Tasks[0].LastProgressAt == nil || !updatedRun.Status.Tasks[0].LastProgressAt.Equal(&progressTime) {
-		t.Errorf("expected failed task to preserve lastProgressAt=%v, got %v", progressTime, updatedRun.Status.Tasks[0].LastProgressAt)
+	if updatedRun.Status.Evals[0].LastProgressAt == nil || !updatedRun.Status.Evals[0].LastProgressAt.Equal(&progressTime) {
+		t.Errorf("expected failed task to preserve lastProgressAt=%v, got %v", progressTime, updatedRun.Status.Evals[0].LastProgressAt)
 	}
 }
 
@@ -12874,10 +12874,10 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    "task-hung",
-					Phase: v1alpha1.TaskPhasePending,
+					Phase: v1alpha1.EvalPhasePending,
 				},
 			},
 		},
@@ -12925,7 +12925,7 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 	}
 
 	// Create ready pod for the task sandbox
-	taskSBName := discovery.TaskSandboxNameForRun(runName, "task-hung")
+	taskSBName := discovery.EvalSandboxNameForRun(runName, "task-hung")
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      taskSBName,
@@ -12952,11 +12952,11 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if len(updatedRun.Status.Tasks) == 0 {
+	if len(updatedRun.Status.Evals) == 0 {
 		t.Fatalf("Expected tasks in status")
 	}
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task phase Failed, got %s", task.Phase)
 	}
 	expectedMsg := "step git clone failed: sandbox did not report completion"
@@ -13302,12 +13302,12 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-1"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-1"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -13360,7 +13360,7 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 	// Create ready pod
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskSandboxNameForRun("test-run-hung-artifact", "task-1"),
+			Name:      discovery.EvalSandboxNameForRun("test-run-hung-artifact", "task-1"),
 			Namespace: "eval-runner-sandbox",
 		},
 		Status: corev1.PodStatus{
@@ -13394,11 +13394,11 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if len(updatedRun.Status.Tasks) != 1 {
-		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+	if len(updatedRun.Status.Evals) != 1 {
+		t.Fatalf("Expected 1 task status, got %d", len(updatedRun.Status.Evals))
 	}
-	t1 := updatedRun.Status.Tasks[0]
-	if t1.Phase != v1alpha1.TaskPhaseFailed {
+	t1 := updatedRun.Status.Evals[0]
+	if t1.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("Expected task phase Failed, got %s", t1.Phase)
 	}
 	if !strings.Contains(t1.Message, "failed to store artifact") {
@@ -13556,7 +13556,7 @@ func TestDecideRunningTask(t *testing.T) {
 
 	testCases := []struct {
 		name                string
-		task                v1alpha1.TaskStatus
+		task                v1alpha1.EvalStatus
 		observation         runningTaskObservation
 		wantAction          runningTaskAction
 		wantMessage         string
@@ -13566,46 +13566,46 @@ func TestDecideRunningTask(t *testing.T) {
 	}{
 		{
 			name:               "missing sandbox within grace period from task StartedAt",
-			task:               v1alpha1.TaskStatus{ID: "task-1", StartedAt: &startedWithinGrace},
+			task:               v1alpha1.EvalStatus{ID: "task-1", StartedAt: &startedWithinGrace},
 			wantAction:         runningTaskActionWait,
 			wantGraceRemaining: 20 * time.Second,
 		},
 		{
 			name:               "missing sandbox within grace period from secret timestamp",
-			task:               v1alpha1.TaskStatus{ID: "task-1"},
+			task:               v1alpha1.EvalStatus{ID: "task-1"},
 			observation:        runningTaskObservation{startedAt: startedWithinGrace.Time},
 			wantAction:         runningTaskActionWait,
 			wantGraceRemaining: 20 * time.Second,
 		},
 		{
 			name:        "missing sandbox past grace period rescued",
-			task:        v1alpha1.TaskStatus{ID: "task-1", StartedAt: &startedPastGrace},
+			task:        v1alpha1.EvalStatus{ID: "task-1", StartedAt: &startedPastGrace},
 			observation: runningTaskObservation{rescued: rescued},
 			wantAction:  runningTaskActionRescue,
 		},
 		{
 			name:                "missing sandbox past grace period retries",
-			task:                v1alpha1.TaskStatus{ID: "task-1", StartedAt: &startedPastGrace},
+			task:                v1alpha1.EvalStatus{ID: "task-1", StartedAt: &startedPastGrace},
 			wantAction:          runningTaskActionRestart,
 			wantRestartReason:   "task sandbox missing while in Running phase",
 			wantCountsAsFailure: true,
 		},
 		{
 			name:                "missing sandbox past grace period fails after max attempts",
-			task:                v1alpha1.TaskStatus{ID: "task-1", StartedAt: &startedPastGrace, FailureAttempts: 2},
+			task:                v1alpha1.EvalStatus{ID: "task-1", StartedAt: &startedPastGrace, FailureAttempts: 2},
 			wantAction:          runningTaskActionFail,
 			wantMessage:         "failed after 3 attempts: task sandbox missing while in Running phase",
 			wantCountsAsFailure: true,
 		},
 		{
 			name:        "dirty sandbox rescued",
-			task:        v1alpha1.TaskStatus{ID: "task-1"},
+			task:        v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{sandbox: cleanSandbox, sandboxDirty: true, rescued: rescued},
 			wantAction:  runningTaskActionRescue,
 		},
 		{
 			name:                "dirty sandbox restarts without counting toward failure bound",
-			task:                v1alpha1.TaskStatus{ID: "task-1", FailureAttempts: 2},
+			task:                v1alpha1.EvalStatus{ID: "task-1", FailureAttempts: 2},
 			observation:         runningTaskObservation{sandbox: cleanSandbox, sandboxDirty: true},
 			wantAction:          runningTaskActionRestart,
 			wantRestartReason:   "controller restart",
@@ -13613,19 +13613,19 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name:        "pod not yet created waits",
-			task:        v1alpha1.TaskStatus{ID: "task-1"},
+			task:        v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{sandbox: cleanSandbox},
 			wantAction:  runningTaskActionWait,
 		},
 		{
 			name:        "unusable pod waits",
-			task:        v1alpha1.TaskStatus{ID: "task-1"},
+			task:        v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{sandbox: cleanSandbox, pod: readyPod, podUsable: false},
 			wantAction:  runningTaskActionWait,
 		},
 		{
 			name: "unbound pod without node waits before service portal bind",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:              cleanSandbox,
 				pod:                  &corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: "pod-uid"}},
@@ -13636,7 +13636,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "scheduled unbound pod without pod IP waits before service portal bind",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox: cleanSandbox,
 				pod: &corev1.Pod{
@@ -13651,7 +13651,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "scheduled unbound pod with pod IP requests service portal bind",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:              cleanSandbox,
 				pod:                  runningPod,
@@ -13662,7 +13662,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "failed pod retries",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
 				pod:       &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}},
@@ -13674,7 +13674,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "failed pod fails after max attempts",
-			task: v1alpha1.TaskStatus{ID: "task-1", FailureAttempts: 2},
+			task: v1alpha1.EvalStatus{ID: "task-1", FailureAttempts: 2},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
 				pod:       &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodFailed}},
@@ -13686,7 +13686,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "succeeded pod retries",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
 				pod:       &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded}},
@@ -13698,7 +13698,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "init container failure stays terminal even on failed pod",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox: cleanSandbox,
 				pod: &corev1.Pod{
@@ -13722,7 +13722,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "finished sandbox retries",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   finishedSandbox,
 				pod:       runningPod,
@@ -13734,7 +13734,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "finished sandbox fails after max attempts",
-			task: v1alpha1.TaskStatus{ID: "task-1", FailureAttempts: 2},
+			task: v1alpha1.EvalStatus{ID: "task-1", FailureAttempts: 2},
 			observation: runningTaskObservation{
 				sandbox:   finishedSandbox,
 				pod:       runningPod,
@@ -13746,7 +13746,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "ready sandbox with pod IP executes",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   readySandbox,
 				pod:       runningPod,
@@ -13756,7 +13756,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "ready pod with pod IP executes",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   cleanSandbox,
 				pod:       readyPod,
@@ -13766,7 +13766,7 @@ func TestDecideRunningTask(t *testing.T) {
 		},
 		{
 			name: "ready sandbox without pod IP waits",
-			task: v1alpha1.TaskStatus{ID: "task-1"},
+			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox:   readySandbox,
 				pod:       &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodRunning}},
@@ -13808,7 +13808,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			Name: "run-task-current",
 			Annotations: map[string]string{
 				discovery.AnnotationControllerInstance: currentInstance,
-				discovery.AnnotationTaskAttempt:        "1",
+				discovery.AnnotationEvalAttempt:        "1",
 			},
 		},
 	}
@@ -13818,7 +13818,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			DeletionTimestamp: &now,
 			Annotations: map[string]string{
 				discovery.AnnotationControllerInstance: currentInstance,
-				discovery.AnnotationTaskAttempt:        "0",
+				discovery.AnnotationEvalAttempt:        "0",
 			},
 		},
 	}
@@ -13827,7 +13827,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			Name: "run-task-previous-instance",
 			Annotations: map[string]string{
 				discovery.AnnotationControllerInstance: previousInstance,
-				discovery.AnnotationTaskAttempt:        "0",
+				discovery.AnnotationEvalAttempt:        "0",
 			},
 		},
 	}
@@ -13836,7 +13836,7 @@ func TestDecidePendingTasks(t *testing.T) {
 			Name: "run-task-earlier-attempt",
 			Annotations: map[string]string{
 				discovery.AnnotationControllerInstance: currentInstance,
-				discovery.AnnotationTaskAttempt:        "0",
+				discovery.AnnotationEvalAttempt:        "0",
 			},
 		},
 	}
@@ -13848,27 +13848,27 @@ func TestDecidePendingTasks(t *testing.T) {
 
 	testCases := []struct {
 		name           string
-		tasks          []v1alpha1.TaskStatus
+		tasks          []v1alpha1.EvalStatus
 		observations   map[string]pendingTaskObservation
 		availableSlots int
 		want           []expectedDecision
 	}{
 		{
 			name: "zero available slots emits no decisions",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			tasks: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 			availableSlots: 0,
 			want:           nil,
 		},
 		{
 			name: "starts pending tasks in order up to available slots and skips non-pending tasks",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "task-running", Phase: v1alpha1.TaskPhaseRunning},
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-completed", Phase: v1alpha1.TaskPhaseCompleted},
-				{ID: "task-2", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-3", Phase: v1alpha1.TaskPhasePending},
+			tasks: []v1alpha1.EvalStatus{
+				{ID: "task-running", Phase: v1alpha1.EvalPhaseRunning},
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-completed", Phase: v1alpha1.EvalPhaseCompleted},
+				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-3", Phase: v1alpha1.EvalPhasePending},
 			},
 			observations: map[string]pendingTaskObservation{
 				"task-3": {sandbox: previousInstanceSandbox},
@@ -13881,12 +13881,12 @@ func TestDecidePendingTasks(t *testing.T) {
 		},
 		{
 			name: "deletes old sandboxes without consuming slots and starts subsequent pending task",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "task-terminating", Phase: v1alpha1.TaskPhasePending, Restarts: 0},
-				{ID: "task-previous-instance", Phase: v1alpha1.TaskPhasePending, Restarts: 0},
-				{ID: "task-old-attempt", Phase: v1alpha1.TaskPhasePending, Restarts: 1},
-				{ID: "task-ready", Phase: v1alpha1.TaskPhasePending, Restarts: 0},
-				{ID: "task-after-slots", Phase: v1alpha1.TaskPhasePending, Restarts: 0},
+			tasks: []v1alpha1.EvalStatus{
+				{ID: "task-terminating", Phase: v1alpha1.EvalPhasePending, Restarts: 0},
+				{ID: "task-previous-instance", Phase: v1alpha1.EvalPhasePending, Restarts: 0},
+				{ID: "task-old-attempt", Phase: v1alpha1.EvalPhasePending, Restarts: 1},
+				{ID: "task-ready", Phase: v1alpha1.EvalPhasePending, Restarts: 0},
+				{ID: "task-after-slots", Phase: v1alpha1.EvalPhasePending, Restarts: 0},
 			},
 			observations: map[string]pendingTaskObservation{
 				"task-terminating":       {sandbox: terminatingSandbox},
@@ -13904,9 +13904,9 @@ func TestDecidePendingTasks(t *testing.T) {
 		},
 		{
 			name: "waits for existing pod without consuming a slot",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "task-pod-terminating", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-ready", Phase: v1alpha1.TaskPhasePending},
+			tasks: []v1alpha1.EvalStatus{
+				{ID: "task-pod-terminating", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-ready", Phase: v1alpha1.EvalPhasePending},
 			},
 			observations: map[string]pendingTaskObservation{
 				"task-pod-terminating": {existingPod: true},
@@ -13919,9 +13919,9 @@ func TestDecidePendingTasks(t *testing.T) {
 		},
 		{
 			name: "reuses current-instance current-attempt sandbox and consumes a slot",
-			tasks: []v1alpha1.TaskStatus{
-				{ID: "task-reuse", Phase: v1alpha1.TaskPhasePending, Restarts: 1},
-				{ID: "task-next", Phase: v1alpha1.TaskPhasePending},
+			tasks: []v1alpha1.EvalStatus{
+				{ID: "task-reuse", Phase: v1alpha1.EvalPhasePending, Restarts: 1},
+				{ID: "task-next", Phase: v1alpha1.EvalPhasePending},
 			},
 			observations: map[string]pendingTaskObservation{
 				"task-reuse": {sandbox: currentSandbox},
@@ -13958,23 +13958,23 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 	meanScore := 0.8
 
 	status := &v1alpha1.RunStatus{
-		Tasks: []v1alpha1.TaskStatus{
+		Evals: []v1alpha1.EvalStatus{
 			{
 				ID:      "task-already-done",
 				Cohort:  v1alpha1.DefaultCohort,
-				Phase:   v1alpha1.TaskPhaseCompleted,
+				Phase:   v1alpha1.EvalPhaseCompleted,
 				Samples: 4,
 				CostUSD: &priorCost,
 			},
 			{
 				ID:          "task-complete",
-				Phase:       v1alpha1.TaskPhaseRunning,
+				Phase:       v1alpha1.EvalPhaseRunning,
 				SamplesDone: 2,
 			},
 			{
 				ID:             "task-failed",
 				Cohort:         "custom-cohort",
-				Phase:          v1alpha1.TaskPhaseRunning,
+				Phase:          v1alpha1.EvalPhaseRunning,
 				SamplesDone:    7,
 				SamplesPlanned: 10,
 				LastProgressAt: &earlierProgress,
@@ -13985,7 +13985,7 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 	results := map[string]taskExecutionResult{
 		"task-complete": {
 			taskID:          "task-complete",
-			phase:           v1alpha1.TaskPhaseCompleted,
+			phase:           v1alpha1.EvalPhaseCompleted,
 			samples:         5,
 			successes:       4,
 			meanScore:       &meanScore,
@@ -13999,13 +13999,13 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 		},
 		"task-failed": {
 			taskID:     "task-failed",
-			phase:      v1alpha1.TaskPhaseFailed,
+			phase:      v1alpha1.EvalPhaseFailed,
 			message:    "step inspect eval failed",
 			finishedAt: &finishedAt,
 		},
 	}
 
-	decisions := decideExecutionResults(status.Tasks, results)
+	decisions := decideExecutionResults(status.Evals, results)
 	if len(decisions) != 2 {
 		t.Fatalf("len(decisions) = %d, want 2", len(decisions))
 	}
@@ -14017,9 +14017,9 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 
 	applyExecutionResultDecisions(status, v1alpha1.RunSpec{Limit: &limit}, decisions, applyTime)
 
-	completedTask := status.Tasks[1]
-	if completedTask.Phase != v1alpha1.TaskPhaseCompleted || completedTask.Cohort != v1alpha1.DefaultCohort {
-		t.Errorf("completedTask phase/cohort = (%q, %q), want (%q, %q)", completedTask.Phase, completedTask.Cohort, v1alpha1.TaskPhaseCompleted, v1alpha1.DefaultCohort)
+	completedTask := status.Evals[1]
+	if completedTask.Phase != v1alpha1.EvalPhaseCompleted || completedTask.Cohort != v1alpha1.DefaultCohort {
+		t.Errorf("completedTask phase/cohort = (%q, %q), want (%q, %q)", completedTask.Phase, completedTask.Cohort, v1alpha1.EvalPhaseCompleted, v1alpha1.DefaultCohort)
 	}
 	if completedTask.SamplesDone != 5 || completedTask.LastProgressAt == nil || !completedTask.LastProgressAt.Equal(&applyTime) {
 		t.Errorf("completedTask progress = (%d, %v), want (5, %v)", completedTask.SamplesDone, completedTask.LastProgressAt, applyTime)
@@ -14031,9 +14031,9 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 		t.Errorf("completedTask metadata mismatch: %+v", completedTask)
 	}
 
-	failedTask := status.Tasks[2]
-	if failedTask.Phase != v1alpha1.TaskPhaseFailed || failedTask.Cohort != "custom-cohort" {
-		t.Errorf("failedTask phase/cohort = (%q, %q), want (%q, %q)", failedTask.Phase, failedTask.Cohort, v1alpha1.TaskPhaseFailed, "custom-cohort")
+	failedTask := status.Evals[2]
+	if failedTask.Phase != v1alpha1.EvalPhaseFailed || failedTask.Cohort != "custom-cohort" {
+		t.Errorf("failedTask phase/cohort = (%q, %q), want (%q, %q)", failedTask.Phase, failedTask.Cohort, v1alpha1.EvalPhaseFailed, "custom-cohort")
 	}
 	if failedTask.SamplesDone != 7 || failedTask.LastProgressAt == nil || !failedTask.LastProgressAt.Equal(&earlierProgress) {
 		t.Errorf("failedTask progress = (%d, %v), want preserved (7, %v)", failedTask.SamplesDone, failedTask.LastProgressAt, earlierProgress)
@@ -14045,7 +14045,7 @@ func TestDecideAndApplyExecutionResults(t *testing.T) {
 	if status.CostUSD == nil || *status.CostUSD != 0.75 {
 		t.Errorf("status.CostUSD = %v, want 0.75", status.CostUSD)
 	}
-	if status.Summary == nil || status.Summary.TasksCompleted != 2 || status.Summary.TasksFailed != 1 {
+	if status.Summary == nil || status.Summary.EvalsCompleted != 2 || status.Summary.EvalsFailed != 1 {
 		t.Errorf("status.Summary = %+v, want 2 completed and 1 failed", status.Summary)
 	}
 }
@@ -14055,9 +14055,9 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 	startedAt := metav1.NewTime(now.Add(-2 * time.Minute))
 
 	t.Run("cleared on restart, fail, and rescue decisions", func(t *testing.T) {
-		restarted := v1alpha1.TaskStatus{
+		restarted := v1alpha1.EvalStatus{
 			ID:         "task-restart",
-			Phase:      v1alpha1.TaskPhaseRunning,
+			Phase:      v1alpha1.EvalPhaseRunning,
 			StartedAt:  &startedAt,
 			GCPProject: "eval-proj-1",
 		}
@@ -14065,13 +14065,13 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 			action:        runningTaskActionRestart,
 			restartReason: "sandbox lost",
 		}, now)
-		if restarted.Phase != v1alpha1.TaskPhasePending || restarted.GCPProject != "" {
+		if restarted.Phase != v1alpha1.EvalPhasePending || restarted.GCPProject != "" {
 			t.Errorf("restarted task = (%q, %q), want (Pending, \"\")", restarted.Phase, restarted.GCPProject)
 		}
 
-		failed := v1alpha1.TaskStatus{
+		failed := v1alpha1.EvalStatus{
 			ID:         "task-fail",
-			Phase:      v1alpha1.TaskPhaseRunning,
+			Phase:      v1alpha1.EvalPhaseRunning,
 			StartedAt:  &startedAt,
 			GCPProject: "eval-proj-2",
 		}
@@ -14079,13 +14079,13 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 			action:  runningTaskActionFail,
 			message: "sandbox failed",
 		}, now)
-		if failed.Phase != v1alpha1.TaskPhaseFailed || failed.GCPProject != "" {
+		if failed.Phase != v1alpha1.EvalPhaseFailed || failed.GCPProject != "" {
 			t.Errorf("failed task = (%q, %q), want (Failed, \"\")", failed.Phase, failed.GCPProject)
 		}
 
-		rescued := v1alpha1.TaskStatus{
+		rescued := v1alpha1.EvalStatus{
 			ID:         "task-rescue",
-			Phase:      v1alpha1.TaskPhaseRunning,
+			Phase:      v1alpha1.EvalPhaseRunning,
 			StartedAt:  &startedAt,
 			GCPProject: "eval-proj-3",
 		}
@@ -14093,38 +14093,38 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 			action:  runningTaskActionRescue,
 			rescued: &rescuedTaskInfo{},
 		}, now)
-		if rescued.Phase != v1alpha1.TaskPhaseCompleted || rescued.GCPProject != "" {
+		if rescued.Phase != v1alpha1.EvalPhaseCompleted || rescued.GCPProject != "" {
 			t.Errorf("rescued task = (%q, %q), want (Completed, \"\")", rescued.Phase, rescued.GCPProject)
 		}
 	})
 
 	t.Run("cleared when pending task fails to start", func(t *testing.T) {
 		status := &v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-start-fail", Phase: v1alpha1.TaskPhasePending, GCPProject: "eval-proj-4"},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-start-fail", Phase: v1alpha1.EvalPhasePending, GCPProject: "eval-proj-4"},
 			},
 		}
 		applyPendingTaskStartOutcomes(status, map[string]pendingTaskStartOutcome{
 			"task-start-fail": {started: false, failureMessage: "failed to start"},
 		}, now)
-		if status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed || status.Tasks[0].GCPProject != "" {
-			t.Errorf("task = (%q, %q), want (Failed, \"\")", status.Tasks[0].Phase, status.Tasks[0].GCPProject)
+		if status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || status.Evals[0].GCPProject != "" {
+			t.Errorf("task = (%q, %q), want (Failed, \"\")", status.Evals[0].Phase, status.Evals[0].GCPProject)
 		}
 	})
 
 	t.Run("cleared when task finishes execution", func(t *testing.T) {
-		task := v1alpha1.TaskStatus{
+		task := v1alpha1.EvalStatus{
 			ID:         "task-finish",
-			Phase:      v1alpha1.TaskPhaseRunning,
+			Phase:      v1alpha1.EvalPhaseRunning,
 			StartedAt:  &startedAt,
 			GCPProject: "eval-proj-5",
 		}
 		applyTaskExecutionResult(&task, v1alpha1.RunSpec{}, taskExecutionResult{
 			taskID:     "task-finish",
-			phase:      v1alpha1.TaskPhaseCompleted,
+			phase:      v1alpha1.EvalPhaseCompleted,
 			finishedAt: &now,
 		}, now)
-		if task.Phase != v1alpha1.TaskPhaseCompleted || task.GCPProject != "" {
+		if task.Phase != v1alpha1.EvalPhaseCompleted || task.GCPProject != "" {
 			t.Errorf("finished task = (%q, %q), want (Completed, \"\")", task.Phase, task.GCPProject)
 		}
 	})
@@ -14134,17 +14134,17 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 			Now: func() time.Time { return now.Time },
 		}
 		status := &v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-cutoff-result", Phase: v1alpha1.TaskPhaseRunning, StartedAt: &startedAt, GCPProject: "eval-proj-6"},
-				{ID: "task-running", Phase: v1alpha1.TaskPhaseRunning, StartedAt: &startedAt, GCPProject: "eval-proj-7"},
-				{ID: "task-pending", Phase: v1alpha1.TaskPhasePending, GCPProject: "eval-proj-8"},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-cutoff-result", Phase: v1alpha1.EvalPhaseRunning, StartedAt: &startedAt, GCPProject: "eval-proj-6"},
+				{ID: "task-running", Phase: v1alpha1.EvalPhaseRunning, StartedAt: &startedAt, GCPProject: "eval-proj-7"},
+				{ID: "task-pending", Phase: v1alpha1.EvalPhasePending, GCPProject: "eval-proj-8"},
 			},
 		}
 		reconciler.markDeadlineCutOff(status, 1, map[string]taskExecutionResult{
 			"task-cutoff-result": {taskID: "task-cutoff-result", cutOff: true},
 		})
-		for _, task := range status.Tasks {
-			if task.Phase != v1alpha1.TaskPhaseFailed || task.GCPProject != "" {
+		for _, task := range status.Evals {
+			if task.Phase != v1alpha1.EvalPhaseFailed || task.GCPProject != "" {
 				t.Errorf("task %q = (%q, %q), want (Failed, \"\")", task.ID, task.Phase, task.GCPProject)
 			}
 		}
@@ -14159,10 +14159,10 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 		}
 		reconciler := &RunReconciler{}
 		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
-		if tasks[0].Phase != v1alpha1.TaskPhaseFailed || tasks[0].Message != "resources not supported yet" {
+		if tasks[0].Phase != v1alpha1.EvalPhaseFailed || tasks[0].Message != "resources not supported yet" {
 			t.Errorf("task %q = (%q, %q), want (Failed, \"resources not supported yet\")", tasks[0].ID, tasks[0].Phase, tasks[0].Message)
 		}
-		if tasks[1].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(tasks[1].Message, "service portal") {
+		if tasks[1].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(tasks[1].Message, "service portal") {
 			t.Errorf("task %q = (%q, %q), want (Failed, message mentioning service portal)", tasks[1].ID, tasks[1].Phase, tasks[1].Message)
 		}
 	})
@@ -14263,48 +14263,48 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			t.Fatalf("len(tasks) = %d, want %d", len(tasks), len(manifest.Evals))
 		}
 
-		if tasks[0].Phase != v1alpha1.TaskPhasePending {
+		if tasks[0].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-and-kind phase = %q (%q), want Pending", tasks[0].Phase, tasks[0].Message)
 		}
 		if tasks[0].Resources == nil || tasks[0].Resources.Limits.Cpu().Cmp(resource.MustParse("2")) != 0 || tasks[0].Resources.Limits.Memory().Cmp(resource.MustParse("4Gi")) != 0 {
 			t.Errorf("task-sandbox-and-kind resources = %+v, want 2 CPU / 4Gi memory", tasks[0].Resources)
 		}
 
-		if tasks[1].Phase != v1alpha1.TaskPhasePending {
+		if tasks[1].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-kind-then-sandbox phase = %q (%q), want Pending", tasks[1].Phase, tasks[1].Message)
 		}
 		if tasks[1].Resources == nil || tasks[1].Resources.Limits.Cpu().Cmp(resource.MustParse(v1alpha1.DefaultEvalCPULimit)) != 0 {
 			t.Errorf("task-kind-then-sandbox resources = %+v, want default sandbox limits", tasks[1].Resources)
 		}
 
-		if tasks[2].Phase != v1alpha1.TaskPhaseFailed || tasks[2].Message != "resources not supported yet" {
+		if tasks[2].Phase != v1alpha1.EvalPhaseFailed || tasks[2].Message != "resources not supported yet" {
 			t.Errorf("task-kind-only = (%q, %q), want (Failed, \"resources not supported yet\")", tasks[2].Phase, tasks[2].Message)
 		}
 
-		if tasks[3].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(tasks[3].Message, "service portal") {
+		if tasks[3].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(tasks[3].Message, "service portal") {
 			t.Errorf("task-sandbox-kind-gcp = (%q, %q), want (Failed, message mentioning service portal)", tasks[3].Phase, tasks[3].Message)
 		}
 
-		if tasks[4].Phase != v1alpha1.TaskPhaseFailed || tasks[4].Message != "resources not supported yet" {
+		if tasks[4].Phase != v1alpha1.EvalPhaseFailed || tasks[4].Message != "resources not supported yet" {
 			t.Errorf("task-sandbox-kind-docker = (%q, %q), want (Failed, \"resources not supported yet\")", tasks[4].Phase, tasks[4].Message)
 		}
 
-		if tasks[5].Phase != v1alpha1.TaskPhasePending {
+		if tasks[5].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-kind-custom-limits phase = %q (%q), want Pending", tasks[5].Phase, tasks[5].Message)
 		}
 		if tasks[5].Resources == nil || tasks[5].Resources.Limits.Cpu().Cmp(resource.MustParse("2")) != 0 || tasks[5].Resources.Limits.Memory().Cmp(resource.MustParse("4Gi")) != 0 {
 			t.Errorf("task-sandbox-kind-custom-limits task resources = %+v, want 2 CPU / 4Gi memory", tasks[5].Resources)
 		}
 
-		if tasks[6].Phase != v1alpha1.TaskPhasePending {
+		if tasks[6].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-kind-partial-limits phase = %q (%q), want Pending", tasks[6].Phase, tasks[6].Message)
 		}
 
-		if tasks[7].Phase != v1alpha1.TaskPhaseFailed || !strings.Contains(tasks[7].Message, "exceeds maximum allowed") {
+		if tasks[7].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(tasks[7].Message, "exceeds maximum allowed") {
 			t.Errorf("task-sandbox-kind-invalid-limits = (%q, %q), want Failed with exceeds maximum allowed error", tasks[7].Phase, tasks[7].Message)
 		}
 
-		if tasks[8].Phase != v1alpha1.TaskPhasePending {
+		if tasks[8].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-only phase = %q (%q), want Pending", tasks[8].Phase, tasks[8].Message)
 		}
 	})
@@ -14318,27 +14318,27 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 			},
 		}
 		tasks := configuredReconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
-			Tasks: []string{"task-sandbox-kind-gcp"},
+			Evals: []string{"task-sandbox-kind-gcp"},
 		}, manifest)
 		if len(tasks) != 1 {
 			t.Fatalf("len(tasks) = %d, want 1", len(tasks))
 		}
-		if tasks[0].Phase != v1alpha1.TaskPhasePending {
+		if tasks[0].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-kind-gcp phase = %q (%q), want Pending", tasks[0].Phase, tasks[0].Message)
 		}
 	})
 
 	t.Run("initializeTasks allow-list accepts sandbox + kind-cluster", func(t *testing.T) {
 		tasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
-			Tasks: []string{"task-sandbox-and-kind", "task-kind-only"},
+			Evals: []string{"task-sandbox-and-kind", "task-kind-only"},
 		}, manifest)
 		if len(tasks) != 2 {
 			t.Fatalf("len(tasks) = %d, want 2", len(tasks))
 		}
-		if tasks[0].Phase != v1alpha1.TaskPhasePending {
+		if tasks[0].Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task-sandbox-and-kind phase = %q (%q), want Pending", tasks[0].Phase, tasks[0].Message)
 		}
-		if tasks[1].Phase != v1alpha1.TaskPhaseFailed || tasks[1].Message != "resources not supported yet" {
+		if tasks[1].Phase != v1alpha1.EvalPhaseFailed || tasks[1].Message != "resources not supported yet" {
 			t.Errorf("task-kind-only = (%q, %q), want (Failed, \"resources not supported yet\")", tasks[1].Phase, tasks[1].Message)
 		}
 	})
@@ -14362,7 +14362,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		kindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Evals[0].ID},
+			v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
 			&manifest.Evals[0],
 			"task-run-kind-sandbox",
 			"token-123",
@@ -14402,7 +14402,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		customKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Evals[5].ID},
+			v1alpha1.EvalStatus{ID: manifest.Evals[5].ID},
 			&manifest.Evals[5],
 			"task-run-kind-custom-sandbox",
 			"token-custom",
@@ -14432,7 +14432,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		partialKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Evals[6].ID},
+			v1alpha1.EvalStatus{ID: manifest.Evals[6].ID},
 			&manifest.Evals[6],
 			"task-run-kind-partial-sandbox",
 			"token-partial",
@@ -14444,7 +14444,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		regularSandbox := reconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Evals[8].ID},
+			v1alpha1.EvalStatus{ID: manifest.Evals[8].ID},
 			&manifest.Evals[8],
 			"task-run-regular-sandbox",
 			"token-456",
@@ -14477,7 +14477,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		kindSandbox := registryReconciler.buildPendingTaskSandbox(
 			run,
-			v1alpha1.TaskStatus{ID: manifest.Evals[0].ID},
+			v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
 			&manifest.Evals[0],
 			"task-run-kind-registry-sandbox",
 			"token-registry",
@@ -14646,7 +14646,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 	scheme := setupScheme(t)
 	validInspectLog := []byte(`{"status":"success","results":{"scores":[{"name":"accuracy","metrics":{"accuracy":{"name":"accuracy","value":1.0}}}]},"samples":[{"id":1,"scores":{"accuracy":{"value":"C"}}}]}`)
 
-	runTaskExecution := func(t *testing.T, runName string, fakeClient *sandboxclient.FakeClient) v1alpha1.TaskStatus {
+	runTaskExecution := func(t *testing.T, runName string, fakeClient *sandboxclient.FakeClient) v1alpha1.EvalStatus {
 		t.Helper()
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -14663,10 +14663,10 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:    "task-shallow",
-						Phase: v1alpha1.TaskPhasePending,
+						Phase: v1alpha1.EvalPhasePending,
 					},
 				},
 			},
@@ -14698,7 +14698,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			t.Fatalf("turn 1 error: %v", err)
 		}
 
-		taskSandboxName := discovery.TaskSandboxNameForRun(runName, "task-shallow")
+		taskSandboxName := discovery.EvalSandboxNameForRun(runName, "task-shallow")
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      taskSandboxName,
@@ -14731,10 +14731,10 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("failed to get updated run: %v", err)
 		}
-		if len(updatedRun.Status.Tasks) != 1 {
-			t.Fatalf("expected 1 task status, got %d", len(updatedRun.Status.Tasks))
+		if len(updatedRun.Status.Evals) != 1 {
+			t.Fatalf("expected 1 task status, got %d", len(updatedRun.Status.Evals))
 		}
-		return updatedRun.Status.Tasks[0]
+		return updatedRun.Status.Evals[0]
 	}
 
 	t.Run("ShallowFetchSuccessSkipsFullClone", func(t *testing.T) {
@@ -14745,7 +14745,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			},
 		}
 		task := runTaskExecution(t, "test-task-shallow-success", fakeClient)
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("expected task Completed, got %s (message: %s)", task.Phase, task.Message)
 		}
 
@@ -14782,7 +14782,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			},
 		}
 		task := runTaskExecution(t, "test-task-shallow-fallback", fakeClient)
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("expected task Completed, got %s (message: %s)", task.Phase, task.Message)
 		}
 
@@ -14831,7 +14831,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 		if cloneCalled {
 			t.Errorf("expected shallow fetch timeout to fail immediately without falling back to full git clone")
 		}
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Fatalf("expected task Failed, got %s", task.Phase)
 		}
 		expectedMessage := "step git clone failed: sandbox did not report completion"
@@ -14872,14 +14872,14 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{taskID},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{taskID},
 			},
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:             taskID,
-					Phase:          v1alpha1.TaskPhaseRunning,
+					Phase:          v1alpha1.EvalPhaseRunning,
 					SamplesPlanned: 2,
 				},
 			},
@@ -14892,7 +14892,7 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 		},
 	}
 
-	sandboxName := discovery.TaskSandboxNameForRun(runName, taskID)
+	sandboxName := discovery.EvalSandboxNameForRun(runName, taskID)
 	dirtySandbox := &sandboxv1beta1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      sandboxName,
@@ -14904,9 +14904,9 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 				discovery.LabelRole:         discovery.RoleSample,
 			},
 			Annotations: map[string]string{
-				discovery.AnnotationTaskID:             taskID,
+				discovery.AnnotationEvalID:             taskID,
 				discovery.AnnotationControllerInstance: previousInstanceID,
-				discovery.AnnotationTaskAttempt:        "0",
+				discovery.AnnotationEvalAttempt:        "0",
 			},
 		},
 		Status: sandboxv1beta1.SandboxStatus{
@@ -14984,8 +14984,8 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 	if err := fakeKubeClient.Get(t.Context(), request.NamespacedName, &runAfterFirst); err != nil {
 		t.Fatalf("failed to get Run after first reconcile: %v", err)
 	}
-	taskAfterFirst := runAfterFirst.Status.Tasks[0]
-	if taskAfterFirst.Phase != v1alpha1.TaskPhasePending {
+	taskAfterFirst := runAfterFirst.Status.Evals[0]
+	if taskAfterFirst.Phase != v1alpha1.EvalPhasePending {
 		t.Fatalf("expected task Pending after dirty sandbox deletion, got %s", taskAfterFirst.Phase)
 	}
 	if taskAfterFirst.Restarts != 1 {
@@ -15010,7 +15010,7 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 	if gotInstance := freshSandbox.Annotations[discovery.AnnotationControllerInstance]; gotInstance != currentInstanceID {
 		t.Errorf("fresh sandbox instance annotation = %q, want %q", gotInstance, currentInstanceID)
 	}
-	if gotAttempt := freshSandbox.Annotations[discovery.AnnotationTaskAttempt]; gotAttempt != "1" {
+	if gotAttempt := freshSandbox.Annotations[discovery.AnnotationEvalAttempt]; gotAttempt != "1" {
 		t.Errorf("fresh sandbox attempt annotation = %q, want %q", gotAttempt, "1")
 	}
 
@@ -15048,8 +15048,8 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 			t.Fatalf("failed to get Run: %v", err)
 		}
 		if currentRun.Status.Phase == v1alpha1.RunPhaseCompleted {
-			completedTask := currentRun.Status.Tasks[0]
-			if completedTask.Phase != v1alpha1.TaskPhaseCompleted {
+			completedTask := currentRun.Status.Evals[0]
+			if completedTask.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("expected task Completed, got %s", completedTask.Phase)
 			}
 			if completedTask.Restarts != 1 {
@@ -15070,7 +15070,7 @@ func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T)
 
 	var finalRun v1alpha1.Run
 	_ = fakeKubeClient.Get(t.Context(), request.NamespacedName, &finalRun)
-	t.Fatalf("expected Run to reach Completed in fresh sandbox, got phase=%s task=%+v", finalRun.Status.Phase, finalRun.Status.Tasks)
+	t.Fatalf("expected Run to reach Completed in fresh sandbox, got phase=%s task=%+v", finalRun.Status.Phase, finalRun.Status.Evals)
 }
 
 func TestFetchOrCloneRepository(t *testing.T) {
@@ -15295,8 +15295,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "abc1234"},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "docs/readme", Phase: v1alpha1.TaskPhaseRunning},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "docs/readme", Phase: v1alpha1.EvalPhaseRunning},
 				},
 			},
 		}
@@ -15306,8 +15306,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 			"docs/readme": {action: executionResultActionApply, result: result},
 		}, metav1.NewTime(now))
 
-		task := run.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := run.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
 		}
 		if task.ErrorSamples != 1 {
@@ -15318,7 +15318,7 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 			t.Errorf("task.ErrorSummary = %q, want %q", task.ErrorSummary, wantSummary)
 		}
 
-		summary, err := artifacts.ReadTaskSummary(t.Context(), sink, task.LogPath)
+		summary, err := artifacts.ReadEvalSummary(t.Context(), sink, task.LogPath)
 		if err != nil {
 			t.Fatalf("ReadTaskSummary failed: %v", err)
 		}
@@ -15363,8 +15363,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "abc1234"},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "docs/readme", Phase: v1alpha1.TaskPhaseRunning},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "docs/readme", Phase: v1alpha1.EvalPhaseRunning},
 				},
 			},
 		}
@@ -15374,8 +15374,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 			"docs/readme": {action: executionResultActionApply, result: result},
 		}, metav1.NewTime(now))
 
-		task := run.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := run.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Fatalf("task.Phase = %q, want Failed", task.Phase)
 		}
 		if task.ErrorSamples != 1 {
@@ -15418,8 +15418,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "def5678"},
 			},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "sandbox/task", Phase: v1alpha1.TaskPhaseRunning},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "sandbox/task", Phase: v1alpha1.EvalPhaseRunning},
 				},
 			},
 		}
@@ -15429,8 +15429,8 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 			"sandbox/task": {action: executionResultActionApply, result: result},
 		}, metav1.NewTime(now))
 
-		task := run.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := run.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
 		}
 		if task.ErrorSamples != 2 {
@@ -15523,9 +15523,9 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active-in-ns", Namespace: testCase.expectedNamespace},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{
+					Evals: []v1alpha1.EvalStatus{{
 						ID:         "task-1",
-						Phase:      v1alpha1.TaskPhaseRunning,
+						Phase:      v1alpha1.EvalPhaseRunning,
 						GCPProject: "pool-proj-1",
 						GKECluster: clusterOne.ResourceName,
 					}},
@@ -15555,7 +15555,7 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  activeInNamespace.Name,
-					TaskID:   "task-1",
+					EvalID:   "task-1",
 					LeasedAt: &leasedAt,
 				},
 			}
@@ -15588,7 +15588,7 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  activeInNamespace.Name,
-					TaskID:   "task-1",
+					EvalID:   "task-1",
 					LeasedAt: &leasedAt,
 				},
 			}

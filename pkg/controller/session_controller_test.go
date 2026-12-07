@@ -111,7 +111,7 @@ func TestSessionReconciler_MultiTurnSuccess(t *testing.T) {
 		},
 		Spec: v1alpha1.SessionSpec{
 			RunName:      "run-1",
-			TaskID:       "terminal-bench/hello",
+			EvalID:       "terminal-bench/hello",
 			Model:        "google/gemini-2.5-flash",
 			SystemPrompt: "Be concise.",
 			Instruction:  "Create hello.txt",
@@ -415,7 +415,7 @@ func TestSessionReconciler_ResumeAfterRestart(t *testing.T) {
 		Status: v1alpha1.SessionMessageStatus{
 			Phase:     v1alpha1.SessionMessagePhaseCompleted,
 			ToolCalls: []v1alpha1.SessionToolCall{{ID: "c1", Command: "ls -la"}},
-			Tokens:    &v1alpha1.TaskTokens{Input: 50, Output: 10, Total: 60},
+			Tokens:    &v1alpha1.EvalTokens{Input: 50, Output: 10, Total: 60},
 		},
 	}
 
@@ -716,7 +716,7 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	sessionName := updatedRun.Status.Tasks[0].SessionName
+	sessionName := updatedRun.Status.Evals[0].SessionName
 	if sessionName == "" {
 		t.Fatalf("expected SessionName to be recorded on task status")
 	}
@@ -748,8 +748,8 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("get run after restart: %v", err)
 	}
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updatedRun.Status.Tasks[0].Restarts != 0 {
-		t.Fatalf("expected task to stay Running with 0 restarts across controller restart, got phase=%s restarts=%d", updatedRun.Status.Tasks[0].Phase, updatedRun.Status.Tasks[0].Restarts)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].Restarts != 0 {
+		t.Fatalf("expected task to stay Running with 0 restarts across controller restart, got phase=%s restarts=%d", updatedRun.Status.Evals[0].Phase, updatedRun.Status.Evals[0].Restarts)
 	}
 
 	// Advance clock past Run execution deadline: RunReconciler must cancel the active Session.
@@ -838,7 +838,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		sessionName := updatedRun.Status.Tasks[0].SessionName
+		sessionName := updatedRun.Status.Evals[0].SessionName
 		if sessionName == "" {
 			t.Fatal("expected SessionName to be recorded")
 		}
@@ -855,11 +855,11 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 			t.Errorf("expected verify.sh not to run after SessionOutcomeModelError")
 		}
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-			t.Errorf("expected task Failed, got %s", updatedRun.Status.Tasks[0].Phase)
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+			t.Errorf("expected task Failed, got %s", updatedRun.Status.Evals[0].Phase)
 		}
-		if !strings.Contains(updatedRun.Status.Tasks[0].Message, "agent model error: quota exceeded") {
-			t.Errorf("expected model error message, got %q", updatedRun.Status.Tasks[0].Message)
+		if !strings.Contains(updatedRun.Status.Evals[0].Message, "agent model error: quota exceeded") {
+			t.Errorf("expected model error message, got %q", updatedRun.Status.Evals[0].Message)
 		}
 	})
 
@@ -937,7 +937,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		sessionName := updatedRun.Status.Tasks[0].SessionName
+		sessionName := updatedRun.Status.Evals[0].SessionName
 
 		// Lower maxSteps on the created Session to trigger SessionOutcomeMaxSteps in 1 turn.
 		var session v1alpha1.Session
@@ -959,11 +959,11 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 			t.Errorf("expected verify.sh to run after SessionOutcomeMaxSteps")
 		}
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-			t.Errorf("expected task Completed, got %s (msg=%q)", updatedRun.Status.Tasks[0].Phase, updatedRun.Status.Tasks[0].Message)
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+			t.Errorf("expected task Completed, got %s (msg=%q)", updatedRun.Status.Evals[0].Phase, updatedRun.Status.Evals[0].Message)
 		}
-		if !strings.Contains(updatedRun.Status.Tasks[0].Message, "agent loop stopped: step bound reached") {
-			t.Errorf("expected loop-ending message, got %q", updatedRun.Status.Tasks[0].Message)
+		if !strings.Contains(updatedRun.Status.Evals[0].Message, "agent loop stopped: step bound reached") {
+			t.Errorf("expected loop-ending message, got %q", updatedRun.Status.Evals[0].Message)
 		}
 	})
 }

@@ -1044,7 +1044,7 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 			DefaultModel:             resolved.Model.DefaultModel,
 			DefaultCohort:            resolved.DefaultCohort,
 			DefaultBatchSize:         resolved.DefaultBatchSize,
-			DefaultMaxSamplesPerTask: resolved.DefaultMaxSamplesPerTask,
+			DefaultMaxSamplesPerEval: resolved.DefaultMaxSamplesPerTask,
 			DefaultBudgetUSD:         resolved.DefaultBudgetUSD,
 			TrackedRepos:             resolved.Repositories,
 			IsMultiRepo:              consumer.IsMultiRepo(repoNames),
