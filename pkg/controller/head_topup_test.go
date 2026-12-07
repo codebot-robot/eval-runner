@@ -16,13 +16,17 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/forge/syncer"
@@ -752,4 +756,193 @@ func TestHeadTopUp_StartAndRearm(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 		t.Errorf("Start did not exit within 500ms after context cancellation")
 	}
+}
+
+func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	manifestData, err := json.Marshal(v1alpha1.Manifest{
+		TaskSets: []v1alpha1.ManifestTaskSet{
+			{
+				Name: "set-a",
+				Tasks: []v1alpha1.ManifestTask{
+					{ID: "a-failing", Spec: "a.py@failing"},
+					{ID: "a-green", Spec: "a.py@green"},
+				},
+			},
+			{
+				Name: "set-b",
+				Tasks: []v1alpha1.ManifestTask{
+					{ID: "b-low-signal", Spec: "b.py@low"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("failed to marshal manifest: %v", err)
+	}
+
+	sink := artifacts.NewInMemorySink()
+	manifestPath, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{Commit: "1111111"}, manifestData)
+	if err != nil {
+		t.Fatalf("failed to store manifest: %v", err)
+	}
+
+	timedStatus := func(id, taskSet string, samples, successes int, duration time.Duration) v1alpha1.TaskStatus {
+		started := metav1.NewTime(now)
+		finished := metav1.NewTime(now.Add(duration))
+		return v1alpha1.TaskStatus{
+			ID:         id,
+			TaskSet:    taskSet,
+			Phase:      v1alpha1.TaskPhaseCompleted,
+			StartedAt:  &started,
+			FinishedAt: &finished,
+			Samples:    samples,
+			Successes:  successes,
+		}
+	}
+
+	makeSeedWithHistory := func() *v1alpha1.Run {
+		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
+			v1alpha1.RunPhaseCompleted,
+			[]v1alpha1.TaskStatus{
+				timedStatus("a-failing", "set-a", 16, 0, 10*time.Second),
+				timedStatus("a-green", "set-a", 16, 16, 10*time.Second),
+				timedStatus("b-low-signal", "set-b", 16, 15, 10*time.Second),
+			},
+			&v1alpha1.SampleRange{Start: 1, End: 16})
+		run.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
+		run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
+			{
+				Name: "set-a",
+				Timing: &v1alpha1.TaskSetTimingSummary{
+					Setup:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
+					Reset:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
+					Teardown: &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
+				},
+			},
+			{
+				Name: "set-b",
+				Timing: &v1alpha1.TaskSetTimingSummary{
+					Setup:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
+					Reset:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
+					Teardown: &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
+				},
+			},
+		}
+		return run
+	}
+
+	t.Run("unconfigured subset budget keeps full-suite behavior", func(t *testing.T) {
+		scheme := setupScheme(t)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory()).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fakeClient,
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(created) != 1 {
+			t.Fatalf("expected 1 run, got %d", len(created))
+		}
+		if len(created[0].Spec.Tasks) != 0 {
+			t.Errorf("expected nil/empty Spec.Tasks for full-suite run, got %v", created[0].Spec.Tasks)
+		}
+	})
+
+	t.Run("configured budget populates Spec.Tasks favoring failing tasks and TaskSet amortization", func(t *testing.T) {
+		scheme := setupScheme(t)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory()).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTopUpTimeBudget = 280 * time.Second
+		cfg.HeadTopUpMaxTasks = 2
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fakeClient,
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(created) != 1 {
+			t.Fatalf("expected 1 run, got %d", len(created))
+		}
+		want := []string{"a-failing", "a-green"}
+		if !slices.Equal(created[0].Spec.Tasks, want) {
+			t.Errorf("created Run Spec.Tasks = %v, want %v", created[0].Spec.Tasks, want)
+		}
+	})
+
+	t.Run("retry run after zero-sample failure falls back to older run manifest and selects subset", func(t *testing.T) {
+		scheme := setupScheme(t)
+		failedRetry := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
+			v1alpha1.RunPhaseFailed, nil, &v1alpha1.SampleRange{Start: 17, End: 24})
+		failedRetry.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: "mem://missing/manifest.json"}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory(), failedRetry).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTopUpMaxTasks = 1
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fakeClient,
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(created) != 1 {
+			t.Fatalf("expected 1 retry run, got %d", len(created))
+		}
+		if created[0].Spec.SampleRange == nil || created[0].Spec.SampleRange.Start != 17 {
+			t.Errorf("expected retried window starting at 17, got %v", created[0].Spec.SampleRange)
+		}
+		if !slices.Equal(created[0].Spec.Tasks, []string{"a-failing"}) {
+			t.Errorf("retry Run Spec.Tasks = %v, want [a-failing]", created[0].Spec.Tasks)
+		}
+	})
+
+	t.Run("no non-replay history falls back to full suite", func(t *testing.T) {
+		scheme := setupScheme(t)
+		replaySeed := makeSeedWithHistory()
+		replaySeed.Annotations[discovery.AnnotationModelCacheMode] = "replay"
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(replaySeed).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTopUpMaxTasks = 1
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:       fakeClient,
+			Namespace:    "eval-runner",
+			Logger:       logr.Discard(),
+			Config:       cfg,
+			ArtifactSink: sink,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(created) != 1 {
+			t.Fatalf("expected 1 run, got %d", len(created))
+		}
+		if len(created[0].Spec.Tasks) != 0 {
+			t.Errorf("expected full-suite fallback (empty Spec.Tasks) when no non-replay history exists, got %v", created[0].Spec.Tasks)
+		}
+	})
 }
