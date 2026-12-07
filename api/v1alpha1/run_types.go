@@ -200,6 +200,46 @@ type TaskSetSandboxStatus struct {
 	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
 }
 
+// TaskSetStepTiming summarizes cumulative durations and outcome counts for a
+// warm sandbox lifecycle step (boot+setup, reset, or teardown) over a Run.
+type TaskSetStepTiming struct {
+	// CompletedCount is the number of succeeded executions of this lifecycle step.
+	// +optional
+	CompletedCount int32 `json:"completedCount,omitempty"`
+
+	// FailedCount is the number of failed executions of this lifecycle step.
+	// +optional
+	FailedCount int32 `json:"failedCount,omitempty"`
+
+	// TotalDurationMilliseconds is the cumulative wall-clock duration in milliseconds across all recorded executions of this step.
+	// +optional
+	TotalDurationMilliseconds int64 `json:"totalDurationMilliseconds,omitempty"`
+
+	// MinDurationMilliseconds is the minimum observed wall-clock duration in milliseconds across recorded executions of this step.
+	// +optional
+	MinDurationMilliseconds int64 `json:"minDurationMilliseconds,omitempty"`
+
+	// MaxDurationMilliseconds is the maximum observed wall-clock duration in milliseconds across recorded executions of this step.
+	// +optional
+	MaxDurationMilliseconds int64 `json:"maxDurationMilliseconds,omitempty"`
+}
+
+// TaskSetTimingSummary persists compact warm sandbox lifecycle timing telemetry
+// for a TaskSet pool over the lifetime of a Run.
+type TaskSetTimingSummary struct {
+	// Setup summarizes warm sandbox boot + setupCommand durations and counts (including failures).
+	// +optional
+	Setup *TaskSetStepTiming `json:"setup,omitempty"`
+
+	// Reset summarizes per-task resetCommand durations and counts (including failures).
+	// +optional
+	Reset *TaskSetStepTiming `json:"reset,omitempty"`
+
+	// Teardown summarizes warm sandbox teardown durations and counts.
+	// +optional
+	Teardown *TaskSetStepTiming `json:"teardown,omitempty"`
+}
+
 // TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest taskSet.
 type TaskSetPoolStatus struct {
 	// Name is the taskSet name from Manifest.TaskSets.
@@ -217,6 +257,11 @@ type TaskSetPoolStatus struct {
 	// LastSetupFailureMessage is the error message from the most recent setup failure.
 	// +optional
 	LastSetupFailureMessage string `json:"lastSetupFailureMessage,omitempty"`
+
+	// Timing summarizes warm sandbox boot+setup, reset, and teardown durations and counts over the lifetime of this Run.
+	// Retained after all warm sandboxes are torn down.
+	// +optional
+	Timing *TaskSetTimingSummary `json:"timing,omitempty"`
 
 	// Sandboxes lists the currently tracked warm sandboxes in this pool.
 	// +optional
@@ -360,6 +405,11 @@ type TaskStatus struct {
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
+
+	// TaskSet is the optional name of the ManifestTaskSet this task belongs to.
+	// Omitted for standalone tasks.
+	// +optional
+	TaskSet string `json:"taskSet,omitempty"`
 
 	// TimeoutSeconds records the effective execution timeout applied to the task command in seconds.
 	// +optional
