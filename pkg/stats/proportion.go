@@ -16,6 +16,7 @@ package stats
 
 import (
 	"math"
+	"slices"
 )
 
 // DefaultConfidence is the standard two-sided confidence level (95%).
@@ -110,6 +111,29 @@ func PooledWilsonFromTotals(totalSuccesses, totalSamples int, confidence float64
 	est := Proportion(totalSuccesses, totalSamples, confidence)
 	est.Method = "pooled-wilson"
 	return est
+}
+
+// SmoothedProportion returns a Beta(1, 1) Laplace-smoothed rate with a Wilson CI.
+func SmoothedProportion(events, total int, confidence float64) Estimate {
+	estimate := Proportion(events, total, confidence)
+	clampedTotal := max(total, 0)
+	estimate.Point = float64(min(max(events, 0), clampedTotal)+1) / float64(clampedTotal+2)
+	estimate.Method = "laplace-wilson"
+	return estimate
+}
+
+// Median returns the sample median of values without mutating the input slice.
+func Median(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+	sorted := slices.Clone(values)
+	slices.Sort(sorted)
+	middle := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[middle-1] + sorted[middle]) / 2.0
 }
 
 // Mean computes the sample mean and Student's t-distribution confidence interval

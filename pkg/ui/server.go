@@ -328,10 +328,57 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/badge.svg", s.handleRepoBadgeSVG)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/sparkline.svg", s.handleRepoSparklineSVG)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/badge.json", s.handleRepoBadgeJSON)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/estimates.json", s.handleRepoEstimatesJSON)
 }
 
 func (s *Server) handleRepoScoped(w http.ResponseWriter, r *http.Request) {
 	s.repoMux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleRepoEstimatesJSON(w http.ResponseWriter, r *http.Request) {
+	ref, ok := s.parseRouteRepo(r)
+	if !ok {
+		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
+		return
+	}
+	namespace, err := s.namespaceFor(r)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
+		return
+	}
+	var runList v1alpha1.RunList
+	if reader := s.readerFor(namespace); reader == nil {
+		httpError(w, http.StatusInternalServerError, "kubernetes reader unavailable", fmt.Sprintf("no kubernetes reader for namespace %q", namespace), nil)
+		return
+	} else if err := reader.List(r.Context(), &runList, client.InNamespace(namespace)); apierrors.IsForbidden(err) {
+		httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", namespace), err)
+		return
+	} else if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
+		return
+	}
+	runs := make([]*v1alpha1.Run, len(runList.Items))
+	for i := range runList.Items {
+		runs[i] = &runList.Items[i]
+	}
+	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	if branch == "" {
+		branch = "main"
+	}
+	body, err := json.Marshal(pooling.EstimateHistory(runs, pooling.HistoryEstimateOptions{
+		Repository: ref,
+		Branch:     branch,
+		Model:      strings.TrimSpace(r.URL.Query().Get("model")),
+	}))
+	if err != nil {
+		httpError(w, http.StatusInternalServerError, "failed to marshal estimates", "marshal estimates failed", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	if _, err := w.Write(body); err != nil {
+		log.Printf("failed to write estimates json: %v", err)
+	}
 }
 
 func (s *Server) redirectURLWithQuery(basePath string, r *http.Request, objNamespace string) string {
