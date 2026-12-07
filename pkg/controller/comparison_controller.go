@@ -1175,7 +1175,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		log.FromContext(ctx).V(1).Info("unable to load manifest for check run annotations", "error", err)
 		return nil
 	}
-	if manifest == nil || len(manifest.Tasks) == 0 {
+	if manifest == nil || len(manifest.Evals) == 0 {
 		return nil
 	}
 
@@ -1207,7 +1207,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 	// Filter tasks: must declare paths that resolve to concrete changed files,
 	// and candidate task must have recorded failures.
 	taskLogs := make(map[string][]byte)
-	for _, mt := range manifest.Tasks {
+	for _, mt := range manifest.Evals {
 		if len(mt.Paths) == 0 {
 			continue
 		}
@@ -1232,7 +1232,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		return nil
 	}
 
-	return github.BuildCheckRunAnnotations(manifest.Tasks, changedFiles, taskLogs)
+	return github.BuildCheckRunAnnotations(manifest.Evals, changedFiles, taskLogs)
 }
 
 func computeAnnotationsHash(anns []forge.CheckRunAnnotation) string {
@@ -1841,7 +1841,7 @@ func (r *ComparisonReconciler) applyAffinityToBatchTasks(tasks []string, taskAff
 func (r *ComparisonReconciler) fallbackAffinity(manifest *v1alpha1.Manifest, comp *v1alpha1.Comparison, reason string) resolvedAffinity {
 	taskAff := make(map[string]string)
 	if manifest != nil {
-		for _, t := range manifest.Tasks {
+		for _, t := range manifest.Evals {
 			taskAff[t.ID] = v1alpha1.ComparisonTaskAffinityAlways
 		}
 	} else if comp != nil && len(comp.Status.Tasks) > 0 {
@@ -1925,7 +1925,7 @@ func (r *ComparisonReconciler) resolveAffinity(
 
 	hasDeclaredPaths := false
 	if manifest != nil {
-		for _, t := range manifest.Tasks {
+		for _, t := range manifest.Evals {
 			if len(t.Paths) > 0 {
 				hasDeclaredPaths = true
 				break
@@ -1980,7 +1980,7 @@ func (r *ComparisonReconciler) resolveAffinity(
 	taskAff := make(map[string]string)
 	matched := 0
 	if manifest != nil {
-		for _, t := range manifest.Tasks {
+		for _, t := range manifest.Evals {
 			aff := affinity.DetermineAffinity(t.Paths, cached.files, cached.truncated)
 			taskAff[t.ID] = aff
 			if aff == v1alpha1.ComparisonTaskAffinityMatched {

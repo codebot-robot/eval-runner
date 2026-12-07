@@ -34,7 +34,7 @@ func TestParseManifest(t *testing.T) {
 		"images": [
 			{ "name": "support-agent-env:v12", "context": "hack/env" }
 		],
-		"tasks": [
+		"evals": [
 			{
 				"id": "triage/runbook_lookup",
 				"workdir": "evals",
@@ -58,14 +58,14 @@ func TestParseManifest(t *testing.T) {
 	if len(m.Images) != 1 || m.Images[0].Name != "support-agent-env:v12" {
 		t.Errorf("Unexpected images: %+v", m.Images)
 	}
-	if len(m.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks, got %d", len(m.Tasks))
+	if len(m.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks, got %d", len(m.Evals))
 	}
-	if m.Tasks[0].ID != "triage/runbook_lookup" {
-		t.Errorf("Unexpected task 0 ID: %s", m.Tasks[0].ID)
+	if m.Evals[0].ID != "triage/runbook_lookup" {
+		t.Errorf("Unexpected task 0 ID: %s", m.Evals[0].ID)
 	}
-	if m.Tasks[1].ID != "triage/escalation_policy" {
-		t.Errorf("Unexpected task 1 ID: %s", m.Tasks[1].ID)
+	if m.Evals[1].ID != "triage/escalation_policy" {
+		t.Errorf("Unexpected task 1 ID: %s", m.Evals[1].ID)
 	}
 
 	// Invalid JSON test
@@ -77,7 +77,7 @@ func TestParseManifest(t *testing.T) {
 
 func TestParseManifest_ImageCommandSandbox(t *testing.T) {
 	manifestJSON := []byte(`{
-		"tasks": [
+		"evals": [
 			{
 				"id": "triage/sandbox_eval",
 				"workdir": "evals",
@@ -95,10 +95,10 @@ func TestParseManifest_ImageCommandSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest failed: %v", err)
 	}
-	if len(manifest.Tasks) != 1 {
-		t.Fatalf("Expected 1 task, got %d", len(manifest.Tasks))
+	if len(manifest.Evals) != 1 {
+		t.Fatalf("Expected 1 task, got %d", len(manifest.Evals))
 	}
-	task := manifest.Tasks[0]
+	task := manifest.Evals[0]
 	if task.Image != "my-sandbox-image:v1" {
 		t.Errorf("task.Image = %q, want 'my-sandbox-image:v1'", task.Image)
 	}
@@ -112,7 +112,7 @@ func TestParseManifest_ImageCommandSandbox(t *testing.T) {
 
 func TestParseManifest_TimeoutSeconds(t *testing.T) {
 	manifestJSON := []byte(`{
-		"tasks": [
+		"evals": [
 			{
 				"id": "triage/timeout_explicit",
 				"spec": "eval.py@timeout",
@@ -135,11 +135,11 @@ func TestParseManifest_TimeoutSeconds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseManifest failed: %v", err)
 	}
-	if len(manifest.Tasks) != 2 {
-		t.Fatalf("Expected 2 tasks, got %d", len(manifest.Tasks))
+	if len(manifest.Evals) != 2 {
+		t.Fatalf("Expected 2 tasks, got %d", len(manifest.Evals))
 	}
 
-	explicitTask := manifest.Tasks[0]
+	explicitTask := manifest.Evals[0]
 	if explicitTask.TimeoutSeconds == nil {
 		t.Fatalf("Expected explicitTask.TimeoutSeconds to be non-nil")
 	}
@@ -147,7 +147,7 @@ func TestParseManifest_TimeoutSeconds(t *testing.T) {
 		t.Errorf("explicitTask.TimeoutSeconds = %d, want 600", *explicitTask.TimeoutSeconds)
 	}
 
-	defaultTask := manifest.Tasks[1]
+	defaultTask := manifest.Evals[1]
 	if defaultTask.TimeoutSeconds != nil {
 		t.Errorf("defaultTask.TimeoutSeconds = %v, want nil (default unset)", *defaultTask.TimeoutSeconds)
 	}
@@ -167,14 +167,14 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "empty tasks",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{},
+				Evals: []v1alpha1.ManifestEval{},
 			},
 			expectError: true,
 		},
 		{
 			name: "valid manifest",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "a.py@task1"},
 					{ID: "task2", Spec: "b.py@task2"},
 				},
@@ -184,7 +184,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "empty task id",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "", Spec: "a.py@task1"},
 				},
 			},
@@ -193,16 +193,16 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "whitespace task id",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "   ", Spec: "a.py@task1"},
 				},
 			},
 			expectError: true,
 		},
 		{
-			name: "duplicate task id",
+			name: "duplicate eval id",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "a.py@task1"},
 					{ID: "task1", Spec: "b.py@task2"},
 				},
@@ -212,7 +212,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "empty spec",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: ""},
 				},
 			},
@@ -221,7 +221,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "spec starting with dash",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "--flag"},
 				},
 			},
@@ -230,7 +230,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "workdir with ..",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Workdir: "../evals"},
 				},
 			},
@@ -239,7 +239,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "workdir absolute",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Workdir: "/evals"},
 				},
 			},
@@ -248,7 +248,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "valid workdir",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Workdir: "evals/sub"},
 				},
 			},
@@ -257,7 +257,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "valid paths",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Paths: []string{"docs/**", "README.md"}},
 				},
 			},
@@ -266,7 +266,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "empty path pattern in paths",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Paths: []string{""}},
 				},
 			},
@@ -275,7 +275,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "invalid glob pattern in paths",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Paths: []string{"docs/["}},
 				},
 			},
@@ -284,7 +284,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "path pattern exceeds max length",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task1", Spec: "eval.py@task", Paths: []string{strings.Repeat("a", MaxPathLength+1)}},
 				},
 			},
@@ -293,12 +293,12 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "too many paths in task",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:   "task1",
 						Spec: "eval.py@task",
 						Paths: func() []string {
-							p := make([]string, MaxTaskPaths+1)
+							p := make([]string, MaxEvalPaths+1)
 							for i := range p {
 								p[i] = fmt.Sprintf("path/%d", i)
 							}
@@ -312,21 +312,21 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "too many tasks",
 			manifest: func() *v1alpha1.Manifest {
-				tasks := make([]v1alpha1.ManifestTask, MaxTasks+1)
+				tasks := make([]v1alpha1.ManifestEval, MaxEvals+1)
 				for i := range tasks {
-					tasks[i] = v1alpha1.ManifestTask{
+					tasks[i] = v1alpha1.ManifestEval{
 						ID:   string(rune('a'+(i%26))) + string(rune('0'+(i/26))),
 						Spec: "task.py@eval",
 					}
 				}
-				return &v1alpha1.Manifest{Tasks: tasks}
+				return &v1alpha1.Manifest{Evals: tasks}
 			}(),
 			expectError: true,
 		},
 		{
 			name: "valid cohort names and defaulting",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-cohort-default", Spec: "eval.py@task", Cohort: "default"},
 					{ID: "task-cohort-dashes", Spec: "eval.py@task", Cohort: "customer-reported-q4"},
 					{ID: "task-cohort-dots", Spec: "eval.py@task", Cohort: "v1.2"},
@@ -339,7 +339,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort exceeding 64 chars",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-long-cohort", Spec: "eval.py@task", Cohort: strings.Repeat("a", 65)},
 				},
 			},
@@ -348,7 +348,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort starting with dash",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-dash-start", Spec: "eval.py@task", Cohort: "-bad"},
 				},
 			},
@@ -357,7 +357,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort ending with dash",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-dash-end", Spec: "eval.py@task", Cohort: "bad-"},
 				},
 			},
@@ -366,7 +366,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort with space",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-space", Spec: "eval.py@task", Cohort: "bad cohort"},
 				},
 			},
@@ -375,7 +375,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort with slash",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-slash", Spec: "eval.py@task", Cohort: "bad/cohort"},
 				},
 			},
@@ -384,7 +384,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "cohort with special characters",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-special", Spec: "eval.py@task", Cohort: "bad@cohort"},
 				},
 			},
@@ -393,7 +393,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "command without image fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:      "task-command-no-image",
 						Spec:    "test.py@eval",
@@ -406,7 +406,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox resource without image fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "task-sandbox-no-image",
 						Spec:      "test.py@eval",
@@ -419,7 +419,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "command and sandbox resource with image passes validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "task-valid-sandbox",
 						Spec:      "test.py@eval",
@@ -434,7 +434,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "standalone gcp-project resource passes validation without image",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "task-gcp-project",
 						Spec:      "test.py@eval",
@@ -447,7 +447,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and gcp-project resources with image pass validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-gcp-project",
 						Spec:  "test.py@eval",
@@ -464,7 +464,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and gcp-project resources without image fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:   "task-sandbox-gcp-project-no-image",
 						Spec: "test.py@eval",
@@ -480,7 +480,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "standalone gcp-project resource with limits fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:   "task-gcp-project-with-limits",
 						Spec: "test.py@eval",
@@ -495,7 +495,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and gcp-project with limits on gcp-project fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-gcp-project-limits",
 						Spec:  "test.py@eval",
@@ -512,7 +512,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and gke-cluster resources with image pass validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-gke-cluster",
 						Spec:  "test.py@eval",
@@ -529,7 +529,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "gke-cluster resource with limits fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-gke-cluster-limits",
 						Spec:  "test.py@eval",
@@ -546,7 +546,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "standalone kind-cluster resource passes validation without image",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "task-kind-cluster",
 						Spec:      "test.py@eval",
@@ -559,7 +559,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and kind-cluster resources with image pass validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-kind-cluster",
 						Spec:  "test.py@eval",
@@ -576,7 +576,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox, kind-cluster, and gcp-project resources with image pass validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-kind-gcp",
 						Spec:  "test.py@eval",
@@ -594,7 +594,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and kind-cluster resources without image fails validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:   "task-sandbox-kind-no-image",
 						Spec: "test.py@eval",
@@ -610,7 +610,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "standalone kind-cluster resource with limits passes validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:   "task-kind-cluster-with-limits",
 						Spec: "test.py@eval",
@@ -625,7 +625,7 @@ func TestValidateManifest(t *testing.T) {
 		{
 			name: "sandbox and kind-cluster with limits on kind-cluster passes validation",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:    "task-sandbox-kind-cluster-limits",
 						Spec:  "test.py@eval",
@@ -651,8 +651,8 @@ func TestValidateManifest(t *testing.T) {
 				t.Errorf("ValidateManifest unexpected error: %v", err)
 			}
 			if tc.name == "valid cohort names and defaulting" && err == nil {
-				if tc.manifest.Tasks[4].Cohort != v1alpha1.DefaultCohort {
-					t.Errorf("Expected empty cohort to default to %q, got %q", v1alpha1.DefaultCohort, tc.manifest.Tasks[4].Cohort)
+				if tc.manifest.Evals[4].Cohort != v1alpha1.DefaultCohort {
+					t.Errorf("Expected empty cohort to default to %q, got %q", v1alpha1.DefaultCohort, tc.manifest.Evals[4].Cohort)
 				}
 			}
 		})
@@ -682,7 +682,7 @@ func TestDiscoveryPathsAgreement(t *testing.T) {
 	}
 }
 
-func assertTerminalBenchCommonFields(t *testing.T, task *v1alpha1.ManifestTask, taskName string) {
+func assertTerminalBenchCommonFields(t *testing.T, task *v1alpha1.ManifestEval, taskName string) {
 	t.Helper()
 	expectedImage := "alexgshaw/" + taskName + ":20251031"
 	if task.Image != expectedImage {
@@ -701,7 +701,7 @@ func assertTerminalBenchCommonFields(t *testing.T, task *v1alpha1.ManifestTask, 
 	}
 }
 
-func assertTerminalBenchOracleTask(t *testing.T, task *v1alpha1.ManifestTask, taskName string) {
+func assertTerminalBenchOracleTask(t *testing.T, task *v1alpha1.ManifestEval, taskName string) {
 	t.Helper()
 	expectedID := "terminal-bench/" + taskName + "/oracle"
 	if task.ID != expectedID {
@@ -716,7 +716,7 @@ func assertTerminalBenchOracleTask(t *testing.T, task *v1alpha1.ManifestTask, ta
 	}
 }
 
-func assertTerminalBenchAgentTask(t *testing.T, task *v1alpha1.ManifestTask, taskName string) {
+func assertTerminalBenchAgentTask(t *testing.T, task *v1alpha1.ManifestEval, taskName string) {
 	t.Helper()
 	expectedID := "terminal-bench/" + taskName
 	if task.ID != expectedID {
@@ -759,12 +759,12 @@ func TestTerminalBenchManifest(t *testing.T) {
 	}
 
 	manifest := parseAndValidateScriptOutput(t, "../../examples/terminal-bench/.evals/list")
-	if len(manifest.Tasks) != 178 {
-		t.Fatalf("expected 178 tasks in terminal-bench manifest, got %d", len(manifest.Tasks))
+	if len(manifest.Evals) != 178 {
+		t.Fatalf("expected 178 tasks in terminal-bench manifest, got %d", len(manifest.Evals))
 	}
 	var count4G, count8G int
 	var countOracle, countAgent int
-	for _, task := range manifest.Tasks {
+	for _, task := range manifest.Evals {
 		if strings.HasSuffix(task.ID, "/oracle") {
 			countOracle++
 			taskName := strings.TrimSuffix(strings.TrimPrefix(task.ID, "terminal-bench/"), "/oracle")
@@ -804,8 +804,8 @@ func TestTerminalBenchManifest(t *testing.T) {
 
 	rootManifest := parseAndValidateScriptOutput(t, "../../.evals/list")
 	foundTerminalBenchCount := 0
-	for i := range rootManifest.Tasks {
-		task := &rootManifest.Tasks[i]
+	for i := range rootManifest.Evals {
+		task := &rootManifest.Evals[i]
 		if strings.HasPrefix(task.ID, "terminal-bench/") {
 			foundTerminalBenchCount++
 			var taskName string
@@ -841,7 +841,7 @@ func TestParseManifest_InvalidResourceLimits(t *testing.T) {
 		{
 			name: "bad cpu quantity in sandbox resource limits",
 			manifestJSON: `{
-				"tasks": [
+				"evals": [
 					{
 						"id": "task-bad-cpu",
 						"spec": "eval.py@task",
@@ -853,7 +853,7 @@ func TestParseManifest_InvalidResourceLimits(t *testing.T) {
 		{
 			name: "bad memory quantity in sandbox resource limits",
 			manifestJSON: `{
-				"tasks": [
+				"evals": [
 					{
 						"id": "task-bad-mem",
 						"spec": "eval.py@task",
@@ -874,17 +874,17 @@ func TestParseManifest_InvalidResourceLimits(t *testing.T) {
 	}
 }
 
-func TestValidateTaskResources_RejectionPaths(t *testing.T) {
+func TestValidateEvalResources_RejectionPaths(t *testing.T) {
 	tests := []struct {
 		name          string
-		task          v1alpha1.ManifestTask
+		task          v1alpha1.ManifestEval
 		expectedTask  string
 		expectedField string
 		expectedValue string
 	}{
 		{
 			name: "unsupported resource key",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-bad-key",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -896,7 +896,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "non-sandbox resource with limits",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-non-sb",
 				Spec:      "eval.py@task",
 				Resources: []v1alpha1.ManifestResource{{Type: "docker", Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
@@ -907,7 +907,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "gcp-project resource with limits",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-gcp-limits",
 				Spec:      "eval.py@task",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
@@ -918,7 +918,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "sandbox and gcp-project with limits on gcp-project",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-sandbox-gcp-limits",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -933,7 +933,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "kind-cluster resource with unsupported key",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-kind-bad-key",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -945,7 +945,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "kind-cluster resource with cpu over cap 16",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-kind-over-cpu",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -960,7 +960,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "kind-cluster resource with memory over cap 64Gi",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-kind-over-memory",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -975,7 +975,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "kind-cluster resource with zero cpu",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-kind-zero-cpu",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -990,7 +990,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "zero cpu",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-zero-cpu",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1002,7 +1002,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "negative cpu",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-neg-cpu",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1014,7 +1014,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "zero memory",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-zero-mem",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1026,7 +1026,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "negative memory",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-neg-mem",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1038,7 +1038,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "cpu over cap 16",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-over-cpu",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1050,7 +1050,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 		},
 		{
 			name: "memory over cap 64Gi",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-over-mem",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1064,7 +1064,7 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateTaskResources(tc.task)
+			err := ValidateEvalResources(tc.task)
 			if err == nil {
 				t.Fatalf("expected validation error, got nil")
 			}
@@ -1082,14 +1082,14 @@ func TestValidateTaskResources_RejectionPaths(t *testing.T) {
 	}
 }
 
-func TestValidateTaskResources_Valid(t *testing.T) {
+func TestValidateEvalResources_Valid(t *testing.T) {
 	tests := []struct {
 		name string
-		task v1alpha1.ManifestTask
+		task v1alpha1.ManifestEval
 	}{
 		{
 			name: "typical sandbox task",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-1",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1098,7 +1098,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "at upper bounds (16 cpu, 64Gi memory)",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-cap",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1107,7 +1107,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "milli-cpu and mebibytes",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-milli",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1116,7 +1116,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "absent cpu and memory (keeps defaults)",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-def",
 				Spec:      "eval.py@task",
 				Image:     "image:v1",
@@ -1125,14 +1125,14 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "no resources declared",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:   "task-no-resources",
 				Spec: "eval.py@task",
 			},
 		},
 		{
 			name: "standalone gcp-project resource",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-gcp-only",
 				Spec:      "eval.py@task",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}},
@@ -1140,7 +1140,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "sandbox with limits combined with gcp-project",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-sandbox-and-gcp",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -1152,7 +1152,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "standalone kind-cluster resource",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:        "task-kind-only",
 				Spec:      "eval.py@task",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeKindCluster}},
@@ -1160,7 +1160,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "sandbox with limits combined with kind-cluster",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-sandbox-and-kind",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -1172,7 +1172,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "sandbox with limits combined with kind-cluster and gcp-project",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-sandbox-kind-gcp",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -1185,7 +1185,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 		},
 		{
 			name: "sandbox with limits combined with kind-cluster with limits",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID:    "task-sandbox-and-kind-limits",
 				Spec:  "eval.py@task",
 				Image: "image:v1",
@@ -1199,7 +1199,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateTaskResources(tc.task); err != nil {
+			if err := ValidateEvalResources(tc.task); err != nil {
 				t.Fatalf("unexpected validation error: %v", err)
 			}
 		})
@@ -1209,7 +1209,7 @@ func TestValidateTaskResources_Valid(t *testing.T) {
 func TestKindClusterResourceLimits(t *testing.T) {
 	t.Run("parsed from manifest JSON", func(t *testing.T) {
 		manifestJSON := []byte(`{
-			"tasks": [
+			"evals": [
 				{
 					"id": "kube-agents/kind-task",
 					"spec": "eval.py@kind",
@@ -1230,11 +1230,11 @@ func TestKindClusterResourceLimits(t *testing.T) {
 		if err := ValidateManifest(manifest); err != nil {
 			t.Fatalf("ValidateManifest failed: %v", err)
 		}
-		if err := ValidateTaskResources(manifest.Tasks[0]); err != nil {
-			t.Fatalf("ValidateTaskResources failed: %v", err)
+		if err := ValidateEvalResources(manifest.Evals[0]); err != nil {
+			t.Fatalf("ValidateEvalResources failed: %v", err)
 		}
 
-		limits := KindClusterResourceLimits(manifest.Tasks[0])
+		limits := KindClusterResourceLimits(manifest.Evals[0])
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
 		if cpuLimit.Cmp(resource.MustParse("6")) != 0 {
@@ -1246,7 +1246,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 	})
 
 	t.Run("explicit limits", func(t *testing.T) {
-		task := v1alpha1.ManifestTask{
+		task := v1alpha1.ManifestEval{
 			ID: "task-kind-explicit",
 			Resources: []v1alpha1.ManifestResource{
 				{
@@ -1277,7 +1277,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 	})
 
 	t.Run("defaults when absent", func(t *testing.T) {
-		task := v1alpha1.ManifestTask{
+		task := v1alpha1.ManifestEval{
 			ID:        "task-kind-defaults",
 			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeKindCluster}},
 		}
@@ -1293,7 +1293,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 	})
 
 	t.Run("omitted keys filled with defaults", func(t *testing.T) {
-		taskCPUOnly := v1alpha1.ManifestTask{
+		taskCPUOnly := v1alpha1.ManifestEval{
 			ID: "task-kind-cpu-only",
 			Resources: []v1alpha1.ManifestResource{{
 				Type: v1alpha1.ResourceTypeKindCluster,
@@ -1312,7 +1312,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 			t.Errorf("got memoryLimit=%v, want %s", memoryLimitFromCPUOnly, DefaultDockerInDockerMemoryLimit)
 		}
 
-		taskMemoryOnly := v1alpha1.ManifestTask{
+		taskMemoryOnly := v1alpha1.ManifestEval{
 			ID: "task-kind-memory-only",
 			Resources: []v1alpha1.ManifestResource{{
 				Type: v1alpha1.ResourceTypeKindCluster,
@@ -1333,9 +1333,9 @@ func TestKindClusterResourceLimits(t *testing.T) {
 	})
 }
 
-func TestTaskResourceLimits(t *testing.T) {
+func TestEvalResourceLimits(t *testing.T) {
 	t.Run("explicit limits", func(t *testing.T) {
-		task := v1alpha1.ManifestTask{
+		task := v1alpha1.ManifestEval{
 			ID: "task-explicit",
 			Resources: []v1alpha1.ManifestResource{{
 				Type: "sandbox",
@@ -1345,7 +1345,7 @@ func TestTaskResourceLimits(t *testing.T) {
 				},
 			}},
 		}
-		limits := TaskResourceLimits(task)
+		limits := EvalResourceLimits(task)
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
 		if cpuLimit.Cmp(resource.MustParse("2")) != 0 {
@@ -1357,23 +1357,23 @@ func TestTaskResourceLimits(t *testing.T) {
 	})
 
 	t.Run("defaults when absent", func(t *testing.T) {
-		task := v1alpha1.ManifestTask{
+		task := v1alpha1.ManifestEval{
 			ID:        "task-defaults",
 			Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
 		}
-		limits := TaskResourceLimits(task)
+		limits := EvalResourceLimits(task)
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
-		if cpuLimit.Cmp(resource.MustParse(v1alpha1.DefaultTaskCPULimit)) != 0 {
-			t.Errorf("got cpuLimit=%v, want %s", cpuLimit, v1alpha1.DefaultTaskCPULimit)
+		if cpuLimit.Cmp(resource.MustParse(v1alpha1.DefaultEvalCPULimit)) != 0 {
+			t.Errorf("got cpuLimit=%v, want %s", cpuLimit, v1alpha1.DefaultEvalCPULimit)
 		}
-		if memoryLimit.Cmp(resource.MustParse(v1alpha1.DefaultTaskMemoryLimit)) != 0 {
-			t.Errorf("got memoryLimit=%v, want %s", memoryLimit, v1alpha1.DefaultTaskMemoryLimit)
+		if memoryLimit.Cmp(resource.MustParse(v1alpha1.DefaultEvalMemoryLimit)) != 0 {
+			t.Errorf("got memoryLimit=%v, want %s", memoryLimit, v1alpha1.DefaultEvalMemoryLimit)
 		}
 	})
 
 	t.Run("omitted keys filled with defaults", func(t *testing.T) {
-		taskCPUOnly := v1alpha1.ManifestTask{
+		taskCPUOnly := v1alpha1.ManifestEval{
 			ID: "task-cpu-only",
 			Resources: []v1alpha1.ManifestResource{{
 				Type: "sandbox",
@@ -1382,17 +1382,17 @@ func TestTaskResourceLimits(t *testing.T) {
 				},
 			}},
 		}
-		limitsCPUOnly := TaskResourceLimits(taskCPUOnly)
+		limitsCPUOnly := EvalResourceLimits(taskCPUOnly)
 		cpuLimitFromCPUOnly := limitsCPUOnly[corev1.ResourceCPU]
 		memoryLimitFromCPUOnly := limitsCPUOnly[corev1.ResourceMemory]
 		if cpuLimitFromCPUOnly.Cmp(resource.MustParse("2")) != 0 {
 			t.Errorf("got cpuLimit=%v, want 2", cpuLimitFromCPUOnly)
 		}
-		if memoryLimitFromCPUOnly.Cmp(resource.MustParse(v1alpha1.DefaultTaskMemoryLimit)) != 0 {
-			t.Errorf("got memoryLimit=%v, want %s", memoryLimitFromCPUOnly, v1alpha1.DefaultTaskMemoryLimit)
+		if memoryLimitFromCPUOnly.Cmp(resource.MustParse(v1alpha1.DefaultEvalMemoryLimit)) != 0 {
+			t.Errorf("got memoryLimit=%v, want %s", memoryLimitFromCPUOnly, v1alpha1.DefaultEvalMemoryLimit)
 		}
 
-		taskMemoryOnly := v1alpha1.ManifestTask{
+		taskMemoryOnly := v1alpha1.ManifestEval{
 			ID: "task-mem-only",
 			Resources: []v1alpha1.ManifestResource{{
 				Type: "sandbox",
@@ -1401,11 +1401,11 @@ func TestTaskResourceLimits(t *testing.T) {
 				},
 			}},
 		}
-		limitsMemoryOnly := TaskResourceLimits(taskMemoryOnly)
+		limitsMemoryOnly := EvalResourceLimits(taskMemoryOnly)
 		cpuLimitFromMemoryOnly := limitsMemoryOnly[corev1.ResourceCPU]
 		memoryLimitFromMemoryOnly := limitsMemoryOnly[corev1.ResourceMemory]
-		if cpuLimitFromMemoryOnly.Cmp(resource.MustParse(v1alpha1.DefaultTaskCPULimit)) != 0 {
-			t.Errorf("got cpuLimit=%v, want %s", cpuLimitFromMemoryOnly, v1alpha1.DefaultTaskCPULimit)
+		if cpuLimitFromMemoryOnly.Cmp(resource.MustParse(v1alpha1.DefaultEvalCPULimit)) != 0 {
+			t.Errorf("got cpuLimit=%v, want %s", cpuLimitFromMemoryOnly, v1alpha1.DefaultEvalCPULimit)
 		}
 		if memoryLimitFromMemoryOnly.Cmp(resource.MustParse("4Gi")) != 0 {
 			t.Errorf("got memoryLimit=%v, want 4Gi", memoryLimitFromMemoryOnly)
@@ -1413,76 +1413,76 @@ func TestTaskResourceLimits(t *testing.T) {
 	})
 }
 
-func TestValidateTaskAgent(t *testing.T) {
+func TestValidateEvalAgent(t *testing.T) {
 	timeoutZero, timeoutExcess := 0, 7201
 	tests := []struct {
 		name          string
-		task          v1alpha1.ManifestTask
+		task          v1alpha1.ManifestEval
 		wantErr       bool
 		expectedField string
 	}{
 		{
 			name: "valid agent block",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-ok", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{
+				Agent: &v1alpha1.ManifestEvalAgent{
 					PrepareCommand: []string{"sh", "-c", "echo", ""}, InstructionPath: "/out/inst.md",
 				},
 			},
 		},
 		{
 			name: "rejection without sandbox resource",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-no-sb", Command: []string{"test"},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: "/out/inst.md"},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md"},
 			},
 			wantErr: true, expectedField: "invalid agent",
 		},
 		{
 			name: "rejection without command",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-no-cmd", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: "/out/inst.md"},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md"},
 			},
 			wantErr: true, expectedField: "invalid command",
 		},
 		{
 			name: "rejection empty prepareCommand",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-empty-prep", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{PrepareCommand: []string{}, InstructionPath: "/out/inst.md"},
+				Agent: &v1alpha1.ManifestEvalAgent{PrepareCommand: []string{}, InstructionPath: "/out/inst.md"},
 			},
 			wantErr: true, expectedField: "invalid agent.prepareCommand",
 		},
 		{
 			name: "rejection missing instructionPath",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-no-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: ""},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: ""},
 			},
 			wantErr: true, expectedField: "invalid agent.instructionPath",
 		},
 		{
 			name: "rejection relative instructionPath",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-rel-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: "out/inst.md"},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "out/inst.md"},
 			},
 			wantErr: true, expectedField: "invalid agent.instructionPath",
 		},
 		{
 			name: "rejection timeout below min",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-zero-to", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: "/out/inst.md", TimeoutSeconds: &timeoutZero},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", TimeoutSeconds: &timeoutZero},
 			},
 			wantErr: true, expectedField: "invalid agent.timeoutSeconds",
 		},
 		{
 			name: "rejection timeout above max",
-			task: v1alpha1.ManifestTask{
+			task: v1alpha1.ManifestEval{
 				ID: "task-excess-to", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestTaskAgent{InstructionPath: "/out/inst.md", TimeoutSeconds: &timeoutExcess},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", TimeoutSeconds: &timeoutExcess},
 			},
 			wantErr: true, expectedField: "invalid agent.timeoutSeconds",
 		},
@@ -1490,7 +1490,7 @@ func TestValidateTaskAgent(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			err := ValidateTaskAgent(tc.task)
+			err := ValidateEvalAgent(tc.task)
 			if !tc.wantErr {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -1525,7 +1525,7 @@ func TestParseManifest_Prebuilds(t *testing.T) {
 				"command": ["go", "build", "./..."]
 			}
 		},
-		"tasks": [
+		"evals": [
 			{
 				"id": "kube-agents/task-with-prebuild",
 				"spec": "eval.py@kind_task",
@@ -1582,11 +1582,11 @@ func TestParseManifest_Prebuilds(t *testing.T) {
 		t.Errorf("kindPrebuild.Resources[1].Type = %q, want %q", kindPrebuild.Resources[1].Type, v1alpha1.ResourceTypeKindCluster)
 	}
 
-	if manifest.Tasks[0].Prebuild != "kind-images" {
-		t.Errorf("manifest.Tasks[0].Prebuild = %q, want %q", manifest.Tasks[0].Prebuild, "kind-images")
+	if manifest.Evals[0].Prebuild != "kind-images" {
+		t.Errorf("manifest.Evals[0].Prebuild = %q, want %q", manifest.Evals[0].Prebuild, "kind-images")
 	}
-	if manifest.Tasks[1].Prebuild != "" {
-		t.Errorf("manifest.Tasks[1].Prebuild = %q, want empty string", manifest.Tasks[1].Prebuild)
+	if manifest.Evals[1].Prebuild != "" {
+		t.Errorf("manifest.Evals[1].Prebuild = %q, want empty string", manifest.Evals[1].Prebuild)
 	}
 
 	copied := manifest.DeepCopy()
@@ -1621,7 +1621,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 		{
 			name: "backward compatible manifest without prebuilds",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@task1"},
 				},
 			},
@@ -1631,7 +1631,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 			name: "backward compatible manifest with empty prebuilds map",
 			manifest: &v1alpha1.Manifest{
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@task1"},
 				},
 			},
@@ -1670,7 +1670,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 					},
 					strings.Repeat("b", 63): validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-with-kind-prebuild", Spec: "eval.py@t1", Prebuild: "kind-images"},
 					{ID: "task-with-single-char-prebuild", Spec: "eval.py@t2", Prebuild: "a"},
 					{ID: "task-without-prebuild", Spec: "eval.py@t3"},
@@ -1681,7 +1681,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 		{
 			name: "undefined task prebuild with nil prebuilds map",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-missing-prebuild", Spec: "eval.py@t1", Prebuild: "kind-images"},
 				},
 			},
@@ -1694,7 +1694,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"existing-prebuild": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-wrong-prebuild", Spec: "eval.py@t1", Prebuild: "other-prebuild"},
 				},
 			},
@@ -1707,7 +1707,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"existing-prebuild": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-whitespace-prebuild", Spec: "eval.py@t1", Prebuild: "   "},
 				},
 			},
@@ -1723,7 +1723,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Command: []string{"./build.sh"},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1", Prebuild: "no-image"},
 				},
 			},
@@ -1739,7 +1739,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Command: []string{"./build.sh"},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1754,7 +1754,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Image: "builder:v1",
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1770,7 +1770,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Command: []string{},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1786,7 +1786,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Command: []string{"   "},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1803,7 +1803,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						TimeoutSeconds: -1,
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1816,7 +1816,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1829,7 +1829,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"Kind-Images": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1842,7 +1842,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"kind_images": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1855,7 +1855,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"-kind": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1868,7 +1868,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"kind-": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1881,7 +1881,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"kind/images": validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1894,7 +1894,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					strings.Repeat("a", 64): validPrebuild,
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1911,7 +1911,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Resources: []v1alpha1.ManifestResource{{Type: ""}},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1933,7 +1933,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1955,7 +1955,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1977,7 +1977,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -1999,7 +1999,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -2021,7 +2021,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -2038,7 +2038,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Paths:   []string{"cmd/["},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -2055,7 +2055,7 @@ func TestValidateManifest_Prebuilds(t *testing.T) {
 						Paths:   []string{""},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -2102,13 +2102,13 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 				"command": ["bash", "hack/alt-prebuild.sh"]
 			}
 		},
-		"tasks": [
+		"evals": [
 			{
 				"id": "standalone/basic",
 				"spec": "basic.py@eval"
 			}
 		],
-		"taskSets": [
+		"evalSets": [
 			{
 				"name": "kind-env",
 				"image": "kube-agents-eval:v1",
@@ -2126,7 +2126,7 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 				"resetCommand": ["bash", "hack/reset-kind.sh"],
 				"resetTimeoutSeconds": 120,
 				"maxSandboxes": 6,
-				"tasks": [
+				"evals": [
 					{
 						"id": "kind/inherited-first",
 						"spec": "eval.py@first",
@@ -2141,7 +2141,7 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 					{
 						"id": "kind/overridden",
 						"spec": "eval.py@overridden",
-						"taskSet": "kind-env",
+						"evalSet": "kind-env",
 						"image": "custom-eval:v2",
 						"workdir": "evals/custom",
 						"resources": [
@@ -2167,15 +2167,15 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 		t.Fatalf("ValidateManifest failed: %v", err)
 	}
 
-	if len(manifest.TaskSets) != 1 {
-		t.Fatalf("len(manifest.TaskSets) = %d, want 1", len(manifest.TaskSets))
+	if len(manifest.EvalSets) != 1 {
+		t.Fatalf("len(manifest.EvalSets) = %d, want 1", len(manifest.EvalSets))
 	}
-	taskSet := manifest.TaskSets[0]
+	taskSet := manifest.EvalSets[0]
 	if taskSet.Name != "kind-env" {
 		t.Errorf("taskSet.Name = %q, want %q", taskSet.Name, "kind-env")
 	}
-	if len(taskSet.Tasks) != 0 {
-		t.Errorf("expected normalized taskSet.Tasks to be empty, got %d tasks", len(taskSet.Tasks))
+	if len(taskSet.Evals) != 0 {
+		t.Errorf("expected normalized taskSet.Evals to be empty, got %d tasks", len(taskSet.Evals))
 	}
 	if taskSet.SetupTimeoutSeconds == nil || *taskSet.SetupTimeoutSeconds != 900 {
 		t.Errorf("taskSet.SetupTimeoutSeconds = %v, want 900", taskSet.SetupTimeoutSeconds)
@@ -2184,21 +2184,21 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 		t.Errorf("taskSet.ResetTimeoutSeconds = %v, want 120", taskSet.ResetTimeoutSeconds)
 	}
 
-	if len(manifest.Tasks) != 4 {
-		t.Fatalf("len(manifest.Tasks) = %d, want 4", len(manifest.Tasks))
+	if len(manifest.Evals) != 4 {
+		t.Fatalf("len(manifest.Evals) = %d, want 4", len(manifest.Evals))
 	}
 
-	standaloneTask := manifest.Tasks[0]
-	if standaloneTask.ID != "standalone/basic" || standaloneTask.TaskSet != "" || standaloneTask.Cohort != v1alpha1.DefaultCohort {
+	standaloneTask := manifest.Evals[0]
+	if standaloneTask.ID != "standalone/basic" || standaloneTask.EvalSet != "" || standaloneTask.Cohort != v1alpha1.DefaultCohort {
 		t.Errorf("unexpected standalone task: %+v", standaloneTask)
 	}
 
-	inheritedFirst := manifest.Tasks[1]
+	inheritedFirst := manifest.Evals[1]
 	if inheritedFirst.ID != "kind/inherited-first" {
 		t.Errorf("inheritedFirst.ID = %q, want %q", inheritedFirst.ID, "kind/inherited-first")
 	}
-	if inheritedFirst.TaskSet != "kind-env" {
-		t.Errorf("inheritedFirst.TaskSet = %q, want %q", inheritedFirst.TaskSet, "kind-env")
+	if inheritedFirst.EvalSet != "kind-env" {
+		t.Errorf("inheritedFirst.EvalSet = %q, want %q", inheritedFirst.EvalSet, "kind-env")
 	}
 	if inheritedFirst.Image != "kube-agents-eval:v1" {
 		t.Errorf("inheritedFirst.Image = %q, want %q", inheritedFirst.Image, "kube-agents-eval:v1")
@@ -2229,37 +2229,37 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 		t.Errorf("inheritedFirst sandbox CPU = %s, want 2", inheritedCPU.String())
 	}
 
-	inheritedSecond := manifest.Tasks[2]
+	inheritedSecond := manifest.Evals[2]
 	if inheritedSecond.TimeoutSeconds == nil || *inheritedSecond.TimeoutSeconds != 450 {
 		t.Errorf("inheritedSecond.TimeoutSeconds = %v, want 450", inheritedSecond.TimeoutSeconds)
 	}
 
 	// Verify inherited slices and resource limit maps are deep-copied and do not alias across tasks or the taskSet.
-	manifest.Tasks[1].Images[0] = "mutated-image:v9"
-	manifest.Tasks[1].Paths[0] = "mutated/**"
-	manifest.Tasks[1].Resources[0].Type = "mutated-type"
-	manifest.Tasks[1].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
-	if manifest.Tasks[2].Images[0] != "env-base:v1" || manifest.TaskSets[0].Images[0] != "env-base:v1" {
+	manifest.Evals[1].Images[0] = "mutated-image:v9"
+	manifest.Evals[1].Paths[0] = "mutated/**"
+	manifest.Evals[1].Resources[0].Type = "mutated-type"
+	manifest.Evals[1].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
+	if manifest.Evals[2].Images[0] != "env-base:v1" || manifest.EvalSets[0].Images[0] != "env-base:v1" {
 		t.Errorf("inherited Images slice was aliased across tasks or taskSet")
 	}
-	if manifest.Tasks[2].Paths[0] != "pkg/**" || manifest.TaskSets[0].Paths[0] != "pkg/**" {
+	if manifest.Evals[2].Paths[0] != "pkg/**" || manifest.EvalSets[0].Paths[0] != "pkg/**" {
 		t.Errorf("inherited Paths slice was aliased across tasks or taskSet")
 	}
-	if manifest.Tasks[2].Resources[0].Type != v1alpha1.ResourceTypeSandbox || manifest.TaskSets[0].Resources[0].Type != v1alpha1.ResourceTypeSandbox {
+	if manifest.Evals[2].Resources[0].Type != v1alpha1.ResourceTypeSandbox || manifest.EvalSets[0].Resources[0].Type != v1alpha1.ResourceTypeSandbox {
 		t.Errorf("inherited Resources slice was aliased across tasks or taskSet")
 	}
-	secondTaskCPU := manifest.Tasks[2].Resources[0].Limits[corev1.ResourceCPU]
-	taskSetCPU := manifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU]
+	secondTaskCPU := manifest.Evals[2].Resources[0].Limits[corev1.ResourceCPU]
+	taskSetCPU := manifest.EvalSets[0].Resources[0].Limits[corev1.ResourceCPU]
 	if secondTaskCPU.Cmp(resource.MustParse("2")) != 0 || taskSetCPU.Cmp(resource.MustParse("2")) != 0 {
 		t.Errorf("inherited Resources Limits map was aliased: secondTaskCPU=%s, taskSetCPU=%s, want 2", secondTaskCPU.String(), taskSetCPU.String())
 	}
 
-	overriddenTask := manifest.Tasks[3]
+	overriddenTask := manifest.Evals[3]
 	if overriddenTask.ID != "kind/overridden" {
 		t.Errorf("overriddenTask.ID = %q, want %q", overriddenTask.ID, "kind/overridden")
 	}
-	if overriddenTask.TaskSet != "kind-env" {
-		t.Errorf("overriddenTask.TaskSet = %q, want %q", overriddenTask.TaskSet, "kind-env")
+	if overriddenTask.EvalSet != "kind-env" {
+		t.Errorf("overriddenTask.EvalSet = %q, want %q", overriddenTask.EvalSet, "kind-env")
 	}
 	if overriddenTask.Image != "custom-eval:v2" {
 		t.Errorf("overriddenTask.Image = %q, want %q", overriddenTask.Image, "custom-eval:v2")
@@ -2294,20 +2294,20 @@ func TestParseManifest_TaskSetsInheritanceAndOverrides(t *testing.T) {
 		t.Errorf("taskSet.MaxSandboxes = %v, want 6", taskSet.MaxSandboxes)
 	}
 
-	// Verify DeepCopy isolates all slice and pointer fields on ManifestTaskSet.
+	// Verify DeepCopy isolates all slice and pointer fields on ManifestEvalSet.
 	copiedManifest := manifest.DeepCopy()
-	copiedManifest.TaskSets[0].SetupCommand[0] = "sh"
-	copiedManifest.TaskSets[0].ResetCommand[0] = "sh"
-	*copiedManifest.TaskSets[0].SetupTimeoutSeconds = 10
-	*copiedManifest.TaskSets[0].ResetTimeoutSeconds = 10
-	copiedManifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
-	if manifest.TaskSets[0].SetupCommand[0] != "bash" || manifest.TaskSets[0].ResetCommand[0] != "bash" {
+	copiedManifest.EvalSets[0].SetupCommand[0] = "sh"
+	copiedManifest.EvalSets[0].ResetCommand[0] = "sh"
+	*copiedManifest.EvalSets[0].SetupTimeoutSeconds = 10
+	*copiedManifest.EvalSets[0].ResetTimeoutSeconds = 10
+	copiedManifest.EvalSets[0].Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("1")
+	if manifest.EvalSets[0].SetupCommand[0] != "bash" || manifest.EvalSets[0].ResetCommand[0] != "bash" {
 		t.Errorf("DeepCopy shared SetupCommand or ResetCommand slice with original manifest")
 	}
-	if *manifest.TaskSets[0].SetupTimeoutSeconds != 900 || *manifest.TaskSets[0].ResetTimeoutSeconds != 120 {
+	if *manifest.EvalSets[0].SetupTimeoutSeconds != 900 || *manifest.EvalSets[0].ResetTimeoutSeconds != 120 {
 		t.Errorf("DeepCopy shared SetupTimeoutSeconds or ResetTimeoutSeconds pointer with original manifest")
 	}
-	originalSetCPU := manifest.TaskSets[0].Resources[0].Limits[corev1.ResourceCPU]
+	originalSetCPU := manifest.EvalSets[0].Resources[0].Limits[corev1.ResourceCPU]
 	if originalSetCPU.Cmp(resource.MustParse("2")) != 0 {
 		t.Errorf("DeepCopy shared TaskSet Resources Limits with original manifest: got %s, want 2", originalSetCPU.String())
 	}
@@ -2323,10 +2323,10 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 		{
 			name: "top-level tasks and multiple taskSets",
 			manifestJSON: `{
-				"tasks": [
+				"evals": [
 					{ "id": "top/task-1", "spec": "top.py@task1" }
 				],
-				"taskSets": [
+				"evalSets": [
 					{
 						"name": "set-alpha",
 						"image": "eval-alpha:v1",
@@ -2341,7 +2341,7 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 						"resources": [
 							{ "type": "sandbox", "limits": { "cpu": "2", "memory": "4Gi" } }
 						],
-						"tasks": [
+						"evals": [
 							{ "id": "alpha/task-1", "spec": "alpha.py@t1", "command": ["./run.sh", "1"] },
 							{ "id": "alpha/task-2", "spec": "alpha.py@t2", "command": ["./run.sh", "2"], "timeoutSeconds": 300 }
 						]
@@ -2349,7 +2349,7 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 					{
 						"name": "set-beta",
 						"image": "eval-beta:v1",
-						"tasks": [
+						"evals": [
 							{ "id": "beta/task-1", "spec": "beta.py@t1" }
 						]
 					}
@@ -2361,12 +2361,12 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 		{
 			name: "taskSets only without top-level tasks",
 			manifestJSON: `{
-				"taskSets": [
+				"evalSets": [
 					{
 						"name": "only-set",
 						"image": "eval-only:v1",
 						"setupCommand": ["./setup.sh"],
-						"tasks": [
+						"evals": [
 							{ "id": "only/task-1", "spec": "only.py@t1" },
 							{ "id": "only/task-2", "spec": "only.py@t2" }
 						]
@@ -2394,12 +2394,12 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 				t.Fatalf("second ValidateManifest failed: %v", err)
 			}
 
-			if len(parsedManifest.Tasks) != testCase.expectedTaskCount {
-				t.Fatalf("len(parsedManifest.Tasks) = %d, want %d", len(parsedManifest.Tasks), testCase.expectedTaskCount)
+			if len(parsedManifest.Evals) != testCase.expectedTaskCount {
+				t.Fatalf("len(parsedManifest.Evals) = %d, want %d", len(parsedManifest.Evals), testCase.expectedTaskCount)
 			}
 			for i, expectedID := range testCase.expectedTaskOrder {
-				if parsedManifest.Tasks[i].ID != expectedID {
-					t.Errorf("task[%d].ID = %q, want %q", i, parsedManifest.Tasks[i].ID, expectedID)
+				if parsedManifest.Evals[i].ID != expectedID {
+					t.Errorf("task[%d].ID = %q, want %q", i, parsedManifest.Evals[i].ID, expectedID)
 				}
 			}
 
@@ -2416,8 +2416,8 @@ func TestParseManifest_TaskSetsRoundTripAndIdempotency(t *testing.T) {
 				t.Fatalf("round-trip ValidateManifest failed: %v", err)
 			}
 
-			if len(reparsedManifest.Tasks) != testCase.expectedTaskCount {
-				t.Fatalf("round-trip len(Tasks) = %d, want %d (task duplication detected)", len(reparsedManifest.Tasks), testCase.expectedTaskCount)
+			if len(reparsedManifest.Evals) != testCase.expectedTaskCount {
+				t.Fatalf("round-trip len(Tasks) = %d, want %d (task duplication detected)", len(reparsedManifest.Evals), testCase.expectedTaskCount)
 			}
 			if !reflect.DeepEqual(parsedManifest, reparsedManifest) {
 				t.Errorf("round-trip manifest mismatch:\ngot:  %+v\nwant: %+v", reparsedManifest, parsedManifest)
@@ -2445,7 +2445,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "backward compatible manifest without taskSets",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
 			},
@@ -2454,10 +2454,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "backward compatible manifest with empty taskSets slice",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "task-1", Spec: "eval.py@t1"},
 				},
-				TaskSets: []v1alpha1.ManifestTaskSet{},
+				EvalSets: []v1alpha1.ManifestEvalSet{},
 			},
 			expectError: false,
 		},
@@ -2467,7 +2467,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"kind-images": validPrebuild,
 				},
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:                "a",
 						Image:               "eval:v1",
@@ -2476,9 +2476,9 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 						Prebuild:            "kind-images",
 						Paths:               []string{"pkg/**"},
 						SetupCommand:        []string{"bash", "-c", "echo setup", ""},
-						SetupTimeoutSeconds: intPointer(v1alpha1.MinTaskTimeoutSeconds),
+						SetupTimeoutSeconds: intPointer(v1alpha1.MinEvalTimeoutSeconds),
 						ResetCommand:        []string{"bash", "-c", "echo reset"},
-						ResetTimeoutSeconds: intPointer(v1alpha1.MaxTaskTimeoutSeconds),
+						ResetTimeoutSeconds: intPointer(v1alpha1.MaxEvalTimeoutSeconds),
 						Resources: []v1alpha1.ManifestResource{
 							{
 								Type: v1alpha1.ResourceTypeSandbox,
@@ -2498,9 +2498,9 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 								Type: v1alpha1.ResourceTypeGCPProject,
 							},
 						},
-						Tasks: []v1alpha1.ManifestTask{
+						Evals: []v1alpha1.ManifestEval{
 							{ID: "set-a/task-1", Spec: "eval.py@t1", Command: []string{"./run.sh"}},
-							{ID: "set-a/task-2", Spec: "eval.py@t2", TaskSet: "a"},
+							{ID: "set-a/task-2", Spec: "eval.py@t2", EvalSet: "a"},
 						},
 					},
 					{
@@ -2508,7 +2508,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 						Resources: []v1alpha1.ManifestResource{
 							{Type: v1alpha1.ResourceTypeSandbox},
 						},
-						Tasks: []v1alpha1.ManifestTask{
+						Evals: []v1alpha1.ManifestEval{
 							{ID: "set-b/task-1", Spec: "eval.py@b1", Image: "task-override:v1"},
 						},
 					},
@@ -2519,10 +2519,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name empty",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2532,10 +2532,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name uppercase",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "Kind-Env",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2545,10 +2545,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name underscore",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "kind_env",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2558,10 +2558,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name leading dash",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "-kind",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2571,10 +2571,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name trailing dash",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "kind-",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2584,10 +2584,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name slash",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "kind/env",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2597,10 +2597,10 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "invalid taskSet name exceeding 63 chars",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  strings.Repeat("a", 64),
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2610,50 +2610,50 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "duplicate taskSet names",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "dup-set",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 					{
 						Name:  "dup-set",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t2", Spec: "eval.py@t2"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t2", Spec: "eval.py@t2"}},
 					},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"duplicate taskSet name", "dup-set"},
+			expectedSubstrings: []string{"duplicate evalSet name", "dup-set"},
 		},
 		{
 			name: "empty taskSet with no top-level tasks",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{Name: "empty-set"},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"empty-set", "no tasks"},
+			expectedSubstrings: []string{"empty-set", "no evals"},
 		},
 		{
 			name: "empty taskSet alongside top-level tasks",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "top-task", Spec: "eval.py@top"},
 				},
-				TaskSets: []v1alpha1.ManifestTaskSet{
-					{Name: "empty-set", Tasks: []v1alpha1.ManifestTask{}},
+				EvalSets: []v1alpha1.ManifestEvalSet{
+					{Name: "empty-set", Evals: []v1alpha1.ManifestEval{}},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"empty-set", "no tasks"},
+			expectedSubstrings: []string{"empty-set", "no evals"},
 		},
 		{
 			name: "empty taskSet alongside populated taskSet",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "populated-set",
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 					{
 						Name: "empty-second-set",
@@ -2661,16 +2661,16 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"empty-second-set", "no tasks"},
+			expectedSubstrings: []string{"empty-second-set", "no evals"},
 		},
 		{
 			name: "undefined prebuild on taskSet with nil prebuilds",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:     "kind-env",
 						Prebuild: "missing-prebuild",
-						Tasks:    []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:    []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2683,11 +2683,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 				Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 					"other-prebuild": validPrebuild,
 				},
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:     "kind-env",
 						Prebuild: "missing-prebuild",
-						Tasks:    []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:    []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2697,11 +2697,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet resource with empty type",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:      "bad-resource",
 						Resources: []v1alpha1.ManifestResource{{Type: ""}},
-						Tasks:     []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:     []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2711,7 +2711,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet gcp-project resource with limits",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name: "gcp-limits",
 						Resources: []v1alpha1.ManifestResource{
@@ -2720,7 +2720,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 								Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
 							},
 						},
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2730,7 +2730,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet sandbox resource with cpu over cap",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "over-cpu",
 						Image: "eval:v1",
@@ -2740,7 +2740,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 								Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("17")},
 							},
 						},
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2750,7 +2750,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet kind-cluster resource with memory over cap",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "over-memory",
 						Image: "eval:v1",
@@ -2760,7 +2760,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 								Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("65Gi")},
 							},
 						},
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2770,7 +2770,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet sandbox resource with unsupported limit key",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "bad-key",
 						Image: "eval:v1",
@@ -2780,7 +2780,7 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 								Limits: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")},
 							},
 						},
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2790,13 +2790,13 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet setupTimeoutSeconds below minimum",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:                "bad-setup-timeout",
 						Image:               "eval:v1",
 						SetupCommand:        []string{"./setup.sh"},
 						SetupTimeoutSeconds: intPointer(0),
-						Tasks:               []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:               []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2806,13 +2806,13 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet setupTimeoutSeconds above maximum",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:                "excess-setup-timeout",
 						Image:               "eval:v1",
 						SetupCommand:        []string{"./setup.sh"},
-						SetupTimeoutSeconds: intPointer(v1alpha1.MaxTaskTimeoutSeconds + 1),
-						Tasks:               []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						SetupTimeoutSeconds: intPointer(v1alpha1.MaxEvalTimeoutSeconds + 1),
+						Evals:               []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2822,13 +2822,13 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet resetTimeoutSeconds below minimum",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:                "bad-reset-timeout",
 						Image:               "eval:v1",
 						ResetCommand:        []string{"./reset.sh"},
 						ResetTimeoutSeconds: intPointer(-5),
-						Tasks:               []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:               []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2838,13 +2838,13 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet resetTimeoutSeconds above maximum",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:                "excess-reset-timeout",
 						Image:               "eval:v1",
 						ResetCommand:        []string{"./reset.sh"},
-						ResetTimeoutSeconds: intPointer(v1alpha1.MaxTaskTimeoutSeconds + 1),
-						Tasks:               []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						ResetTimeoutSeconds: intPointer(v1alpha1.MaxEvalTimeoutSeconds + 1),
+						Evals:               []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2854,12 +2854,12 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet maxSandboxes zero",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "zero-max-sandboxes",
 						Image:        "eval:v1",
 						MaxSandboxes: intPointer(0),
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2869,12 +2869,12 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet maxSandboxes negative",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "negative-max-sandboxes",
 						Image:        "eval:v1",
 						MaxSandboxes: intPointer(-3),
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2884,11 +2884,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet setupCommand without image",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "setup-no-image",
 						SetupCommand: []string{"./setup.sh"},
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2898,12 +2898,12 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet setupCommand with whitespace image",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "setup-blank-image",
 						Image:        "   ",
 						SetupCommand: []string{"./setup.sh"},
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2913,12 +2913,12 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet setupCommand with blank executable",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "setup-blank-exec",
 						Image:        "eval:v1",
 						SetupCommand: []string{"   ", "arg"},
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2928,11 +2928,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet resetCommand without image",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "reset-no-image",
 						ResetCommand: []string{"./reset.sh"},
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2942,12 +2942,12 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet resetCommand with blank executable",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "reset-blank-exec",
 						Image:        "eval:v1",
 						ResetCommand: []string{""},
-						Tasks:        []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:        []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -2957,11 +2957,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet invalid workdir traversal",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:    "bad-workdir",
 						Workdir: "../outside",
-						Tasks:   []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1", Workdir: "safe"}},
+						Evals:   []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1", Workdir: "safe"}},
 					},
 				},
 			},
@@ -2971,11 +2971,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet invalid path pattern",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "bad-paths",
 						Paths: []string{"pkg/["},
-						Tasks: []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1", Paths: []string{"pkg/**"}}},
+						Evals: []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1", Paths: []string{"pkg/**"}}},
 					},
 				},
 			},
@@ -2985,11 +2985,11 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "taskSet invalid cohort",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:   "bad-cohort",
 						Cohort: "-invalid",
-						Tasks:  []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1", Cohort: "valid"}},
+						Evals:  []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1", Cohort: "valid"}},
 					},
 				},
 			},
@@ -2999,84 +2999,84 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 		{
 			name: "nested task with mismatched taskSet name",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name: "set-a",
-						Tasks: []v1alpha1.ManifestTask{
-							{ID: "t1", Spec: "eval.py@t1", TaskSet: "set-b"},
+						Evals: []v1alpha1.ManifestEval{
+							{ID: "t1", Spec: "eval.py@t1", EvalSet: "set-b"},
 						},
 					},
 					{
 						Name: "set-b",
-						Tasks: []v1alpha1.ManifestTask{
+						Evals: []v1alpha1.ManifestEval{
 							{ID: "t2", Spec: "eval.py@t2"},
 						},
 					},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"t1", "set-a", "mismatched taskSet", "set-b"},
+			expectedSubstrings: []string{"t1", "set-a", "mismatched evalSet", "set-b"},
 		},
 		{
 			name: "top-level task referencing unknown taskSet",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
-					{ID: "orphan-task", Spec: "eval.py@t1", TaskSet: "missing-set"},
+				Evals: []v1alpha1.ManifestEval{
+					{ID: "orphan-task", Spec: "eval.py@t1", EvalSet: "missing-set"},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"orphan-task", "undefined taskSet", "missing-set"},
+			expectedSubstrings: []string{"orphan-task", "undefined evalSet", "missing-set"},
 		},
 		{
 			name: "top-level task referencing whitespace taskSet",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
-					{ID: "blank-set-task", Spec: "eval.py@t1", TaskSet: "   "},
+				Evals: []v1alpha1.ManifestEval{
+					{ID: "blank-set-task", Spec: "eval.py@t1", EvalSet: "   "},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"blank-set-task", "undefined taskSet"},
+			expectedSubstrings: []string{"blank-set-task", "undefined evalSet"},
 		},
 		{
 			name: "duplicate task ID between top-level and taskSet",
 			manifest: &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{ID: "shared-id", Spec: "eval.py@top"},
 				},
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "set-a",
-						Tasks: []v1alpha1.ManifestTask{{ID: "shared-id", Spec: "eval.py@nested"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "shared-id", Spec: "eval.py@nested"}},
 					},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"duplicate task id", "shared-id"},
+			expectedSubstrings: []string{"duplicate eval id", "shared-id"},
 		},
 		{
 			name: "duplicate task ID across two taskSets",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:  "set-a",
-						Tasks: []v1alpha1.ManifestTask{{ID: "dup-id", Spec: "eval.py@a"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "dup-id", Spec: "eval.py@a"}},
 					},
 					{
 						Name:  "set-b",
-						Tasks: []v1alpha1.ManifestTask{{ID: "dup-id", Spec: "eval.py@b"}},
+						Evals: []v1alpha1.ManifestEval{{ID: "dup-id", Spec: "eval.py@b"}},
 					},
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"duplicate task id", "dup-id"},
+			expectedSubstrings: []string{"duplicate eval id", "dup-id"},
 		},
 		{
 			name: "duplicate task ID within same taskSet",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name: "set-a",
-						Tasks: []v1alpha1.ManifestTask{
+						Evals: []v1alpha1.ManifestEval{
 							{ID: "dup-in-set", Spec: "eval.py@a"},
 							{ID: "dup-in-set", Spec: "eval.py@b"},
 						},
@@ -3084,16 +3084,16 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 				},
 			},
 			expectError:        true,
-			expectedSubstrings: []string{"duplicate task id", "dup-in-set"},
+			expectedSubstrings: []string{"duplicate eval id", "dup-in-set"},
 		},
 		{
 			name: "inherited sandbox resource without image fails validation",
 			manifest: &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:      "sandbox-no-image",
 						Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-						Tasks:     []v1alpha1.ManifestTask{{ID: "t1", Spec: "eval.py@t1"}},
+						Evals:     []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1"}},
 					},
 				},
 			},
@@ -3101,26 +3101,26 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 			expectedSubstrings: []string{"t1", "sandbox resource without image"},
 		},
 		{
-			name: "total tasks across top-level and taskSets exceeding MaxTasks",
+			name: "total tasks across top-level and taskSets exceeding MaxEvals",
 			manifest: func() *v1alpha1.Manifest {
-				topTasks := make([]v1alpha1.ManifestTask, MaxTasks/2)
+				topTasks := make([]v1alpha1.ManifestEval, MaxEvals/2)
 				for i := range topTasks {
-					topTasks[i] = v1alpha1.ManifestTask{
+					topTasks[i] = v1alpha1.ManifestEval{
 						ID:   fmt.Sprintf("top-%d", i),
 						Spec: "eval.py@top",
 					}
 				}
-				setTasks := make([]v1alpha1.ManifestTask, MaxTasks/2+1)
+				setTasks := make([]v1alpha1.ManifestEval, MaxEvals/2+1)
 				for i := range setTasks {
-					setTasks[i] = v1alpha1.ManifestTask{
+					setTasks[i] = v1alpha1.ManifestEval{
 						ID:   fmt.Sprintf("set-%d", i),
 						Spec: "eval.py@set",
 					}
 				}
 				return &v1alpha1.Manifest{
-					Tasks: topTasks,
-					TaskSets: []v1alpha1.ManifestTaskSet{
-						{Name: "large-set", Tasks: setTasks},
+					Evals: topTasks,
+					EvalSets: []v1alpha1.ManifestEvalSet{
+						{Name: "large-set", Evals: setTasks},
 					},
 				}
 			}(),
@@ -3153,18 +3153,18 @@ func TestValidateManifest_TaskSets(t *testing.T) {
 
 func TestParseAndValidateManifest_MismatchedNestedTaskSet(t *testing.T) {
 	manifestJSON := []byte(`{
-		"taskSets": [
+		"evalSets": [
 			{
 				"name": "set-a",
 				"image": "eval:v1",
-				"tasks": [
-					{ "id": "task-1", "spec": "eval.py@t1", "taskSet": "set-b" }
+				"evals": [
+					{ "id": "task-1", "spec": "eval.py@t1", "evalSet": "set-b" }
 				]
 			},
 			{
 				"name": "set-b",
 				"image": "eval:v1",
-				"tasks": [
+				"evals": [
 					{ "id": "task-2", "spec": "eval.py@t2" }
 				]
 			}
@@ -3179,9 +3179,41 @@ func TestParseAndValidateManifest_MismatchedNestedTaskSet(t *testing.T) {
 	if err == nil {
 		t.Fatalf("ValidateManifest expected mismatched taskSet error after ParseManifest, got nil")
 	}
-	for _, expectedSubstring := range []string{"task-1", "set-a", "mismatched taskSet", "set-b"} {
+	for _, expectedSubstring := range []string{"task-1", "set-a", "mismatched evalSet", "set-b"} {
 		if !strings.Contains(err.Error(), expectedSubstring) {
 			t.Errorf("error %q should contain %q", err.Error(), expectedSubstring)
 		}
+	}
+}
+
+func TestParseManifest_NoLegacyTasksOrTaskSetsFallback(t *testing.T) {
+	tests := []struct {
+		name         string
+		manifestJSON string
+	}{
+		{
+			name:         "legacy tasks key is ignored",
+			manifestJSON: `{"tasks":[{"id":"legacy/eval","spec":"eval.py@legacy"}]}`,
+		},
+		{
+			name:         "legacy taskSets key is ignored",
+			manifestJSON: `{"taskSets":[{"name":"legacy-set","tasks":[{"id":"legacy/eval","spec":"eval.py@legacy"}]}]}`,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			manifest, err := ParseManifest([]byte(testCase.manifestJSON))
+			if err != nil {
+				t.Fatalf("ParseManifest unexpected error: %v", err)
+			}
+			if len(manifest.Evals) != 0 || len(manifest.EvalSets) != 0 {
+				t.Fatalf("expected legacy keys to be ignored, got %d evals and %d evalSets", len(manifest.Evals), len(manifest.EvalSets))
+			}
+			err = ValidateManifest(manifest)
+			if err == nil || !strings.Contains(err.Error(), "manifest contains no evals") {
+				t.Fatalf("ValidateManifest error = %v, want error containing %q", err, "manifest contains no evals")
+			}
+		})
 	}
 }

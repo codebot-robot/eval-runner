@@ -474,8 +474,8 @@ func buildWorkloadSandbox(
 	limits := cfg.Limits
 	if limits == nil {
 		limits = corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultTaskCPULimit),
-			corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultTaskMemoryLimit),
+			corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultEvalCPULimit),
+			corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultEvalMemoryLimit),
 		}
 	}
 	sbName := sandboxName

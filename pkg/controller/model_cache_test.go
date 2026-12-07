@@ -558,14 +558,14 @@ func TestModelCacheEndToEnd_SessionPath(t *testing.T) {
 			},
 		}
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "agent/task",
 					Spec:      "eval.py@agent",
 					Image:     "example/task:latest",
 					Command:   []string{"verify.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-					Agent: &v1alpha1.ManifestTaskAgent{
+					Agent: &v1alpha1.ManifestEvalAgent{
 						InstructionPath: "/workspace/out/inst.md",
 						TimeoutSeconds:  &timeout,
 					},

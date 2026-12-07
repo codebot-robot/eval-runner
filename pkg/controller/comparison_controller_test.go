@@ -2685,7 +2685,7 @@ func TestComparisonReconciler_GitHubReporting(t *testing.T) {
 			Data:       map[string][]byte{"token": []byte("test-gh-token")},
 		}
 
-		manifestJSON := `{"tasks":[{"id":"` + taskID + `","paths":["docs/**"]}]}`
+		manifestJSON := `{"evals":[{"id":"` + taskID + `","paths":["docs/**"]}]}`
 		fakeGCS.Objects["eval-bucket/runs/cand-commit-annot/manifest.json"] = fakes.FakeObject{Data: []byte(manifestJSON)}
 		fakeGCS.Objects["eval-bucket/runs/base-commit-annot/manifest.json"] = fakes.FakeObject{Data: []byte(manifestJSON)}
 
@@ -4281,7 +4281,7 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 		Data: makeSyntheticInspectLog(execTaskID, scores),
 	}
 
-	manifestData := []byte(`{"tasks": [{"id": "docs/readme_comprehension"}, {"id": "docs/readme_comprehension_blind"}]}`)
+	manifestData := []byte(`{"evals": [{"id": "docs/readme_comprehension"}, {"id": "docs/readme_comprehension_blind"}]}`)
 	fakeGCS.Objects["test-bucket/runs/cand-commit/manifest.json"] = fakes.FakeObject{
 		Data: manifestData,
 	}
@@ -10665,7 +10665,7 @@ func TestComparisonReconciler_StatusMessageBoundedWithMarker(t *testing.T) {
 		allTaskIDs = append(allTaskIDs, id)
 		manifestTasks = append(manifestTasks, map[string]string{"id": id})
 	}
-	manifestBytes, _ := json.Marshal(map[string]any{"tasks": manifestTasks})
+	manifestBytes, _ := json.Marshal(map[string]any{"evals": manifestTasks})
 	fakeGCS.Objects["test-bucket/runs/cand-commit/manifest.json"] = fakes.FakeObject{Data: manifestBytes}
 	fakeGCS.Objects["test-bucket/runs/base-commit/manifest.json"] = fakes.FakeObject{Data: manifestBytes}
 
@@ -16298,7 +16298,7 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 	taskSrc := "src/core_logic"
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: taskDocs, Paths: []string{"docs/**"}, Spec: "docs.py@eval"},
 			{ID: taskSrc, Paths: []string{"src/**"}, Spec: "src.py@eval"},
 		},

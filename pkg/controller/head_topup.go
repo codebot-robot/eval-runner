@@ -406,7 +406,7 @@ func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterCo
 		return seedRun.Spec.Tasks
 	}
 	if len(seedRun.Spec.Tasks) > 0 {
-		manifest.Tasks = slices.DeleteFunc(manifest.Tasks, func(task v1alpha1.ManifestTask) bool {
+		manifest.Evals = slices.DeleteFunc(manifest.Evals, func(task v1alpha1.ManifestEval) bool {
 			return !slices.Contains(seedRun.Spec.Tasks, task.ID)
 		})
 	}

@@ -16,7 +16,7 @@
 # Default model: google/gemini-3.5-flash-lite
 cat <<'EOF'
 {
-  "tasks": [
+  "evals": [
     { "id": "docs/readme_comprehension",       "workdir": "evals", "spec": "docs_comprehension.py@readme_comprehension",       "paths": ["docs/**", "README.md", "evals/**"], "resources": [] },
     { "id": "docs/readme_comprehension_blind", "workdir": "evals", "spec": "docs_comprehension.py@readme_comprehension_blind", "paths": ["docs/**", "README.md", "evals/**"], "resources": [] },
     { "id": "terminal-bench/regex-log", "spec": "terminal-bench/regex-log", "image": "alexgshaw/regex-log:20251031", "command": ["bash", "examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"], "timeoutSeconds": 1800, "paths": ["examples/terminal-bench/**"], "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}], "agent": { "prepareCommand": ["bash", "examples/terminal-bench/run-task.sh", "regex-log", "prepare", "/app"], "instructionPath": "/workspace/out/instruction.md", "timeoutSeconds": 900 } },

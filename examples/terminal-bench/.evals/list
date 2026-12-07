@@ -150,7 +150,7 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exe
       exit 1
     }
     print "{"
-    print "  \"tasks\": ["
+    print "  \"evals\": ["
     for (i = 0; i < count; i++) {
       comma = (i < count - 1) ? "," : ""
       print "    {"

@@ -866,26 +866,26 @@ func TestEvalsList_OffersOracleAndAgentModes(t *testing.T) {
 	if err := discovery.ValidateManifest(&manifest); err != nil {
 		t.Fatalf("ValidateManifest failed: %v", err)
 	}
-	if len(manifest.Tasks) != 4 {
-		t.Fatalf("expected 4 tasks, got %d", len(manifest.Tasks))
+	if len(manifest.Evals) != 4 {
+		t.Fatalf("expected 4 evals, got %d", len(manifest.Evals))
 	}
 
-	tasksByID := make(map[string]v1alpha1.ManifestTask)
-	for _, task := range manifest.Tasks {
-		tasksByID[task.ID] = task
+	evalsByID := make(map[string]v1alpha1.ManifestEval)
+	for _, eval := range manifest.Evals {
+		evalsByID[eval.ID] = eval
 	}
 
-	taskOneOracle, ok := tasksByID["terminal-bench/task-one/oracle"]
+	taskOneOracle, ok := evalsByID["terminal-bench/task-one/oracle"]
 	if !ok {
-		t.Fatalf("missing terminal-bench/task-one/oracle task")
+		t.Fatalf("missing terminal-bench/task-one/oracle eval")
 	}
 	if taskOneOracle.Agent != nil || taskOneOracle.Command[3] != "oracle" {
 		t.Errorf("task-one oracle unexpected agent=%v command=%v", taskOneOracle.Agent, taskOneOracle.Command)
 	}
 
-	taskOneAgent, ok := tasksByID["terminal-bench/task-one"]
+	taskOneAgent, ok := evalsByID["terminal-bench/task-one"]
 	if !ok {
-		t.Fatalf("missing terminal-bench/task-one task")
+		t.Fatalf("missing terminal-bench/task-one eval")
 	}
 	if taskOneAgent.Command[3] != "verify" {
 		t.Errorf("task-one agent command = %v, want verify", taskOneAgent.Command)
@@ -894,9 +894,9 @@ func TestEvalsList_OffersOracleAndAgentModes(t *testing.T) {
 		t.Errorf("task-one agent unexpected agent block: %+v", taskOneAgent.Agent)
 	}
 
-	taskTwoAgent, ok := tasksByID["terminal-bench/task-two"]
+	taskTwoAgent, ok := evalsByID["terminal-bench/task-two"]
 	if !ok {
-		t.Fatalf("missing terminal-bench/task-two task")
+		t.Fatalf("missing terminal-bench/task-two eval")
 	}
 	if taskTwoAgent.Agent == nil || taskTwoAgent.Agent.TimeoutSeconds != nil {
 		t.Errorf("task-two agent expected nil timeoutSeconds, got %+v", taskTwoAgent.Agent)

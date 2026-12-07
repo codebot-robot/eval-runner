@@ -1555,11 +1555,11 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			} else {
 				var m v1alpha1.Manifest
 				if parseErr := json.Unmarshal(manifestBytes, &m); parseErr != nil {
-					// Fall back
+					// Fall back to status.discovery.taskIDs
 				} else {
 					var allIDs []string
-					for _, t := range m.Tasks {
-						allIDs = append(allIDs, t.ID)
+					for _, e := range m.Evals {
+						allIDs = append(allIDs, e.ID)
 					}
 					taskIDs = allIDs
 				}

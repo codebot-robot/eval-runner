@@ -240,9 +240,9 @@ type TaskSetTimingSummary struct {
 	Teardown *TaskSetStepTiming `json:"teardown,omitempty"`
 }
 
-// TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest taskSet.
+// TaskSetPoolStatus records the persisted warm sandbox pool state for a single manifest evalSet.
 type TaskSetPoolStatus struct {
-	// Name is the taskSet name from Manifest.TaskSets.
+	// Name is the evalSet name from Manifest.EvalSets.
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
@@ -406,7 +406,7 @@ type TaskStatus struct {
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
 
-	// TaskSet is the optional name of the ManifestTaskSet this task belongs to.
+	// TaskSet is the optional name of the ManifestEvalSet this task belongs to.
 	// Omitted for standalone tasks.
 	// +optional
 	TaskSet string `json:"taskSet,omitempty"`
@@ -586,32 +586,32 @@ type RunSpec struct {
 	Cohort string `json:"cohort,omitempty"`
 }
 
-// ManifestResource describes a resource needed by an eval task.
+// ManifestResource describes a resource needed by an eval.
 type ManifestResource struct {
 	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gcp-project, gke-cluster).
 	Type string `json:"type"`
 
-	// Limits specifies the maximum resource limits for the task sandbox container or kind-cluster DinD sidecar.
+	// Limits specifies the maximum resource limits for the eval sandbox container or kind-cluster DinD sidecar.
 	// Only valid when Type is "sandbox" or "kind-cluster". Supported keys are "cpu" and "memory".
 	// +optional
 	Limits corev1.ResourceList `json:"limits,omitempty"`
 }
 
 const (
-	// ResourceTypeSandbox indicates the task runs in its own sandbox from image, harness inside, no cluster credentials.
+	// ResourceTypeSandbox indicates the eval runs in its own sandbox from image, harness inside, no cluster credentials.
 	ResourceTypeSandbox = "sandbox"
 
-	// ResourceTypeGCPProject indicates the task requires a leased GCP project from the controller pool.
+	// ResourceTypeGCPProject indicates the eval requires a leased GCP project from the controller pool.
 	ResourceTypeGCPProject = "gcp-project"
 
-	// ResourceTypeGKECluster indicates the task requires a leased GKE cluster from the controller pool.
+	// ResourceTypeGKECluster indicates the eval requires a leased GKE cluster from the controller pool.
 	ResourceTypeGKECluster = "gke-cluster"
 
-	// ResourceTypeKindCluster indicates the task requires a Docker-in-Docker sidecar on a kind node for ephemeral kind clusters.
+	// ResourceTypeKindCluster indicates the eval requires a Docker-in-Docker sidecar on a kind node for ephemeral kind clusters.
 	ResourceTypeKindCluster = "kind-cluster"
 )
 
-// ManifestImage describes a container image needed by eval tasks.
+// ManifestImage describes a container image needed by evals.
 type ManifestImage struct {
 	// Name is the image name / tag.
 	Name string `json:"name"`
@@ -620,21 +620,21 @@ type ManifestImage struct {
 	Context string `json:"context"`
 }
 
-// ManifestTask describes a single eval task discovered from .evals/list.
-type ManifestTask struct {
-	// ID is the unique stable identifier for the task (e.g. triage/runbook_lookup).
+// ManifestEval describes a single eval discovered from .evals/list.
+type ManifestEval struct {
+	// ID is the unique stable identifier for the eval (e.g. triage/runbook_lookup).
 	// +kubebuilder:validation:Required
 	ID string `json:"id"`
 
-	// Workdir is the directory to run the task from.
+	// Workdir is the directory to run the eval from.
 	// +optional
 	Workdir string `json:"workdir,omitempty"`
 
-	// Spec is the framework-specific task reference (e.g. file.py@task_fn).
+	// Spec is the framework-specific eval reference (e.g. file.py@task_fn).
 	// +kubebuilder:validation:Required
 	Spec string `json:"spec"`
 
-	// Image is the container image the task runs in. If empty, uses the shared sample-runner image.
+	// Image is the container image the eval runs in. If empty, uses the shared sample-runner image.
 	// +optional
 	Image string `json:"image,omitempty"`
 
@@ -642,87 +642,87 @@ type ManifestTask struct {
 	// +optional
 	Command []string `json:"command,omitempty"`
 
-	// Resources specifies the declarative resource requirements for the task.
+	// Resources specifies the declarative resource requirements for the eval.
 	// +optional
 	Resources []ManifestResource `json:"resources,omitempty"`
 
-	// Images specifies which images built from the manifest this task requires.
+	// Images specifies which images built from the manifest this eval requires.
 	// +optional
 	Images []string `json:"images,omitempty"`
 
-	// Paths specifies repository-relative path globs this task is sensitive to.
+	// Paths specifies repository-relative path globs this eval is sensitive to.
 	// When evaluating pull requests, changed files are matched against these globs.
 	// +optional
 	Paths []string `json:"paths,omitempty"`
 
-	// Cohort is an optional cohort identifier grouping tasks (e.g. default, customer-reported).
+	// Cohort is an optional cohort identifier grouping evals (e.g. default, customer-reported).
 	// +kubebuilder:validation:MaxLength=64
 	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9]([-_a-zA-Z0-9.]*[a-zA-Z0-9])?$`
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
 
-	// TimeoutSeconds is the maximum duration in seconds the task command may run in the sandbox.
+	// TimeoutSeconds is the maximum duration in seconds the eval command may run in the sandbox.
 	// When unset, the controller's default execution step timeout is used.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=7200
 	// +optional
 	TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
 
-	// Agent configures an optional agent evaluation on a sandbox task.
+	// Agent configures an optional agent evaluation on a sandbox eval.
 	// Semantics: prepareCommand runs first; the file at instructionPath inside the sandbox
 	// is the instruction given to an agent that runs outside the sandbox and drives it with
 	// shell commands for at most agent.timeoutSeconds; then command runs as today and produces
 	// /out/results.json.
 	// +optional
-	Agent *ManifestTaskAgent `json:"agent,omitempty"`
+	Agent *ManifestEvalAgent `json:"agent,omitempty"`
 
 	// Prebuild is the optional name of a prebuild declared in Manifest.Prebuilds
-	// that prepares shared artifacts before this task runs.
+	// that prepares shared artifacts before this eval runs.
 	// +optional
 	Prebuild string `json:"prebuild,omitempty"`
 
-	// TaskSet is the optional name of the ManifestTaskSet this task belongs to.
-	// Populated automatically during normalization for tasks nested under a taskSet.
+	// EvalSet is the optional name of the ManifestEvalSet this eval belongs to.
+	// Populated automatically during normalization for evals nested under an evalSet.
 	// +optional
-	TaskSet string `json:"taskSet,omitempty"`
+	EvalSet string `json:"evalSet,omitempty"`
 }
 
-// ManifestTaskSet groups tasks that share a common sandbox environment and optional
-// one-time setupCommand / per-task resetCommand.
-type ManifestTaskSet struct {
-	// Name is the unique identifier for this task set (DNS-1123 label).
+// ManifestEvalSet groups evals that share a common sandbox environment and optional
+// one-time setupCommand / per-eval resetCommand.
+type ManifestEvalSet struct {
+	// Name is the unique identifier for this eval set (DNS-1123 label).
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
-	// Image is the default container image for tasks in this set.
+	// Image is the default container image for evals in this set.
 	// +optional
 	Image string `json:"image,omitempty"`
 
-	// Workdir is the default working directory for tasks in this set.
+	// Workdir is the default working directory for evals in this set.
 	// +optional
 	Workdir string `json:"workdir,omitempty"`
 
-	// Resources specifies the default declarative resource requirements for the task set's sandbox.
+	// Resources specifies the default declarative resource requirements for the eval set's sandbox.
 	// +optional
 	Resources []ManifestResource `json:"resources,omitempty"`
 
-	// Images specifies default manifest images required by tasks in this set.
+	// Images specifies default manifest images required by evals in this set.
 	// +optional
 	Images []string `json:"images,omitempty"`
 
-	// Paths specifies default repository-relative path globs for tasks in this set.
+	// Paths specifies default repository-relative path globs for evals in this set.
 	// +optional
 	Paths []string `json:"paths,omitempty"`
 
-	// Cohort is the default cohort identifier for tasks in this set.
+	// Cohort is the default cohort identifier for evals in this set.
 	// +optional
 	Cohort string `json:"cohort,omitempty"`
 
-	// Prebuild is the default prebuild name (key in Manifest.Prebuilds) for tasks in this set.
+	// Prebuild is the default prebuild name (key in Manifest.Prebuilds) for evals in this set.
 	// +optional
 	Prebuild string `json:"prebuild,omitempty"`
 
-	// SetupCommand is the optional command argv run once per sandbox before executing tasks in this set.
+	// SetupCommand is the optional command argv run once per sandbox before executing evals in this set.
 	// +optional
 	SetupCommand []string `json:"setupCommand,omitempty"`
 
@@ -732,7 +732,7 @@ type ManifestTaskSet struct {
 	// +optional
 	SetupTimeoutSeconds *int `json:"setupTimeoutSeconds,omitempty"`
 
-	// ResetCommand is the optional command argv run between tasks in a reused sandbox to clean or verify state.
+	// ResetCommand is the optional command argv run between evals in a reused sandbox to clean or verify state.
 	// +optional
 	ResetCommand []string `json:"resetCommand,omitempty"`
 
@@ -743,20 +743,20 @@ type ManifestTaskSet struct {
 	ResetTimeoutSeconds *int `json:"resetTimeoutSeconds,omitempty"`
 
 	// MaxSandboxes is the optional maximum number of concurrent warm sandboxes
-	// for this task set (capped by the cluster's maxParallelTasks and, for
-	// kind-cluster task sets, maxParallelKindSandboxes).
+	// for this eval set (capped by the cluster's maxParallelTasks and, for
+	// kind-cluster eval sets, maxParallelKindSandboxes).
 	// +kubebuilder:validation:Minimum=1
 	// +optional
 	MaxSandboxes *int `json:"maxSandboxes,omitempty"`
 
-	// Tasks lists the eval tasks belonging to this task set.
-	// Cleared after normalization flattens them into Manifest.Tasks.
+	// Evals lists the evals belonging to this eval set.
+	// Cleared after normalization flattens them into Manifest.Evals.
 	// +optional
-	Tasks []ManifestTask `json:"tasks,omitempty"`
+	Evals []ManifestEval `json:"evals,omitempty"`
 }
 
 // ManifestPrebuild describes an optional named prebuild script declared in .evals/list
-// that can be run once per (repo, commit, prebuildName) and cached across tasks.
+// that can be run once per (repo, commit, prebuildName) and cached across evals.
 type ManifestPrebuild struct {
 	// Image is the container image to run the prebuild command in.
 	// +kubebuilder:validation:Required
@@ -781,8 +781,8 @@ type ManifestPrebuild struct {
 	Resources []ManifestResource `json:"resources,omitempty"`
 }
 
-// ManifestTaskAgent configures an agent evaluation on a sandbox task.
-type ManifestTaskAgent struct {
+// ManifestEvalAgent configures an agent evaluation on a sandbox eval.
+type ManifestEvalAgent struct {
 	// PrepareCommand is the optional argv run inside the sandbox before the agent starts.
 	// When present, argv must be non-empty.
 	// +optional
@@ -801,26 +801,26 @@ type ManifestTaskAgent struct {
 }
 
 const (
-	// DefaultCohort is the fallback cohort assigned to tasks that do not declare one.
+	// DefaultCohort is the fallback cohort assigned to evals that do not declare one.
 	DefaultCohort = "default"
 
-	// MinTaskTimeoutSeconds is the minimum allowed timeout in seconds for a task command.
-	MinTaskTimeoutSeconds = 1
+	// MinEvalTimeoutSeconds is the minimum allowed timeout in seconds for an eval command.
+	MinEvalTimeoutSeconds = 1
 
-	// MaxTaskTimeoutSeconds is the maximum allowed timeout in seconds for a task command (2 hours).
-	MaxTaskTimeoutSeconds = 7200
+	// MaxEvalTimeoutSeconds is the maximum allowed timeout in seconds for an eval command (2 hours).
+	MaxEvalTimeoutSeconds = 7200
 
-	// DefaultTaskCPULimit is the fallback CPU limit applied to a sandbox task container when unset.
-	DefaultTaskCPULimit = "500m"
+	// DefaultEvalCPULimit is the fallback CPU limit applied to a sandbox eval container when unset.
+	DefaultEvalCPULimit = "500m"
 
-	// DefaultTaskMemoryLimit is the fallback memory limit applied to a sandbox task container when unset.
-	DefaultTaskMemoryLimit = "512Mi"
+	// DefaultEvalMemoryLimit is the fallback memory limit applied to a sandbox eval container when unset.
+	DefaultEvalMemoryLimit = "512Mi"
 
-	// MaxTaskCPULimit is the maximum allowed CPU limit for a sandbox task (16 cores).
-	MaxTaskCPULimit = "16"
+	// MaxEvalCPULimit is the maximum allowed CPU limit for a sandbox eval (16 cores).
+	MaxEvalCPULimit = "16"
 
-	// MaxTaskMemoryLimit is the maximum allowed memory limit for a sandbox task (64Gi).
-	MaxTaskMemoryLimit = "64Gi"
+	// MaxEvalMemoryLimit is the maximum allowed memory limit for a sandbox eval (64Gi).
+	MaxEvalMemoryLimit = "64Gi"
 )
 
 // Manifest is the parsed output of .evals/list.
@@ -833,13 +833,13 @@ type Manifest struct {
 	// +optional
 	Prebuilds map[string]ManifestPrebuild `json:"prebuilds,omitempty"`
 
-	// Tasks lists all discovered eval tasks.
-	Tasks []ManifestTask `json:"tasks"`
+	// Evals lists all discovered evals.
+	Evals []ManifestEval `json:"evals"`
 
-	// TaskSets lists optional groups of eval tasks sharing a sandbox environment
+	// EvalSets lists optional groups of evals sharing a sandbox environment
 	// and optional setup/reset commands.
 	// +optional
-	TaskSets []ManifestTaskSet `json:"taskSets,omitempty"`
+	EvalSets []ManifestEvalSet `json:"evalSets,omitempty"`
 }
 
 // RunDiscoveryStatus records pointers, counts, and checksum from eval discovery.

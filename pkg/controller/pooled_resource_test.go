@@ -213,7 +213,7 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 
 	t.Run("standalone task releases manually created GCP project and GKE cluster PooledResources on completion", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:      "dual-task",
 				Command: []string{"/bin/sh", "-c", "true"},
 				Resources: []v1alpha1.ManifestResource{
@@ -304,18 +304,18 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			{Type: v1alpha1.ResourceTypeGKECluster},
 		}
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{{
+			EvalSets: []v1alpha1.ManifestEvalSet{{
 				Name:         "fleet-set",
 				Image:        "fleet-runner:v1",
 				Resources:    resources,
 				MaxSandboxes: ptr.To(1),
 			}},
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:        "fleet-task-1",
 				Image:     "fleet-runner:v1",
 				Command:   []string{"/bin/sh", "-c", "true"},
 				Resources: resources,
-				TaskSet:   "fleet-set",
+				EvalSet:   "fleet-set",
 			}},
 		}
 		run := newPendingTestRun("run-warm-release", "eval-runner", "fleet-task-1")

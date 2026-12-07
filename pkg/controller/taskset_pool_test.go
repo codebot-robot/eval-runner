@@ -94,7 +94,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:                "kind-suite",
 				Image:               "suite-runner:v1",
@@ -106,7 +106,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 				ResetTimeoutSeconds: ptr.To(60),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@t1",
@@ -114,7 +114,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 				Workdir:   "evals/suite",
 				Command:   []string{"./run-task.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "kind-suite",
+				EvalSet:   "kind-suite",
 			},
 			{
 				ID:        "task-2",
@@ -123,7 +123,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 				Workdir:   "evals/suite",
 				Command:   []string{"./run-task.sh", "task-2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "kind-suite",
+				EvalSet:   "kind-suite",
 			},
 			{
 				ID:        "task-3",
@@ -132,7 +132,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 				Workdir:   "evals/suite",
 				Command:   []string{"./run-task.sh", "task-3"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "kind-suite",
+				EvalSet:   "kind-suite",
 			},
 		},
 	}
@@ -322,7 +322,7 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "broken-setup",
 				Image:        "suite-runner:v1",
@@ -330,14 +330,14 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 				SetupCommand: []string{"./setup-fail.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-a",
 				Spec:      "eval.py@a",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run-a.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "broken-setup",
+				EvalSet:   "broken-setup",
 			},
 			{
 				ID:        "task-b",
@@ -345,7 +345,7 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run-b.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "broken-setup",
+				EvalSet:   "broken-setup",
 			},
 		},
 	}
@@ -455,7 +455,7 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:                "slow-setup",
 				Image:               "suite-runner:v1",
@@ -464,14 +464,14 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 				SetupTimeoutSeconds: ptr.To(30),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run-1.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "slow-setup",
+				EvalSet:   "slow-setup",
 			},
 		},
 	}
@@ -547,7 +547,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "reset-suite",
 				Image:        "suite-runner:v1",
@@ -556,14 +556,14 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 				ResetCommand: []string{"./reset.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "reset-suite",
+				EvalSet:   "reset-suite",
 			},
 			{
 				ID:        "task-2",
@@ -571,7 +571,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "reset-suite",
+				EvalSet:   "reset-suite",
 			},
 		},
 	}
@@ -710,21 +710,21 @@ func TestTaskSetPool_DrainEarlyWhileStandaloneRunningAndParallelPoolScaling(t *t
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:      "fast-set",
 				Image:     "suite-runner:v1",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "set-task-1",
 				Spec:      "eval.py@set1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./set-task.sh", "1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "fast-set",
+				EvalSet:   "fast-set",
 			},
 			{
 				ID:        "standalone-task",
@@ -850,7 +850,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		deadline := metav1.NewTime(now.Add(5 * time.Minute))
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "deadline-set",
 					Image:        "suite-runner:v1",
@@ -858,14 +858,14 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "deadline-set",
+					EvalSet:   "deadline-set",
 				},
 			},
 		}
@@ -926,7 +926,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "delete-set",
 					Image:        "suite-runner:v1",
@@ -934,14 +934,14 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "delete-set",
+					EvalSet:   "delete-set",
 				},
 			},
 		}
@@ -1010,7 +1010,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:  "kind-portal-set",
 				Image: "kind-runner:v1",
@@ -1033,7 +1033,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 				SetupCommand: []string{"./create-kind.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:      "kind-task-1",
 				Spec:    "eval.py@k1",
@@ -1055,7 +1055,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 						},
 					},
 				},
-				TaskSet: "kind-portal-set",
+				EvalSet: "kind-portal-set",
 			},
 		},
 	}
@@ -1198,7 +1198,7 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 				Command: []string{"./build.sh"},
 			},
 		},
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "prebuilt-set",
 				Image:        "suite-runner:v1",
@@ -1207,7 +1207,7 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
@@ -1215,7 +1215,7 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 				Prebuild:  "build-stack",
 				Command:   []string{"./run-1.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "prebuilt-set",
+				EvalSet:   "prebuilt-set",
 			},
 		},
 	}
@@ -1350,7 +1350,7 @@ func TestTaskSetPool_BusyPodDeathRetriesTaskOnFreshSandbox(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "crash-set",
 				Image:        "suite-runner:v1",
@@ -1358,14 +1358,14 @@ func TestTaskSetPool_BusyPodDeathRetriesTaskOnFreshSandbox(t *testing.T) {
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run-1.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "crash-set",
+				EvalSet:   "crash-set",
 			},
 		},
 	}
@@ -1493,7 +1493,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "parallel-set",
 				Image:        "suite-runner:v1",
@@ -1501,11 +1501,11 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "t1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "t1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-set"},
-			{ID: "t2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "t2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-set"},
-			{ID: "t3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "t3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-set"},
-			{ID: "t4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "t4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-set"},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "t1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "t1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-set"},
+			{ID: "t2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "t2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-set"},
+			{ID: "t3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "t3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-set"},
+			{ID: "t4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "t4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-set"},
 		},
 	}
 
@@ -1646,7 +1646,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "timeout-set",
 				Image:        "suite-runner:v1",
@@ -1654,7 +1654,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:             "task-timeout",
 				Spec:           "eval.py@timeout",
@@ -1662,7 +1662,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 				Command:        []string{"./run.sh", "task-timeout"},
 				TimeoutSeconds: ptr.To(20),
 				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:        "timeout-set",
+				EvalSet:        "timeout-set",
 			},
 			{
 				ID:        "task-next",
@@ -1670,7 +1670,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-next"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "timeout-set",
+				EvalSet:   "timeout-set",
 			},
 		},
 	}
@@ -1803,7 +1803,7 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:                "lifecycle-set",
 				Image:               "suite-runner:v1",
@@ -1814,14 +1814,14 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 				ResetTimeoutSeconds: ptr.To(60),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "lifecycle-set",
+				EvalSet:   "lifecycle-set",
 			},
 			{
 				ID:        "task-2",
@@ -1829,7 +1829,7 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "lifecycle-set",
+				EvalSet:   "lifecycle-set",
 			},
 		},
 	}
@@ -2008,7 +2008,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "restart-setup-set",
 					Image:        "suite-runner:v1",
@@ -2017,14 +2017,14 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					ResetCommand: []string{"./reset.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-setup-set",
+					EvalSet:   "restart-setup-set",
 				},
 				{
 					ID:        "task-2",
@@ -2032,7 +2032,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-2"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-setup-set",
+					EvalSet:   "restart-setup-set",
 				},
 			},
 		}
@@ -2165,7 +2165,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		createdAt := metav1.NewTime(now.Add(-30 * time.Second))
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "restart-idle-set",
 					Image:        "suite-runner:v1",
@@ -2173,14 +2173,14 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-idle-set",
+					EvalSet:   "restart-idle-set",
 				},
 			},
 		}
@@ -2310,7 +2310,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "restart-busy-set",
 					Image:        "suite-runner:v1",
@@ -2319,14 +2319,14 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					ResetCommand: []string{"./reset.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-busy-set",
+					EvalSet:   "restart-busy-set",
 				},
 				{
 					ID:        "task-2",
@@ -2334,7 +2334,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-2"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-busy-set",
+					EvalSet:   "restart-busy-set",
 				},
 			},
 		}
@@ -2479,7 +2479,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "restart-reset-set",
 					Image:        "suite-runner:v1",
@@ -2488,14 +2488,14 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					ResetCommand: []string{"./reset.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-reset-set",
+					EvalSet:   "restart-reset-set",
 				},
 				{
 					ID:        "task-2",
@@ -2503,7 +2503,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-2"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-reset-set",
+					EvalSet:   "restart-reset-set",
 				},
 				{
 					ID:        "task-3",
@@ -2511,7 +2511,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-3"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "restart-reset-set",
+					EvalSet:   "restart-reset-set",
 				},
 			},
 		}
@@ -2635,7 +2635,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "write-ahead-set",
 					Image:        "suite-runner:v1",
@@ -2643,14 +2643,14 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "write-ahead-set",
+					EvalSet:   "write-ahead-set",
 				},
 				{
 					ID:        "task-2",
@@ -2658,7 +2658,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-2"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "write-ahead-set",
+					EvalSet:   "write-ahead-set",
 				},
 				{
 					ID:        "task-3",
@@ -2666,7 +2666,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-3"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "write-ahead-set",
+					EvalSet:   "write-ahead-set",
 				},
 				{
 					ID:        "task-4",
@@ -2674,7 +2674,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-4"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "write-ahead-set",
+					EvalSet:   "write-ahead-set",
 				},
 			},
 		}
@@ -2745,7 +2745,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "rollback-set",
 					Image:        "suite-runner:v1",
@@ -2753,14 +2753,14 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
+			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "task-1",
 					Spec:      "eval.py@1",
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-1"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "rollback-set",
+					EvalSet:   "rollback-set",
 				},
 				{
 					ID:        "task-2",
@@ -2768,7 +2768,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-2"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "rollback-set",
+					EvalSet:   "rollback-set",
 				},
 				{
 					ID:        "task-3",
@@ -2776,7 +2776,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-3"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "rollback-set",
+					EvalSet:   "rollback-set",
 				},
 				{
 					ID:        "task-4",
@@ -2784,7 +2784,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 					Image:     "suite-runner:v1",
 					Command:   []string{"./run.sh", "task-4"},
 					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-					TaskSet:   "rollback-set",
+					EvalSet:   "rollback-set",
 				},
 			},
 		}
@@ -2883,7 +2883,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 				Command: []string{"./build.sh"},
 			},
 		},
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "grace-set",
 				Image:        "suite-runner:v1",
@@ -2892,7 +2892,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
@@ -2900,7 +2900,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsTaskGracePeriod(t *testing.T) {
 				Prebuild:  "build-stack",
 				Command:   []string{"./run.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "grace-set",
+				EvalSet:   "grace-set",
 			},
 		},
 	}
@@ -3076,7 +3076,7 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 			now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 			manifest := &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{
 						Name:         "pool-set",
 						Image:        "suite-runner:v1",
@@ -3084,14 +3084,14 @@ func TestTaskSetPool_FailExhaustedTaskSetsRespectsLiveSandboxes(t *testing.T) {
 						SetupCommand: []string{"./setup.sh"},
 					},
 				},
-				Tasks: []v1alpha1.ManifestTask{
+				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:        "task-1",
 						Spec:      "eval.py@1",
 						Image:     "suite-runner:v1",
 						Command:   []string{"./run.sh", "task-1"},
 						Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-						TaskSet:   "pool-set",
+						EvalSet:   "pool-set",
 					},
 				},
 			}
@@ -3207,7 +3207,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "parallel-transient-set",
 					Image:        "suite-runner:v1",
@@ -3215,17 +3215,17 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 					SetupCommand: []string{"./setup.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-9", Spec: "eval.py@9", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-9"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
-				{ID: "task-10", Spec: "eval.py@10", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-10"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "parallel-transient-set"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-9", Spec: "eval.py@9", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-9"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
+				{ID: "task-10", Spec: "eval.py@10", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-10"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "parallel-transient-set"},
 			},
 		}
 
@@ -3436,7 +3436,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "busy-reset-set",
 					Image:        "suite-runner:v1",
@@ -3445,15 +3445,15 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 					ResetCommand: []string{"./reset.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
-				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "busy-reset-set"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
+				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "busy-reset-set"},
 			},
 		}
 
@@ -3673,7 +3673,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 		now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:         "persistent-fail-set",
 					Image:        "suite-runner:v1",
@@ -3681,15 +3681,15 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 					SetupCommand: []string{"./setup-broken.sh"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
-				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, TaskSet: "persistent-fail-set"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "task-1", Spec: "eval.py@1", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-1"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-2", Spec: "eval.py@2", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-2"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-3", Spec: "eval.py@3", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-3"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-4", Spec: "eval.py@4", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-4"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-5", Spec: "eval.py@5", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-5"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-6", Spec: "eval.py@6", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-6"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-7", Spec: "eval.py@7", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-7"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
+				{ID: "task-8", Spec: "eval.py@8", Image: "suite-runner:v1", Command: []string{"./run.sh", "task-8"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: "persistent-fail-set"},
 			},
 		}
 
@@ -3901,30 +3901,30 @@ func TestPlanSlotAllocations_ConcurrencyCaps(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest := &v1alpha1.Manifest{
-				TaskSets: []v1alpha1.ManifestTaskSet{
+				EvalSets: []v1alpha1.ManifestEvalSet{
 					{Name: "kind-set", Image: "kind:v1", Resources: kindResources, MaxSandboxes: testCase.kindMaxSandboxes},
 				},
-				Tasks: []v1alpha1.ManifestTask{
-					{ID: "k1", Spec: "e@1", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-					{ID: "k2", Spec: "e@2", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-					{ID: "k3", Spec: "e@3", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-					{ID: "k4", Spec: "e@4", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+				Evals: []v1alpha1.ManifestEval{
+					{ID: "k1", Spec: "e@1", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+					{ID: "k2", Spec: "e@2", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+					{ID: "k3", Spec: "e@3", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+					{ID: "k4", Spec: "e@4", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
 				},
 			}
 			if testCase.includeMixed {
-				manifest.TaskSets = append(manifest.TaskSets, v1alpha1.ManifestTaskSet{
+				manifest.EvalSets = append(manifest.EvalSets, v1alpha1.ManifestEvalSet{
 					Name: "plain-set", Image: "plain:v1", Resources: plainResources,
 				})
-				manifest.Tasks = append(manifest.Tasks,
-					v1alpha1.ManifestTask{ID: "p1", Spec: "e@p1", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
-					v1alpha1.ManifestTask{ID: "p2", Spec: "e@p2", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "plain-set"},
-					v1alpha1.ManifestTask{ID: "standalone-kind", Spec: "e@sk", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources},
-					v1alpha1.ManifestTask{ID: "standalone-plain", Spec: "e@sp", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources},
+				manifest.Evals = append(manifest.Evals,
+					v1alpha1.ManifestEval{ID: "p1", Spec: "e@p1", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "plain-set"},
+					v1alpha1.ManifestEval{ID: "p2", Spec: "e@p2", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "plain-set"},
+					v1alpha1.ManifestEval{ID: "standalone-kind", Spec: "e@sk", Image: "kind:v1", Command: []string{"./run"}, Resources: kindResources},
+					v1alpha1.ManifestEval{ID: "standalone-plain", Spec: "e@sp", Image: "plain:v1", Command: []string{"./run"}, Resources: plainResources},
 				)
 			}
 
 			run := &v1alpha1.Run{}
-			for _, task := range manifest.Tasks {
+			for _, task := range manifest.Evals {
 				run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
 			}
 			if testCase.existingKindActive > 0 {
@@ -3994,12 +3994,12 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 		Config:           ClusterConfig{MaxParallelTasks: 8, MaxParallelKindSandboxes: 3},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{{Name: "kind-set", Image: "kube-agents:v1", Resources: kindResources}},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "k1", Spec: "e@1", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-			{ID: "k2", Spec: "e@2", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-			{ID: "k3", Spec: "e@3", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
-			{ID: "k4", Spec: "e@4", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, TaskSet: "kind-set"},
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-set", Image: "kube-agents:v1", Resources: kindResources}},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "k1", Spec: "e@1", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+			{ID: "k2", Spec: "e@2", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+			{ID: "k3", Spec: "e@3", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
+			{ID: "k4", Spec: "e@4", Image: "kube-agents:v1", Command: []string{"./run"}, Resources: kindResources, EvalSet: "kind-set"},
 		},
 	})
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -4041,7 +4041,7 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 		{Type: v1alpha1.ResourceTypeGCPProject},
 	}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "tofu-gke-stack",
 				Image:        "kube-agents-tofu:v1",
@@ -4051,9 +4051,9 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 				MaxSandboxes: ptr.To(1),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "tofu-task-1", Spec: "tofu.py@t1", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t1"}, Resources: tofuResources, TaskSet: "tofu-gke-stack"},
-			{ID: "tofu-task-2", Spec: "tofu.py@t2", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t2"}, Resources: tofuResources, TaskSet: "tofu-gke-stack"},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "tofu-task-1", Spec: "tofu.py@t1", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t1"}, Resources: tofuResources, EvalSet: "tofu-gke-stack"},
+			{ID: "tofu-task-2", Spec: "tofu.py@t2", Image: "kube-agents-tofu:v1", Command: []string{"./eval-task.sh", "t2"}, Resources: tofuResources, EvalSet: "tofu-gke-stack"},
 		},
 	}
 
@@ -4139,11 +4139,11 @@ func TestTaskSetPool_GCPProjectEphemeralCreateAndCleanup(t *testing.T) {
 		{Type: v1alpha1.ResourceTypeGCPProject},
 	}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{Name: "tofu-ephemeral", Image: "kube-agents-tofu:v1", Resources: gcpResources, SetupCommand: []string{"tofu", "apply", "-auto-approve"}, MaxSandboxes: ptr.To(1)},
 		},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "ephemeral-task-1", Spec: "tofu.py@e1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh"}, Resources: gcpResources, TaskSet: "tofu-ephemeral"},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "ephemeral-task-1", Spec: "tofu.py@e1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh"}, Resources: gcpResources, EvalSet: "tofu-ephemeral"},
 		},
 	}
 
@@ -4190,7 +4190,7 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 		{Type: v1alpha1.ResourceTypeGKECluster},
 	}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "gke-seeded-fleet",
 				Image:        "kube-agents-gke:v1",
@@ -4200,9 +4200,9 @@ func TestTaskSetPool_GKEClusterReuseAndContention(t *testing.T) {
 				MaxSandboxes: ptr.To(1),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
-			{ID: "gke-set-task-1", Spec: "gke.py@s1", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s1"}, Resources: gkeResources, TaskSet: "gke-seeded-fleet"},
-			{ID: "gke-set-task-2", Spec: "gke.py@s2", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s2"}, Resources: gkeResources, TaskSet: "gke-seeded-fleet"},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "gke-set-task-1", Spec: "gke.py@s1", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s1"}, Resources: gkeResources, EvalSet: "gke-seeded-fleet"},
+			{ID: "gke-set-task-2", Spec: "gke.py@s2", Image: "kube-agents-gke:v1", Command: []string{"./eval.sh", "s2"}, Resources: gkeResources, EvalSet: "gke-seeded-fleet"},
 		},
 	}
 
@@ -4323,7 +4323,7 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "stdout-setup",
 				Image:        "suite-runner:v1",
@@ -4331,14 +4331,14 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-a",
 				Spec:      "eval.py@a",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run-a.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "stdout-setup",
+				EvalSet:   "stdout-setup",
 			},
 		},
 	}
@@ -4453,7 +4453,7 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "stdout-reset",
 				Image:        "suite-runner:v1",
@@ -4462,14 +4462,14 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 				ResetCommand: []string{"./reset.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@1",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "stdout-reset",
+				EvalSet:   "stdout-reset",
 			},
 			{
 				ID:        "task-2",
@@ -4477,7 +4477,7 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				TaskSet:   "stdout-reset",
+				EvalSet:   "stdout-reset",
 			},
 		},
 	}
@@ -4602,16 +4602,16 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
 	reconciler := &RunReconciler{}
 
-	makeTasks := func(taskSetName string, resources []v1alpha1.ManifestResource, count int) []v1alpha1.ManifestTask {
-		tasks := make([]v1alpha1.ManifestTask, 0, count)
+	makeTasks := func(taskSetName string, resources []v1alpha1.ManifestResource, count int) []v1alpha1.ManifestEval {
+		tasks := make([]v1alpha1.ManifestEval, 0, count)
 		for i := 1; i <= count; i++ {
-			tasks = append(tasks, v1alpha1.ManifestTask{
+			tasks = append(tasks, v1alpha1.ManifestEval{
 				ID:        fmt.Sprintf("%s-task-%d", taskSetName, i),
 				Spec:      fmt.Sprintf("e@%s-%d", taskSetName, i),
 				Image:     "eval:v1",
 				Command:   []string{"./run"},
 				Resources: resources,
-				TaskSet:   taskSetName,
+				EvalSet:   taskSetName,
 			})
 		}
 		return tasks
@@ -4619,16 +4619,16 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 
 	t.Run("gives 0-active taskSets first slot then standalone tasks then water-fills catch-up", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{Name: "set-a", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
 				{Name: "set-b", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
 			},
 		}
-		manifest.Tasks = append(manifest.Tasks, v1alpha1.ManifestTask{
+		manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{
 			ID: "standalone-1", Spec: "e@s1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources,
 		})
-		manifest.Tasks = append(manifest.Tasks, makeTasks("set-a", plainResources, 10)...)
-		manifest.Tasks = append(manifest.Tasks, makeTasks("set-b", plainResources, 10)...)
+		manifest.Evals = append(manifest.Evals, makeTasks("set-a", plainResources, 10)...)
+		manifest.Evals = append(manifest.Evals, makeTasks("set-b", plainResources, 10)...)
 
 		run := &v1alpha1.Run{
 			Status: v1alpha1.RunStatus{
@@ -4643,7 +4643,7 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 				},
 			},
 		}
-		for _, task := range manifest.Tasks {
+		for _, task := range manifest.Evals {
 			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
 		}
 
@@ -4661,22 +4661,22 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 
 	t.Run("shares kind slots across kind taskSets and standalone kind tasks before scaling taskSets past one", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{Name: "kind-a", Image: "eval:v1", Resources: kindResources},
 				{Name: "kind-b", Image: "eval:v1", Resources: kindResources},
 				{Name: "plain-c", Image: "eval:v1", Resources: plainResources, MaxSandboxes: ptr.To(1)},
 			},
 		}
-		manifest.Tasks = append(manifest.Tasks, makeTasks("kind-a", kindResources, 5)...)
-		manifest.Tasks = append(manifest.Tasks, makeTasks("kind-b", kindResources, 5)...)
-		manifest.Tasks = append(manifest.Tasks, makeTasks("plain-c", plainResources, 5)...)
-		manifest.Tasks = append(manifest.Tasks,
-			v1alpha1.ManifestTask{ID: "standalone-kind", Spec: "e@sk", Image: "eval:v1", Command: []string{"./run"}, Resources: kindResources},
-			v1alpha1.ManifestTask{ID: "standalone-plain", Spec: "e@sp", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources},
+		manifest.Evals = append(manifest.Evals, makeTasks("kind-a", kindResources, 5)...)
+		manifest.Evals = append(manifest.Evals, makeTasks("kind-b", kindResources, 5)...)
+		manifest.Evals = append(manifest.Evals, makeTasks("plain-c", plainResources, 5)...)
+		manifest.Evals = append(manifest.Evals,
+			v1alpha1.ManifestEval{ID: "standalone-kind", Spec: "e@sk", Image: "eval:v1", Command: []string{"./run"}, Resources: kindResources},
+			v1alpha1.ManifestEval{ID: "standalone-plain", Spec: "e@sp", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources},
 		)
 
 		run := &v1alpha1.Run{}
-		for _, task := range manifest.Tasks {
+		for _, task := range manifest.Evals {
 			run.Status.Tasks = append(run.Status.Tasks, v1alpha1.TaskStatus{ID: task.ID, Phase: v1alpha1.TaskPhasePending})
 		}
 
@@ -4700,7 +4700,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 	t.Run("bounded gcp-project pool gives each ready taskSet one project before scaling within one", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:      "gcp-fleet-noop",
 					Image:     "kube-agents:v1",
@@ -4713,15 +4713,15 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 					SetupCommand: []string{"tofu", "apply", "-auto-approve"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "noop-3", Spec: "noop@3", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "noop-4", Spec: "noop@4", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-4"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
-				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
-				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
-				{ID: "tofu-4", Spec: "tofu@4", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-4"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "noop-3", Spec: "noop@3", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-3"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "noop-4", Spec: "noop@4", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-4"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
+				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
+				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
+				{ID: "tofu-4", Spec: "tofu@4", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-4"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
 			},
 		}
 
@@ -4762,7 +4762,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 
 	t.Run("avoids booting extra cold sandbox for small setupCommand taskSet initially and during tail drain", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{
 					Name:      "gcp-fleet-noop",
 					Image:     "kube-agents:v1",
@@ -4775,12 +4775,12 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 					SetupCommand: []string{"tofu", "apply", "-auto-approve"},
 				},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-noop"},
-				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
-				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
-				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, TaskSet: "gcp-fleet-tofu"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "noop-1", Spec: "noop@1", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-1"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "noop-2", Spec: "noop@2", Image: "kube-agents:v1", Command: []string{"./eval.sh", "noop-2"}, Resources: gcpResources, EvalSet: "gcp-fleet-noop"},
+				{ID: "tofu-1", Spec: "tofu@1", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-1"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
+				{ID: "tofu-2", Spec: "tofu@2", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-2"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
+				{ID: "tofu-3", Spec: "tofu@3", Image: "kube-agents-tofu:v1", Command: []string{"./eval.sh", "tofu-3"}, Resources: gcpResources, EvalSet: "gcp-fleet-tofu"},
 			},
 		}
 
@@ -4907,19 +4907,19 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 		now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 		plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
 		manifest := &v1alpha1.Manifest{
-			TaskSets: []v1alpha1.ManifestTaskSet{
+			EvalSets: []v1alpha1.ManifestEvalSet{
 				{Name: "set-alpha", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
 				{Name: "set-beta", Image: "eval:v1", Resources: plainResources, SetupCommand: []string{"./setup.sh"}},
 			},
-			Tasks: []v1alpha1.ManifestTask{
-				{ID: "a1", Spec: "e@a1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
-				{ID: "a2", Spec: "e@a2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
-				{ID: "a3", Spec: "e@a3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
-				{ID: "a4", Spec: "e@a4", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-alpha"},
-				{ID: "b1", Spec: "e@b1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
-				{ID: "b2", Spec: "e@b2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
-				{ID: "b3", Spec: "e@b3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
-				{ID: "b4", Spec: "e@b4", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, TaskSet: "set-beta"},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "a1", Spec: "e@a1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-alpha"},
+				{ID: "a2", Spec: "e@a2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-alpha"},
+				{ID: "a3", Spec: "e@a3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-alpha"},
+				{ID: "a4", Spec: "e@a4", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-alpha"},
+				{ID: "b1", Spec: "e@b1", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-beta"},
+				{ID: "b2", Spec: "e@b2", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-beta"},
+				{ID: "b3", Spec: "e@b3", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-beta"},
+				{ID: "b4", Spec: "e@b4", Image: "eval:v1", Command: []string{"./run"}, Resources: plainResources, EvalSet: "set-beta"},
 			},
 		}
 		run := newPendingTestRun("run-slot-rr", "eval-runner", "a1", "a2", "a3", "a4", "b1", "b2", "b3", "b4")
@@ -4968,7 +4968,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 
 	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "suite-alpha",
 				Image:        "suite-runner:v1",
@@ -4978,11 +4978,11 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 				MaxSandboxes: ptr.To(1),
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{ID: "standalone/basic", Spec: "eval.py@standalone", Image: "suite-runner:v1", Command: []string{"./run-standalone.sh"}, Resources: plainResources},
-			{ID: "alpha/task-1", Spec: "eval.py@t1", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "1"}, Resources: plainResources, TaskSet: "suite-alpha"},
-			{ID: "alpha/task-2", Spec: "eval.py@t2", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "2"}, Resources: plainResources, TaskSet: "suite-alpha"},
-			{ID: "alpha/task-3", Spec: "eval.py@t3", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "3"}, Resources: plainResources, TaskSet: "suite-alpha"},
+			{ID: "alpha/task-1", Spec: "eval.py@t1", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "1"}, Resources: plainResources, EvalSet: "suite-alpha"},
+			{ID: "alpha/task-2", Spec: "eval.py@t2", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "2"}, Resources: plainResources, EvalSet: "suite-alpha"},
+			{ID: "alpha/task-3", Spec: "eval.py@t3", Image: "suite-runner:v1", Command: []string{"./run-task.sh", "3"}, Resources: plainResources, EvalSet: "suite-alpha"},
 		},
 	}
 
@@ -5387,7 +5387,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 		run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-unhealthy-before-reset", Namespace: "eval-runner"}}
 		pool := &taskSetPool{taskSetName: "reset-set", sandboxes: map[string]*warmSandbox{}}
 		warm := &warmSandbox{sandboxID: "1", sandboxName: sandboxName, state: v1alpha1.TaskSetSandboxStateIdle}
-		taskSet := v1alpha1.ManifestTaskSet{Name: "reset-set", ResetCommand: []string{"./reset.sh"}}
+		taskSet := v1alpha1.ManifestEvalSet{Name: "reset-set", ResetCommand: []string{"./reset.sh"}}
 
 		outcome := reconciler.startWarmSandboxReset(t.Context(), run, pool, warm, taskSet, sandboxObj, failedPod)
 		applyWarmSandboxTimingOutcome(outcome)

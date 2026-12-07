@@ -132,7 +132,7 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
@@ -268,7 +268,7 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "suite",
 				Image:        "suite-runner:v1",
@@ -276,11 +276,11 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "task-1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
@@ -444,7 +444,7 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 				Command: []string{"./build.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
@@ -579,7 +579,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:         "suite",
 				Image:        "suite-runner:v1",
@@ -587,11 +587,11 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 				SetupCommand: []string{"./setup.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "1"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
@@ -599,7 +599,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 			{
 				ID:        "task-2",
 				Spec:      "eval.py@task2",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "2"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
@@ -607,7 +607,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 			{
 				ID:        "task-3",
 				Spec:      "eval.py@task3",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "3"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
@@ -615,7 +615,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 			{
 				ID:        "task-4",
 				Spec:      "eval.py@task4",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh", "4"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
@@ -739,7 +739,7 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
@@ -867,7 +867,7 @@ func TestServicePortal_ParallelChildAdvancement_Prebuilds(t *testing.T) {
 				Command: []string{"./build-b.sh"},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-a",
 				Spec:      "eval.py@a",
@@ -992,18 +992,18 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 	createdAt := metav1.NewTime(now)
 
 	manifest := &v1alpha1.Manifest{
-		TaskSets: []v1alpha1.ManifestTaskSet{
+		EvalSets: []v1alpha1.ManifestEvalSet{
 			{
 				Name:      "suite",
 				Image:     "suite-runner:v1",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 			},
 		},
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:        "task-1",
 				Spec:      "eval.py@task1",
-				TaskSet:   "suite",
+				EvalSet:   "suite",
 				Image:     "suite-runner:v1",
 				Command:   []string{"./run.sh"},
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},

@@ -29,14 +29,14 @@ type repoRegistryCacheKey struct {
 	repoKey   string
 }
 
-func taskNeedsRegistry(manifestTask *v1alpha1.ManifestTask) bool {
+func taskNeedsRegistry(manifestTask *v1alpha1.ManifestEval) bool {
 	if manifestTask == nil {
 		return false
 	}
 	return strings.TrimSpace(manifestTask.Prebuild) != "" || taskRequiresKindCluster(*manifestTask)
 }
 
-func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestTaskSet) bool {
+func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestEvalSet) bool {
 	if strings.TrimSpace(taskSet.Prebuild) != "" || taskSetRequiresKindCluster(taskSet) {
 		return true
 	}
@@ -44,7 +44,7 @@ func taskSetNeedsRegistry(plan *taskSetPlan, taskSet v1alpha1.ManifestTaskSet) b
 		return false
 	}
 	for _, task := range plan.manifestTasksByID {
-		if task.TaskSet == taskSet.Name && strings.TrimSpace(task.Prebuild) != "" {
+		if task.EvalSet == taskSet.Name && strings.TrimSpace(task.Prebuild) != "" {
 			return true
 		}
 	}

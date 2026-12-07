@@ -271,12 +271,12 @@ func buildSelectionCandidates(manifest *v1alpha1.Manifest, history *HistoryEstim
 			estimate:        estimate,
 		})
 	}
-	for _, task := range manifest.Tasks {
-		addTask(task.ID, task.TaskSet)
+	for _, eval := range manifest.Evals {
+		addTask(eval.ID, eval.EvalSet)
 	}
-	for _, taskSet := range manifest.TaskSets {
-		for _, task := range taskSet.Tasks {
-			addTask(task.ID, cmp.Or(task.TaskSet, taskSet.Name))
+	for _, evalSet := range manifest.EvalSets {
+		for _, eval := range evalSet.Evals {
+			addTask(eval.ID, cmp.Or(eval.EvalSet, evalSet.Name))
 		}
 	}
 	return candidates, taskSets

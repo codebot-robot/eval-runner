@@ -60,7 +60,7 @@ func createReadySandboxPod(t *testing.T, kubeClient client.Client, sandboxName, 
 func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-async",
 			Spec:      "eval.py@async",
 			Image:     "custom-task-image:v1",
@@ -185,7 +185,7 @@ func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 func TestReconcileAsyncSandboxTask_StartAlreadyExistsIsIdempotent(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-idempotent",
 			Image:     "custom-task-image:v1",
 			Command:   []string{"run-eval"},
@@ -240,7 +240,7 @@ func TestReconcileAsyncSandboxTask_StartAlreadyExistsIsIdempotent(t *testing.T) 
 func TestReconcileAsyncSandboxTask_NonZeroExitBoundedStderr(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-nonzero",
 			Image:     "custom-task-image:v1",
 			Command:   []string{"run-eval"},
@@ -371,7 +371,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest := &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{{
+				Evals: []v1alpha1.ManifestEval{{
 					ID:        "task-poll-err",
 					Image:     "custom-task-image:v1",
 					Command:   []string{"run-eval"},
@@ -459,7 +459,7 @@ func TestReconcileAsyncSandboxTask_TimeoutFailsWithoutPolling(t *testing.T) {
 	scheme := setupScheme(t)
 	timeoutSeconds := 10
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:             "task-timeout",
 			Image:          "custom-task-image:v1",
 			Command:        []string{"sleep", "60"},
@@ -541,7 +541,7 @@ func TestReconcileAsyncSandboxTask_TimeoutFailsWithoutPolling(t *testing.T) {
 func TestReconcileAsyncSandboxTask_ControllerRestartRecovery(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:        "task-restart-recover",
 			Image:     "custom-task-image:v1",
 			Command:   []string{"run-eval"},
@@ -658,7 +658,7 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 	scheme := setupScheme(t)
 	limit := 5
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:      "eval/docs",
 			Spec:    "eval.py@docs",
 			Workdir: "evals",
@@ -867,7 +867,7 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 func TestReconcileAsyncInspectTask_StartAsyncAlreadyExistsIsIdempotent(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:   "eval/idempotent",
 			Spec: "eval.py@idem",
 		}},
@@ -932,7 +932,7 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 	t.Run("NotFoundRestartsInFreshSandbox", func(t *testing.T) {
 		scheme := setupScheme(t)
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{ID: "eval/notfound", Spec: "eval.py@nf"}},
+			Evals: []v1alpha1.ManifestEval{{ID: "eval/notfound", Spec: "eval.py@nf"}},
 		}
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "async-inspect-nf", Namespace: "eval-runner"},
@@ -986,7 +986,7 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 		now := time.Date(2026, 12, 2, 13, 0, 0, 0, time.UTC)
 		deadline := metav1.NewTime(now.Add(10 * time.Second))
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{ID: "eval/deadline", Spec: "eval.py@dl"}},
+			Evals: []v1alpha1.ManifestEval{{ID: "eval/deadline", Spec: "eval.py@dl"}},
 		}
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "async-inspect-dl", Namespace: "eval-runner"},
@@ -1042,7 +1042,7 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 	t.Run("UnauthenticatedPollFailsImmediately", func(t *testing.T) {
 		scheme := setupScheme(t)
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{ID: "eval/unauth", Spec: "eval.py@unauth"}},
+			Evals: []v1alpha1.ManifestEval{{ID: "eval/unauth", Spec: "eval.py@unauth"}},
 		}
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "async-inspect-unauth", Namespace: "eval-runner"},
@@ -1094,7 +1094,7 @@ func TestReconcileAsyncInspectTask_ControllerRestartRecovery(t *testing.T) {
 	scheme := setupScheme(t)
 	limit := 2
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:   "eval/restart-recover",
 			Spec: "eval.py@recover",
 		}},
@@ -1236,7 +1236,7 @@ func TestReconcileAsyncInspectTask_DoesNotBlockOtherAsyncTasksInSameRun(t *testi
 	scheme := setupScheme(t)
 	limit := 2
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{
+		Evals: []v1alpha1.ManifestEval{
 			{
 				ID:   "inspect-slow",
 				Spec: "eval.py@slow",

@@ -257,7 +257,7 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 		TaskCount: 3,
 	}
 
-	payload := []byte(`{"tasks":[{"id":"t1","spec":"s1"}]}`)
+	payload := []byte(`{"evals":[{"id":"t1","spec":"s1"}]}`)
 	uri, err := sink.StoreManifest(t.Context(), meta, payload)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
@@ -337,7 +337,7 @@ func TestInMemorySink(t *testing.T) {
 		TaskID:       "task-1",
 	}
 
-	manifestData := []byte(`{"tasks":[{"id":"task-1","spec":"spec-1"}]}`)
+	manifestData := []byte(`{"evals":[{"id":"task-1","spec":"spec-1"}]}`)
 	uri, err := sink.StoreManifest(t.Context(), meta, manifestData)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)

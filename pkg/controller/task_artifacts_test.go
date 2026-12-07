@@ -218,7 +218,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			manifest := &v1alpha1.Manifest{
-				Tasks: []v1alpha1.ManifestTask{{
+				Evals: []v1alpha1.ManifestEval{{
 					ID:        "suite/extra-logs",
 					Spec:      "eval.py@extra",
 					Image:     "custom-task-image:v1",
@@ -359,7 +359,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnTimeout(t *testing.T) {
 	scheme := setupScheme(t)
 	timeoutSeconds := 10
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:             "task-timeout-logs",
 			Image:          "custom-task-image:v1",
 			Command:        []string{"sleep", "60"},
@@ -438,7 +438,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnTimeout(t *testing.T) {
 func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 	scheme := setupScheme(t)
 	manifest := &v1alpha1.Manifest{
-		Tasks: []v1alpha1.ManifestTask{{
+		Evals: []v1alpha1.ManifestEval{{
 			ID:      "triage/failing-inspect",
 			Workdir: "evals",
 			Spec:    "eval.py@triage",
@@ -656,7 +656,7 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 
 	t.Run("UploadErrorDoesNotFailCompletedTask", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
-			Tasks: []v1alpha1.ManifestTask{{
+			Evals: []v1alpha1.ManifestEval{{
 				ID:        "task-upload-err",
 				Spec:      "eval.py@upload",
 				Image:     "custom-task-image:v1",
