@@ -348,7 +348,7 @@ func (s *GCSSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata,
 	metaMap := map[string]string{
 		"run":        meta.RunName,
 		"commit":     meta.Commit,
-		"task-count": strconv.Itoa(meta.TaskCount),
+		"eval-count": strconv.Itoa(meta.EvalCount),
 	}
 
 	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, manifestObject, "application/json", "", metaMap, data); err != nil {
@@ -523,7 +523,7 @@ func (s *GCSSink) storeObject(ctx context.Context, meta artifacts.RunMetadata, f
 	capLimit := s.effectiveCapBytes()
 	if int64(len(data)) > capLimit {
 		return artifacts.StoredArtifact{}, &artifacts.ArtifactTooLargeError{
-			Task:  meta.TaskID,
+			Eval:  meta.EvalID,
 			File:  filename,
 			Size:  int64(len(data)),
 			Limit: capLimit,
@@ -540,7 +540,7 @@ func (s *GCSSink) storeObject(ctx context.Context, meta artifacts.RunMetadata, f
 		return artifacts.StoredArtifact{}, fmt.Errorf("compress artifact %s: %w", filename, err)
 	}
 
-	logObject := fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.TaskID, filename)
+	logObject := fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.EvalID, filename)
 	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, logObject, "application/json", "gzip", metaMap, compressedData); err != nil {
 		return artifacts.StoredArtifact{}, fmt.Errorf("store artifact to gs://%s/%s: %w", s.bucket, logObject, err)
 	}
@@ -584,8 +584,8 @@ func decompressBytes(data []byte) ([]byte, error) {
 	return decompressed, nil
 }
 
-// StoreTaskFile implements artifacts.TaskFileStorer for GCSSink, writing filename next to task artifacts without modifying summary.json.
-func (s *GCSSink) StoreTaskFile(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements artifacts.EvalFileStorer for GCSSink, writing filename next to task artifacts without modifying summary.json.
+func (s *GCSSink) StoreEvalFile(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (string, error) {
 	stored, err := s.storeObject(ctx, meta, filename, data)
 	return stored.Location, err
 }
@@ -676,9 +676,9 @@ func (s *GCSSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata,
 	}
 	sampleCount := meta.SampleCount
 
-	summary := artifacts.TaskSummary{
+	summary := artifacts.EvalSummary{
 		SchemaVersion:     1,
-		TaskID:            meta.TaskID,
+		EvalID:            meta.EvalID,
 		Model:             meta.Model,
 		Commit:            meta.Commit,
 		LogFilename:       filename,
@@ -711,7 +711,7 @@ func (s *GCSSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata,
 	}
 	summaryBytes = append(summaryBytes, '\n')
 
-	summaryObject := fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.TaskID)
+	summaryObject := fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.EvalID)
 	if err := s.client.WriteObject(ctx, s.bucket, summaryObject, "application/json", summaryBytes); err != nil {
 		return artifacts.StoredArtifact{}, fmt.Errorf("store summary to gs://%s/%s: %w", s.bucket, summaryObject, err)
 	}

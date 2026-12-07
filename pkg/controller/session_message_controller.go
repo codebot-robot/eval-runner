@@ -817,8 +817,8 @@ func (r *SessionMessageReconciler) newSandboxClient(ctx context.Context, session
 
 	var clientOptions []sandboxclient.Option
 	authSecretName := session.Spec.Sandbox.AuthSecretName
-	if authSecretName == "" && session.Spec.RunName != "" && session.Spec.TaskID != "" {
-		authSecretName = discovery.TaskAuthSecretNameForRun(session.Spec.RunName, session.Spec.TaskID)
+	if authSecretName == "" && session.Spec.RunName != "" && session.Spec.EvalID != "" {
+		authSecretName = discovery.EvalAuthSecretNameForRun(session.Spec.RunName, session.Spec.EvalID)
 	}
 	if authSecretName != "" {
 		var secret corev1.Secret

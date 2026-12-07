@@ -619,14 +619,14 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		rates := ""
 		if run.Status.Phase == v1alpha1.RunPhaseRunning {
 			runningTasks := 0
-			for _, t := range run.Status.Tasks {
-				if t.Phase == v1alpha1.TaskPhaseRunning {
+			for _, t := range run.Status.Evals {
+				if t.Phase == v1alpha1.EvalPhaseRunning {
 					runningTasks++
 				}
 			}
-			totalTasks := len(run.Status.Tasks)
+			totalTasks := len(run.Status.Evals)
 			if totalTasks == 0 && run.Status.Discovery != nil {
-				totalTasks = run.Status.Discovery.TaskCount
+				totalTasks = run.Status.Discovery.EvalCount
 			}
 			tasks = fmt.Sprintf("%d/%d tasks running", runningTasks, totalTasks)
 			if run.Status.Summary != nil {
@@ -634,20 +634,20 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 				rates = run.Status.Summary.Rates
 			}
 		} else if run.Status.Summary != nil {
-			if run.Status.Summary.Tasks != "" {
-				tasks = run.Status.Summary.Tasks
+			if run.Status.Summary.Evals != "" {
+				tasks = run.Status.Summary.Evals
 			}
 			samples = run.Status.Summary.TotalSamples
 			rates = run.Status.Summary.Rates
-		} else if run.Status.Discovery != nil && run.Status.Discovery.TaskCount > 0 {
-			tasks = fmt.Sprintf("0/%d", run.Status.Discovery.TaskCount)
+		} else if run.Status.Discovery != nil && run.Status.Discovery.EvalCount > 0 {
+			tasks = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
 		}
 
 		var sampleRangeStr string
 		if run.Spec.SampleRange != nil {
 			sampleRangeStr = fmt.Sprintf("samples %d-%d", run.Spec.SampleRange.Start, run.Spec.SampleRange.End)
 		} else {
-			for _, t := range run.Status.Tasks {
+			for _, t := range run.Status.Evals {
 				if t.SampleRange != nil && run.Spec.Limit == nil {
 					sampleRangeStr = fmt.Sprintf("samples %d-%d", t.SampleRange.Start, t.SampleRange.End)
 					break
@@ -1099,9 +1099,9 @@ func newestChangedCommit(commits []CommitEntry, obsByCommit map[string][]EvalObs
 		if len(obs) == 0 {
 			continue
 		}
-		var tasks []stats.TaskCounts
+		var tasks []stats.EvalCounts
 		for _, o := range obs {
-			tasks = append(tasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+			tasks = append(tasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 		}
 		est := stats.PooledWilson(tasks, 0.95)
 		scoredCommits = append(scoredCommits, commitScore{sha: c.SHA, point: est.Point})
@@ -1187,8 +1187,8 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 	items := make([]RunListItem, 0, len(page))
 	for _, run := range page {
 		tasksCompleted := 0
-		for _, t := range run.Status.Tasks {
-			if t.Phase == v1alpha1.TaskPhaseCompleted {
+		for _, t := range run.Status.Evals {
+			if t.Phase == v1alpha1.EvalPhaseCompleted {
 				tasksCompleted++
 			}
 		}
@@ -1196,24 +1196,24 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 		samples := 0
 		rates := "—"
 		tasks := "—"
-		if len(run.Status.Tasks) > 0 {
-			tasks = fmt.Sprintf("%d/%d", tasksCompleted, len(run.Status.Tasks))
+		if len(run.Status.Evals) > 0 {
+			tasks = fmt.Sprintf("%d/%d", tasksCompleted, len(run.Status.Evals))
 		}
 		if run.Status.Summary != nil {
-			if run.Status.Summary.Tasks != "" {
-				tasks = run.Status.Summary.Tasks
+			if run.Status.Summary.Evals != "" {
+				tasks = run.Status.Summary.Evals
 			}
 			samples = run.Status.Summary.TotalSamples
 			rates = run.Status.Summary.Rates
-		} else if run.Status.Discovery != nil && run.Status.Discovery.TaskCount > 0 {
-			tasks = fmt.Sprintf("0/%d", run.Status.Discovery.TaskCount)
+		} else if run.Status.Discovery != nil && run.Status.Discovery.EvalCount > 0 {
+			tasks = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
 		}
 
 		var sampleRangeStr string
 		if run.Spec.SampleRange != nil {
 			sampleRangeStr = fmt.Sprintf("samples %d-%d", run.Spec.SampleRange.Start, run.Spec.SampleRange.End)
 		} else {
-			for _, t := range run.Status.Tasks {
+			for _, t := range run.Status.Evals {
 				if t.SampleRange != nil && run.Spec.Limit == nil {
 					sampleRangeStr = fmt.Sprintf("samples %d-%d", t.SampleRange.Start, t.SampleRange.End)
 					break
@@ -1376,7 +1376,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 
 	// Prepare task rows
 	var priorTaskResults map[string]previousTaskResult
-	if len(run.Status.Tasks) > 0 {
+	if len(run.Status.Evals) > 0 {
 		var runList v1alpha1.RunList
 		if err := s.readerFor(ns).List(r.Context(), &runList, client.InNamespace(ns)); err != nil {
 			log.Printf("failed to list runs in namespace %s for task trends: %v", ns, err)
@@ -1385,7 +1385,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 	}
 
-	taskRows := make([]RunTaskRow, 0, len(run.Status.Tasks))
+	taskRows := make([]RunTaskRow, 0, len(run.Status.Evals))
 	var totalCostUSD float64
 	var hasCost bool
 	var totalTokens int
@@ -1395,7 +1395,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	var countLatency int
 	var errorTasks int
 	var totalErrorSamples int
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		if task.ErrorSamples > 0 {
 			errorTasks++
 			totalErrorSamples += task.ErrorSamples
@@ -1457,7 +1457,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 
 		var progressText string
 		var progressPct float64
-		if task.Phase == v1alpha1.TaskPhaseRunning {
+		if task.Phase == v1alpha1.EvalPhaseRunning {
 			if samplesPlanned > 0 {
 				progressText = fmt.Sprintf("%d of %d samples", samplesDone, samplesPlanned)
 				progressPct = float64(samplesDone) / float64(samplesPlanned) * 100.0
@@ -1546,9 +1546,9 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		})
 	}
 
-	if len(run.Status.Tasks) == 0 && run.Status.Discovery != nil {
-		taskIDs := run.Status.Discovery.TaskIDs
-		if s.hasArtifactStorage() && run.Status.Discovery.TaskCount > len(run.Status.Discovery.TaskIDs) && run.Status.Discovery.ManifestPath != "" {
+	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
+		taskIDs := run.Status.Discovery.EvalIDs
+		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) && run.Status.Discovery.ManifestPath != "" {
 			manifestBytes, loadErr := s.reloadableSink.Load(r.Context(), run.Status.Discovery.ManifestPath)
 			if loadErr != nil {
 				// Fall back to capped taskIDs
@@ -1585,10 +1585,10 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	compactRates := ""
 
 	if run.Status.Summary != nil {
-		tasksSummary = run.Status.Summary.Tasks
-		tasksCompleted = run.Status.Summary.TasksCompleted
-		tasksFailed = run.Status.Summary.TasksFailed
-		tasksTotal = run.Status.Summary.TasksTotal
+		tasksSummary = run.Status.Summary.Evals
+		tasksCompleted = run.Status.Summary.EvalsCompleted
+		tasksFailed = run.Status.Summary.EvalsFailed
+		tasksTotal = run.Status.Summary.EvalsTotal
 		totalSamples = run.Status.Summary.TotalSamples
 		if run.Status.Summary.MeanSuccessRate != nil {
 			meanSuccessRate = fmt.Sprintf("%.2f", *run.Status.Summary.MeanSuccessRate)
@@ -1597,16 +1597,16 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			successRateRange = fmt.Sprintf("[%.2f, %.2f]", run.Status.Summary.SuccessRateRange.Min, run.Status.Summary.SuccessRateRange.Max)
 		}
 		compactRates = run.Status.Summary.Rates
-	} else if run.Status.Discovery != nil && run.Status.Discovery.TaskCount > 0 {
-		tasksSummary = fmt.Sprintf("0/%d", run.Status.Discovery.TaskCount)
-		tasksTotal = run.Status.Discovery.TaskCount
+	} else if run.Status.Discovery != nil && run.Status.Discovery.EvalCount > 0 {
+		tasksSummary = fmt.Sprintf("0/%d", run.Status.Discovery.EvalCount)
+		tasksTotal = run.Status.Discovery.EvalCount
 	}
 
 	var detailSampleRange string
 	if run.Spec.SampleRange != nil {
 		detailSampleRange = fmt.Sprintf("samples %d-%d", run.Spec.SampleRange.Start, run.Spec.SampleRange.End)
 	} else {
-		for _, t := range run.Status.Tasks {
+		for _, t := range run.Status.Evals {
 			if t.SampleRange != nil && run.Spec.Limit == nil {
 				detailSampleRange = fmt.Sprintf("samples %d-%d", t.SampleRange.Start, t.SampleRange.End)
 				break
@@ -3141,12 +3141,12 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 
 	taskSet := make(map[string]bool)
 	for _, m := range matched {
-		for _, t := range m.run.Status.Tasks {
+		for _, t := range m.run.Status.Evals {
 			if t.ID != "" {
 				taskSet[t.ID] = true
 			}
 		}
-		for _, tid := range m.run.Spec.Tasks {
+		for _, tid := range m.run.Spec.Evals {
 			if tid != "" {
 				taskSet[tid] = true
 			}
@@ -3227,7 +3227,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 			if commit == "" {
 				commit = m.run.Labels["evalrunner.gke-labs.dev/head-sha"]
 			}
-			for _, t := range m.run.Status.Tasks {
+			for _, t := range m.run.Status.Evals {
 				if t.ID == "" {
 					continue
 				}
@@ -3242,7 +3242,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 				tasksByCohort[c][t.ID] = true
 				allTasksSet[t.ID] = true
 
-				if t.Samples > 0 || t.Phase == v1alpha1.TaskPhaseCompleted {
+				if t.Samples > 0 || t.Phase == v1alpha1.EvalPhaseCompleted {
 					if _, seen := firstSeenCommit[c]; !seen {
 						firstSeenCommit[c] = idx
 						firstSeenCommitSHA[c] = ShortCommit(commit)
@@ -3296,14 +3296,14 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 			}
 
 			for idx, m := range matched {
-				var cTasks []stats.TaskCounts
-				for _, t := range m.run.Status.Tasks {
+				var cTasks []stats.EvalCounts
+				for _, t := range m.run.Status.Evals {
 					tc := t.Cohort
 					if tc == "" {
 						tc = v1alpha1.DefaultCohort
 					}
 					if tc == c {
-						if counts, ok := pooling.ExtractTaskCounts(t); ok {
+						if counts, ok := pooling.ExtractEvalCounts(t); ok {
 							cTasks = append(cTasks, counts)
 						}
 					}
@@ -3334,9 +3334,9 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 				IsAll:      true,
 			}
 			for idx, m := range matched {
-				var allTasks []stats.TaskCounts
-				for _, t := range m.run.Status.Tasks {
-					if counts, ok := pooling.ExtractTaskCounts(t); ok {
+				var allTasks []stats.EvalCounts
+				for _, t := range m.run.Status.Evals {
+					if counts, ok := pooling.ExtractEvalCounts(t); ok {
 						allTasks = append(allTasks, counts)
 					}
 				}
@@ -3402,10 +3402,10 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 				commitTimeStr = m.commitTime.UTC().Format(time.RFC3339)
 			}
 
-			var matchedTask *v1alpha1.TaskStatus
-			for idx := range run.Status.Tasks {
-				if run.Status.Tasks[idx].ID == selectedTask {
-					matchedTask = &run.Status.Tasks[idx]
+			var matchedTask *v1alpha1.EvalStatus
+			for idx := range run.Status.Evals {
+				if run.Status.Evals[idx].ID == selectedTask {
+					matchedTask = &run.Status.Evals[idx]
 					break
 				}
 			}
@@ -3427,7 +3427,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 			}
 
 			if matchedTask != nil {
-				if tc, ok := pooling.ExtractTaskCounts(*matchedTask); ok {
+				if tc, ok := pooling.ExtractEvalCounts(*matchedTask); ok {
 					item.HasPoint = true
 					rate := float64(tc.Successes) / float64(tc.Samples)
 					if matchedTask.SuccessRate != nil {
@@ -3451,7 +3451,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 						item.CostTooltip = FormatCostTooltip(matchedTask.CostSource)
 					}
 					item.Phase = matchedTask.Phase
-					if matchedTask.Phase == v1alpha1.TaskPhaseFailed {
+					if matchedTask.Phase == v1alpha1.EvalPhaseFailed {
 						item.PhaseChip = "bad"
 						item.PhaseLabel = fmt.Sprintf("failed after %d samples", tc.Samples)
 					} else {
@@ -3475,13 +3475,13 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 							item.CostTooltip = FormatCostTooltip(matchedTask.CostSource)
 						}
 					} else {
-						item.Phase = v1alpha1.TaskPhase(run.Status.Phase)
+						item.Phase = v1alpha1.EvalPhase(run.Status.Phase)
 						item.PhaseChip = phaseChipClass(run.Status.Phase)
 					}
 				}
 			} else {
 				item.HasPoint = false
-				item.Phase = v1alpha1.TaskPhase(run.Status.Phase)
+				item.Phase = v1alpha1.EvalPhase(run.Status.Phase)
 				item.PhaseChip = phaseChipClass(run.Status.Phase)
 			}
 
@@ -3624,7 +3624,7 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 	}()
 
 	counter := &byteCountingReader{reader: stream}
-	samples, parseErr := artifacts.ParseTaskSamplesStream(counter)
+	samples, parseErr := artifacts.ParseEvalSamplesStream(counter)
 	if parseErr != nil {
 		var readError *streamReadError
 		if errors.As(parseErr, &readError) {
@@ -3650,7 +3650,7 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 }
 
 func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath string) ([]artifacts.ParsedInspectSample, bool, error) {
-	summaryURI := artifacts.TaskSummaryURI(logPath)
+	summaryURI := artifacts.EvalSummaryURI(logPath)
 	if s.cache != nil {
 		if samples, truncated, parseErr, ok := s.cache.getWithTruncated(summaryURI); ok {
 			if parseErr != nil {
@@ -3660,7 +3660,7 @@ func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath string)
 		}
 	}
 
-	summary, err := artifacts.ReadTaskSummary(ctx, s.reloadableSink, summaryURI)
+	summary, err := artifacts.ReadEvalSummary(ctx, s.reloadableSink, summaryURI)
 	if err != nil {
 		if s.cache != nil {
 			s.cache.setWithTruncated(summaryURI, 0, nil, false, err)
@@ -3881,25 +3881,25 @@ func (s *Server) populateComparisonHistories(ctx context.Context, comp *v1alpha1
 
 	sampleCap := 0
 	if comp.Spec.Sampling != nil {
-		sampleCap = comp.Spec.Sampling.EffectiveMaxSamplesPerTask()
+		sampleCap = comp.Spec.Sampling.EffectiveMaxSamplesPerEval()
 	}
 
-	taskIDs := make([]string, 0, len(comp.Status.Tasks))
-	for _, t := range comp.Status.Tasks {
+	taskIDs := make([]string, 0, len(comp.Status.Evals))
+	for _, t := range comp.Status.Evals {
 		taskIDs = append(taskIDs, t.ID)
 	}
 	if len(taskIDs) == 0 {
-		for _, t := range art.Tasks {
+		for _, t := range art.Evals {
 			taskIDs = append(taskIDs, t.ID)
 		}
 	}
 
 	var histories []ComparisonTaskHistory
 	for _, tid := range taskIDs {
-		var matchedArt *artifacts.ComparisonTaskArtifact
-		for i := range art.Tasks {
-			if art.Tasks[i].ID == tid {
-				matchedArt = &art.Tasks[i]
+		var matchedArt *artifacts.ComparisonEvalArtifact
+		for i := range art.Evals {
+			if art.Evals[i].ID == tid {
+				matchedArt = &art.Evals[i]
 				break
 			}
 		}
@@ -4109,7 +4109,7 @@ func isValidTaskArtifactName(artifactName string) bool {
 	return artifacts.ValidateSafeComponent("artifact", artifactName) == nil
 }
 
-func countValidTaskArtifacts(taskArtifacts []v1alpha1.TaskArtifact) int {
+func countValidTaskArtifacts(taskArtifacts []v1alpha1.EvalArtifact) int {
 	count := 0
 	for _, artifact := range taskArtifacts {
 		if isValidTaskArtifactName(artifact.Name) && artifact.Path != "" {
@@ -4120,7 +4120,7 @@ func countValidTaskArtifacts(taskArtifacts []v1alpha1.TaskArtifact) int {
 }
 
 func buildTaskArtifactRows(
-	taskArtifacts []v1alpha1.TaskArtifact,
+	taskArtifacts []v1alpha1.EvalArtifact,
 	ref RepoRef,
 	namespace, linkNamespace, runName, taskID string,
 	includeLinks bool,
@@ -4285,10 +4285,10 @@ func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *
 		return
 	}
 
-	var matchedTask *v1alpha1.TaskStatus
-	for i := range run.Status.Tasks {
-		if run.Status.Tasks[i].ID == taskID {
-			matchedTask = &run.Status.Tasks[i]
+	var matchedTask *v1alpha1.EvalStatus
+	for i := range run.Status.Evals {
+		if run.Status.Evals[i].ID == taskID {
+			matchedTask = &run.Status.Evals[i]
 			break
 		}
 	}
@@ -4297,7 +4297,7 @@ func (s *Server) serveTaskArtifact(w http.ResponseWriter, r *http.Request, run *
 		return
 	}
 
-	var matchedArtifact *v1alpha1.TaskArtifact
+	var matchedArtifact *v1alpha1.EvalArtifact
 	for i := range matchedTask.Artifacts {
 		if matchedTask.Artifacts[i].Name == artifactName && matchedTask.Artifacts[i].Path != "" {
 			matchedArtifact = &matchedTask.Artifacts[i]
@@ -4366,10 +4366,10 @@ func (s *Server) renderRunTasks(w http.ResponseWriter, r *http.Request, run *v1a
 	taskID := parsedRoute.taskID
 	sampleID := parsedRoute.sampleID
 
-	var matchedTask *v1alpha1.TaskStatus
-	for i := range run.Status.Tasks {
-		if run.Status.Tasks[i].ID == taskID {
-			matchedTask = &run.Status.Tasks[i]
+	var matchedTask *v1alpha1.EvalStatus
+	for i := range run.Status.Evals {
+		if run.Status.Evals[i].ID == taskID {
+			matchedTask = &run.Status.Evals[i]
 			break
 		}
 	}
@@ -4464,7 +4464,7 @@ const (
 	maxSampleTooltipBytes = 512
 )
 
-func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.TaskStatus, commit, model string, artifactRows []TaskArtifactRow) {
+func (s *Server) renderTaskSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.EvalStatus, commit, model string, artifactRows []TaskArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	taskID := matchedTask.ID
@@ -4658,7 +4658,7 @@ const (
 	maxTranscriptFieldBytes = 16 * 1024
 )
 
-func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.TaskStatus, sampleID string, artifactRows []TaskArtifactRow) {
+func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedTask *v1alpha1.EvalStatus, sampleID string, artifactRows []TaskArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	taskID := matchedTask.ID

@@ -552,10 +552,10 @@ func samePooledResourceOwner(status v1alpha1.PooledResourceStatus, owner pooledR
 		return false
 	}
 	if owner.taskID != "" {
-		return status.TaskID == owner.taskID
+		return status.EvalID == owner.taskID
 	}
 	if owner.taskSetName != "" {
-		return status.TaskSetName == owner.taskSetName && status.SandboxName == owner.sandboxName
+		return status.EvalSetName == owner.taskSetName && status.SandboxName == owner.sandboxName
 	}
 	return false
 }
@@ -570,10 +570,10 @@ func ownerMatchesForRelease(status v1alpha1.PooledResourceStatus, owner pooledRe
 	if status.RunName != owner.runName {
 		return false
 	}
-	if owner.taskID != "" && status.TaskID != owner.taskID {
+	if owner.taskID != "" && status.EvalID != owner.taskID {
 		return false
 	}
-	if owner.taskSetName != "" && status.TaskSetName != owner.taskSetName {
+	if owner.taskSetName != "" && status.EvalSetName != owner.taskSetName {
 		return false
 	}
 	if owner.taskID == "" && owner.taskSetName == "" {
@@ -627,8 +627,8 @@ func (r *RunReconciler) acquirePooledResource(
 			candidate.Status = v1alpha1.PooledResourceStatus{
 				State:       v1alpha1.PooledResourceStateLeased,
 				RunName:     owner.runName,
-				TaskID:      owner.taskID,
-				TaskSetName: owner.taskSetName,
+				EvalID:      owner.taskID,
+				EvalSetName: owner.taskSetName,
 				SandboxName: owner.sandboxName,
 				LeasedAt:    &leasedAt,
 			}
@@ -834,8 +834,8 @@ func (r *RunReconciler) reclaimOrphanedPooledResourcesFromList(
 			"type", item.Spec.Type,
 			"resourceName", item.Spec.ResourceName,
 			"previousRun", item.Status.RunName,
-			"previousTaskID", item.Status.TaskID,
-			"previousTaskSet", item.Status.TaskSetName,
+			"previousTaskID", item.Status.EvalID,
+			"previousTaskSet", item.Status.EvalSetName,
 			"previousSandbox", item.Status.SandboxName,
 			"reason", reason,
 		)
@@ -871,20 +871,20 @@ func (r *RunReconciler) fetchRunForOrphanCheck(
 
 func isTaskLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.PooledResource, leasePastGrace bool) (bool, string) {
 	resourceName := strings.TrimSpace(pooledResource.Spec.ResourceName)
-	taskID := pooledResource.Status.TaskID
-	for _, task := range run.Status.Tasks {
+	taskID := pooledResource.Status.EvalID
+	for _, task := range run.Status.Evals {
 		if task.ID != taskID {
 			continue
 		}
 		switch task.Phase {
-		case v1alpha1.TaskPhaseCompleted, v1alpha1.TaskPhaseFailed, v1alpha1.TaskPhaseSkipped:
+		case v1alpha1.EvalPhaseCompleted, v1alpha1.EvalPhaseFailed, v1alpha1.EvalPhaseSkipped:
 			return true, fmt.Sprintf("owning task %s is %s", task.ID, task.Phase)
-		case v1alpha1.TaskPhaseRunning:
+		case v1alpha1.EvalPhaseRunning:
 			if taskHoldsPooledResource(task, pooledResource.Spec.Type, resourceName) {
 				return false, ""
 			}
 			return true, fmt.Sprintf("owning task %s no longer holds resource", task.ID)
-		case v1alpha1.TaskPhasePending:
+		case v1alpha1.EvalPhasePending:
 			if leasePastGrace {
 				return true, fmt.Sprintf("owning task %s remained Pending past acquire grace period", task.ID)
 			}
@@ -897,11 +897,11 @@ func isTaskLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.PooledResou
 	return false, ""
 }
 
-func isTaskSetSandboxLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.PooledResource, leasePastGrace bool) (bool, string) {
+func isEvalSetSandboxLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.PooledResource, leasePastGrace bool) (bool, string) {
 	resourceName := strings.TrimSpace(pooledResource.Spec.ResourceName)
 	status := pooledResource.Status
-	for _, pool := range run.Status.TaskSetPools {
-		if pool.Name != status.TaskSetName {
+	for _, pool := range run.Status.EvalSetPools {
+		if pool.Name != status.EvalSetName {
 			continue
 		}
 		for _, sandbox := range pool.Sandboxes {
@@ -917,19 +917,19 @@ func isTaskSetSandboxLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.P
 		}
 	}
 	if leasePastGrace {
-		return true, fmt.Sprintf("owning warm sandbox %s not present in Run taskSetPools past acquire grace period", status.SandboxName)
+		return true, fmt.Sprintf("owning warm sandbox %s not present in Run evalSetPools past acquire grace period", status.SandboxName)
 	}
 	return false, ""
 }
 
 func isUnscopedRunLeaseOrphaned(run *v1alpha1.Run, pooledResource *v1alpha1.PooledResource, leasePastGrace bool) (bool, string) {
 	resourceName := strings.TrimSpace(pooledResource.Spec.ResourceName)
-	for _, task := range run.Status.Tasks {
-		if task.Phase == v1alpha1.TaskPhaseRunning && taskHoldsPooledResource(task, pooledResource.Spec.Type, resourceName) {
+	for _, task := range run.Status.Evals {
+		if task.Phase == v1alpha1.EvalPhaseRunning && taskHoldsPooledResource(task, pooledResource.Spec.Type, resourceName) {
 			return false, ""
 		}
 	}
-	for _, pool := range run.Status.TaskSetPools {
+	for _, pool := range run.Status.EvalSetPools {
 		for _, sandbox := range pool.Sandboxes {
 			if warmSandboxHoldsPooledResource(sandbox, pooledResource.Spec.Type, resourceName) {
 				return false, ""
@@ -964,19 +964,19 @@ func (r *RunReconciler) isPooledResourceLeaseOrphaned(
 	}
 
 	leasePastGrace := status.LeasedAt == nil || !r.now().Before(status.LeasedAt.Time.Add(r.pooledResourceAcquireGracePeriod()))
-	if status.TaskID != "" {
+	if status.EvalID != "" {
 		orphaned, reason := isTaskLeaseOrphaned(run, pooledResource, leasePastGrace)
 		return orphaned, reason, nil
 	}
-	if status.TaskSetName != "" {
-		orphaned, reason := isTaskSetSandboxLeaseOrphaned(run, pooledResource, leasePastGrace)
+	if status.EvalSetName != "" {
+		orphaned, reason := isEvalSetSandboxLeaseOrphaned(run, pooledResource, leasePastGrace)
 		return orphaned, reason, nil
 	}
 	orphaned, reason := isUnscopedRunLeaseOrphaned(run, pooledResource, leasePastGrace)
 	return orphaned, reason, nil
 }
 
-func taskHoldsPooledResource(task v1alpha1.TaskStatus, resourceType, resourceName string) bool {
+func taskHoldsPooledResource(task v1alpha1.EvalStatus, resourceType, resourceName string) bool {
 	switch resourceType {
 	case v1alpha1.ResourceTypeGCPProject:
 		return strings.TrimSpace(task.GCPProject) == resourceName
@@ -987,7 +987,7 @@ func taskHoldsPooledResource(task v1alpha1.TaskStatus, resourceType, resourceNam
 	}
 }
 
-func warmSandboxHoldsPooledResource(sandbox v1alpha1.TaskSetSandboxStatus, resourceType, resourceName string) bool {
+func warmSandboxHoldsPooledResource(sandbox v1alpha1.EvalSetSandboxStatus, resourceType, resourceName string) bool {
 	switch resourceType {
 	case v1alpha1.ResourceTypeGCPProject:
 		return strings.TrimSpace(sandbox.GCPProject) == resourceName

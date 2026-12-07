@@ -27,92 +27,92 @@ func TestVerdictTableDriven(t *testing.T) {
 	// including the RUNNING and mixed inconclusive+improved cases.
 	tests := []struct {
 		name            string
-		labels          []TaskLabel
+		labels          []EvalLabel
 		expectedVerdict VerdictType
 	}{
 		{
 			name:            "empty labels",
-			labels:          []TaskLabel{},
+			labels:          []EvalLabel{},
 			expectedVerdict: VerdictInconclusive,
 		},
 		{
 			name:            "single improved",
-			labels:          []TaskLabel{TaskLabelImproved},
+			labels:          []EvalLabel{EvalLabelImproved},
 			expectedVerdict: VerdictImproved,
 		},
 		{
 			name:            "single regressed",
-			labels:          []TaskLabel{TaskLabelRegressed},
+			labels:          []EvalLabel{EvalLabelRegressed},
 			expectedVerdict: VerdictRegressed,
 		},
 		{
 			name:            "single unchanged",
-			labels:          []TaskLabel{TaskLabelUnchanged},
+			labels:          []EvalLabel{EvalLabelUnchanged},
 			expectedVerdict: VerdictUnchanged,
 		},
 		{
 			name:            "all unchanged",
-			labels:          []TaskLabel{TaskLabelUnchanged, TaskLabelUnchanged, TaskLabelUnchanged},
+			labels:          []EvalLabel{EvalLabelUnchanged, EvalLabelUnchanged, EvalLabelUnchanged},
 			expectedVerdict: VerdictUnchanged,
 		},
 		{
 			name:            "improved and unchanged",
-			labels:          []TaskLabel{TaskLabelImproved, TaskLabelUnchanged, TaskLabelUnchanged},
+			labels:          []EvalLabel{EvalLabelImproved, EvalLabelUnchanged, EvalLabelUnchanged},
 			expectedVerdict: VerdictImproved,
 		},
 		{
 			name:            "improved and regressed",
-			labels:          []TaskLabel{TaskLabelImproved, TaskLabelRegressed},
+			labels:          []EvalLabel{EvalLabelImproved, EvalLabelRegressed},
 			expectedVerdict: VerdictRegressed,
 		},
 		{
 			name:            "inconclusive and regressed",
-			labels:          []TaskLabel{TaskLabelInconclusive, TaskLabelRegressed},
+			labels:          []EvalLabel{EvalLabelInconclusive, EvalLabelRegressed},
 			expectedVerdict: VerdictRegressed,
 		},
 		{
 			name:            "mixed inconclusive and improved",
-			labels:          []TaskLabel{TaskLabelImproved, TaskLabelInconclusive},
+			labels:          []EvalLabel{EvalLabelImproved, EvalLabelInconclusive},
 			expectedVerdict: VerdictInconclusive,
 		},
 		{
 			name:            "mixed inconclusive and unchanged",
-			labels:          []TaskLabel{TaskLabelUnchanged, TaskLabelInconclusive},
+			labels:          []EvalLabel{EvalLabelUnchanged, EvalLabelInconclusive},
 			expectedVerdict: VerdictInconclusive,
 		},
 		{
 			name:            "all inconclusive",
-			labels:          []TaskLabel{TaskLabelInconclusive, TaskLabelInconclusive},
+			labels:          []EvalLabel{EvalLabelInconclusive, EvalLabelInconclusive},
 			expectedVerdict: VerdictInconclusive,
 		},
 		{
 			name:            "running single",
-			labels:          []TaskLabel{TaskLabelRunning},
+			labels:          []EvalLabel{EvalLabelRunning},
 			expectedVerdict: VerdictRunning,
 		},
 		{
 			name:            "running with improved",
-			labels:          []TaskLabel{TaskLabelImproved, TaskLabelRunning},
+			labels:          []EvalLabel{EvalLabelImproved, EvalLabelRunning},
 			expectedVerdict: VerdictRunning,
 		},
 		{
 			name:            "running with inconclusive",
-			labels:          []TaskLabel{TaskLabelInconclusive, TaskLabelRunning},
+			labels:          []EvalLabel{EvalLabelInconclusive, EvalLabelRunning},
 			expectedVerdict: VerdictRunning,
 		},
 		{
 			name:            "queued treated as running",
-			labels:          []TaskLabel{TaskLabelQueued, TaskLabelUnchanged},
+			labels:          []EvalLabel{EvalLabelQueued, EvalLabelUnchanged},
 			expectedVerdict: VerdictRunning,
 		},
 		{
 			name:            "continue treated as running",
-			labels:          []TaskLabel{TaskLabelContinue, TaskLabelImproved},
+			labels:          []EvalLabel{EvalLabelContinue, EvalLabelImproved},
 			expectedVerdict: VerdictRunning,
 		},
 		{
 			name:            "running takes precedence over regressed while sampling",
-			labels:          []TaskLabel{TaskLabelRunning, TaskLabelRegressed},
+			labels:          []EvalLabel{EvalLabelRunning, EvalLabelRegressed},
 			expectedVerdict: VerdictRunning,
 		},
 	}
@@ -135,20 +135,20 @@ func TestAggregateVerdictWithProbabilities(t *testing.T) {
 	// triage/runbook_lookup: improved (P = 0.99)
 	// triage/escalation_policy: unchanged (P = 0.55)
 	// triage/summary_quality: unchanged (P = 0.50)
-	tasksImproved := []TaskReport{
+	tasksImproved := []EvalReport{
 		{
 			ID:           "triage/runbook_lookup",
-			Label:        TaskLabelImproved,
+			Label:        EvalLabelImproved,
 			PImprovement: 0.99,
 		},
 		{
 			ID:           "triage/escalation_policy",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.55,
 		},
 		{
 			ID:           "triage/summary_quality",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 	}
@@ -164,20 +164,20 @@ func TestAggregateVerdictWithProbabilities(t *testing.T) {
 	}
 
 	// Concept mixed case: improved + inconclusive
-	tasksMixed := []TaskReport{
+	tasksMixed := []EvalReport{
 		{
 			ID:           "triage/runbook_lookup",
-			Label:        TaskLabelImproved,
+			Label:        EvalLabelImproved,
 			PImprovement: 0.98,
 		},
 		{
 			ID:           "triage/escalation_policy",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.52,
 		},
 		{
 			ID:           "triage/summary_quality",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.60,
 		},
 	}
@@ -187,15 +187,15 @@ func TestAggregateVerdictWithProbabilities(t *testing.T) {
 	}
 
 	// Case with regression: headline collapses
-	tasksRegressed := []TaskReport{
+	tasksRegressed := []EvalReport{
 		{
 			ID:           "triage/runbook_lookup",
-			Label:        TaskLabelImproved,
+			Label:        EvalLabelImproved,
 			PImprovement: 0.99,
 		},
 		{
 			ID:           "triage/escalation_policy",
-			Label:        TaskLabelRegressed,
+			Label:        EvalLabelRegressed,
 			PImprovement: 0.04,
 		},
 	}
@@ -221,16 +221,16 @@ func TestAggregateVerdictUnchangedAndInconclusive(t *testing.T) {
 	estComp := CompareDifferences(diffsComp, 0.95, 42)
 	estBlind := CompareDifferences(diffsBlind, 0.95, 43)
 
-	tasksSameCommit := []TaskReport{
+	tasksSameCommit := []EvalReport{
 		{
 			ID:           "docs/readme_comprehension",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			Estimate:     estComp,
 			PImprovement: estComp.PImprovement,
 		},
 		{
 			ID:           "docs/readme_comprehension_blind",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			Estimate:     estBlind,
 			PImprovement: estBlind.PImprovement,
 		},
@@ -254,25 +254,25 @@ func TestAggregateVerdictUnchangedAndInconclusive(t *testing.T) {
 
 	// Dilution guard: one weak inconclusive task cannot be diluted by many unchanged tasks.
 	// Acceptance criterion: {unchanged 0.5 x3, inconclusive 0.05} -> 0.05
-	tasksDilution := []TaskReport{
+	tasksDilution := []EvalReport{
 		{
 			ID:           "task-1",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-2",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-3",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-4",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.05,
 		},
 	}
@@ -285,20 +285,20 @@ func TestAggregateVerdictUnchangedAndInconclusive(t *testing.T) {
 	}
 
 	// Multiple unchanged and inconclusive tasks where mean <= min P(not_reg):
-	tasksMultiple := []TaskReport{
+	tasksMultiple := []EvalReport{
 		{
 			ID:           "task-1",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-2",
-			Label:        TaskLabelUnchanged,
+			Label:        EvalLabelUnchanged,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-3",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.53,
 		},
 	}
@@ -315,15 +315,15 @@ func TestAggregateVerdictUnchangedAndInconclusive(t *testing.T) {
 	}
 
 	// All inconclusive tasks (no improved, no regressed):
-	tasksAllInconclusive := []TaskReport{
+	tasksAllInconclusive := []EvalReport{
 		{
 			ID:           "task-a",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.46,
 		},
 		{
 			ID:           "task-b",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.54,
 		},
 	}
@@ -338,15 +338,15 @@ func TestAggregateVerdictUnchangedAndInconclusive(t *testing.T) {
 	}
 
 	// All inconclusive tasks at exact parity:
-	tasksParityInconclusive := []TaskReport{
+	tasksParityInconclusive := []EvalReport{
 		{
 			ID:           "task-p1",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.50,
 		},
 		{
 			ID:           "task-p2",
-			Label:        TaskLabelInconclusive,
+			Label:        EvalLabelInconclusive,
 			PImprovement: 0.50,
 		},
 	}

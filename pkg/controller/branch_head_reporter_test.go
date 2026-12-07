@@ -75,10 +75,10 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &parentRate,
@@ -109,10 +109,10 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -238,10 +238,10 @@ func TestBranchHeadReporting_Lifecycle(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &topUpRate,
@@ -338,15 +338,15 @@ func TestBranchHeadReporting_FailedSeed(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase:   v1alpha1.RunPhaseFailed,
 			Message: "all 2 tasks failed",
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "syntax error",
 				},
 				{
 					ID:      "task-2",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "import error",
 				},
 			},
@@ -442,10 +442,10 @@ func TestBranchHeadReporting_GitHubAppSecretConfigured(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -500,10 +500,10 @@ func TestBranchHeadReporting_SilentlyDisabledWithoutCredentials(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -682,10 +682,10 @@ func TestBranchHeadReporting_ImagesOmittedWhenNoUIBaseURL(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -768,10 +768,10 @@ func TestBranchHeadReporting_Backfill(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &parentRate,
@@ -803,10 +803,10 @@ func TestBranchHeadReporting_Backfill(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   12,
 					SuccessRate: &headRate,
@@ -924,10 +924,10 @@ func TestBranchHeadReporting_BackfillFailedSeed(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      "task-1",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "syntax error in eval script",
 				},
 			},
@@ -1010,10 +1010,10 @@ func TestBranchHeadReporting_BackfillConcurrentWithReconcile(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     10,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -1121,10 +1121,10 @@ func TestBranchHeadReporting_StatusConflictDoesNotDuplicateCheckRun(t *testing.T
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     16,
 					Successes:   10,
 					SuccessRate: &headRate,
@@ -1359,10 +1359,10 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					Samples:     8,
 					Successes:   8,
 					SuccessRate: &rate,
@@ -1448,7 +1448,7 @@ func TestBranchHeadReporting_Permanent403TerminalStopsRetrying(t *testing.T) {
 		Spec: seedRun.Spec,
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: seedRun.Status.Tasks,
+			Evals: seedRun.Status.Evals,
 		},
 	}
 	if err := kubeClient.Create(ctx, topUpRun); err != nil {
@@ -1502,10 +1502,10 @@ func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          "task-1",
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						Samples:     8,
 						Successes:   8,
 						SuccessRate: &rate,
@@ -1579,10 +1579,10 @@ func TestBranchHeadReporting_PermanentErrorFlagControlsSkipping(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          "task-1",
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						Samples:     8,
 						Successes:   8,
 						SuccessRate: &rate,
@@ -1747,10 +1747,10 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:          "task-1",
-						Phase:       v1alpha1.TaskPhaseCompleted,
+						Phase:       v1alpha1.EvalPhaseCompleted,
 						Samples:     8,
 						Successes:   8,
 						SuccessRate: &rate,

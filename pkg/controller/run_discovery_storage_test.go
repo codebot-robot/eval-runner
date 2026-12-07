@@ -73,9 +73,9 @@ func TestStatusSize_500TaskManifestKeepsStatusSmall(t *testing.T) {
 		Discovery: &v1alpha1.RunDiscoveryStatus{
 			ManifestPath:      "gs://my-bucket/runs/abcdef1234567890/manifest.json",
 			ManifestHash:      manifestHash,
-			TaskCount:         taskCount,
-			EligibleTaskCount: taskCount,
-			TaskIDs:           taskIDs,
+			EvalCount:         taskCount,
+			EligibleEvalCount: taskCount,
+			EvalIDs:           taskIDs,
 		},
 		Message: "Discovered 500 tasks",
 	}
@@ -89,8 +89,8 @@ func TestStatusSize_500TaskManifestKeepsStatusSmall(t *testing.T) {
 	if len(serializedStatus) > 3072 {
 		t.Errorf("Expected serialized status for 500 tasks to be < 3072 bytes, got %d bytes", len(serializedStatus))
 	}
-	if len(runStatus.Discovery.TaskIDs) != 50 {
-		t.Errorf("Expected capped 50 task IDs in status, got %d", len(runStatus.Discovery.TaskIDs))
+	if len(runStatus.Discovery.EvalIDs) != 50 {
+		t.Errorf("Expected capped 50 task IDs in status, got %d", len(runStatus.Discovery.EvalIDs))
 	}
 }
 
@@ -115,7 +115,7 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskCount:    2,
+		EvalCount:    2,
 	}, manifestBytes)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
@@ -138,12 +138,12 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 			Discovery: &v1alpha1.RunDiscoveryStatus{
 				ManifestPath:      uri,
 				ManifestHash:      manifestHash,
-				TaskCount:         2,
-				EligibleTaskCount: 2,
-				TaskIDs:           []string{"task-1", "task-2"},
+				EvalCount:         2,
+				EligibleEvalCount: 2,
+				EvalIDs:           []string{"task-1", "task-2"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -201,7 +201,7 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 		RunName:      "test-run-drift",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskCount:    1,
+		EvalCount:    1,
 	}, manifestABytes)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
@@ -227,12 +227,12 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 			Discovery: &v1alpha1.RunDiscoveryStatus{
 				ManifestPath:      uri,
 				ManifestHash:      expectedHash,
-				TaskCount:         1,
-				EligibleTaskCount: 1,
-				TaskIDs:           []string{"task-drift"},
+				EvalCount:         1,
+				EligibleEvalCount: 1,
+				EvalIDs:           []string{"task-drift"},
 			},
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-drift", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-drift", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -305,17 +305,17 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 				Discovery: &v1alpha1.RunDiscoveryStatus{
 					ManifestPath: fmt.Sprintf("runs/%s/manifest.json", commitWith404),
 					ManifestHash: "sha256:abcdef",
-					TaskCount:    1,
-					TaskIDs:      []string{"task-1"},
+					EvalCount:    1,
+					EvalIDs:      []string{"task-1"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Phase: v1alpha1.TaskPhaseRunning},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Phase: v1alpha1.EvalPhaseRunning},
 				},
 			},
 		}
 
 		// Existing task sandbox
-		taskSBName := discovery.TaskSandboxNameForRun("test-run-transient", "task-1")
+		taskSBName := discovery.EvalSandboxNameForRun("test-run-transient", "task-1")
 		taskSB := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      taskSBName,
@@ -326,7 +326,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 					discovery.LabelRole:         discovery.RoleSample,
 				},
 				Annotations: map[string]string{
-					discovery.AnnotationTaskID: "task-1",
+					discovery.AnnotationEvalID: "task-1",
 				},
 			},
 		}
@@ -392,17 +392,17 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 				Discovery: &v1alpha1.RunDiscoveryStatus{
 					ManifestPath: fmt.Sprintf("runs/%s/manifest.json", commit),
 					ManifestHash: "sha256:abcdef",
-					TaskCount:    1,
-					TaskIDs:      []string{"task-1"},
+					EvalCount:    1,
+					EvalIDs:      []string{"task-1"},
 				},
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 				},
 			},
 		}
 
 		// Existing task sandbox that must be deleted on rediscovery reset
-		taskSBName := discovery.TaskSandboxNameForRun("test-run-notfound", "task-1")
+		taskSBName := discovery.EvalSandboxNameForRun("test-run-notfound", "task-1")
 		taskSB := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      taskSBName,
@@ -413,7 +413,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 					discovery.LabelRole:         discovery.RoleSample,
 				},
 				Annotations: map[string]string{
-					discovery.AnnotationTaskID: "task-1",
+					discovery.AnnotationEvalID: "task-1",
 				},
 			},
 		}
@@ -458,8 +458,8 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 		if updatedRun.Status.Discovery != nil {
 			t.Errorf("Expected Discovery to be cleared (nil) on reset")
 		}
-		if updatedRun.Status.Tasks != nil {
-			t.Errorf("Expected Tasks to be cleared (nil) on reset, got %v", updatedRun.Status.Tasks)
+		if updatedRun.Status.Evals != nil {
+			t.Errorf("Expected Tasks to be cleared (nil) on reset, got %v", updatedRun.Status.Evals)
 		}
 	})
 }
@@ -493,8 +493,8 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 			Discovery: &v1alpha1.RunDiscoveryStatus{
 				ManifestPath: fmt.Sprintf("mem://runs/%s/manifest.json", commit),
 				ManifestHash: "sha256:123456",
-				TaskCount:    1,
-				TaskIDs:      []string{"task-1"},
+				EvalCount:    1,
+				EvalIDs:      []string{"task-1"},
 			},
 		},
 	}

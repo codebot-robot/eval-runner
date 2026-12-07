@@ -32,16 +32,16 @@ const (
 	minimumCostSeconds         = 1e-6
 )
 
-// TaskSelectionOptions configures high-signal Task subset selection.
-type TaskSelectionOptions struct {
+// EvalSelectionOptions configures high-signal Task subset selection.
+type EvalSelectionOptions struct {
 	TimeBudget time.Duration
-	MaxTasks   int
+	MaxEvals   int
 	Round      int
 }
 
-// TaskSelection holds the ordered Task IDs chosen within budget and their estimated duration.
-type TaskSelection struct {
-	Tasks                    []string
+// EvalSelection holds the ordered Task IDs chosen within budget and their estimated duration.
+type EvalSelection struct {
+	Evals                    []string
 	EstimatedDurationSeconds float64
 }
 
@@ -49,48 +49,48 @@ type selectionCandidate struct {
 	id, taskSet             string
 	durationSeconds, signal float64
 	passing, selected       bool
-	estimate                TaskEstimate
+	estimate                EvalEstimate
 }
 
-type taskSelector struct {
+type evalSelector struct {
 	candidates, passing []*selectionCandidate
-	taskSets            map[string]TaskSetEstimate
-	activeTaskSets      map[string]bool
+	taskSets            map[string]EvalSetEstimate
+	activeEvalSets      map[string]bool
 	totalTime           float64
-	maxTasks            int
-	result              TaskSelection
+	maxEvals            int
+	result              EvalSelection
 }
 
-// SelectTasks chooses a high-signal subset of Tasks from manifest within the configured
-// time and/or task-count budget using historical Task and TaskSet estimates.
-// Returns an empty TaskSelection when subset selection is unconfigured or no history exists yet.
-func SelectTasks(manifest *v1alpha1.Manifest, history *HistoryEstimate, options TaskSelectionOptions) TaskSelection {
-	if manifest == nil || history == nil || history.RunCount == 0 || (options.TimeBudget <= 0 && options.MaxTasks <= 0) ||
-		!slices.ContainsFunc(history.Tasks, func(task TaskEstimate) bool { return task.ObservationCount > 0 }) {
-		return TaskSelection{}
+// SelectEvals chooses a high-signal subset of Evals from manifest within the configured
+// time and/or task-count budget using historical Task and EvalSet estimates.
+// Returns an empty EvalSelection when subset selection is unconfigured or no history exists yet.
+func SelectEvals(manifest *v1alpha1.Manifest, history *HistoryEstimate, options EvalSelectionOptions) EvalSelection {
+	if manifest == nil || history == nil || history.RunCount == 0 || (options.TimeBudget <= 0 && options.MaxEvals <= 0) ||
+		!slices.ContainsFunc(history.Evals, func(task EvalEstimate) bool { return task.ObservationCount > 0 }) {
+		return EvalSelection{}
 	}
 	candidates, taskSets := buildSelectionCandidates(manifest, history)
 	if len(candidates) == 0 {
-		return TaskSelection{}
+		return EvalSelection{}
 	}
-	selector := &taskSelector{
+	selector := &evalSelector{
 		candidates: candidates, passing: orderPassingForExploration(candidates, options.Round),
-		taskSets: taskSets, activeTaskSets: make(map[string]bool),
-		totalTime: options.TimeBudget.Seconds(), maxTasks: options.MaxTasks,
+		taskSets: taskSets, activeEvalSets: make(map[string]bool),
+		totalTime: options.TimeBudget.Seconds(), maxEvals: options.MaxEvals,
 	}
 
 	if len(selector.passing) == len(candidates) {
-		selector.selectExploration(selector.totalTime, selector.maxTasks, false)
+		selector.selectExploration(selector.totalTime, selector.maxEvals, false)
 	} else {
-		exploitSlots, explorationSlots := selector.maxTasks, 0
-		if selector.maxTasks > 0 && len(selector.passing) > 0 {
-			explorationSlots = int(math.Floor(float64(selector.maxTasks) * defaultExplorationFraction))
+		exploitSlots, explorationSlots := selector.maxEvals, 0
+		if selector.maxEvals > 0 && len(selector.passing) > 0 {
+			explorationSlots = int(math.Floor(float64(selector.maxEvals) * defaultExplorationFraction))
 			if explorationSlots == 0 && ((options.Round%explorationCadenceRounds)+explorationCadenceRounds)%explorationCadenceRounds == explorationCadenceRounds-1 {
 				explorationSlots = 1
 			}
-			exploitSlots = selector.maxTasks - explorationSlots
+			exploitSlots = selector.maxEvals - explorationSlots
 		}
-		reserveExploration := len(selector.passing) > 0 && (selector.maxTasks <= 0 || explorationSlots > 0)
+		reserveExploration := len(selector.passing) > 0 && (selector.maxEvals <= 0 || explorationSlots > 0)
 		exploitTime, explorationTime := selector.totalTime, 0.0
 		if selector.totalTime > 0 && reserveExploration {
 			explorationTime = selector.totalTime * defaultExplorationFraction
@@ -100,10 +100,10 @@ func SelectTasks(manifest *v1alpha1.Manifest, history *HistoryEstimate, options 
 		if reserveExploration {
 			selector.selectExploration(explorationTime, explorationSlots, true)
 		}
-		selector.selectExploit(selector.totalTime, selector.maxTasks)
-		selector.selectExploration(selector.totalTime, selector.maxTasks, false)
+		selector.selectExploit(selector.totalTime, selector.maxEvals)
+		selector.selectExploration(selector.totalTime, selector.maxEvals, false)
 	}
-	if len(selector.result.Tasks) == 0 {
+	if len(selector.result.Evals) == 0 {
 		if len(selector.passing) == len(candidates) {
 			selector.record(selector.passing[0], selector.marginalCost(selector.passing[0]))
 		} else if chosen, cost := selector.pickNextExploit(false, math.Inf(1), 1); chosen != nil {
@@ -113,25 +113,25 @@ func SelectTasks(manifest *v1alpha1.Manifest, history *HistoryEstimate, options 
 	return selector.result
 }
 
-func (selector *taskSelector) record(candidate *selectionCandidate, cost float64) {
+func (selector *evalSelector) record(candidate *selectionCandidate, cost float64) {
 	candidate.selected = true
-	selector.result.Tasks = append(selector.result.Tasks, candidate.id)
+	selector.result.Evals = append(selector.result.Evals, candidate.id)
 	selector.result.EstimatedDurationSeconds += cost
 	if candidate.taskSet != "" {
-		selector.activeTaskSets[candidate.taskSet] = true
+		selector.activeEvalSets[candidate.taskSet] = true
 	}
 }
 
-func (selector *taskSelector) selectExploit(timeLimit float64, slotLimit int) {
-	for usedTime, usedSlots := 0.0, 0; selector.maxTasks <= 0 || (usedSlots < slotLimit && len(selector.result.Tasks) < selector.maxTasks); {
+func (selector *evalSelector) selectExploit(timeLimit float64, slotLimit int) {
+	for usedTime, usedSlots := 0.0, 0; selector.maxEvals <= 0 || (usedSlots < slotLimit && len(selector.result.Evals) < selector.maxEvals); {
 		remainingTime, remainingSlots := math.Inf(1), len(selector.candidates)
 		if selector.totalTime > 0 {
 			if remainingTime = min(selector.totalTime-selector.result.EstimatedDurationSeconds, timeLimit-usedTime); remainingTime <= 0 {
 				return
 			}
 		}
-		if selector.maxTasks > 0 {
-			remainingSlots = min(selector.maxTasks-len(selector.result.Tasks), slotLimit-usedSlots)
+		if selector.maxEvals > 0 {
+			remainingSlots = min(selector.maxEvals-len(selector.result.Evals), slotLimit-usedSlots)
 		}
 		chosen, cost := selector.pickNextExploit(selector.totalTime > 0, remainingTime, remainingSlots)
 		if chosen == nil {
@@ -142,13 +142,13 @@ func (selector *taskSelector) selectExploit(timeLimit float64, slotLimit int) {
 	}
 }
 
-func (selector *taskSelector) selectExploration(timeLimit float64, slotLimit int, allowOneOverSlice bool) {
+func (selector *evalSelector) selectExploration(timeLimit float64, slotLimit int, allowOneOverSlice bool) {
 	for usedTime, usedSlots, i := 0.0, 0, 0; i < len(selector.passing); i++ {
 		candidate := selector.passing[i]
 		if candidate.selected {
 			continue
 		}
-		if selector.maxTasks > 0 && (usedSlots >= slotLimit || len(selector.result.Tasks) >= selector.maxTasks) {
+		if selector.maxEvals > 0 && (usedSlots >= slotLimit || len(selector.result.Evals) >= selector.maxEvals) {
 			return
 		}
 		cost := selector.marginalCost(candidate)
@@ -164,7 +164,7 @@ func (selector *taskSelector) selectExploration(timeLimit float64, slotLimit int
 	}
 }
 
-func (selector *taskSelector) pickNextExploit(hasTime bool, remainingTime float64, remainingSlots int) (*selectionCandidate, float64) {
+func (selector *evalSelector) pickNextExploit(hasTime bool, remainingTime float64, remainingSlots int) (*selectionCandidate, float64) {
 	if remainingSlots <= 0 {
 		return nil, 0
 	}
@@ -177,7 +177,7 @@ func (selector *taskSelector) pickNextExploit(hasTime bool, remainingTime float6
 	}
 	unopened := make(map[string][]*selectionCandidate)
 	for _, candidate := range selector.candidates {
-		isActive := candidate.taskSet != "" && selector.activeTaskSets[candidate.taskSet]
+		isActive := candidate.taskSet != "" && selector.activeEvalSets[candidate.taskSet]
 		if candidate.selected || (candidate.passing && !isActive) {
 			continue
 		}
@@ -195,7 +195,7 @@ func (selector *taskSelector) pickNextExploit(hasTime bool, remainingTime float6
 	return best, bestCost
 }
 
-func evaluateUnopenedTaskSet(group []*selectionCandidate, estimate TaskSetEstimate, hasTime bool, remainingTime float64, remainingSlots int, consider func(*selectionCandidate, float64, float64)) {
+func evaluateUnopenedTaskSet(group []*selectionCandidate, estimate EvalSetEstimate, hasTime bool, remainingTime float64, remainingSlots int, consider func(*selectionCandidate, float64, float64)) {
 	setupTeardown, resetSeconds := taskSetCosts(estimate)
 	var fitting []*selectionCandidate
 	for _, candidate := range group {
@@ -230,24 +230,24 @@ func evaluateUnopenedTaskSet(group []*selectionCandidate, estimate TaskSetEstima
 	}
 }
 
-func (selector *taskSelector) marginalCost(candidate *selectionCandidate) float64 {
+func (selector *evalSelector) marginalCost(candidate *selectionCandidate) float64 {
 	if candidate.taskSet == "" {
 		return candidate.durationSeconds
 	}
 	setupTeardown, resetSeconds := taskSetCosts(selector.taskSets[candidate.taskSet])
-	if selector.activeTaskSets[candidate.taskSet] {
+	if selector.activeEvalSets[candidate.taskSet] {
 		return resetSeconds + candidate.durationSeconds
 	}
 	return setupTeardown + candidate.durationSeconds
 }
 
-func buildSelectionCandidates(manifest *v1alpha1.Manifest, history *HistoryEstimate) ([]*selectionCandidate, map[string]TaskSetEstimate) {
-	taskSets := make(map[string]TaskSetEstimate, len(history.TaskSets))
-	for _, taskSet := range history.TaskSets {
+func buildSelectionCandidates(manifest *v1alpha1.Manifest, history *HistoryEstimate) ([]*selectionCandidate, map[string]EvalSetEstimate) {
+	taskSets := make(map[string]EvalSetEstimate, len(history.EvalSets))
+	for _, taskSet := range history.EvalSets {
 		taskSets[taskSet.Name] = taskSet
 	}
 	var allDurations []float64
-	for _, task := range history.Tasks {
+	for _, task := range history.Evals {
 		if task.ExpectedDurationSeconds > 0 {
 			allDurations = append(allDurations, task.ExpectedDurationSeconds)
 		}
@@ -256,15 +256,15 @@ func buildSelectionCandidates(manifest *v1alpha1.Manifest, history *HistoryEstim
 
 	seen := make(map[string]bool)
 	var candidates []*selectionCandidate
-	addTask := func(taskID, manifestTaskSet string) {
+	addTask := func(taskID, manifestEvalSet string) {
 		if taskID == "" || seen[taskID] {
 			return
 		}
 		seen[taskID] = true
-		estimate := history.Task(taskID)
+		estimate := history.Eval(taskID)
 		failureRate := estimate.FailureLikelihood
 		candidates = append(candidates, &selectionCandidate{
-			id: taskID, taskSet: cmp.Or(manifestTaskSet, estimate.TaskSet),
+			id: taskID, taskSet: cmp.Or(manifestEvalSet, estimate.EvalSet),
 			durationSeconds: cmp.Or(max(estimate.ExpectedDurationSeconds, 0), fallbackDuration),
 			signal:          failureRate + 2*failureRate*(1-failureRate) + 2*estimate.Uncertainty,
 			passing:         estimate.Samples > 0 && estimate.Failures == 0,
@@ -311,7 +311,7 @@ func orderPassingForExploration(candidates []*selectionCandidate, round int) []*
 	return passing
 }
 
-func taskSetCosts(estimate TaskSetEstimate) (float64, float64) {
+func taskSetCosts(estimate EvalSetEstimate) (float64, float64) {
 	return max(estimate.ExpectedSetupDurationSeconds, 0) + max(estimate.ExpectedTeardownDurationSeconds, 0),
 		max(estimate.ExpectedResetDurationSeconds, 0)
 }

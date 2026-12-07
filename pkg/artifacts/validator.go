@@ -51,10 +51,10 @@ func ValidateSafeComponent(name, val string) error {
 	return nil
 }
 
-// ValidateTaskID validates that taskID is non-empty and adheres to task ID path rules:
+// ValidateEvalID validates that taskID is non-empty and adheres to task ID path rules:
 // '/' is permitted as a namespace separator, but no leading/trailing slashes, empty segments,
 // '.', '..', backslashes, null bytes, or control characters are allowed.
-func ValidateTaskID(taskID string) error {
+func ValidateEvalID(taskID string) error {
 	return validateSlashSeparatedPath("taskID", taskID)
 }
 
@@ -108,7 +108,7 @@ func ValidateArtifact(meta RunMetadata, filename string) error {
 			return err
 		}
 	}
-	if err := ValidateTaskID(meta.TaskID); err != nil {
+	if err := ValidateEvalID(meta.EvalID); err != nil {
 		return err
 	}
 	if err := ValidateSafeComponent("filename", filename); err != nil {
@@ -117,12 +117,12 @@ func ValidateArtifact(meta RunMetadata, filename string) error {
 	return nil
 }
 
-// ValidateTaskSummary validates the structural and semantic constraints of a TaskSummary.
-func ValidateTaskSummary(s TaskSummary) error {
+// ValidateEvalSummary validates the structural and semantic constraints of a EvalSummary.
+func ValidateEvalSummary(s EvalSummary) error {
 	if s.SchemaVersion != 0 && s.SchemaVersion != 1 {
 		return fmt.Errorf("unsupported schemaVersion %d: must be 0 or 1", s.SchemaVersion)
 	}
-	if err := ValidateTaskID(s.TaskID); err != nil {
+	if err := ValidateEvalID(s.EvalID); err != nil {
 		return err
 	}
 	if s.Commit != "" {

@@ -118,7 +118,7 @@ func TestParseResultsSamplesStream_KeyOrderAndErrors(t *testing.T) {
 	}
 }
 
-func TestParseTaskSamplesStream_FormatDispatch(t *testing.T) {
+func TestParseEvalSamplesStream_FormatDispatch(t *testing.T) {
 	testCases := []struct {
 		name           string
 		document       string
@@ -169,9 +169,9 @@ func TestParseTaskSamplesStream_FormatDispatch(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			samples, err := ParseTaskSamplesStream(strings.NewReader(testCase.document))
+			samples, err := ParseEvalSamplesStream(strings.NewReader(testCase.document))
 			if err != nil {
-				t.Fatalf("ParseTaskSamplesStream failed: %v", err)
+				t.Fatalf("ParseEvalSamplesStream failed: %v", err)
 			}
 			if len(samples) != 1 {
 				t.Fatalf("expected 1 sample, got %d", len(samples))
@@ -185,7 +185,7 @@ func TestParseTaskSamplesStream_FormatDispatch(t *testing.T) {
 	}
 }
 
-func TestParseTaskSamplesStream_InvalidAndTruncated(t *testing.T) {
+func TestParseEvalSamplesStream_InvalidAndTruncated(t *testing.T) {
 	errorCases := []struct {
 		name          string
 		document      string
@@ -225,7 +225,7 @@ func TestParseTaskSamplesStream_InvalidAndTruncated(t *testing.T) {
 
 	for _, testCase := range errorCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			_, err := ParseTaskSamplesStream(strings.NewReader(testCase.document))
+			_, err := ParseEvalSamplesStream(strings.NewReader(testCase.document))
 			if err == nil {
 				t.Fatalf("expected error containing %q, got nil", testCase.expectedError)
 			}
@@ -307,7 +307,7 @@ func TestParseInspectSamplesStream_BoundedMemoryAcrossLogSizes(t *testing.T) {
 		parse func(io.Reader) ([]ParsedInspectSample, error)
 	}{
 		{name: "Inspect", parse: ParseInspectSamplesStream},
-		{name: "TaskDispatch", parse: ParseTaskSamplesStream},
+		{name: "TaskDispatch", parse: ParseEvalSamplesStream},
 	}
 
 	for _, parser := range parsers {

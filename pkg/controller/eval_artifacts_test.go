@@ -55,11 +55,11 @@ func isListTaskLogFilesCommand(command []string) bool {
 		command[4] == taskLogsSandboxDirectory
 }
 
-func (s *failingTaskFileSink) StoreTaskFile(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (string, error) {
+func (s *failingTaskFileSink) StoreEvalFile(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (string, error) {
 	if err, shouldFail := s.failFilenames[filename]; shouldFail {
 		return "", err
 	}
-	return s.InMemorySink.StoreTaskFile(ctx, metadata, filename, data)
+	return s.InMemorySink.StoreEvalFile(ctx, metadata, filename, data)
 }
 
 func TestListTaskLogFilesScript(t *testing.T) {
@@ -192,25 +192,25 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 		exitCode        int
 		stderr          string
 		useLocalDirSink bool
-		wantPhase       v1alpha1.TaskPhase
+		wantPhase       v1alpha1.EvalPhase
 		wantMessagePart string
 	}{
 		{
 			name:      "CompletedTaskCapturesSortedLogs",
 			exitCode:  0,
-			wantPhase: v1alpha1.TaskPhaseCompleted,
+			wantPhase: v1alpha1.EvalPhaseCompleted,
 		},
 		{
 			name:            "CompletedTaskCapturesLogsToLocalDirSink",
 			exitCode:        0,
 			useLocalDirSink: true,
-			wantPhase:       v1alpha1.TaskPhaseCompleted,
+			wantPhase:       v1alpha1.EvalPhaseCompleted,
 		},
 		{
 			name:            "FailedTaskCapturesLogsAndPreservesFailureMessage",
 			exitCode:        2,
 			stderr:          "benchmark crashed with exit 2\n",
-			wantPhase:       v1alpha1.TaskPhaseFailed,
+			wantPhase:       v1alpha1.EvalPhaseFailed,
 			wantMessagePart: "benchmark crashed with exit 2",
 		},
 	}
@@ -293,7 +293,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 				t.Fatalf("turn 2 error: %v", err)
 			}
-			expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "suite/extra-logs", Restarts: 0})
+			expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "suite/extra-logs", Restarts: 0})
 			fakeClient.SetAsyncTaskStatus(expectedExecutionID, sandboxclient.AsyncTaskStatus{
 				State:    sandboxclient.AsyncTaskCompleted,
 				ExitCode: testCase.exitCode,
@@ -309,7 +309,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 			if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 				t.Fatalf("get run: %v", err)
 			}
-			task := updatedRun.Status.Tasks[0]
+			task := updatedRun.Status.Evals[0]
 			if task.Phase != testCase.wantPhase {
 				t.Fatalf("Phase = %s, want %s (message=%q)", task.Phase, testCase.wantPhase, task.Message)
 			}
@@ -340,7 +340,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 				}
 			}
 
-			if testCase.wantPhase == v1alpha1.TaskPhaseCompleted {
+			if testCase.wantPhase == v1alpha1.EvalPhaseCompleted {
 				if task.LogPath == "" {
 					t.Errorf("expected results.json LogPath to be preserved")
 				} else if _, loadError := sink.Load(t.Context(), task.LogPath); loadError != nil {
@@ -419,8 +419,8 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnTimeout(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("expected Failed, got %s", task.Phase)
 	}
 	if task.Message != "step task command failed: sandbox did not report completion" {
@@ -495,8 +495,8 @@ func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("expected Failed, got %s", task.Phase)
 	}
 	if !strings.Contains(task.Message, "inspect crashed") {
@@ -718,7 +718,7 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
 		}
-		executionID := asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "task-upload-err", Restarts: 0})
+		executionID := asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "task-upload-err", Restarts: 0})
 		fakeClient.SetAsyncTaskStatus(executionID, sandboxclient.AsyncTaskStatus{
 			State:    sandboxclient.AsyncTaskCompleted,
 			ExitCode: 0,
@@ -730,8 +730,8 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseCompleted {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
 			t.Fatalf("expected task to remain Completed despite extra log upload error, got %s (msg=%q)", task.Phase, task.Message)
 		}
 		if len(task.Artifacts) != 1 || task.Artifacts[0].Name != "healthy.log" {

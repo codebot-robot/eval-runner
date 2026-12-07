@@ -96,15 +96,15 @@ func TestRegressedTasksAndFallback(t *testing.T) {
 	comp := &v1alpha1.Comparison{
 		Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictRegressed,
-			Tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "prompt-11", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.4), Delta: floatPtr(-0.2), Label: v1alpha1.ComparisonTaskLabelRegressed},
-				{ID: "prompt-13", BaseRate: floatPtr(0.0), CandidateRate: floatPtr(0.2), Delta: floatPtr(0.2), Label: v1alpha1.ComparisonTaskLabelImproved},
-				{ID: "prompt-14", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.2), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonTaskLabelRegressed},
-				{ID: "prompt-15", BaseRate: floatPtr(1.0), CandidateRate: floatPtr(0.8), Delta: floatPtr(-0.2), Label: v1alpha1.ComparisonTaskLabelRegressed},
-				{ID: "prompt-18", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.2), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonTaskLabelRegressed},
-				{ID: "prompt-02", BaseRate: floatPtr(1.0), CandidateRate: floatPtr(1.0), Delta: floatPtr(0), Label: v1alpha1.ComparisonTaskLabelUnchanged},
-				{ID: "prompt-30", Label: v1alpha1.ComparisonTaskLabelSkipped},
-				{ID: "prompt-31", Label: v1alpha1.ComparisonTaskLabelRegressed}, // no delta: sorts last
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "prompt-11", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.4), Delta: floatPtr(-0.2), Label: v1alpha1.ComparisonEvalLabelRegressed},
+				{ID: "prompt-13", BaseRate: floatPtr(0.0), CandidateRate: floatPtr(0.2), Delta: floatPtr(0.2), Label: v1alpha1.ComparisonEvalLabelImproved},
+				{ID: "prompt-14", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.2), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonEvalLabelRegressed},
+				{ID: "prompt-15", BaseRate: floatPtr(1.0), CandidateRate: floatPtr(0.8), Delta: floatPtr(-0.2), Label: v1alpha1.ComparisonEvalLabelRegressed},
+				{ID: "prompt-18", BaseRate: floatPtr(0.6), CandidateRate: floatPtr(0.2), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonEvalLabelRegressed},
+				{ID: "prompt-02", BaseRate: floatPtr(1.0), CandidateRate: floatPtr(1.0), Delta: floatPtr(0), Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "prompt-30", Label: v1alpha1.ComparisonEvalLabelSkipped},
+				{ID: "prompt-31", Label: v1alpha1.ComparisonEvalLabelRegressed}, // no delta: sorts last
 			},
 		},
 	}
@@ -144,7 +144,7 @@ func TestRegressedTasksAndFallback(t *testing.T) {
 	t.Run("regressed verdict without regressed tasks has no fallback", func(t *testing.T) {
 		none := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{
 			Verdict: v1alpha1.ComparisonVerdictRegressed,
-			Tasks:   []v1alpha1.ComparisonTaskStatus{{ID: "a", Label: v1alpha1.ComparisonTaskLabelUnchanged}},
+			Evals:   []v1alpha1.ComparisonEvalStatus{{ID: "a", Label: v1alpha1.ComparisonEvalLabelUnchanged}},
 		}}
 		if got := RegressionFallback(none); got != "" {
 			t.Errorf("expected no fallback, got %q", got)
@@ -156,8 +156,8 @@ func TestComparisonReason(t *testing.T) {
 	long := "Two tasks regressed after the prompt rewrite: " + strings.Repeat("readme comprehension answers omit the install section ", 4)
 	regressed := &v1alpha1.Comparison{Status: v1alpha1.ComparisonStatus{
 		Verdict: v1alpha1.ComparisonVerdictRegressed,
-		Tasks: []v1alpha1.ComparisonTaskStatus{
-			{ID: "a", BaseRate: floatPtr(0.8), CandidateRate: floatPtr(0.4), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonTaskLabelRegressed},
+		Evals: []v1alpha1.ComparisonEvalStatus{
+			{ID: "a", BaseRate: floatPtr(0.8), CandidateRate: floatPtr(0.4), Delta: floatPtr(-0.4), Label: v1alpha1.ComparisonEvalLabelRegressed},
 		},
 	}}
 

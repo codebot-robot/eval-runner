@@ -30,7 +30,7 @@ type PathValidationTestCase struct {
 func ArtifactPathValidationTestCases() []PathValidationTestCase {
 	validMeta := artifacts.RunMetadata{
 		Commit: "1234567890ab",
-		TaskID: "docs/readme_comprehension",
+		EvalID: "docs/readme_comprehension",
 	}
 
 	return []PathValidationTestCase{
@@ -38,7 +38,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "empty commit",
 			Meta: artifacts.RunMetadata{
 				Commit: "",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -46,7 +46,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "commit with slash",
 			Meta: artifacts.RunMetadata{
 				Commit: "foo/bar",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -54,7 +54,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "commit with traversal",
 			Meta: artifacts.RunMetadata{
 				Commit: "../foo",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -62,7 +62,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "commit with backslash",
 			Meta: artifacts.RunMetadata{
 				Commit: "foo\\bar",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -70,7 +70,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "commit with null byte",
 			Meta: artifacts.RunMetadata{
 				Commit: "foo\x00bar",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -78,7 +78,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "commit with control char",
 			Meta: artifacts.RunMetadata{
 				Commit: "foo\nbar",
-				TaskID: "docs/readme_comprehension",
+				EvalID: "docs/readme_comprehension",
 			},
 			Filename: "log.json",
 		},
@@ -86,7 +86,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "empty taskID",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "",
+				EvalID: "",
 			},
 			Filename: "log.json",
 		},
@@ -94,7 +94,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with double dot",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs/../escape",
+				EvalID: "docs/../escape",
 			},
 			Filename: "log.json",
 		},
@@ -102,7 +102,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with leading slash",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "/docs/readme",
+				EvalID: "/docs/readme",
 			},
 			Filename: "log.json",
 		},
@@ -110,7 +110,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with trailing slash",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs/readme/",
+				EvalID: "docs/readme/",
 			},
 			Filename: "log.json",
 		},
@@ -118,7 +118,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with backslash",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs\\readme",
+				EvalID: "docs\\readme",
 			},
 			Filename: "log.json",
 		},
@@ -126,7 +126,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with empty segment",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs//readme",
+				EvalID: "docs//readme",
 			},
 			Filename: "log.json",
 		},
@@ -134,7 +134,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with dot segment",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs/./readme",
+				EvalID: "docs/./readme",
 			},
 			Filename: "log.json",
 		},
@@ -142,7 +142,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with null byte",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs/\x00/readme",
+				EvalID: "docs/\x00/readme",
 			},
 			Filename: "log.json",
 		},
@@ -150,7 +150,7 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Name: "taskID with control char",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",
-				TaskID: "docs/\t/readme",
+				EvalID: "docs/\t/readme",
 			},
 			Filename: "log.json",
 		},

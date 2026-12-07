@@ -278,7 +278,7 @@ func main() {
 	sort.Strings(taskNames)
 
 	var summaries []TaskSummary
-	var reports []stats.TaskReport
+	var reports []stats.EvalReport
 
 	for _, name := range taskNames {
 		cand := tasksCand[name]
@@ -302,7 +302,7 @@ func main() {
 			Estimate: est,
 		})
 
-		reports = append(reports, stats.TaskReport{
+		reports = append(reports, stats.EvalReport{
 			ID:           name,
 			Label:        dec.Label,
 			Estimate:     est,
@@ -364,8 +364,8 @@ func printTable(summaries []TaskSummary) error {
 
 // PrintRunTable writes a formatted table of tasks with success rates and confidence intervals from a Run.
 func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
-	if len(run.Status.Tasks) == 0 && run.Status.Discovery != nil {
-		if _, err := fmt.Fprintf(w, "Discovery: %d tasks (%d eligible)\n", run.Status.Discovery.TaskCount, run.Status.Discovery.EligibleTaskCount); err != nil {
+	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
+		if _, err := fmt.Fprintf(w, "Discovery: %d tasks (%d eligible)\n", run.Status.Discovery.EvalCount, run.Status.Discovery.EligibleEvalCount); err != nil {
 			return err
 		}
 		if run.Status.Discovery.ManifestPath != "" {
@@ -377,13 +377,13 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 		if _, err := fmt.Fprintln(tw, "TASK\tSTATUS"); err != nil {
 			return err
 		}
-		for _, id := range run.Status.Discovery.TaskIDs {
+		for _, id := range run.Status.Discovery.EvalIDs {
 			if _, err := fmt.Fprintf(tw, "%s\tdiscovered\n", id); err != nil {
 				return err
 			}
 		}
-		if run.Status.Discovery.TaskCount > len(run.Status.Discovery.TaskIDs) {
-			if _, err := fmt.Fprintf(tw, "... (%d more tasks in manifest)\n", run.Status.Discovery.TaskCount-len(run.Status.Discovery.TaskIDs)); err != nil {
+		if run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) {
+			if _, err := fmt.Fprintf(tw, "... (%d more tasks in manifest)\n", run.Status.Discovery.EvalCount-len(run.Status.Discovery.EvalIDs)); err != nil {
 				return err
 			}
 		}
@@ -395,7 +395,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 		return err
 	}
 
-	for _, t := range run.Status.Tasks {
+	for _, t := range run.Status.Evals {
 		var rateCI string
 		method := "-"
 
@@ -406,11 +406,11 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 			} else {
 				rateCI = fmt.Sprintf("%.2f", *t.SuccessRate)
 			}
-		} else if t.Phase == v1alpha1.TaskPhaseCompleted && t.Samples > 0 {
+		} else if t.Phase == v1alpha1.EvalPhaseCompleted && t.Samples > 0 {
 			est := stats.Proportion(t.Successes, t.Samples, 0.95)
 			rateCI = fmt.Sprintf("%.2f [%.2f, %.2f]", est.Point, est.CI.Lower, est.CI.Upper)
 			method = "wilson"
-		} else if t.Phase == v1alpha1.TaskPhaseFailed {
+		} else if t.Phase == v1alpha1.EvalPhaseFailed {
 			rateCI = "failed"
 		} else if t.Phase != "" {
 			rateCI = strings.ToLower(string(t.Phase))
@@ -437,9 +437,9 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 			return err
 		}
 		if _, err := fmt.Fprintf(w, "Tasks: %d completed, %d failed (%d total) · Total samples: %d\n",
-			run.Status.Summary.TasksCompleted,
-			run.Status.Summary.TasksFailed,
-			run.Status.Summary.TasksTotal,
+			run.Status.Summary.EvalsCompleted,
+			run.Status.Summary.EvalsFailed,
+			run.Status.Summary.EvalsTotal,
 			run.Status.Summary.TotalSamples,
 		); err != nil {
 			return err
@@ -461,7 +461,7 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 // PrintRunJSON writes JSON output for a Run.
 func PrintRunJSON(w io.Writer, run *v1alpha1.Run) error {
 	var taskSummaries []SingleRunTaskSummary
-	for _, t := range run.Status.Tasks {
+	for _, t := range run.Status.Evals {
 		taskSummaries = append(taskSummaries, SingleRunTaskSummary{
 			Task:        t.ID,
 			Phase:       string(t.Phase),
@@ -491,7 +491,7 @@ type ComparisonOutput struct {
 	PImprovement *float64                        `json:"pImprovement,omitempty"`
 	Baseline     string                          `json:"baseline"`
 	Candidate    string                          `json:"candidate"`
-	Tasks        []v1alpha1.ComparisonTaskStatus `json:"tasks"`
+	Tasks        []v1alpha1.ComparisonEvalStatus `json:"tasks"`
 	SummaryPath  string                          `json:"summaryPath,omitempty"`
 	Message      string                          `json:"message,omitempty"`
 }
@@ -503,7 +503,7 @@ func PrintComparisonTable(w io.Writer, comp *v1alpha1.Comparison) error {
 		return err
 	}
 
-	for _, t := range comp.Status.Tasks {
+	for _, t := range comp.Status.Evals {
 		baseStr := "-"
 		if t.BaseRate != nil {
 			baseStr = fmt.Sprintf("%.2f", *t.BaseRate)
@@ -569,7 +569,7 @@ func PrintComparisonJSON(w io.Writer, comp *v1alpha1.Comparison) error {
 		PImprovement: comp.Status.PImprovement,
 		Baseline:     comp.Spec.Baseline.Run,
 		Candidate:    comp.Spec.Candidate.Run,
-		Tasks:        comp.Status.Tasks,
+		Tasks:        comp.Status.Evals,
 		SummaryPath:  comp.Status.SummaryPath,
 		Message:      comp.Status.Message,
 	}

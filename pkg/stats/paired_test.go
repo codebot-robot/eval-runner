@@ -54,8 +54,8 @@ func TestPairedIdenticalArrays(t *testing.T) {
 	}
 
 	dec := Decide(est, 0.05, n, 100, 1.0, 10.0)
-	if dec.Label != TaskLabelUnchanged {
-		t.Errorf("Decide label = %v, want %v", dec.Label, TaskLabelUnchanged)
+	if dec.Label != EvalLabelUnchanged {
+		t.Errorf("Decide label = %v, want %v", dec.Label, EvalLabelUnchanged)
 	}
 	if !dec.Stop {
 		t.Errorf("Decide Stop = %v, want true", dec.Stop)
@@ -85,8 +85,8 @@ func TestPairedConstructedImprovement(t *testing.T) {
 	}
 
 	dec := Decide(est, 0.05, n, 100, 1.0, 10.0)
-	if dec.Label != TaskLabelImproved {
-		t.Errorf("Decide label = %v, want %v", dec.Label, TaskLabelImproved)
+	if dec.Label != EvalLabelImproved {
+		t.Errorf("Decide label = %v, want %v", dec.Label, EvalLabelImproved)
 	}
 	if !dec.Stop {
 		t.Errorf("Decide Stop = %v, want true", dec.Stop)
@@ -115,8 +115,8 @@ func TestPairedConstructedRegression(t *testing.T) {
 	}
 
 	dec := Decide(est, 0.05, n, 100, 1.0, 10.0)
-	if dec.Label != TaskLabelRegressed {
-		t.Errorf("Decide label = %v, want %v", dec.Label, TaskLabelRegressed)
+	if dec.Label != EvalLabelRegressed {
+		t.Errorf("Decide label = %v, want %v", dec.Label, EvalLabelRegressed)
 	}
 	if !dec.Stop {
 		t.Errorf("Decide Stop = %v, want true", dec.Stop)
@@ -443,10 +443,10 @@ func TestComputePairedCISeries_SampleCapDecisionParity(t *testing.T) {
 	if len(series) != 3 {
 		t.Fatalf("expected 3 points, got %d", len(series))
 	}
-	if series[0].Decision.Label != TaskLabelContinue {
+	if series[0].Decision.Label != EvalLabelContinue {
 		t.Errorf("at n=4 before cap, expected continue, got %v", series[0].Decision.Label)
 	}
-	if series[2].Decision.Label != TaskLabelInconclusive {
+	if series[2].Decision.Label != EvalLabelInconclusive {
 		t.Errorf("at n=12 reaching cap, expected inconclusive, got %v", series[2].Decision.Label)
 	}
 }

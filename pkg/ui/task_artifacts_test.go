@@ -242,7 +242,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "artifact-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskID:       completedTaskID,
+		EvalID:       completedTaskID,
 	}
 	storedResults, err := sink.StoreArtifact(t.Context(), completedMeta, "results.json", resultsJSON)
 	if err != nil {
@@ -250,7 +250,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 	}
 
 	litellmContent := []byte("2026-11-29T12:00:00Z INFO litellm proxy listening on :4000\n<script>alert(1)</script>\n" + strings.Repeat("ok ", 400))
-	litellmPath, err := sink.StoreTaskFile(t.Context(), completedMeta, "logs-litellm.log", litellmContent)
+	litellmPath, err := sink.StoreEvalFile(t.Context(), completedMeta, "logs-litellm.log", litellmContent)
 	if err != nil {
 		t.Fatalf("failed to store litellm.log: %v", err)
 	}
@@ -259,15 +259,15 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "artifact-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskID:       failedTaskID,
+		EvalID:       failedTaskID,
 	}
 	kindUpContent := []byte("Creating cluster kind-eval ...\nERROR: failed to pull image\n")
-	kindUpPath, err := sink.StoreTaskFile(t.Context(), failedMeta, "logs-kind-up.log", kindUpContent)
+	kindUpPath, err := sink.StoreEvalFile(t.Context(), failedMeta, "logs-kind-up.log", kindUpContent)
 	if err != nil {
 		t.Fatalf("failed to store kind-up.log: %v", err)
 	}
 	benchContent := []byte("bench exit status 1\n")
-	benchPath, err := sink.StoreTaskFile(t.Context(), failedMeta, "logs-bench.log", benchContent)
+	benchPath, err := sink.StoreEvalFile(t.Context(), failedMeta, "logs-bench.log", benchContent)
 	if err != nil {
 		t.Fatalf("failed to store bench.log: %v", err)
 	}
@@ -276,13 +276,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "artifact-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskID:       corruptLogTaskID,
+		EvalID:       corruptLogTaskID,
 	}
 	corruptStored, err := sink.StoreArtifact(t.Context(), corruptMeta, "results.json", []byte("{not valid json"))
 	if err != nil {
 		t.Fatalf("failed to store corrupt results.json: %v", err)
 	}
-	corruptDiagPath, err := sink.StoreTaskFile(t.Context(), corruptMeta, "logs-corrupt-diag.log", []byte("partial run output\n"))
+	corruptDiagPath, err := sink.StoreEvalFile(t.Context(), corruptMeta, "logs-corrupt-diag.log", []byte("partial run output\n"))
 	if err != nil {
 		t.Fatalf("failed to store corrupt-diag.log: %v", err)
 	}
@@ -291,9 +291,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "artifact-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskID:       missingLogTaskID,
+		EvalID:       missingLogTaskID,
 	}
-	missingLogDiagPath, err := sink.StoreTaskFile(t.Context(), missingLogMeta, "logs-missing-diag.log", []byte("stderr captured before crash\n"))
+	missingLogDiagPath, err := sink.StoreEvalFile(t.Context(), missingLogMeta, "logs-missing-diag.log", []byte("stderr captured before crash\n"))
 	if err != nil {
 		t.Fatalf("failed to store missing-diag.log: %v", err)
 	}
@@ -302,7 +302,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "artifact-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskID:       noArtifactsTaskID,
+		EvalID:       noArtifactsTaskID,
 	}
 	plainStored, err := sink.StoreArtifact(t.Context(), plainMeta, "results.json", resultsJSON)
 	if err != nil {
@@ -314,9 +314,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 		RunName:      "other-run",
 		RunNamespace: "eval-runner",
 		Commit:       "deadbeef00000000",
-		TaskID:       completedTaskID,
+		EvalID:       completedTaskID,
 	}
-	otherCommitPath, err := sink.StoreTaskFile(t.Context(), otherCommitMeta, "logs-secret.log", []byte("other commit secret"))
+	otherCommitPath, err := sink.StoreEvalFile(t.Context(), otherCommitMeta, "logs-secret.log", []byte("other commit secret"))
 	if err != nil {
 		t.Fatalf("failed to store other commit artifact: %v", err)
 	}
@@ -335,13 +335,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:      completedTaskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: storedResults.Location,
 					LogHash: storedResults.Hash,
-					Artifacts: []v1alpha1.TaskArtifact{
+					Artifacts: []v1alpha1.EvalArtifact{
 						{
 							Name:      "litellm.log",
 							Path:      litellmPath,
@@ -376,9 +376,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 				},
 				{
 					ID:      failedTaskID,
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "sandbox exited with code 1",
-					Artifacts: []v1alpha1.TaskArtifact{
+					Artifacts: []v1alpha1.EvalArtifact{
 						{
 							Name:      "kind-up.log",
 							Path:      kindUpPath,
@@ -393,10 +393,10 @@ func TestServerTaskArtifacts(t *testing.T) {
 				},
 				{
 					ID:      corruptLogTaskID,
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					LogPath: corruptStored.Location,
 					LogHash: corruptStored.Hash,
-					Artifacts: []v1alpha1.TaskArtifact{
+					Artifacts: []v1alpha1.EvalArtifact{
 						{
 							Name:      "corrupt-diag.log",
 							Path:      corruptDiagPath,
@@ -406,9 +406,9 @@ func TestServerTaskArtifacts(t *testing.T) {
 				},
 				{
 					ID:      missingLogTaskID,
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					LogPath: filepath.Join(baseDir, "runs", commit, "infra%2Fmissing_log", "results.json"),
-					Artifacts: []v1alpha1.TaskArtifact{
+					Artifacts: []v1alpha1.EvalArtifact{
 						{
 							Name:      "missing-diag.log",
 							Path:      missingLogDiagPath,
@@ -418,13 +418,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 				},
 				{
 					ID:      noArtifactsTaskID,
-					Phase:   v1alpha1.TaskPhaseCompleted,
+					Phase:   v1alpha1.EvalPhaseCompleted,
 					LogPath: plainStored.Location,
 					LogHash: plainStored.Hash,
 				},
 				{
 					ID:      "failed/no-logs",
-					Phase:   v1alpha1.TaskPhaseFailed,
+					Phase:   v1alpha1.EvalPhaseFailed,
 					Message: "timed out before writing any logs",
 				},
 			},
@@ -444,11 +444,11 @@ func TestServerTaskArtifacts(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:    "task-1",
-					Phase: v1alpha1.TaskPhaseFailed,
-					Artifacts: []v1alpha1.TaskArtifact{
+					Phase: v1alpha1.EvalPhaseFailed,
+					Artifacts: []v1alpha1.EvalArtifact{
 						{
 							Name:      "bench.log",
 							Path:      benchPath,
@@ -893,14 +893,14 @@ func TestServerTaskArtifacts(t *testing.T) {
 			RunName:      "custom-ns-run",
 			RunNamespace: "custom-ns",
 			Commit:       commit,
-			TaskID:       "bench/custom",
+			EvalID:       "bench/custom",
 		}
 		customResults, err := memorySink.StoreArtifact(t.Context(), customMeta, "results.json", resultsJSON)
 		if err != nil {
 			t.Fatalf("failed to store results.json in memory sink: %v", err)
 		}
 		customLogContent := []byte("custom namespace diagnostic log\n")
-		customLogPath, err := memorySink.StoreTaskFile(t.Context(), customMeta, "logs-litellm.log", customLogContent)
+		customLogPath, err := memorySink.StoreEvalFile(t.Context(), customMeta, "logs-litellm.log", customLogContent)
 		if err != nil {
 			t.Fatalf("failed to store litellm.log in memory sink: %v", err)
 		}
@@ -919,13 +919,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 			},
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseCompleted,
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{
 						ID:      "bench/custom",
-						Phase:   v1alpha1.TaskPhaseCompleted,
+						Phase:   v1alpha1.EvalPhaseCompleted,
 						LogPath: customResults.Location,
 						LogHash: customResults.Hash,
-						Artifacts: []v1alpha1.TaskArtifact{
+						Artifacts: []v1alpha1.EvalArtifact{
 							{
 								Name:      "litellm.log",
 								Path:      customLogPath,
@@ -991,7 +991,7 @@ func TestTemplateRendering_TaskArtifactsAndEscaping(t *testing.T) {
 		}
 
 		withArtifacts := withoutArtifacts
-		withArtifacts.Phase = v1alpha1.TaskPhaseFailed
+		withArtifacts.Phase = v1alpha1.EvalPhaseFailed
 		withArtifacts.PhaseChip = "bad"
 		withArtifacts.TaskMessage = "exit 1 <script>alert(1)</script>"
 		withArtifacts.LogPath = ""

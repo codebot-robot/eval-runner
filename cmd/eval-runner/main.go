@@ -648,7 +648,7 @@ func main() {
 		DefaultModel:             clusterConfig.Model.DefaultModel,
 		DefaultCohort:            clusterConfig.DefaultCohort,
 		DefaultBatchSize:         clusterConfig.DefaultBatchSize,
-		DefaultMaxSamplesPerTask: clusterConfig.DefaultMaxSamplesPerTask,
+		DefaultMaxSamplesPerEval: clusterConfig.DefaultMaxSamplesPerTask,
 		DefaultBudgetUSD:         clusterConfig.DefaultBudgetUSD,
 		TrackedRepos:             clusterConfig.Repositories,
 		IsMultiRepo:              consumer.IsMultiRepo(repoNames),

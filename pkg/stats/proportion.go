@@ -78,29 +78,29 @@ func Proportion(successes, n int, confidence float64) Estimate {
 	}
 }
 
-// TaskCounts represents sample and success counts for an evaluated task.
-type TaskCounts struct {
+// EvalCounts represents sample and success counts for an evaluated eval.
+type EvalCounts struct {
 	Successes int
 	Samples   int
 }
 
 // PooledWilson computes the pooled Wilson score interval over summed successes and samples
-// across multiple tasks (e.g. within a cohort or the entire suite).
+// across multiple evals (e.g. within a cohort or the entire suite).
 //
 // Why pooled Wilson:
-// Within an evaluation suite or cohort, tasks share a common Bernoulli outcome model per sample.
-// Summing successes and samples across cohort tasks weights tasks proportionally to their sample counts
-// and avoids distortion from high-variance small-sample tasks. The Wilson score interval inverts the
+// Within an evaluation suite or cohort, evals share a common Bernoulli outcome model per sample.
+// Summing successes and samples across cohort evals weights evals proportionally to their sample counts
+// and avoids distortion from high-variance small-sample evals. The Wilson score interval inverts the
 // binomial score test on the pooled proportion, respecting the [0, 1] parameter boundary and providing
 // accurate coverage even with small sample sizes or extreme success rates.
-func PooledWilson(tasks []TaskCounts, confidence float64) Estimate {
+func PooledWilson(evals []EvalCounts, confidence float64) Estimate {
 	var totalSuccesses, totalSamples int
-	for _, t := range tasks {
-		if t.Successes > 0 {
-			totalSuccesses += t.Successes
+	for _, eval := range evals {
+		if eval.Successes > 0 {
+			totalSuccesses += eval.Successes
 		}
-		if t.Samples > 0 {
-			totalSamples += t.Samples
+		if eval.Samples > 0 {
+			totalSamples += eval.Samples
 		}
 	}
 	return PooledWilsonFromTotals(totalSuccesses, totalSamples, confidence)

@@ -38,46 +38,46 @@ func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
 }
 
-// ArtifactTooLargeError records details of an artifact that exceeded the upload size limit and was refused.
+// ArtifactTooLargeError is returned when a raw artifact exceeds the configured maximum size.
 type ArtifactTooLargeError struct {
-	Task  string
+	Eval  string
 	File  string
 	Size  int64
 	Limit int64
 }
 
 func (e *ArtifactTooLargeError) Error() string {
-	if e.Task != "" {
-		return fmt.Sprintf("artifact was too large: task %s, file %s, size %d, limit %d", e.Task, e.File, e.Size, e.Limit)
+	if e.Eval != "" {
+		return fmt.Sprintf("artifact was too large: eval %s, file %s, size %d, limit %d", e.Eval, e.File, e.Size, e.Limit)
 	}
 	return fmt.Sprintf("artifact was too large: file %s, size %d, limit %d", e.File, e.Size, e.Limit)
 }
 
-// TaskSampleTokens records token usage for an individual evaluated sample in summary.json.
-type TaskSampleTokens struct {
+// EvalSampleTokens records token usage for an individual evaluated sample in summary.json.
+type EvalSampleTokens struct {
 	Input  int `json:"input"`
 	Output int `json:"output"`
 }
 
-// TaskSampleSummary records outcome and metrics for an individual evaluated sample in summary.json.
-type TaskSampleSummary struct {
+// EvalSampleSummary records outcome and metrics for an individual evaluated sample in summary.json.
+type EvalSampleSummary struct {
 	ID             string            `json:"id"`
 	Epoch          int               `json:"epoch,omitempty"`
 	Score          *float64          `json:"score,omitempty"`
 	Status         string            `json:"status,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	LatencySeconds *float64          `json:"latencySeconds,omitempty"`
-	Tokens         *TaskSampleTokens `json:"tokens,omitempty"`
+	Tokens         *EvalSampleTokens `json:"tokens,omitempty"`
 }
 
 // RunMetadata provides metadata about the Run and Task for artifact storage.
 type RunMetadata struct {
 	RunName           string
 	RunNamespace      string
-	TaskID            string
+	EvalID            string
 	Model             string
 	Commit            string
-	TaskCount         int
+	EvalCount         int
 	ControllerVersion string
 	Scorer            string
 	SuccessRate       *float64
@@ -85,7 +85,7 @@ type RunMetadata struct {
 	SuccessRateSD     *float64
 
 	// Task execution aggregates and timestamps for summary.json
-	Samples          []TaskSampleSummary
+	Samples          []EvalSampleSummary
 	SampleCount      int
 	SamplesTruncated bool
 	Successes        int
@@ -93,22 +93,22 @@ type RunMetadata struct {
 	StartedAt        *time.Time
 	FinishedAt       *time.Time
 	SampleRange      *SampleRange
-	Tokens           *TaskTokens
-	Latency          *TaskLatency
+	Tokens           *EvalTokens
+	Latency          *EvalLatency
 	CostUSD          *float64
 	CostSource       v1alpha1.CostSource
 	PossibleSamples  int
 }
 
-// TaskLatency records latency percentiles aggregated across evaluated samples.
-type TaskLatency struct {
+// EvalLatency records latency percentiles aggregated across evaluated samples.
+type EvalLatency struct {
 	P50 float64 `json:"p50"`
 	P95 float64 `json:"p95"`
 }
 
-// TaskTokens records token usage breakdown for an evaluation task.
+// EvalTokens records token usage breakdown for an evaluation task.
 // Invariant: Total == Input + Output across all reporting surfaces.
-type TaskTokens struct {
+type EvalTokens struct {
 	Input      int `json:"input,omitempty"`
 	Output     int `json:"output,omitempty"`
 	Total      int `json:"total,omitempty"`
@@ -123,10 +123,10 @@ type SampleRange struct {
 	End   int `json:"end"`
 }
 
-// TaskSummary records per-task aggregates and execution metadata written alongside the Inspect log.
-type TaskSummary struct {
+// EvalSummary records per-eval aggregates and execution metadata written alongside the Inspect log.
+type EvalSummary struct {
 	SchemaVersion     int                          `json:"schemaVersion,omitempty"`
-	TaskID            string                       `json:"taskId"`
+	EvalID            string                       `json:"evalId"`
 	Model             string                       `json:"model"`
 	Commit            string                       `json:"commit"`
 	LogFilename       string                       `json:"logFilename,omitempty"`
@@ -136,7 +136,7 @@ type TaskSummary struct {
 	ControllerVersion string                       `json:"controllerVersion,omitempty"`
 	Scorer            string                       `json:"scorer,omitempty"`
 	SampleCount       int                          `json:"sampleCount"`
-	Samples           []TaskSampleSummary          `json:"samples,omitempty"`
+	Samples           []EvalSampleSummary          `json:"samples,omitempty"`
 	SamplesTruncated  bool                         `json:"samplesTruncated,omitempty"`
 	Successes         int                          `json:"successes"`
 	MeanScore         *float64                     `json:"meanScore"`
@@ -146,36 +146,36 @@ type TaskSummary struct {
 	StartedAt         *time.Time                   `json:"startedAt,omitempty"`
 	FinishedAt        *time.Time                   `json:"finishedAt,omitempty"`
 	SampleRange       *SampleRange                 `json:"sampleRange,omitempty"`
-	Tokens            *TaskTokens                  `json:"tokens,omitempty"`
-	Latency           *TaskLatency                 `json:"latency,omitempty"`
+	Tokens            *EvalTokens                  `json:"tokens,omitempty"`
+	Latency           *EvalLatency                 `json:"latency,omitempty"`
 	CostUSD           *float64                     `json:"costUSD,omitempty"`
 	CostSource        v1alpha1.CostSource          `json:"costSource,omitempty"`
 	PossibleSamples   int                          `json:"possibleSamples,omitempty"`
 }
 
-type taskSummaryAlias TaskSummary
+type evalSummaryAlias EvalSummary
 
-type rawTaskSummary struct {
-	taskSummaryAlias
+type rawEvalSummary struct {
+	evalSummaryAlias
 	RawSamples     json.RawMessage `json:"samples"`
 	HasSampleCount *int            `json:"sampleCount"`
 }
 
 // UnmarshalJSON unmarshals summary.json, supporting schemaVersion 1 (samples array)
 // and backward-compatibility with unversioned legacy summaries where samples was an integer count.
-func (s *TaskSummary) UnmarshalJSON(data []byte) error {
-	var raw rawTaskSummary
+func (s *EvalSummary) UnmarshalJSON(data []byte) error {
+	var raw rawEvalSummary
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
-	*s = TaskSummary(raw.taskSummaryAlias)
+	*s = EvalSummary(raw.evalSummaryAlias)
 	if raw.HasSampleCount != nil {
 		s.SampleCount = *raw.HasSampleCount
 	}
 	trimmed := bytes.TrimSpace(raw.RawSamples)
 	if len(trimmed) > 0 {
 		if trimmed[0] == '[' {
-			var sampleList []TaskSampleSummary
+			var sampleList []EvalSampleSummary
 			if err := json.Unmarshal(trimmed, &sampleList); err != nil {
 				return fmt.Errorf("failed to unmarshal samples array: %w", err)
 			}
@@ -193,8 +193,8 @@ func (s *TaskSummary) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ComparisonTaskArtifact records paired comparison details for a single task in the artifact JSON.
-type ComparisonTaskArtifact struct {
+// ComparisonEvalArtifact records paired comparison details for a single task in the artifact JSON.
+type ComparisonEvalArtifact struct {
 	ID               string                           `json:"id"`
 	BaseRate         float64                          `json:"baseRate"`
 	CandidateRate    float64                          `json:"candidateRate"`
@@ -210,12 +210,12 @@ type ComparisonTaskArtifact struct {
 	SamplesRun       int                              `json:"samplesRun,omitempty"`
 	Decision         string                           `json:"decision,omitempty"`
 	SuggestedNext    int                              `json:"suggestedNext,omitempty"`
-	Tokens           *v1alpha1.TaskTokens             `json:"tokens,omitempty"`
-	CandidateTokens  *v1alpha1.TaskTokens             `json:"candidateTokens,omitempty"`
-	BaseTokens       *v1alpha1.TaskTokens             `json:"baseTokens,omitempty"`
-	Latency          *v1alpha1.TaskLatency            `json:"latency,omitempty"`
-	CandidateLatency *v1alpha1.TaskLatency            `json:"candidateLatency,omitempty"`
-	BaseLatency      *v1alpha1.TaskLatency            `json:"baseLatency,omitempty"`
+	Tokens           *v1alpha1.EvalTokens             `json:"tokens,omitempty"`
+	CandidateTokens  *v1alpha1.EvalTokens             `json:"candidateTokens,omitempty"`
+	BaseTokens       *v1alpha1.EvalTokens             `json:"baseTokens,omitempty"`
+	Latency          *v1alpha1.EvalLatency            `json:"latency,omitempty"`
+	CandidateLatency *v1alpha1.EvalLatency            `json:"candidateLatency,omitempty"`
+	BaseLatency      *v1alpha1.EvalLatency            `json:"baseLatency,omitempty"`
 	CostUSD          *float64                         `json:"costUSD,omitempty"`
 	CostSource       v1alpha1.CostSource              `json:"costSource,omitempty"`
 	CandidateCostUSD *float64                         `json:"candidateCostUSD,omitempty"`
@@ -238,7 +238,7 @@ type ComparisonArtifact struct {
 	CostUSD               *float64                           `json:"costUSD,omitempty"`
 	PossibleSamples       int                                `json:"possibleSamples,omitempty"`
 	Summary               string                             `json:"summary,omitempty"`
-	Tasks                 []ComparisonTaskArtifact           `json:"tasks"`
+	Evals                 []ComparisonEvalArtifact           `json:"evals"`
 	Batches               []v1alpha1.ComparisonBatchStatus   `json:"batches,omitempty"`
 	CreatedAt             time.Time                          `json:"createdAt"`
 	SkippedNotPlanned     []string                           `json:"skippedNotPlanned,omitempty"`
@@ -303,9 +303,9 @@ type AccessChecker interface {
 	CheckAccess(ctx context.Context) error
 }
 
-// TaskFileStorer is implemented by sinks that support storing task files next to task artifacts without modifying summary.json.
-type TaskFileStorer interface {
-	StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error)
+// EvalFileStorer is implemented by sinks that support storing task files next to task artifacts without modifying summary.json.
+type EvalFileStorer interface {
+	StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error)
 }
 
 // PrebuildMarkerFilename is the filename used for per-commit prebuild completion markers.

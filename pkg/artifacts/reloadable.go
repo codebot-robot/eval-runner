@@ -162,8 +162,8 @@ func (s *ReloadableSink) StoreArtifact(ctx context.Context, meta RunMetadata, fi
 	return ts.sink.StoreArtifact(ctx, meta, filename, data)
 }
 
-// StoreTaskFile implements TaskFileStorer for ReloadableSink.
-func (s *ReloadableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements EvalFileStorer for ReloadableSink.
+func (s *ReloadableSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	s.mu.RLock()
 	if s.closed {
 		s.mu.RUnlock()
@@ -178,8 +178,8 @@ func (s *ReloadableSink) StoreTaskFile(ctx context.Context, meta RunMetadata, fi
 	s.mu.RUnlock()
 	defer ts.wg.Done()
 
-	if storer, ok := ts.sink.(TaskFileStorer); ok {
-		return storer.StoreTaskFile(ctx, meta, filename, data)
+	if storer, ok := ts.sink.(EvalFileStorer); ok {
+		return storer.StoreEvalFile(ctx, meta, filename, data)
 	}
 	return "", fmt.Errorf("artifact sink %T does not support storing task files", ts.sink)
 }
@@ -336,13 +336,13 @@ func (s *ReloadableSink) ArtifactPrefix(commit string) string {
 	return ""
 }
 
-// TaskArtifactPath implements TaskArtifactPather for ReloadableSink.
-func (s *ReloadableSink) TaskArtifactPath(commit, taskID, filename string) string {
+// EvalArtifactPath implements EvalArtifactPather for ReloadableSink.
+func (s *ReloadableSink) EvalArtifactPath(commit, taskID, filename string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.currentTracked != nil && s.currentTracked.sink != nil {
-		if pather, ok := s.currentTracked.sink.(TaskArtifactPather); ok {
-			return pather.TaskArtifactPath(commit, taskID, filename)
+		if pather, ok := s.currentTracked.sink.(EvalArtifactPather); ok {
+			return pather.EvalArtifactPath(commit, taskID, filename)
 		}
 	}
 	return ""

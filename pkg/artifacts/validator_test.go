@@ -61,7 +61,7 @@ func TestValidateSafeComponent(t *testing.T) {
 	}
 }
 
-func TestValidateTaskID(t *testing.T) {
+func TestValidateEvalID(t *testing.T) {
 	valid := []string{
 		"task-1",
 		"docs/readme_comprehension",
@@ -69,7 +69,7 @@ func TestValidateTaskID(t *testing.T) {
 		"benchmark_2026",
 	}
 	for _, v := range valid {
-		if err := ValidateTaskID(v); err != nil {
+		if err := ValidateEvalID(v); err != nil {
 			t.Errorf("Expected valid for %q, got error: %v", v, err)
 		}
 	}
@@ -87,7 +87,7 @@ func TestValidateTaskID(t *testing.T) {
 		"docs/\n/readme",
 	}
 	for _, v := range invalid {
-		if err := ValidateTaskID(v); err == nil {
+		if err := ValidateEvalID(v); err == nil {
 			t.Errorf("Expected error for %q, got nil", v)
 		}
 	}
@@ -96,20 +96,20 @@ func TestValidateTaskID(t *testing.T) {
 func TestValidateArtifact_Valid(t *testing.T) {
 	meta := RunMetadata{
 		Commit: "1234567890ab",
-		TaskID: "docs/readme_comprehension",
+		EvalID: "docs/readme_comprehension",
 	}
 	if err := ValidateArtifact(meta, "log.json"); err != nil {
 		t.Fatalf("Expected valid artifact to pass validation, got: %v", err)
 	}
 }
 
-func TestValidateTaskSummary(t *testing.T) {
+func TestValidateEvalSummary(t *testing.T) {
 	rate := 0.8
 	score := 1.0
 	sd := 0.15
-	valid := TaskSummary{
+	valid := EvalSummary{
 		SchemaVersion:     1,
-		TaskID:            "docs/readme_comprehension",
+		EvalID:            "docs/readme_comprehension",
 		Model:             "gemini-2.5-flash",
 		Commit:            "1234567890ab",
 		RunName:           "run-1",
@@ -125,7 +125,7 @@ func TestValidateTaskSummary(t *testing.T) {
 			Method:     "wilson",
 		},
 		SuccessRateSD: &sd,
-		Samples: []TaskSampleSummary{
+		Samples: []EvalSampleSummary{
 			{
 				ID:    "s1",
 				Score: &score,
@@ -133,42 +133,42 @@ func TestValidateTaskSummary(t *testing.T) {
 		},
 	}
 
-	if err := ValidateTaskSummary(valid); err != nil {
-		t.Fatalf("Expected valid TaskSummary to pass, got: %v", err)
+	if err := ValidateEvalSummary(valid); err != nil {
+		t.Fatalf("Expected valid EvalSummary to pass, got: %v", err)
 	}
 
 	// Unsupported schema version
 	invalidSchema := valid
 	invalidSchema.SchemaVersion = 2
-	if err := ValidateTaskSummary(invalidSchema); err == nil {
+	if err := ValidateEvalSummary(invalidSchema); err == nil {
 		t.Errorf("Expected error for schemaVersion=2, got nil")
 	}
 
-	// Invalid TaskID
-	invalidTaskID := valid
-	invalidTaskID.TaskID = "/invalid"
-	if err := ValidateTaskSummary(invalidTaskID); err == nil {
-		t.Errorf("Expected error for invalid TaskID, got nil")
+	// Invalid EvalID
+	invalidEvalID := valid
+	invalidEvalID.EvalID = "/invalid"
+	if err := ValidateEvalSummary(invalidEvalID); err == nil {
+		t.Errorf("Expected error for invalid EvalID, got nil")
 	}
 
 	// Invalid commit
 	invalidCommit := valid
 	invalidCommit.Commit = "../escape"
-	if err := ValidateTaskSummary(invalidCommit); err == nil {
+	if err := ValidateEvalSummary(invalidCommit); err == nil {
 		t.Errorf("Expected error for invalid commit, got nil")
 	}
 
 	// Invalid runName
 	invalidRunName := valid
 	invalidRunName.RunName = "foo/bar"
-	if err := ValidateTaskSummary(invalidRunName); err == nil {
+	if err := ValidateEvalSummary(invalidRunName); err == nil {
 		t.Errorf("Expected error for invalid runName, got nil")
 	}
 
 	// Invalid runNamespace
 	invalidRunNamespace := valid
 	invalidRunNamespace.RunNamespace = "foo\x00bar"
-	if err := ValidateTaskSummary(invalidRunNamespace); err == nil {
+	if err := ValidateEvalSummary(invalidRunNamespace); err == nil {
 		t.Errorf("Expected error for invalid runNamespace, got nil")
 	}
 
@@ -176,7 +176,7 @@ func TestValidateTaskSummary(t *testing.T) {
 	invalidRate := valid
 	badRate := 1.5
 	invalidRate.SuccessRate = &badRate
-	if err := ValidateTaskSummary(invalidRate); err == nil {
+	if err := ValidateEvalSummary(invalidRate); err == nil {
 		t.Errorf("Expected error for successRate=1.5, got nil")
 	}
 
@@ -188,7 +188,7 @@ func TestValidateTaskSummary(t *testing.T) {
 		Confidence: 0.95,
 		Method:     "wilson",
 	}
-	if err := ValidateTaskSummary(invalidCI); err == nil {
+	if err := ValidateEvalSummary(invalidCI); err == nil {
 		t.Errorf("Expected error for lower > upper in CI, got nil")
 	}
 
@@ -200,7 +200,7 @@ func TestValidateTaskSummary(t *testing.T) {
 		Confidence: 0.95,
 		Method:     "",
 	}
-	if err := ValidateTaskSummary(emptyMethodCI); err == nil {
+	if err := ValidateEvalSummary(emptyMethodCI); err == nil {
 		t.Errorf("Expected error for empty CI method, got nil")
 	}
 
@@ -208,40 +208,40 @@ func TestValidateTaskSummary(t *testing.T) {
 	invalidSD := valid
 	badSD := -0.1
 	invalidSD.SuccessRateSD = &badSD
-	if err := ValidateTaskSummary(invalidSD); err == nil {
+	if err := ValidateEvalSummary(invalidSD); err == nil {
 		t.Errorf("Expected error for negative successRateSD, got nil")
 	}
 
 	// Samples count exceeds MaxSummarySamples
 	oversizedSamples := valid
-	oversizedList := make([]TaskSampleSummary, MaxSummarySamples+1)
+	oversizedList := make([]EvalSampleSummary, MaxSummarySamples+1)
 	for i := range oversizedList {
-		oversizedList[i] = TaskSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
+		oversizedList[i] = EvalSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
 	}
 	oversizedSamples.Samples = oversizedList
-	if err := ValidateTaskSummary(oversizedSamples); err == nil {
+	if err := ValidateEvalSummary(oversizedSamples); err == nil {
 		t.Errorf("Expected error for samples exceeding MaxSummarySamples, got nil")
 	}
 
 	// Sample with empty ID
 	emptySampleID := valid
-	emptySampleID.Samples = []TaskSampleSummary{{ID: "   "}}
-	if err := ValidateTaskSummary(emptySampleID); err == nil {
+	emptySampleID.Samples = []EvalSampleSummary{{ID: "   "}}
+	if err := ValidateEvalSummary(emptySampleID); err == nil {
 		t.Errorf("Expected error for sample with empty ID, got nil")
 	}
 
 	// Sample with invalid score
 	badSampleScore := valid
 	badScoreVal := 2.5
-	badSampleScore.Samples = []TaskSampleSummary{{ID: "s1", Score: &badScoreVal}}
-	if err := ValidateTaskSummary(badSampleScore); err == nil {
+	badSampleScore.Samples = []EvalSampleSummary{{ID: "s1", Score: &badScoreVal}}
+	if err := ValidateEvalSummary(badSampleScore); err == nil {
 		t.Errorf("Expected error for sample with score=2.5, got nil")
 	}
 
 	// Negative SampleCount
 	negativeCount := valid
 	negativeCount.SampleCount = -5
-	if err := ValidateTaskSummary(negativeCount); err == nil {
+	if err := ValidateEvalSummary(negativeCount); err == nil {
 		t.Errorf("Expected error for negative sampleCount, got nil")
 	}
 }

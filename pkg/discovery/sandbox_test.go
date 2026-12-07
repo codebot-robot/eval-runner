@@ -301,13 +301,13 @@ func TestAuthSecretNameForRun(t *testing.T) {
 	}
 }
 
-func TestTaskAuthSecretNameForRun(t *testing.T) {
-	name := TaskAuthSecretNameForRun("short-run", "docs/readme_comprehension")
+func TestEvalAuthSecretNameForRun(t *testing.T) {
+	name := EvalAuthSecretNameForRun("short-run", "docs/readme_comprehension")
 	if len(name) > 63 {
-		t.Errorf("Task auth secret name exceeds 63 characters: %d (%s)", len(name), name)
+		t.Errorf("Eval auth secret name exceeds 63 characters: %d (%s)", len(name), name)
 	}
-	if !strings.HasPrefix(name, "task-auth-") {
-		t.Errorf("Task auth secret name missing prefix: %s", name)
+	if !strings.HasPrefix(name, "eval-auth-") {
+		t.Errorf("Eval auth secret name missing prefix: %s", name)
 	}
 }
 
@@ -326,46 +326,46 @@ func TestBuildSandbox_EmptyAuthTokenPanics(t *testing.T) {
 	BuildSandbox(run, "eval-runner-sandbox", "")
 }
 
-func TestTaskSandboxNameForRun(t *testing.T) {
-	name1 := TaskSandboxNameForRun("my-run", "docs/readme_comprehension")
+func TestEvalSandboxNameForRun(t *testing.T) {
+	name1 := EvalSandboxNameForRun("my-run", "docs/readme_comprehension")
 	if len(name1) > 63 {
-		t.Errorf("TaskSandboxNameForRun exceeded 63 chars: %d", len(name1))
+		t.Errorf("EvalSandboxNameForRun exceeded 63 chars: %d", len(name1))
 	}
-	if !strings.HasPrefix(name1, "task-my-run-") {
-		t.Errorf("Expected prefix 'task-my-run-', got %s", name1)
+	if !strings.HasPrefix(name1, "eval-my-run-") {
+		t.Errorf("Expected prefix 'eval-my-run-', got %s", name1)
 	}
 
 	// Long run name and task ID
 	longRun := strings.Repeat("a", 50)
 	longTask := strings.Repeat("b", 50)
-	name2 := TaskSandboxNameForRun(longRun, longTask)
+	name2 := EvalSandboxNameForRun(longRun, longTask)
 	if len(name2) > 63 {
-		t.Errorf("TaskSandboxNameForRun for long names exceeded 63 chars: %d", len(name2))
+		t.Errorf("EvalSandboxNameForRun for long names exceeded 63 chars: %d", len(name2))
 	}
 }
 
-func TestTaskSessionNameForRun(t *testing.T) {
-	nameAttempt0 := TaskSessionNameForRun("my-run", "terminal-bench/hello-world", 0)
+func TestEvalSessionNameForRun(t *testing.T) {
+	nameAttempt0 := EvalSessionNameForRun("my-run", "terminal-bench/hello-world", 0)
 	if len(nameAttempt0) > 63 {
-		t.Errorf("TaskSessionNameForRun exceeded 63 chars: %d (%s)", len(nameAttempt0), nameAttempt0)
+		t.Errorf("EvalSessionNameForRun exceeded 63 chars: %d (%s)", len(nameAttempt0), nameAttempt0)
 	}
 	if !strings.HasPrefix(nameAttempt0, "session-my-run-") {
 		t.Errorf("Expected prefix 'session-my-run-', got %s", nameAttempt0)
 	}
-	nameAttempt1 := TaskSessionNameForRun("my-run", "terminal-bench/hello-world", 1)
+	nameAttempt1 := EvalSessionNameForRun("my-run", "terminal-bench/hello-world", 1)
 	if nameAttempt0 == nameAttempt1 {
 		t.Errorf("Expected distinct session names across attempts, both got %s", nameAttempt0)
 	}
 
 	longRun := strings.Repeat("a", 50)
 	longTask := strings.Repeat("b", 50)
-	longName := TaskSessionNameForRun(longRun, longTask, 0)
+	longName := EvalSessionNameForRun(longRun, longTask, 0)
 	if len(longName) > 63 {
-		t.Errorf("TaskSessionNameForRun for long names exceeded 63 chars: %d (%s)", len(longName), longName)
+		t.Errorf("EvalSessionNameForRun for long names exceeded 63 chars: %d (%s)", len(longName), longName)
 	}
 }
 
-func TestBuildTaskSandbox_NoModelSecretInjected(t *testing.T) {
+func TestBuildEvalSandbox_NoModelSecretInjected(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -377,7 +377,7 @@ func TestBuildTaskSandbox_NoModelSecretInjected(t *testing.T) {
 	token := "sample-task-auth-token-12345"
 	digest := AuthTokenDigest(token)
 
-	sb := BuildTaskSandbox(run, "docs/readme_comprehension", TaskSandboxConfig{
+	sb := BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:e2e",
 		AuthTokenDigest:   digest,
@@ -389,8 +389,8 @@ func TestBuildTaskSandbox_NoModelSecretInjected(t *testing.T) {
 	if sb.Labels[LabelSandbox] != "true" {
 		t.Errorf("Expected sandbox label 'true', got %s", sb.Labels[LabelSandbox])
 	}
-	if sb.Annotations[AnnotationTaskID] != "docs/readme_comprehension" {
-		t.Errorf("Expected task ID annotation, got %s", sb.Annotations[AnnotationTaskID])
+	if sb.Annotations[AnnotationEvalID] != "docs/readme_comprehension" {
+		t.Errorf("Expected task ID annotation, got %s", sb.Annotations[AnnotationEvalID])
 	}
 
 	c := sb.Spec.PodTemplate.Spec.Containers[0]
@@ -431,7 +431,7 @@ func TestBuildTaskSandbox_NoModelSecretInjected(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_PlaceholderModelCredentials(t *testing.T) {
+func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-credentials",
@@ -441,11 +441,11 @@ func TestBuildTaskSandbox_PlaceholderModelCredentials(t *testing.T) {
 	digest := AuthTokenDigest("dummy-token")
 
 	// Case 1: Sample-runner task gets placeholder credentials for model SDKs
-	sampleRunnerSandbox := BuildTaskSandbox(run, "docs/readme_comprehension", TaskSandboxConfig{
+	sampleRunnerSandbox := BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:latest",
 		AuthTokenDigest:   digest,
-		SandboxTask:       false,
+		SandboxEval:       false,
 	})
 
 	sampleContainer := sampleRunnerSandbox.Spec.PodTemplate.Spec.Containers[0]
@@ -482,11 +482,11 @@ func TestBuildTaskSandbox_PlaceholderModelCredentials(t *testing.T) {
 	}
 
 	// Case 2: Sandbox task (non-sample-runner) is unchanged and has no placeholder credentials
-	sandboxTask := BuildTaskSandbox(run, "terminal-bench/regex-log", TaskSandboxConfig{
+	sandboxTask := BuildEvalSandbox(run, "terminal-bench/regex-log", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-sandbox:latest",
 		AuthTokenDigest: digest,
-		SandboxTask:     true,
+		SandboxEval:     true,
 	})
 
 	sandboxContainer := sandboxTask.Spec.PodTemplate.Spec.Containers[0]
@@ -495,7 +495,7 @@ func TestBuildTaskSandbox_PlaceholderModelCredentials(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_EmptyAuthTokenPanics(t *testing.T) {
+func TestBuildEvalSandbox_EmptyAuthTokenPanics(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -504,15 +504,15 @@ func TestBuildTaskSandbox_EmptyAuthTokenPanics(t *testing.T) {
 	}
 	defer func() {
 		if r := recover(); r == nil {
-			t.Errorf("Expected BuildTaskSandbox to panic on empty authTokenDigest")
+			t.Errorf("Expected BuildEvalSandbox to panic on empty authTokenDigest")
 		}
 	}()
-	BuildTaskSandbox(run, "docs/readme_comprehension", TaskSandboxConfig{
+	BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
 		AuthTokenDigest: "",
 	})
 }
 
-func TestBuildTaskSandbox_NoGCSCredentialsOrVolumes(t *testing.T) {
+func TestBuildEvalSandbox_NoGCSCredentialsOrVolumes(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -527,7 +527,7 @@ func TestBuildTaskSandbox_NoGCSCredentialsOrVolumes(t *testing.T) {
 		},
 	}
 
-	sb := BuildTaskSandbox(run, "docs/readme_comprehension", TaskSandboxConfig{
+	sb := BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:latest",
 		AuthTokenDigest:   AuthTokenDigest("dummy-token"),
@@ -578,7 +578,7 @@ func TestBuildTaskSandbox_NoGCSCredentialsOrVolumes(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_ImageSelection(t *testing.T) {
+func TestBuildEvalSandbox_ImageSelection(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -588,7 +588,7 @@ func TestBuildTaskSandbox_ImageSelection(t *testing.T) {
 	digest := AuthTokenDigest("dummy-token")
 
 	// Case 1: Task image specified
-	sandboxCustom := BuildTaskSandbox(run, "task-custom", TaskSandboxConfig{
+	sandboxCustom := BuildEvalSandbox(run, "task-custom", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:default",
 		Image:             "my-task-image:v1",
@@ -605,7 +605,7 @@ func TestBuildTaskSandbox_ImageSelection(t *testing.T) {
 	}
 
 	// Case 2: Task image empty, uses SampleRunnerImage
-	sandboxDefaultSample := BuildTaskSandbox(run, "task-default", TaskSandboxConfig{
+	sandboxDefaultSample := BuildEvalSandbox(run, "task-default", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:custom",
 		AuthTokenDigest:   digest,
@@ -618,7 +618,7 @@ func TestBuildTaskSandbox_ImageSelection(t *testing.T) {
 	}
 
 	// Case 3: Both empty, falls back to DefaultSampleRunnerImage
-	sandboxBuiltinDefault := BuildTaskSandbox(run, "task-fallback", TaskSandboxConfig{
+	sandboxBuiltinDefault := BuildEvalSandbox(run, "task-fallback", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: digest,
 	})
@@ -627,7 +627,7 @@ func TestBuildTaskSandbox_ImageSelection(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_RepoCheckoutInitContainer(t *testing.T) {
+func TestBuildEvalSandbox_RepoCheckoutInitContainer(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -643,7 +643,7 @@ func TestBuildTaskSandbox_RepoCheckoutInitContainer(t *testing.T) {
 	digest := AuthTokenDigest("dummy-token")
 
 	// Case 1: CloneRepo is true, init container is present
-	sandboxWithCheckout := BuildTaskSandbox(run, "task-sandbox", TaskSandboxConfig{
+	sandboxWithCheckout := BuildEvalSandbox(run, "task-sandbox", EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		Image:              "custom-task-image:v1",
 		AuthTokenDigest:    digest,
@@ -729,7 +729,7 @@ func TestBuildTaskSandbox_RepoCheckoutInitContainer(t *testing.T) {
 	}
 
 	// Case 2: CloneRepo is false, checkout init container is not present
-	sandboxWithoutCheckout := BuildTaskSandbox(run, "task-inspect", TaskSandboxConfig{
+	sandboxWithoutCheckout := BuildEvalSandbox(run, "task-inspect", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-task-image:v1",
 		AuthTokenDigest: digest,
@@ -743,7 +743,7 @@ func TestBuildTaskSandbox_RepoCheckoutInitContainer(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
+func TestBuildEvalSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run",
@@ -758,14 +758,14 @@ func TestBuildTaskSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 	}
 	digest := AuthTokenDigest("dummy-token")
 
-	// Case 1: Sandbox task (SandboxTask = true, CloneRepo = true)
-	sandboxTask := BuildTaskSandbox(run, "task-sandbox", TaskSandboxConfig{
+	// Case 1: Sandbox task (SandboxEval = true, CloneRepo = true)
+	sandboxTask := BuildEvalSandbox(run, "task-sandbox", EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		Image:              "alpine:3.21",
 		AuthTokenDigest:    digest,
 		CloneRepo:          true,
 		StepTimeoutSeconds: 60,
-		SandboxTask:        true,
+		SandboxEval:        true,
 	})
 
 	// Pod security context on sandbox task:
@@ -850,13 +850,13 @@ func TestBuildTaskSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 		}
 	}
 
-	// Case 2: Inspect task (SandboxTask = false)
-	inspectTask := BuildTaskSandbox(run, "task-inspect", TaskSandboxConfig{
+	// Case 2: Inspect task (SandboxEval = false)
+	inspectTask := BuildEvalSandbox(run, "task-inspect", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-task-image:v1",
 		AuthTokenDigest: digest,
 		CloneRepo:       false,
-		SandboxTask:     false,
+		SandboxEval:     false,
 	})
 
 	// Pod security context on inspect task: unchanged
@@ -928,7 +928,7 @@ func TestRepoCheckoutScript(t *testing.T) {
 			},
 		},
 	}
-	sandbox := BuildTaskSandbox(run, "task-test", TaskSandboxConfig{
+	sandbox := BuildEvalSandbox(run, "task-test", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: AuthTokenDigest("dummy-token"),
 		CloneRepo:       true,
@@ -1257,7 +1257,7 @@ func TestRepoCheckoutScriptWithRealGit(t *testing.T) {
 			},
 		},
 	}
-	sandbox := BuildTaskSandbox(run, "task-real-git", TaskSandboxConfig{
+	sandbox := BuildEvalSandbox(run, "task-real-git", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: AuthTokenDigest("dummy-token"),
 		CloneRepo:       true,
@@ -1387,7 +1387,7 @@ func TestRepoCheckoutScriptWithRealGit(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_ResourceLimits_Explicit(t *testing.T) {
+func TestBuildEvalSandbox_ResourceLimits_Explicit(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-resources",
@@ -1400,7 +1400,7 @@ func TestBuildTaskSandbox_ResourceLimits_Explicit(t *testing.T) {
 	cpuLimit := resource.MustParse("2")
 	memoryLimit := resource.MustParse("4Gi")
 
-	sb := BuildTaskSandbox(run, "custom-task", TaskSandboxConfig{
+	sb := BuildEvalSandbox(run, "custom-task", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: digest,
 		Limits: corev1.ResourceList{
@@ -1446,7 +1446,7 @@ func TestBuildTaskSandbox_ResourceLimits_Explicit(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_ResourceLimits_DefaultsWhenAbsent(t *testing.T) {
+func TestBuildEvalSandbox_ResourceLimits_DefaultsWhenAbsent(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-default-resources",
@@ -1456,7 +1456,7 @@ func TestBuildTaskSandbox_ResourceLimits_DefaultsWhenAbsent(t *testing.T) {
 	token := "auth-token-12345"
 	digest := AuthTokenDigest(token)
 
-	sandbox := BuildTaskSandbox(run, "default-task", TaskSandboxConfig{
+	sandbox := BuildEvalSandbox(run, "default-task", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: digest,
 	})
@@ -1478,7 +1478,7 @@ func TestBuildTaskSandbox_ResourceLimits_DefaultsWhenAbsent(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSandbox_ServicePortalIntercept(t *testing.T) {
+func TestBuildEvalSandbox_ServicePortalIntercept(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-service-portal",
@@ -1491,7 +1491,7 @@ func TestBuildTaskSandbox_ServicePortalIntercept(t *testing.T) {
 	t.Run("intercept enabled adds label and CA env vars to sandbox and pod template", func(t *testing.T) {
 		runWithRepo := run.DeepCopy()
 		runWithRepo.Spec.Repo.URL = "https://github.com/example/repo.git"
-		sb := BuildTaskSandbox(runWithRepo, "task-1", TaskSandboxConfig{
+		sb := BuildEvalSandbox(runWithRepo, "task-1", EvalSandboxConfig{
 			Namespace:              "eval-runner-sandbox",
 			AuthTokenDigest:        digest,
 			CloneRepo:              true,
@@ -1535,7 +1535,7 @@ func TestBuildTaskSandbox_ServicePortalIntercept(t *testing.T) {
 	t.Run("intercept disabled leaves label and CA env vars absent", func(t *testing.T) {
 		runWithRepo := run.DeepCopy()
 		runWithRepo.Spec.Repo.URL = "https://github.com/example/repo.git"
-		sb := BuildTaskSandbox(runWithRepo, "task-1", TaskSandboxConfig{
+		sb := BuildEvalSandbox(runWithRepo, "task-1", EvalSandboxConfig{
 			Namespace:              "eval-runner-sandbox",
 			AuthTokenDigest:        digest,
 			CloneRepo:              true,
@@ -1567,7 +1567,7 @@ func TestBuildTaskSandbox_ServicePortalIntercept(t *testing.T) {
 	})
 }
 
-func TestBuildTaskSandbox_KindCluster(t *testing.T) {
+func TestBuildEvalSandbox_KindCluster(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-kind",
@@ -1577,11 +1577,11 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 	digest := AuthTokenDigest("auth-token-kind")
 
 	t.Run("kind-cluster enabled adds nodeSelector, dind sidecar, and DOCKER_HOST", func(t *testing.T) {
-		sandbox := BuildTaskSandbox(run, "kind-task", TaskSandboxConfig{
+		sandbox := BuildEvalSandbox(run, "kind-task", EvalSandboxConfig{
 			Namespace:       "eval-runner-sandbox",
 			Image:           "kube-agents-eval:v1",
 			AuthTokenDigest: digest,
-			SandboxTask:     true,
+			SandboxEval:     true,
 			KindCluster:     true,
 		})
 
@@ -1599,8 +1599,8 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 		}
 
 		taskContainer := podSpec.Containers[0]
-		if taskContainer.Name != TaskContainerName {
-			t.Errorf("Containers[0].Name = %q, want %q", taskContainer.Name, TaskContainerName)
+		if taskContainer.Name != EvalContainerName {
+			t.Errorf("Containers[0].Name = %q, want %q", taskContainer.Name, EvalContainerName)
 		}
 		dockerHostFound := false
 		for _, environmentVariable := range taskContainer.Env {
@@ -1737,11 +1737,11 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 
 		for _, testCase := range testCases {
 			t.Run(testCase.name, func(t *testing.T) {
-				sandbox := BuildTaskSandbox(run, "kind-custom-limits-task", TaskSandboxConfig{
+				sandbox := BuildEvalSandbox(run, "kind-custom-limits-task", EvalSandboxConfig{
 					Namespace:         "eval-runner-sandbox",
 					Image:             "kube-agents-eval:v1",
 					AuthTokenDigest:   digest,
-					SandboxTask:       true,
+					SandboxEval:       true,
 					KindCluster:       true,
 					KindClusterLimits: testCase.kindClusterLimits,
 					Limits:            taskLimits,
@@ -1782,24 +1782,24 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 
 	t.Run("non-kind sandbox leaves nodeSelector, dind sidecar, DOCKER_HOST, and security contexts unchanged", func(t *testing.T) {
 		for _, sandboxTask := range []bool{false, true} {
-			sandbox := BuildTaskSandbox(run, "regular-task", TaskSandboxConfig{
+			sandbox := BuildEvalSandbox(run, "regular-task", EvalSandboxConfig{
 				Namespace:       "eval-runner-sandbox",
 				Image:           "regular-eval:v1",
 				AuthTokenDigest: digest,
-				SandboxTask:     sandboxTask,
+				SandboxEval:     sandboxTask,
 				KindCluster:     false,
 			})
 
 			podSpec := sandbox.Spec.PodTemplate.Spec
 			if len(podSpec.NodeSelector) != 0 {
-				t.Errorf("SandboxTask=%v: expected empty NodeSelector, got %v", sandboxTask, podSpec.NodeSelector)
+				t.Errorf("SandboxEval=%v: expected empty NodeSelector, got %v", sandboxTask, podSpec.NodeSelector)
 			}
 			if len(podSpec.Containers) != 1 {
-				t.Fatalf("SandboxTask=%v: len(Containers) = %d, want 1", sandboxTask, len(podSpec.Containers))
+				t.Fatalf("SandboxEval=%v: len(Containers) = %d, want 1", sandboxTask, len(podSpec.Containers))
 			}
 			for _, environmentVariable := range podSpec.Containers[0].Env {
 				if environmentVariable.Name == "DOCKER_HOST" {
-					t.Errorf("SandboxTask=%v: expected DOCKER_HOST to be absent on non-kind sandbox", sandboxTask)
+					t.Errorf("SandboxEval=%v: expected DOCKER_HOST to be absent on non-kind sandbox", sandboxTask)
 				}
 			}
 			if !sandboxTask {
@@ -1820,7 +1820,7 @@ func TestBuildTaskSandbox_KindCluster(t *testing.T) {
 	})
 }
 
-func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
+func TestBuildEvalSandbox_RegistryServicePortal(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-registry-run",
@@ -1838,11 +1838,11 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 	const registryHost = "registry-service-portal.eval-runner-service-portals.svc"
 
 	t.Run("injects EVAL_IMAGE_REGISTRY without DinD --insecure-registry when enabled on kind-cluster sandbox", func(t *testing.T) {
-		sandbox := BuildTaskSandbox(run, "kind-registry-task", TaskSandboxConfig{
+		sandbox := BuildEvalSandbox(run, "kind-registry-task", EvalSandboxConfig{
 			Namespace:       "eval-runner-sandbox",
 			Image:           "kube-agents-eval:v1",
 			AuthTokenDigest: digest,
-			SandboxTask:     true,
+			SandboxEval:     true,
 			KindCluster:     true,
 			ImageRegistry:   registryHost,
 		})
@@ -1877,18 +1877,18 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 
 	t.Run("injects EVAL_IMAGE_REGISTRY on non-kind task sandboxes when enabled", func(t *testing.T) {
 		for _, sandboxTask := range []bool{false, true} {
-			sandbox := BuildTaskSandbox(run, "regular-registry-task", TaskSandboxConfig{
+			sandbox := BuildEvalSandbox(run, "regular-registry-task", EvalSandboxConfig{
 				Namespace:       "eval-runner-sandbox",
 				Image:           "regular-eval:v1",
 				AuthTokenDigest: digest,
-				SandboxTask:     sandboxTask,
+				SandboxEval:     sandboxTask,
 				KindCluster:     false,
 				ImageRegistry:   registryHost,
 			})
 
 			podSpec := sandbox.Spec.PodTemplate.Spec
 			if len(podSpec.Containers) != 1 {
-				t.Fatalf("SandboxTask=%v: len(Containers) = %d, want 1", sandboxTask, len(podSpec.Containers))
+				t.Fatalf("SandboxEval=%v: len(Containers) = %d, want 1", sandboxTask, len(podSpec.Containers))
 			}
 
 			foundRegistryEnvironmentVariable := false
@@ -1896,23 +1896,23 @@ func TestBuildTaskSandbox_RegistryServicePortal(t *testing.T) {
 				if environmentVariable.Name == EvalImageRegistryEnvironmentVariable {
 					foundRegistryEnvironmentVariable = true
 					if environmentVariable.Value != registryHost {
-						t.Errorf("SandboxTask=%v: %s = %q, want %q", sandboxTask, EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryHost)
+						t.Errorf("SandboxEval=%v: %s = %q, want %q", sandboxTask, EvalImageRegistryEnvironmentVariable, environmentVariable.Value, registryHost)
 					}
 				}
 			}
 			if !foundRegistryEnvironmentVariable {
-				t.Errorf("SandboxTask=%v: expected task container env to contain %s=%q", sandboxTask, EvalImageRegistryEnvironmentVariable, registryHost)
+				t.Errorf("SandboxEval=%v: expected task container env to contain %s=%q", sandboxTask, EvalImageRegistryEnvironmentVariable, registryHost)
 			}
 		}
 	})
 
 	t.Run("omits EVAL_IMAGE_REGISTRY and DinD args when disabled", func(t *testing.T) {
 		for _, kindCluster := range []bool{false, true} {
-			sandbox := BuildTaskSandbox(run, "disabled-registry-task", TaskSandboxConfig{
+			sandbox := BuildEvalSandbox(run, "disabled-registry-task", EvalSandboxConfig{
 				Namespace:       "eval-runner-sandbox",
 				Image:           "regular-eval:v1",
 				AuthTokenDigest: digest,
-				SandboxTask:     true,
+				SandboxEval:     true,
 				KindCluster:     kindCluster,
 				ImageRegistry:   "",
 			})
@@ -1971,7 +1971,7 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 		},
 	}
 
-	sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+	sandbox := BuildPrebuildSandbox(run, "kind-images", EvalSandboxConfig{
 		Namespace:              "eval-runner-sandbox",
 		ControllerInstance:     "controller-1",
 		Image:                  prebuild.Image,
@@ -2041,7 +2041,7 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 	}
 }
 
-func TestBuildTaskSetSandbox(t *testing.T) {
+func TestBuildEvalSetSandbox(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "my-taskset-run",
@@ -2077,7 +2077,7 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		},
 	}
 
-	sandbox := BuildTaskSetSandbox(run, evalSet.Name, "1", TaskSandboxConfig{
+	sandbox := BuildEvalSetSandbox(run, evalSet.Name, "1", EvalSandboxConfig{
 		Namespace:              "eval-runner-sandbox",
 		ControllerInstance:     "controller-1",
 		Image:                  evalSet.Image,
@@ -2090,23 +2090,23 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		ImageRegistry:          "registry.service-portal.local",
 	})
 
-	if sandbox.Name != TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1") {
-		t.Errorf("sandbox.Name = %q, want %q", sandbox.Name, TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1"))
+	if sandbox.Name != EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1") {
+		t.Errorf("sandbox.Name = %q, want %q", sandbox.Name, EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1"))
 	}
 	if len(sandbox.Name) > 63 {
 		t.Errorf("sandbox.Name exceeds 63 chars: %q", sandbox.Name)
 	}
-	if sandbox.Labels[LabelRole] != RoleTaskSet {
-		t.Errorf("LabelRole = %q, want %q", sandbox.Labels[LabelRole], RoleTaskSet)
+	if sandbox.Labels[LabelRole] != RoleEvalSet {
+		t.Errorf("LabelRole = %q, want %q", sandbox.Labels[LabelRole], RoleEvalSet)
 	}
 	if sandbox.Labels[LabelServicePortalIntercept] != "true" {
 		t.Errorf("LabelServicePortalIntercept = %q, want true", sandbox.Labels[LabelServicePortalIntercept])
 	}
-	if sandbox.Annotations[AnnotationTaskSetName] != "kind-suite" {
-		t.Errorf("AnnotationTaskSetName = %q, want kind-suite", sandbox.Annotations[AnnotationTaskSetName])
+	if sandbox.Annotations[AnnotationEvalSetName] != "kind-suite" {
+		t.Errorf("AnnotationEvalSetName = %q, want kind-suite", sandbox.Annotations[AnnotationEvalSetName])
 	}
-	if sandbox.Annotations[AnnotationTaskSetSandboxID] != "1" {
-		t.Errorf("AnnotationTaskSetSandboxID = %q, want 1", sandbox.Annotations[AnnotationTaskSetSandboxID])
+	if sandbox.Annotations[AnnotationEvalSetSandboxID] != "1" {
+		t.Errorf("AnnotationEvalSetSandboxID = %q, want 1", sandbox.Annotations[AnnotationEvalSetSandboxID])
 	}
 	if sandbox.Annotations[AnnotationControllerInstance] != "controller-1" {
 		t.Errorf("AnnotationControllerInstance = %q, want controller-1", sandbox.Annotations[AnnotationControllerInstance])
@@ -2135,21 +2135,21 @@ func TestBuildTaskSetSandbox(t *testing.T) {
 		t.Errorf("expected %s=registry.service-portal.local in container env", EvalImageRegistryEnvironmentVariable)
 	}
 
-	if TaskSetSandboxNameForRun(run.Name, evalSet.Name, "1") == TaskSetSandboxNameForRun(run.Name, evalSet.Name, "2") {
+	if EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1") == EvalSetSandboxNameForRun(run.Name, evalSet.Name, "2") {
 		t.Errorf("expected distinct sandbox names for different sandboxIDs")
 	}
 
 	longRunName := strings.Repeat("a", 55)
 	longTaskSetName := strings.Repeat("b", 55)
-	if name := TaskSetSandboxNameForRun(longRunName, longTaskSetName, "42"); len(name) > 63 {
-		t.Errorf("long TaskSetSandboxNameForRun exceeds 63 chars: len=%d (%q)", len(name), name)
+	if name := EvalSetSandboxNameForRun(longRunName, longTaskSetName, "42"); len(name) > 63 {
+		t.Errorf("long EvalSetSandboxNameForRun exceeds 63 chars: len=%d (%q)", len(name), name)
 	}
-	if secretName := TaskSetAuthSecretNameForRun(longRunName, longTaskSetName, "42"); len(secretName) > 63 {
-		t.Errorf("long TaskSetAuthSecretNameForRun exceeds 63 chars: len=%d (%q)", len(secretName), secretName)
+	if secretName := EvalSetAuthSecretNameForRun(longRunName, longTaskSetName, "42"); len(secretName) > 63 {
+		t.Errorf("long EvalSetAuthSecretNameForRun exceeds 63 chars: len=%d (%q)", len(secretName), secretName)
 	}
 }
 
-func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
+func TestBuildEvalSandbox_KindBootstrap(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-kind-bootstrap-run",
@@ -2192,11 +2192,11 @@ func TestBuildTaskSandbox_KindBootstrap(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			sandbox := BuildTaskSandbox(run, "kind-bootstrap-task", TaskSandboxConfig{
+			sandbox := BuildEvalSandbox(run, "kind-bootstrap-task", EvalSandboxConfig{
 				Namespace:              "eval-runner-sandbox",
 				Image:                  "kube-agents-eval:v1",
 				AuthTokenDigest:        digest,
-				SandboxTask:            true,
+				SandboxEval:            true,
 				KindCluster:            testCase.kindCluster,
 				ServicePortalIntercept: testCase.servicePortalIntercept,
 			})
@@ -2280,7 +2280,7 @@ func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
 	}
 
 	t.Run("injects 3 BuildKit env vars and mounts daemon.json into DinD sidecar", func(t *testing.T) {
-		sandbox := BuildPrebuildSandbox(run, "kind-images", TaskSandboxConfig{
+		sandbox := BuildPrebuildSandbox(run, "kind-images", EvalSandboxConfig{
 			Namespace:              "eval-runner-sandbox",
 			Image:                  "builder:v1",
 			AuthTokenDigest:        digest,
@@ -2325,7 +2325,7 @@ func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
 	})
 
 	t.Run("omits BuildKit wiring when scope is nil or non-kind", func(t *testing.T) {
-		for _, config := range []TaskSandboxConfig{
+		for _, config := range []EvalSandboxConfig{
 			{Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, KindCluster: true},
 			{Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, KindCluster: false, BuildKitCache: &scope},
 		} {
@@ -2344,7 +2344,7 @@ func TestBuildPrebuildSandbox_BuildKitCache(t *testing.T) {
 	})
 }
 
-func TestBuildTaskSandbox_GKEClusterKubeconfig(t *testing.T) {
+func TestBuildEvalSandbox_GKEClusterKubeconfig(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-gke-run",
@@ -2359,11 +2359,11 @@ func TestBuildTaskSandbox_GKEClusterKubeconfig(t *testing.T) {
 		Endpoint: "https://gke-seeded-1.us-central1.gke.goog",
 	}
 
-	sandbox := BuildTaskSetSandbox(run, "seeded-fleet", "1", TaskSandboxConfig{
+	sandbox := BuildEvalSetSandbox(run, "seeded-fleet", "1", EvalSandboxConfig{
 		Namespace:              "eval-runner-sandbox",
 		Image:                  "kube-agents-eval:v1",
 		AuthTokenDigest:        digest,
-		SandboxTask:            true,
+		SandboxEval:            true,
 		ServicePortalIntercept: true,
 		GKECluster:             gkeConfig,
 	})

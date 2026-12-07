@@ -93,7 +93,7 @@ func TestInitializePrebuilds_DeduplicatesAndRespectsTaskFilter(t *testing.T) {
 	reconciler := &RunReconciler{}
 	filteredTasks := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{
 		Model: "mockllm/model",
-		Tasks: []string{"task-1", "task-2", "task-4"},
+		Evals: []string{"task-1", "task-2", "task-4"},
 	}, manifest)
 
 	prebuilds := initializePrebuilds(filteredTasks, manifest)
@@ -236,8 +236,8 @@ func TestPrebuild_RunsOnceForMultipleDependentTasksAndGatesUntilComplete(t *test
 	if len(updatedRun.Status.Prebuilds) != 1 || updatedRun.Status.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseRunning {
 		t.Fatalf("expected prebuild Running after turn 1, got %+v", updatedRun.Status.Prebuilds)
 	}
-	for _, task := range updatedRun.Status.Tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
+	for _, task := range updatedRun.Status.Evals {
+		if task.Phase != v1alpha1.EvalPhasePending {
 			t.Errorf("task %q should remain Pending while prebuild runs, got %s", task.ID, task.Phase)
 		}
 	}
@@ -579,7 +579,7 @@ func TestPrebuild_FailureFailsDependentTasksWhileIndependentTasksRun(t *testing.
 	}); err != nil {
 		t.Fatalf("list task sandboxes: %v", err)
 	}
-	if len(taskSandboxes.Items) != 1 || taskSandboxes.Items[0].Annotations[discovery.AnnotationTaskID] != "task-independent" {
+	if len(taskSandboxes.Items) != 1 || taskSandboxes.Items[0].Annotations[discovery.AnnotationEvalID] != "task-independent" {
 		t.Fatalf("expected only task-independent sandbox on turn 1, got %+v", taskSandboxes.Items)
 	}
 
@@ -617,20 +617,20 @@ func TestPrebuild_FailureFailsDependentTasksWhileIndependentTasksRun(t *testing.
 		t.Errorf("unexpected prebuild failure message: %q", finalRun.Status.Prebuilds[0].Message)
 	}
 
-	tasksByID := make(map[string]v1alpha1.TaskStatus, len(finalRun.Status.Tasks))
-	for _, task := range finalRun.Status.Tasks {
+	tasksByID := make(map[string]v1alpha1.EvalStatus, len(finalRun.Status.Evals))
+	for _, task := range finalRun.Status.Evals {
 		tasksByID[task.ID] = task
 	}
 	for _, dependentTaskID := range []string{"task-dep-1", "task-dep-2"} {
 		dependentTask := tasksByID[dependentTaskID]
-		if dependentTask.Phase != v1alpha1.TaskPhaseFailed {
+		if dependentTask.Phase != v1alpha1.EvalPhaseFailed {
 			t.Errorf("dependent task %q phase = %s, want Failed", dependentTaskID, dependentTask.Phase)
 		}
 		if !strings.Contains(dependentTask.Message, `prebuild "images" failed`) {
 			t.Errorf("dependent task %q message = %q, expected reference to failed prebuild", dependentTaskID, dependentTask.Message)
 		}
 	}
-	if tasksByID["task-independent"].Phase != v1alpha1.TaskPhaseCompleted {
+	if tasksByID["task-independent"].Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("independent task phase = %s, want Completed", tasksByID["task-independent"].Phase)
 	}
 
@@ -739,11 +739,11 @@ func TestPrebuild_AllDependentTasksFailRunCleanly(t *testing.T) {
 	if finalRun.Status.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseFailed {
 		t.Errorf("expected prebuild Failed, got %+v", finalRun.Status.Prebuilds[0])
 	}
-	if finalRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseFailed {
-		t.Errorf("expected task-only Failed, got %+v", finalRun.Status.Tasks[0])
+	if finalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Errorf("expected task-only Failed, got %+v", finalRun.Status.Evals[0])
 	}
-	if !strings.Contains(finalRun.Status.Tasks[0].Message, `prebuild "images" failed`) {
-		t.Errorf("expected task message to reference prebuild failure, got %q", finalRun.Status.Tasks[0].Message)
+	if !strings.Contains(finalRun.Status.Evals[0].Message, `prebuild "images" failed`) {
+		t.Errorf("expected task message to reference prebuild failure, got %q", finalRun.Status.Evals[0].Message)
 	}
 
 	var prebuildSandboxes sandboxv1beta1.SandboxList
@@ -1116,8 +1116,8 @@ func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
 	if strings.Contains(prebuildMessage, "prebuild-stdout-line-01") {
 		t.Errorf("prebuild message = %q, expected early stdout line to be truncated", prebuildMessage)
 	}
-	if !strings.Contains(finalRun.Status.Tasks[0].Message, "build step failed on stdout") {
-		t.Errorf("dependent task message = %q, want stdout fallback tail", finalRun.Status.Tasks[0].Message)
+	if !strings.Contains(finalRun.Status.Evals[0].Message, "build step failed on stdout") {
+		t.Errorf("dependent task message = %q, want stdout fallback tail", finalRun.Status.Evals[0].Message)
 	}
 
 	foundPrebuildLog := false

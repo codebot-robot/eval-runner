@@ -36,7 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-func makeBaseRun(name, repo, branch, commit string, commitTime time.Time, topUp string, phase v1alpha1.RunPhase, tasks []v1alpha1.TaskStatus, sRange *v1alpha1.SampleRange) *v1alpha1.Run {
+func makeBaseRun(name, repo, branch, commit string, commitTime time.Time, topUp string, phase v1alpha1.RunPhase, tasks []v1alpha1.EvalStatus, sRange *v1alpha1.SampleRange) *v1alpha1.Run {
 	labels := map[string]string{
 		consumer.LabelTargetRepo: consumer.SanitizeLabelValue(repo),
 		consumer.LabelRepo:       consumer.SanitizeLabelValue(repo),
@@ -68,7 +68,7 @@ func makeBaseRun(name, repo, branch, commit string, commitTime time.Time, topUp 
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: phase,
-			Tasks: tasks,
+			Evals: tasks,
 		},
 	}
 }
@@ -79,7 +79,7 @@ func TestHeadTopUp_DisabledWhenIntervalZero(t *testing.T) {
 	now := time.Now()
 	run1 := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(run1).Build()
@@ -110,7 +110,7 @@ func TestHeadTopUp_StopCondition_TargetCIHalfWidth(t *testing.T) {
 	// High samples with narrow CI (e.g. 500 samples, 450 successes -> CI width is ~0.048, half-width ~0.024 <= 0.05)
 	runNarrow := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 500, Successes: 450}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 500, Successes: 450}},
 		&v1alpha1.SampleRange{Start: 1, End: 500})
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runNarrow).Build()
@@ -137,7 +137,7 @@ func TestHeadTopUp_StopCondition_TargetCIHalfWidth(t *testing.T) {
 	// Conversely, with few samples (8 samples, 4 successes -> CI is wide, half-width ~0.30 > 0.05)
 	runWide := makeBaseRun("base-2222222", "gke-labs/eval-runner", "main", "2222222", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	fakeClient2 := fake.NewClientBuilder().WithScheme(s).WithObjects(runWide).Build()
@@ -168,9 +168,9 @@ func TestHeadTopUp_StopCondition_MaxSamplesPerTask(t *testing.T) {
 	// Task reached 64 samples
 	runCapped := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{
-			{ID: "taskA", Phase: v1alpha1.TaskPhaseCompleted, Samples: 64, Successes: 32},
-			{ID: "taskB", Phase: v1alpha1.TaskPhaseCompleted, Samples: 32, Successes: 16},
+		[]v1alpha1.EvalStatus{
+			{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 64, Successes: 32},
+			{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 32, Successes: 16},
 		},
 		&v1alpha1.SampleRange{Start: 1, End: 64})
 
@@ -205,7 +205,7 @@ func TestHeadTopUp_StopCondition_USDBudget(t *testing.T) {
 	costSpent := 2.50
 	runSpent := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 	runSpent.Status.CostUSD = &costSpent
 
@@ -236,7 +236,7 @@ func TestHeadTopUp_StopCondition_USDBudget(t *testing.T) {
 	costProjected := 1.80
 	runProjected := makeBaseRun("base-2222222", "gke-labs/eval-runner", "main", "2222222", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 	runProjected.Status.CostUSD = &costProjected
 
@@ -265,7 +265,7 @@ func TestHeadTopUp_StopCondition_TwoConsecutiveFailedRunsZeroSamples(t *testing.
 
 	runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	// Top-up run 2 failed with 0 samples
@@ -322,15 +322,15 @@ func TestHeadTopUp_LatestRunFailed_WithScoredSamples_CreatesNextTopUp(t *testing
 
 	runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	// Top-up run 2 failed, but scored 8 samples (e.g. restart rescued or one task hit deadline)
 	run2Failed := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
 		v1alpha1.RunPhaseFailed,
-		[]v1alpha1.TaskStatus{
-			{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 5},
-			{ID: "task2", Phase: v1alpha1.TaskPhaseFailed, Samples: 0},
+		[]v1alpha1.EvalStatus{
+			{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 5},
+			{ID: "task2", Phase: v1alpha1.EvalPhaseFailed, Samples: 0},
 		},
 		&v1alpha1.SampleRange{Start: 9, End: 16})
 
@@ -372,13 +372,13 @@ func TestHeadTopUp_LatestRunFailed_WithScoredSamples_SeenByStopConditions(t *tes
 
 	runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	// Top-up run 2 failed, but scored 8 samples
 	run2Failed := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
 		v1alpha1.RunPhaseFailed,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 5}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 5}},
 		&v1alpha1.SampleRange{Start: 9, End: 16})
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runSeed, run2Failed).Build()
@@ -410,7 +410,7 @@ func TestHeadTopUp_LatestRunFailed_SingleFailureZeroSamples_RetriesWindow(t *tes
 
 	runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	// Top-up run 2 failed with 0 samples
@@ -456,7 +456,7 @@ func TestHeadTopUp_WindowProgression_NormalAndDatasetExhaustion(t *testing.T) {
 	// 1. Normal progression: seed run evaluated 8 samples, next window is 9..16
 	runSeed := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runSeed).Build()
@@ -492,7 +492,7 @@ func TestHeadTopUp_WindowProgression_NormalAndDatasetExhaustion(t *testing.T) {
 	// 2. Dataset exhaustion: run-2 requested 9..16 (8 samples), but only evaluated 3 samples
 	run2 := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 3, Successes: 2, PossibleSamples: 10}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, Successes: 2, PossibleSamples: 10}},
 		&v1alpha1.SampleRange{Start: 9, End: 16})
 
 	fakeClient2 := fake.NewClientBuilder().WithScheme(s).WithObjects(runSeed, run2).Build()
@@ -532,13 +532,13 @@ func TestHeadTopUp_NewestHeadOnlySelection(t *testing.T) {
 	// Old commit on main
 	runOld := makeBaseRun("base-aaaaaaa", "gke-labs/eval-runner", "main", "aaaaaaa", tOld, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	// Newest commit on main
 	runNew := makeBaseRun("base-bbbbbbb", "gke-labs/eval-runner", "main", "bbbbbbb", tNew, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4}},
+		[]v1alpha1.EvalStatus{{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
 	fakeClient := fake.NewClientBuilder().WithScheme(s).WithObjects(runOld, runNew).Build()
@@ -617,8 +617,8 @@ func TestHeadTopUp_ControllerAndSeriesPoolingIntegration(t *testing.T) {
 	// 1. Initial completed seed run
 	seedRun := makeBaseRun("base-c0ffee1", repo, branch, commit, now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{
-			{ID: "task/docs", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 6},
+		[]v1alpha1.EvalStatus{
+			{ID: "task/docs", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 6},
 		},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
@@ -658,8 +658,8 @@ func TestHeadTopUp_ControllerAndSeriesPoolingIntegration(t *testing.T) {
 
 	// 3. Complete the top-up run
 	topUpRun.Status.Phase = v1alpha1.RunPhaseCompleted
-	topUpRun.Status.Tasks = []v1alpha1.TaskStatus{
-		{ID: "task/docs", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 7},
+	topUpRun.Status.Evals = []v1alpha1.EvalStatus{
+		{ID: "task/docs", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 7},
 	}
 	if err := fakeClient.Update(t.Context(), topUpRun); err != nil {
 		t.Fatalf("failed to update topUpRun: %v", err)
@@ -693,8 +693,8 @@ func TestHeadTopUp_StartAndRearm(t *testing.T) {
 
 	seedRun := makeBaseRun("base-feedbac", repo, branch, commit, now, "",
 		v1alpha1.RunPhaseCompleted,
-		[]v1alpha1.TaskStatus{
-			{ID: "task1", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4},
+		[]v1alpha1.EvalStatus{
+			{ID: "task1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4},
 		},
 		&v1alpha1.SampleRange{Start: 1, End: 8})
 
@@ -788,13 +788,13 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		t.Fatalf("failed to store manifest: %v", err)
 	}
 
-	timedStatus := func(id, taskSet string, samples, successes int, duration time.Duration) v1alpha1.TaskStatus {
+	timedStatus := func(id, taskSet string, samples, successes int, duration time.Duration) v1alpha1.EvalStatus {
 		started := metav1.NewTime(now)
 		finished := metav1.NewTime(now.Add(duration))
-		return v1alpha1.TaskStatus{
+		return v1alpha1.EvalStatus{
 			ID:         id,
-			TaskSet:    taskSet,
-			Phase:      v1alpha1.TaskPhaseCompleted,
+			EvalSet:    taskSet,
+			Phase:      v1alpha1.EvalPhaseCompleted,
 			StartedAt:  &started,
 			FinishedAt: &finished,
 			Samples:    samples,
@@ -805,28 +805,28 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 	makeSeedWithHistory := func() *v1alpha1.Run {
 		run := makeBaseRun("base-1111111", "gke-labs/eval-runner", "main", "1111111", now, "",
 			v1alpha1.RunPhaseCompleted,
-			[]v1alpha1.TaskStatus{
+			[]v1alpha1.EvalStatus{
 				timedStatus("a-failing", "set-a", 16, 0, 10*time.Second),
 				timedStatus("a-green", "set-a", 16, 16, 10*time.Second),
 				timedStatus("b-low-signal", "set-b", 16, 15, 10*time.Second),
 			},
 			&v1alpha1.SampleRange{Start: 1, End: 16})
 		run.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: manifestPath}
-		run.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{
+		run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{
 			{
 				Name: "set-a",
-				Timing: &v1alpha1.TaskSetTimingSummary{
-					Setup:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
-					Reset:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
-					Teardown: &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
+				Timing: &v1alpha1.EvalSetTimingSummary{
+					Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
+					Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
+					Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
 				},
 			},
 			{
 				Name: "set-b",
-				Timing: &v1alpha1.TaskSetTimingSummary{
-					Setup:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
-					Reset:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
-					Teardown: &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
+				Timing: &v1alpha1.EvalSetTimingSummary{
+					Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 100000},
+					Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 5000},
+					Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 20000},
 				},
 			},
 		}
@@ -853,8 +853,8 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		if len(created) != 1 {
 			t.Fatalf("expected 1 run, got %d", len(created))
 		}
-		if len(created[0].Spec.Tasks) != 0 {
-			t.Errorf("expected nil/empty Spec.Tasks for full-suite run, got %v", created[0].Spec.Tasks)
+		if len(created[0].Spec.Evals) != 0 {
+			t.Errorf("expected nil/empty Spec.Tasks for full-suite run, got %v", created[0].Spec.Evals)
 		}
 	})
 
@@ -881,8 +881,8 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 			t.Fatalf("expected 1 run, got %d", len(created))
 		}
 		want := []string{"a-failing", "a-green"}
-		if !slices.Equal(created[0].Spec.Tasks, want) {
-			t.Errorf("created Run Spec.Tasks = %v, want %v", created[0].Spec.Tasks, want)
+		if !slices.Equal(created[0].Spec.Evals, want) {
+			t.Errorf("created Run Spec.Tasks = %v, want %v", created[0].Spec.Evals, want)
 		}
 	})
 
@@ -913,8 +913,8 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		if created[0].Spec.SampleRange == nil || created[0].Spec.SampleRange.Start != 17 {
 			t.Errorf("expected retried window starting at 17, got %v", created[0].Spec.SampleRange)
 		}
-		if !slices.Equal(created[0].Spec.Tasks, []string{"a-failing"}) {
-			t.Errorf("retry Run Spec.Tasks = %v, want [a-failing]", created[0].Spec.Tasks)
+		if !slices.Equal(created[0].Spec.Evals, []string{"a-failing"}) {
+			t.Errorf("retry Run Spec.Tasks = %v, want [a-failing]", created[0].Spec.Evals)
 		}
 	})
 
@@ -941,8 +941,8 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		if len(created) != 1 {
 			t.Fatalf("expected 1 run, got %d", len(created))
 		}
-		if len(created[0].Spec.Tasks) != 0 {
-			t.Errorf("expected full-suite fallback (empty Spec.Tasks) when no non-replay history exists, got %v", created[0].Spec.Tasks)
+		if len(created[0].Spec.Evals) != 0 {
+			t.Errorf("expected full-suite fallback (empty Spec.Tasks) when no non-replay history exists, got %v", created[0].Spec.Evals)
 		}
 	})
 }

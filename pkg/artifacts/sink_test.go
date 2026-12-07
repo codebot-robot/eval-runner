@@ -36,7 +36,7 @@ func TestNoopSink(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
-		TaskID:       "docs/readme_comprehension",
+		EvalID:       "docs/readme_comprehension",
 	}
 
 	stored, err := sink.StoreArtifact(t.Context(), meta, "eval.json", []byte("data"))
@@ -62,7 +62,7 @@ func TestLocalDirSink(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:      "run-123",
 		RunNamespace: "test-ns",
-		TaskID:       "docs/readme_comprehension",
+		EvalID:       "docs/readme_comprehension",
 		Model:        "mockllm/model",
 		Commit:       "abc1234",
 		SampleCount:  11,
@@ -104,7 +104,7 @@ func TestLocalDirSink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to read summary.json: %v", err)
 	}
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryBytes, &summary); err != nil {
 		t.Fatalf("Failed to unmarshal summary.json: %v", err)
 	}
@@ -254,7 +254,7 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:   "run-1",
 		Commit:    "abcd123",
-		TaskCount: 3,
+		EvalCount: 3,
 	}
 
 	payload := []byte(`{"evals":[{"id":"t1","spec":"s1"}]}`)
@@ -293,7 +293,7 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_StoreTaskFile(t *testing.T) {
+func TestLocalDirSink_StoreEvalFile(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-task-file-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
@@ -301,11 +301,11 @@ func TestLocalDirSink_StoreTaskFile(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
-	meta := artifacts.RunMetadata{Commit: "c123456", TaskID: "bench/task-1"}
+	meta := artifacts.RunMetadata{Commit: "c123456", EvalID: "bench/task-1"}
 	payload := []byte(`{"steps":[]}`)
-	path, err := sink.StoreTaskFile(t.Context(), meta, "agent.json", payload)
+	path, err := sink.StoreEvalFile(t.Context(), meta, "agent.json", payload)
 	if err != nil {
-		t.Fatalf("StoreTaskFile failed: %v", err)
+		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
 	if loaded, err := os.ReadFile(path); err != nil || string(loaded) != string(payload) {
 		t.Fatalf("unexpected content: %s (err: %v)", loaded, err)
@@ -333,8 +333,8 @@ func TestInMemorySink(t *testing.T) {
 		RunName:      "run-inmem",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
-		TaskCount:    5,
-		TaskID:       "task-1",
+		EvalCount:    5,
+		EvalID:       "task-1",
 	}
 
 	manifestData := []byte(`{"evals":[{"id":"task-1","spec":"spec-1"}]}`)
@@ -360,7 +360,7 @@ func TestInMemorySink(t *testing.T) {
 	if !ok {
 		t.Fatalf("Expected metadata for %s", uri)
 	}
-	if metaMap["run"] != "run-inmem" || metaMap["commit"] != commit || metaMap["task-count"] != "5" {
+	if metaMap["run"] != "run-inmem" || metaMap["commit"] != commit || metaMap["eval-count"] != "5" {
 		t.Errorf("Unexpected metadata: %+v", metaMap)
 	}
 
@@ -424,10 +424,10 @@ func TestInMemorySink_ConcurrentStore(t *testing.T) {
 			defer wg.Done()
 			meta := artifacts.RunMetadata{
 				Commit: "c1",
-				TaskID: fmt.Sprintf("task-%d", id),
+				EvalID: fmt.Sprintf("task-%d", id),
 			}
 			_, _ = sink.StoreArtifact(t.Context(), meta, "results.json", []byte(`{}`))
-			_, _ = sink.StoreTaskFile(t.Context(), meta, "agent.json", []byte(`{}`))
+			_, _ = sink.StoreEvalFile(t.Context(), meta, "agent.json", []byte(`{}`))
 		}(i)
 	}
 	wg.Wait()
@@ -496,14 +496,14 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	score2 := 0.0
 	costUSD := 0.05
 
-	samples := []artifacts.TaskSampleSummary{
+	samples := []artifacts.EvalSampleSummary{
 		{
 			ID:             "sample-1",
 			Epoch:          1,
 			Score:          &score1,
 			Status:         "pass",
 			LatencySeconds: &latencySec,
-			Tokens: &artifacts.TaskSampleTokens{
+			Tokens: &artifacts.EvalSampleTokens{
 				Input:  100,
 				Output: 20,
 			},
@@ -514,7 +514,7 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 			Score:          &score2,
 			Status:         "fail",
 			LatencySeconds: &latencySec,
-			Tokens: &artifacts.TaskSampleTokens{
+			Tokens: &artifacts.EvalSampleTokens{
 				Input:  80,
 				Output: 15,
 			},
@@ -524,7 +524,7 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:           "my-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            "docs/readme_comprehension",
+		EvalID:            "docs/readme_comprehension",
 		Model:             "mockllm/model",
 		Commit:            "abc1234",
 		ControllerVersion: "v1.2.3",
@@ -544,10 +544,10 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
 
-	// Verify using ReadTaskSummary
-	summary, err := artifacts.ReadTaskSummary(t.Context(), sink, saved.Location)
+	// Verify using ReadEvalSummary
+	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, saved.Location)
 	if err != nil {
-		t.Fatalf("ReadTaskSummary failed: %v", err)
+		t.Fatalf("ReadEvalSummary failed: %v", err)
 	}
 
 	if summary.SchemaVersion != 1 {
@@ -597,9 +597,9 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	}
 
 	// Verify truncation at MaxSummarySamples (10,000)
-	largeSamples := make([]artifacts.TaskSampleSummary, 10005)
+	largeSamples := make([]artifacts.EvalSampleSummary, 10005)
 	for i := range largeSamples {
-		largeSamples[i] = artifacts.TaskSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
+		largeSamples[i] = artifacts.EvalSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
 	}
 	meta.Samples = largeSamples
 	meta.SampleCount = len(largeSamples)
@@ -607,9 +607,9 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
-	largeSummary, err := artifacts.ReadTaskSummary(t.Context(), sink, savedLarge.Location)
+	largeSummary, err := artifacts.ReadEvalSummary(t.Context(), sink, savedLarge.Location)
 	if err != nil {
-		t.Fatalf("ReadTaskSummary failed: %v", err)
+		t.Fatalf("ReadEvalSummary failed: %v", err)
 	}
 	if !largeSummary.SamplesTruncated {
 		t.Errorf("Expected SamplesTruncated=true for 10005 samples, got false")
@@ -633,7 +633,7 @@ func TestInMemorySink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 		Method:     "t",
 	}
 
-	samples := []artifacts.TaskSampleSummary{
+	samples := []artifacts.EvalSampleSummary{
 		{
 			ID:     "s1",
 			Status: "pass",
@@ -643,7 +643,7 @@ func TestInMemorySink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:           "mem-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            "docs/readme",
+		EvalID:            "docs/readme",
 		Commit:            "111122223333",
 		ControllerVersion: "v1.0.0",
 		Scorer:            "exact",
@@ -658,9 +658,9 @@ func TestInMemorySink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
 
-	summary, err := artifacts.ReadTaskSummary(t.Context(), sink, stored.Location)
+	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, stored.Location)
 	if err != nil {
-		t.Fatalf("ReadTaskSummary failed: %v", err)
+		t.Fatalf("ReadEvalSummary failed: %v", err)
 	}
 
 	if summary.SchemaVersion != 1 {
@@ -683,14 +683,14 @@ func TestInMemorySink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	}
 }
 
-func TestReadTaskSummary_ValidationAndLegacyShape(t *testing.T) {
+func TestReadEvalSummary_ValidationAndLegacyShape(t *testing.T) {
 	tempDir := t.TempDir()
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
 
-	// 1. Unsupported schemaVersion (e.g. 2) rejected by ReadTaskSummary
+	// 1. Unsupported schemaVersion (e.g. 2) rejected by ReadEvalSummary
 	badSchemaJSON := []byte(`{
 		"schemaVersion": 2,
-		"taskId": "docs/readme_comprehension"
+		"evalId": "docs/readme_comprehension"
 	}`)
 	badPath := filepath.Join(tempDir, "runs", "commit1", "docs%2Freadme_comprehension", "summary.json")
 	if err := os.MkdirAll(filepath.Dir(badPath), 0755); err != nil {
@@ -700,7 +700,7 @@ func TestReadTaskSummary_ValidationAndLegacyShape(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	_, err := artifacts.ReadTaskSummary(t.Context(), sink, badPath)
+	_, err := artifacts.ReadEvalSummary(t.Context(), sink, badPath)
 	if err == nil {
 		t.Fatalf("Expected error reading schemaVersion 2, got nil")
 	}
@@ -710,7 +710,7 @@ func TestReadTaskSummary_ValidationAndLegacyShape(t *testing.T) {
 
 	// 2. Legacy unversioned shape: "samples" is integer 10, no schemaVersion
 	legacyJSON := []byte(`{
-		"taskId": "docs/readme_comprehension",
+		"evalId": "docs/readme_comprehension",
 		"model": "google/gemini-3.5-flash-lite",
 		"commit": "abcdef123456",
 		"samples": 10,
@@ -726,7 +726,7 @@ func TestReadTaskSummary_ValidationAndLegacyShape(t *testing.T) {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 
-	legacySummary, err := artifacts.ReadTaskSummary(t.Context(), sink, legacyPath)
+	legacySummary, err := artifacts.ReadEvalSummary(t.Context(), sink, legacyPath)
 	if err != nil {
 		t.Fatalf("Expected legacy summary to load successfully, got: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestLocalAndInMemorySink_OpenStream(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			content := []byte(`{"stream": "data"}`)
-			metadata := artifacts.RunMetadata{Commit: "commit123", TaskID: "task1"}
+			metadata := artifacts.RunMetadata{Commit: "commit123", EvalID: "task1"}
 			stored, err := testCase.sink.StoreArtifact(t.Context(), metadata, "output.json", content)
 			if err != nil {
 				t.Fatalf("StoreArtifact failed: %v", err)

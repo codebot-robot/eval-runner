@@ -43,7 +43,7 @@ const (
 	// SandboxdImage is the pinned image containing the sandboxd binary.
 	SandboxdImage = "gcr.io/justinsb-knotai-dev/sandboxd:0d9e0d2@sha256:01efbe0c568ec76e73e0c1c9337a77f61f8b45e2b06efb39ec256c568d782609"
 
-	// GitCheckoutImage is the pinned image used to checkout repositories in sandbox tasks.
+	// GitCheckoutImage is the pinned image used to checkout repositories in sandbox evals.
 	GitCheckoutImage = "alpine/git:v2.47.2"
 
 	// DiscoveryImage is the pinned image used for discovery sandboxes.
@@ -52,8 +52,8 @@ const (
 	// DiscoveryContainerName is the container name in the discovery sandbox.
 	DiscoveryContainerName = "agent"
 
-	// TaskContainerName is the container name for the evaluated task in the task sandbox.
-	TaskContainerName = DiscoveryContainerName
+	// EvalContainerName is the container name for the evaluated eval in the eval sandbox.
+	EvalContainerName = DiscoveryContainerName
 
 	// SandboxdInitContainerName is the init container name that injects sandboxd.
 	SandboxdInitContainerName = "install-sandboxd"
@@ -61,7 +61,7 @@ const (
 	// RepoCheckoutInitContainerName is the init container name that checks out the repository.
 	RepoCheckoutInitContainerName = "checkout-repo"
 
-	// DefaultRepositoryCloneRetrySeconds is the default retry window in seconds for repository clone attempts in task sandboxes.
+	// DefaultRepositoryCloneRetrySeconds is the default retry window in seconds for repository clone attempts in eval sandboxes.
 	DefaultRepositoryCloneRetrySeconds = 60
 
 	// LabelRunName tracks the name of the Run that owns the sandbox.
@@ -88,29 +88,29 @@ const (
 	// RolePrebuild is the role value for manifest prebuild sandboxes.
 	RolePrebuild = "prebuild"
 
-	// RoleTaskSet is the role value for reusable warm taskSet sandboxes.
-	RoleTaskSet = "taskset"
+	// RoleEvalSet is the role value for reusable warm evalSet sandboxes.
+	RoleEvalSet = "evalset"
 
 	// DefaultSampleRunnerImage is the default image used for sample sandboxes.
 	DefaultSampleRunnerImage = "sample-runner:latest"
 
-	// AnnotationTaskID tracks the original task ID on the sandbox.
-	AnnotationTaskID = "evalrunner.gke-labs.dev/task-id"
+	// AnnotationEvalID tracks the original eval ID on the sandbox.
+	AnnotationEvalID = "evalrunner.gke-labs.dev/eval-id"
 
 	// AnnotationPrebuildName tracks the manifest prebuild name on a prebuild sandbox.
 	AnnotationPrebuildName = "evalrunner.gke-labs.dev/prebuild-name"
 
-	// AnnotationTaskSetName tracks the manifest taskSet name on a warm taskSet sandbox.
-	AnnotationTaskSetName = "evalrunner.gke-labs.dev/task-set-name"
+	// AnnotationEvalSetName tracks the manifest evalSet name on a warm evalSet sandbox.
+	AnnotationEvalSetName = "evalrunner.gke-labs.dev/eval-set-name"
 
-	// AnnotationTaskSetSandboxID tracks the pool sandbox identifier on a warm taskSet sandbox.
-	AnnotationTaskSetSandboxID = "evalrunner.gke-labs.dev/task-set-sandbox-id"
+	// AnnotationEvalSetSandboxID tracks the pool sandbox identifier on a warm evalSet sandbox.
+	AnnotationEvalSetSandboxID = "evalrunner.gke-labs.dev/eval-set-sandbox-id"
 
 	// AnnotationControllerInstance tracks the controller instance that created the sandbox.
 	AnnotationControllerInstance = "evalrunner.gke-labs.dev/controller-instance"
 
-	// AnnotationTaskAttempt tracks the attempt number (restarts count) of the task when the sandbox was created.
-	AnnotationTaskAttempt = "evalrunner.gke-labs.dev/task-attempt"
+	// AnnotationEvalAttempt tracks the attempt number (restarts count) of the eval when the sandbox was created.
+	AnnotationEvalAttempt = "evalrunner.gke-labs.dev/eval-attempt"
 
 	// AnnotationModelCacheMode optionally overrides the cluster-wide model cache mode
 	// ("off", "record", or "replay") for an individual Run and its child Sessions.
@@ -236,10 +236,10 @@ func AuthSecretNameForRun(runName string) string {
 	return fullName[:maxPrefixLen] + hashSuffix
 }
 
-// TaskAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's task auth Secret (DNS-1123 label, max 63 characters).
-func TaskAuthSecretNameForRun(runName, taskID string) string {
-	prefix := "task-auth-"
+// EvalAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's eval auth Secret (DNS-1123 label, max 63 characters).
+func EvalAuthSecretNameForRun(runName, evalID string) string {
+	prefix := "eval-auth-"
 	sanitized := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			return r
@@ -248,10 +248,10 @@ func TaskAuthSecretNameForRun(runName, taskID string) string {
 			return r + ('a' - 'A')
 		}
 		return '-'
-	}, taskID)
+	}, evalID)
 	sanitized = strings.Trim(sanitized, "-")
 
-	h := sha256.Sum256([]byte(runName + "/" + taskID))
+	h := sha256.Sum256([]byte(runName + "/" + evalID))
 	hashSuffix := "-" + hex.EncodeToString(h[:4])
 
 	fullName := prefix + runName + "-" + sanitized + hashSuffix
@@ -268,10 +268,10 @@ func TaskAuthSecretNameForRun(runName, taskID string) string {
 	return base + hashSuffix
 }
 
-// TaskSandboxNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's task execution sandbox (DNS-1123 label, max 63 characters).
-func TaskSandboxNameForRun(runName, taskID string) string {
-	prefix := "task-"
+// EvalSandboxNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's eval execution sandbox (DNS-1123 label, max 63 characters).
+func EvalSandboxNameForRun(runName, evalID string) string {
+	prefix := "eval-"
 	sanitized := strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
 			return r
@@ -280,10 +280,10 @@ func TaskSandboxNameForRun(runName, taskID string) string {
 			return r + ('a' - 'A')
 		}
 		return '-'
-	}, taskID)
+	}, evalID)
 	sanitized = strings.Trim(sanitized, "-")
 
-	h := sha256.Sum256([]byte(taskID))
+	h := sha256.Sum256([]byte(evalID))
 	hashSuffix := "-" + hex.EncodeToString(h[:4]) // -12345678 (9 chars)
 
 	fullName := prefix + runName + "-" + sanitized + hashSuffix
@@ -300,12 +300,12 @@ func TaskSandboxNameForRun(runName, taskID string) string {
 	return base + hashSuffix
 }
 
-// TaskSessionNameForRun deterministically generates a valid Kubernetes resource name
+// EvalSessionNameForRun deterministically generates a valid Kubernetes resource name
 // for a Run's controller-hosted agent Session (DNS-1123 label, max 63 characters).
-func TaskSessionNameForRun(runName, taskID string, attempt int) string {
+func EvalSessionNameForRun(runName, evalID string, attempt int) string {
 	attemptText := strconv.Itoa(attempt)
-	hashInput := runName + "/" + taskID + "/" + attemptText
-	namePart := taskID + "-a" + attemptText
+	hashInput := runName + "/" + evalID + "/" + attemptText
+	namePart := evalID + "-a" + attemptText
 	return namedResourceForRun("session-", runName, namePart, hashInput)
 }
 
@@ -321,18 +321,18 @@ func PrebuildSandboxNameForRun(runName, prebuildName string) string {
 	return namedResourceForRun("prebuild-", runName, prebuildName, prebuildName)
 }
 
-// TaskSetAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's warm taskSet sandbox auth Secret (DNS-1123 label, max 63 characters).
-func TaskSetAuthSecretNameForRun(runName, taskSetName, sandboxID string) string {
-	identifier := taskSetName + "-" + sandboxID
-	return namedResourceForRun("taskset-auth-", runName, identifier, runName+"/"+taskSetName+"/"+sandboxID)
+// EvalSetAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's warm evalSet sandbox auth Secret (DNS-1123 label, max 63 characters).
+func EvalSetAuthSecretNameForRun(runName, evalSetName, sandboxID string) string {
+	identifier := evalSetName + "-" + sandboxID
+	return namedResourceForRun("evalset-auth-", runName, identifier, runName+"/"+evalSetName+"/"+sandboxID)
 }
 
-// TaskSetSandboxNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's warm taskSet sandbox (DNS-1123 label, max 63 characters).
-func TaskSetSandboxNameForRun(runName, taskSetName, sandboxID string) string {
-	identifier := taskSetName + "-" + sandboxID
-	return namedResourceForRun("taskset-", runName, identifier, taskSetName+"/"+sandboxID)
+// EvalSetSandboxNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's warm evalSet sandbox (DNS-1123 label, max 63 characters).
+func EvalSetSandboxNameForRun(runName, evalSetName, sandboxID string) string {
+	identifier := evalSetName + "-" + sandboxID
+	return namedResourceForRun("evalset-", runName, identifier, evalSetName+"/"+sandboxID)
 }
 
 func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
@@ -364,7 +364,7 @@ func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
 	return base + hashSuffix
 }
 
-// GKEClusterConfig describes a leased GKE cluster wired into a task or taskSet sandbox.
+// GKEClusterConfig describes a leased GKE cluster wired into an eval or evalSet sandbox.
 type GKEClusterConfig struct {
 	Project  string
 	Location string
@@ -399,11 +399,11 @@ func RenderGKEKubeconfig(clusterName, endpoint, caCertificatePath string) string
 	return builder.String()
 }
 
-// TaskSandboxConfig configures task and prebuild sandbox creation.
-type TaskSandboxConfig struct {
+// EvalSandboxConfig configures eval and prebuild sandbox creation.
+type EvalSandboxConfig struct {
 	Namespace              string
 	ControllerInstance     string
-	TaskAttempt            int
+	EvalAttempt            int
 	SampleRunnerImage      string
 	Image                  string
 	AuthTokenDigest        string
@@ -412,7 +412,7 @@ type TaskSandboxConfig struct {
 	SandboxdImage          string
 	CloneRepo              bool
 	StepTimeoutSeconds     int
-	SandboxTask            bool
+	SandboxEval            bool
 	KindCluster            bool
 	KindClusterLimits      corev1.ResourceList
 	GKECluster             *GKEClusterConfig
@@ -422,32 +422,32 @@ type TaskSandboxConfig struct {
 	BuildKitCache          *buildkitcache.Scope
 }
 
-// BuildTaskSandbox constructs the Sandbox CR for executing an eval task for a Run.
-func BuildTaskSandbox(run *v1alpha1.Run, taskID string, cfg TaskSandboxConfig) *sandboxv1beta1.Sandbox {
+// BuildEvalSandbox constructs the Sandbox CR for executing an eval for a Run.
+func BuildEvalSandbox(run *v1alpha1.Run, evalID string, cfg EvalSandboxConfig) *sandboxv1beta1.Sandbox {
 	annotations := map[string]string{
-		AnnotationTaskID:      taskID,
-		AnnotationTaskAttempt: strconv.Itoa(cfg.TaskAttempt),
+		AnnotationEvalID:      evalID,
+		AnnotationEvalAttempt: strconv.Itoa(cfg.EvalAttempt),
 	}
-	return buildWorkloadSandbox(run, TaskSandboxNameForRun(run.Name, taskID), RoleSample, annotations, cfg)
+	return buildWorkloadSandbox(run, EvalSandboxNameForRun(run.Name, evalID), RoleSample, annotations, cfg)
 }
 
 // BuildPrebuildSandbox constructs the Sandbox CR for executing a manifest prebuild for a Run.
-func BuildPrebuildSandbox(run *v1alpha1.Run, prebuildName string, cfg TaskSandboxConfig) *sandboxv1beta1.Sandbox {
+func BuildPrebuildSandbox(run *v1alpha1.Run, prebuildName string, cfg EvalSandboxConfig) *sandboxv1beta1.Sandbox {
 	annotations := map[string]string{
 		AnnotationPrebuildName: prebuildName,
 	}
-	cfg.SandboxTask = true
+	cfg.SandboxEval = true
 	return buildWorkloadSandbox(run, PrebuildSandboxNameForRun(run.Name, prebuildName), RolePrebuild, annotations, cfg)
 }
 
-// BuildTaskSetSandbox constructs the Sandbox CR for a reusable warm taskSet sandbox for a Run.
-func BuildTaskSetSandbox(run *v1alpha1.Run, taskSetName, sandboxID string, cfg TaskSandboxConfig) *sandboxv1beta1.Sandbox {
+// BuildEvalSetSandbox constructs the Sandbox CR for a reusable warm evalSet sandbox for a Run.
+func BuildEvalSetSandbox(run *v1alpha1.Run, evalSetName, sandboxID string, cfg EvalSandboxConfig) *sandboxv1beta1.Sandbox {
 	annotations := map[string]string{
-		AnnotationTaskSetName:      taskSetName,
-		AnnotationTaskSetSandboxID: sandboxID,
+		AnnotationEvalSetName:      evalSetName,
+		AnnotationEvalSetSandboxID: sandboxID,
 	}
-	cfg.SandboxTask = true
-	return buildWorkloadSandbox(run, TaskSetSandboxNameForRun(run.Name, taskSetName, sandboxID), RoleTaskSet, annotations, cfg)
+	cfg.SandboxEval = true
+	return buildWorkloadSandbox(run, EvalSetSandboxNameForRun(run.Name, evalSetName, sandboxID), RoleEvalSet, annotations, cfg)
 }
 
 func buildWorkloadSandbox(
@@ -455,7 +455,7 @@ func buildWorkloadSandbox(
 	sandboxName string,
 	role string,
 	baseAnnotations map[string]string,
-	cfg TaskSandboxConfig,
+	cfg EvalSandboxConfig,
 ) *sandboxv1beta1.Sandbox {
 	if cfg.AuthTokenDigest == "" {
 		panic("authTokenDigest is required")
@@ -505,16 +505,16 @@ func buildWorkloadSandbox(
 		FSGroup:        &runAsGroup,
 		SeccompProfile: &seccompProfile,
 	}
-	var taskSecurityContext *corev1.SecurityContext
-	if cfg.SandboxTask {
-		taskSecurityContext = &corev1.SecurityContext{
+	var evalSecurityContext *corev1.SecurityContext
+	if cfg.SandboxEval {
+		evalSecurityContext = &corev1.SecurityContext{
 			SeccompProfile: &seccompProfile,
 		}
 	} else {
 		podSecurityContext.RunAsNonRoot = &runAsNonRoot
 		podSecurityContext.RunAsUser = &runAsUser
 		podSecurityContext.RunAsGroup = &runAsGroup
-		taskSecurityContext = &corev1.SecurityContext{
+		evalSecurityContext = &corev1.SecurityContext{
 			AllowPrivilegeEscalation: &allowPrivilegeEscalation,
 			RunAsNonRoot:             &runAsNonRoot,
 			RunAsUser:                &runAsUser,
@@ -770,28 +770,28 @@ fi
 		})
 	}
 
-	var taskEnvironmentVariables []corev1.EnvVar
-	if !cfg.SandboxTask {
-		taskEnvironmentVariables = SampleRunnerPlaceholderEnvironmentVariables()
+	var evalEnvironmentVariables []corev1.EnvVar
+	if !cfg.SandboxEval {
+		evalEnvironmentVariables = SampleRunnerPlaceholderEnvironmentVariables()
 	}
 	if cfg.ServicePortalIntercept {
-		taskEnvironmentVariables = append(taskEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
+		evalEnvironmentVariables = append(evalEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
 	}
 	buildKitCacheEnabled := cfg.KindCluster && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
 	if cfg.KindCluster {
-		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
 			Name:  "DOCKER_HOST",
 			Value: DockerInDockerHost,
 		})
 		if cfg.ServicePortalIntercept {
-			taskEnvironmentVariables = append(taskEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+			evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
 		}
 		if buildKitCacheEnabled {
-			taskEnvironmentVariables = append(taskEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
+			evalEnvironmentVariables = append(evalEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
 		}
 	}
 	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
-		taskEnvironmentVariables = append(taskEnvironmentVariables,
+		evalEnvironmentVariables = append(evalEnvironmentVariables,
 			corev1.EnvVar{Name: "KUBECONFIG", Value: GKEKubeconfigPath},
 			corev1.EnvVar{Name: "GKE_CLUSTER_NAME", Value: strings.TrimSpace(cfg.GKECluster.Name)},
 			corev1.EnvVar{Name: "GKE_CLUSTER_LOCATION", Value: strings.TrimSpace(cfg.GKECluster.Location)},
@@ -801,7 +801,7 @@ fi
 	}
 	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
 	if imageRegistry != "" {
-		taskEnvironmentVariables = append(taskEnvironmentVariables, corev1.EnvVar{
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
 			Name:  EvalImageRegistryEnvironmentVariable,
 			Value: imageRegistry,
 		})
@@ -832,9 +832,9 @@ fi
 						InitContainers:               initContainers,
 						Containers: []corev1.Container{
 							{
-								Name:    TaskContainerName,
+								Name:    EvalContainerName,
 								Image:   image,
-								Env:     taskEnvironmentVariables,
+								Env:     evalEnvironmentVariables,
 								Command: cmd,
 								Ports: []corev1.ContainerPort{
 									{
@@ -866,7 +866,7 @@ fi
 									SuccessThreshold:    1,
 									FailureThreshold:    3,
 								},
-								SecurityContext: taskSecurityContext,
+								SecurityContext: evalSecurityContext,
 								Resources: corev1.ResourceRequirements{
 									Requests: corev1.ResourceList{
 										corev1.ResourceCPU:    resource.MustParse("100m"),

@@ -34,8 +34,8 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
-    - jsonPath: .status.summary.tasks
-      name: Tasks
+    - jsonPath: .status.summary.evals
+      name: Evals
       type: string
     - jsonPath: .status.summary.totalSamples
       name: Samples
@@ -76,9 +76,16 @@ spec:
                 description: Cohort is an optional cohort identifier grouping runs
                   across suite expansions or configurations.
                 type: string
+              evals:
+                description: |-
+                  Evals is an optional allow-list of eval IDs to run.
+                  If empty, all evals with empty resources are eligible.
+                items:
+                  type: string
+                type: array
               limit:
                 description: |-
-                  Limit is an optional per-task cap on samples (passed to Inspect as --limit).
+                  Limit is an optional per-eval cap on samples (passed to Inspect as --limit).
                   Mutually exclusive with SampleRange.
                 minimum: 1
                 type: integer
@@ -123,13 +130,6 @@ spec:
                 x-kubernetes-validations:
                 - message: end must be greater than or equal to start
                   rule: self.end >= self.start
-              tasks:
-                description: |-
-                  Tasks is an optional allow-list of task IDs to run.
-                  If empty, all tasks with empty resources are eligible.
-                items:
-                  type: string
-                type: array
             required:
             - repo
             type: object
@@ -212,10 +212,20 @@ spec:
                 description: Discovery records pointers, hash, and counts for the
                   discovered manifest.
                 properties:
-                  eligibleTaskCount:
-                    description: EligibleTaskCount is the number of tasks in the manifest
+                  eligibleEvalCount:
+                    description: EligibleEvalCount is the number of evals in the manifest
                       eligible for evaluation.
                     type: integer
+                  evalCount:
+                    description: EvalCount is the total number of evals in the discovered
+                      manifest.
+                    type: integer
+                  evalIDs:
+                    description: EvalIDs is a list of discovered eval IDs, capped
+                      at 50 to bound status size.
+                    items:
+                      type: string
+                    type: array
                   manifestHash:
                     description: ManifestHash is the sha256 checksum (in sha256:<hex>
                       format) of the stored manifest.
@@ -224,169 +234,22 @@ spec:
                     description: ManifestPath is the URI or path where the discovered
                       manifest is stored in the artifact store.
                     type: string
-                  taskCount:
-                    description: TaskCount is the total number of tasks in the discovered
-                      manifest.
-                    type: integer
-                  taskIDs:
-                    description: TaskIDs is a list of discovered task IDs, capped
-                      at 50 to bound status size.
-                    items:
-                      type: string
-                    type: array
                 type: object
               discoveryDeadline:
                 description: DiscoveryDeadline is the deadline by which discovery
                   must complete.
                 format: date-time
                 type: string
-              executionDeadline:
-                description: ExecutionDeadline is the deadline by which sample execution
-                  must complete.
-                format: date-time
-                type: string
-              githubCheckRun:
-                description: GitHubCheckRun records the status of the GitHub check
-                  run posted for this Run.
-                properties:
-                  id:
-                    description: ID is the ID of the posted GitHub check run.
-                    format: int64
-                    type: integer
-                  lastPostedHash:
-                    description: LastPostedHash is the hash of the check run state
-                      when last posted.
-                    type: string
-                  message:
-                    description: Message is human-readable detail on check-run status
-                      or failure.
-                    type: string
-                  permanentError:
-                    description: |-
-                      PermanentError indicates that check-run reporting encountered a non-retryable GitHub error
-                      (such as 403 or 404) and will not be retried for this Run.
-                    type: boolean
-                type: object
-              message:
-                description: Message is human-readable detail on failure or current
-                  status.
-                type: string
-              phase:
-                description: Phase is the current lifecycle phase of the Run.
-                enum:
-                - Pending
-                - Discovering
-                - Discovered
-                - Running
-                - Completed
-                - Failed
-                type: string
-              prebuilds:
-                description: Prebuilds records the execution status of named manifest
-                  prebuilds required by this Run.
+              evalSetPools:
+                description: EvalSetPools records the warm sandbox pool state for
+                  manifest evalSets in this Run.
                 items:
-                  description: PrebuildStatus records the execution status of a named
-                    manifest prebuild for a Run.
-                  properties:
-                    executionID:
-                      description: |-
-                        ExecutionID identifies the in-flight async process running inside the prebuild sandbox.
-                        Cleared when the prebuild reaches a terminal phase.
-                      type: string
-                    finishedAt:
-                      description: FinishedAt is the time when the prebuild reached
-                        a terminal phase (Completed or Failed).
-                      format: date-time
-                      type: string
-                    message:
-                      description: Message is human-readable detail on prebuild status
-                        or failure.
-                      type: string
-                    name:
-                      description: Name is the prebuild name from Manifest.Prebuilds.
-                      type: string
-                    phase:
-                      description: Phase is the current execution phase of this prebuild.
-                      enum:
-                      - Pending
-                      - Running
-                      - Completed
-                      - Failed
-                      type: string
-                    servicePortalBoundPodUID:
-                      description: |-
-                        ServicePortalBoundPodUID records the UID of the prebuild pod that has already
-                        had its service portal egress policy bound.
-                      type: string
-                    startedAt:
-                      description: StartedAt is the time when the prebuild transitioned
-                        to Running.
-                      format: date-time
-                      type: string
-                  required:
-                  - name
-                  type: object
-                type: array
-              summary:
-                description: Summary provides aggregate statistics across tasks in
-                  the Run.
-                properties:
-                  meanSuccessRate:
-                    description: MeanSuccessRate is the simple mean of task success
-                      rates across completed tasks.
-                    type: number
-                  rates:
-                    description: Rates is a compact string of per-task rates and confidence
-                      intervals for wide printer column display.
-                    type: string
-                  successRateRange:
-                    description: SuccessRateRange is the min and max of task success
-                      rates across completed tasks.
-                    properties:
-                      max:
-                        description: Max is the maximum value in the range.
-                        type: number
-                      min:
-                        description: Min is the minimum value in the range.
-                        type: number
-                    required:
-                    - max
-                    - min
-                    type: object
-                  tasks:
-                    description: Tasks is a compact string representing completed
-                      vs total tasks (e.g. "2/2").
-                    type: string
-                  tasksCompleted:
-                    description: TasksCompleted is the number of tasks that completed
-                      successfully.
-                    type: integer
-                  tasksFailed:
-                    description: TasksFailed is the number of tasks that failed.
-                    type: integer
-                  tasksTotal:
-                    description: TasksTotal is the total number of tasks.
-                    type: integer
-                  totalSamples:
-                    description: TotalSamples is the total number of samples evaluated
-                      across all tasks.
-                    type: integer
-                required:
-                - tasksCompleted
-                - tasksFailed
-                - tasksTotal
-                - totalSamples
-                type: object
-              taskSetPools:
-                description: TaskSetPools records the warm sandbox pool state for
-                  manifest taskSets in this Run.
-                items:
-                  description: TaskSetPoolStatus records the persisted warm sandbox
+                  description: EvalSetPoolStatus records the persisted warm sandbox
                     pool state for a single manifest evalSet.
                   properties:
                     consecutiveSetupFailures:
                       description: ConsecutiveSetupFailures is the number of consecutive
-                        warm sandbox boot/setup failures for this taskSet.
+                        warm sandbox boot/setup failures for this evalSet.
                       format: int32
                       type: integer
                     lastSetupFailureMessage:
@@ -405,21 +268,21 @@ spec:
                       description: Sandboxes lists the currently tracked warm sandboxes
                         in this pool.
                       items:
-                        description: TaskSetSandboxStatus records the persisted state
-                          of a single warm sandbox in a taskSet pool.
+                        description: EvalSetSandboxStatus records the persisted state
+                          of a single warm sandbox in an evalSet pool.
                         properties:
                           createdAt:
                             description: CreatedAt is the timestamp when this warm
                               sandbox was created.
                             format: date-time
                             type: string
-                          currentTaskID:
-                            description: CurrentTaskID is the ID of the task currently
+                          currentEvalID:
+                            description: CurrentEvalID is the ID of the eval currently
                               executing in this sandbox when State is Busy.
                             type: string
                           executionID:
                             description: ExecutionID is the identifier of the in-flight
-                              async command (setup, task, or reset) running in this
+                              async command (setup, eval, or reset) running in this
                               sandbox.
                             type: string
                           gcpProject:
@@ -472,7 +335,7 @@ spec:
                             type: string
                           stepStartedAt:
                             description: StepStartedAt is the timestamp when the current
-                              setup, task, or reset step began.
+                              setup, eval, or reset step began.
                             format: date-time
                             type: string
                         required:
@@ -487,7 +350,7 @@ spec:
                         Retained after all warm sandboxes are torn down.
                       properties:
                         reset:
-                          description: Reset summarizes per-task resetCommand durations
+                          description: Reset summarizes per-eval resetCommand durations
                             and counts (including failures).
                           properties:
                             completedCount:
@@ -590,19 +453,19 @@ spec:
                   - name
                   type: object
                 type: array
-              tasks:
-                description: Tasks records the status and results for each executed
-                  eval task.
+              evals:
+                description: Evals records the status and results for each executed
+                  eval.
                 items:
-                  description: TaskStatus records the execution status and scores
-                    for a single eval task.
+                  description: EvalStatus records the execution status and scores
+                    for a single eval.
                   properties:
                     artifacts:
                       description: Artifacts records extra diagnostic logs and artifacts
-                        captured from /workspace/out/logs/ for this task.
+                        captured from /workspace/out/logs/ for this eval.
                       items:
-                        description: TaskArtifact records an extra diagnostic log
-                          or artifact captured for a task.
+                        description: EvalArtifact records an extra diagnostic log
+                          or artifact captured for an eval.
                         properties:
                           name:
                             description: Name is the safe relative filename captured
@@ -623,7 +486,7 @@ spec:
                         type: object
                       type: array
                     cohort:
-                      description: Cohort is the cohort identifier of the task (defaults
+                      description: Cohort is the cohort identifier of the eval (defaults
                         to "default").
                       maxLength: 64
                       type: string
@@ -635,20 +498,25 @@ spec:
                       - default
                       type: string
                     costUSD:
-                      description: CostUSD is the estimated task evaluation cost in
-                        USD from model prices.
+                      description: CostUSD is the estimated eval cost in USD from
+                        model prices.
                       type: number
                     errorSamples:
-                      description: ErrorSamples is the number of samples in this task
+                      description: ErrorSamples is the number of samples in this eval
                         that encountered an LLM or infrastructure error.
                       type: integer
                     errorSummary:
                       description: ErrorSummary is a bounded, single-line representative
-                        error message from errored samples in this task.
+                        error message from errored samples in this eval.
+                      type: string
+                    evalSet:
+                      description: |-
+                        EvalSet is the optional name of the ManifestEvalSet this eval belongs to.
+                        Omitted for standalone evals.
                       type: string
                     executionID:
                       description: ExecutionID is the identifier of an in-flight asynchronous
-                        command running in the task sandbox.
+                        command running in the eval sandbox.
                       type: string
                     failureAttempts:
                       description: |-
@@ -656,26 +524,26 @@ spec:
                         Controller restarts do not count toward this limit.
                       type: integer
                     finishedAt:
-                      description: FinishedAt is the time when the task reached a
+                      description: FinishedAt is the time when the eval reached a
                         terminal phase (Completed, Failed).
                       format: date-time
                       type: string
                     gcpProject:
                       description: GCPProject records the leased GCP project ID currently
-                        assigned to this task while running.
+                        assigned to this eval while running.
                       type: string
                     gkeCluster:
                       description: |-
                         GKECluster records the leased GKE cluster resource name
-                        (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this task while running.
+                        (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this eval while running.
                       type: string
                     gkeClusterEndpoint:
                       description: |-
                         GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
-                        assigned to this task while running.
+                        assigned to this eval while running.
                       type: string
                     id:
-                      description: ID is the unique identifier of the task (e.g. docs/readme_comprehension).
+                      description: ID is the unique identifier of the eval (e.g. docs/readme_comprehension).
                       type: string
                     lastProgressAt:
                       description: LastProgressAt is the timestamp when samplesDone
@@ -697,7 +565,7 @@ spec:
                       type: object
                     logHash:
                       description: LogHash is the sha256 checksum (in sha256:<hex>
-                        format) of the stored task artifact's content as produced.
+                        format) of the stored eval artifact's content as produced.
                       type: string
                     logPath:
                       description: LogPath is the path or URI where the Inspect log
@@ -712,7 +580,7 @@ spec:
                         information.
                       type: string
                     phase:
-                      description: Phase is the current execution phase of this task.
+                      description: Phase is the current execution phase of this eval.
                       enum:
                       - Pending
                       - Running
@@ -726,8 +594,8 @@ spec:
                       type: integer
                     resources:
                       description: |-
-                        Resources records the compute resource limits applied to the task sandbox container.
-                        Only set for sandbox tasks.
+                        Resources records the compute resource limits applied to the eval sandbox container.
+                        Only set for sandbox evals.
                       properties:
                         limits:
                           additionalProperties:
@@ -741,16 +609,16 @@ spec:
                           type: object
                       type: object
                     restartReason:
-                      description: RestartReason records the reason why the last task
+                      description: RestartReason records the reason why the last eval
                         restart occurred.
                       type: string
                     restarts:
-                      description: Restarts records the number of times the task was
+                      description: Restarts records the number of times the eval was
                         restarted after being interrupted.
                       type: integer
                     sampleRange:
                       description: SampleRange is the sample window evaluated for
-                        this task.
+                        this eval.
                       properties:
                         end:
                           description: End is the 1-based inclusive end index in the
@@ -774,23 +642,23 @@ spec:
                       type: integer
                     samplesDone:
                       description: SamplesDone is the number of samples completed
-                        so far while the task is running.
+                        so far while the eval is running.
                       type: integer
                     samplesPlanned:
                       description: SamplesPlanned is the expected total number of
-                        samples to be evaluated for this task.
+                        samples to be evaluated for this eval.
                       type: integer
                     servicePortalBoundPodUID:
                       description: |-
-                        ServicePortalBoundPodUID records the UID of the task pod that has already
+                        ServicePortalBoundPodUID records the UID of the eval pod that has already
                         had its service portal egress policy bound.
                       type: string
                     sessionName:
                       description: SessionName is the name of the Session resource
-                        running the controller-hosted agent loop for this task.
+                        running the controller-hosted agent loop for this eval.
                       type: string
                     startedAt:
-                      description: StartedAt is the time when the task transitioned
+                      description: StartedAt is the time when the eval transitioned
                         to Running.
                       format: date-time
                       type: string
@@ -838,18 +706,13 @@ spec:
                       description: Successes is the number of samples with score ==
                         1 (for binary scorers).
                       type: integer
-                    taskSet:
-                      description: |-
-                        TaskSet is the optional name of the ManifestEvalSet this task belongs to.
-                        Omitted for standalone tasks.
-                      type: string
                     timeoutSeconds:
                       description: TimeoutSeconds records the effective execution
-                        timeout applied to the task command in seconds.
+                        timeout applied to the eval command in seconds.
                       type: integer
                     tokens:
                       description: Tokens is the token usage breakdown consumed for
-                        this task, when present in Inspect logs.
+                        this eval, when present in Inspect logs.
                       properties:
                         cacheRead:
                           description: CacheRead is the number of cached input tokens
@@ -880,6 +743,143 @@ spec:
                   - id
                   type: object
                 type: array
+              executionDeadline:
+                description: ExecutionDeadline is the deadline by which sample execution
+                  must complete.
+                format: date-time
+                type: string
+              githubCheckRun:
+                description: GitHubCheckRun records the status of the GitHub check
+                  run posted for this Run.
+                properties:
+                  id:
+                    description: ID is the ID of the posted GitHub check run.
+                    format: int64
+                    type: integer
+                  lastPostedHash:
+                    description: LastPostedHash is the hash of the check run state
+                      when last posted.
+                    type: string
+                  message:
+                    description: Message is human-readable detail on check-run status
+                      or failure.
+                    type: string
+                  permanentError:
+                    description: |-
+                      PermanentError indicates that check-run reporting encountered a non-retryable GitHub error
+                      (such as 403 or 404) and will not be retried for this Run.
+                    type: boolean
+                type: object
+              message:
+                description: Message is human-readable detail on failure or current
+                  status.
+                type: string
+              phase:
+                description: Phase is the current lifecycle phase of the Run.
+                enum:
+                - Pending
+                - Discovering
+                - Discovered
+                - Running
+                - Completed
+                - Failed
+                type: string
+              prebuilds:
+                description: Prebuilds records the execution status of named manifest
+                  prebuilds required by this Run.
+                items:
+                  description: PrebuildStatus records the execution status of a named
+                    manifest prebuild for a Run.
+                  properties:
+                    executionID:
+                      description: |-
+                        ExecutionID identifies the in-flight async process running inside the prebuild sandbox.
+                        Cleared when the prebuild reaches a terminal phase.
+                      type: string
+                    finishedAt:
+                      description: FinishedAt is the time when the prebuild reached
+                        a terminal phase (Completed or Failed).
+                      format: date-time
+                      type: string
+                    message:
+                      description: Message is human-readable detail on prebuild status
+                        or failure.
+                      type: string
+                    name:
+                      description: Name is the prebuild name from Manifest.Prebuilds.
+                      type: string
+                    phase:
+                      description: Phase is the current execution phase of this prebuild.
+                      enum:
+                      - Pending
+                      - Running
+                      - Completed
+                      - Failed
+                      type: string
+                    servicePortalBoundPodUID:
+                      description: |-
+                        ServicePortalBoundPodUID records the UID of the prebuild pod that has already
+                        had its service portal egress policy bound.
+                      type: string
+                    startedAt:
+                      description: StartedAt is the time when the prebuild transitioned
+                        to Running.
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+              summary:
+                description: Summary provides aggregate statistics across evals in
+                  the Run.
+                properties:
+                  evals:
+                    description: Evals is a compact string representing completed
+                      vs total evals (e.g. "2/2").
+                    type: string
+                  evalsCompleted:
+                    description: EvalsCompleted is the number of evals that completed
+                      successfully.
+                    type: integer
+                  evalsFailed:
+                    description: EvalsFailed is the number of evals that failed.
+                    type: integer
+                  evalsTotal:
+                    description: EvalsTotal is the total number of evals.
+                    type: integer
+                  meanSuccessRate:
+                    description: MeanSuccessRate is the simple mean of eval success
+                      rates across completed evals.
+                    type: number
+                  rates:
+                    description: Rates is a compact string of per-eval rates and confidence
+                      intervals for wide printer column display.
+                    type: string
+                  successRateRange:
+                    description: SuccessRateRange is the min and max of eval success
+                      rates across completed evals.
+                    properties:
+                      max:
+                        description: Max is the maximum value in the range.
+                        type: number
+                      min:
+                        description: Min is the minimum value in the range.
+                        type: number
+                    required:
+                    - max
+                    - min
+                    type: object
+                  totalSamples:
+                    description: TotalSamples is the total number of samples evaluated
+                      across all evals.
+                    type: integer
+                required:
+                - evalsCompleted
+                - evalsFailed
+                - evalsTotal
+                - totalSamples
+                type: object
             type: object
         type: object
     served: true

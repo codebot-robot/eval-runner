@@ -301,10 +301,10 @@ type RunReconciler struct {
 	// InstanceID uniquely identifies this controller process/instance.
 	InstanceID string
 
-	// MaxTaskSetSetupFailures is the maximum number of consecutive warm sandbox boot/setup
+	// MaxEvalSetSetupFailures is the maximum number of consecutive warm sandbox boot/setup
 	// failures allowed per taskSet before failing remaining pending tasks in that set.
-	// Defaults to DefaultMaxTaskSetSetupFailures (3) if <= 0.
-	MaxTaskSetSetupFailures int
+	// Defaults to DefaultMaxEvalSetSetupFailures (3) if <= 0.
+	MaxEvalSetSetupFailures int
 
 	// ReadWrites guards against reconciling stale cached Run objects after writes.
 	// If nil, a default tracker using r.now is lazily initialized.
@@ -539,7 +539,7 @@ func (r *RunReconciler) ensureTaskAuthToken(ctx context.Context, run *v1alpha1.R
 	if secretNamespace == "" {
 		secretNamespace = discovery.DefaultControllerNamespace
 	}
-	secretName := discovery.TaskAuthSecretNameForRun(run.Name, taskID)
+	secretName := discovery.EvalAuthSecretNameForRun(run.Name, taskID)
 	secretKey := types.NamespacedName{Namespace: secretNamespace, Name: secretName}
 
 	reader := client.Reader(r.Client)
@@ -608,7 +608,7 @@ func (r *RunReconciler) cleanupTaskAuthToken(ctx context.Context, runNamespace, 
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.TaskAuthSecretNameForRun(runName, taskID),
+			Name:      discovery.EvalAuthSecretNameForRun(runName, taskID),
 			Namespace: runNamespace,
 		},
 	}
@@ -1224,15 +1224,15 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			logger.Error(gcpDeleteErr, "failed to delete leftover gcp projects for terminal run", "run", run.Name)
 		}
 		teardownFinishedAt := r.now()
-		if hasActiveTaskSetPoolSandboxes(run.Status.TaskSetPools) {
+		if hasActiveEvalSetPoolSandboxes(run.Status.EvalSetPools) {
 			teardown := bulkTeardownResult{
 				startedAt:  teardownStartedAt,
 				finishedAt: teardownFinishedAt,
 				failed:     deleteErr != nil || gcpDeleteErr != nil,
 			}
 			if err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-				recordBulkTaskSetPoolTeardowns(status, teardown)
-				clearTaskSetPoolSandboxes(status)
+				recordBulkEvalSetPoolTeardowns(status, teardown)
+				clearEvalSetPoolSandboxes(status)
 			}); err != nil {
 				logger.Error(err, "failed to clear taskSet pool sandboxes for terminal run", "run", run.Name)
 			}
@@ -1286,8 +1286,8 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 					status.Phase = v1alpha1.RunPhasePending
 					status.DiscoveryDeadline = nil
 					status.Discovery = nil
-					status.TaskSetPools = nil
-					status.Tasks = nil
+					status.EvalSetPools = nil
+					status.Evals = nil
 					status.Summary = nil
 					status.Message = "Manifest missing; re-discovering"
 					meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -1315,12 +1315,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseRunning
-			status.Tasks = initialTasks
+			status.Evals = initialTasks
 			status.ExecutionDeadline = &dl
 			if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 				status.Artifacts = prefix
 			}
-			status.Summary = ComputeRunSummary(status.Tasks)
+			status.Summary = ComputeRunSummary(status.Evals)
 		})
 		if err != nil {
 			return ctrl.Result{}, err
@@ -1911,7 +1911,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		RunName:      run.Name,
 		RunNamespace: run.Namespace,
 		Commit:       run.Spec.Repo.Commit,
-		TaskCount:    len(manifest.Evals),
+		EvalCount:    len(manifest.Evals),
 	}, manifestBytes)
 	sinkCancel()
 	if storeErr != nil {
@@ -1949,9 +1949,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	discoveryStatus := &v1alpha1.RunDiscoveryStatus{
 		ManifestPath:      manifestURI,
 		ManifestHash:      manifestHash,
-		TaskCount:         taskCount,
-		EligibleTaskCount: eligibleCount,
-		TaskIDs:           taskIDs,
+		EvalCount:         taskCount,
+		EligibleEvalCount: eligibleCount,
+		EvalIDs:           taskIDs,
 	}
 
 	// Populate in-memory cache
@@ -2013,12 +2013,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		status.Message = successMsg
 		status.Discovery = discoveryStatus
 		status.Prebuilds = initialPrebuilds
-		status.Tasks = initialTasks
+		status.Evals = initialTasks
 		status.ExecutionDeadline = &dl
 		if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 			status.Artifacts = prefix
 		}
-		status.Summary = ComputeRunSummary(status.Tasks)
+		status.Summary = ComputeRunSummary(status.Evals)
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type:               v1alpha1.ConditionTypeDiscovered,
 			Status:             metav1.ConditionTrue,
@@ -2200,7 +2200,7 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 	for i := range sandboxList.Items {
 		sb := &sandboxList.Items[i]
 		sbKey := types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}
-		taskID := sb.Annotations[discovery.AnnotationTaskID]
+		taskID := sb.Annotations[discovery.AnnotationEvalID]
 		if taskID != "" {
 			r.cleanupTaskAuthToken(ctx, runNamespace, runName, taskID, sbKey)
 		}
@@ -2208,10 +2208,10 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		if prebuildName != "" {
 			r.cleanupPrebuildAuthToken(ctx, runNamespace, runName, prebuildName, sbKey)
 		}
-		taskSetName := sb.Annotations[discovery.AnnotationTaskSetName]
-		taskSetSandboxID := sb.Annotations[discovery.AnnotationTaskSetSandboxID]
+		taskSetName := sb.Annotations[discovery.AnnotationEvalSetName]
+		taskSetSandboxID := sb.Annotations[discovery.AnnotationEvalSetSandboxID]
 		if taskSetName != "" && taskSetSandboxID != "" {
-			r.cleanupTaskSetAuthToken(ctx, runNamespace, runName, taskSetName, taskSetSandboxID, sbKey)
+			r.cleanupEvalSetAuthToken(ctx, runNamespace, runName, taskSetName, taskSetSandboxID, sbKey)
 		}
 		if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
 			logger.Error(err, "failed to delete sandbox for run", "sandbox", sb.Name, "run", runName)
@@ -2264,9 +2264,9 @@ func taskRequiresKindCluster(task v1alpha1.ManifestEval) bool {
 	return false
 }
 
-func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[string]v1alpha1.ManifestEval) bool {
+func hasPendingKindTask(tasks []v1alpha1.EvalStatus, manifestTasksByID map[string]v1alpha1.ManifestEval) bool {
 	for _, task := range tasks {
-		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
+		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
 			return true
 		}
 	}
@@ -2274,16 +2274,16 @@ func hasPendingKindTask(tasks []v1alpha1.TaskStatus, manifestTasksByID map[strin
 }
 
 func capPendingKindTasks(
-	tasks []v1alpha1.TaskStatus,
+	tasks []v1alpha1.EvalStatus,
 	manifestTasksByID map[string]v1alpha1.ManifestEval,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
 	maxKindTasks int,
-) []v1alpha1.TaskStatus {
-	filtered := make([]v1alpha1.TaskStatus, 0, len(tasks))
+) []v1alpha1.EvalStatus {
+	filtered := make([]v1alpha1.EvalStatus, 0, len(tasks))
 	keptKind := 0
 	for _, task := range tasks {
 		manifestTask := manifestTasksByID[task.ID]
-		if task.Phase == v1alpha1.TaskPhasePending && taskRequiresKindCluster(manifestTask) {
+		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresKindCluster(manifestTask) {
 			if manifestTask.Prebuild != "" && prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
 				continue
 			}
@@ -2543,7 +2543,7 @@ func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1a
 	}
 	var targets []projectTarget
 	seen := make(map[string]struct{})
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		projectID := strings.TrimSpace(task.GCPProject)
 		if projectID == "" {
 			continue
@@ -2554,7 +2554,7 @@ func (r *RunReconciler) deleteAllGCPProjectsForRun(ctx context.Context, run *v1a
 		seen[projectID] = struct{}{}
 		targets = append(targets, projectTarget{ownerLabel: task.ID, projectID: projectID})
 	}
-	for _, pool := range run.Status.TaskSetPools {
+	for _, pool := range run.Status.EvalSetPools {
 		for _, warmSandbox := range pool.Sandboxes {
 			projectID := strings.TrimSpace(warmSandbox.GCPProject)
 			if projectID == "" {
@@ -2694,7 +2694,7 @@ func taskGKECluster(run *v1alpha1.Run, taskID string) (clusterResourceName strin
 	if run == nil {
 		return "", ""
 	}
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		if task.ID == taskID {
 			return task.GKECluster, task.GKEClusterEndpoint
 		}
@@ -2709,7 +2709,7 @@ func taskResourceEnv(gcpProject, gkeCluster, gkeClusterEndpoint string) map[stri
 	)
 }
 
-func collectTaskGCPProjects(tasks []v1alpha1.TaskStatus) map[string]string {
+func collectTaskGCPProjects(tasks []v1alpha1.EvalStatus) map[string]string {
 	var projects map[string]string
 	for _, task := range tasks {
 		if task.GCPProject == "" {
@@ -2723,7 +2723,7 @@ func collectTaskGCPProjects(tasks []v1alpha1.TaskStatus) map[string]string {
 	return projects
 }
 
-func collectTaskGKEClusters(tasks []v1alpha1.TaskStatus) map[string]string {
+func collectTaskGKEClusters(tasks []v1alpha1.EvalStatus) map[string]string {
 	var clusters map[string]string
 	for _, task := range tasks {
 		if task.GKECluster == "" {
@@ -2741,7 +2741,7 @@ func taskGCPProject(run *v1alpha1.Run, taskID string) string {
 	if run == nil {
 		return ""
 	}
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		if task.ID == taskID {
 			return task.GCPProject
 		}
@@ -2759,17 +2759,17 @@ func validateTaskTimeoutSeconds(task v1alpha1.ManifestEval) error {
 	return nil
 }
 
-func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.ManifestEval, effRange *v1alpha1.SampleRange, planned int) v1alpha1.TaskStatus {
+func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.ManifestEval, effRange *v1alpha1.SampleRange, planned int) v1alpha1.EvalStatus {
 	cohort := task.Cohort
 	if cohort == "" {
 		cohort = v1alpha1.DefaultCohort
 	}
-	failTask := func(message string) v1alpha1.TaskStatus {
-		return v1alpha1.TaskStatus{
+	failTask := func(message string) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{
 			ID:             task.ID,
 			Cohort:         cohort,
-			TaskSet:        task.EvalSet,
-			Phase:          v1alpha1.TaskPhaseFailed,
+			EvalSet:        task.EvalSet,
+			Phase:          v1alpha1.EvalPhaseFailed,
 			Message:        message,
 			SampleRange:    effRange,
 			SamplesPlanned: planned,
@@ -2781,7 +2781,7 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 	if len(task.Resources) > 0 && !isSandboxTask(task) {
 		return failTask("resources not supported yet")
 	}
-	var taskResources *v1alpha1.TaskResources
+	var taskResources *v1alpha1.EvalResources
 	if isSandboxTask(task) {
 		if err := validateTaskTimeoutSeconds(task); err != nil {
 			return failTask(err.Error())
@@ -2799,23 +2799,23 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 				return failTask(err.Error())
 			}
 		}
-		taskResources = &v1alpha1.TaskResources{
+		taskResources = &v1alpha1.EvalResources{
 			Limits: discovery.EvalResourceLimits(task),
 		}
 	}
-	return v1alpha1.TaskStatus{
+	return v1alpha1.EvalStatus{
 		ID:             task.ID,
 		Cohort:         cohort,
-		TaskSet:        task.EvalSet,
-		Phase:          v1alpha1.TaskPhasePending,
+		EvalSet:        task.EvalSet,
+		Phase:          v1alpha1.EvalPhasePending,
 		SampleRange:    effRange,
 		SamplesPlanned: planned,
 		Resources:      taskResources,
 	}
 }
 
-func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.TaskStatus {
-	var statuses []v1alpha1.TaskStatus
+func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.EvalStatus {
+	var statuses []v1alpha1.EvalStatus
 	manifestMap := make(map[string]v1alpha1.ManifestEval)
 	if manifest != nil {
 		for _, t := range manifest.Evals {
@@ -2825,14 +2825,14 @@ func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSp
 	effRange := EffectiveSampleRange(spec)
 	planned := computeSamplesPlanned(effRange, spec.Limit, 0)
 
-	if len(spec.Tasks) > 0 {
-		for _, taskID := range spec.Tasks {
+	if len(spec.Evals) > 0 {
+		for _, taskID := range spec.Evals {
 			task, exists := manifestMap[taskID]
 			if !exists {
-				statuses = append(statuses, v1alpha1.TaskStatus{
+				statuses = append(statuses, v1alpha1.EvalStatus{
 					ID:             taskID,
 					Cohort:         v1alpha1.DefaultCohort,
-					Phase:          v1alpha1.TaskPhaseFailed,
+					Phase:          v1alpha1.EvalPhaseFailed,
 					Message:        "task not found in manifest",
 					SampleRange:    effRange,
 					SamplesPlanned: planned,
@@ -2856,23 +2856,23 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		teardown := r.cleanupExecutionDeadlineExceeded(ctx, run)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-			recordBulkTaskSetPoolTeardowns(status, teardown)
+			recordBulkEvalSetPoolTeardowns(status, teardown)
 			r.markDeadlineCutOff(status, generation, nil)
 		})
 		return ctrl.Result{}, err
 	}
 
 	// 2. Check if all tasks have reached a terminal phase
-	allFinished := len(run.Status.Tasks) > 0
+	allFinished := len(run.Status.Evals) > 0
 	completedCount := 0
 	skippedCount := 0
-	for _, t := range run.Status.Tasks {
+	for _, t := range run.Status.Evals {
 		switch t.Phase {
-		case v1alpha1.TaskPhaseCompleted:
+		case v1alpha1.EvalPhaseCompleted:
 			completedCount++
-		case v1alpha1.TaskPhaseSkipped:
+		case v1alpha1.EvalPhaseSkipped:
 			skippedCount++
-		case v1alpha1.TaskPhaseFailed:
+		case v1alpha1.EvalPhaseFailed:
 			// failed
 		default:
 			allFinished = false
@@ -2901,42 +2901,42 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			logger.Info("Tasks finished with at least one completed; marking Run as Completed", "run", run.Name, "completed", completedCount)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
-				recordBulkTaskSetPoolTeardowns(status, teardown)
-				clearTaskSetPoolSandboxes(status)
+				recordBulkEvalSetPoolTeardowns(status, teardown)
+				clearEvalSetPoolSandboxes(status)
 				if status.Artifacts == "" {
 					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 						status.Artifacts = prefix
 					}
 				}
-				status.Summary = ComputeRunSummary(status.Tasks)
+				status.Summary = ComputeRunSummary(status.Evals)
 			})
 			return ctrl.Result{}, err
 		}
-		if skippedCount == len(run.Status.Tasks) {
-			msg := fmt.Sprintf("all %d tasks skipped", len(run.Status.Tasks))
+		if skippedCount == len(run.Status.Evals) {
+			msg := fmt.Sprintf("all %d tasks skipped", len(run.Status.Evals))
 			logger.Info("All tasks skipped; marking Run as Completed", "run", run.Name, "message", msg)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
-				recordBulkTaskSetPoolTeardowns(status, teardown)
-				clearTaskSetPoolSandboxes(status)
+				recordBulkEvalSetPoolTeardowns(status, teardown)
+				clearEvalSetPoolSandboxes(status)
 				status.Message = msg
 				if status.Artifacts == "" {
 					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 						status.Artifacts = prefix
 					}
 				}
-				status.Summary = ComputeRunSummary(status.Tasks)
+				status.Summary = ComputeRunSummary(status.Evals)
 			})
 			return ctrl.Result{}, err
 		}
-		msg := fmt.Sprintf("all %d tasks failed", len(run.Status.Tasks))
+		msg := fmt.Sprintf("all %d tasks failed", len(run.Status.Evals))
 		logger.Info("All tasks failed; marking Run as Failed", "run", run.Name, "message", msg)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseFailed
-			recordBulkTaskSetPoolTeardowns(status, teardown)
-			clearTaskSetPoolSandboxes(status)
+			recordBulkEvalSetPoolTeardowns(status, teardown)
+			clearEvalSetPoolSandboxes(status)
 			status.Message = msg
-			status.Summary = ComputeRunSummary(status.Tasks)
+			status.Summary = ComputeRunSummary(status.Evals)
 		})
 		return ctrl.Result{}, err
 	}
@@ -2965,8 +2965,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				status.DiscoveryDeadline = nil
 				status.Discovery = nil
 				status.Prebuilds = nil
-				status.TaskSetPools = nil
-				status.Tasks = nil
+				status.EvalSetPools = nil
+				status.Evals = nil
 				status.Summary = nil
 				status.Message = "Manifest missing; re-discovering"
 				meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -2994,22 +2994,22 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		return r.failRun(ctx, run, nil, fmt.Sprintf("failed to load manifest: %v", manifestErr))
 	}
 
-	if len(run.Status.Tasks) == 0 && manifest != nil {
+	if len(run.Status.Evals) == 0 && manifest != nil {
 		initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
 		initialPrebuilds := initializePrebuilds(initialTasks, manifest)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Prebuilds = initialPrebuilds
-			status.Tasks = initialTasks
-			status.Summary = ComputeRunSummary(status.Tasks)
+			status.Evals = initialTasks
+			status.Summary = ComputeRunSummary(status.Evals)
 		})
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		run.Status.Prebuilds = initialPrebuilds
-		run.Status.Tasks = initialTasks
+		run.Status.Evals = initialTasks
 		run.Status.Summary = ComputeRunSummary(initialTasks)
 	} else if len(run.Status.Prebuilds) == 0 && manifest != nil {
-		if initialPrebuilds := initializePrebuilds(run.Status.Tasks, manifest); len(initialPrebuilds) > 0 {
+		if initialPrebuilds := initializePrebuilds(run.Status.Evals, manifest); len(initialPrebuilds) > 0 {
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Prebuilds = initialPrebuilds
 			})
@@ -3030,8 +3030,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		reconcileErrs = append(reconcileErrs, prebuildResult.err)
 	}
 
-	taskSetPlan := buildTaskSetPlan(manifest)
-	taskSetResult, err := r.reconcileExistingTaskSetPools(ctx, req, run, taskSetPlan)
+	evalSetPlan := buildEvalSetPlan(manifest)
+	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -3042,7 +3042,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		teardown := r.cleanupExecutionDeadlineExceeded(ctx, run)
 		if !taskSetResult.hasStatusUpdates {
 			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-				recordBulkTaskSetPoolTeardowns(status, teardown)
+				recordBulkEvalSetPoolTeardowns(status, teardown)
 				r.markDeadlineCutOff(status, generation, nil)
 			}); updateErr != nil {
 				return ctrl.Result{}, updateErr
@@ -3063,15 +3063,15 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	sandboxesByTask := make(map[string]sandboxv1beta1.Sandbox)
 	for _, sb := range sandboxList.Items {
-		taskID := sb.Annotations[discovery.AnnotationTaskID]
+		taskID := sb.Annotations[discovery.AnnotationEvalID]
 		if taskID != "" {
 			sandboxesByTask[taskID] = sb
 		}
 	}
 
 	// Clean up lingering sandboxes for tasks already in a terminal phase (e.g. from a crash before sandbox deletion)
-	for _, t := range run.Status.Tasks {
-		if t.Phase == v1alpha1.TaskPhaseCompleted || t.Phase == v1alpha1.TaskPhaseFailed || t.Phase == v1alpha1.TaskPhaseSkipped {
+	for _, t := range run.Status.Evals {
+		if t.Phase == v1alpha1.EvalPhaseCompleted || t.Phase == v1alpha1.EvalPhaseFailed || t.Phase == v1alpha1.EvalPhaseSkipped {
 			if sb, ok := sandboxesByTask[t.ID]; ok {
 				sbKey := types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}
 				if err := r.Delete(ctx, &sb); err != nil && !apierrors.IsNotFound(err) {
@@ -3085,21 +3085,21 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	// Count active running standalone tasks (pooled taskSet tasks are accounted for by activeWarmSandboxCount).
 	runningStandaloneCount := 0
-	standaloneTasks := run.Status.Tasks
-	if taskSetPlan.hasPooledTasks() {
-		standaloneTasks = make([]v1alpha1.TaskStatus, 0, len(run.Status.Tasks))
-		for _, t := range run.Status.Tasks {
-			if taskSetPlan.isPooledTask(t.ID) {
+	standaloneTasks := run.Status.Evals
+	if evalSetPlan.hasPooledTasks() {
+		standaloneTasks = make([]v1alpha1.EvalStatus, 0, len(run.Status.Evals))
+		for _, t := range run.Status.Evals {
+			if evalSetPlan.isPooledTask(t.ID) {
 				continue
 			}
 			standaloneTasks = append(standaloneTasks, t)
-			if t.Phase == v1alpha1.TaskPhaseRunning {
+			if t.Phase == v1alpha1.EvalPhaseRunning {
 				runningStandaloneCount++
 			}
 		}
 	} else {
-		for _, t := range run.Status.Tasks {
-			if t.Phase == v1alpha1.TaskPhaseRunning {
+		for _, t := range run.Status.Evals {
+			if t.Phase == v1alpha1.EvalPhaseRunning {
 				runningStandaloneCount++
 			}
 		}
@@ -3111,7 +3111,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
-		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Tasks, taskSetPlan.manifestTasksByID) {
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Evals, evalSetPlan.manifestTasksByID) {
 			activeKindSandboxes, countErr := r.countActiveKindSandboxes(ctx)
 			if countErr != nil {
 				return ctrl.Result{}, countErr
@@ -3119,9 +3119,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			availableKindSlots = min(availableSlots, max(0, maxKindSandboxes-activeKindSandboxes))
 		}
 
-		allocations := r.planSlotAllocations(run, taskSetPlan, availableSlots, availableKindSlots)
+		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
 		if len(allocations.taskSetBootOrder) > 0 {
-			if bootErr := r.bootTaskSetSandboxes(ctx, req, run, taskSetPlan, allocations.taskSetBootOrder, &taskSetResult); bootErr != nil {
+			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult); bootErr != nil {
 				return ctrl.Result{}, bootErr
 			}
 		}
@@ -3133,7 +3133,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 			candidateStandaloneTasks := standaloneTasks
 			if allocations.standaloneKindSlots < allocations.standaloneSlots {
-				candidateStandaloneTasks = capPendingKindTasks(standaloneTasks, taskSetPlan.manifestTasksByID, prebuildPhases, allocations.standaloneKindSlots)
+				candidateStandaloneTasks = capPendingKindTasks(standaloneTasks, evalSetPlan.manifestTasksByID, prebuildPhases, allocations.standaloneKindSlots)
 			}
 			pendingDecisions := decidePendingTasks(
 				candidateStandaloneTasks,
@@ -3185,7 +3185,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	maxMessageBytes := r.maxMessageBytes()
 
 	type standaloneTaskOutcome struct {
-		task                        v1alpha1.TaskStatus
+		task                        v1alpha1.EvalStatus
 		observedSandbox             *sandboxv1beta1.Sandbox
 		decision                    *runningTaskDecision
 		asyncResult                 *taskExecutionResult
@@ -3194,9 +3194,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		reconcileErr                error
 	}
 
-	var runningStandaloneTasks []v1alpha1.TaskStatus
-	for _, task := range run.Status.Tasks {
-		if task.Phase != v1alpha1.TaskPhaseRunning || taskSetPlan.isPooledTask(task.ID) {
+	var runningStandaloneTasks []v1alpha1.EvalStatus
+	for _, task := range run.Status.Evals {
+		if task.Phase != v1alpha1.EvalPhaseRunning || evalSetPlan.isPooledTask(task.ID) {
 			continue
 		}
 		runningStandaloneTasks = append(runningStandaloneTasks, task)
@@ -3206,7 +3206,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	var standaloneWaitGroup sync.WaitGroup
 	for i, task := range runningStandaloneTasks {
 		standaloneWaitGroup.Add(1)
-		go func(index int, targetTask v1alpha1.TaskStatus) {
+		go func(index int, targetTask v1alpha1.EvalStatus) {
 			defer standaloneWaitGroup.Done()
 			outcome := standaloneTaskOutcome{task: targetTask}
 			requiredOAuthSecretNames := taskRequiredServicePortalOAuthSecretNames(findManifestTask(manifest, targetTask.ID))
@@ -3375,8 +3375,8 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	if hasStatusUpdates {
-		gcpProjectsByTask := collectTaskGCPProjects(run.Status.Tasks)
-		gkeClustersByTask := collectTaskGKEClusters(run.Status.Tasks)
+		gcpProjectsByTask := collectTaskGCPProjects(run.Status.Evals)
+		gkeClustersByTask := collectTaskGKEClusters(run.Status.Evals)
 		statusNow := metav1.NewTime(r.now())
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
 			applyRunningTaskDecisions(status, decisions, statusNow)
@@ -3437,7 +3437,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 		taskResults = syncResults
 	}
-	executionDecisions := decideExecutionResults(run.Status.Tasks, taskResults)
+	executionDecisions := decideExecutionResults(run.Status.Evals, taskResults)
 	deadlineExceeded := r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline)
 
 	if err := r.applyExecutionResultStatus(ctx, req.NamespacedName, run.Spec, executionDecisions, taskResults, deadlineExceeded); err != nil {
@@ -3470,7 +3470,7 @@ type pendingTaskObservation struct {
 }
 
 type pendingTaskDecision struct {
-	task    v1alpha1.TaskStatus
+	task    v1alpha1.EvalStatus
 	action  pendingTaskAction
 	sandbox *sandboxv1beta1.Sandbox
 }
@@ -3482,7 +3482,7 @@ type pendingTaskStartOutcome struct {
 	failureMessage     string
 	sandboxOnly        bool
 	timeoutSeconds     int
-	resources          *v1alpha1.TaskResources
+	resources          *v1alpha1.EvalResources
 	gcpProject         string
 	createdGCPProject  bool
 	leasedGCPProject   bool
@@ -3495,12 +3495,12 @@ type pendingTaskStartOutcome struct {
 func (r *RunReconciler) observePendingTasks(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	tasks []v1alpha1.TaskStatus,
+	tasks []v1alpha1.EvalStatus,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) (map[string]pendingTaskObservation, error) {
 	observations := make(map[string]pendingTaskObservation)
 	for _, task := range tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
+		if task.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		observation, err := r.observePendingTask(ctx, run, task, sandboxesByTask)
@@ -3515,7 +3515,7 @@ func (r *RunReconciler) observePendingTasks(
 func (r *RunReconciler) observePendingTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) (pendingTaskObservation, error) {
 	if existingSandbox, exists := sandboxesByTask[task.ID]; exists {
@@ -3523,7 +3523,7 @@ func (r *RunReconciler) observePendingTask(
 		return pendingTaskObservation{sandbox: &sandboxCopy}, nil
 	}
 	// Check if a terminating pod with the same name still exists from an earlier attempt.
-	sandboxName := discovery.TaskSandboxNameForRun(run.Name, task.ID)
+	sandboxName := discovery.EvalSandboxNameForRun(run.Name, task.ID)
 	podKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 	var existingPod corev1.Pod
 	if err := r.Get(ctx, podKey, &existingPod); err != nil {
@@ -3536,7 +3536,7 @@ func (r *RunReconciler) observePendingTask(
 }
 
 func decidePendingTasks(
-	tasks []v1alpha1.TaskStatus,
+	tasks []v1alpha1.EvalStatus,
 	observations map[string]pendingTaskObservation,
 	availableSlots int,
 	controllerInstance string,
@@ -3549,7 +3549,7 @@ func decidePendingTasks(
 	remainingSlots := availableSlots
 	var decisions []pendingTaskDecision
 	for _, task := range tasks {
-		if task.Phase != v1alpha1.TaskPhasePending {
+		if task.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		if prebuildName := prebuildsByTask[task.ID]; prebuildName != "" {
@@ -3643,7 +3643,7 @@ func (r *RunReconciler) startPendingTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) pendingTaskStartOutcome {
 	logger := log.FromContext(ctx)
@@ -3668,7 +3668,7 @@ func (r *RunReconciler) startPendingTask(
 		}
 	}
 
-	sandboxName := discovery.TaskSandboxNameForRun(run.Name, taskID)
+	sandboxName := discovery.EvalSandboxNameForRun(run.Name, taskID)
 	leaseOwner := pooledResourceLeaseOwner{
 		runName:     run.Name,
 		taskID:      taskID,
@@ -3818,7 +3818,7 @@ func (r *RunReconciler) startPendingTask(
 	if manifestTask != nil && isSandboxTask(*manifestTask) {
 		outcome.sandboxOnly = true
 		outcome.timeoutSeconds = r.effectiveTaskCommandTimeoutSeconds(*manifestTask, run.Status.ExecutionDeadline)
-		outcome.resources = &v1alpha1.TaskResources{
+		outcome.resources = &v1alpha1.EvalResources{
 			Limits: discovery.EvalResourceLimits(*manifestTask),
 		}
 	}
@@ -3831,7 +3831,7 @@ func (r *RunReconciler) ensureKindBootstrapConfigMap(ctx context.Context) error 
 
 func (r *RunReconciler) buildPendingTaskSandbox(
 	run *v1alpha1.Run,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	manifestTask *v1alpha1.ManifestEval,
 	sandboxName string,
 	token string,
@@ -3861,10 +3861,10 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		imageRegistry = servicePortalOptions.RegistryServicePortalHostForRun(run)
 	}
 
-	return discovery.BuildTaskSandbox(run, task.ID, discovery.TaskSandboxConfig{
+	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
-		TaskAttempt:            task.Restarts,
+		EvalAttempt:            task.Restarts,
 		SampleRunnerImage:      r.sampleRunnerImage(),
 		Image:                  taskImage,
 		AuthTokenDigest:        discovery.AuthTokenDigest(token),
@@ -3873,7 +3873,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		SandboxdImage:          r.sandboxdImage(),
 		CloneRepo:              sandboxTask && run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
-		SandboxTask:            sandboxTask,
+		SandboxEval:            sandboxTask,
 		KindCluster:            kindCluster,
 		KindClusterLimits:      kindClusterLimits,
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
@@ -3888,14 +3888,14 @@ func applyPendingTaskStartOutcomes(
 	outcomes map[string]pendingTaskStartOutcome,
 	now metav1.Time,
 ) {
-	for i := range status.Tasks {
-		task := &status.Tasks[i]
+	for i := range status.Evals {
+		task := &status.Evals[i]
 		outcome, ok := outcomes[task.ID]
 		if !ok {
 			continue
 		}
 		if !outcome.started {
-			task.Phase = v1alpha1.TaskPhaseFailed
+			task.Phase = v1alpha1.EvalPhaseFailed
 			task.Message = outcome.failureMessage
 			task.FinishedAt = &now
 			task.GCPProject = ""
@@ -3903,8 +3903,8 @@ func applyPendingTaskStartOutcomes(
 			task.GKEClusterEndpoint = ""
 			continue
 		}
-		if task.Phase == v1alpha1.TaskPhasePending && task.Restarts == outcome.expectedRestarts {
-			task.Phase = v1alpha1.TaskPhaseRunning
+		if task.Phase == v1alpha1.EvalPhasePending && task.Restarts == outcome.expectedRestarts {
+			task.Phase = v1alpha1.EvalPhaseRunning
 			task.StartedAt = &now
 			if outcome.sandboxOnly {
 				task.TimeoutSeconds = outcome.timeoutSeconds
@@ -3919,7 +3919,7 @@ func applyPendingTaskStartOutcomes(
 			}
 		}
 	}
-	status.Summary = ComputeRunSummary(status.Tasks)
+	status.Summary = ComputeRunSummary(status.Evals)
 }
 
 func hasStartedPendingTask(outcomes map[string]pendingTaskStartOutcome) bool {
@@ -3985,7 +3985,7 @@ func isOldTaskSandbox(sandbox *sandboxv1beta1.Sandbox, controllerInstance string
 	if sandbox.Annotations[discovery.AnnotationControllerInstance] != controllerInstance {
 		return true
 	}
-	if rawAttempt, ok := sandbox.Annotations[discovery.AnnotationTaskAttempt]; ok {
+	if rawAttempt, ok := sandbox.Annotations[discovery.AnnotationEvalAttempt]; ok {
 		if attempt, err := strconv.Atoi(rawAttempt); err == nil && attempt < taskRestarts {
 			return true
 		}
@@ -4020,7 +4020,7 @@ func (r *RunReconciler) uncachedReader() client.Reader {
 func (r *RunReconciler) observeRunningTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	requiredOAuthSecretNames []string,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 	now time.Time,
@@ -4089,7 +4089,7 @@ func (r *RunReconciler) observeTaskSandbox(
 		return &sandbox, nil
 	}
 	// Prefer reading back the created object with the API reader (uncached)
-	sandboxName := discovery.TaskSandboxNameForRun(run.Name, taskID)
+	sandboxName := discovery.EvalSandboxNameForRun(run.Name, taskID)
 	sandboxKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 	var directSandbox sandboxv1beta1.Sandbox
 	if err := r.uncachedReader().Get(ctx, sandboxKey, &directSandbox); err != nil {
@@ -4101,11 +4101,11 @@ func (r *RunReconciler) observeTaskSandbox(
 	return &directSandbox, nil
 }
 
-func (r *RunReconciler) observeTaskStartedAt(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus) (time.Time, error) {
+func (r *RunReconciler) observeTaskStartedAt(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus) (time.Time, error) {
 	if task.StartedAt != nil {
 		return task.StartedAt.Time, nil
 	}
-	secretName := discovery.TaskAuthSecretNameForRun(run.Name, task.ID)
+	secretName := discovery.EvalAuthSecretNameForRun(run.Name, task.ID)
 	secretNamespace := run.Namespace
 	if secretNamespace == "" {
 		secretNamespace = discovery.DefaultControllerNamespace
@@ -4148,7 +4148,7 @@ func (r *RunReconciler) observeTaskPod(ctx context.Context, taskID string, sandb
 // decideInfrastructureFailure decides whether an infrastructure failure retries in a fresh sandbox
 // or fails the task terminally once maxTaskAttempts have been exhausted.
 func decideInfrastructureFailure(
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	reason string,
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
@@ -4175,7 +4175,7 @@ func decideInfrastructureFailure(
 }
 
 func decideRunningTask(
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	observation runningTaskObservation,
 	now time.Time,
 	gracePeriod time.Duration,
@@ -4254,7 +4254,7 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	observation runningTaskObservation,
 	now time.Time,
 	gracePeriod time.Duration,
@@ -4329,9 +4329,9 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 }
 
 func applyRunningTaskDecisions(status *v1alpha1.RunStatus, decisions map[string]runningTaskDecision, now metav1.Time) {
-	for i := range status.Tasks {
-		task := &status.Tasks[i]
-		if task.Phase != v1alpha1.TaskPhaseRunning {
+	for i := range status.Evals {
+		task := &status.Evals[i]
+		if task.Phase != v1alpha1.EvalPhaseRunning {
 			continue
 		}
 		decision, ok := decisions[task.ID]
@@ -4340,10 +4340,10 @@ func applyRunningTaskDecisions(status *v1alpha1.RunStatus, decisions map[string]
 		}
 		applyRunningTaskDecision(task, decision, now)
 	}
-	status.Summary = ComputeRunSummary(status.Tasks)
+	status.Summary = ComputeRunSummary(status.Evals)
 }
 
-func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDecision, now metav1.Time) {
+func applyRunningTaskDecision(task *v1alpha1.EvalStatus, decision runningTaskDecision, now metav1.Time) {
 	if !decision.cleansUpSandbox() {
 		if decision.servicePortalBoundPodUID != "" {
 			task.ServicePortalBoundPodUID = decision.servicePortalBoundPodUID
@@ -4365,7 +4365,7 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 			task.LastProgressAt = decision.lastProgressAt
 		}
 	case runningTaskActionFail:
-		task.Phase = v1alpha1.TaskPhaseFailed
+		task.Phase = v1alpha1.EvalPhaseFailed
 		task.Message = decision.message
 		task.FinishedAt = &now
 		task.ExecutionID = ""
@@ -4379,7 +4379,7 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 	case runningTaskActionRescue:
 		applyRescuedTaskStatus(task, decision.rescued)
 	case runningTaskActionRestart:
-		task.Phase = v1alpha1.TaskPhasePending
+		task.Phase = v1alpha1.EvalPhasePending
 		task.Restarts++
 		if decision.countsAsFailure {
 			task.FailureAttempts++
@@ -4400,8 +4400,8 @@ func applyRunningTaskDecision(task *v1alpha1.TaskStatus, decision runningTaskDec
 	}
 }
 
-func applyRescuedTaskStatus(task *v1alpha1.TaskStatus, rescued *rescuedTaskInfo) {
-	task.Phase = v1alpha1.TaskPhaseCompleted
+func applyRescuedTaskStatus(task *v1alpha1.EvalStatus, rescued *rescuedTaskInfo) {
+	task.Phase = v1alpha1.EvalPhaseCompleted
 	task.ExecutionID = ""
 	task.ServicePortalBoundPodUID = ""
 	task.GCPProject = ""
@@ -4466,7 +4466,7 @@ func applyRescuedTaskStatus(task *v1alpha1.TaskStatus, rescued *rescuedTaskInfo)
 	fillRescuedTaskDefaults(task)
 }
 
-func fillRescuedTaskDefaults(task *v1alpha1.TaskStatus) {
+func fillRescuedTaskDefaults(task *v1alpha1.EvalStatus) {
 	if task.MeanScore == nil && task.Samples > 0 {
 		mean := float64(task.Successes) / float64(task.Samples)
 		task.MeanScore = &mean
@@ -4489,7 +4489,7 @@ func fillRescuedTaskDefaults(task *v1alpha1.TaskStatus) {
 	}
 }
 
-func rescuedSampleCount(task v1alpha1.TaskStatus, rescued *rescuedTaskInfo) int {
+func rescuedSampleCount(task v1alpha1.EvalStatus, rescued *rescuedTaskInfo) int {
 	if task.Samples != 0 {
 		return task.Samples
 	}
@@ -4511,12 +4511,12 @@ func (r *RunReconciler) cleanupDecidedTaskSandboxes(
 	gkeClustersByTask map[string]string,
 ) {
 	logger := log.FromContext(ctx)
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		decision, ok := decisions[task.ID]
 		if !ok || !decision.cleansUpSandbox() {
 			continue
 		}
-		sandboxName := discovery.TaskSandboxNameForRun(run.Name, task.ID)
+		sandboxName := discovery.EvalSandboxNameForRun(run.Name, task.ID)
 		sandboxKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
 		if sandbox, ok := sandboxesByTask[task.ID]; ok {
 			if err := r.Delete(ctx, &sandbox); err != nil && !apierrors.IsNotFound(err) {
@@ -4547,7 +4547,7 @@ func deleteTaskSandboxErrorMessage(action runningTaskAction) string {
 }
 
 type readyTaskItem struct {
-	task    v1alpha1.TaskStatus
+	task    v1alpha1.EvalStatus
 	sandbox sandboxv1beta1.Sandbox
 	pod     corev1.Pod
 }
@@ -4573,7 +4573,7 @@ func (r *RunReconciler) executeReadyTasks(
 
 	for _, item := range readyTasks {
 		waitGroup.Add(1)
-		go func(task v1alpha1.TaskStatus, sandbox sandboxv1beta1.Sandbox, pod corev1.Pod) {
+		go func(task v1alpha1.EvalStatus, sandbox sandboxv1beta1.Sandbox, pod corev1.Pod) {
 			defer waitGroup.Done()
 			result := r.executeTask(ctx, run, task.ID, &sandbox, &pod)
 			resultsChannel <- result
@@ -4591,7 +4591,7 @@ func (r *RunReconciler) executeReadyTasks(
 }
 
 func decideExecutionResults(
-	tasks []v1alpha1.TaskStatus,
+	tasks []v1alpha1.EvalStatus,
 	taskResults map[string]taskExecutionResult,
 ) map[string]executionResultDecision {
 	decisions := make(map[string]executionResultDecision, len(taskResults))
@@ -4605,7 +4605,7 @@ func decideExecutionResults(
 	return decisions
 }
 
-func decideExecutionResult(task v1alpha1.TaskStatus, result taskExecutionResult) executionResultDecision {
+func decideExecutionResult(task v1alpha1.EvalStatus, result taskExecutionResult) executionResultDecision {
 	return executionResultDecision{
 		action: executionResultActionApply,
 		result: result,
@@ -4635,22 +4635,22 @@ func applyExecutionResultDecisions(
 	decisions map[string]executionResultDecision,
 	now metav1.Time,
 ) {
-	for i := range status.Tasks {
-		task := &status.Tasks[i]
+	for i := range status.Evals {
+		task := &status.Evals[i]
 		decision, ok := decisions[task.ID]
 		if !ok {
 			continue
 		}
 		applyExecutionResultDecision(task, runSpec, decision, now)
 	}
-	status.Summary = ComputeRunSummary(status.Tasks)
-	if totalCost, hasCost := computeRunTotalCost(status.Tasks); hasCost {
+	status.Summary = ComputeRunSummary(status.Evals)
+	if totalCost, hasCost := computeRunTotalCost(status.Evals); hasCost {
 		status.CostUSD = &totalCost
 	}
 }
 
 func applyExecutionResultDecision(
-	task *v1alpha1.TaskStatus,
+	task *v1alpha1.EvalStatus,
 	runSpec v1alpha1.RunSpec,
 	decision executionResultDecision,
 	now metav1.Time,
@@ -4662,13 +4662,13 @@ func applyExecutionResultDecision(
 }
 
 func applyTaskExecutionResult(
-	task *v1alpha1.TaskStatus,
+	task *v1alpha1.EvalStatus,
 	runSpec v1alpha1.RunSpec,
 	result taskExecutionResult,
 	now metav1.Time,
 ) {
 	task.Phase = result.phase
-	if result.phase == v1alpha1.TaskPhaseCompleted || result.phase == v1alpha1.TaskPhaseFailed || result.phase == v1alpha1.TaskPhaseSkipped {
+	if result.phase == v1alpha1.EvalPhaseCompleted || result.phase == v1alpha1.EvalPhaseFailed || result.phase == v1alpha1.EvalPhaseSkipped {
 		task.ExecutionID = ""
 		task.ServicePortalBoundPodUID = ""
 		task.GCPProject = ""
@@ -4681,7 +4681,7 @@ func applyTaskExecutionResult(
 		task.Cohort = v1alpha1.DefaultCohort
 	}
 	if result.taskSet != "" {
-		task.TaskSet = result.taskSet
+		task.EvalSet = result.taskSet
 	}
 	task.Samples = result.samples
 	task.Successes = result.successes
@@ -4703,7 +4703,7 @@ func applyTaskExecutionResult(
 	task.FinishedAt = result.finishedAt
 
 	finalSamplesDone := result.samples
-	if result.phase != v1alpha1.TaskPhaseCompleted && task.SamplesDone > finalSamplesDone {
+	if result.phase != v1alpha1.EvalPhaseCompleted && task.SamplesDone > finalSamplesDone {
 		finalSamplesDone = task.SamplesDone
 	}
 	if finalSamplesDone > task.SamplesDone {
@@ -4730,7 +4730,7 @@ func applyTaskExecutionResult(
 	}
 }
 
-func computeRunTotalCost(tasks []v1alpha1.TaskStatus) (float64, bool) {
+func computeRunTotalCost(tasks []v1alpha1.EvalStatus) (float64, bool) {
 	var totalCost float64
 	hasCost := false
 	for i := range tasks {
@@ -4801,7 +4801,7 @@ func (r *RunReconciler) cleanupExecutedTaskSandboxes(
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) {
 	logger := log.FromContext(ctx)
-	for _, task := range run.Status.Tasks {
+	for _, task := range run.Status.Evals {
 		if _, ok := decisions[task.ID]; !ok {
 			continue
 		}
@@ -4822,13 +4822,13 @@ func (r *RunReconciler) cleanupExecutedTaskSandboxes(
 }
 
 type rescuedTaskInfo struct {
-	agg     *artifacts.TaskAggregates
-	summary *artifacts.TaskSummary
+	agg     *artifacts.EvalAggregates
+	summary *artifacts.EvalSummary
 	logPath string
 	logHash string
 }
 
-func (r *RunReconciler) probeTaskRescue(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus) (*rescuedTaskInfo, error) {
+func (r *RunReconciler) probeTaskRescue(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus) (*rescuedTaskInfo, error) {
 	logger := log.FromContext(ctx)
 	requestedWindow := taskRequestedWindowSize(run.Spec, task)
 	var rescuedLogPath string
@@ -4859,7 +4859,7 @@ func (r *RunReconciler) probeTaskRescue(ctx context.Context, run *v1alpha1.Run, 
 			}
 			logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "not_found")
 		} else if len(data) > 0 {
-			var sum artifacts.TaskSummary
+			var sum artifacts.EvalSummary
 			if parseErr := json.Unmarshal(data, &sum); parseErr != nil {
 				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "unparseable", "error", parseErr)
 			} else if sum.RunName != run.Name || (run.Namespace != "" && sum.RunNamespace != run.Namespace) {
@@ -4911,10 +4911,10 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 		}
 	}
 
-	for i := range status.Tasks {
-		task := &status.Tasks[i]
+	for i := range status.Evals {
+		task := &status.Evals[i]
 		if res, ok := taskResults[task.ID]; ok && res.cutOff {
-			task.Phase = v1alpha1.TaskPhaseFailed
+			task.Phase = v1alpha1.EvalPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
@@ -4929,8 +4929,8 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			}
 			task.Message = fmt.Sprintf("cut off by Run execution deadline after running for %s", formatTaskDuration(elapsed))
 			runningCutOffCount++
-		} else if task.Phase == v1alpha1.TaskPhaseRunning {
-			task.Phase = v1alpha1.TaskPhaseFailed
+		} else if task.Phase == v1alpha1.EvalPhaseRunning {
+			task.Phase = v1alpha1.EvalPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
@@ -4943,8 +4943,8 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			}
 			task.Message = fmt.Sprintf("cut off by Run execution deadline after running for %s", formatTaskDuration(elapsed))
 			runningCutOffCount++
-		} else if task.Phase == v1alpha1.TaskPhasePending {
-			task.Phase = v1alpha1.TaskPhaseFailed
+		} else if task.Phase == v1alpha1.EvalPhasePending {
+			task.Phase = v1alpha1.EvalPhaseFailed
 			task.ExecutionID = ""
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
@@ -4970,7 +4970,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 
 	status.Phase = v1alpha1.RunPhaseFailed
 	status.Message = message
-	clearTaskSetPoolSandboxes(status)
+	clearEvalSetPoolSandboxes(status)
 	meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 		Type:               "Completed",
 		Status:             metav1.ConditionFalse,
@@ -4978,22 +4978,22 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 		Message:            message,
 		ObservedGeneration: generation,
 	})
-	status.Summary = ComputeRunSummary(status.Tasks)
+	status.Summary = ComputeRunSummary(status.Evals)
 }
 
 type taskExecutionResult struct {
 	taskID          string
 	cohort          string
 	taskSet         string
-	phase           v1alpha1.TaskPhase
+	phase           v1alpha1.EvalPhase
 	samples         int
 	successes       int
 	meanScore       *float64
 	successRate     *float64
 	successRateCI   *v1alpha1.ConfidenceInterval
 	successRateSD   *float64
-	tokens          *v1alpha1.TaskTokens
-	latency         *v1alpha1.TaskLatency
+	tokens          *v1alpha1.EvalTokens
+	latency         *v1alpha1.EvalLatency
 	costUSD         *float64
 	costSource      v1alpha1.CostSource
 	possibleSamples int
@@ -5004,10 +5004,10 @@ type taskExecutionResult struct {
 	errorSummary    string
 	logPath         string
 	logHash         string
-	artifacts       []v1alpha1.TaskArtifact
+	artifacts       []v1alpha1.EvalArtifact
 	sampleRange     *v1alpha1.SampleRange
 	timeoutSeconds  int
-	resources       *v1alpha1.TaskResources
+	resources       *v1alpha1.EvalResources
 	finishedAt      *metav1.Time
 	cutOff          bool
 }
@@ -5039,7 +5039,7 @@ func (r *RunReconciler) handleStepExecutionFailure(
 		logger.Error(errors.New(message), fmt.Sprintf("Task step %s timed out", stepName), "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     message,
 			sampleRange: sampleRange,
 		}, true
@@ -5049,7 +5049,7 @@ func (r *RunReconciler) handleStepExecutionFailure(
 		logger.Error(stepError, fmt.Sprintf("Task step %s failed", stepName), "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     message,
 			sampleRange: sampleRange,
 		}, true
@@ -5083,7 +5083,7 @@ func (r *RunReconciler) handleStepExecutionFailure(
 	logger.Error(errors.New(message), fmt.Sprintf("Task step %s failed", stepName), "task", taskID, "exitCode", exitCode, "stderr", tail)
 	return taskExecutionResult{
 		taskID:      taskID,
-		phase:       v1alpha1.TaskPhaseFailed,
+		phase:       v1alpha1.EvalPhaseFailed,
 		message:     message,
 		sampleRange: sampleRange,
 	}, true
@@ -5107,7 +5107,7 @@ func (r *RunReconciler) handleStepReadFailure(
 		logger.Error(errors.New(message), fmt.Sprintf("Task step read %s timed out", stepName), "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     message,
 			sampleRange: sampleRange,
 		}, true
@@ -5116,7 +5116,7 @@ func (r *RunReconciler) handleStepReadFailure(
 	logger.Error(readError, fmt.Sprintf("Task step read %s failed", stepName), "task", taskID)
 	return taskExecutionResult{
 		taskID:      taskID,
-		phase:       v1alpha1.TaskPhaseFailed,
+		phase:       v1alpha1.EvalPhaseFailed,
 		message:     message,
 		sampleRange: sampleRange,
 	}, true
@@ -5137,7 +5137,7 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 			now := metav1.NewTime(r.now())
 			res.finishedAt = &now
 		}
-		if res.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		if res.phase == v1alpha1.EvalPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			res.cutOff = true
 		}
 	}()
@@ -5160,7 +5160,7 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 	if targetTask == nil {
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     "task definition not found in manifest",
 			sampleRange: effRange,
 		}
@@ -5177,7 +5177,7 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 	if err != nil {
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     err.Error(),
 			sampleRange: effRange,
 		}
@@ -5188,7 +5188,7 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 		}
 	}()
 	defer func() {
-		if (res.phase == v1alpha1.TaskPhaseCompleted || res.phase == v1alpha1.TaskPhaseFailed) && len(res.artifacts) == 0 {
+		if (res.phase == v1alpha1.EvalPhaseCompleted || res.phase == v1alpha1.EvalPhaseFailed) && len(res.artifacts) == 0 {
 			res.artifacts = r.captureTaskExtraArtifacts(ctx, run, taskID, sbClient)
 		}
 	}()
@@ -5199,7 +5199,7 @@ func (r *RunReconciler) executeTask(ctx context.Context, run *v1alpha1.Run, task
 
 	return taskExecutionResult{
 		taskID:      taskID,
-		phase:       v1alpha1.TaskPhaseFailed,
+		phase:       v1alpha1.EvalPhaseFailed,
 		message:     "unexpected non-sandbox task in synchronous execution path",
 		sampleRange: effRange,
 	}
@@ -5242,7 +5242,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 			logger.Error(errors.New(msg), "Task step list /out timed out", "task", taskID)
 			return taskExecutionResult{
 				taskID:      taskID,
-				phase:       v1alpha1.TaskPhaseFailed,
+				phase:       v1alpha1.EvalPhaseFailed,
 				message:     msg,
 				sampleRange: effRange,
 			}
@@ -5251,7 +5251,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		logger.Error(lsErr, "Task step list /out failed", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     msg,
 			sampleRange: effRange,
 		}
@@ -5263,7 +5263,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		logger.Error(errors.New(msg), "Task step find JSON log failed", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     msg,
 			sampleRange: effRange,
 		}
@@ -5283,7 +5283,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		logger.Error(parseErr, "Task step parse inspect log failed", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     msg,
 			sampleRange: effRange,
 		}
@@ -5319,7 +5319,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		artifactSampleRange = &artifacts.SampleRange{Start: effRange.Start, End: effRange.End}
 	}
 
-	sampleSummaries, primaryScorer, err := artifacts.ExtractTaskSampleSummaries(logBytes)
+	sampleSummaries, primaryScorer, err := artifacts.ExtractEvalSampleSummaries(logBytes)
 	if err != nil {
 		logger.V(1).Info("failed to extract task sample summaries from inspect log", "task", taskID, "error", err)
 	}
@@ -5330,7 +5330,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		RunName:           run.Name,
 		RunNamespace:      run.Namespace,
 		ControllerVersion: r.controllerVersion(),
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Model:             run.Spec.Model,
 		Commit:            run.Spec.Repo.Commit,
 		Scorer:            primaryScorer,
@@ -5360,7 +5360,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		msg := fmt.Sprintf("failed to store artifact: %v", storeErr)
 		return taskExecutionResult{
 			taskID:          taskID,
-			phase:           v1alpha1.TaskPhaseFailed,
+			phase:           v1alpha1.EvalPhaseFailed,
 			samples:         agg.Samples,
 			successes:       agg.Successes,
 			meanScore:       agg.MeanScore,
@@ -5379,7 +5379,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		logger.Error(errors.New(msg), "Task completed without scored samples", "task", taskID)
 		return taskExecutionResult{
 			taskID:          taskID,
-			phase:           v1alpha1.TaskPhaseFailed,
+			phase:           v1alpha1.EvalPhaseFailed,
 			message:         msg,
 			errorSamples:    agg.ErrorSamples,
 			errorSummary:    errorSummary,
@@ -5390,9 +5390,9 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		}
 	}
 
-	var v1Tokens *v1alpha1.TaskTokens
+	var v1Tokens *v1alpha1.EvalTokens
 	if tokens != nil {
-		v1Tokens = &v1alpha1.TaskTokens{
+		v1Tokens = &v1alpha1.EvalTokens{
 			Input:      tokens.Input,
 			Output:     tokens.Output,
 			Total:      tokens.Input + tokens.Output,
@@ -5402,9 +5402,9 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 		}
 	}
 
-	var v1Latency *v1alpha1.TaskLatency
+	var v1Latency *v1alpha1.EvalLatency
 	if latency != nil {
-		v1Latency = &v1alpha1.TaskLatency{
+		v1Latency = &v1alpha1.EvalLatency{
 			P50: latency.P50,
 			P95: latency.P95,
 		}
@@ -5414,7 +5414,7 @@ func (r *RunReconciler) finalizeInspectTaskResult(
 
 	return taskExecutionResult{
 		taskID:          taskID,
-		phase:           v1alpha1.TaskPhaseCompleted,
+		phase:           v1alpha1.EvalPhaseCompleted,
 		samples:         agg.Samples,
 		successes:       agg.Successes,
 		meanScore:       agg.MeanScore,
@@ -5444,8 +5444,8 @@ func isMockModel(model string) bool {
 const MaxInstructionBytes = 64 * 1024
 
 type taskTokensAndCost struct {
-	artifactTokens *artifacts.TaskTokens
-	v1Tokens       *v1alpha1.TaskTokens
+	artifactTokens *artifacts.EvalTokens
+	v1Tokens       *v1alpha1.EvalTokens
 	costUSD        *float64
 	costSource     v1alpha1.CostSource
 }
@@ -5456,12 +5456,12 @@ func (r *RunReconciler) computeAgentTokensAndCost(model string, agentResult *age
 	}
 	totalTokens := agentResult.InputTokens + agentResult.OutputTokens
 	tc := &taskTokensAndCost{
-		artifactTokens: &artifacts.TaskTokens{
+		artifactTokens: &artifacts.EvalTokens{
 			Input:  agentResult.InputTokens,
 			Output: agentResult.OutputTokens,
 			Total:  totalTokens,
 		},
-		v1Tokens: &v1alpha1.TaskTokens{
+		v1Tokens: &v1alpha1.EvalTokens{
 			Input:  agentResult.InputTokens,
 			Output: agentResult.OutputTokens,
 			Total:  totalTokens,
@@ -5475,13 +5475,13 @@ func (r *RunReconciler) computeAgentTokensAndCost(model string, agentResult *age
 	return tc
 }
 
-func (r *RunReconciler) computeInspectTokensAndCost(model string, tokens *artifacts.TaskTokens) *taskTokensAndCost {
+func (r *RunReconciler) computeInspectTokensAndCost(model string, tokens *artifacts.EvalTokens) *taskTokensAndCost {
 	if tokens == nil {
 		return nil
 	}
 	tokensAndCost := &taskTokensAndCost{
 		artifactTokens: tokens,
-		v1Tokens: &v1alpha1.TaskTokens{
+		v1Tokens: &v1alpha1.EvalTokens{
 			Input:      tokens.Input,
 			Output:     tokens.Output,
 			Total:      tokens.Input + tokens.Output,
@@ -5546,13 +5546,13 @@ func (r *RunReconciler) prepareAgentSessionInstruction(
 	cwd string,
 	taskEnv map[string]string,
 	effectiveTimeoutSeconds int,
-	effectiveResources *v1alpha1.TaskResources,
+	effectiveResources *v1alpha1.EvalResources,
 	effectiveRange *v1alpha1.SampleRange,
 ) (string, *taskExecutionResult) {
 	fail := func(message string) *taskExecutionResult {
 		return &taskExecutionResult{
 			taskID:         taskID,
-			phase:          v1alpha1.TaskPhaseFailed,
+			phase:          v1alpha1.EvalPhaseFailed,
 			message:        message,
 			timeoutSeconds: effectiveTimeoutSeconds,
 			resources:      effectiveResources,
@@ -5614,13 +5614,13 @@ func (r *RunReconciler) storeAgentArtifact(
 	meta := artifacts.RunMetadata{
 		RunName:      run.Name,
 		RunNamespace: run.Namespace,
-		TaskID:       taskID,
+		EvalID:       taskID,
 		Commit:       run.Spec.Repo.Commit,
 	}
 
 	sinkContext, sinkCancel := context.WithTimeout(context.WithoutCancel(ctx), r.artifactSinkTimeout())
 	defer sinkCancel()
-	if _, storeErr := artifacts.StoreTaskFileWithTimeout(sinkContext, r.artifactSink(), meta, "agent.json", data); storeErr != nil {
+	if _, storeErr := artifacts.StoreEvalFileWithTimeout(sinkContext, r.artifactSink(), meta, "agent.json", data); storeErr != nil {
 		logger.Error(storeErr, "failed to store agent artifact in sink")
 	}
 }
@@ -5652,7 +5652,7 @@ func (r *RunReconciler) executeSandboxTask(
 		logger.Error(err, "Task invalid timeoutSeconds", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     err.Error(),
 			sampleRange: effRange,
 		}
@@ -5661,7 +5661,7 @@ func (r *RunReconciler) executeSandboxTask(
 		logger.Error(err, "Task invalid resources", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     err.Error(),
 			sampleRange: effRange,
 		}
@@ -5670,12 +5670,12 @@ func (r *RunReconciler) executeSandboxTask(
 		logger.Error(err, "Task invalid agent", "task", taskID)
 		return taskExecutionResult{
 			taskID:      taskID,
-			phase:       v1alpha1.TaskPhaseFailed,
+			phase:       v1alpha1.EvalPhaseFailed,
 			message:     err.Error(),
 			sampleRange: effRange,
 		}
 	}
-	effectiveResources := &v1alpha1.TaskResources{
+	effectiveResources := &v1alpha1.EvalResources{
 		Limits: discovery.EvalResourceLimits(targetTask),
 	}
 
@@ -5726,7 +5726,7 @@ func isAgentSandboxTask(task *v1alpha1.ManifestEval) bool {
 func (r *RunReconciler) reconcileAgentSessionTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	targetTask v1alpha1.ManifestEval,
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
@@ -5739,7 +5739,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		cohort = v1alpha1.DefaultCohort
 	}
 	effectiveTimeoutSeconds := r.effectiveTaskCommandTimeoutSeconds(targetTask, run.Status.ExecutionDeadline)
-	var effectiveResources *v1alpha1.TaskResources
+	var effectiveResources *v1alpha1.EvalResources
 
 	finishResult := func(result taskExecutionResult) (*runningTaskDecision, *taskExecutionResult) {
 		result.taskID, result.cohort = task.ID, cohort
@@ -5756,7 +5756,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			finishedAt := metav1.NewTime(r.now())
 			result.finishedAt = &finishedAt
 		}
-		if result.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		if result.phase == v1alpha1.EvalPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			result.cutOff = true
 		}
 		return nil, &result
@@ -5767,28 +5767,28 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	}
 	handleRPCError := func(reason string, rpcError error) (*runningTaskDecision, *taskExecutionResult) {
 		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 		}
 		if status.Code(rpcError) == codes.Unauthenticated {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("step task command failed: unauthenticated: %v", rpcError)})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("step task command failed: unauthenticated: %v", rpcError)})
 		}
 		logger.Error(rpcError, reason)
 		return infraFailure(fmt.Sprintf("%s: %v", reason, rpcError))
 	}
 
 	if err := validateTaskTimeoutSeconds(targetTask); err != nil {
-		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: err.Error()})
 	}
 	if err := discovery.ValidateEvalResources(targetTask); err != nil {
-		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: err.Error()})
 	}
 	if err := discovery.ValidateEvalAgent(targetTask); err != nil {
-		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: err.Error()})
 	}
-	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(targetTask)}
+	effectiveResources = &v1alpha1.EvalResources{Limits: discovery.EvalResourceLimits(targetTask)}
 
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 	}
 
 	cwd := "repo"
@@ -5802,7 +5802,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	var session v1alpha1.Session
 	sessionExists := false
 	if sessionName == "" {
-		sessionName = discovery.TaskSessionNameForRun(run.Name, task.ID, task.Restarts)
+		sessionName = discovery.EvalSessionNameForRun(run.Name, task.ID, task.Restarts)
 	}
 	sessionKey := types.NamespacedName{Namespace: run.Namespace, Name: sessionName}
 	if err := r.uncachedReader().Get(ctx, sessionKey, &session); err == nil {
@@ -5817,7 +5817,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	if !sessionExists {
 		if r.AgentModel != nil || r.NewAgentModel != nil {
 			if _, modelErr := r.agentModelForRun(run); modelErr != nil {
-				return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: modelErr.Error()})
+				return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: modelErr.Error()})
 			}
 		}
 
@@ -5856,21 +5856,21 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 
 		sessionSpec := v1alpha1.SessionSpec{
 			RunName:     run.Name,
-			TaskID:      task.ID,
-			TaskAttempt: task.Restarts,
+			EvalID:      task.ID,
+			EvalAttempt: task.Restarts,
 			Model:       run.Spec.Model,
 			Instruction: instruction,
 			Sandbox: v1alpha1.SessionSandboxReference{
 				Name:           sandbox.Name,
 				Namespace:      sandbox.Namespace,
-				AuthSecretName: discovery.TaskAuthSecretNameForRun(run.Name, task.ID),
+				AuthSecretName: discovery.EvalAuthSecretNameForRun(run.Name, task.ID),
 			},
 			WorkingDir: cwd,
 			Env:        taskEnv,
 			Deadline:   &sessionDeadline,
 		}
 		sessionAnnotations := map[string]string{
-			discovery.AnnotationTaskID: task.ID,
+			discovery.AnnotationEvalID: task.ID,
 		}
 		if rawMode := strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]); rawMode != "" {
 			sessionAnnotations[discovery.AnnotationModelCacheMode] = rawMode
@@ -5886,7 +5886,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		}
 		if r.Scheme != nil {
 			if err := controllerutil.SetControllerReference(run, newSession, r.Scheme); err != nil {
-				return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("failed to set owner reference on agent session: %v", err)})
+				return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("failed to set owner reference on agent session: %v", err)})
 			}
 		}
 		if createErr := r.Create(ctx, newSession); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
@@ -5930,7 +5930,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			failureText = fmt.Sprintf("agent model error: %s", truncateMessage(errorMessage, r.maxMessageBytes()))
 		}
 		failedResult := taskExecutionResult{
-			phase:   v1alpha1.TaskPhaseFailed,
+			phase:   v1alpha1.EvalPhaseFailed,
 			message: failureText,
 		}
 		applyTokensAndCost(&failedResult, tokensAndCost)
@@ -5996,7 +5996,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	return finishResult(completedResult)
 }
 
-func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1alpha1.Run, taskID string, sbClient sandboxclient.Client, effRange *v1alpha1.SampleRange, startTime time.Time, effectiveTimeoutSeconds int, effectiveResources *v1alpha1.TaskResources, agentOutcome agentPhaseOutcome, tokensAndCost *taskTokensAndCost) taskExecutionResult {
+func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1alpha1.Run, taskID string, sbClient sandboxclient.Client, effRange *v1alpha1.SampleRange, startTime time.Time, effectiveTimeoutSeconds int, effectiveResources *v1alpha1.EvalResources, agentOutcome agentPhaseOutcome, tokensAndCost *taskTokensAndCost) taskExecutionResult {
 	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
 
 	// Step 2: Read /out/results.json via sandboxd ReadFile
@@ -6012,11 +6012,11 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 
 	// Step 3: Classify, parse, and validate results
 	var (
-		aggregates             *artifacts.TaskAggregates
-		sampleSummaries        []artifacts.TaskSampleSummary
+		aggregates             *artifacts.EvalAggregates
+		sampleSummaries        []artifacts.EvalSampleSummary
 		scorer                 string
 		possibleSamples        int
-		latency                *artifacts.TaskLatency
+		latency                *artifacts.EvalLatency
 		effectiveTokensAndCost = tokensAndCost
 		parseErr               error
 	)
@@ -6040,7 +6040,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		logger.Error(parseErr, "Task step parse results failed", "task", taskID)
 		failedResult := taskExecutionResult{
 			taskID:         taskID,
-			phase:          v1alpha1.TaskPhaseFailed,
+			phase:          v1alpha1.EvalPhaseFailed,
 			message:        message,
 			sampleRange:    effRange,
 			timeoutSeconds: effectiveTimeoutSeconds,
@@ -6064,7 +6064,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 
 	if storedArtifactKind == artifacts.ArtifactKindInspectLog {
 		var extractError error
-		extractedSummaries, extractedScorer, extractError := artifacts.ExtractTaskSampleSummaries(resultsToStore)
+		extractedSummaries, extractedScorer, extractError := artifacts.ExtractEvalSampleSummaries(resultsToStore)
 		if extractError != nil {
 			logger.V(1).Info("failed to extract task sample summaries from inspect log", "task", taskID, "error", extractError)
 		} else {
@@ -6105,7 +6105,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			End:   effRange.End,
 		}
 	}
-	var metaTokens *artifacts.TaskTokens
+	var metaTokens *artifacts.EvalTokens
 	var metaCostUSD *float64
 	var metaCostSource v1alpha1.CostSource
 	if effectiveTokensAndCost != nil {
@@ -6117,7 +6117,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		RunName:           run.Name,
 		RunNamespace:      run.Namespace,
 		ControllerVersion: r.controllerVersion(),
-		TaskID:            taskID,
+		EvalID:            taskID,
 		Model:             run.Spec.Model,
 		Commit:            run.Spec.Repo.Commit,
 		Scorer:            scorer,
@@ -6145,7 +6145,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		logger.Error(storeErr, "Failed to store artifact in sink", "task", taskID)
 		failedResult := taskExecutionResult{
 			taskID:          taskID,
-			phase:           v1alpha1.TaskPhaseFailed,
+			phase:           v1alpha1.EvalPhaseFailed,
 			samples:         aggregates.Samples,
 			successes:       aggregates.Successes,
 			meanScore:       aggregates.MeanScore,
@@ -6168,7 +6168,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		logger.Error(errors.New(message), "Task completed without scored samples", "task", taskID)
 		failedResult := taskExecutionResult{
 			taskID:          taskID,
-			phase:           v1alpha1.TaskPhaseFailed,
+			phase:           v1alpha1.EvalPhaseFailed,
 			message:         message,
 			errorSamples:    aggregates.ErrorSamples,
 			errorSummary:    errorSummary,
@@ -6183,9 +6183,9 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		return failedResult
 	}
 
-	var v1Latency *v1alpha1.TaskLatency
+	var v1Latency *v1alpha1.EvalLatency
 	if latency != nil {
-		v1Latency = &v1alpha1.TaskLatency{
+		v1Latency = &v1alpha1.EvalLatency{
 			P50: latency.P50,
 			P95: latency.P95,
 		}
@@ -6193,7 +6193,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 
 	completedResult := taskExecutionResult{
 		taskID:          taskID,
-		phase:           v1alpha1.TaskPhaseCompleted,
+		phase:           v1alpha1.EvalPhaseCompleted,
 		timeoutSeconds:  effectiveTimeoutSeconds,
 		resources:       effectiveResources,
 		samples:         aggregates.Samples,
@@ -6224,8 +6224,8 @@ func isInspectEvalTask(task *v1alpha1.ManifestEval) bool {
 	return task != nil && !isSandboxTask(*task)
 }
 
-func asyncTaskExecutionID(runName string, task v1alpha1.TaskStatus) string {
-	return fmt.Sprintf("%s-attempt-%d", discovery.TaskSandboxNameForRun(runName, task.ID), task.Restarts)
+func asyncTaskExecutionID(runName string, task v1alpha1.EvalStatus) string {
+	return fmt.Sprintf("%s-attempt-%d", discovery.EvalSandboxNameForRun(runName, task.ID), task.Restarts)
 }
 
 func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.Run, taskID string, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod) (sandboxclient.Client, error) {
@@ -6254,7 +6254,7 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 	return sandboxClient, nil
 }
 
-func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
+func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
 	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
@@ -6265,7 +6265,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 	if effectiveTimeoutSeconds <= 0 {
 		effectiveTimeoutSeconds = r.effectiveTaskCommandTimeoutSeconds(targetTask, run.Status.ExecutionDeadline)
 	}
-	var effectiveResources *v1alpha1.TaskResources
+	var effectiveResources *v1alpha1.EvalResources
 
 	finishResult := func(result taskExecutionResult) (*runningTaskDecision, *taskExecutionResult) {
 		result.taskID, result.cohort = task.ID, cohort
@@ -6282,7 +6282,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 			finishedAt := metav1.NewTime(r.now())
 			result.finishedAt = &finishedAt
 		}
-		if result.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		if result.phase == v1alpha1.EvalPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			result.cutOff = true
 		}
 		return nil, &result
@@ -6293,10 +6293,10 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 	}
 	handleRPCError := func(reason string, rpcError error) (*runningTaskDecision, *taskExecutionResult) {
 		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 		}
 		if status.Code(rpcError) == codes.Unauthenticated {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("step task command failed: unauthenticated: %v", rpcError)})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("step task command failed: unauthenticated: %v", rpcError)})
 		}
 		logger.Error(rpcError, reason)
 		return infraFailure(fmt.Sprintf("%s: %v", reason, rpcError))
@@ -6304,17 +6304,17 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 
 	if task.ExecutionID == "" {
 		if err := validateTaskTimeoutSeconds(targetTask); err != nil {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: err.Error()})
 		}
 		if err := discovery.ValidateEvalResources(targetTask); err != nil {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: err.Error()})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: err.Error()})
 		}
 	}
-	effectiveResources = &v1alpha1.TaskResources{Limits: discovery.EvalResourceLimits(targetTask)}
+	effectiveResources = &v1alpha1.EvalResources{Limits: discovery.EvalResourceLimits(targetTask)}
 
 	if task.ExecutionID != "" {
 		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 		}
 		taskTimeout := r.executionStepTimeout()
 		if task.TimeoutSeconds > 0 {
@@ -6323,7 +6323,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 			taskTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
 		}
 		if task.StartedAt != nil && !r.now().Before(task.StartedAt.Time.Add(taskTimeout)) {
-			timedOutResult := taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: "step task command failed: sandbox did not report completion"}
+			timedOutResult := taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: "step task command failed: sandbox did not report completion"}
 			timedOutResult.artifacts = r.captureTaskExtraArtifactsFromSandbox(ctx, run, task.ID, sandbox, pod)
 			return finishResult(timedOutResult)
 		}
@@ -6401,7 +6401,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 	}
 }
 
-func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.TaskStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
+func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1alpha1.Run, task v1alpha1.EvalStatus, targetTask v1alpha1.ManifestEval, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, maxMessageBytes int) (*runningTaskDecision, *taskExecutionResult) {
 	logger := log.FromContext(ctx).WithValues("task", task.ID, "run", run.Name)
 	effectiveRange := EffectiveSampleRange(run.Spec)
 	cohort := targetTask.Cohort
@@ -6418,7 +6418,7 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 			finishedAt := metav1.NewTime(r.now())
 			result.finishedAt = &finishedAt
 		}
-		if result.phase == v1alpha1.TaskPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+		if result.phase == v1alpha1.EvalPhaseFailed && r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 			result.cutOff = true
 		}
 		return nil, &result
@@ -6429,17 +6429,17 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 	}
 	handleRPCError := func(reason string, rpcError error) (*runningTaskDecision, *taskExecutionResult) {
 		if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 		}
 		if status.Code(rpcError) == codes.Unauthenticated {
-			return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, message: fmt.Sprintf("step inspect eval failed: unauthenticated: %v", rpcError)})
+			return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("step inspect eval failed: unauthenticated: %v", rpcError)})
 		}
 		logger.Error(rpcError, reason)
 		return infraFailure(fmt.Sprintf("%s: %v", reason, rpcError))
 	}
 
 	if r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		return finishResult(taskExecutionResult{phase: v1alpha1.TaskPhaseFailed, cutOff: true})
+		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -6554,7 +6554,7 @@ func (r *RunReconciler) pollInspectTaskProgress(
 	ctx context.Context,
 	sandboxClient sandboxclient.Client,
 	run *v1alpha1.Run,
-	task v1alpha1.TaskStatus,
+	task v1alpha1.EvalStatus,
 	effectiveRange *v1alpha1.SampleRange,
 	sandbox *sandboxv1beta1.Sandbox,
 	pod *corev1.Pod,
@@ -6671,7 +6671,7 @@ func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox 
 	err := r.updateRunStatus(ctx, key, func(status *v1alpha1.RunStatus, gen int64) {
 		status.Phase = v1alpha1.RunPhaseFailed
 		status.Message = boundedMessage
-		clearTaskSetPoolSandboxes(status)
+		clearEvalSetPoolSandboxes(status)
 		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 			Type:               v1alpha1.ConditionTypeDiscovered,
 			Status:             metav1.ConditionFalse,
@@ -6913,7 +6913,7 @@ func computeSamplesPlanned(sampleRange *v1alpha1.SampleRange, limit *int, datase
 
 // taskRequestedWindowSize returns the number of samples requested for a task based on
 // task or run SampleRange, spec Limit, task SamplesPlanned, or task PossibleSamples.
-func taskRequestedWindowSize(spec v1alpha1.RunSpec, t v1alpha1.TaskStatus) int {
+func taskRequestedWindowSize(spec v1alpha1.RunSpec, t v1alpha1.EvalStatus) int {
 	effRange := t.SampleRange
 	if effRange == nil {
 		effRange = EffectiveSampleRange(spec)
@@ -6942,7 +6942,7 @@ func taskRequestedWindowSize(spec v1alpha1.RunSpec, t v1alpha1.TaskStatus) int {
 }
 
 // computeTaskAggregateStats computes success rate point estimate, confidence interval, and SD from task aggregates.
-func computeTaskAggregateStats(agg *artifacts.TaskAggregates) (*float64, *v1alpha1.ConfidenceInterval, *float64) {
+func computeTaskAggregateStats(agg *artifacts.EvalAggregates) (*float64, *v1alpha1.ConfidenceInterval, *float64) {
 	if agg == nil || agg.Samples <= 0 {
 		return nil, nil, nil
 	}
@@ -6981,7 +6981,7 @@ func InspectEvalArgs(targetTask v1alpha1.ManifestEval, spec v1alpha1.RunSpec) []
 const DefaultMaxRatesSummaryLength = 120
 
 // ComputeRunSummary calculates aggregate statistics across tasks for status.summary.
-func ComputeRunSummary(tasks []v1alpha1.TaskStatus) *v1alpha1.RunSummary {
+func ComputeRunSummary(tasks []v1alpha1.EvalStatus) *v1alpha1.RunSummary {
 	if len(tasks) == 0 {
 		return nil
 	}
@@ -6994,21 +6994,21 @@ func ComputeRunSummary(tasks []v1alpha1.TaskStatus) *v1alpha1.RunSummary {
 	for _, t := range tasks {
 		totalSamples += t.Samples
 		switch t.Phase {
-		case v1alpha1.TaskPhaseCompleted:
+		case v1alpha1.EvalPhaseCompleted:
 			completed++
 			if t.SuccessRate != nil {
 				rates = append(rates, *t.SuccessRate)
 			}
-		case v1alpha1.TaskPhaseFailed:
+		case v1alpha1.EvalPhaseFailed:
 			failed++
 		}
 	}
 
 	summary := &v1alpha1.RunSummary{
-		Tasks:          fmt.Sprintf("%d/%d", completed, len(tasks)),
-		TasksCompleted: completed,
-		TasksFailed:    failed,
-		TasksTotal:     len(tasks),
+		Evals:          fmt.Sprintf("%d/%d", completed, len(tasks)),
+		EvalsCompleted: completed,
+		EvalsFailed:    failed,
+		EvalsTotal:     len(tasks),
 		TotalSamples:   totalSamples,
 		Rates:          FormatRatesSummary(tasks, DefaultMaxRatesSummaryLength),
 	}
@@ -7039,22 +7039,22 @@ func ComputeRunSummary(tasks []v1alpha1.TaskStatus) *v1alpha1.RunSummary {
 
 // FormatRatesSummary produces a compact string of per-task rates and confidence intervals
 // in the format "task1=rate [lo,hi], task2=..." capped at maxLen characters.
-func FormatRatesSummary(tasks []v1alpha1.TaskStatus, maxLen int) string {
+func FormatRatesSummary(tasks []v1alpha1.EvalStatus, maxLen int) string {
 	var parts []string
 	for _, t := range tasks {
-		if t.Phase == v1alpha1.TaskPhaseCompleted && t.SuccessRate != nil {
+		if t.Phase == v1alpha1.EvalPhaseCompleted && t.SuccessRate != nil {
 			if t.SuccessRateCI != nil {
 				parts = append(parts, fmt.Sprintf("%s=%.2f [%.2f, %.2f]", t.ID, *t.SuccessRate, t.SuccessRateCI.Lower, t.SuccessRateCI.Upper))
 			} else {
 				parts = append(parts, fmt.Sprintf("%s=%.2f", t.ID, *t.SuccessRate))
 			}
-		} else if t.Phase == v1alpha1.TaskPhaseFailed {
+		} else if t.Phase == v1alpha1.EvalPhaseFailed {
 			parts = append(parts, fmt.Sprintf("%s=failed", t.ID))
-		} else if t.Phase == v1alpha1.TaskPhaseRunning {
+		} else if t.Phase == v1alpha1.EvalPhaseRunning {
 			parts = append(parts, fmt.Sprintf("%s=running", t.ID))
-		} else if t.Phase == v1alpha1.TaskPhasePending {
+		} else if t.Phase == v1alpha1.EvalPhasePending {
 			parts = append(parts, fmt.Sprintf("%s=pending", t.ID))
-		} else if t.Phase == v1alpha1.TaskPhaseSkipped {
+		} else if t.Phase == v1alpha1.EvalPhaseSkipped {
 			parts = append(parts, fmt.Sprintf("%s=skipped", t.ID))
 		}
 	}

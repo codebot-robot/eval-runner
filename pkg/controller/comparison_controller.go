@@ -89,8 +89,8 @@ func isBatchRunTerminating(err error) bool {
 // PairedSampleScore records paired scores for a single sample ID.
 type PairedSampleScore = stats.PairedSampleScore
 
-// ComparisonTaskArtifact records paired comparison details for a single task in the artifact JSON.
-type ComparisonTaskArtifact = artifacts.ComparisonTaskArtifact
+// ComparisonEvalArtifact records paired comparison details for a single task in the artifact JSON.
+type ComparisonEvalArtifact = artifacts.ComparisonEvalArtifact
 
 // ComparisonArtifact is the schema stored as comparisons/<name>.json in the artifact sink.
 type ComparisonArtifact = artifacts.ComparisonArtifact
@@ -686,12 +686,12 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 			} else {
 				samplesToBump := cmd.Requested
 				if comp.Spec.Sampling != nil {
-					maxPerTask := comp.Spec.Sampling.EffectiveMaxSamplesPerTask()
+					maxPerTask := comp.Spec.Sampling.EffectiveMaxSamplesPerEval()
 					if maxPerTask > 0 && samplesToBump > maxPerTask {
 						samplesToBump = maxPerTask
 					}
-				} else if samplesToBump > v1alpha1.DefaultMaxSamplesPerTask {
-					samplesToBump = v1alpha1.DefaultMaxSamplesPerTask
+				} else if samplesToBump > v1alpha1.DefaultMaxSamplesPerEval {
+					samplesToBump = v1alpha1.DefaultMaxSamplesPerEval
 				}
 				totalExtraBump += samplesToBump
 				terminalOutcome = "applied"
@@ -1215,7 +1215,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		if len(resolved) == 0 {
 			continue
 		}
-		for _, ct := range candRun.Status.Tasks {
+		for _, ct := range candRun.Status.Evals {
 			if ct.ID == mt.ID && ct.LogPath != "" && ct.Samples > ct.Successes {
 				loadCtx, loadCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
 				data, err := artifacts.LoadWithTimeout(loadCtx, r.artifactSink(), ct.LogPath)
@@ -1403,15 +1403,15 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 	for i := range runList.Items {
 		run := &runList.Items[i]
 		if run.Status.Phase == v1alpha1.RunPhaseCompleted && run.DeletionTimestamp == nil {
-			taskMap := make(map[string]v1alpha1.TaskStatus, len(run.Status.Tasks))
-			for _, t := range run.Status.Tasks {
+			taskMap := make(map[string]v1alpha1.EvalStatus, len(run.Status.Evals))
+			for _, t := range run.Status.Evals {
 				taskMap[t.ID] = t
 			}
 
 			allMatch := len(tasks) > 0
 			for _, taskID := range tasks {
 				task, ok := taskMap[taskID]
-				if !ok || task.Phase != v1alpha1.TaskPhaseCompleted || task.LogPath == "" {
+				if !ok || task.Phase != v1alpha1.EvalPhaseCompleted || task.LogPath == "" {
 					allMatch = false
 					break
 				}
@@ -1498,7 +1498,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	var existingRun v1alpha1.Run
 	if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun); apierrors.IsNotFound(err) {
 		spec := templateRun.Spec.DeepCopy()
-		spec.Tasks = tasks
+		spec.Evals = tasks
 		spec.SampleRange = &window
 		spec.Limit = nil
 
@@ -1555,11 +1555,11 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	return runName, nil
 }
 
-func toComparisonTaskLabel(label stats.TaskLabel) v1alpha1.ComparisonTaskLabel {
-	if label == stats.TaskLabelContinue {
-		return v1alpha1.ComparisonTaskLabelRunning
+func toComparisonTaskLabel(label stats.EvalLabel) v1alpha1.ComparisonEvalLabel {
+	if label == stats.EvalLabelContinue {
+		return v1alpha1.ComparisonEvalLabelRunning
 	}
-	return v1alpha1.ComparisonTaskLabel(label)
+	return v1alpha1.ComparisonEvalLabel(label)
 }
 
 func effectiveSampleRange(spec v1alpha1.RunSpec, maxObserved int) *v1alpha1.SampleRange {
@@ -1579,8 +1579,8 @@ func runIncludesTask(run *v1alpha1.Run, taskID string) bool {
 	if run == nil {
 		return false
 	}
-	if len(run.Spec.Tasks) > 0 {
-		for _, t := range run.Spec.Tasks {
+	if len(run.Spec.Evals) > 0 {
+		for _, t := range run.Spec.Evals {
 			if t == taskID {
 				return true
 			}
@@ -1594,12 +1594,12 @@ func determineRunningTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	candTasks := getRunPlannedTaskIDs(candRun)
 	baseTasks := getRunPlannedTaskIDs(baseRun)
 
-	if len(comp.Spec.Tasks) > 0 {
+	if len(comp.Spec.Evals) > 0 {
 		if candTasks == nil || baseTasks == nil {
-			return comp.Spec.Tasks
+			return comp.Spec.Evals
 		}
 		var taskIDs []string
-		for _, id := range comp.Spec.Tasks {
+		for _, id := range comp.Spec.Evals {
 			if candTasks[id] && baseTasks[id] {
 				taskIDs = append(taskIDs, id)
 			}
@@ -1633,16 +1633,16 @@ func determineRunningTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 }
 
 func getRunPlannedTaskIDs(run *v1alpha1.Run) map[string]bool {
-	if len(run.Spec.Tasks) > 0 {
-		m := make(map[string]bool, len(run.Spec.Tasks))
-		for _, id := range run.Spec.Tasks {
+	if len(run.Spec.Evals) > 0 {
+		m := make(map[string]bool, len(run.Spec.Evals))
+		for _, id := range run.Spec.Evals {
 			m[id] = true
 		}
 		return m
 	}
-	if len(run.Status.Tasks) > 0 {
-		m := make(map[string]bool, len(run.Status.Tasks))
-		for _, t := range run.Status.Tasks {
+	if len(run.Status.Evals) > 0 {
+		m := make(map[string]bool, len(run.Status.Evals))
+		for _, t := range run.Status.Evals {
 			m[t.ID] = true
 		}
 		return m
@@ -1656,34 +1656,34 @@ func getRunPlannedTaskIDs(run *v1alpha1.Run) map[string]bool {
 // - candidateFailed: tasks that completed in baselineRun but failed in candRun.
 func determineCompletedTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) (taskIDs []string, unexecuted []string, candidateFailed []string) {
 	candCompleted := make(map[string]bool)
-	for i := range candRun.Status.Tasks {
-		if candRun.Status.Tasks[i].Phase == v1alpha1.TaskPhaseCompleted {
-			candCompleted[candRun.Status.Tasks[i].ID] = true
+	for i := range candRun.Status.Evals {
+		if candRun.Status.Evals[i].Phase == v1alpha1.EvalPhaseCompleted {
+			candCompleted[candRun.Status.Evals[i].ID] = true
 		}
 	}
 
 	baseCompleted := make(map[string]bool)
-	for i := range baseRun.Status.Tasks {
-		if baseRun.Status.Tasks[i].Phase == v1alpha1.TaskPhaseCompleted {
-			baseCompleted[baseRun.Status.Tasks[i].ID] = true
+	for i := range baseRun.Status.Evals {
+		if baseRun.Status.Evals[i].Phase == v1alpha1.EvalPhaseCompleted {
+			baseCompleted[baseRun.Status.Evals[i].ID] = true
 		}
 	}
 
 	var scopeTasks []string
-	if len(comp.Spec.Tasks) > 0 {
-		scopeTasks = comp.Spec.Tasks
+	if len(comp.Spec.Evals) > 0 {
+		scopeTasks = comp.Spec.Evals
 	} else {
 		scopeSet := make(map[string]bool)
-		for _, t := range candRun.Status.Tasks {
+		for _, t := range candRun.Status.Evals {
 			scopeSet[t.ID] = true
 		}
-		for _, t := range baseRun.Status.Tasks {
+		for _, t := range baseRun.Status.Evals {
 			scopeSet[t.ID] = true
 		}
-		for _, id := range candRun.Spec.Tasks {
+		for _, id := range candRun.Spec.Evals {
 			scopeSet[id] = true
 		}
-		for _, id := range baseRun.Spec.Tasks {
+		for _, id := range baseRun.Spec.Evals {
 			scopeSet[id] = true
 		}
 		for id := range scopeSet {
@@ -1697,8 +1697,8 @@ func determineCompletedTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1al
 			taskIDs = append(taskIDs, id)
 		} else {
 			unexecuted = append(unexecuted, id)
-			candTask := findTaskStatus(candRun.Status.Tasks, id)
-			if candTask != nil && candTask.Phase == v1alpha1.TaskPhaseFailed && baseCompleted[id] {
+			candTask := findTaskStatus(candRun.Status.Evals, id)
+			if candTask != nil && candTask.Phase == v1alpha1.EvalPhaseFailed && baseCompleted[id] {
 				candidateFailed = append(candidateFailed, id)
 			}
 		}
@@ -1709,12 +1709,12 @@ func determineCompletedTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1al
 func determineSkippedTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) []string {
 	discovered := make(map[string]bool)
 	if candRun.Status.Discovery != nil {
-		for _, id := range candRun.Status.Discovery.TaskIDs {
+		for _, id := range candRun.Status.Discovery.EvalIDs {
 			discovered[id] = true
 		}
 	}
 	if baseRun.Status.Discovery != nil {
-		for _, id := range baseRun.Status.Discovery.TaskIDs {
+		for _, id := range baseRun.Status.Discovery.EvalIDs {
 			discovered[id] = true
 		}
 	}
@@ -1724,7 +1724,7 @@ func determineSkippedTaskIDs(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		if taskInRunSpecOrStatus(candRun, id) || taskInRunSpecOrStatus(baseRun, id) {
 			continue
 		}
-		if len(comp.Spec.Tasks) > 0 && containsTask(comp.Spec.Tasks, id) {
+		if len(comp.Spec.Evals) > 0 && containsTask(comp.Spec.Evals, id) {
 			continue
 		}
 		skipped = append(skipped, id)
@@ -1737,12 +1737,12 @@ func taskInRunSpecOrStatus(run *v1alpha1.Run, taskID string) bool {
 	if run == nil {
 		return false
 	}
-	for _, id := range run.Spec.Tasks {
+	for _, id := range run.Spec.Evals {
 		if id == taskID {
 			return true
 		}
 	}
-	for _, t := range run.Status.Tasks {
+	for _, t := range run.Status.Evals {
 		if t.ID == taskID {
 			return true
 		}
@@ -1759,7 +1759,7 @@ func containsTask(tasks []string, taskID string) bool {
 	return false
 }
 
-func findTaskStatus(tasks []v1alpha1.TaskStatus, taskID string) *v1alpha1.TaskStatus {
+func findTaskStatus(tasks []v1alpha1.EvalStatus, taskID string) *v1alpha1.EvalStatus {
 	for i := range tasks {
 		if tasks[i].ID == taskID {
 			return &tasks[i]
@@ -1813,7 +1813,7 @@ func (r *ComparisonReconciler) sortTasksByAffinity(tasks []string, taskAffinity 
 	var matchedAlways []string
 	var unmatched []string
 	for _, t := range tasks {
-		if taskAffinity[t] == v1alpha1.ComparisonTaskAffinityUnmatched {
+		if taskAffinity[t] == v1alpha1.ComparisonEvalAffinityUnmatched {
 			unmatched = append(unmatched, t)
 		} else {
 			matchedAlways = append(matchedAlways, t)
@@ -1829,7 +1829,7 @@ func (r *ComparisonReconciler) applyAffinityToBatchTasks(tasks []string, taskAff
 	if mode == configkeys.AffinityModePrune {
 		var kept []string
 		for _, t := range tasks {
-			if taskAffinity[t] != v1alpha1.ComparisonTaskAffinityUnmatched {
+			if taskAffinity[t] != v1alpha1.ComparisonEvalAffinityUnmatched {
 				kept = append(kept, t)
 			}
 		}
@@ -1842,11 +1842,11 @@ func (r *ComparisonReconciler) fallbackAffinity(manifest *v1alpha1.Manifest, com
 	taskAff := make(map[string]string)
 	if manifest != nil {
 		for _, t := range manifest.Evals {
-			taskAff[t.ID] = v1alpha1.ComparisonTaskAffinityAlways
+			taskAff[t.ID] = v1alpha1.ComparisonEvalAffinityAlways
 		}
-	} else if comp != nil && len(comp.Status.Tasks) > 0 {
-		for _, t := range comp.Status.Tasks {
-			taskAff[t.ID] = v1alpha1.ComparisonTaskAffinityAlways
+	} else if comp != nil && len(comp.Status.Evals) > 0 {
+		for _, t := range comp.Status.Evals {
+			taskAff[t.ID] = v1alpha1.ComparisonEvalAffinityAlways
 		}
 	}
 	boundedReason := reason
@@ -1888,13 +1888,13 @@ func (r *ComparisonReconciler) resolveAffinity(
 		if comp.Status.Affinity.FallbackReason != "" {
 			return r.fallbackAffinity(nil, comp, comp.Status.Affinity.FallbackReason)
 		}
-		if len(comp.Status.Tasks) > 0 {
-			taskAff := make(map[string]string, len(comp.Status.Tasks))
+		if len(comp.Status.Evals) > 0 {
+			taskAff := make(map[string]string, len(comp.Status.Evals))
 			matched := 0
-			for _, t := range comp.Status.Tasks {
+			for _, t := range comp.Status.Evals {
 				if t.Affinity != "" {
 					taskAff[t.ID] = t.Affinity
-					if t.Affinity == v1alpha1.ComparisonTaskAffinityMatched {
+					if t.Affinity == v1alpha1.ComparisonEvalAffinityMatched {
 						matched++
 					}
 				}
@@ -1983,13 +1983,13 @@ func (r *ComparisonReconciler) resolveAffinity(
 		for _, t := range manifest.Evals {
 			aff := affinity.DetermineAffinity(t.Paths, cached.files, cached.truncated)
 			taskAff[t.ID] = aff
-			if aff == v1alpha1.ComparisonTaskAffinityMatched {
+			if aff == v1alpha1.ComparisonEvalAffinityMatched {
 				matched++
 			}
 		}
-	} else if len(comp.Status.Tasks) > 0 {
-		for _, t := range comp.Status.Tasks {
-			taskAff[t.ID] = v1alpha1.ComparisonTaskAffinityAlways
+	} else if len(comp.Status.Evals) > 0 {
+		for _, t := range comp.Status.Evals {
+			taskAff[t.ID] = v1alpha1.ComparisonEvalAffinityAlways
 		}
 	}
 
@@ -2133,7 +2133,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.Verdict = v1alpha1.ComparisonVerdictRunning
 			status.Summary = nil
 			status.Batches = nil
-			status.Tasks = nil
+			status.Evals = nil
 			status.ExtraSamplesApplied = 0
 			status.CostUSD = nil
 			status.PossibleSamples = 0
@@ -2289,7 +2289,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.Phase = v1alpha1.ComparisonPhaseRunning
 			status.CompletionTime = nil
 			status.Verdict = v1alpha1.ComparisonVerdictRunning
-			status.Summary = &v1alpha1.ComparisonSummary{Tasks: "0/0"}
+			status.Summary = &v1alpha1.ComparisonSummary{Evals: "0/0"}
 			status.Message = msg
 		})
 	}
@@ -2340,7 +2340,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 			// Baseline may have been reused from another Comparison (batch-key label).
 			if cRun.Spec.SampleRange != nil {
-				reused, lerr := r.findCompletedBaselineRun(ctx, comp.Namespace, baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Tasks, *cRun.Spec.SampleRange)
+				reused, lerr := r.findCompletedBaselineRun(ctx, comp.Namespace, baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
 				if lerr != nil {
 					return ctrl.Result{}, lerr
 				}
@@ -2445,7 +2445,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if aff.mode == configkeys.AffinityModePrune {
 				var kept []string
 				for _, id := range allTaskIDs {
-					if aff.taskAffinity[id] != v1alpha1.ComparisonTaskAffinityUnmatched {
+					if aff.taskAffinity[id] != v1alpha1.ComparisonEvalAffinityUnmatched {
 						kept = append(kept, id)
 					}
 				}
@@ -2461,8 +2461,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if b.Phase == v1alpha1.ComparisonPhaseRunning {
 				runningBatchIndex = b.Index
 				bCand := batchRuns[i].candRun
-				if bCand != nil && len(bCand.Spec.Tasks) > 0 {
-					for _, t := range bCand.Spec.Tasks {
+				if bCand != nil && len(bCand.Spec.Evals) > 0 {
+					for _, t := range bCand.Spec.Evals {
 						runningTasks[t] = true
 					}
 				} else {
@@ -2473,33 +2473,33 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 		}
 
-		var tasks []v1alpha1.ComparisonTaskStatus
-		if len(comp.Status.Tasks) > 0 {
-			tasks = make([]v1alpha1.ComparisonTaskStatus, len(comp.Status.Tasks))
-			copy(tasks, comp.Status.Tasks)
+		var tasks []v1alpha1.ComparisonEvalStatus
+		if len(comp.Status.Evals) > 0 {
+			tasks = make([]v1alpha1.ComparisonEvalStatus, len(comp.Status.Evals))
+			copy(tasks, comp.Status.Evals)
 			for i := range tasks {
 				if runningTasks[tasks[i].ID] {
-					tasks[i].Label = v1alpha1.ComparisonTaskLabelRunning
-				} else if tasks[i].Decision != "" && tasks[i].Decision != v1alpha1.ComparisonTaskLabelContinue {
+					tasks[i].Label = v1alpha1.ComparisonEvalLabelRunning
+				} else if tasks[i].Decision != "" && tasks[i].Decision != v1alpha1.ComparisonEvalLabelContinue {
 					tasks[i].Label = tasks[i].Decision
 				}
 				if aff.active {
 					if a, ok := aff.taskAffinity[tasks[i].ID]; ok {
 						tasks[i].Affinity = a
 					} else if tasks[i].Affinity == "" {
-						tasks[i].Affinity = v1alpha1.ComparisonTaskAffinityAlways
+						tasks[i].Affinity = v1alpha1.ComparisonEvalAffinityAlways
 					}
-					if aff.mode == configkeys.AffinityModePrune && tasks[i].Affinity == v1alpha1.ComparisonTaskAffinityUnmatched {
-						tasks[i].Label = v1alpha1.ComparisonTaskLabelSkipped
-						tasks[i].Decision = v1alpha1.ComparisonTaskLabelSkipped
+					if aff.mode == configkeys.AffinityModePrune && tasks[i].Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
+						tasks[i].Label = v1alpha1.ComparisonEvalLabelSkipped
+						tasks[i].Decision = v1alpha1.ComparisonEvalLabelSkipped
 					}
 				}
 			}
 			if aff.active {
-				var matchedAlways []v1alpha1.ComparisonTaskStatus
-				var unmatched []v1alpha1.ComparisonTaskStatus
+				var matchedAlways []v1alpha1.ComparisonEvalStatus
+				var unmatched []v1alpha1.ComparisonEvalStatus
 				for _, t := range tasks {
-					if t.Affinity == v1alpha1.ComparisonTaskAffinityUnmatched {
+					if t.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
 						unmatched = append(unmatched, t)
 					} else {
 						matchedAlways = append(matchedAlways, t)
@@ -2509,29 +2509,29 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 		} else {
 			for _, id := range allTaskIDs {
-				taskStatus := v1alpha1.ComparisonTaskStatus{
+				taskStatus := v1alpha1.ComparisonEvalStatus{
 					ID:       id,
-					Label:    v1alpha1.ComparisonTaskLabelRunning,
-					Decision: v1alpha1.ComparisonTaskLabelContinue,
+					Label:    v1alpha1.ComparisonEvalLabelRunning,
+					Decision: v1alpha1.ComparisonEvalLabelContinue,
 				}
 				if aff.active {
 					if a, ok := aff.taskAffinity[id]; ok {
 						taskStatus.Affinity = a
 					} else {
-						taskStatus.Affinity = v1alpha1.ComparisonTaskAffinityAlways
+						taskStatus.Affinity = v1alpha1.ComparisonEvalAffinityAlways
 					}
-					if aff.mode == configkeys.AffinityModePrune && taskStatus.Affinity == v1alpha1.ComparisonTaskAffinityUnmatched {
-						taskStatus.Label = v1alpha1.ComparisonTaskLabelSkipped
-						taskStatus.Decision = v1alpha1.ComparisonTaskLabelSkipped
+					if aff.mode == configkeys.AffinityModePrune && taskStatus.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
+						taskStatus.Label = v1alpha1.ComparisonEvalLabelSkipped
+						taskStatus.Decision = v1alpha1.ComparisonEvalLabelSkipped
 					}
 				}
 				tasks = append(tasks, taskStatus)
 			}
 			if aff.active {
-				var matchedAlways []v1alpha1.ComparisonTaskStatus
-				var unmatched []v1alpha1.ComparisonTaskStatus
+				var matchedAlways []v1alpha1.ComparisonEvalStatus
+				var unmatched []v1alpha1.ComparisonEvalStatus
 				for _, t := range tasks {
-					if t.Affinity == v1alpha1.ComparisonTaskAffinityUnmatched {
+					if t.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
 						unmatched = append(unmatched, t)
 					} else {
 						matchedAlways = append(matchedAlways, t)
@@ -2544,9 +2544,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		completedTasks := 0
 		prunedTasksCount := 0
 		for _, t := range tasks {
-			if t.Label == v1alpha1.ComparisonTaskLabelSkipped && t.Affinity == v1alpha1.ComparisonTaskAffinityUnmatched {
+			if t.Label == v1alpha1.ComparisonEvalLabelSkipped && t.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
 				prunedTasksCount++
-			} else if t.Label != v1alpha1.ComparisonTaskLabelRunning {
+			} else if t.Label != v1alpha1.ComparisonEvalLabelRunning {
 				completedTasks++
 			}
 		}
@@ -2565,9 +2565,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.Batches = batches
 			status.ObservedCandidateRun = comp.Spec.Candidate.Run
 			status.ObservedBaselineRun = comp.Spec.Baseline.Run
-			status.Tasks = tasks
+			status.Evals = tasks
 			status.Summary = &v1alpha1.ComparisonSummary{
-				Tasks:   fmt.Sprintf("%d/%d", completedTasks, len(tasks)-prunedTasksCount),
+				Evals:   fmt.Sprintf("%d/%d", completedTasks, len(tasks)-prunedTasksCount),
 				Skipped: prunedTasksCount,
 			}
 			if aff.active {
@@ -2589,7 +2589,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if aff.mode == configkeys.AffinityModePrune {
 			var kept []string
 			for _, id := range taskIDs {
-				if aff.taskAffinity[id] == v1alpha1.ComparisonTaskAffinityUnmatched {
+				if aff.taskAffinity[id] == v1alpha1.ComparisonEvalAffinityUnmatched {
 					prunedTasks = append(prunedTasks, id)
 				} else {
 					kept = append(kept, id)
@@ -2603,12 +2603,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 	if batches[0].SampleRange == nil {
 		maxObs := 0
-		for _, t := range candidateRun.Status.Tasks {
+		for _, t := range candidateRun.Status.Evals {
 			if t.Samples > maxObs {
 				maxObs = t.Samples
 			}
 		}
-		for _, t := range baselineRun.Status.Tasks {
+		for _, t := range baselineRun.Status.Evals {
 			if t.Samples > maxObs {
 				maxObs = t.Samples
 			}
@@ -2625,19 +2625,19 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 	maxSamples := 64
 	if comp.Spec.Sampling != nil {
-		maxSamples = comp.Spec.Sampling.EffectiveMaxSamplesPerTask()
+		maxSamples = comp.Spec.Sampling.EffectiveMaxSamplesPerEval()
 	}
 
 	type taskEval struct {
 		taskID          string
 		candScores      []stats.SampleScore
 		baseScores      []stats.SampleScore
-		candTokens      *v1alpha1.TaskTokens
-		baseTokens      *v1alpha1.TaskTokens
-		tokens          *v1alpha1.TaskTokens
-		latency         *v1alpha1.TaskLatency
-		candLatency     *v1alpha1.TaskLatency
-		baseLatency     *v1alpha1.TaskLatency
+		candTokens      *v1alpha1.EvalTokens
+		baseTokens      *v1alpha1.EvalTokens
+		tokens          *v1alpha1.EvalTokens
+		latency         *v1alpha1.EvalLatency
+		candLatency     *v1alpha1.EvalLatency
+		baseLatency     *v1alpha1.EvalLatency
 		costUSD         *float64
 		costSource      v1alpha1.CostSource
 		candCostUSD     *float64
@@ -2683,19 +2683,19 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 
 			// If the task was part of this batch, check if either Run failed or task status is missing
-			candTask := findTaskStatus(pair.candRun.Status.Tasks, taskID)
-			baseTask := findTaskStatus(pair.baseRun.Status.Tasks, taskID)
+			candTask := findTaskStatus(pair.candRun.Status.Evals, taskID)
+			baseTask := findTaskStatus(pair.baseRun.Status.Evals, taskID)
 
 			if pair.candRun.Status.Phase == v1alpha1.RunPhaseFailed ||
 				pair.baseRun.Status.Phase == v1alpha1.RunPhaseFailed ||
 				candTask == nil || baseTask == nil ||
-				candTask.Phase != v1alpha1.TaskPhaseCompleted ||
-				baseTask.Phase != v1alpha1.TaskPhaseCompleted ||
+				candTask.Phase != v1alpha1.EvalPhaseCompleted ||
+				baseTask.Phase != v1alpha1.EvalPhaseCompleted ||
 				candTask.LogPath == "" || baseTask.LogPath == "" {
 				// A candidate-side task failure in any batch caps the final verdict (#141),
 				// exactly as a seed-Run failure does via determineCompletedTaskIDs.
-				if candTask != nil && candTask.Phase == v1alpha1.TaskPhaseFailed &&
-					baseTask != nil && baseTask.Phase == v1alpha1.TaskPhaseCompleted &&
+				if candTask != nil && candTask.Phase == v1alpha1.EvalPhaseFailed &&
+					baseTask != nil && baseTask.Phase == v1alpha1.EvalPhaseCompleted &&
 					!containsTask(candidateFailed, taskID) {
 					candidateFailed = append(candidateFailed, taskID)
 				}
@@ -2895,9 +2895,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			taskExhausted = true
 		}
 
-		var totalCandTokens *v1alpha1.TaskTokens
+		var totalCandTokens *v1alpha1.EvalTokens
 		if hasCandTokens {
-			totalCandTokens = &v1alpha1.TaskTokens{
+			totalCandTokens = &v1alpha1.EvalTokens{
 				Input:      candInputSum,
 				Output:     candOutputSum,
 				Total:      candInputSum + candOutputSum,
@@ -2906,9 +2906,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				CacheWrite: candCacheWriteSum,
 			}
 		}
-		var totalBaseTokens *v1alpha1.TaskTokens
+		var totalBaseTokens *v1alpha1.EvalTokens
 		if hasBaseTokens {
-			totalBaseTokens = &v1alpha1.TaskTokens{
+			totalBaseTokens = &v1alpha1.EvalTokens{
 				Input:      baseInputSum,
 				Output:     baseOutputSum,
 				Total:      baseInputSum + baseOutputSum,
@@ -2917,9 +2917,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				CacheWrite: baseCacheWriteSum,
 			}
 		}
-		var totalTokens *v1alpha1.TaskTokens
+		var totalTokens *v1alpha1.EvalTokens
 		if hasCandTokens || hasBaseTokens {
-			totalTokens = &v1alpha1.TaskTokens{
+			totalTokens = &v1alpha1.EvalTokens{
 				Input:      candInputSum + baseInputSum,
 				Output:     candOutputSum + baseOutputSum,
 				Total:      (candInputSum + baseInputSum) + (candOutputSum + baseOutputSum),
@@ -2929,17 +2929,17 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 		}
 
-		var taskLatency *v1alpha1.TaskLatency
+		var taskLatency *v1alpha1.EvalLatency
 		if lat := artifacts.CalculateLatencyPercentiles(allTaskLatencies); lat != nil {
-			taskLatency = &v1alpha1.TaskLatency{P50: lat.P50, P95: lat.P95}
+			taskLatency = &v1alpha1.EvalLatency{P50: lat.P50, P95: lat.P95}
 		}
-		var candLatency *v1alpha1.TaskLatency
+		var candLatency *v1alpha1.EvalLatency
 		if lat := artifacts.CalculateLatencyPercentiles(allCandLatencies); lat != nil {
-			candLatency = &v1alpha1.TaskLatency{P50: lat.P50, P95: lat.P95}
+			candLatency = &v1alpha1.EvalLatency{P50: lat.P50, P95: lat.P95}
 		}
-		var baseLatency *v1alpha1.TaskLatency
+		var baseLatency *v1alpha1.EvalLatency
 		if lat := artifacts.CalculateLatencyPercentiles(allBaseLatencies); lat != nil {
-			baseLatency = &v1alpha1.TaskLatency{P50: lat.P50, P95: lat.P95}
+			baseLatency = &v1alpha1.EvalLatency{P50: lat.P50, P95: lat.P95}
 		}
 
 		candPrice, candSrc, candPriceKnown := r.lookupModelPrice(candidateRun.Spec.Model)
@@ -3048,7 +3048,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		var dec stats.Decision
 		if te.est.NumPairs == 0 {
 			dec = stats.Decision{
-				Label:  stats.TaskLabelInconclusive,
+				Label:  stats.EvalLabelInconclusive,
 				Stop:   true,
 				Reason: "no matching sample IDs between candidate and baseline",
 			}
@@ -3058,8 +3058,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			dec = stats.Decide(te.est, margin, te.samplesRun, te.samplesRun, spentVal, budgetVal)
 		} else if te.exhausted {
 			dec = stats.Decide(te.est, margin, te.samplesRun, maxSamples, spentVal, budgetVal)
-			if dec.Label == stats.TaskLabelContinue {
-				dec.Label = stats.TaskLabelInconclusive
+			if dec.Label == stats.EvalLabelContinue {
+				dec.Label = stats.EvalLabelInconclusive
 				dec.Stop = true
 				dec.Reason = "dataset exhausted"
 				dec.EstimatedSamples = 0
@@ -3067,14 +3067,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 		} else {
 			dec = stats.Decide(te.est, margin, te.samplesRun, maxSamples, spentVal, budgetVal)
-			if dec.Label == stats.TaskLabelContinue {
+			if dec.Label == stats.EvalLabelContinue {
 				rem := maxSamples - te.samplesRun
 				if rem <= 0 {
-					dec.Label = stats.TaskLabelInconclusive
+					dec.Label = stats.EvalLabelInconclusive
 					dec.Stop = true
 					dec.Reason = fmt.Sprintf("sample cap (%d) reached without resolving", maxSamples)
 				} else if te.failed {
-					dec.Label = stats.TaskLabelInconclusive
+					dec.Label = stats.EvalLabelInconclusive
 					dec.Stop = true
 					dec.Reason = "task failed"
 				}
@@ -3101,7 +3101,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	maxRemaining := 0
 	if comp.Spec.Sampling != nil {
 		for _, te := range taskEvals {
-			if te.dec.Label == stats.TaskLabelContinue && !te.exhausted && !te.failed {
+			if te.dec.Label == stats.EvalLabelContinue && !te.exhausted && !te.failed {
 				rem := maxSamples - te.samplesRun
 				if rem > 0 {
 					continueTasks = append(continueTasks, te.taskID)
@@ -3145,7 +3145,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 						batchSize = 0
 						stopReason = fmt.Sprintf("budget ($%.2f) reached (spent $%.2f)", budgetLimit, spentSoFar)
 						for i := range taskEvals {
-							if taskEvals[i].dec.Label == stats.TaskLabelContinue {
+							if taskEvals[i].dec.Label == stats.EvalLabelContinue {
 								taskEvals[i].budgetStopped = true
 							}
 						}
@@ -3166,8 +3166,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if batchSize <= 0 || nextStart > nextEnd {
 			// No window can be issued; stop continuing tasks as inconclusive
 			for i := range taskEvals {
-				if taskEvals[i].dec.Label == stats.TaskLabelContinue {
-					taskEvals[i].dec.Label = stats.TaskLabelInconclusive
+				if taskEvals[i].dec.Label == stats.EvalLabelContinue {
+					taskEvals[i].dec.Label = stats.EvalLabelInconclusive
 					taskEvals[i].dec.Stop = true
 					taskEvals[i].dec.Reason = stopReason
 				}
@@ -3205,14 +3205,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				Phase:        v1alpha1.ComparisonPhaseRunning,
 			})
 
-			var partialStatuses []v1alpha1.ComparisonTaskStatus
+			var partialStatuses []v1alpha1.ComparisonEvalStatus
 			for _, te := range taskEvals {
 				var pImp *float64
 				if te.est.NumPairs > 0 {
 					v := te.est.PImprovement
 					pImp = &v
 				}
-				ts := v1alpha1.ComparisonTaskStatus{
+				ts := v1alpha1.ComparisonEvalStatus{
 					ID:            te.taskID,
 					BaseRate:      &te.est.BaseMean,
 					CandidateRate: &te.est.CandidateMean,
@@ -3232,7 +3232,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					},
 					Label:           toComparisonTaskLabel(te.dec.Label),
 					SamplesRun:      te.samplesRun,
-					Decision:        v1alpha1.ComparisonTaskLabel(te.dec.Label),
+					Decision:        v1alpha1.ComparisonEvalLabel(te.dec.Label),
 					SuggestedNext:   te.suggestedNext,
 					Tokens:          te.tokens,
 					Latency:         te.latency,
@@ -3244,18 +3244,18 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					if a, ok := aff.taskAffinity[te.taskID]; ok {
 						ts.Affinity = a
 					} else {
-						ts.Affinity = v1alpha1.ComparisonTaskAffinityAlways
+						ts.Affinity = v1alpha1.ComparisonEvalAffinityAlways
 					}
 				}
 				partialStatuses = append(partialStatuses, ts)
 			}
 
 			for _, id := range prunedTasks {
-				ts := v1alpha1.ComparisonTaskStatus{
+				ts := v1alpha1.ComparisonEvalStatus{
 					ID:       id,
-					Affinity: v1alpha1.ComparisonTaskAffinityUnmatched,
-					Label:    v1alpha1.ComparisonTaskLabelSkipped,
-					Decision: v1alpha1.ComparisonTaskLabelSkipped,
+					Affinity: v1alpha1.ComparisonEvalAffinityUnmatched,
+					Label:    v1alpha1.ComparisonEvalLabelSkipped,
+					Decision: v1alpha1.ComparisonEvalLabelSkipped,
 				}
 				partialStatuses = append(partialStatuses, ts)
 			}
@@ -3293,13 +3293,13 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				status.Batches = batches
 				status.ObservedCandidateRun = comp.Spec.Candidate.Run
 				status.ObservedBaselineRun = comp.Spec.Baseline.Run
-				status.Tasks = partialStatuses
+				status.Evals = partialStatuses
 				status.CostUSD = partialCompCost
 				if partialPossibleSamples > 0 {
 					status.PossibleSamples = partialPossibleSamples
 				}
 				status.Summary = &v1alpha1.ComparisonSummary{
-					Tasks:   fmt.Sprintf("%d/%d", len(taskIDs)-len(continueTasks), len(taskIDs)),
+					Evals:   fmt.Sprintf("%d/%d", len(taskIDs)-len(continueTasks), len(taskIDs)),
 					Skipped: len(skippedNotPlanned) + len(prunedTasks),
 				}
 				if aff.active {
@@ -3334,7 +3334,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if te.exhausted || te.failed {
 				continue
 			}
-			if te.dec.Label == stats.TaskLabelInconclusive {
+			if te.dec.Label == stats.EvalLabelInconclusive {
 				undecidedTasks = append(undecidedTasks, te.taskID)
 			} else {
 				decidedTasks = append(decidedTasks, te.taskID)
@@ -3398,14 +3398,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 			newExtraApplied := comp.Status.ExtraSamplesApplied + batchSize
 
-			var partialStatuses []v1alpha1.ComparisonTaskStatus
+			var partialStatuses []v1alpha1.ComparisonEvalStatus
 			for _, te := range taskEvals {
 				var pImp *float64
 				if te.est.NumPairs > 0 {
 					v := te.est.PImprovement
 					pImp = &v
 				}
-				ts := v1alpha1.ComparisonTaskStatus{
+				ts := v1alpha1.ComparisonEvalStatus{
 					ID:            te.taskID,
 					BaseRate:      &te.est.BaseMean,
 					CandidateRate: &te.est.CandidateMean,
@@ -3425,7 +3425,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					},
 					Label:           toComparisonTaskLabel(te.dec.Label),
 					SamplesRun:      te.samplesRun,
-					Decision:        v1alpha1.ComparisonTaskLabel(te.dec.Label),
+					Decision:        v1alpha1.ComparisonEvalLabel(te.dec.Label),
 					SuggestedNext:   te.suggestedNext,
 					Tokens:          te.tokens,
 					Latency:         te.latency,
@@ -3437,18 +3437,18 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					if a, ok := aff.taskAffinity[te.taskID]; ok {
 						ts.Affinity = a
 					} else {
-						ts.Affinity = v1alpha1.ComparisonTaskAffinityAlways
+						ts.Affinity = v1alpha1.ComparisonEvalAffinityAlways
 					}
 				}
 				partialStatuses = append(partialStatuses, ts)
 			}
 
 			for _, id := range prunedTasks {
-				ts := v1alpha1.ComparisonTaskStatus{
+				ts := v1alpha1.ComparisonEvalStatus{
 					ID:       id,
-					Affinity: v1alpha1.ComparisonTaskAffinityUnmatched,
-					Label:    v1alpha1.ComparisonTaskLabelSkipped,
-					Decision: v1alpha1.ComparisonTaskLabelSkipped,
+					Affinity: v1alpha1.ComparisonEvalAffinityUnmatched,
+					Label:    v1alpha1.ComparisonEvalLabelSkipped,
+					Decision: v1alpha1.ComparisonEvalLabelSkipped,
 				}
 				partialStatuses = append(partialStatuses, ts)
 			}
@@ -3486,14 +3486,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				status.Batches = batches
 				status.ObservedCandidateRun = comp.Spec.Candidate.Run
 				status.ObservedBaselineRun = comp.Spec.Baseline.Run
-				status.Tasks = partialStatuses
+				status.Evals = partialStatuses
 				status.ExtraSamplesApplied = newExtraApplied
 				status.CostUSD = partialCompCost
 				if partialPossibleSamples > 0 {
 					status.PossibleSamples = partialPossibleSamples
 				}
 				status.Summary = &v1alpha1.ComparisonSummary{
-					Tasks:   fmt.Sprintf("%d/%d", len(taskIDs)-len(extraTasks), len(taskIDs)),
+					Evals:   fmt.Sprintf("%d/%d", len(taskIDs)-len(extraTasks), len(taskIDs)),
 					Skipped: len(skippedNotPlanned) + len(prunedTasks),
 				}
 				if aff.active {
@@ -3547,15 +3547,15 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		// on a terminal Comparison, record unserviceable extra samples, settle
 		// extraSamplesApplied to spec.extraSamples, and post a PR note.
 		if isTerminalComparisonPhase(comp.Status.Phase) {
-			return r.recordUnserviceableExtraSamples(ctx, &comp, &baselineRun, &candidateRun, "no eligible tasks", v1alpha1.ConditionReasonExtraSamplesNoEligibleTasks, noEligibleDetailMsg)
+			return r.recordUnserviceableExtraSamples(ctx, &comp, &baselineRun, &candidateRun, "no eligible tasks", v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals, noEligibleDetailMsg)
 		}
 		noEligibleExtraTasks = true
 	}
 
 	// All tasks are decided or stopped; finalize comparison
-	var taskStatuses []v1alpha1.ComparisonTaskStatus
-	var reports []stats.TaskReport
-	var taskArtifacts []ComparisonTaskArtifact
+	var taskStatuses []v1alpha1.ComparisonEvalStatus
+	var reports []stats.EvalReport
+	var taskArtifacts []ComparisonEvalArtifact
 
 	for _, te := range taskEvals {
 		var pImp *float64
@@ -3563,7 +3563,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			v := te.est.PImprovement
 			pImp = &v
 		}
-		taskStatus := v1alpha1.ComparisonTaskStatus{
+		taskStatus := v1alpha1.ComparisonEvalStatus{
 			ID:            te.taskID,
 			BaseRate:      &te.est.BaseMean,
 			CandidateRate: &te.est.CandidateMean,
@@ -3583,7 +3583,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			},
 			Label:           toComparisonTaskLabel(te.dec.Label),
 			SamplesRun:      te.samplesRun,
-			Decision:        v1alpha1.ComparisonTaskLabel(te.dec.Label),
+			Decision:        v1alpha1.ComparisonEvalLabel(te.dec.Label),
 			SuggestedNext:   te.suggestedNext,
 			Tokens:          te.tokens,
 			Latency:         te.latency,
@@ -3595,12 +3595,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if a, ok := aff.taskAffinity[te.taskID]; ok {
 				taskStatus.Affinity = a
 			} else {
-				taskStatus.Affinity = v1alpha1.ComparisonTaskAffinityAlways
+				taskStatus.Affinity = v1alpha1.ComparisonEvalAffinityAlways
 			}
 		}
 		taskStatuses = append(taskStatuses, taskStatus)
 
-		reports = append(reports, stats.TaskReport{
+		reports = append(reports, stats.EvalReport{
 			ID:           te.taskID,
 			Label:        te.dec.Label,
 			Estimate:     te.est,
@@ -3634,7 +3634,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 		}
 
-		taskArt := ComparisonTaskArtifact{
+		taskArt := ComparisonEvalArtifact{
 			ID:            te.taskID,
 			BaseRate:      te.est.BaseMean,
 			CandidateRate: te.est.CandidateMean,
@@ -3676,19 +3676,19 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	for _, id := range prunedTasks {
-		ts := v1alpha1.ComparisonTaskStatus{
+		ts := v1alpha1.ComparisonEvalStatus{
 			ID:       id,
-			Affinity: v1alpha1.ComparisonTaskAffinityUnmatched,
-			Label:    v1alpha1.ComparisonTaskLabelSkipped,
-			Decision: v1alpha1.ComparisonTaskLabelSkipped,
+			Affinity: v1alpha1.ComparisonEvalAffinityUnmatched,
+			Label:    v1alpha1.ComparisonEvalLabelSkipped,
+			Decision: v1alpha1.ComparisonEvalLabelSkipped,
 		}
 		taskStatuses = append(taskStatuses, ts)
 
-		taskArt := ComparisonTaskArtifact{
+		taskArt := ComparisonEvalArtifact{
 			ID:       id,
-			Affinity: v1alpha1.ComparisonTaskAffinityUnmatched,
-			Label:    string(v1alpha1.ComparisonTaskLabelSkipped),
-			Decision: string(v1alpha1.ComparisonTaskLabelSkipped),
+			Affinity: v1alpha1.ComparisonEvalAffinityUnmatched,
+			Label:    string(v1alpha1.ComparisonEvalLabelSkipped),
+			Decision: string(v1alpha1.ComparisonEvalLabelSkipped),
 		}
 		taskArtifacts = append(taskArtifacts, taskArt)
 	}
@@ -3751,12 +3751,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if containsTask(candidateFailed, id) {
 				continue
 			}
-			candTask := findTaskStatus(candidateRun.Status.Tasks, id)
-			baseTask := findTaskStatus(baselineRun.Status.Tasks, id)
-			candRan := candTask != nil && candTask.Phase == v1alpha1.TaskPhaseCompleted
-			baseRan := baseTask != nil && baseTask.Phase == v1alpha1.TaskPhaseCompleted
-			candFailedBoth := candTask != nil && candTask.Phase == v1alpha1.TaskPhaseFailed
-			baseFailedBoth := baseTask != nil && baseTask.Phase == v1alpha1.TaskPhaseFailed
+			candTask := findTaskStatus(candidateRun.Status.Evals, id)
+			baseTask := findTaskStatus(baselineRun.Status.Evals, id)
+			candRan := candTask != nil && candTask.Phase == v1alpha1.EvalPhaseCompleted
+			baseRan := baseTask != nil && baseTask.Phase == v1alpha1.EvalPhaseCompleted
+			candFailedBoth := candTask != nil && candTask.Phase == v1alpha1.EvalPhaseFailed
+			baseFailedBoth := baseTask != nil && baseTask.Phase == v1alpha1.EvalPhaseFailed
 			if !candRan && !baseRan {
 				if candFailedBoth && baseFailedBoth {
 					failedBoth = append(failedBoth, id)
@@ -3850,7 +3850,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		CostUSD:               compCost,
 		PossibleSamples:       totalPossibleSamples,
 		Summary:               message,
-		Tasks:                 taskArtifacts,
+		Evals:                 taskArtifacts,
 		Batches:               batches,
 		CreatedAt:             time.Now().UTC(),
 		SkippedNotPlanned:     skippedNotPlanned,
@@ -3881,7 +3881,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 	completedTasks := 0
 	for _, t := range taskStatuses {
-		if t.Label != v1alpha1.ComparisonTaskLabelRunning && t.Label != v1alpha1.ComparisonTaskLabelSkipped {
+		if t.Label != v1alpha1.ComparisonEvalLabelRunning && t.Label != v1alpha1.ComparisonEvalLabelSkipped {
 			completedTasks++
 		}
 	}
@@ -3910,7 +3910,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		status.Batches = batches
 		status.ObservedCandidateRun = comp.Spec.Candidate.Run
 		status.ObservedBaselineRun = comp.Spec.Baseline.Run
-		status.Tasks = taskStatuses
+		status.Evals = taskStatuses
 		status.CostUSD = compCost
 		if totalPossibleSamples > 0 {
 			status.PossibleSamples = totalPossibleSamples
@@ -3924,7 +3924,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 				Type:               v1alpha1.ConditionTypeExtraSamples,
 				Status:             metav1.ConditionFalse,
-				Reason:             v1alpha1.ConditionReasonExtraSamplesNoEligibleTasks,
+				Reason:             v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals,
 				Message:            condMsg,
 				ObservedGeneration: comp.Generation,
 			})
@@ -3932,7 +3932,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.ExtraSamplesApplied = comp.Status.ExtraSamplesApplied
 		}
 		status.Summary = &v1alpha1.ComparisonSummary{
-			Tasks:   fmt.Sprintf("%d/%d", completedTasks, len(taskStatuses)-len(prunedTasks)),
+			Evals:   fmt.Sprintf("%d/%d", completedTasks, len(taskStatuses)-len(prunedTasks)),
 			Skipped: len(skippedNotPlanned) + len(prunedTasks),
 		}
 		if aff.active {

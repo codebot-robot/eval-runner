@@ -430,7 +430,7 @@ func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alp
 	sessionStatus.Turns = turns
 	sessionStatus.MessageCount = len(messages)
 	if inputTokens > 0 || outputTokens > 0 {
-		sessionStatus.Tokens = &v1alpha1.TaskTokens{
+		sessionStatus.Tokens = &v1alpha1.EvalTokens{
 			Input:  inputTokens,
 			Output: outputTokens,
 			Total:  inputTokens + outputTokens,
@@ -484,11 +484,11 @@ func sessionToolCallsFromAgent(calls []agent.ToolCall) []v1alpha1.SessionToolCal
 	return toolCalls
 }
 
-func tokensFromAgentResponse(response *agent.Response) *v1alpha1.TaskTokens {
+func tokensFromAgentResponse(response *agent.Response) *v1alpha1.EvalTokens {
 	if response == nil || (response.InputTokens <= 0 && response.OutputTokens <= 0) {
 		return nil
 	}
-	return &v1alpha1.TaskTokens{
+	return &v1alpha1.EvalTokens{
 		Input:  response.InputTokens,
 		Output: response.OutputTokens,
 		Total:  response.InputTokens + response.OutputTokens,

@@ -218,7 +218,7 @@ func sampleRunDetailView() RunDetailView {
 		Tasks: []RunTaskRow{
 			{
 				ID:          "triage/runbook_lookup",
-				Phase:       v1alpha1.TaskPhaseCompleted,
+				Phase:       v1alpha1.EvalPhaseCompleted,
 				PhaseChip:   "neutral",
 				RateStr:     "84%",
 				TrendText:   "▲ +23%",
@@ -817,7 +817,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 			Message:     "Running batch 2 (1 tasks continuing)",
 			SummaryPath: "gs://eval-bucket/comparisons/docs-eval-batches-tokens.json",
 			Summary: &v1alpha1.ComparisonSummary{
-				Tasks: "1/3",
+				Evals: "1/3",
 			},
 			Batches: []v1alpha1.ComparisonBatchStatus{
 				{
@@ -835,7 +835,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 					BaselineRun:  "docs-eval-base-05ce4d8-b2",
 				},
 			},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "docs/readme_comprehension",
 					BaseRate:      &rateImprovedBase,
@@ -845,13 +845,13 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 						Lower: 0.10,
 						Upper: 0.50,
 					},
-					Label:    v1alpha1.ComparisonTaskLabelImproved,
-					Decision: v1alpha1.ComparisonTaskLabelImproved,
+					Label:    v1alpha1.ComparisonEvalLabelImproved,
+					Decision: v1alpha1.ComparisonEvalLabelImproved,
 					Pairs:    16,
 					Wins:     8,
 					Losses:   2,
 					Ties:     6,
-					Tokens: &v1alpha1.TaskTokens{
+					Tokens: &v1alpha1.EvalTokens{
 						Input:     600,
 						Output:    200,
 						Total:     800,
@@ -867,8 +867,8 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 						Lower: -0.15,
 						Upper: 0.00,
 					},
-					Label:         v1alpha1.ComparisonTaskLabelInconclusive,
-					Decision:      v1alpha1.ComparisonTaskLabelContinue,
+					Label:         v1alpha1.ComparisonEvalLabelInconclusive,
+					Decision:      v1alpha1.ComparisonEvalLabelContinue,
 					Pairs:         16,
 					Wins:          1,
 					Losses:        2,
@@ -877,7 +877,7 @@ func batchesTokensComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1a
 				},
 				{
 					ID:    "docs/readme_summary",
-					Label: v1alpha1.ComparisonTaskLabelRunning,
+					Label: v1alpha1.ComparisonEvalLabelRunning,
 				},
 			},
 		},
@@ -1108,22 +1108,22 @@ func regressedComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alpha
 			PImprovement:   f(0.05),
 			CompletionTime: &metav1.Time{Time: time.Date(2026, 10, 20, 10, 35, 14, 0, time.UTC)},
 			Message:        "Two tasks regressed after the prompt rewrite.\nreadme comprehension answers omit the install section in 3 of 5 samples.",
-			Summary:        &v1alpha1.ComparisonSummary{Tasks: "4/4"},
-			Tasks: []v1alpha1.ComparisonTaskStatus{
-				{ID: "docs/readme_summary", BaseRate: f(0.90), CandidateRate: f(0.90), Delta: f(0), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.10, Upper: 0.10}, Label: v1alpha1.ComparisonTaskLabelUnchanged, Pairs: 5},
-				{ID: "triage/runbook_lookup", BaseRate: f(0.70), CandidateRate: f(0.54), Delta: f(-0.16), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.26, Upper: -0.06}, Label: v1alpha1.ComparisonTaskLabelRegressed, Pairs: 5},
-				{ID: "docs/readme_comprehension", BaseRate: f(0.80), CandidateRate: f(0.40), Delta: f(-0.40), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.60, Upper: -0.20}, Label: v1alpha1.ComparisonTaskLabelRegressed, Pairs: 5},
-				{ID: "triage/escalation_policy", BaseRate: f(0.50), CandidateRate: f(0.70), Delta: f(0.20), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: 0.10, Upper: 0.30}, Label: v1alpha1.ComparisonTaskLabelImproved, Pairs: 5},
+			Summary:        &v1alpha1.ComparisonSummary{Evals: "4/4"},
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "docs/readme_summary", BaseRate: f(0.90), CandidateRate: f(0.90), Delta: f(0), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.10, Upper: 0.10}, Label: v1alpha1.ComparisonEvalLabelUnchanged, Pairs: 5},
+				{ID: "triage/runbook_lookup", BaseRate: f(0.70), CandidateRate: f(0.54), Delta: f(-0.16), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.26, Upper: -0.06}, Label: v1alpha1.ComparisonEvalLabelRegressed, Pairs: 5},
+				{ID: "docs/readme_comprehension", BaseRate: f(0.80), CandidateRate: f(0.40), Delta: f(-0.40), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: -0.60, Upper: -0.20}, Label: v1alpha1.ComparisonEvalLabelRegressed, Pairs: 5},
+				{ID: "triage/escalation_policy", BaseRate: f(0.50), CandidateRate: f(0.70), Delta: f(0.20), DeltaCI: &v1alpha1.DeltaConfidenceInterval{Lower: 0.10, Upper: 0.30}, Label: v1alpha1.ComparisonEvalLabelImproved, Pairs: 5},
 			},
 		},
 	}
-	task := func(id string, rate float64, tokens int, cost float64) v1alpha1.TaskStatus {
-		return v1alpha1.TaskStatus{
+	task := func(id string, rate float64, tokens int, cost float64) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{
 			ID:          id,
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     5,
 			SuccessRate: f(rate),
-			Tokens:      &v1alpha1.TaskTokens{Total: tokens},
+			Tokens:      &v1alpha1.EvalTokens{Total: tokens},
 			CostUSD:     f(cost),
 		}
 	}
@@ -1132,7 +1132,7 @@ func regressedComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alpha
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "a81d0c4111111111111111111111111111111111"}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				task("docs/readme_summary", 0.90, 10000, 0.0020),
 				task("triage/runbook_lookup", 0.70, 20000, 0.0040),
 				task("docs/readme_comprehension", 0.80, 30000, 0.0060),
@@ -1145,7 +1145,7 @@ func regressedComparisonFixture() (*v1alpha1.Comparison, *v1alpha1.Run, *v1alpha
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "05ce4d8222222222222222222222222222222222"}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				task("docs/readme_summary", 0.90, 9000, 0.0018),
 				task("triage/runbook_lookup", 0.54, 21000, 0.0042),
 				task("docs/readme_comprehension", 0.40, 26000, 0.0052),
@@ -1365,7 +1365,7 @@ func TestTemplateRenderingRunDetail_RunningProgress(t *testing.T) {
 	view.Tasks = []RunTaskRow{
 		{
 			ID:             "triage/runbook_lookup",
-			Phase:          v1alpha1.TaskPhaseRunning,
+			Phase:          v1alpha1.EvalPhaseRunning,
 			PhaseChip:      "warn",
 			RateStr:        "—",
 			SamplesDone:    8,
@@ -1456,7 +1456,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 			Tasks: []RunTaskRow{
 				{
 					ID:        "task/" + hostileScript,
-					Phase:     v1alpha1.TaskPhaseFailed,
+					Phase:     v1alpha1.EvalPhaseFailed,
 					PhaseChip: "bad",
 					RateStr:   "0.00",
 					Samples:   10,
@@ -1646,7 +1646,7 @@ func TestEscapingHostileFixtures(t *testing.T) {
 	t.Run("ComparisonDetailRegressedTasksEscaping", func(t *testing.T) {
 		comp, baseRun, candRun := regressedComparisonFixture()
 		comp.Status.Message = "reason " + hostileScript + hostileIframe
-		comp.Status.Tasks[1].ID = "task/" + hostileImg
+		comp.Status.Evals[1].ID = "task/" + hostileImg
 		view := NewComparisonDetailView(comp, baseRun, candRun, RepoRef{}, "")
 
 		var buf bytes.Buffer
@@ -1902,7 +1902,7 @@ func TestComparisonRows(t *testing.T) {
 		delta := 0.230
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:            "task/improved",
 						BaseRate:      &baseRate,
@@ -1916,12 +1916,12 @@ func TestComparisonRows(t *testing.T) {
 							Candidate: 2,
 							Baseline:  1,
 						},
-						Label: v1alpha1.ComparisonTaskLabelImproved,
+						Label: v1alpha1.ComparisonEvalLabelImproved,
 						Pairs: 20,
 					},
 					{
 						ID:      "task/running",
-						Label:   v1alpha1.ComparisonTaskLabelRunning,
+						Label:   v1alpha1.ComparisonEvalLabelRunning,
 						Pairs:   0,
 						Dropped: v1alpha1.ComparisonDropped{},
 					},
@@ -1991,7 +1991,7 @@ func TestComparisonRows_SubTemplateConsumes(t *testing.T) {
 	delta := 0.25
 	comp := &v1alpha1.Comparison{
 		Status: v1alpha1.ComparisonStatus{
-			Tasks: []v1alpha1.ComparisonTaskStatus{
+			Evals: []v1alpha1.ComparisonEvalStatus{
 				{
 					ID:            "eval/test_task",
 					BaseRate:      &baseRate,
@@ -2001,7 +2001,7 @@ func TestComparisonRows_SubTemplateConsumes(t *testing.T) {
 						Lower: 0.10,
 						Upper: 0.40,
 					},
-					Label: v1alpha1.ComparisonTaskLabelImproved,
+					Label: v1alpha1.ComparisonEvalLabelImproved,
 					Pairs: 12,
 				},
 			},
@@ -2057,7 +2057,7 @@ func TestComparisonSummary(t *testing.T) {
 			},
 			Status: v1alpha1.ComparisonStatus{
 				PImprovement: &pImp,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:    "task-1",
 						Pairs: 10,
@@ -2119,7 +2119,7 @@ func TestComparisonSummary(t *testing.T) {
 			},
 			Status: v1alpha1.ComparisonStatus{
 				PImprovement: &pImp,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:    "task-1",
 						Pairs: 48,
@@ -2244,7 +2244,7 @@ func TestComparisonSummary(t *testing.T) {
 			Status: v1alpha1.ComparisonStatus{
 				CostUSD:         &cost,
 				PossibleSamples: 3200,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task-1",
 						Pairs:      48,
@@ -2275,7 +2275,7 @@ func TestComparisonSummary(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				CostUSD: &cost,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:    "task-1",
 						Pairs: 10,
@@ -2300,7 +2300,7 @@ func TestComparisonSummary(t *testing.T) {
 			Status: v1alpha1.ComparisonStatus{
 				CostUSD:         &cost,
 				PossibleSamples: 100,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task-1",
 						Pairs:      16,
@@ -2323,7 +2323,7 @@ func TestComparisonSummary(t *testing.T) {
 			Status: v1alpha1.ComparisonStatus{
 				CostUSD:         &cost,
 				PossibleSamples: 100,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task-1",
 						Pairs:      16,
@@ -2344,7 +2344,7 @@ func TestComparisonSummary(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				PossibleSamples: 100,
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:         "task-1",
 						Pairs:      10,
@@ -2365,7 +2365,7 @@ func TestComparisonSummary(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
 				CostUSD: nil, // Controller omitted total on purpose because another task had no price
-				Tasks: []v1alpha1.ComparisonTaskStatus{
+				Evals: []v1alpha1.ComparisonEvalStatus{
 					{
 						ID:      "task-1",
 						Pairs:   10,
@@ -2406,8 +2406,8 @@ func TestComparisonSummary(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Summary: &v1alpha1.RunSummary{TotalSamples: 96},
 				CostUSD: fCost(1.152), // $0.012/sample
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Latency: &v1alpha1.TaskLatency{P50: 6.2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Latency: &v1alpha1.EvalLatency{P50: 6.2}},
 				},
 			},
 		}
@@ -2416,8 +2416,8 @@ func TestComparisonSummary(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Summary: &v1alpha1.RunSummary{TotalSamples: 96},
 				CostUSD: fCost(2.976), // $0.031/sample
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Latency: &v1alpha1.TaskLatency{P50: 10.0}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Latency: &v1alpha1.EvalLatency{P50: 10.0}},
 				},
 			},
 		}
@@ -2436,16 +2436,16 @@ func TestComparisonSummary(t *testing.T) {
 		candRunLatOnly := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "cand-run", Namespace: "eval-runner"},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Latency: &v1alpha1.TaskLatency{P50: 6.2}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Latency: &v1alpha1.EvalLatency{P50: 6.2}},
 				},
 			},
 		}
 		baseRunLatOnly := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "base-run", Namespace: "eval-runner"},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Latency: &v1alpha1.TaskLatency{P50: 10.0}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Latency: &v1alpha1.EvalLatency{P50: 10.0}},
 				},
 			},
 		}
@@ -2483,15 +2483,15 @@ func TestComparisonSummary(t *testing.T) {
 		candRunLatOneSide := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "cand-run", Namespace: "eval-runner"},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
-					{ID: "task-1", Latency: &v1alpha1.TaskLatency{P50: 5.0}},
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "task-1", Latency: &v1alpha1.EvalLatency{P50: 5.0}},
 				},
 			},
 		}
 		baseRunNoLat := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "base-run", Namespace: "eval-runner"},
 			Status: v1alpha1.RunStatus{
-				Tasks: []v1alpha1.TaskStatus{
+				Evals: []v1alpha1.EvalStatus{
 					{ID: "task-1"},
 				},
 			},
@@ -2587,7 +2587,7 @@ func TestTemplateRendering_SampleRange(t *testing.T) {
 			Tasks: []RunTaskRow{
 				{
 					ID:          "task-1",
-					Phase:       v1alpha1.TaskPhaseCompleted,
+					Phase:       v1alpha1.EvalPhaseCompleted,
 					PhaseChip:   "good",
 					Samples:     8,
 					Successes:   7,
@@ -2621,7 +2621,7 @@ func TestComparisonTable_Tokens(t *testing.T) {
 			Label:       "improved",
 			Pairs:       16,
 			SamplesRun:  16,
-			Tokens: &v1alpha1.TaskTokens{
+			Tokens: &v1alpha1.EvalTokens{
 				Input:  500,
 				Output: 200,
 				Total:  700,
@@ -2647,7 +2647,7 @@ func TestComparisonTable_Tokens(t *testing.T) {
 			Label:       "improved",
 			Pairs:       16,
 			SamplesRun:  16,
-			Tokens: &v1alpha1.TaskTokens{
+			Tokens: &v1alpha1.EvalTokens{
 				Input:     500,
 				Output:    200,
 				Total:     700,
@@ -2770,9 +2770,9 @@ func TestComparisonActions(t *testing.T) {
 	t.Run("NoInconclusiveTasks", func(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
-				Tasks: []v1alpha1.ComparisonTaskStatus{
-					{ID: "task-1", Label: v1alpha1.ComparisonTaskLabelImproved, SuggestedNext: 16},
-					{ID: "task-2", Label: v1alpha1.ComparisonTaskLabelUnchanged},
+				Evals: []v1alpha1.ComparisonEvalStatus{
+					{ID: "task-1", Label: v1alpha1.ComparisonEvalLabelImproved, SuggestedNext: 16},
+					{ID: "task-2", Label: v1alpha1.ComparisonEvalLabelUnchanged},
 				},
 			},
 		}
@@ -2785,8 +2785,8 @@ func TestComparisonActions(t *testing.T) {
 	t.Run("SingleTaskInconclusive", func(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
-				Tasks: []v1alpha1.ComparisonTaskStatus{
-					{ID: "only-task", Label: v1alpha1.ComparisonTaskLabelInconclusive, SuggestedNext: 32},
+				Evals: []v1alpha1.ComparisonEvalStatus{
+					{ID: "only-task", Label: v1alpha1.ComparisonEvalLabelInconclusive, SuggestedNext: 32},
 				},
 			},
 		}
@@ -2805,10 +2805,10 @@ func TestComparisonActions(t *testing.T) {
 	t.Run("MultipleTasksInconclusive", func(t *testing.T) {
 		comp := &v1alpha1.Comparison{
 			Status: v1alpha1.ComparisonStatus{
-				Tasks: []v1alpha1.ComparisonTaskStatus{
-					{ID: "task-1", Label: v1alpha1.ComparisonTaskLabelImproved},
-					{ID: "task-2", Label: v1alpha1.ComparisonTaskLabelInconclusive, SuggestedNext: 16},
-					{ID: "task-3", Label: v1alpha1.ComparisonTaskLabelInconclusive, SuggestedNext: 0},
+				Evals: []v1alpha1.ComparisonEvalStatus{
+					{ID: "task-1", Label: v1alpha1.ComparisonEvalLabelImproved},
+					{ID: "task-2", Label: v1alpha1.ComparisonEvalLabelInconclusive, SuggestedNext: 16},
+					{ID: "task-3", Label: v1alpha1.ComparisonEvalLabelInconclusive, SuggestedNext: 0},
 				},
 			},
 		}
@@ -2868,7 +2868,7 @@ func sampleSeriesDetailView() SeriesDetailView {
 			CommitTimeStr:  "2026-10-20T01:00:00Z",
 			RunName:        "base-1111111",
 			Namespace:      "eval-runner",
-			Phase:          v1alpha1.TaskPhaseFailed,
+			Phase:          v1alpha1.EvalPhaseFailed,
 			PhaseChip:      "bad",
 			PhaseLabel:     "failed after 10 samples",
 			Samples:        "10",
@@ -2895,7 +2895,7 @@ func sampleSeriesDetailView() SeriesDetailView {
 			CommitTimeStr:  "2026-10-20T02:00:00Z",
 			RunName:        "base-2222222",
 			Namespace:      "eval-runner",
-			Phase:          v1alpha1.TaskPhaseCompleted,
+			Phase:          v1alpha1.EvalPhaseCompleted,
 			PhaseChip:      "good",
 			Samples:        "10",
 			SamplesCount:   10,
@@ -3363,14 +3363,14 @@ func TestRunDetail_CostTooltip(t *testing.T) {
 	view.Tasks = []RunTaskRow{
 		{
 			ID:          "task-default-cost",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			CostStr:     "$0.0270",
 			CostSource:  v1alpha1.CostSourceDefault,
 			CostTooltip: "default prices",
 		},
 		{
 			ID:          "task-configmap-cost",
-			Phase:       v1alpha1.TaskPhaseCompleted,
+			Phase:       v1alpha1.EvalPhaseCompleted,
 			CostStr:     "$0.1400",
 			CostSource:  v1alpha1.CostSourceConfigMap,
 			CostTooltip: "configmap prices",
@@ -3598,15 +3598,15 @@ func TestPhaseChipClasses(t *testing.T) {
 	}
 
 	taskCases := []struct {
-		phase    v1alpha1.TaskPhase
+		phase    v1alpha1.EvalPhase
 		expected string
 	}{
-		{v1alpha1.TaskPhaseCompleted, "neutral"},
-		{v1alpha1.TaskPhaseFailed, "bad"},
-		{v1alpha1.TaskPhaseRunning, "pending"},
-		{v1alpha1.TaskPhasePending, "neutral"},
-		{v1alpha1.TaskPhaseSkipped, "neutral"},
-		{v1alpha1.TaskPhase("Unknown"), "neutral"},
+		{v1alpha1.EvalPhaseCompleted, "neutral"},
+		{v1alpha1.EvalPhaseFailed, "bad"},
+		{v1alpha1.EvalPhaseRunning, "pending"},
+		{v1alpha1.EvalPhasePending, "neutral"},
+		{v1alpha1.EvalPhaseSkipped, "neutral"},
+		{v1alpha1.EvalPhase("Unknown"), "neutral"},
 	}
 	for _, testCase := range taskCases {
 		if got := taskPhaseChipClass(testCase.phase); got != testCase.expected {
@@ -3706,9 +3706,9 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate10},
-				{ID: "task-b", Phase: v1alpha1.TaskPhaseCompleted, MeanScore: &rate70},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate10},
+				{ID: "task-b", Phase: v1alpha1.EvalPhaseCompleted, MeanScore: &rate70},
 			},
 		},
 	}
@@ -3722,9 +3722,9 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate20},
-				{ID: "task-b", Phase: v1alpha1.TaskPhaseFailed, SuccessRate: &rate10},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate20},
+				{ID: "task-b", Phase: v1alpha1.EvalPhaseFailed, SuccessRate: &rate10},
 			},
 		},
 	}
@@ -3738,8 +3738,8 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseFailed,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate90},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate90},
 			},
 		},
 	}
@@ -3753,8 +3753,8 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: otherRepoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate90},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate90},
 			},
 		},
 	}
@@ -3768,10 +3768,10 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate50},
-				{ID: "task-b", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate50},
-				{ID: "task-new", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate50},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate50},
+				{ID: "task-b", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate50},
+				{ID: "task-new", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate50},
 			},
 		},
 	}
@@ -3785,8 +3785,8 @@ func TestPreviousTaskResults(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL}},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhaseCompleted, SuccessRate: &rate90},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rate90},
 			},
 		},
 	}
@@ -3810,8 +3810,8 @@ func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 	view.Tasks = []RunTaskRow{
 		{
 			ID:         "task/improved",
-			Phase:      v1alpha1.TaskPhaseCompleted,
-			PhaseChip:  taskPhaseChipClass(v1alpha1.TaskPhaseCompleted),
+			Phase:      v1alpha1.EvalPhaseCompleted,
+			PhaseChip:  taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:    "20%",
 			TrendText:  "▲ +10%",
 			TrendClass: "good",
@@ -3821,8 +3821,8 @@ func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 		},
 		{
 			ID:         "task/regressed",
-			Phase:      v1alpha1.TaskPhaseCompleted,
-			PhaseChip:  taskPhaseChipClass(v1alpha1.TaskPhaseCompleted),
+			Phase:      v1alpha1.EvalPhaseCompleted,
+			PhaseChip:  taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:    "0%",
 			TrendText:  "▼ -20%",
 			TrendClass: "bad",
@@ -3832,8 +3832,8 @@ func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
 		},
 		{
 			ID:        "task/unchanged",
-			Phase:     v1alpha1.TaskPhaseCompleted,
-			PhaseChip: taskPhaseChipClass(v1alpha1.TaskPhaseCompleted),
+			Phase:     v1alpha1.EvalPhaseCompleted,
+			PhaseChip: taskPhaseChipClass(v1alpha1.EvalPhaseCompleted),
 			RateStr:   "100%",
 			Samples:   5,
 			Successes: 5,
@@ -4146,7 +4146,7 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 		Tasks: []RunTaskRow{
 			{
 				ID:           "docs/rate_limited",
-				Phase:        v1alpha1.TaskPhaseCompleted,
+				Phase:        v1alpha1.EvalPhaseCompleted,
 				PhaseChip:    "neutral",
 				RateStr:      "50%",
 				Samples:      2,
@@ -4156,7 +4156,7 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 			},
 			{
 				ID:           "docs/overloaded",
-				Phase:        v1alpha1.TaskPhaseCompleted,
+				Phase:        v1alpha1.EvalPhaseCompleted,
 				PhaseChip:    "neutral",
 				RateStr:      "40%",
 				Samples:      5,
@@ -4167,7 +4167,7 @@ func TestRunDetailTemplate_SampleErrors(t *testing.T) {
 			},
 			{
 				ID:        "docs/clean",
-				Phase:     v1alpha1.TaskPhaseCompleted,
+				Phase:     v1alpha1.EvalPhaseCompleted,
 				PhaseChip: "neutral",
 				RateStr:   "100%",
 				Samples:   5,
@@ -4203,7 +4203,7 @@ func TestTaskSamplesAndSampleDetail_ErrorDisplay(t *testing.T) {
 		Namespace:    "eval-runner",
 		RunName:      "run-err",
 		TaskID:       "docs/readme",
-		Phase:        v1alpha1.TaskPhaseCompleted,
+		Phase:        v1alpha1.EvalPhaseCompleted,
 		PhaseChip:    "neutral",
 		ErrorSamples: 1,
 		ErrorSummary: "429 RESOURCE_EXHAUSTED",

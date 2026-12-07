@@ -165,7 +165,7 @@ type RepoOverviewView struct {
 // RunTaskRow represents a single eval task in the /runs/<ns>/<name> detail view.
 type RunTaskRow struct {
 	ID                   string
-	Phase                v1alpha1.TaskPhase
+	Phase                v1alpha1.EvalPhase
 	PhaseChip            string // good, bad, warn, neutral, pending
 	RateStr              string // e.g. "84%"
 	TrendText            string // e.g. "▲ +10%" or "▼ -10%"
@@ -456,7 +456,7 @@ func ComparisonSamplesRun(comp *v1alpha1.Comparison) int {
 	}
 	samplesRunTotal := 0
 	totalPairs := 0
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		totalPairs += task.Pairs
 		if task.SamplesRun > 0 {
 			samplesRunTotal += task.SamplesRun
@@ -511,7 +511,7 @@ type ComparisonTaskRow struct {
 	SamplesRun    int
 	Decision      string
 	SuggestedNext int
-	Tokens        *v1alpha1.TaskTokens
+	Tokens        *v1alpha1.EvalTokens
 	Affinity      string // always, matched, unmatched
 	LatencyStr    string
 	CostStr       string
@@ -562,21 +562,21 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		return nil
 	}
 
-	candTasks := make(map[string]v1alpha1.TaskStatus)
+	candTasks := make(map[string]v1alpha1.EvalStatus)
 	if candRun != nil {
-		for _, t := range candRun.Status.Tasks {
+		for _, t := range candRun.Status.Evals {
 			candTasks[t.ID] = t
 		}
 	}
-	baseTasks := make(map[string]v1alpha1.TaskStatus)
+	baseTasks := make(map[string]v1alpha1.EvalStatus)
 	if baseRun != nil {
-		for _, t := range baseRun.Status.Tasks {
+		for _, t := range baseRun.Status.Evals {
 			baseTasks[t.ID] = t
 		}
 	}
 
-	rows := make([]ComparisonTaskRow, 0, len(comp.Status.Tasks))
-	for _, task := range comp.Status.Tasks {
+	rows := make([]ComparisonTaskRow, 0, len(comp.Status.Evals))
+	for _, task := range comp.Status.Evals {
 		leftPx, widthPx, dotPx, hasCI := CalculateComparisonBarGeometry(task.Delta, task.DeltaCI, 340.0)
 
 		baseRate := "—"
@@ -639,7 +639,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 				candLat = ct.Latency
 			}
 		}
-		var baseLat *v1alpha1.TaskLatency
+		var baseLat *v1alpha1.EvalLatency
 		if bt, ok := baseTasks[task.ID]; ok && bt.Latency != nil {
 			baseLat = bt.Latency
 		}
@@ -664,7 +664,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 				tokens = ct.Tokens
 			}
 		}
-		var baseTokens *v1alpha1.TaskTokens
+		var baseTokens *v1alpha1.EvalTokens
 		if bt, ok := baseTasks[task.ID]; ok && bt.Tokens != nil {
 			baseTokens = bt.Tokens
 		}
@@ -846,7 +846,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	totalPairs := 0
 	totalDroppedCand := 0
 	totalDroppedBase := 0
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		totalPairs += task.Pairs
 		totalDroppedCand += task.Dropped.Candidate
 		totalDroppedBase += task.Dropped.Baseline
@@ -903,7 +903,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	}
 
 	samplesRunTotal := 0
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		if task.SamplesRun > 0 {
 			samplesRunTotal += task.SamplesRun
 		} else {
@@ -974,7 +974,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		candCost = *candRun.Status.CostUSD
 		hasCandCost = true
 	} else if candRun != nil {
-		for _, t := range candRun.Status.Tasks {
+		for _, t := range candRun.Status.Evals {
 			if t.CostUSD != nil {
 				candCost += *t.CostUSD
 				hasCandCost = true
@@ -988,7 +988,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		baseCost = *baseRun.Status.CostUSD
 		hasBaseCost = true
 	} else if baseRun != nil {
-		for _, t := range baseRun.Status.Tasks {
+		for _, t := range baseRun.Status.Evals {
 			if t.CostUSD != nil {
 				baseCost += *t.CostUSD
 				hasBaseCost = true
@@ -1000,7 +1000,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	if candRun != nil && candRun.Status.Summary != nil && candRun.Status.Summary.TotalSamples > 0 {
 		candSamples = candRun.Status.Summary.TotalSamples
 	} else if candRun != nil {
-		for _, t := range candRun.Status.Tasks {
+		for _, t := range candRun.Status.Evals {
 			if t.Samples > 0 {
 				candSamples += t.Samples
 			} else {
@@ -1019,7 +1019,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	if baseRun != nil && baseRun.Status.Summary != nil && baseRun.Status.Summary.TotalSamples > 0 {
 		baseSamples = baseRun.Status.Summary.TotalSamples
 	} else if baseRun != nil {
-		for _, t := range baseRun.Status.Tasks {
+		for _, t := range baseRun.Status.Evals {
 			if t.Samples > 0 {
 				baseSamples += t.Samples
 			} else {
@@ -1049,14 +1049,14 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	var latDeltaStr string
 	if candRun != nil && baseRun != nil {
 		candTaskLat := make(map[string]float64)
-		for _, t := range candRun.Status.Tasks {
+		for _, t := range candRun.Status.Evals {
 			if t.Latency != nil && t.Latency.P50 > 0 {
 				candTaskLat[t.ID] = t.Latency.P50
 			}
 		}
 		var sumCand, sumBase float64
 		count := 0
-		for _, t := range baseRun.Status.Tasks {
+		for _, t := range baseRun.Status.Evals {
 			if t.Latency != nil && t.Latency.P50 > 0 {
 				if cLat, ok := candTaskLat[t.ID]; ok {
 					sumCand += cLat
@@ -1112,20 +1112,20 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 }
 
 func anyDefaultCostSource(comp *v1alpha1.Comparison, candRun, baseRun *v1alpha1.Run) bool {
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		if task.CostSource == v1alpha1.CostSourceDefault {
 			return true
 		}
 	}
 	if candRun != nil {
-		for _, task := range candRun.Status.Tasks {
+		for _, task := range candRun.Status.Evals {
 			if task.CostSource == v1alpha1.CostSourceDefault {
 				return true
 			}
 		}
 	}
 	if baseRun != nil {
-		for _, task := range baseRun.Status.Tasks {
+		for _, task := range baseRun.Status.Evals {
 			if task.CostSource == v1alpha1.CostSourceDefault {
 				return true
 			}
@@ -1179,10 +1179,10 @@ func ComparisonActions(comp *v1alpha1.Comparison) []ComparisonActionRow {
 	if comp == nil {
 		return nil
 	}
-	showTaskID := len(comp.Status.Tasks) > 1
+	showTaskID := len(comp.Status.Evals) > 1
 	var actions []ComparisonActionRow
-	for _, task := range comp.Status.Tasks {
-		if task.Label == v1alpha1.ComparisonTaskLabelInconclusive && task.SuggestedNext > 0 {
+	for _, task := range comp.Status.Evals {
+		if task.Label == v1alpha1.ComparisonEvalLabelInconclusive && task.SuggestedNext > 0 {
 			actions = append(actions, ComparisonActionRow{
 				TaskID:        task.ID,
 				SuggestedNext: task.SuggestedNext,
@@ -1492,7 +1492,7 @@ type SeriesItem struct {
 	CommitTimeStr  string
 	RunName        string
 	Namespace      string
-	Phase          v1alpha1.TaskPhase
+	Phase          v1alpha1.EvalPhase
 	PhaseChip      string
 	PhaseLabel     string
 	Samples        string
@@ -2225,15 +2225,15 @@ func phaseChipClass(phase v1alpha1.RunPhase) string {
 	}
 }
 
-func taskPhaseChipClass(phase v1alpha1.TaskPhase) string {
+func taskPhaseChipClass(phase v1alpha1.EvalPhase) string {
 	switch phase {
-	case v1alpha1.TaskPhaseCompleted:
+	case v1alpha1.EvalPhaseCompleted:
 		return "neutral"
-	case v1alpha1.TaskPhaseRunning:
+	case v1alpha1.EvalPhaseRunning:
 		return "pending"
-	case v1alpha1.TaskPhasePending:
+	case v1alpha1.EvalPhasePending:
 		return "neutral"
-	case v1alpha1.TaskPhaseFailed:
+	case v1alpha1.EvalPhaseFailed:
 		return "bad"
 	default:
 		return "neutral"
@@ -2272,7 +2272,7 @@ func taskTrend(currentRate float64, previous previousTaskResult) (text, class, t
 // previousTaskResults finds, for each scored task in currentRun, the rate from the most
 // recent prior completed Run belonging to the same repository.
 func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repository RepoRef) map[string]previousTaskResult {
-	if currentRun == nil || len(currentRun.Status.Tasks) == 0 || len(allRuns) == 0 {
+	if currentRun == nil || len(currentRun.Status.Evals) == 0 || len(allRuns) == 0 {
 		return nil
 	}
 
@@ -2288,8 +2288,8 @@ func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 		return nil
 	}
 
-	neededTasks := make(map[string]struct{}, len(currentRun.Status.Tasks))
-	for _, task := range currentRun.Status.Tasks {
+	neededTasks := make(map[string]struct{}, len(currentRun.Status.Evals))
+	for _, task := range currentRun.Status.Evals {
 		if taskRate(task) != nil {
 			neededTasks[task.ID] = struct{}{}
 		}
@@ -2328,14 +2328,14 @@ func previousTaskResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 
 	results := make(map[string]previousTaskResult, len(neededTasks))
 	for _, priorRun := range priorRuns {
-		for _, task := range priorRun.Status.Tasks {
+		for _, task := range priorRun.Status.Evals {
 			if _, needed := neededTasks[task.ID]; !needed {
 				continue
 			}
 			if _, found := results[task.ID]; found {
 				continue
 			}
-			if task.Phase != v1alpha1.TaskPhaseCompleted {
+			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				continue
 			}
 			rate := taskRate(task)
@@ -2385,19 +2385,19 @@ func verdictChipClass(verdict v1alpha1.ComparisonVerdict) string {
 	}
 }
 
-func labelStatusClass(label v1alpha1.ComparisonTaskLabel) string {
+func labelStatusClass(label v1alpha1.ComparisonEvalLabel) string {
 	switch label {
-	case v1alpha1.ComparisonTaskLabelImproved:
+	case v1alpha1.ComparisonEvalLabelImproved:
 		return "good"
-	case v1alpha1.ComparisonTaskLabelRegressed:
+	case v1alpha1.ComparisonEvalLabelRegressed:
 		return "bad"
-	case v1alpha1.ComparisonTaskLabelUnchanged:
+	case v1alpha1.ComparisonEvalLabelUnchanged:
 		return "neutral"
-	case v1alpha1.ComparisonTaskLabelInconclusive:
+	case v1alpha1.ComparisonEvalLabelInconclusive:
 		return "warn"
-	case v1alpha1.ComparisonTaskLabelRunning, v1alpha1.ComparisonTaskLabelContinue:
+	case v1alpha1.ComparisonEvalLabelRunning, v1alpha1.ComparisonEvalLabelContinue:
 		return "pending"
-	case v1alpha1.ComparisonTaskLabelSkipped:
+	case v1alpha1.ComparisonEvalLabelSkipped:
 		return "neutral"
 	default:
 		return "neutral"
@@ -2552,7 +2552,7 @@ type TaskSamplesListView struct {
 	RunName          string
 	TaskID           string
 	EscapedTaskID    string
-	Phase            v1alpha1.TaskPhase
+	Phase            v1alpha1.EvalPhase
 	PhaseChip        string
 	TaskMessage      string
 	ErrorSamples     int
@@ -3085,9 +3085,9 @@ func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []Comm
 		var est stats.Estimate
 		hasEst := false
 		if len(newestKeyObs) > 0 {
-			var tasks []stats.TaskCounts
+			var tasks []stats.EvalCounts
 			for _, o := range newestKeyObs {
-				tasks = append(tasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+				tasks = append(tasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 			}
 			est = stats.PooledWilson(tasks, 0.95)
 			scoreStr = fmt.Sprintf("%.2f", est.Point)
@@ -3109,9 +3109,9 @@ func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []Comm
 				CommitTime:     sc.CommitTime,
 			}
 			if len(matching) > 0 {
-				var mTasks []stats.TaskCounts
+				var mTasks []stats.EvalCounts
 				for _, o := range matching {
-					mTasks = append(mTasks, stats.TaskCounts{Successes: o.Successes, Samples: o.Samples})
+					mTasks = append(mTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
 				}
 				cEst := stats.PooledWilson(mTasks, 0.95)
 				p := cEst.Point

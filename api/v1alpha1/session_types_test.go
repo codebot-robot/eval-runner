@@ -94,16 +94,16 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "session-1", Namespace: "eval-runner"},
 		Spec: SessionSpec{
 			RunName:     "run-1",
-			TaskID:      "task/one",
+			EvalID:      "eval/one",
 			Model:       "mockllm/model",
 			Instruction: "solve",
-			Sandbox:     SessionSandboxReference{Name: "task-sb", Namespace: "eval-runner-sandbox"},
+			Sandbox:     SessionSandboxReference{Name: "eval-sb", Namespace: "eval-runner-sandbox"},
 			Env:         map[string]string{"KEY": "VAL"},
 			Deadline:    &now,
 		},
 		Status: SessionStatus{
 			Phase:  SessionPhaseRunning,
-			Tokens: &TaskTokens{Input: 10, Output: 5, Total: 15},
+			Tokens: &EvalTokens{Input: 10, Output: 5, Total: 15},
 		},
 	}
 
@@ -131,7 +131,7 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 			Text:        "assistant response",
 			ToolCalls:   []SessionToolCall{{ID: "1", Command: "echo hi"}},
 			ToolResults: []SessionToolResult{{ID: "1", Output: "hi", ExitCode: 0}},
-			Tokens:      &TaskTokens{Input: 10, Output: 5, Total: 15},
+			Tokens:      &EvalTokens{Input: 10, Output: 5, Total: 15},
 			ActiveToolExecution: &SessionToolExecution{
 				CallIndex:   0,
 				ExecutionID: "session-1-0002-t00",

@@ -113,8 +113,8 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "sandbox/inspect-task", Phase: v1alpha1.TaskPhaseRunning},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "sandbox/inspect-task", Phase: v1alpha1.EvalPhaseRunning},
 			},
 		},
 	}
@@ -135,8 +135,8 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 		"sandbox/inspect-task": {action: executionResultActionApply, result: result},
 	}, metav1.NewTime(now))
 
-	task := run.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task := run.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
 	}
 	if task.Samples != 2 || task.Successes != 1 {
@@ -175,7 +175,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 		t.Errorf("stored results.json does not match original Inspect AI JSON verbatim")
 	}
 
-	summary, err := artifacts.ReadTaskSummary(t.Context(), sink, task.LogPath)
+	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, task.LogPath)
 	if err != nil {
 		t.Fatalf("ReadTaskSummary failed: %v", err)
 	}
@@ -266,8 +266,8 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_PrefersAgentTokensAndEnrichesTr
 			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner", Commit: "def5678"},
 		},
 		Status: v1alpha1.RunStatus{
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "sandbox/agent-inspect", Phase: v1alpha1.TaskPhaseRunning},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "sandbox/agent-inspect", Phase: v1alpha1.EvalPhaseRunning},
 			},
 		},
 	}
@@ -297,7 +297,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_PrefersAgentTokensAndEnrichesTr
 		agentTokensAndCost,
 	)
 
-	if result.phase != v1alpha1.TaskPhaseCompleted {
+	if result.phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("result.phase = %q, want Completed (message=%q)", result.phase, result.message)
 	}
 	if result.tokens == nil || result.tokens.Input != 400 || result.tokens.Output != 100 || result.tokens.Total != 500 {
@@ -339,7 +339,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_PrefersAgentTokensAndEnrichesTr
 		t.Errorf("transcript mismatch:\ngot:  %+v\nwant: %+v", sample.Transcript, wantTranscript)
 	}
 
-	summary, err := artifacts.ReadTaskSummary(t.Context(), sink, result.logPath)
+	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, result.logPath)
 	if err != nil {
 		t.Fatalf("ReadTaskSummary failed: %v", err)
 	}
@@ -688,8 +688,8 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 				},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseCompleted,
-					Tasks: []v1alpha1.TaskStatus{
-						{ID: "sandbox/agent-session", Phase: v1alpha1.TaskPhaseRunning},
+					Evals: []v1alpha1.EvalStatus{
+						{ID: "sandbox/agent-session", Phase: v1alpha1.EvalPhaseRunning},
 					},
 				},
 			}
@@ -738,8 +738,8 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 				"sandbox/agent-session": {action: executionResultActionApply, result: executionResult},
 			}, metav1.NewTime(now))
 
-			task := run.Status.Tasks[0]
-			if task.Phase != v1alpha1.TaskPhaseCompleted {
+			task := run.Status.Evals[0]
+			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Fatalf("task.Phase = %q, want Completed (message=%q)", task.Phase, task.Message)
 			}
 			if task.Samples != 1 || task.Successes != 1 {
@@ -784,7 +784,7 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 				t.Errorf("parsed sample explanation = %q, want %q", parsedSamples[0].Explanation, testCase.wantExplanation)
 			}
 
-			summary, err := artifacts.ReadTaskSummary(t.Context(), sink, task.LogPath)
+			summary, err := artifacts.ReadEvalSummary(t.Context(), sink, task.LogPath)
 			if err != nil {
 				t.Fatalf("ReadTaskSummary failed: %v", err)
 			}
@@ -870,7 +870,7 @@ func TestUI_BackwardsCompatibility_LegacySchemaVersion1Artifact(t *testing.T) {
 	stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
 		RunName:      "run-legacy-v1",
 		RunNamespace: "eval-runner",
-		TaskID:       "sandbox/legacy",
+		EvalID:       "sandbox/legacy",
 		Commit:       "deadbee",
 	}, "results.json", legacyResults)
 	if err != nil {
@@ -885,10 +885,10 @@ func TestUI_BackwardsCompatibility_LegacySchemaVersion1Artifact(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:        "sandbox/legacy",
-					Phase:     v1alpha1.TaskPhaseCompleted,
+					Phase:     v1alpha1.EvalPhaseCompleted,
 					Samples:   1,
 					Successes: 1,
 					LogPath:   stored.Location,
@@ -965,7 +965,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_AllSamplesErrored(t *testing.T)
 		nil,
 	)
 
-	if result.phase != v1alpha1.TaskPhaseFailed || result.message != "no scored samples" {
+	if result.phase != v1alpha1.EvalPhaseFailed || result.message != "no scored samples" {
 		t.Fatalf("result = (%q, %q), want (Failed, 'no scored samples')", result.phase, result.message)
 	}
 	if result.errorSamples != 1 || result.errorSummary != "503 UNAVAILABLE: backend overloaded" {
@@ -1013,7 +1013,7 @@ func TestFinalizeSandboxTaskResult_UnknownFormatFails(t *testing.T) {
 		nil,
 	)
 
-	if result.phase != v1alpha1.TaskPhaseFailed {
+	if result.phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("result.phase = %q, want Failed", result.phase)
 	}
 	if !strings.Contains(result.message, "failed to parse results file:") || !strings.Contains(result.message, "unrecognized results format") {

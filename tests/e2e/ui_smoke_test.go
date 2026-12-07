@@ -128,10 +128,10 @@ func runUISmoke(t *testing.T, harness *Harness, runName string, requireSamples b
 			if !strings.Contains(string(bodyHome), `class="suite-row"`) || !strings.Contains(string(bodyHome), ">docs<") {
 				t.Errorf("expected suite row for docs in repo home HTML")
 			}
-			taskIDsOut := harness.runCmd("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "jsonpath={.status.tasks[*].id}")
-			for _, taskID := range strings.Fields(taskIDsOut) {
-				if !strings.Contains(string(bodyHome), taskID) {
-					t.Errorf("expected eval %q in repo home HTML", taskID)
+			evalIDsOut := harness.runCmd("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "jsonpath={.status.evals[*].id}")
+			for _, evalID := range strings.Fields(evalIDsOut) {
+				if !strings.Contains(string(bodyHome), evalID) {
+					t.Errorf("expected eval %q in repo home HTML", evalID)
 				}
 			}
 
@@ -146,9 +146,9 @@ func runUISmoke(t *testing.T, harness *Harness, runName string, requireSamples b
 			if respSuite.StatusCode != http.StatusOK {
 				t.Fatalf("unexpected eval suite page status: %d body=%s", respSuite.StatusCode, string(bodySuite))
 			}
-			for _, taskID := range strings.Fields(taskIDsOut) {
-				if !strings.Contains(string(bodySuite), taskID) {
-					t.Errorf("expected eval %q in eval suite detail HTML", taskID)
+			for _, evalID := range strings.Fields(evalIDsOut) {
+				if !strings.Contains(string(bodySuite), evalID) {
+					t.Errorf("expected eval %q in eval suite detail HTML", evalID)
 				}
 			}
 		}

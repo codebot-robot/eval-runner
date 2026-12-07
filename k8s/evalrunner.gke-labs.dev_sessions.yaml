@@ -34,8 +34,8 @@ spec:
     - jsonPath: .spec.runName
       name: Run
       type: string
-    - jsonPath: .spec.taskID
-      name: Task
+    - jsonPath: .spec.evalID
+      name: Eval
       type: string
     - jsonPath: .status.phase
       name: Phase
@@ -91,6 +91,15 @@ spec:
                 description: Env specifies additional environment variables passed
                   to agent tool commands in the sandbox.
                 type: object
+              evalAttempt:
+                description: EvalAttempt is the zero-based eval restart attempt index
+                  for this Session.
+                minimum: 0
+                type: integer
+              evalID:
+                description: EvalID is the manifest eval identifier within the owning
+                  Run, if any.
+                type: string
               instruction:
                 description: Instruction is the initial user prompt assigned to the
                   agent session.
@@ -135,15 +144,6 @@ spec:
               systemPrompt:
                 description: SystemPrompt is the optional system instruction provided
                   to the model on every turn.
-                type: string
-              taskAttempt:
-                description: TaskAttempt is the zero-based task restart attempt index
-                  for this Session.
-                minimum: 0
-                type: integer
-              taskID:
-                description: TaskID is the manifest task identifier within the owning
-                  Run, if any.
                 type: string
               workingDir:
                 description: WorkingDir is the working directory inside the sandbox

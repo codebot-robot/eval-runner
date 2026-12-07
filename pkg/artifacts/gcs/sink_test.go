@@ -55,15 +55,15 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	startTime := time.Date(2026, 10, 17, 12, 0, 0, 0, time.UTC)
 	finishTime := time.Date(2026, 10, 17, 12, 5, 0, 0, time.UTC)
 
-	sampleList := make([]artifacts.TaskSampleSummary, 10)
+	sampleList := make([]artifacts.EvalSampleSummary, 10)
 	for i := range sampleList {
-		sampleList[i] = artifacts.TaskSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
+		sampleList[i] = artifacts.EvalSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
 	}
 
 	meta := artifacts.RunMetadata{
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
-		TaskID:       "docs/readme_comprehension",
+		EvalID:       "docs/readme_comprehension",
 		Model:        "google/gemini-3.5-flash-lite",
 		Commit:       "abcdef123456",
 		SampleCount:  len(sampleList),
@@ -144,7 +144,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 		t.Errorf("Expected summary content encoding empty, got %q", summaryObj.ContentEncoding)
 	}
 
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(summaryObj.Data, &summary); err != nil {
 		t.Fatalf("Failed to parse summary.json: %v", err)
 	}
@@ -156,8 +156,8 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 		t.Errorf("Expected LogHash %q, got %q", expectedHash, summary.LogHash)
 	}
 
-	if summary.TaskID != "docs/readme_comprehension" {
-		t.Errorf("Expected TaskID %q, got %q", "docs/readme_comprehension", summary.TaskID)
+	if summary.EvalID != "docs/readme_comprehension" {
+		t.Errorf("Expected EvalID %q, got %q", "docs/readme_comprehension", summary.EvalID)
 	}
 	if summary.Model != "google/gemini-3.5-flash-lite" {
 		t.Errorf("Expected Model %q, got %q", "google/gemini-3.5-flash-lite", summary.Model)
@@ -200,7 +200,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	}
 
 	meta := artifacts.RunMetadata{
-		TaskID:      "docs/readme_comprehension",
+		EvalID:      "docs/readme_comprehension",
 		Model:       "test-model",
 		Commit:      "1234567890ab",
 		SampleCount: 5,
@@ -219,8 +219,8 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	if !errors.As(err, &tooLargeErr) {
 		t.Fatalf("Expected error of type *artifacts.ArtifactTooLargeError, got %T: %v", err, err)
 	}
-	if tooLargeErr.Task != "docs/readme_comprehension" {
-		t.Errorf("Expected task %q, got %q", "docs/readme_comprehension", tooLargeErr.Task)
+	if tooLargeErr.Eval != "docs/readme_comprehension" {
+		t.Errorf("Expected eval %q, got %q", "docs/readme_comprehension", tooLargeErr.Eval)
 	}
 	if tooLargeErr.File != "large.json" {
 		t.Errorf("Expected file %q, got %q", "large.json", tooLargeErr.File)
@@ -248,17 +248,17 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 		t.Fatalf("Expected no summary.json written when cap is exceeded")
 	}
 
-	// 2. StoreTaskFile over limit is refused
-	_, err = sink.StoreTaskFile(t.Context(), meta, "agent.json", largeLog)
+	// 2. StoreEvalFile over limit is refused
+	_, err = sink.StoreEvalFile(t.Context(), meta, "agent.json", largeLog)
 	if err == nil {
-		t.Fatalf("Expected StoreTaskFile to fail when file exceeds cap limit, got nil")
+		t.Fatalf("Expected StoreEvalFile to fail when file exceeds cap limit, got nil")
 	}
 	var taskFileErr *artifacts.ArtifactTooLargeError
 	if !errors.As(err, &taskFileErr) {
-		t.Fatalf("Expected *artifacts.ArtifactTooLargeError from StoreTaskFile, got %T: %v", err, err)
+		t.Fatalf("Expected *artifacts.ArtifactTooLargeError from StoreEvalFile, got %T: %v", err, err)
 	}
-	if taskFileErr.File != "agent.json" || taskFileErr.Task != "docs/readme_comprehension" {
-		t.Errorf("Expected file agent.json and task docs/readme_comprehension, got %+v", taskFileErr)
+	if taskFileErr.File != "agent.json" || taskFileErr.Eval != "docs/readme_comprehension" {
+		t.Errorf("Expected file agent.json and eval docs/readme_comprehension, got %+v", taskFileErr)
 	}
 	if _, exists := fakeClient.GetObject("my-eval-bucket", "runs/1234567890ab/docs/readme_comprehension/agent.json"); exists {
 		t.Fatalf("Expected no agent.json written when cap is exceeded")
@@ -280,7 +280,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	// 4. Old summary.json carrying capped and capBytes still loads
 	oldSummaryJSON := []byte(`{
 		"schemaVersion": 1,
-		"taskId": "docs/readme_comprehension",
+		"evalId": "docs/readme_comprehension",
 		"model": "test-model",
 		"commit": "1234567890ab",
 		"sampleCount": 5,
@@ -288,12 +288,12 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 		"capped": true,
 		"capBytes": 30
 	}`)
-	var oldSummary artifacts.TaskSummary
+	var oldSummary artifacts.EvalSummary
 	if err := json.Unmarshal(oldSummaryJSON, &oldSummary); err != nil {
 		t.Fatalf("Expected old summary.json with capped field to load successfully: %v", err)
 	}
-	if oldSummary.TaskID != "docs/readme_comprehension" {
-		t.Errorf("Expected TaskID %q, got %q", "docs/readme_comprehension", oldSummary.TaskID)
+	if oldSummary.EvalID != "docs/readme_comprehension" {
+		t.Errorf("Expected EvalID %q, got %q", "docs/readme_comprehension", oldSummary.EvalID)
 	}
 }
 
@@ -363,7 +363,7 @@ func TestGCSSink_ErrorPropagation(t *testing.T) {
 	}
 
 	meta := artifacts.RunMetadata{
-		TaskID: "docs/readme_comprehension",
+		EvalID: "docs/readme_comprehension",
 		Model:  "test-model",
 		Commit: "1234567890ab",
 	}
@@ -506,7 +506,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
 		Commit:       "abcdef12",
-		TaskCount:    4,
+		EvalCount:    4,
 	}
 
 	manifestData := []byte(`{"evals":[{"id":"t1"}]}`)
@@ -534,7 +534,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 	if string(obj.Data) != string(manifestData) {
 		t.Errorf("Content mismatch: got %s, want %s", obj.Data, manifestData)
 	}
-	if obj.Metadata["run"] != "test-run" || obj.Metadata["commit"] != "abcdef12" || obj.Metadata["task-count"] != "4" {
+	if obj.Metadata["run"] != "test-run" || obj.Metadata["commit"] != "abcdef12" || obj.Metadata["eval-count"] != "4" {
 		t.Errorf("Metadata mismatch: got %+v", obj.Metadata)
 	}
 
@@ -602,10 +602,10 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
-		TaskID:       "task-1",
+		EvalID:       "task-1",
 		Model:        "mockllm/model",
 		Commit:       "commit123",
-		TaskCount:    1,
+		EvalCount:    1,
 	}
 
 	// 1. Manifest first write against empty bucket succeeds
@@ -695,14 +695,14 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	latency := 0.42
 	scoreVal := 1.0
 
-	samples := []artifacts.TaskSampleSummary{
+	samples := []artifacts.EvalSampleSummary{
 		{
 			ID:             "sample-001",
 			Epoch:          1,
 			Score:          &scoreVal,
 			Status:         "pass",
 			LatencySeconds: &latency,
-			Tokens: &artifacts.TaskSampleTokens{
+			Tokens: &artifacts.EvalSampleTokens{
 				Input:  50,
 				Output: 10,
 			},
@@ -712,7 +712,7 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName:           "gcs-run",
 		RunNamespace:      "eval-runner",
-		TaskID:            "benchmark/speed",
+		EvalID:            "benchmark/speed",
 		Model:             "gemini-2.5-flash",
 		Commit:            "abcdef012345",
 		ControllerVersion: "v2.0.0",
@@ -732,9 +732,9 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
 
-	summary, err := artifacts.ReadTaskSummary(t.Context(), sink, stored.Location)
+	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, stored.Location)
 	if err != nil {
-		t.Fatalf("ReadTaskSummary failed: %v", err)
+		t.Fatalf("ReadEvalSummary failed: %v", err)
 	}
 
 	if summary.SchemaVersion != 1 {
@@ -778,9 +778,9 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	}
 
 	// Verify truncation on > 10,000 samples
-	largeSamples := make([]artifacts.TaskSampleSummary, 10002)
+	largeSamples := make([]artifacts.EvalSampleSummary, 10002)
 	for i := range largeSamples {
-		largeSamples[i] = artifacts.TaskSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
+		largeSamples[i] = artifacts.EvalSampleSummary{ID: fmt.Sprintf("sample-%d", i+1)}
 	}
 	meta.Samples = largeSamples
 	meta.SampleCount = len(largeSamples)
@@ -788,9 +788,9 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
-	summaryLarge, err := artifacts.ReadTaskSummary(t.Context(), sink, storedLarge.Location)
+	summaryLarge, err := artifacts.ReadEvalSummary(t.Context(), sink, storedLarge.Location)
 	if err != nil {
-		t.Fatalf("ReadTaskSummary failed: %v", err)
+		t.Fatalf("ReadEvalSummary failed: %v", err)
 	}
 	if !summaryLarge.SamplesTruncated {
 		t.Errorf("Expected SamplesTruncated=true for 10002 samples, got false")
@@ -1006,7 +1006,7 @@ func TestDetachedTokenSourceContext(t *testing.T) {
 	}
 }
 
-func TestStoreTaskFile_SetsMetadataSHA256(t *testing.T) {
+func TestStoreEvalFile_SetsMetadataSHA256(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
@@ -1015,13 +1015,13 @@ func TestStoreTaskFile_SetsMetadataSHA256(t *testing.T) {
 
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
-		TaskID:  "task-agent",
+		EvalID:  "task-agent",
 		Commit:  "c123456",
 	}
 	agentData := []byte(`{"steps":[{"duration":123}]}`)
-	uri, err := sink.StoreTaskFile(t.Context(), meta, "agent.json", agentData)
+	uri, err := sink.StoreEvalFile(t.Context(), meta, "agent.json", agentData)
 	if err != nil {
-		t.Fatalf("StoreTaskFile failed: %v", err)
+		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
 	expectedURI := "gs://eval-bucket/runs/c123456/task-agent/agent.json"
 	if uri != expectedURI {
@@ -1038,16 +1038,16 @@ func TestStoreTaskFile_SetsMetadataSHA256(t *testing.T) {
 	}
 }
 
-func TestTaskSummary_LegacyWithoutHashLoads(t *testing.T) {
+func TestEvalSummary_LegacyWithoutHashLoads(t *testing.T) {
 	legacyJSON := []byte(`{
 		"schemaVersion": 1,
-		"taskId": "task-legacy",
+		"evalId": "task-legacy",
 		"model": "model-1",
 		"commit": "c1",
 		"logFilename": "eval.json",
 		"sampleCount": 5
 	}`)
-	var summary artifacts.TaskSummary
+	var summary artifacts.EvalSummary
 	if err := json.Unmarshal(legacyJSON, &summary); err != nil {
 		t.Fatalf("Failed to unmarshal legacy summary: %v", err)
 	}
@@ -1135,7 +1135,7 @@ func TestGCSSink_OpenStream(t *testing.T) {
 	rawContent := []byte(`{"results": {"accuracy": 0.95}, "trace": "sample evaluation data"}`)
 	metadata := artifacts.RunMetadata{
 		Commit: "1234567890abcdef",
-		TaskID: "benchmarks/math",
+		EvalID: "benchmarks/math",
 	}
 
 	stored, err := sink.StoreArtifact(t.Context(), metadata, "eval.json", rawContent)

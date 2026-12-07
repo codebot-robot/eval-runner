@@ -101,14 +101,14 @@ type SessionSpec struct {
 	// +optional
 	RunName string `json:"runName,omitempty"`
 
-	// TaskID is the manifest task identifier within the owning Run, if any.
+	// EvalID is the manifest eval identifier within the owning Run, if any.
 	// +optional
-	TaskID string `json:"taskID,omitempty"`
+	EvalID string `json:"evalID,omitempty"`
 
-	// TaskAttempt is the zero-based task restart attempt index for this Session.
+	// EvalAttempt is the zero-based eval restart attempt index for this Session.
 	// +kubebuilder:validation:Minimum=0
 	// +optional
-	TaskAttempt int `json:"taskAttempt,omitempty"`
+	EvalAttempt int `json:"evalAttempt,omitempty"`
 
 	// Model is the LLM model identifier used for this session (for example, google/gemini-2.5-flash or mockllm/model).
 	// +kubebuilder:validation:Required
@@ -191,7 +191,7 @@ type SessionStatus struct {
 
 	// Tokens records cumulative token usage across all model turns in this session.
 	// +optional
-	Tokens *TaskTokens `json:"tokens,omitempty"`
+	Tokens *EvalTokens `json:"tokens,omitempty"`
 
 	// ModelDurationMilliseconds is the cumulative wall-clock time spent waiting on model generation calls.
 	// +optional
@@ -222,7 +222,7 @@ type SessionStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=sess
 // +kubebuilder:printcolumn:name="Run",type=string,JSONPath=`.spec.runName`
-// +kubebuilder:printcolumn:name="Task",type=string,JSONPath=`.spec.taskID`
+// +kubebuilder:printcolumn:name="Eval",type=string,JSONPath=`.spec.evalID`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Outcome",type=string,JSONPath=`.status.outcome`
 // +kubebuilder:printcolumn:name="Turns",type=integer,JSONPath=`.status.turns`

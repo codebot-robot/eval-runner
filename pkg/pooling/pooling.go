@@ -37,9 +37,9 @@ func RunCommitSHA(run *v1alpha1.Run) string {
 	return ""
 }
 
-// TaskSuccesses extracts the count of successful samples from a TaskStatus,
+// EvalSuccesses extracts the count of successful samples from a EvalStatus,
 // deriving from SuccessRate when Successes is 0 but SuccessRate is positive.
-func TaskSuccesses(t v1alpha1.TaskStatus) int {
+func EvalSuccesses(t v1alpha1.EvalStatus) int {
 	succ := t.Successes
 	if succ == 0 && t.SuccessRate != nil && *t.SuccessRate > 0 {
 		succ = int(math.Round(*t.SuccessRate * float64(t.Samples)))
@@ -47,18 +47,18 @@ func TaskSuccesses(t v1alpha1.TaskStatus) int {
 	return succ
 }
 
-// ExtractTaskCounts extracts sample and success counts from a completed or failed TaskStatus.
+// ExtractEvalCounts extracts sample and success counts from a completed or failed EvalStatus.
 // Returns false if the task is not in a terminal phase (Completed or Failed), has no samples,
 // or a success count is not derivable (for Failed tasks, neither Successes > 0 nor SuccessRate is set).
-func ExtractTaskCounts(t v1alpha1.TaskStatus) (stats.TaskCounts, bool) {
-	if (t.Phase != v1alpha1.TaskPhaseCompleted && t.Phase != v1alpha1.TaskPhaseFailed) || t.Samples <= 0 {
-		return stats.TaskCounts{}, false
+func ExtractEvalCounts(t v1alpha1.EvalStatus) (stats.EvalCounts, bool) {
+	if (t.Phase != v1alpha1.EvalPhaseCompleted && t.Phase != v1alpha1.EvalPhaseFailed) || t.Samples <= 0 {
+		return stats.EvalCounts{}, false
 	}
-	if t.Phase == v1alpha1.TaskPhaseFailed && t.Successes == 0 && t.SuccessRate == nil {
-		return stats.TaskCounts{}, false
+	if t.Phase == v1alpha1.EvalPhaseFailed && t.Successes == 0 && t.SuccessRate == nil {
+		return stats.EvalCounts{}, false
 	}
-	return stats.TaskCounts{
-		Successes: TaskSuccesses(t),
+	return stats.EvalCounts{
+		Successes: EvalSuccesses(t),
 		Samples:   t.Samples,
 	}, true
 }
@@ -67,11 +67,11 @@ func ExtractTaskCounts(t v1alpha1.TaskStatus) (stats.TaskCounts, bool) {
 type CommitObservationPool struct {
 	CommitSHA      string
 	Runs           []*v1alpha1.Run
-	TaskCounts     map[string][]stats.TaskCounts // taskID -> list of task counts
-	SamplesPerTask map[string]int                // taskID -> total samples
+	EvalCounts     map[string][]stats.EvalCounts // taskID -> list of task counts
+	SamplesPerEval map[string]int                // taskID -> total samples
 	TotalSamples   int
 	TotalSuccesses int
-	AllTasks       []stats.TaskCounts // flattened task counts for overall pooling
+	AllEvals       []stats.EvalCounts // flattened task counts for overall pooling
 	TotalCostUSD   float64
 	HasCost        bool
 
@@ -84,8 +84,8 @@ type CommitObservationPool struct {
 func PoolCommitRuns(runs []*v1alpha1.Run, commitSHA string) *CommitObservationPool {
 	pool := &CommitObservationPool{
 		CommitSHA:      commitSHA,
-		TaskCounts:     make(map[string][]stats.TaskCounts),
-		SamplesPerTask: make(map[string]int),
+		EvalCounts:     make(map[string][]stats.EvalCounts),
+		SamplesPerEval: make(map[string]int),
 	}
 
 	for _, run := range runs {
@@ -106,22 +106,22 @@ func PoolCommitRuns(runs []*v1alpha1.Run, commitSHA string) *CommitObservationPo
 			pool.HasCost = true
 		}
 
-		for idx := range run.Status.Tasks {
-			t := run.Status.Tasks[idx]
+		for idx := range run.Status.Evals {
+			t := run.Status.Evals[idx]
 			if t.ID == "" {
 				continue
 			}
 
-			tc, ok := ExtractTaskCounts(t)
+			tc, ok := ExtractEvalCounts(t)
 			if !ok {
 				continue
 			}
 
-			pool.TaskCounts[t.ID] = append(pool.TaskCounts[t.ID], tc)
-			pool.SamplesPerTask[t.ID] += tc.Samples
+			pool.EvalCounts[t.ID] = append(pool.EvalCounts[t.ID], tc)
+			pool.SamplesPerEval[t.ID] += tc.Samples
 			pool.TotalSamples += tc.Samples
 			pool.TotalSuccesses += tc.Successes
-			pool.AllTasks = append(pool.AllTasks, tc)
+			pool.AllEvals = append(pool.AllEvals, tc)
 			pool.ObservationCount++
 		}
 	}
@@ -131,7 +131,7 @@ func PoolCommitRuns(runs []*v1alpha1.Run, commitSHA string) *CommitObservationPo
 
 // OverallEstimate returns the pooled Wilson score estimate across all completed tasks at 95% confidence.
 func (p *CommitObservationPool) OverallEstimate() stats.Estimate {
-	return stats.PooledWilson(p.AllTasks, 0.95)
+	return stats.PooledWilson(p.AllEvals, 0.95)
 }
 
 // OverallCIHalfWidth returns the half-width of the pooled 95% Wilson confidence interval ((upper - lower) / 2.0).

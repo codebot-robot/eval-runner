@@ -50,8 +50,8 @@ func (s *NoopSink) StoreArtifact(ctx context.Context, meta RunMetadata, filename
 	return StoredArtifact{}, nil
 }
 
-// StoreTaskFile implements TaskFileStorer for NoopSink.
-func (s *NoopSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements EvalFileStorer for NoopSink.
+func (s *NoopSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	return "", nil
 }
 
@@ -359,9 +359,9 @@ func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string)
 	return file, nil
 }
 
-// TaskArtifactPather is an optional interface implemented by sinks that provide custom path derivation for task artifacts.
-type TaskArtifactPather interface {
-	TaskArtifactPath(commit, taskID, filename string) string
+// EvalArtifactPather is an optional interface implemented by sinks that provide custom path derivation for task artifacts.
+type EvalArtifactPather interface {
+	EvalArtifactPath(commit, taskID, filename string) string
 }
 
 // ArtifactPrefix implements ArtifactSink for LocalDirSink.
@@ -372,13 +372,13 @@ func (s *LocalDirSink) ArtifactPrefix(commit string) string {
 	return filepath.Join(s.BaseDir, "runs", commit) + "/"
 }
 
-// TaskArtifactPath derives the storage path for a task artifact in LocalDirSink, respecting URL query escaping on taskID.
-func (s *LocalDirSink) TaskArtifactPath(commit, taskID, filename string) string {
+// EvalArtifactPath derives the storage path for a task artifact in LocalDirSink, respecting URL query escaping on taskID.
+func (s *LocalDirSink) EvalArtifactPath(commit, taskID, filename string) string {
 	if strings.TrimSpace(s.BaseDir) == "" || strings.TrimSpace(commit) == "" {
 		return ""
 	}
-	escapedTaskID := url.QueryEscape(taskID)
-	return filepath.Join(s.BaseDir, "runs", commit, escapedTaskID, filename)
+	escapedEvalID := url.QueryEscape(taskID)
+	return filepath.Join(s.BaseDir, "runs", commit, escapedEvalID, filename)
 }
 
 // Close implements ArtifactSink for LocalDirSink.
@@ -386,8 +386,8 @@ func (s *LocalDirSink) Close() error {
 	return nil
 }
 
-// StoreTaskFile implements TaskFileStorer for LocalDirSink, writing filename next to task artifacts without modifying summary.json.
-func (s *LocalDirSink) StoreTaskFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFile implements EvalFileStorer for LocalDirSink, writing filename next to task artifacts without modifying summary.json.
+func (s *LocalDirSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
 	}
@@ -396,12 +396,12 @@ func (s *LocalDirSink) StoreTaskFile(ctx context.Context, meta RunMetadata, file
 		return "", err
 	}
 
-	escapedTaskID := url.QueryEscape(meta.TaskID)
+	escapedEvalID := url.QueryEscape(meta.EvalID)
 	var targetDir string
 	if meta.Commit != "" {
-		targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, escapedTaskID)
+		targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, escapedEvalID)
 	} else {
-		targetDir = filepath.Join(s.BaseDir, meta.RunNamespace, meta.RunName, escapedTaskID)
+		targetDir = filepath.Join(s.BaseDir, meta.RunNamespace, meta.RunName, escapedEvalID)
 	}
 	targetPath := filepath.Join(targetDir, filename)
 
@@ -425,7 +425,7 @@ func (s *LocalDirSink) StoreTaskFile(ctx context.Context, meta RunMetadata, file
 
 // StoreArtifact implements ArtifactSink for LocalDirSink.
 func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
-	targetPath, err := s.StoreTaskFile(ctx, meta, filename, data)
+	targetPath, err := s.StoreEvalFile(ctx, meta, filename, data)
 	if err != nil {
 		return StoredArtifact{}, err
 	}
@@ -441,9 +441,9 @@ func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 	}
 	sampleCount := meta.SampleCount
 
-	summary := TaskSummary{
+	summary := EvalSummary{
 		SchemaVersion:     1,
-		TaskID:            meta.TaskID,
+		EvalID:            meta.EvalID,
 		Model:             meta.Model,
 		Commit:            meta.Commit,
 		LogFilename:       filename,

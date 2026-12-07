@@ -33,11 +33,11 @@ func manifestTarget(sink ArtifactSink, commit string) string {
 }
 
 // ArtifactTarget resolves the storage target or URI for a task artifact.
-// If the sink implements TaskArtifactPather, it delegates to TaskArtifactPath.
+// If the sink implements EvalArtifactPather, it delegates to EvalArtifactPath.
 // Otherwise it derives the path using the sink's ArtifactPrefix.
 func ArtifactTarget(sink ArtifactSink, commit, taskID, filename string) string {
-	if pather, ok := sink.(TaskArtifactPather); ok {
-		if path := pather.TaskArtifactPath(commit, taskID, filename); path != "" {
+	if pather, ok := sink.(EvalArtifactPather); ok {
+		if path := pather.EvalArtifactPath(commit, taskID, filename); path != "" {
 			return path
 		}
 	}
@@ -124,24 +124,24 @@ func StoreArtifactWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 	if sink == nil {
 		return StoredArtifact{}, ErrNoSinkConfigured
 	}
-	target := ArtifactTarget(sink, meta.Commit, meta.TaskID, filename)
+	target := ArtifactTarget(sink, meta.Commit, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store artifact", target, func() (StoredArtifact, error) {
 		return sink.StoreArtifact(ctx, meta, filename, data)
 	})
 }
 
-// StoreTaskFileWithTimeout executes StoreTaskFile concurrently if supported by sink, returning immediately if ctx expires.
-func StoreTaskFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
+// StoreEvalFileWithTimeout executes StoreEvalFile concurrently if supported by sink, returning immediately if ctx expires.
+func StoreEvalFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
-	storer, ok := sink.(TaskFileStorer)
+	storer, ok := sink.(EvalFileStorer)
 	if !ok {
 		return "", fmt.Errorf("artifact sink %T does not support storing task files", sink)
 	}
-	target := ArtifactTarget(sink, meta.Commit, meta.TaskID, filename)
+	target := ArtifactTarget(sink, meta.Commit, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store task file "+filename, target, func() (string, error) {
-		return storer.StoreTaskFile(ctx, meta, filename, data)
+		return storer.StoreEvalFile(ctx, meta, filename, data)
 	})
 }
 

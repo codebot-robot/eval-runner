@@ -1135,7 +1135,7 @@ func (h *Harness) AssertPodHasPlaceholderModelCredentials(pod corev1.Pod, podDes
 
 	var foundGeminiKey bool
 	for _, container := range pod.Spec.Containers {
-		if container.Name == discovery.TaskContainerName {
+		if container.Name == discovery.EvalContainerName {
 			for _, environmentVariable := range container.Env {
 				if environmentVariable.Name == "GEMINI_API_KEY" {
 					foundGeminiKey = true
@@ -1150,6 +1150,6 @@ func (h *Harness) AssertPodHasPlaceholderModelCredentials(pod corev1.Pod, podDes
 		}
 	}
 	if !foundGeminiKey {
-		h.t.Errorf("[%s] Container %q missing expected placeholder environment variable GEMINI_API_KEY", podDescription, discovery.TaskContainerName)
+		h.t.Errorf("[%s] Container %q missing expected placeholder environment variable GEMINI_API_KEY", podDescription, discovery.EvalContainerName)
 	}
 }

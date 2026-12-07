@@ -178,7 +178,7 @@ func TestPooledResource_AcquireAndConflictFallback(t *testing.T) {
 	if updatedSecond.Status.State != v1alpha1.PooledResourceStateLeased {
 		t.Errorf("second.Status.State = %q, want Leased", updatedSecond.Status.State)
 	}
-	if updatedSecond.Status.RunName != "run-1" || updatedSecond.Status.TaskID != "task-a" || updatedSecond.Status.SandboxName != "eval-run-1-task-a" {
+	if updatedSecond.Status.RunName != "run-1" || updatedSecond.Status.EvalID != "task-a" || updatedSecond.Status.SandboxName != "eval-run-1-task-a" {
 		t.Errorf("unexpected second.Status owner fields: %+v", updatedSecond.Status)
 	}
 	if updatedSecond.Status.LeasedAt == nil || !updatedSecond.Status.LeasedAt.Time.Equal(now) {
@@ -266,13 +266,13 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: name}, &pooledResource); err != nil {
 				t.Fatalf("get %s: %v", name, err)
 			}
-			if pooledResource.Status.State != v1alpha1.PooledResourceStateLeased || pooledResource.Status.RunName != run.Name || pooledResource.Status.TaskID != "dual-task" {
+			if pooledResource.Status.State != v1alpha1.PooledResourceStateLeased || pooledResource.Status.RunName != run.Name || pooledResource.Status.EvalID != "dual-task" {
 				t.Fatalf("expected %s Leased to (%s, dual-task), got %+v", name, run.Name, pooledResource.Status)
 			}
 		}
 
 		// Mark sandbox Ready and complete the task.
-		sandboxName := discovery.TaskSandboxNameForRun(run.Name, "dual-task")
+		sandboxName := discovery.EvalSandboxNameForRun(run.Name, "dual-task")
 		harness.createReadyPod(t, sandboxName, "pod-uid-manual", "10.0.0.10")
 		harness.reconcileUntil(t, request.NamespacedName, 6, func(updated *v1alpha1.Run) bool {
 			return updated.Status.Phase == v1alpha1.RunPhaseCompleted
@@ -286,7 +286,7 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			}
 			if pooledResource.Status.State != v1alpha1.PooledResourceStateAvailable ||
 				pooledResource.Status.RunName != "" ||
-				pooledResource.Status.TaskID != "" ||
+				pooledResource.Status.EvalID != "" ||
 				pooledResource.Status.SandboxName != "" ||
 				pooledResource.Status.LeasedAt != nil {
 				t.Fatalf("expected %s Available with cleared status after completion, got %+v", name, pooledResource.Status)
@@ -348,7 +348,7 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			}
 			if pooledResource.Status.State != v1alpha1.PooledResourceStateLeased ||
 				pooledResource.Status.RunName != run.Name ||
-				pooledResource.Status.TaskSetName != "fleet-set" ||
+				pooledResource.Status.EvalSetName != "fleet-set" ||
 				pooledResource.Status.SandboxName != warmSandboxName {
 				t.Fatalf("expected %s Leased to warm sandbox (%s, fleet-set, %s), got %+v", name, run.Name, warmSandboxName, pooledResource.Status)
 			}
@@ -367,7 +367,7 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 			}
 			if pooledResource.Status.State != v1alpha1.PooledResourceStateAvailable ||
 				pooledResource.Status.RunName != "" ||
-				pooledResource.Status.TaskSetName != "" ||
+				pooledResource.Status.EvalSetName != "" ||
 				pooledResource.Status.SandboxName != "" {
 				t.Fatalf("expected %s Available after warm sandbox teardown, got %+v", name, pooledResource.Status)
 			}
@@ -379,7 +379,7 @@ func TestPooledResource_OwnerMatchingFailsClosed(t *testing.T) {
 	leasedStatus := v1alpha1.PooledResourceStatus{
 		State:       v1alpha1.PooledResourceStateLeased,
 		RunName:     "run-1",
-		TaskID:      "task-1",
+		EvalID:      "task-1",
 		SandboxName: "eval-run-1-task-1",
 	}
 
@@ -417,7 +417,7 @@ func TestPooledResource_RemovedConfigManagedCRDeletedOnReleaseAndReclaim(t *test
 			Status: v1alpha1.PooledResourceStatus{
 				State:    v1alpha1.PooledResourceStateLeased,
 				RunName:  "run-1",
-				TaskID:   "task-1",
+				EvalID:   "task-1",
 				LeasedAt: &leasedAt,
 			},
 		}
@@ -479,7 +479,7 @@ func TestPooledResource_RemovedConfigManagedCRDeletedOnReleaseAndReclaim(t *test
 			Status: v1alpha1.PooledResourceStatus{
 				State:    v1alpha1.PooledResourceStateLeased,
 				RunName:  completedRun.Name,
-				TaskID:   "task-1",
+				EvalID:   "task-1",
 				LeasedAt: &leasedAt,
 			},
 		}
@@ -543,7 +543,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-completed",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &recentLeaseTime,
 				},
 			},
@@ -561,7 +561,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-failed",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &recentLeaseTime,
 				},
 			},
@@ -576,7 +576,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-deleted",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &recentLeaseTime,
 				},
 			},
@@ -588,7 +588,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{ID: "t1", Phase: v1alpha1.TaskPhaseCompleted}},
+					Evals: []v1alpha1.EvalStatus{{ID: "t1", Phase: v1alpha1.EvalPhaseCompleted}},
 				},
 			}},
 			pooledResource: &v1alpha1.PooledResource{
@@ -597,7 +597,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-active",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &recentLeaseTime,
 				},
 			},
@@ -609,7 +609,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{ID: "t1", Phase: v1alpha1.TaskPhaseRunning, GCPProject: "p1"}},
+					Evals: []v1alpha1.EvalStatus{{ID: "t1", Phase: v1alpha1.EvalPhaseRunning, GCPProject: "p1"}},
 				},
 			}},
 			pooledResource: &v1alpha1.PooledResource{
@@ -618,7 +618,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-active",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &staleLeaseTime,
 				},
 			},
@@ -630,7 +630,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{ID: "t1", Phase: v1alpha1.TaskPhasePending}},
+					Evals: []v1alpha1.EvalStatus{{ID: "t1", Phase: v1alpha1.EvalPhasePending}},
 				},
 			}},
 			pooledResource: &v1alpha1.PooledResource{
@@ -639,7 +639,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-active",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &recentLeaseTime,
 				},
 			},
@@ -651,7 +651,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{ID: "t1", Phase: v1alpha1.TaskPhasePending}},
+					Evals: []v1alpha1.EvalStatus{{ID: "t1", Phase: v1alpha1.EvalPhasePending}},
 				},
 			}},
 			pooledResource: &v1alpha1.PooledResource{
@@ -660,7 +660,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:    v1alpha1.PooledResourceStateLeased,
 					RunName:  "run-active",
-					TaskID:   "t1",
+					EvalID:   "t1",
 					LeasedAt: &staleLeaseTime,
 				},
 			},
@@ -672,9 +672,9 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Name: "run-active", Namespace: "eval-runner"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					TaskSetPools: []v1alpha1.TaskSetPoolStatus{{
+					EvalSetPools: []v1alpha1.EvalSetPoolStatus{{
 						Name: "set-a",
-						Sandboxes: []v1alpha1.TaskSetSandboxStatus{{
+						Sandboxes: []v1alpha1.EvalSetSandboxStatus{{
 							SandboxName: "eval-ts-1",
 							GCPProject:  "p1",
 						}},
@@ -687,7 +687,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:       v1alpha1.PooledResourceStateLeased,
 					RunName:     "run-active",
-					TaskSetName: "set-a",
+					EvalSetName: "set-a",
 					SandboxName: "eval-ts-1",
 					LeasedAt:    &staleLeaseTime,
 				},
@@ -708,7 +708,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Status: v1alpha1.PooledResourceStatus{
 					State:       v1alpha1.PooledResourceStateLeased,
 					RunName:     "run-active",
-					TaskSetName: "set-a",
+					EvalSetName: "set-a",
 					SandboxName: "eval-ts-gone",
 					LeasedAt:    &staleLeaseTime,
 				},
@@ -753,7 +753,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: testCase.pooledResource.Name}, &updated); err != nil {
 					t.Fatalf("get PooledResource: %v", err)
 				}
-				if updated.Status.RunName != "run-waiter" || updated.Status.TaskID != "task-waiter" {
+				if updated.Status.RunName != "run-waiter" || updated.Status.EvalID != "task-waiter" {
 					t.Fatalf("expected PooledResource leased to run-waiter/task-waiter, got %+v", updated.Status)
 				}
 			} else {
@@ -848,7 +848,7 @@ func TestSyncPooledResourcesFromConfig(t *testing.T) {
 	projectTwo.Status = v1alpha1.PooledResourceStatus{
 		State:    v1alpha1.PooledResourceStateLeased,
 		RunName:  "run-active",
-		TaskID:   "t1",
+		EvalID:   "t1",
 		LeasedAt: &leasedAt,
 	}
 	if err := baseClient.Status().Update(t.Context(), &projectTwo); err != nil {
@@ -1015,7 +1015,7 @@ func TestPooledResource_CachedReadsForInitializeTasksAndTerminalRuns(t *testing.
 		ObjectMeta: metav1.ObjectMeta{Name: "run-terminal", Namespace: "eval-runner"},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{ID: "t1", GCPProject: "manual-proj-1"},
 				{ID: "t2", GCPProject: "ephemeral-proj-1"},
 				{ID: "t3", GCPProject: "ephemeral-proj-2"},

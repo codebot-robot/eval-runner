@@ -121,7 +121,7 @@ func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 	if len(fakeClient.StartAsyncCalls) != 1 {
 		t.Fatalf("expected 1 StartAsync call, got %d", len(fakeClient.StartAsyncCalls))
 	}
-	expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "task-async", Restarts: 0})
+	expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "task-async", Restarts: 0})
 	if fakeClient.StartAsyncCalls[0].ExecutionID != expectedExecutionID {
 		t.Errorf("StartAsync executionID = %q, want %q", fakeClient.StartAsyncCalls[0].ExecutionID, expectedExecutionID)
 	}
@@ -130,11 +130,11 @@ func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("get run after turn 2: %v", err)
 	}
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Fatalf("expected Running after turn 2, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected Running after turn 2, got %s", updatedRun.Status.Evals[0].Phase)
 	}
-	if updatedRun.Status.Tasks[0].ExecutionID != expectedExecutionID {
-		t.Fatalf("ExecutionID = %q, want %q", updatedRun.Status.Tasks[0].ExecutionID, expectedExecutionID)
+	if updatedRun.Status.Evals[0].ExecutionID != expectedExecutionID {
+		t.Fatalf("ExecutionID = %q, want %q", updatedRun.Status.Evals[0].ExecutionID, expectedExecutionID)
 	}
 
 	// Turn 3: PollAsync returns AsyncTaskRunning -> keep Running, requeue after pollProgressInterval.
@@ -167,8 +167,8 @@ func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("get run after turn 4: %v", err)
 	}
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("expected Completed, got %s (message=%q)", task.Phase, task.Message)
 	}
 	if task.ExecutionID != "" {
@@ -198,7 +198,7 @@ func TestReconcileAsyncSandboxTask_StartAlreadyExistsIsIdempotent(t *testing.T) 
 		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
 	}
 
-	expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.TaskStatus{ID: "task-idempotent", Restarts: 0})
+	expectedExecutionID := asyncTaskExecutionID(run.Name, v1alpha1.EvalStatus{ID: "task-idempotent", Restarts: 0})
 	fakeClient := &sandboxclient.FakeClient{}
 	fakeClient.SetAsyncTaskStatus(expectedExecutionID, sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning})
 
@@ -229,11 +229,11 @@ func TestReconcileAsyncSandboxTask_StartAlreadyExistsIsIdempotent(t *testing.T) 
 	}
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Errorf("expected Running, got %s", updatedRun.Status.Tasks[0].Phase)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Errorf("expected Running, got %s", updatedRun.Status.Evals[0].Phase)
 	}
-	if updatedRun.Status.Tasks[0].ExecutionID != expectedExecutionID {
-		t.Errorf("ExecutionID = %q, want %q", updatedRun.Status.Tasks[0].ExecutionID, expectedExecutionID)
+	if updatedRun.Status.Evals[0].ExecutionID != expectedExecutionID {
+		t.Errorf("ExecutionID = %q, want %q", updatedRun.Status.Evals[0].ExecutionID, expectedExecutionID)
 	}
 }
 
@@ -291,8 +291,8 @@ func TestReconcileAsyncSandboxTask_NonZeroExitBoundedStderr(t *testing.T) {
 
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("expected Failed, got %s", task.Phase)
 	}
 	if task.ExecutionID != "" {
@@ -317,7 +317,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 		name                string
 		initialFailures     int
 		pollFn              func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error)
-		wantPhase           v1alpha1.TaskPhase
+		wantPhase           v1alpha1.EvalPhase
 		wantRestarts        int
 		wantFailureAttempts int
 		wantSubstring       string
@@ -328,7 +328,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 			pollFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
 				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskNotFound}, nil
 			},
-			wantPhase:           v1alpha1.TaskPhasePending,
+			wantPhase:           v1alpha1.EvalPhasePending,
 			wantRestarts:        1,
 			wantFailureAttempts: 1,
 			wantSubstring:       "not found in sandbox",
@@ -339,7 +339,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 			pollFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
 				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskNotFound}, nil
 			},
-			wantPhase:           v1alpha1.TaskPhaseFailed,
+			wantPhase:           v1alpha1.EvalPhaseFailed,
 			wantRestarts:        0,
 			wantFailureAttempts: maxTaskAttempts,
 			wantSubstring:       "failed after 3 attempts",
@@ -350,7 +350,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 			pollFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
 				return nil, status.Error(codes.Unavailable, "sandboxd disconnected")
 			},
-			wantPhase:           v1alpha1.TaskPhasePending,
+			wantPhase:           v1alpha1.EvalPhasePending,
 			wantRestarts:        1,
 			wantFailureAttempts: 1,
 			wantSubstring:       "sandboxd disconnected",
@@ -361,7 +361,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 			pollFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
 				return nil, status.Error(codes.Unauthenticated, "invalid token")
 			},
-			wantPhase:           v1alpha1.TaskPhaseFailed,
+			wantPhase:           v1alpha1.EvalPhaseFailed,
 			wantRestarts:        0,
 			wantFailureAttempts: 0,
 			wantSubstring:       "unauthenticated",
@@ -384,16 +384,16 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 				Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "c1"}, Model: "mockllm/model"},
 				Status: v1alpha1.RunStatus{
 					Phase: v1alpha1.RunPhaseRunning,
-					Tasks: []v1alpha1.TaskStatus{{
+					Evals: []v1alpha1.EvalStatus{{
 						ID:              "task-poll-err",
-						Phase:           v1alpha1.TaskPhaseRunning,
+						Phase:           v1alpha1.EvalPhaseRunning,
 						StartedAt:       &startedAt,
 						ExecutionID:     "exec-attempt-0",
 						FailureAttempts: testCase.initialFailures,
 					}},
 				},
 			}
-			sandboxName := discovery.TaskSandboxNameForRun(run.Name, "task-poll-err")
+			sandboxName := discovery.EvalSandboxNameForRun(run.Name, "task-poll-err")
 			sandbox := &sandboxv1beta1.Sandbox{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      sandboxName,
@@ -403,7 +403,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 						discovery.LabelRunNamespace: run.Namespace,
 					},
 					Annotations: map[string]string{
-						discovery.AnnotationTaskID:             "task-poll-err",
+						discovery.AnnotationEvalID:             "task-poll-err",
 						discovery.AnnotationControllerInstance: "controller-1",
 					},
 				},
@@ -429,7 +429,7 @@ func TestReconcileAsyncSandboxTask_NotFoundAndPollErrors(t *testing.T) {
 
 			var updatedRun v1alpha1.Run
 			_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-			task := updatedRun.Status.Tasks[0]
+			task := updatedRun.Status.Evals[0]
 			if task.Phase != testCase.wantPhase {
 				t.Errorf("Phase = %s, want %s (message=%q, restartReason=%q)", task.Phase, testCase.wantPhase, task.Message, task.RestartReason)
 			}
@@ -522,8 +522,8 @@ func TestReconcileAsyncSandboxTask_TimeoutFailsWithoutPolling(t *testing.T) {
 	}
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseFailed {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseFailed {
 		t.Fatalf("expected Failed, got %s", task.Phase)
 	}
 	if task.ExecutionID != "" {
@@ -622,9 +622,9 @@ func TestReconcileAsyncSandboxTask_ControllerRestartRecovery(t *testing.T) {
 
 	var midRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &midRun)
-	if midRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || midRun.Status.Tasks[0].Restarts != 0 {
+	if midRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || midRun.Status.Evals[0].Restarts != 0 {
 		t.Errorf("expected task Running with 0 restarts after controller restart, got phase=%s restarts=%d",
-			midRun.Status.Tasks[0].Phase, midRun.Status.Tasks[0].Restarts)
+			midRun.Status.Evals[0].Phase, midRun.Status.Evals[0].Restarts)
 	}
 
 	// Turn 4 on controller2: async command completes -> marks Completed without restarting.
@@ -638,8 +638,8 @@ func TestReconcileAsyncSandboxTask_ControllerRestartRecovery(t *testing.T) {
 
 	var finalRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &finalRun)
-	task := finalRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task := finalRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("expected Completed after restart recovery, got %s (msg=%q)", task.Phase, task.Message)
 	}
 	if task.Restarts != 0 {
@@ -766,8 +766,8 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task := updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseRunning {
+	task := updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseRunning {
 		t.Fatalf("expected task Running after StartAsync, got %s", task.Phase)
 	}
 	if task.ExecutionID != startCall.ExecutionID || task.ExecutionID == "" {
@@ -797,8 +797,8 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 		t.Errorf("turn 4 expected RequeueAfter=%v (Requeue=false) after progress update, got %+v", pollInterval, result)
 	}
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task = updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseRunning {
+	task = updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseRunning {
 		t.Fatalf("turn 4 expected task Running, got %s", task.Phase)
 	}
 	if task.SamplesDone != 2 || task.SamplesPlanned != 5 || task.LastProgressAt == nil {
@@ -824,8 +824,8 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 		t.Errorf("turn 5 expected RequeueAfter=%v, got %+v", pollInterval, result)
 	}
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].SamplesDone != 4 {
-		t.Errorf("turn 5 expected SamplesDone=4, got %d", updatedRun.Status.Tasks[0].SamplesDone)
+	if updatedRun.Status.Evals[0].SamplesDone != 4 {
+		t.Errorf("turn 5 expected SamplesDone=4, got %d", updatedRun.Status.Evals[0].SamplesDone)
 	}
 
 	// Turn 6: async inspect eval completes with exit code 0 -> harvests log, stores artifact, deletes sandbox.
@@ -844,8 +844,8 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 	}
 
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	task = updatedRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task = updatedRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("turn 6 expected Completed, got %s (msg=%q)", task.Phase, task.Message)
 	}
 	if task.ExecutionID != "" {
@@ -913,9 +913,9 @@ func TestReconcileAsyncInspectTask_StartAsyncAlreadyExistsIsIdempotent(t *testin
 	}
 	var updatedRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || updatedRun.Status.Tasks[0].ExecutionID == "" {
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].ExecutionID == "" {
 		t.Fatalf("expected task Running with ExecutionID after AlreadyExists, got phase=%s execID=%q",
-			updatedRun.Status.Tasks[0].Phase, updatedRun.Status.Tasks[0].ExecutionID)
+			updatedRun.Status.Evals[0].Phase, updatedRun.Status.Evals[0].ExecutionID)
 	}
 
 	// Turn 3: PollAsync reports Completed -> task completes cleanly.
@@ -923,8 +923,8 @@ func TestReconcileAsyncInspectTask_StartAsyncAlreadyExistsIsIdempotent(t *testin
 		t.Fatalf("turn 3 error: %v", err)
 	}
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-	if updatedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Fatalf("expected Completed on turn 3, got %s (msg=%q)", updatedRun.Status.Tasks[0].Phase, updatedRun.Status.Tasks[0].Message)
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Fatalf("expected Completed on turn 3, got %s (msg=%q)", updatedRun.Status.Evals[0].Phase, updatedRun.Status.Evals[0].Message)
 	}
 }
 
@@ -967,8 +967,8 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhasePending || task.Restarts != 1 || task.FailureAttempts != 1 {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhasePending || task.Restarts != 1 || task.FailureAttempts != 1 {
 			t.Fatalf("expected Pending with Restarts=1 FailureAttempts=1, got phase=%s restarts=%d failures=%d",
 				task.Phase, task.Restarts, task.FailureAttempts)
 		}
@@ -1023,8 +1023,8 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed {
 			t.Fatalf("expected Failed on deadline cutoff, got %s", task.Phase)
 		}
 		if task.ExecutionID != "" {
@@ -1077,8 +1077,8 @@ func TestReconcileAsyncInspectTask_FailureModes(t *testing.T) {
 		}
 		var updatedRun v1alpha1.Run
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
-		task := updatedRun.Status.Tasks[0]
-		if task.Phase != v1alpha1.TaskPhaseFailed || task.Restarts != 0 {
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseFailed || task.Restarts != 0 {
 			t.Fatalf("expected Failed with 0 restarts on unauthenticated poll, got phase=%s restarts=%d", task.Phase, task.Restarts)
 		}
 		if task.ExecutionID != "" {
@@ -1193,12 +1193,12 @@ func TestReconcileAsyncInspectTask_ControllerRestartRecovery(t *testing.T) {
 
 	var midRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &midRun)
-	if midRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning || midRun.Status.Tasks[0].Restarts != 0 {
+	if midRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || midRun.Status.Evals[0].Restarts != 0 {
 		t.Errorf("expected task Running with 0 restarts after controller restart, got phase=%s restarts=%d",
-			midRun.Status.Tasks[0].Phase, midRun.Status.Tasks[0].Restarts)
+			midRun.Status.Evals[0].Phase, midRun.Status.Evals[0].Restarts)
 	}
-	if midRun.Status.Tasks[0].SamplesDone != 1 {
-		t.Errorf("expected live SamplesDone=1 after restart resume, got %d", midRun.Status.Tasks[0].SamplesDone)
+	if midRun.Status.Evals[0].SamplesDone != 1 {
+		t.Errorf("expected live SamplesDone=1 after restart resume, got %d", midRun.Status.Evals[0].SamplesDone)
 	}
 
 	// Turn 4 on controller2: inspect eval finishes -> completes cleanly without restarting.
@@ -1213,8 +1213,8 @@ func TestReconcileAsyncInspectTask_ControllerRestartRecovery(t *testing.T) {
 
 	var finalRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &finalRun)
-	task := finalRun.Status.Tasks[0]
-	if task.Phase != v1alpha1.TaskPhaseCompleted {
+	task := finalRun.Status.Evals[0]
+	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("expected Completed after restart recovery, got %s (msg=%q)", task.Phase, task.Message)
 	}
 	if task.Restarts != 0 {
@@ -1323,7 +1323,7 @@ func TestReconcileAsyncInspectTask_DoesNotBlockOtherAsyncTasksInSameRun(t *testi
 	var midRun v1alpha1.Run
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &midRun)
 	execIDs := make(map[string]string, 2)
-	for _, task := range midRun.Status.Tasks {
+	for _, task := range midRun.Status.Evals {
 		if task.ExecutionID == "" {
 			t.Fatalf("expected ExecutionID persisted for task %q", task.ID)
 		}
@@ -1341,14 +1341,14 @@ func TestReconcileAsyncInspectTask_DoesNotBlockOtherAsyncTasksInSameRun(t *testi
 	}
 
 	_ = kubeClient.Get(t.Context(), req.NamespacedName, &midRun)
-	tasksByID := make(map[string]v1alpha1.TaskStatus, 2)
-	for _, task := range midRun.Status.Tasks {
+	tasksByID := make(map[string]v1alpha1.EvalStatus, 2)
+	for _, task := range midRun.Status.Evals {
 		tasksByID[task.ID] = task
 	}
-	if tasksByID["sandbox-fast"].Phase != v1alpha1.TaskPhaseCompleted {
+	if tasksByID["sandbox-fast"].Phase != v1alpha1.EvalPhaseCompleted {
 		t.Fatalf("expected sandbox-fast Completed while inspect-slow is still running, got %s", tasksByID["sandbox-fast"].Phase)
 	}
-	if tasksByID["inspect-slow"].Phase != v1alpha1.TaskPhaseRunning {
+	if tasksByID["inspect-slow"].Phase != v1alpha1.EvalPhaseRunning {
 		t.Fatalf("expected inspect-slow still Running, got %s", tasksByID["inspect-slow"].Phase)
 	}
 	if tasksByID["inspect-slow"].SamplesDone != 1 {
@@ -1356,7 +1356,7 @@ func TestReconcileAsyncInspectTask_DoesNotBlockOtherAsyncTasksInSameRun(t *testi
 	}
 	// Only sandbox-fast's sandbox should be deleted; inspect-slow's sandbox stays alive.
 	_ = kubeClient.List(t.Context(), &sandboxList, client.InNamespace("eval-runner-sandbox"))
-	if len(sandboxList.Items) != 1 || sandboxList.Items[0].Annotations[discovery.AnnotationTaskID] != "inspect-slow" {
+	if len(sandboxList.Items) != 1 || sandboxList.Items[0].Annotations[discovery.AnnotationEvalID] != "inspect-slow" {
 		t.Fatalf("expected only inspect-slow sandbox remaining, got %d sandboxes", len(sandboxList.Items))
 	}
 

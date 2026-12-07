@@ -155,8 +155,8 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -206,7 +206,7 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 1 error: %v", err)
 	}
-	sandboxName := discovery.TaskSandboxNameForRun(run.Name, "task-1")
+	sandboxName := discovery.EvalSandboxNameForRun(run.Name, "task-1")
 	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-standalone-uid", "node-1")
 
 	// Turn 2: Pod has NodeName != "" but empty PodIP -> waits without calling Bind.
@@ -240,8 +240,8 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if updatedRun.Status.Tasks[0].ServicePortalBoundPodUID != "pod-standalone-uid" {
-		t.Fatalf("expected persisted ServicePortalBoundPodUID=pod-standalone-uid, got %q", updatedRun.Status.Tasks[0].ServicePortalBoundPodUID)
+	if updatedRun.Status.Evals[0].ServicePortalBoundPodUID != "pod-standalone-uid" {
+		t.Fatalf("expected persisted ServicePortalBoundPodUID=pod-standalone-uid, got %q", updatedRun.Status.Evals[0].ServicePortalBoundPodUID)
 	}
 
 	// Mark pod Ready and start async execution on reconciler1.
@@ -300,8 +300,8 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -369,10 +369,10 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		t.Fatalf("expected 0 Bind calls while PodIP is empty, got %d", portalClient.bindCount())
 	}
 
-	// Assign PodIP and Ready, but fail Bind 5 times in a row (> DefaultMaxTaskSetSetupFailures).
+	// Assign PodIP and Ready, but fail Bind 5 times in a row (> DefaultMaxEvalSetSetupFailures).
 	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.2.10", true)
 	failBind = true
-	for attempt := 1; attempt <= DefaultMaxTaskSetSetupFailures+2; attempt++ {
+	for attempt := 1; attempt <= DefaultMaxEvalSetSetupFailures+2; attempt++ {
 		_, err := reconciler1.Reconcile(t.Context(), req)
 		if err == nil {
 			t.Fatalf("attempt %d: expected reconcile error on transient Bind failure", attempt)
@@ -381,14 +381,14 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		if getErr := kubeClient.Get(t.Context(), req.NamespacedName, &updated); getErr != nil {
 			t.Fatalf("get run: %v", getErr)
 		}
-		if len(updated.Status.TaskSetPools) != 1 {
-			t.Fatalf("attempt %d: expected 1 taskSet pool, got %d", attempt, len(updated.Status.TaskSetPools))
+		if len(updated.Status.EvalSetPools) != 1 {
+			t.Fatalf("attempt %d: expected 1 taskSet pool, got %d", attempt, len(updated.Status.EvalSetPools))
 		}
-		pool := updated.Status.TaskSetPools[0]
+		pool := updated.Status.EvalSetPools[0]
 		if pool.ConsecutiveSetupFailures != 0 {
 			t.Fatalf("attempt %d: expected ConsecutiveSetupFailures=0, got %d", attempt, pool.ConsecutiveSetupFailures)
 		}
-		if len(pool.Sandboxes) != 1 || pool.Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBooting {
+		if len(pool.Sandboxes) != 1 || pool.Sandboxes[0].State != v1alpha1.EvalSetSandboxStateBooting {
 			t.Fatalf("attempt %d: expected warm sandbox preserved in Booting state, got %+v", attempt, pool.Sandboxes)
 		}
 		if pool.Sandboxes[0].ServicePortalBoundPodUID != "" {
@@ -414,8 +414,8 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterBindRun); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	warmStatus := afterBindRun.Status.TaskSetPools[0].Sandboxes[0]
-	if warmStatus.State != v1alpha1.TaskSetSandboxStateSettingUp {
+	warmStatus := afterBindRun.Status.EvalSetPools[0].Sandboxes[0]
+	if warmStatus.State != v1alpha1.EvalSetSandboxStateSettingUp {
 		t.Fatalf("expected SettingUp after recovery, got %s", warmStatus.State)
 	}
 	if warmStatus.ServicePortalBoundPodUID != "pod-ts-uid" {
@@ -468,8 +468,8 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -635,11 +635,11 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-2", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-3", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-4", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-3", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-4", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -698,11 +698,11 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if len(updated.Status.TaskSetPools) != 1 || len(updated.Status.TaskSetPools[0].Sandboxes) != 2 {
-		t.Fatalf("expected 2 booting warm sandboxes, got %+v", updated.Status.TaskSetPools)
+	if len(updated.Status.EvalSetPools) != 1 || len(updated.Status.EvalSetPools[0].Sandboxes) != 2 {
+		t.Fatalf("expected 2 booting warm sandboxes, got %+v", updated.Status.EvalSetPools)
 	}
-	sb1 := updated.Status.TaskSetPools[0].Sandboxes[0].SandboxName
-	sb2 := updated.Status.TaskSetPools[0].Sandboxes[1].SandboxName
+	sb1 := updated.Status.EvalSetPools[0].Sandboxes[0].SandboxName
+	sb2 := updated.Status.EvalSetPools[0].Sandboxes[1].SandboxName
 	createReadySandboxPodWithNode(t, kubeClient, sb1, "pod-ts-1", "node-1", "10.0.4.1")
 	createReadySandboxPodWithNode(t, kubeClient, sb2, "pod-ts-2", "node-2", "10.0.4.2")
 
@@ -718,7 +718,7 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	pool := updated.Status.TaskSetPools[0]
+	pool := updated.Status.EvalSetPools[0]
 	if pool.ConsecutiveSetupFailures != 0 {
 		t.Fatalf("expected ConsecutiveSetupFailures=0, got %d", pool.ConsecutiveSetupFailures)
 	}
@@ -726,10 +726,10 @@ func TestServicePortal_ParallelChildAdvancement_TaskSetWarmSandboxes(t *testing.
 		t.Fatalf("expected both warm sandboxes preserved, got %+v", pool.Sandboxes)
 	}
 	// Sandbox 1 remains Booting and unbound; Sandbox 2 persisted bound UID and SettingUp.
-	if pool.Sandboxes[0].State != v1alpha1.TaskSetSandboxStateBooting || pool.Sandboxes[0].ServicePortalBoundPodUID != "" {
+	if pool.Sandboxes[0].State != v1alpha1.EvalSetSandboxStateBooting || pool.Sandboxes[0].ServicePortalBoundPodUID != "" {
 		t.Errorf("expected sandbox 0 Booting and unbound, got %+v", pool.Sandboxes[0])
 	}
-	if pool.Sandboxes[1].State != v1alpha1.TaskSetSandboxStateSettingUp || pool.Sandboxes[1].ServicePortalBoundPodUID != "pod-ts-2" {
+	if pool.Sandboxes[1].State != v1alpha1.EvalSetSandboxStateSettingUp || pool.Sandboxes[1].ServicePortalBoundPodUID != "pod-ts-2" {
 		t.Errorf("expected sandbox 1 SettingUp with ServicePortalBoundPodUID=pod-ts-2, got %+v", pool.Sandboxes[1])
 	}
 }
@@ -769,9 +769,9 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-2", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -824,8 +824,8 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 1 error: %v", err)
 	}
-	sb1 := discovery.TaskSandboxNameForRun(run.Name, "task-1")
-	sb2 := discovery.TaskSandboxNameForRun(run.Name, "task-2")
+	sb1 := discovery.EvalSandboxNameForRun(run.Name, "task-1")
+	sb2 := discovery.EvalSandboxNameForRun(run.Name, "task-2")
 	createReadySandboxPodWithNode(t, kubeClient, sb1, "pod-task-1", "node-1", "10.0.5.1")
 	createReadySandboxPodWithNode(t, kubeClient, sb2, "pod-task-2", "node-2", "10.0.5.2")
 
@@ -842,12 +842,12 @@ func TestServicePortal_ParallelChildAdvancement_StandaloneTasks(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	task1 := updated.Status.Tasks[0]
-	task2 := updated.Status.Tasks[1]
-	if task1.Phase != v1alpha1.TaskPhaseRunning || task1.FailureAttempts != 0 || task1.ServicePortalBoundPodUID != "" {
+	task1 := updated.Status.Evals[0]
+	task2 := updated.Status.Evals[1]
+	if task1.Phase != v1alpha1.EvalPhaseRunning || task1.FailureAttempts != 0 || task1.ServicePortalBoundPodUID != "" {
 		t.Errorf("expected task-1 Running with FailureAttempts=0 and unbound, got %+v", task1)
 	}
-	if task2.Phase != v1alpha1.TaskPhaseRunning || task2.ServicePortalBoundPodUID != "pod-task-2" || task2.ExecutionID == "" {
+	if task2.Phase != v1alpha1.EvalPhaseRunning || task2.ServicePortalBoundPodUID != "pod-task-2" || task2.ExecutionID == "" {
 		t.Errorf("expected task-2 Running with ServicePortalBoundPodUID=pod-task-2 and ExecutionID set, got %+v", task2)
 	}
 }
@@ -899,9 +899,9 @@ func TestServicePortal_ParallelChildAdvancement_Prebuilds(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-a", Phase: v1alpha1.TaskPhasePending},
-				{ID: "task-b", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-a", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-b", Phase: v1alpha1.EvalPhasePending},
 			},
 		},
 	}
@@ -1011,7 +1011,7 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 		},
 	}
 
-	sandboxName := discovery.TaskSetSandboxNameForRun("run-idle-bind-retry", "suite", "1")
+	sandboxName := discovery.EvalSetSandboxNameForRun("run-idle-bind-retry", "suite", "1")
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       "run-idle-bind-retry",
@@ -1024,18 +1024,18 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseRunning,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "task-1", Phase: v1alpha1.TaskPhasePending},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
 			},
-			TaskSetPools: []v1alpha1.TaskSetPoolStatus{
+			EvalSetPools: []v1alpha1.EvalSetPoolStatus{
 				{
 					Name:                "suite",
 					NextSandboxSequence: 1,
-					Sandboxes: []v1alpha1.TaskSetSandboxStatus{
+					Sandboxes: []v1alpha1.EvalSetSandboxStatus{
 						{
 							SandboxID:   "1",
 							SandboxName: sandboxName,
-							State:       v1alpha1.TaskSetSandboxStateIdle,
+							State:       v1alpha1.EvalSetSandboxStateIdle,
 							CreatedAt:   &createdAt,
 						},
 					},
@@ -1051,11 +1051,11 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 			Labels: map[string]string{
 				discovery.LabelRunName:      run.Name,
 				discovery.LabelRunNamespace: run.Namespace,
-				discovery.LabelRole:         discovery.RoleTaskSet,
+				discovery.LabelRole:         discovery.RoleEvalSet,
 			},
 			Annotations: map[string]string{
-				discovery.AnnotationTaskSetName:      "suite",
-				discovery.AnnotationTaskSetSandboxID: "1",
+				discovery.AnnotationEvalSetName:      "suite",
+				discovery.AnnotationEvalSetSandboxID: "1",
 			},
 		},
 	}
@@ -1106,14 +1106,14 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhasePending {
-		t.Fatalf("expected task-1 to remain Pending while Idle sandbox is unbound, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected task-1 to remain Pending while Idle sandbox is unbound, got %s", updated.Status.Evals[0].Phase)
 	}
-	if len(updated.Status.TaskSetPools) != 1 || len(updated.Status.TaskSetPools[0].Sandboxes) != 1 {
-		t.Fatalf("expected Idle sandbox preserved, got %+v", updated.Status.TaskSetPools)
+	if len(updated.Status.EvalSetPools) != 1 || len(updated.Status.EvalSetPools[0].Sandboxes) != 1 {
+		t.Fatalf("expected Idle sandbox preserved, got %+v", updated.Status.EvalSetPools)
 	}
-	if updated.Status.TaskSetPools[0].Sandboxes[0].State != v1alpha1.TaskSetSandboxStateIdle {
-		t.Fatalf("expected Idle state preserved, got %s", updated.Status.TaskSetPools[0].Sandboxes[0].State)
+	if updated.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateIdle {
+		t.Fatalf("expected Idle state preserved, got %s", updated.Status.EvalSetPools[0].Sandboxes[0].State)
 	}
 
 	// Turn 2: Bind succeeds -> persists ServicePortalBoundPodUID and leases task-1.
@@ -1124,10 +1124,10 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
 		t.Fatalf("get run: %v", err)
 	}
-	if updated.Status.Tasks[0].Phase != v1alpha1.TaskPhaseRunning {
-		t.Fatalf("expected task-1 leased to Running after Bind succeeded, got %s", updated.Status.Tasks[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected task-1 leased to Running after Bind succeeded, got %s", updated.Status.Evals[0].Phase)
 	}
-	if updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalBoundPodUID != "pod-idle-uid" {
-		t.Fatalf("expected ServicePortalBoundPodUID=pod-idle-uid persisted, got %q", updated.Status.TaskSetPools[0].Sandboxes[0].ServicePortalBoundPodUID)
+	if updated.Status.EvalSetPools[0].Sandboxes[0].ServicePortalBoundPodUID != "pod-idle-uid" {
+		t.Fatalf("expected ServicePortalBoundPodUID=pod-idle-uid persisted, got %q", updated.Status.EvalSetPools[0].Sandboxes[0].ServicePortalBoundPodUID)
 	}
 }

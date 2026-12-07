@@ -22,16 +22,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestExtractTaskCounts(t *testing.T) {
+func TestExtractEvalCounts(t *testing.T) {
 	rate := 0.75
-	task1 := v1alpha1.TaskStatus{
+	task1 := v1alpha1.EvalStatus{
 		ID:          "task1",
-		Phase:       v1alpha1.TaskPhaseCompleted,
+		Phase:       v1alpha1.EvalPhaseCompleted,
 		Samples:     8,
 		Successes:   6,
 		SuccessRate: &rate,
 	}
-	tc, ok := ExtractTaskCounts(task1)
+	tc, ok := ExtractEvalCounts(task1)
 	if !ok {
 		t.Fatalf("expected ok=true for completed task")
 	}
@@ -40,14 +40,14 @@ func TestExtractTaskCounts(t *testing.T) {
 	}
 
 	// Fallback when Successes is 0 but SuccessRate is set
-	task2 := v1alpha1.TaskStatus{
+	task2 := v1alpha1.EvalStatus{
 		ID:          "task2",
-		Phase:       v1alpha1.TaskPhaseCompleted,
+		Phase:       v1alpha1.EvalPhaseCompleted,
 		Samples:     8,
 		Successes:   0,
 		SuccessRate: &rate,
 	}
-	tc2, ok2 := ExtractTaskCounts(task2)
+	tc2, ok2 := ExtractEvalCounts(task2)
 	if !ok2 {
 		t.Fatalf("expected ok=true for completed task with rate fallback")
 	}
@@ -56,32 +56,32 @@ func TestExtractTaskCounts(t *testing.T) {
 	}
 
 	// Not completed or 0 samples
-	taskRunning := v1alpha1.TaskStatus{
+	taskRunning := v1alpha1.EvalStatus{
 		ID:      "task3",
-		Phase:   v1alpha1.TaskPhaseRunning,
+		Phase:   v1alpha1.EvalPhaseRunning,
 		Samples: 4,
 	}
-	if _, ok := ExtractTaskCounts(taskRunning); ok {
+	if _, ok := ExtractEvalCounts(taskRunning); ok {
 		t.Errorf("expected ok=false for running task")
 	}
 
-	taskZeroSamples := v1alpha1.TaskStatus{
+	taskZeroSamples := v1alpha1.EvalStatus{
 		ID:      "task4",
-		Phase:   v1alpha1.TaskPhaseCompleted,
+		Phase:   v1alpha1.EvalPhaseCompleted,
 		Samples: 0,
 	}
-	if _, ok := ExtractTaskCounts(taskZeroSamples); ok {
+	if _, ok := ExtractEvalCounts(taskZeroSamples); ok {
 		t.Errorf("expected ok=false for 0 samples")
 	}
 
 	// Failed task with scored samples and successes
-	taskFailedScored := v1alpha1.TaskStatus{
+	taskFailedScored := v1alpha1.EvalStatus{
 		ID:        "task5",
-		Phase:     v1alpha1.TaskPhaseFailed,
+		Phase:     v1alpha1.EvalPhaseFailed,
 		Samples:   8,
 		Successes: 8,
 	}
-	tcFailed, okFailed := ExtractTaskCounts(taskFailedScored)
+	tcFailed, okFailed := ExtractEvalCounts(taskFailedScored)
 	if !okFailed {
 		t.Fatalf("expected ok=true for failed task with scored samples")
 	}
@@ -90,33 +90,33 @@ func TestExtractTaskCounts(t *testing.T) {
 	}
 
 	// Failed task with 0 samples
-	taskFailedZero := v1alpha1.TaskStatus{
+	taskFailedZero := v1alpha1.EvalStatus{
 		ID:      "task6",
-		Phase:   v1alpha1.TaskPhaseFailed,
+		Phase:   v1alpha1.EvalPhaseFailed,
 		Samples: 0,
 	}
-	if _, ok := ExtractTaskCounts(taskFailedZero); ok {
+	if _, ok := ExtractEvalCounts(taskFailedZero); ok {
 		t.Errorf("expected ok=false for failed task with 0 samples")
 	}
 
 	// Failed task with no derivable success count (Successes=0 and SuccessRate=nil)
-	taskFailedNoSuccesses := v1alpha1.TaskStatus{
+	taskFailedNoSuccesses := v1alpha1.EvalStatus{
 		ID:      "task7",
-		Phase:   v1alpha1.TaskPhaseFailed,
+		Phase:   v1alpha1.EvalPhaseFailed,
 		Samples: 8,
 	}
-	if _, ok := ExtractTaskCounts(taskFailedNoSuccesses); ok {
+	if _, ok := ExtractEvalCounts(taskFailedNoSuccesses); ok {
 		t.Errorf("expected ok=false for failed task with no derivable success count")
 	}
 
 	// Completed task with 0/N successes (Successes=0 and SuccessRate=nil)
-	taskCompletedZeroSuccesses := v1alpha1.TaskStatus{
+	taskCompletedZeroSuccesses := v1alpha1.EvalStatus{
 		ID:        "task8",
-		Phase:     v1alpha1.TaskPhaseCompleted,
+		Phase:     v1alpha1.EvalPhaseCompleted,
 		Samples:   8,
 		Successes: 0,
 	}
-	tcZero, okZero := ExtractTaskCounts(taskCompletedZeroSuccesses)
+	tcZero, okZero := ExtractEvalCounts(taskCompletedZeroSuccesses)
 	if !okZero {
 		t.Fatalf("expected ok=true for completed 0/N task")
 	}
@@ -142,9 +142,9 @@ func TestPoolCommitRuns(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase:   v1alpha1.RunPhaseCompleted,
 			CostUSD: &cost1,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "taskA", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 7},
-				{ID: "taskB", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 4},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 7},
+				{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4},
 			},
 		},
 	}
@@ -163,9 +163,9 @@ func TestPoolCommitRuns(t *testing.T) {
 		Status: v1alpha1.RunStatus{
 			Phase:   v1alpha1.RunPhaseCompleted,
 			CostUSD: &cost2,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "taskA", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 8},
-				{ID: "taskB", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 5},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 8},
+				{ID: "taskB", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 5},
 			},
 		},
 	}
@@ -182,8 +182,8 @@ func TestPoolCommitRuns(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
-				{ID: "taskA", Phase: v1alpha1.TaskPhaseCompleted, Samples: 8, Successes: 1},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "taskA", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 1},
 			},
 		},
 	}
@@ -199,11 +199,11 @@ func TestPoolCommitRuns(t *testing.T) {
 	if pool.TotalSuccesses != 24 { // 7 + 4 + 8 + 5 = 24
 		t.Errorf("expected 24 total successes, got %d", pool.TotalSuccesses)
 	}
-	if pool.SamplesPerTask["taskA"] != 16 {
-		t.Errorf("expected 16 samples for taskA, got %d", pool.SamplesPerTask["taskA"])
+	if pool.SamplesPerEval["taskA"] != 16 {
+		t.Errorf("expected 16 samples for taskA, got %d", pool.SamplesPerEval["taskA"])
 	}
-	if pool.SamplesPerTask["taskB"] != 16 {
-		t.Errorf("expected 16 samples for taskB, got %d", pool.SamplesPerTask["taskB"])
+	if pool.SamplesPerEval["taskB"] != 16 {
+		t.Errorf("expected 16 samples for taskB, got %d", pool.SamplesPerEval["taskB"])
 	}
 	if !pool.HasCost || math.Abs(pool.TotalCostUSD-0.27) > 1e-6 {
 		t.Errorf("expected cost $0.27, got %v (hasCost=%v)", pool.TotalCostUSD, pool.HasCost)
@@ -243,17 +243,17 @@ func TestPoolCommitRuns_FailedTaskWithScoredSamples(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:          "taskFailed",
-					Phase:       v1alpha1.TaskPhaseFailed,
+					Phase:       v1alpha1.EvalPhaseFailed,
 					Samples:     8,
 					Successes:   8,
 					SuccessRate: &rateFailed,
 				},
 				{
 					ID:          "taskRunning",
-					Phase:       v1alpha1.TaskPhaseRunning,
+					Phase:       v1alpha1.EvalPhaseRunning,
 					Samples:     4,
 					Successes:   4,
 					SuccessRate: &rateRunning,
@@ -273,15 +273,15 @@ func TestPoolCommitRuns_FailedTaskWithScoredSamples(t *testing.T) {
 	if observationPool.TotalSuccesses != 8 {
 		t.Errorf("expected TotalSuccesses=8, got %d", observationPool.TotalSuccesses)
 	}
-	if len(observationPool.TaskCounts["taskFailed"]) != 1 {
-		t.Fatalf("expected 1 task count for taskFailed, got %d", len(observationPool.TaskCounts["taskFailed"]))
+	if len(observationPool.EvalCounts["taskFailed"]) != 1 {
+		t.Fatalf("expected 1 task count for taskFailed, got %d", len(observationPool.EvalCounts["taskFailed"]))
 	}
-	if observationPool.TaskCounts["taskFailed"][0].Samples != 8 || observationPool.TaskCounts["taskFailed"][0].Successes != 8 {
+	if observationPool.EvalCounts["taskFailed"][0].Samples != 8 || observationPool.EvalCounts["taskFailed"][0].Successes != 8 {
 		t.Errorf("expected taskFailed to contribute 8/8, got %d/%d",
-			observationPool.TaskCounts["taskFailed"][0].Successes, observationPool.TaskCounts["taskFailed"][0].Samples)
+			observationPool.EvalCounts["taskFailed"][0].Successes, observationPool.EvalCounts["taskFailed"][0].Samples)
 	}
-	if _, exists := observationPool.TaskCounts["taskRunning"]; exists {
-		t.Errorf("expected taskRunning not to contribute to TaskCounts")
+	if _, exists := observationPool.EvalCounts["taskRunning"]; exists {
+		t.Errorf("expected taskRunning not to contribute to EvalCounts")
 	}
 
 	est := observationPool.OverallEstimate()
@@ -304,20 +304,20 @@ func TestPoolCommitRuns_FailedTaskWithScoredSamples(t *testing.T) {
 		t.Errorf("expected overall estimate 8/8 (1.0), got %d samples, point %.4f",
 			cPool.OverallEstimate.N, cPool.OverallEstimate.Point)
 	}
-	if cPool.FailedTasks != 1 {
-		t.Errorf("expected FailedTasks=1, got %d", cPool.FailedTasks)
+	if cPool.FailedEvals != 1 {
+		t.Errorf("expected FailedEvals=1, got %d", cPool.FailedEvals)
 	}
 
-	var ptFailed *PooledTask
-	for i := range cPool.Tasks {
-		if cPool.Tasks[i].ID == "taskFailed" {
-			ptFailed = &cPool.Tasks[i]
+	var ptFailed *PooledEval
+	for i := range cPool.Evals {
+		if cPool.Evals[i].ID == "taskFailed" {
+			ptFailed = &cPool.Evals[i]
 		}
 	}
 	if ptFailed == nil {
-		t.Fatalf("taskFailed not found in cPool.Tasks")
+		t.Fatalf("taskFailed not found in cPool.Evals")
 	}
-	if ptFailed.Phase != v1alpha1.TaskPhaseFailed {
+	if ptFailed.Phase != v1alpha1.EvalPhaseFailed {
 		t.Errorf("expected ptFailed.Phase=Failed, got %s", ptFailed.Phase)
 	}
 	if ptFailed.Samples != 8 || ptFailed.Successes != 8 {
@@ -344,10 +344,10 @@ func TestPoolCommitRuns_CompletedZeroSuccesses(t *testing.T) {
 		},
 		Status: v1alpha1.RunStatus{
 			Phase: v1alpha1.RunPhaseCompleted,
-			Tasks: []v1alpha1.TaskStatus{
+			Evals: []v1alpha1.EvalStatus{
 				{
 					ID:        "taskZero",
-					Phase:     v1alpha1.TaskPhaseCompleted,
+					Phase:     v1alpha1.EvalPhaseCompleted,
 					Samples:   10,
 					Successes: 0,
 				},
@@ -371,8 +371,8 @@ func TestPoolCommitRuns_CompletedZeroSuccesses(t *testing.T) {
 	}
 
 	cPool := PoolRunsForCommit([]*v1alpha1.Run{run})
-	if cPool.CompletedTasks != 1 {
-		t.Errorf("expected CompletedTasks=1, got %d", cPool.CompletedTasks)
+	if cPool.CompletedEvals != 1 {
+		t.Errorf("expected CompletedEvals=1, got %d", cPool.CompletedEvals)
 	}
 	if cPool.OverallEstimate == nil || cPool.OverallEstimate.Point != 0.0 {
 		t.Errorf("expected overall estimate point 0.0, got %+v", cPool.OverallEstimate)

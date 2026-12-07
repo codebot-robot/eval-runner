@@ -171,7 +171,7 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 	if comp.Spec.PullRequest == nil || comp.Spec.PullRequest.Number != 305 {
 		t.Errorf("expected comparison PullRequest.Number=305, got %+v", comp.Spec.PullRequest)
 	}
-	if comp.Spec.Sampling == nil || comp.Spec.Sampling.BatchSize != 8 || comp.Spec.Sampling.MaxSamplesPerTask != 64 {
+	if comp.Spec.Sampling == nil || comp.Spec.Sampling.BatchSize != 8 || comp.Spec.Sampling.MaxSamplesPerEval != 64 {
 		t.Errorf("expected comparison sampling {8, 64}, got %+v", comp.Spec.Sampling)
 	}
 
@@ -450,8 +450,8 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 	harness.WaitForRunExists("eval-runner", push1RunName, 15*time.Second)
 	harness.WaitForRunExists("eval-runner", push2RunName, 15*time.Second)
 
-	// Patch status with completed task so that SVG points and table rows render
-	patchStatus := `{"status":{"phase":"Completed","tasks":[{"id":"smoke/task1","phase":"Completed","samples":10,"successes":8,"successRate":0.8,"successRateCI":{"lower":0.6,"upper":0.9,"confidence":0.95,"method":"wilson"}}]}}`
+	// Patch status with completed eval so that SVG points and table rows render
+	patchStatus := `{"status":{"phase":"Completed","evals":[{"id":"smoke/task1","phase":"Completed","samples":10,"successes":8,"successRate":0.8,"successRateCI":{"lower":0.6,"upper":0.9,"confidence":0.95,"method":"wilson"}}]}}`
 	harness.runCmd("kubectl", "patch", "run", push1RunName, "-n", "eval-runner", "--subresource=status", "--type=merge", "-p", patchStatus)
 	harness.runCmd("kubectl", "patch", "run", push2RunName, "-n", "eval-runner", "--subresource=status", "--type=merge", "-p", patchStatus)
 

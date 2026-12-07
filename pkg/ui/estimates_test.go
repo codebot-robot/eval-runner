@@ -35,11 +35,11 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 	startedSecond := metav1.NewTime(secondCommitTime)
 	finishedSecond := metav1.NewTime(secondCommitTime.Add(50 * time.Second))
 
-	run1 := createTestRun("base-111", "main", "1111111", firstCommitTime, []v1alpha1.TaskStatus{
+	run1 := createTestRun("base-111", "main", "1111111", firstCommitTime, []v1alpha1.EvalStatus{
 		{
 			ID:         "suite/task-1",
-			TaskSet:    "k8s-pool",
-			Phase:      v1alpha1.TaskPhaseCompleted,
+			EvalSet:    "k8s-pool",
+			Phase:      v1alpha1.EvalPhaseCompleted,
 			StartedAt:  &startedFirst,
 			FinishedAt: &finishedFirst,
 			Samples:    2,
@@ -47,20 +47,20 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 		},
 	})
 	run1.Spec.Model = "google/gemini-2.5-pro"
-	run1.Status.TaskSetPools = []v1alpha1.TaskSetPoolStatus{{
+	run1.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{
 		Name: "k8s-pool",
-		Timing: &v1alpha1.TaskSetTimingSummary{
-			Setup:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, FailedCount: 1, TotalDurationMilliseconds: 90000},
-			Reset:    &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 4000},
-			Teardown: &v1alpha1.TaskSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 6000},
+		Timing: &v1alpha1.EvalSetTimingSummary{
+			Setup:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, FailedCount: 1, TotalDurationMilliseconds: 90000},
+			Reset:    &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 4000},
+			Teardown: &v1alpha1.EvalSetStepTiming{CompletedCount: 1, TotalDurationMilliseconds: 6000},
 		},
 	}}
 
-	run2 := createTestRun("base-222", "main", "2222222", secondCommitTime, []v1alpha1.TaskStatus{
+	run2 := createTestRun("base-222", "main", "2222222", secondCommitTime, []v1alpha1.EvalStatus{
 		{
 			ID:         "suite/task-1",
-			TaskSet:    "k8s-pool",
-			Phase:      v1alpha1.TaskPhaseCompleted,
+			EvalSet:    "k8s-pool",
+			Phase:      v1alpha1.EvalPhaseCompleted,
 			StartedAt:  &startedSecond,
 			FinishedAt: &finishedSecond,
 			Samples:    2,
@@ -69,8 +69,8 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 	})
 	run2.Spec.Model = "google/gemini-2.5-pro"
 
-	otherModelRun := createTestRun("base-old", "main", "0000000", firstCommitTime.Add(-time.Hour), []v1alpha1.TaskStatus{
-		{ID: "suite/other-model-task", Phase: v1alpha1.TaskPhaseCompleted, Samples: 1, Successes: 0},
+	otherModelRun := createTestRun("base-old", "main", "0000000", firstCommitTime.Add(-time.Hour), []v1alpha1.EvalStatus{
+		{ID: "suite/other-model-task", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 0},
 	})
 	otherModelRun.Spec.Model = "google/gemini-2.0-flash"
 
@@ -95,14 +95,14 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 	if estimate.Repository != "github.com/gke-labs/eval-runner" || estimate.Branch != "main" || estimate.Model != "google/gemini-2.5-pro" || estimate.RunCount != 2 {
 		t.Fatalf("unexpected estimate header: %+v", estimate)
 	}
-	if len(estimate.Tasks) != 1 || estimate.Tasks[0].ID != "suite/task-1" || estimate.Tasks[0].TaskSet != "k8s-pool" {
-		t.Fatalf("unexpected tasks: %+v", estimate.Tasks)
+	if len(estimate.Evals) != 1 || estimate.Evals[0].ID != "suite/task-1" || estimate.Evals[0].EvalSet != "k8s-pool" {
+		t.Fatalf("unexpected tasks: %+v", estimate.Evals)
 	}
-	if estimate.Tasks[0].ExpectedDurationSeconds != 45 || estimate.Tasks[0].Samples != 4 || estimate.Tasks[0].Failures != 1 {
-		t.Errorf("unexpected task estimate: %+v", estimate.Tasks[0])
+	if estimate.Evals[0].ExpectedDurationSeconds != 45 || estimate.Evals[0].Samples != 4 || estimate.Evals[0].Failures != 1 {
+		t.Errorf("unexpected task estimate: %+v", estimate.Evals[0])
 	}
-	if len(estimate.TaskSets) != 1 || estimate.TaskSets[0].Name != "k8s-pool" || estimate.TaskSets[0].SetupFailureRate != 0.5 {
-		t.Errorf("unexpected taskSet estimates: %+v", estimate.TaskSets)
+	if len(estimate.EvalSets) != 1 || estimate.EvalSets[0].Name != "k8s-pool" || estimate.EvalSets[0].SetupFailureRate != 0.5 {
+		t.Errorf("unexpected taskSet estimates: %+v", estimate.EvalSets)
 	}
 
 	// Explicit model filter returns the other model's history.
@@ -116,7 +116,7 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 	if err := json.Unmarshal(otherModelRecorder.Body.Bytes(), &otherModelEstimate); err != nil {
 		t.Fatalf("unmarshal other model response: %v", err)
 	}
-	if otherModelEstimate.Model != "google/gemini-2.0-flash" || otherModelEstimate.RunCount != 1 || len(otherModelEstimate.Tasks) != 1 || otherModelEstimate.Tasks[0].ID != "suite/other-model-task" {
+	if otherModelEstimate.Model != "google/gemini-2.0-flash" || otherModelEstimate.RunCount != 1 || len(otherModelEstimate.Evals) != 1 || otherModelEstimate.Evals[0].ID != "suite/other-model-task" {
 		t.Errorf("unexpected other model estimate: %+v", otherModelEstimate)
 	}
 

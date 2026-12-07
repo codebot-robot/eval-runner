@@ -382,7 +382,7 @@ spec:
     commit: %s
   model: google/gemini-3.5-flash-lite
   limit: 1
-  tasks:
+  evals:
   - service-portal/credential-check
 `, runName, commit)
 	harness.KubectlApplyContent(runManifest)
@@ -396,9 +396,9 @@ spec:
 		if getError == nil {
 			var currentRun v1alpha1.Run
 			if json.Unmarshal(runOutput, &currentRun) == nil {
-				for _, task := range currentRun.Status.Tasks {
-					if task.Phase == v1alpha1.TaskPhaseRunning && !podObserved {
-						sandboxName := discovery.TaskSandboxNameForRun(runName, task.ID)
+				for _, task := range currentRun.Status.Evals {
+					if task.Phase == v1alpha1.EvalPhaseRunning && !podObserved {
+						sandboxName := discovery.EvalSandboxNameForRun(runName, task.ID)
 						podOutput, podError := exec.Command("kubectl", "get", "pod", sandboxName, "-n", "eval-runner-sandbox", "-o", "json").Output()
 						if podError == nil {
 							var pod corev1.Pod
@@ -428,10 +428,10 @@ spec:
 	if completedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		harness.logTimeoutDiagnostics("eval-runner", runName)
 		t.Fatalf("expected Run %s to complete, got phase %s (message: %s, tasks: %+v)",
-			runName, completedRun.Status.Phase, completedRun.Status.Message, completedRun.Status.Tasks)
+			runName, completedRun.Status.Phase, completedRun.Status.Message, completedRun.Status.Evals)
 	}
-	if len(completedRun.Status.Tasks) != 1 || completedRun.Status.Tasks[0].Phase != v1alpha1.TaskPhaseCompleted {
-		t.Fatalf("expected 1 completed task, got %+v", completedRun.Status.Tasks)
+	if len(completedRun.Status.Evals) != 1 || completedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
+		t.Fatalf("expected 1 completed task, got %+v", completedRun.Status.Evals)
 	}
 
 	// Independently verify all three request outcomes recorded by the in-cluster stand-in.

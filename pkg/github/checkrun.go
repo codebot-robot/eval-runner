@@ -376,7 +376,7 @@ func SanitizeArtifactPaths(s string, runs ...*v1alpha1.Run) string {
 		if run == nil {
 			continue
 		}
-		for _, task := range run.Status.Tasks {
+		for _, task := range run.Status.Evals {
 			if task.LogPath != "" {
 				s = strings.ReplaceAll(s, task.LogPath, path.Base(task.LogPath))
 			}
@@ -460,12 +460,12 @@ func PlannedSamples(run *v1alpha1.Run) int {
 		return 0
 	}
 	tasks := 0
-	if len(run.Spec.Tasks) > 0 {
-		tasks = len(run.Spec.Tasks)
-	} else if run.Status.Discovery != nil && run.Status.Discovery.EligibleTaskCount > 0 {
-		tasks = run.Status.Discovery.EligibleTaskCount
-	} else if len(run.Status.Tasks) > 0 {
-		tasks = len(run.Status.Tasks)
+	if len(run.Spec.Evals) > 0 {
+		tasks = len(run.Spec.Evals)
+	} else if run.Status.Discovery != nil && run.Status.Discovery.EligibleEvalCount > 0 {
+		tasks = run.Status.Discovery.EligibleEvalCount
+	} else if len(run.Status.Evals) > 0 {
+		tasks = len(run.Status.Evals)
 	}
 	return limit * tasks
 }
@@ -474,19 +474,19 @@ func PlannedSamples(run *v1alpha1.Run) int {
 // "N improved, M unchanged, K regressed, J inconclusive" from comp.Status.Tasks,
 // omitting zero buckets. Returns "" if comp is nil, tasks is empty, or all counts are zero.
 func taskLabelCounts(comp *v1alpha1.Comparison) string {
-	if comp == nil || len(comp.Status.Tasks) == 0 {
+	if comp == nil || len(comp.Status.Evals) == 0 {
 		return ""
 	}
 	var numImproved, numUnchanged, numRegressed, numInconclusive int
-	for _, task := range comp.Status.Tasks {
+	for _, task := range comp.Status.Evals {
 		switch task.Label {
-		case v1alpha1.ComparisonTaskLabelImproved:
+		case v1alpha1.ComparisonEvalLabelImproved:
 			numImproved++
-		case v1alpha1.ComparisonTaskLabelUnchanged:
+		case v1alpha1.ComparisonEvalLabelUnchanged:
 			numUnchanged++
-		case v1alpha1.ComparisonTaskLabelRegressed:
+		case v1alpha1.ComparisonEvalLabelRegressed:
 			numRegressed++
-		case v1alpha1.ComparisonTaskLabelInconclusive:
+		case v1alpha1.ComparisonEvalLabelInconclusive:
 			numInconclusive++
 		}
 	}

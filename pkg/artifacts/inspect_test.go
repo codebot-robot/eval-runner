@@ -942,9 +942,9 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 			}
 
 			// New per-sample extraction
-			sampleSummaries, primaryScorer, err := ExtractTaskSampleSummaries(data)
+			sampleSummaries, primaryScorer, err := ExtractEvalSampleSummaries(data)
 			if err != nil {
-				t.Fatalf("ExtractTaskSampleSummaries failed: %v", err)
+				t.Fatalf("ExtractEvalSampleSummaries failed: %v", err)
 			}
 
 			// Pin per-sample classification against scored-sample aggregates
@@ -1003,10 +1003,10 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 				}
 			}
 
-			// Also verify storing into TaskSummary and round-tripping
+			// Also verify storing into EvalSummary and round-tripping
 			sink := NewInMemorySink()
 			meta := RunMetadata{
-				TaskID:      "test/task",
+				EvalID:      "test/task",
 				Commit:      "testcommit123",
 				Scorer:      primaryScorer,
 				SampleCount: agg.Samples,
@@ -1020,9 +1020,9 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 				t.Fatalf("StoreArtifact failed: %v", err)
 			}
 
-			summary, err := ReadTaskSummary(t.Context(), sink, stored.Location)
+			summary, err := ReadEvalSummary(t.Context(), sink, stored.Location)
 			if err != nil {
-				t.Fatalf("ReadTaskSummary failed: %v", err)
+				t.Fatalf("ReadEvalSummary failed: %v", err)
 			}
 
 			if summary.SampleCount != tc.wantSamples {
@@ -1113,9 +1113,9 @@ func TestParseInspectLog_SampleErrorsObjectAndString(t *testing.T) {
 		t.Errorf("sample 3 = %+v, want status=error with traceback fallback", parsedSamples[3])
 	}
 
-	summaries, _, err := ExtractTaskSampleSummaries([]byte(rawJSON))
+	summaries, _, err := ExtractEvalSampleSummaries([]byte(rawJSON))
 	if err != nil {
-		t.Fatalf("ExtractTaskSampleSummaries failed: %v", err)
+		t.Fatalf("ExtractEvalSampleSummaries failed: %v", err)
 	}
 	if len(summaries) != 4 {
 		t.Fatalf("len(summaries) = %d, want 4", len(summaries))
