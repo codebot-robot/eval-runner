@@ -481,6 +481,111 @@ spec:
                         - state
                         type: object
                       type: array
+                    timing:
+                      description: |-
+                        Timing summarizes warm sandbox boot+setup, reset, and teardown durations and counts over the lifetime of this Run.
+                        Retained after all warm sandboxes are torn down.
+                      properties:
+                        reset:
+                          description: Reset summarizes per-task resetCommand durations
+                            and counts (including failures).
+                          properties:
+                            completedCount:
+                              description: CompletedCount is the number of succeeded
+                                executions of this lifecycle step.
+                              format: int32
+                              type: integer
+                            failedCount:
+                              description: FailedCount is the number of failed executions
+                                of this lifecycle step.
+                              format: int32
+                              type: integer
+                            maxDurationMilliseconds:
+                              description: MaxDurationMilliseconds is the maximum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            minDurationMilliseconds:
+                              description: MinDurationMilliseconds is the minimum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            totalDurationMilliseconds:
+                              description: TotalDurationMilliseconds is the cumulative
+                                wall-clock duration in milliseconds across all recorded
+                                executions of this step.
+                              format: int64
+                              type: integer
+                          type: object
+                        setup:
+                          description: Setup summarizes warm sandbox boot + setupCommand
+                            durations and counts (including failures).
+                          properties:
+                            completedCount:
+                              description: CompletedCount is the number of succeeded
+                                executions of this lifecycle step.
+                              format: int32
+                              type: integer
+                            failedCount:
+                              description: FailedCount is the number of failed executions
+                                of this lifecycle step.
+                              format: int32
+                              type: integer
+                            maxDurationMilliseconds:
+                              description: MaxDurationMilliseconds is the maximum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            minDurationMilliseconds:
+                              description: MinDurationMilliseconds is the minimum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            totalDurationMilliseconds:
+                              description: TotalDurationMilliseconds is the cumulative
+                                wall-clock duration in milliseconds across all recorded
+                                executions of this step.
+                              format: int64
+                              type: integer
+                          type: object
+                        teardown:
+                          description: Teardown summarizes warm sandbox teardown durations
+                            and counts.
+                          properties:
+                            completedCount:
+                              description: CompletedCount is the number of succeeded
+                                executions of this lifecycle step.
+                              format: int32
+                              type: integer
+                            failedCount:
+                              description: FailedCount is the number of failed executions
+                                of this lifecycle step.
+                              format: int32
+                              type: integer
+                            maxDurationMilliseconds:
+                              description: MaxDurationMilliseconds is the maximum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            minDurationMilliseconds:
+                              description: MinDurationMilliseconds is the minimum
+                                observed wall-clock duration in milliseconds across
+                                recorded executions of this step.
+                              format: int64
+                              type: integer
+                            totalDurationMilliseconds:
+                              description: TotalDurationMilliseconds is the cumulative
+                                wall-clock duration in milliseconds across all recorded
+                                executions of this step.
+                              format: int64
+                              type: integer
+                          type: object
+                      type: object
                   required:
                   - name
                   type: object
@@ -733,6 +838,11 @@ spec:
                       description: Successes is the number of samples with score ==
                         1 (for binary scorers).
                       type: integer
+                    taskSet:
+                      description: |-
+                        TaskSet is the optional name of the ManifestTaskSet this task belongs to.
+                        Omitted for standalone tasks.
+                      type: string
                     timeoutSeconds:
                       description: TimeoutSeconds records the effective execution
                         timeout applied to the task command in seconds.
