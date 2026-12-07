@@ -167,3 +167,43 @@ func TestPooledWilson(t *testing.T) {
 		t.Errorf("PooledWilson 20/20 = %+v", estAll)
 	}
 }
+
+func TestSmoothedProportion(t *testing.T) {
+	empty := SmoothedProportion(0, 0, DefaultConfidence)
+	if empty.Point != 0.5 || empty.CI.Lower != 0.0 || empty.CI.Upper != 1.0 || empty.N != 0 {
+		t.Fatalf("SmoothedProportion(0, 0) = %+v, want point=0.5 CI=[0,1] N=0", empty)
+	}
+
+	singlePass := SmoothedProportion(0, 1, DefaultConfidence)
+	if math.Abs(singlePass.Point-1.0/3.0) > 1e-9 || singlePass.CI.Upper <= singlePass.Point {
+		t.Errorf("SmoothedProportion(0, 1) = %+v, want point=1/3 strictly inside CI", singlePass)
+	}
+
+	singleFail := SmoothedProportion(1, 1, DefaultConfidence)
+	if math.Abs(singleFail.Point-2.0/3.0) > 1e-9 || singleFail.CI.Lower >= singleFail.Point {
+		t.Errorf("SmoothedProportion(1, 1) = %+v, want point=2/3 strictly inside CI", singleFail)
+	}
+
+	manyPasses := SmoothedProportion(0, 100, DefaultConfidence)
+	if manyPasses.Point <= 0 || manyPasses.Point >= 0.02 || manyPasses.CI.Upper <= manyPasses.Point {
+		t.Errorf("SmoothedProportion(0, 100) = %+v, want small positive rate inside CI", manyPasses)
+	}
+}
+
+func TestMedian(t *testing.T) {
+	if got := Median(nil); got != 0 {
+		t.Errorf("Median(nil) = %v, want 0", got)
+	}
+
+	input := []float64{30, 1800, 28, 34, 32}
+	if got := Median(input); got != 32 {
+		t.Errorf("Median(%v) = %v, want 32", input, got)
+	}
+	if input[0] != 30 || input[1] != 1800 {
+		t.Errorf("Median mutated input slice: %v", input)
+	}
+
+	if got := Median([]float64{10, 40, 20, 30}); got != 25 {
+		t.Errorf("Median(even) = %v, want 25", got)
+	}
+}
