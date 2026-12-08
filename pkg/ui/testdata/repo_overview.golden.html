@@ -71,13 +71,14 @@ a:hover { text-decoration: underline; }
 }
 .nav-links {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 .nav-link {
   font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   text-decoration: none;
   transition: all 0.15s ease;
@@ -90,6 +91,27 @@ a:hover { text-decoration: underline; }
 .nav-link.active {
   color: var(--indigo);
   background: var(--indigo-soft);
+  font-weight: 600;
+}
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.nav-group-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav-group-secondary .nav-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.nav-group-secondary .nav-link.active {
+  color: var(--indigo);
   font-weight: 600;
 }
 
@@ -244,44 +266,377 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
 .reason-panel .reason-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
 .reason-panel .reason-text { white-space: pre-line; line-height: 1.5; }
 
-.overview-headline {
+.hero-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 24px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+.hero-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.hero-meta-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.hero-meta-sep {
+  color: var(--line);
+}
+.branch-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.branch-option {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.branch-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.branch-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.hero-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 18px;
+}
+.hero-score-block {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 12px 24px;
-  margin-bottom: 24px;
-  padding: 16px 20px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  gap: 8px 14px;
 }
-.overview-headline .headline-score {
-  font-size: 28px;
+.hero-score {
+  font-size: 36px;
   font-weight: 700;
-  color: var(--ink);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
-.overview-headline .headline-ci {
-  font-size: 16px;
+.score-good { color: var(--good); }
+.score-warn { color: var(--warn); }
+.score-bad { color: var(--bad); }
+.score-neutral { color: var(--ink); }
+.hero-ci {
+  font-size: 15px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hero-samples {
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  margin-left: 6px;
 }
-.overview-headline .headline-meta {
-  font-size: 14px;
+.hero-sparkline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.hero-sparkline-caption {
+  font-size: 11px;
   color: var(--muted);
-  margin-left: auto;
 }
-.suite-row {
+.dist-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
   background: var(--neutral-soft);
+  margin-bottom: 12px;
+}
+.dist-seg {
+  height: 100%;
+}
+.dist-seg-bad { background: #dc2626; }
+.dist-seg-warn { background: #d97706; }
+.dist-seg-good { background: #16a34a; }
+.dist-seg-errored { background: #6b21a8; }
+.status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+.status-pill:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.status-pill.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
   font-weight: 600;
 }
-.suite-row td {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-.eval-row td.eval-name {
-  padding-left: 32px;
+.status-dot-bad { background: #dc2626; }
+.status-dot-warn { background: #d97706; }
+.status-dot-good { background: #16a34a; }
+.status-dot-errored { background: #6b21a8; }
+.status-pill-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.status-pill-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.controls-stack {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.filter-row-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.filter-chip:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.filter-chip.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  font-weight: 600;
+}
+.filter-chip-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.filter-chip.active .filter-chip-meta {
+  color: var(--indigo);
+  opacity: 0.85;
+}
+.controls-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.search-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-input {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  min-width: 210px;
+}
+.search-input:focus {
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 2px var(--indigo-soft);
+}
+.sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.sort-option {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.sort-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.sort-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.results-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.eval-id-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.eval-id-link {
+  color: var(--ink);
+  font-weight: 500;
+}
+.eval-id-link:hover {
+  color: var(--indigo);
+}
+.evalset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  text-decoration: none;
+}
+.evalset-badge:hover {
+  border-color: var(--indigo);
+  color: var(--indigo);
+  text-decoration: none;
+}
+.eval-error-detail {
+  font-size: 12px;
+  color: var(--bad);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.score-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+}
+.score-bar-track {
+  width: 72px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.score-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.score-bar-good { background: #16a34a; }
+.score-bar-warn { background: #d97706; }
+.score-bar-bad { background: #dc2626; }
+.score-bar-neutral { background: var(--neutral); }
+.score-value {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 48px;
+  text-align: right;
+}
+.score-ci {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.score-n {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .sparkline-svg {
   display: block;
@@ -303,56 +658,166 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       </div>
       <nav class="nav-links">
         <a href="/github.com/gke-labs/eval-runner" class="nav-link active">Overview</a>
-        <a href="/github.com/gke-labs/eval-runner#suites" class="nav-link ">Evals</a>
-        <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link ">Runs</a>
-        <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
-        <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
-        <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        <a href="/github.com/gke-labs/eval-runner#evals" class="nav-link ">Evals</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <span class="nav-group-secondary">
+          <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link ">Runs</a>
+          <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
+          <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
+          <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        </span>
       </nav>
     </div>
   </header>
 
   <main class="container">
     
-    <div class="overview-headline">
-      <div>
-        <span class="headline-score">0.85</span>
-        <span class="headline-ci">[0.70, 0.94]</span>
+    <section class="hero-card">
+      <div class="hero-meta-row">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="hero-eyebrow">Estimated Overall Score</span>
+        </div>
+        <div class="hero-meta-items">
+          <span>branch: <span class="mono" style="color:var(--ink)">main</span></span>
+          <span class="hero-meta-sep">·</span>
+          <span><strong style="color:var(--ink)">2</strong> evals</span>
+          <span class="hero-meta-sep">·</span>
+          <span>commit <span class="mono" style="color:var(--ink)">2222222</span> · <span title="2026-10-20T02:00:00Z">10m</span></span>
+        </div>
       </div>
-      <div class="headline-meta">
-        at commit <a href="/github.com/gke-labs/eval-runner/runs/base-2222222" class="mono">2222222</a> · <span title="2026-10-20T02:00:00Z">10m</span>
+
+      <div class="hero-main">
+        <div class="hero-score-block">
+          <span class="hero-score score-warn">70.0%</span>
+          <span class="hero-ci">[52.1%, 83.3%]</span>
+          <span class="hero-samples">95% CI · n=30</span>
+        </div>
+        <div class="hero-sparkline">
+          <svg viewBox="0 0 160 36" width="160" height="36" class="sparkline-svg" aria-label="Overall score trend">
+            <polygon points="154.0,5.7 158.0,5.7 158.0,12.4 154.0,12.4" fill="var(--indigo)" fill-opacity="0.15" stroke="none"/>
+            <polyline points="4.0,12.4 156.0,8.2" fill="none" stroke="var(--indigo)" stroke-width="1.75"/>
+            <circle cx="4" cy="12.4" r="2" fill="var(--indigo)"/>
+            <circle cx="156" cy="8.2" r="2" fill="var(--indigo)"/>
+            <line x1="4" y1="8.9" x2="4" y2="15.9" stroke="var(--indigo)" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
+            <line x1="156" y1="4.7" x2="156" y2="11.7" stroke="var(--indigo)" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
+          </svg>
+          <span class="hero-sparkline-caption">Trend across 2 commits</span>
+        </div>
       </div>
-    </div>
+
+      <div class="dist-bar" role="img" aria-label="Score distribution: 1 failing, 1 partial, 0 passing">
+        <div class="dist-seg dist-seg-bad" style="width:50.00%" title="Failing: 1"></div>
+        <div class="dist-seg dist-seg-warn" style="width:50.00%" title="Partial: 1"></div>
+      </div>
+
+      <div class="status-pills">
+        <a href="/github.com/gke-labs/eval-runner?status=failing" class="status-pill ">
+          <span class="status-dot status-dot-bad" aria-hidden="true"></span>
+          <span>Failing</span>
+          <span class="status-pill-hint">&lt;50%</span>
+          <span class="status-pill-count">1</span>
+        </a>
+        <a href="/github.com/gke-labs/eval-runner?status=partial" class="status-pill ">
+          <span class="status-dot status-dot-warn" aria-hidden="true"></span>
+          <span>Partial</span>
+          <span class="status-pill-hint">50–99%</span>
+          <span class="status-pill-count">1</span>
+        </a>
+        <a href="/github.com/gke-labs/eval-runner?status=passing" class="status-pill ">
+          <span class="status-dot status-dot-good" aria-hidden="true"></span>
+          <span>Passing</span>
+          <span class="status-pill-hint">100%</span>
+          <span class="status-pill-count">0</span>
+        </a>
+      </div>
+    </section>
 
     
-    <div class="card" id="suites">
-      <div class="card-header">
-        <h1 class="card-title">Eval Suites</h1>
-        <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">main</span></span>
+    <section class="card" id="evals">
+      <div class="controls-stack">
+        <div class="filter-row" aria-label="EvalSet filters">
+          <span class="filter-row-label">EvalSet</span>
+          <a href="/github.com/gke-labs/eval-runner" class="filter-chip active">
+            <span class="">All</span>
+            <span class="filter-chip-meta">(2)</span>
+          </a>
+          <a href="/github.com/gke-labs/eval-runner?evalSet=kind-triage" class="filter-chip ">
+            <span class="mono">kind-triage</span>
+            <span class="filter-chip-meta">(2 · 70%)</span>
+          </a>
+        </div>
+
+        <div class="controls-toolbar">
+          <div class="filter-row" aria-label="Status filters">
+            <a href="/github.com/gke-labs/eval-runner" class="filter-chip active">
+              <span>All</span>
+              <span class="filter-chip-meta">(2)</span>
+            </a>
+            <a href="/github.com/gke-labs/eval-runner?status=failing" class="filter-chip ">
+              <span>Failing</span>
+              <span class="filter-chip-meta">(1)</span>
+            </a>
+            <a href="/github.com/gke-labs/eval-runner?status=partial" class="filter-chip ">
+              <span>Partial</span>
+              <span class="filter-chip-meta">(1)</span>
+            </a>
+            <a href="/github.com/gke-labs/eval-runner?status=passing" class="filter-chip ">
+              <span>Passing</span>
+              <span class="filter-chip-meta">(0)</span>
+            </a>
+          </div>
+
+          <div class="toolbar-right">
+            <form method="GET" action="/github.com/gke-labs/eval-runner" class="search-form">
+              <input type="search" name="q" value="" placeholder="Filter evals…" class="search-input" aria-label="Filter evals by ID">
+            </form>
+
+            <div class="sort-group" aria-label="Sort order">
+              <a href="/github.com/gke-labs/eval-runner" class="sort-option active">Lowest score</a>
+              <a href="/github.com/gke-labs/eval-runner?sort=score_desc" class="sort-option ">Highest score</a>
+              <a href="/github.com/gke-labs/eval-runner?sort=delta" class="sort-option ">Δ vs prev</a>
+              <a href="/github.com/gke-labs/eval-runner?sort=name" class="sort-option ">Name</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="results-summary">
+          <span>
+            <strong style="color:var(--ink)">2</strong> evals
+          </span>
+        </div>
       </div>
       <div style="overflow-x:auto">
         <table class="ci">
           <thead>
             <tr>
-              <th>Suite / Eval</th>
-              <th>Score (95% CI)</th>
-              <th>Evals</th>
+              <th>Eval</th>
+              <th>Estimated Score</th>
               <th>Δ vs prev</th>
               <th>Trend</th>
+              <th style="text-align:right">Duration</th>
             </tr>
           </thead>
           <tbody>
-            <tr class="suite-row">
+            <tr class="eval-row">
               <td>
-                <a href="/github.com/gke-labs/eval-runner/evals/triage" class="mono" style="font-weight:600">triage</a>
+                <div class="eval-id-cell">
+                  <a href="/github.com/gke-labs/eval-runner/evals/triage" class="mono eval-id-link">triage/escalation_check</a>
+                  <a href="/github.com/gke-labs/eval-runner?evalSet=kind-triage" class="evalset-badge">kind-triage</a>
+                </div>
               </td>
               <td>
-                <span class="mono" style="font-weight:600">0.85</span>
-                <span style="font-size:12px;color:var(--muted);margin-left:4px">[0.70, 0.94]</span>
+                <div class="score-cell">
+                  <div class="score-bar-track" aria-hidden="true">
+                    <div class="score-bar-fill score-bar-bad" style="width:40.0%"></div>
+                  </div>
+                  <span class="score-value score-bad">40.0%</span>
+                  <span class="score-ci">[16.8%, 68.7%]</span>
+                  <span class="score-n">n=10</span>
+                </div>
               </td>
-              <td class="num">1</td>
               <td>
-                <span class="chip good">Δ &#43;0.15 [&#43;0.02, &#43;0.28]</span>
+                <span class="chip neutral">−20.0% [−51.2%, &#43;16.4%]</span>
               </td>
               <td>
                 <svg viewBox="0 0 120 28" width="120" height="28" class="sparkline-svg">
@@ -364,18 +829,27 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
                   <line x1="116" y1="4" x2="116" y2="10.5" stroke="var(--indigo)" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
                 </svg>
               </td>
+              <td class="num mono" style="color:var(--muted);white-space:nowrap">2m 45s</td>
             </tr>
             <tr class="eval-row">
-              <td class="eval-name mono">
-                <a href="/github.com/gke-labs/eval-runner/runs/base-2222222/evals/triage%2Frunbook_lookup/samples">triage/runbook_lookup</a>
+              <td>
+                <div class="eval-id-cell">
+                  <a href="/github.com/gke-labs/eval-runner/evals/triage" class="mono eval-id-link">triage/runbook_lookup</a>
+                  <a href="/github.com/gke-labs/eval-runner?evalSet=kind-triage" class="evalset-badge">kind-triage</a>
+                </div>
               </td>
               <td>
-                <a href="/github.com/gke-labs/eval-runner/runs/base-2222222" class="mono">0.85</a>
-                <span style="font-size:12px;color:var(--muted);margin-left:4px">[0.70, 0.94]</span>
+                <div class="score-cell">
+                  <div class="score-bar-track" aria-hidden="true">
+                    <div class="score-bar-fill score-bar-good" style="width:85.0%"></div>
+                  </div>
+                  <span class="score-value score-good">85.0%</span>
+                  <span class="score-ci">[70.0%, 94.0%]</span>
+                  <span class="score-n">n=20</span>
+                </div>
               </td>
-              <td class="num" style="color:var(--muted)">—</td>
               <td>
-                <span class="chip good">Δ &#43;0.15 [&#43;0.02, &#43;0.28]</span>
+                <span class="chip good">&#43;15.0% [&#43;2.0%, &#43;28.0%]</span>
               </td>
               <td>
                 <svg viewBox="0 0 120 28" width="120" height="28" class="sparkline-svg">
@@ -387,30 +861,16 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
                   <line x1="116" y1="4" x2="116" y2="10.5" stroke="var(--indigo)" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
                 </svg>
               </td>
+              <td class="num mono" style="color:var(--muted);white-space:nowrap">1m 10s</td>
             </tr>
           </tbody>
         </table>
       </div>
-      <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
-        Score at main for an eval is the pooled success rate (Wilson score interval) over the newest completed baseline observations on <code class="mono">main</code>. Suite scores are the mean of their evals' scores with the confidence interval from pooled samples. Overall score is the mean over suites.
-      </div>
-    </div>
 
-    
-    <div class="meta-grid" style="margin-top:24px">
-      <div class="meta-tile">
-        <div class="label">Runs</div>
-        <div class="value num"><a href="/github.com/gke-labs/eval-runner/runs">2</a></div>
+      <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
+        Estimated scores reflect each eval's latest completed baseline observations on <code class="mono">main</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.
       </div>
-      <div class="meta-tile">
-        <div class="label">Comparisons</div>
-        <div class="value num"><a href="/github.com/gke-labs/eval-runner/comparisons">1</a></div>
-      </div>
-      <div class="meta-tile">
-        <div class="label">Pull Requests</div>
-        <div class="value num"><a href="/github.com/gke-labs/eval-runner/pulls">1</a></div>
-      </div>
-    </div>
+    </section>
   </main>
 </body>
 </html>

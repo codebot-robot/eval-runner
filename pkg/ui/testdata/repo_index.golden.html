@@ -71,13 +71,14 @@ a:hover { text-decoration: underline; }
 }
 .nav-links {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 .nav-link {
   font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   text-decoration: none;
   transition: all 0.15s ease;
@@ -90,6 +91,27 @@ a:hover { text-decoration: underline; }
 .nav-link.active {
   color: var(--indigo);
   background: var(--indigo-soft);
+  font-weight: 600;
+}
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.nav-group-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav-group-secondary .nav-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.nav-group-secondary .nav-link.active {
+  color: var(--indigo);
   font-weight: 600;
 }
 

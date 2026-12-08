@@ -71,13 +71,14 @@ a:hover { text-decoration: underline; }
 }
 .nav-links {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 .nav-link {
   font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   text-decoration: none;
   transition: all 0.15s ease;
@@ -90,6 +91,27 @@ a:hover { text-decoration: underline; }
 .nav-link.active {
   color: var(--indigo);
   background: var(--indigo-soft);
+  font-weight: 600;
+}
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.nav-group-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav-group-secondary .nav-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.nav-group-secondary .nav-link.active {
+  color: var(--indigo);
   font-weight: 600;
 }
 
@@ -244,44 +266,377 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
 .reason-panel .reason-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
 .reason-panel .reason-text { white-space: pre-line; line-height: 1.5; }
 
-.overview-headline {
+.hero-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 24px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+.hero-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.hero-meta-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.hero-meta-sep {
+  color: var(--line);
+}
+.branch-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.branch-option {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.branch-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.branch-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.hero-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 18px;
+}
+.hero-score-block {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 12px 24px;
-  margin-bottom: 24px;
-  padding: 16px 20px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  gap: 8px 14px;
 }
-.overview-headline .headline-score {
-  font-size: 28px;
+.hero-score {
+  font-size: 36px;
   font-weight: 700;
-  color: var(--ink);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
-.overview-headline .headline-ci {
-  font-size: 16px;
+.score-good { color: var(--good); }
+.score-warn { color: var(--warn); }
+.score-bad { color: var(--bad); }
+.score-neutral { color: var(--ink); }
+.hero-ci {
+  font-size: 15px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hero-samples {
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  margin-left: 6px;
 }
-.overview-headline .headline-meta {
-  font-size: 14px;
+.hero-sparkline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.hero-sparkline-caption {
+  font-size: 11px;
   color: var(--muted);
-  margin-left: auto;
 }
-.suite-row {
+.dist-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
   background: var(--neutral-soft);
+  margin-bottom: 12px;
+}
+.dist-seg {
+  height: 100%;
+}
+.dist-seg-bad { background: #dc2626; }
+.dist-seg-warn { background: #d97706; }
+.dist-seg-good { background: #16a34a; }
+.dist-seg-errored { background: #6b21a8; }
+.status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+.status-pill:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.status-pill.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
   font-weight: 600;
 }
-.suite-row td {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-.eval-row td.eval-name {
-  padding-left: 32px;
+.status-dot-bad { background: #dc2626; }
+.status-dot-warn { background: #d97706; }
+.status-dot-good { background: #16a34a; }
+.status-dot-errored { background: #6b21a8; }
+.status-pill-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.status-pill-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.controls-stack {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.filter-row-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.filter-chip:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.filter-chip.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  font-weight: 600;
+}
+.filter-chip-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.filter-chip.active .filter-chip-meta {
+  color: var(--indigo);
+  opacity: 0.85;
+}
+.controls-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.search-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-input {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  min-width: 210px;
+}
+.search-input:focus {
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 2px var(--indigo-soft);
+}
+.sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.sort-option {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.sort-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.sort-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.results-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.eval-id-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.eval-id-link {
+  color: var(--ink);
+  font-weight: 500;
+}
+.eval-id-link:hover {
+  color: var(--indigo);
+}
+.evalset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  text-decoration: none;
+}
+.evalset-badge:hover {
+  border-color: var(--indigo);
+  color: var(--indigo);
+  text-decoration: none;
+}
+.eval-error-detail {
+  font-size: 12px;
+  color: var(--bad);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.score-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+}
+.score-bar-track {
+  width: 72px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.score-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.score-bar-good { background: #16a34a; }
+.score-bar-warn { background: #d97706; }
+.score-bar-bad { background: #dc2626; }
+.score-bar-neutral { background: var(--neutral); }
+.score-value {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 48px;
+  text-align: right;
+}
+.score-ci {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.score-n {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .sparkline-svg {
   display: block;
@@ -303,11 +658,14 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       </div>
       <nav class="nav-links">
         <a href="/github.com/gke-labs/eval-runner" class="nav-link active">Overview</a>
-        <a href="/github.com/gke-labs/eval-runner#suites" class="nav-link ">Evals</a>
-        <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link ">Runs</a>
-        <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
-        <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
-        <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        <a href="/github.com/gke-labs/eval-runner#evals" class="nav-link ">Evals</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <span class="nav-group-secondary">
+          <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link ">Runs</a>
+          <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
+          <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
+          <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        </span>
       </nav>
     </div>
   </header>
@@ -316,7 +674,9 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
     <div class="card">
       <div class="card-header">
         <h1 class="card-title">Overview</h1>
-        <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">main</span></span>
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">main</span></span>
+        </div>
       </div>
       <div class="card-body">
         <div class="empty-state">

@@ -71,13 +71,14 @@ a:hover { text-decoration: underline; }
 }
 .nav-links {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 .nav-link {
   font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   text-decoration: none;
   transition: all 0.15s ease;
@@ -90,6 +91,27 @@ a:hover { text-decoration: underline; }
 .nav-link.active {
   color: var(--indigo);
   background: var(--indigo-soft);
+  font-weight: 600;
+}
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.nav-group-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav-group-secondary .nav-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.nav-group-secondary .nav-link.active {
+  color: var(--indigo);
   font-weight: 600;
 }
 
@@ -313,11 +335,14 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
       </div>
       <nav class="nav-links">
         <a href="/github.com/gke-labs/eval-runner" class="nav-link ">Overview</a>
-        <a href="/github.com/gke-labs/eval-runner#suites" class="nav-link ">Evals</a>
-        <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link active">Runs</a>
-        <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
-        <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
-        <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        <a href="/github.com/gke-labs/eval-runner#evals" class="nav-link ">Evals</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <span class="nav-group-secondary">
+          <a href="/github.com/gke-labs/eval-runner/runs" class="nav-link active">Runs</a>
+          <a href="/github.com/gke-labs/eval-runner/pulls" class="nav-link ">Pull requests</a>
+          <a href="/github.com/gke-labs/eval-runner/comparisons" class="nav-link ">Comparisons</a>
+          <a href="/github.com/gke-labs/eval-runner/series" class="nav-link ">Series</a>
+        </span>
       </nav>
     </div>
   </header>
