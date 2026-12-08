@@ -678,8 +678,8 @@ func TestHeadTopUp_ControllerAndSeriesPoolingIntegration(t *testing.T) {
 		t.Fatalf("expected 200 OK from UI repo overview, got %d: %s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "0.81") && !strings.Contains(body, "81%") {
-		t.Errorf("expected overview body to contain pooled score 0.81 or 81%%, body:\n%s", body)
+	if !strings.Contains(body, "81.2%") {
+		t.Errorf("expected overview body to contain pooled score 81.2%%, body:\n%s", body)
 	}
 }
 

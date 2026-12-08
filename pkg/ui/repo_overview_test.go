@@ -52,7 +52,7 @@ func TestSuiteOf(t *testing.T) {
 }
 
 func TestRepoOverview_SuiteGrouping(t *testing.T) {
-	// Unit test: suite grouping (docs/a, docs/b, other/c, solo) → three suites
+	// Multi-suite repository exposes suite filter chips without forcing redundant suite wrapper rows.
 	scheme := newTestScheme(t)
 	now := time.Now()
 	rate := 0.80
@@ -96,42 +96,53 @@ func TestRepoOverview_SuiteGrouping(t *testing.T) {
 
 	body := w.Body.String()
 
-	// Verify exactly three suites render: docs, other, solo
-	for _, suite := range []string{
-		`<a href="/github.com/gke-labs/eval-runner/evals/docs" class="mono" style="font-weight:600">docs</a>`,
-		`<a href="/github.com/gke-labs/eval-runner/evals/other" class="mono" style="font-weight:600">other</a>`,
-		`<a href="/github.com/gke-labs/eval-runner/evals/solo" class="mono" style="font-weight:600">solo</a>`,
+	// Verify suite filter chips render for all three suites when multiple suites exist.
+	for _, suiteQuery := range []string{
+		"/github.com/gke-labs/eval-runner?suite=docs",
+		"/github.com/gke-labs/eval-runner?suite=other",
+		"/github.com/gke-labs/eval-runner?suite=solo",
 	} {
-		if !strings.Contains(body, suite) {
-			t.Errorf("expected body to contain suite %q", suite)
+		if !strings.Contains(body, suiteQuery) {
+			t.Errorf("expected body to contain suite filter link %q", suiteQuery)
 		}
 	}
 
-	// Verify all four evals render
-	for _, eval := range []string{"docs/a", "docs/b", "other/c", "solo"} {
-		if !strings.Contains(body, eval) {
-			t.Errorf("expected body to contain eval %q", eval)
+	// Verify all four evals render as eval rows and link to their eval suite views (not Run pages).
+	for _, evalID := range []string{"docs/a", "docs/b", "other/c", "solo"} {
+		if !strings.Contains(body, evalID) {
+			t.Errorf("expected body to contain eval %q", evalID)
 		}
 	}
-
-	// Verify count of suite rows is 3
-	suiteRowCount := strings.Count(body, `class="suite-row"`)
-	if suiteRowCount != 3 {
-		t.Errorf("expected 3 suite rows, got %d", suiteRowCount)
-	}
-
-	// Verify count of eval rows is 4
 	evalRowCount := strings.Count(body, `class="eval-row"`)
 	if evalRowCount != 4 {
 		t.Errorf("expected 4 eval rows, got %d", evalRowCount)
 	}
+
+	// Filtering by ?suite=docs narrows the table to the two docs evals.
+	reqDocs := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?suite=docs", nil)
+	wDocs := httptest.NewRecorder()
+	server.ServeHTTP(wDocs, reqDocs)
+	if wDocs.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for ?suite=docs, got %d", wDocs.Code)
+	}
+	docsBody := wDocs.Body.String()
+	if strings.Count(docsBody, `class="eval-row"`) != 2 {
+		t.Errorf("expected 2 eval rows for ?suite=docs, got %d", strings.Count(docsBody, `class="eval-row"`))
+	}
+	if !strings.Contains(docsBody, "docs/a") || !strings.Contains(docsBody, "docs/b") {
+		t.Errorf("expected docs/a and docs/b in ?suite=docs body")
+	}
+	if strings.Contains(docsBody, "other/c") {
+		t.Errorf("did not expect other/c in ?suite=docs body")
+	}
 }
 
 func TestRepoOverview_StatisticsFixture(t *testing.T) {
-	// Unit test: overall/suite/eval numbers pinned on a small fixture
-	// docs/a: 10 samples, 8 successes -> 0.80
-	// docs/b: 10 samples, 6 successes -> 0.60
-	// solo: 20 samples, 18 successes -> 0.90
+	// Pinned statistics on a small fixture:
+	// docs/a: 10 samples, 8 successes -> 80.0%
+	// docs/b: 10 samples, 6 successes -> 60.0%
+	// solo: 20 samples, 18 successes -> 90.0%
+	// Overall pooled: 32/40 -> 80.0%
 	scheme := newTestScheme(t)
 	now := time.Now()
 
@@ -198,77 +209,49 @@ func TestRepoOverview_StatisticsFixture(t *testing.T) {
 
 	body := w.Body.String()
 
-	// Pinned calculations:
-	// Eval docs/a: 8/10 -> Point: 0.80
 	estA := stats.PooledWilsonFromTotals(8, 10, 0.95)
-	expectedAStr := fmt.Sprintf("%.2f", estA.Point)
-	expectedACIStr := fmt.Sprintf("[%.2f, %.2f]", estA.CI.Lower, estA.CI.Upper)
-
-	// Eval docs/b: 6/10 -> Point: 0.60
 	estB := stats.PooledWilsonFromTotals(6, 10, 0.95)
-	expectedBStr := fmt.Sprintf("%.2f", estB.Point)
-	expectedBCIStr := fmt.Sprintf("[%.2f, %.2f]", estB.CI.Lower, estB.CI.Upper)
-
-	// Suite docs: mean(0.80, 0.60) = 0.70; pooled Wilson 14/20
-	estSuiteDocs := stats.PooledWilsonFromTotals(14, 20, 0.95)
-	expectedSuiteDocsStr := "0.70"
-	expectedSuiteDocsCIStr := fmt.Sprintf("[%.2f, %.2f]", estSuiteDocs.CI.Lower, estSuiteDocs.CI.Upper)
-
-	// Eval solo: 18/20 -> Point: 0.90
 	estSolo := stats.PooledWilsonFromTotals(18, 20, 0.95)
-	expectedSoloStr := fmt.Sprintf("%.2f", estSolo.Point)
-	expectedSoloCIStr := fmt.Sprintf("[%.2f, %.2f]", estSolo.CI.Lower, estSolo.CI.Upper)
-
-	// Suite solo: mean(0.90) = 0.90; pooled Wilson 18/20
-	expectedSuiteSoloStr := "0.90"
-	expectedSuiteSoloCIStr := expectedSoloCIStr
-
-	// Overall score: mean(0.70, 0.90) = 0.80; pooled Wilson 32/40
 	estOverall := stats.PooledWilsonFromTotals(32, 40, 0.95)
-	expectedOverallStr := "0.80"
-	expectedOverallCIStr := fmt.Sprintf("[%.2f, %.2f]", estOverall.CI.Lower, estOverall.CI.Upper)
 
-	// Assert headline overall numbers
-	headlineScoreSub := fmt.Sprintf(`<span class="headline-score">%s</span>`, expectedOverallStr)
-	headlineCISub := fmt.Sprintf(`<span class="headline-ci">%s</span>`, expectedOverallCIStr)
-	if !strings.Contains(body, headlineScoreSub) {
-		t.Errorf("expected headline overall score %q in body", headlineScoreSub)
+	// Overall hero score & 95% CI
+	if !strings.Contains(body, formatScorePercent(estOverall.Point)) {
+		t.Errorf("expected overall score %s in body", formatScorePercent(estOverall.Point))
 	}
-	if !strings.Contains(body, headlineCISub) {
-		t.Errorf("expected headline overall CI %q in body", headlineCISub)
+	if !strings.Contains(body, formatPercentCI(estOverall.CI)) {
+		t.Errorf("expected overall CI %s in body", formatPercentCI(estOverall.CI))
 	}
 
-	// Assert suite docs numbers
-	suiteDocsScoreSub := fmt.Sprintf(`<span class="mono" style="font-weight:600">%s</span>`, expectedSuiteDocsStr)
-	suiteDocsCISub := fmt.Sprintf(`<span style="font-size:12px;color:var(--muted);margin-left:4px">%s</span>`, expectedSuiteDocsCIStr)
-	if !strings.Contains(body, suiteDocsScoreSub) {
-		t.Errorf("expected suite docs score %q in body", suiteDocsScoreSub)
-	}
-	if !strings.Contains(body, suiteDocsCISub) {
-		t.Errorf("expected suite docs CI %q in body", suiteDocsCISub)
-	}
-
-	// Assert suite solo numbers
-	suiteSoloScoreSub := fmt.Sprintf(`<span class="mono" style="font-weight:600">%s</span>`, expectedSuiteSoloStr)
-	suiteSoloCISub := fmt.Sprintf(`<span style="font-size:12px;color:var(--muted);margin-left:4px">%s</span>`, expectedSuiteSoloCIStr)
-	if !strings.Contains(body, suiteSoloScoreSub) {
-		t.Errorf("expected suite solo score %q in body", suiteSoloScoreSub)
-	}
-	if !strings.Contains(body, suiteSoloCISub) {
-		t.Errorf("expected suite solo CI %q in body", suiteSoloCISub)
+	// Per-eval scores & 95% CIs
+	for _, check := range []struct {
+		name string
+		est  stats.Estimate
+	}{
+		{"docs/b", estB},
+		{"docs/a", estA},
+		{"solo", estSolo},
+	} {
+		scoreText := formatScorePercent(check.est.Point)
+		ciText := formatPercentCI(check.est.CI)
+		if !strings.Contains(body, scoreText) || !strings.Contains(body, ciText) {
+			t.Errorf("expected eval %s score %s and CI %s in body", check.name, scoreText, ciText)
+		}
 	}
 
-	// Assert eval docs/a and docs/b numbers
-	if !strings.Contains(body, expectedAStr) || !strings.Contains(body, expectedACIStr) {
-		t.Errorf("expected eval docs/a score %s and CI %s in body", expectedAStr, expectedACIStr)
+	// Default ordering must be lowest score first: docs/b (60%) < docs/a (80%) < solo (90%)
+	tbodyStart := strings.Index(body, "<tbody>")
+	if tbodyStart == -1 {
+		t.Fatalf("expected <tbody> in overview body")
 	}
-	if !strings.Contains(body, expectedBStr) || !strings.Contains(body, expectedBCIStr) {
-		t.Errorf("expected eval docs/b score %s and CI %s in body", expectedBStr, expectedBCIStr)
+	tableBody := body[tbodyStart:]
+	idxB := strings.Index(tableBody, ">docs/b<")
+	idxA := strings.Index(tableBody, ">docs/a<")
+	idxSolo := strings.Index(tableBody, ">solo<")
+	if idxB == -1 || idxA == -1 || idxSolo == -1 {
+		t.Fatalf("expected all eval IDs in table body, indices: b=%d a=%d solo=%d", idxB, idxA, idxSolo)
 	}
-
-	// Assert solo eval numbers
-	if !strings.Contains(body, expectedSoloStr) || !strings.Contains(body, expectedSoloCIStr) {
-		t.Errorf("expected solo score %s and CI %s in body", expectedSoloStr, expectedSoloCIStr)
+	if !(idxB < idxA && idxA < idxSolo) {
+		t.Errorf("expected lowest-first order docs/b < docs/a < solo, got indices b=%d a=%d solo=%d", idxB, idxA, idxSolo)
 	}
 }
 
@@ -446,15 +429,15 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 
 	body := w.Body.String()
 
-	// Target eval must be present with score from completed run (0.85), not running run (0.10)
+	// Target eval must be present with score from completed run (85.0%), not running run (10.0%)
 	if !strings.Contains(body, "docs/valid_eval") {
 		t.Errorf("expected docs/valid_eval in body")
 	}
-	if strings.Contains(body, ">0.10<") {
+	if strings.Contains(body, "10.0%") {
 		t.Errorf("running run partial score should not be used")
 	}
-	if !strings.Contains(body, ">0.85<") {
-		t.Errorf("expected score 0.85 for docs/valid_eval")
+	if !strings.Contains(body, "85.0%") {
+		t.Errorf("expected score 85.0%% for docs/valid_eval")
 	}
 
 	// Headline commit must be valid01, not running99
@@ -465,7 +448,12 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		t.Errorf("expected valid01 in headline")
 	}
 
-	// Distractor tasks must be excluded
+	// Running baseline run on main should be reflected as an in-progress indicator
+	if !strings.Contains(body, "1 run in progress") {
+		t.Errorf("expected in-progress run indicator for active baseline run on main")
+	}
+
+	// Distractor evals must be excluded
 	if strings.Contains(body, "distractor/other_repo_eval") {
 		t.Errorf("distractor from other repository should not be rendered")
 	}
@@ -473,16 +461,15 @@ func TestRepoOverview_DistractorsExcluded(t *testing.T) {
 		t.Errorf("distractor from other branch should not be rendered")
 	}
 	if strings.Contains(body, "distractor/candidate_eval") {
-		t.Errorf("distractor candidate run should not be rendered in suites table")
+		t.Errorf("distractor candidate run should not be rendered in evals table")
 	}
 	if strings.Contains(body, "docs/in_flight") {
-		t.Errorf("in-flight task should not be rendered")
+		t.Errorf("in-flight eval should not be rendered")
 	}
 
-	// Total Runs tile should count runs for gke-labs/eval-runner (validRun, otherBranchRun, candidateRun, runningRun = 4 runs)
-	// and exclude otherRepoRun
-	if !strings.Contains(body, `<div class="value num"><a href="/github.com/gke-labs/eval-runner/runs">4</a></div>`) {
-		t.Errorf("expected total runs count 4 for this repo in tiles")
+	// Bottom operational stat tiles should no longer be rendered on the overview body
+	if strings.Contains(body, `class="meta-grid"`) {
+		t.Errorf("did not expect bottom operational stat tiles on redesigned overview")
 	}
 }
 
@@ -563,28 +550,27 @@ func TestRepoOverview_DeltaSignAndInterval(t *testing.T) {
 
 	body := w.Body.String()
 
-	// Check eval a: delta = 0.80 - 0.50 = +0.30, chip good
+	// Check eval a: delta = 0.80 - 0.50 = +30.0%, chip good
 	estA2 := stats.PooledWilsonFromTotals(16, 20, 0.95)
 	estA1 := stats.PooledWilsonFromTotals(10, 20, 0.95)
 	deltaA := stats.DifferenceUnpaired(estA2, estA1, 0.95)
-	formattedDeltaA := FormatDeltaCI(deltaA.Delta, deltaA.CI.Lower, deltaA.CI.Upper)
+	formattedDeltaA := formatDeltaPercentCI(deltaA.Delta, deltaA.CI.Lower, deltaA.CI.Upper)
 	if deltaA.Delta <= 0 {
 		t.Errorf("expected positive delta for eval a, got %v", deltaA.Delta)
 	}
 	if !strings.Contains(body, "chip good") {
 		t.Errorf("expected chip good for eval a in body")
 	}
-	// In HTML, '+' can be &#43;
 	htmlDeltaA := strings.ReplaceAll(formattedDeltaA, "+", "&#43;")
 	if !strings.Contains(body, htmlDeltaA) && !strings.Contains(body, formattedDeltaA) {
 		t.Errorf("expected delta %q or %q in body", formattedDeltaA, htmlDeltaA)
 	}
 
-	// Check eval b: delta = 0.40 - 0.80 = -0.40, chip bad
+	// Check eval b: delta = 0.40 - 0.80 = -40.0%, chip bad
 	estB2 := stats.PooledWilsonFromTotals(8, 20, 0.95)
 	estB1 := stats.PooledWilsonFromTotals(16, 20, 0.95)
 	deltaB := stats.DifferenceUnpaired(estB2, estB1, 0.95)
-	formattedDeltaB := FormatDeltaCI(deltaB.Delta, deltaB.CI.Lower, deltaB.CI.Upper)
+	formattedDeltaB := formatDeltaPercentCI(deltaB.Delta, deltaB.CI.Lower, deltaB.CI.Upper)
 	if deltaB.Delta >= 0 {
 		t.Errorf("expected negative delta for eval b, got %v", deltaB.Delta)
 	}
@@ -830,14 +816,19 @@ func TestRepoOverview_NamespaceLinks(t *testing.T) {
 	body := w.Body.String()
 	for _, expected := range []string{
 		"namespace: custom-ns",
-		"/github.com/gke-labs/eval-runner/runs/base-custom-ns?namespace=custom-ns",
-		"/github.com/gke-labs/eval-runner/runs/base-custom-ns/evals/custom%2Ftask/samples?namespace=custom-ns",
+		"/github.com/gke-labs/eval-runner/evals/custom?namespace=custom-ns",
+		"/github.com/gke-labs/eval-runner/runs?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/pulls?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/comparisons?namespace=custom-ns",
+		"/github.com/gke-labs/eval-runner/series?namespace=custom-ns",
+		`name="namespace" value="custom-ns"`,
 	} {
 		if !strings.Contains(body, expected) {
 			t.Errorf("expected body to contain %q, body:\n%s", expected, body)
 		}
+	}
+	if strings.Contains(body, "/runs/base-custom-ns") {
+		t.Errorf("did not expect direct Run link on eval overview row, body:\n%s", body)
 	}
 }
 
@@ -931,7 +922,7 @@ func TestRepoOverview_HeadTopUpObservationCount2(t *testing.T) {
 		t.Errorf("expected pooled success rate %.2f, got %.2f", expectedRate, *sparklines[0].SuccessRate)
 	}
 
-	// Also verify HTTP response renders successfully
+	// Also verify HTTP response renders pooled percentage (13/16 = 81.2%)
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run1, run2).Build()
 	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
 
@@ -943,8 +934,516 @@ func TestRepoOverview_HeadTopUpObservationCount2(t *testing.T) {
 		t.Fatalf("expected 200 OK, got %d: %s", w.Code, w.Body.String())
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "0.81") && !strings.Contains(body, "81%") {
-		t.Errorf("expected body to contain pooled score 0.81 or 81%%, body:\n%s", body)
+	if !strings.Contains(body, "81.2%") {
+		t.Errorf("expected body to contain pooled score 81.2%%, body:\n%s", body)
+	}
+}
+
+func TestRepoOverview_MeanScoreAndStatusBuckets(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	meanPartial := 0.75
+	meanFailing := 0.25
+	meanPassing := 1.0
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-meanscore",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: "aaaa111111111111111111111111111111111111",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				// Continuous MeanScore 0.75 with 0/1 strict passes must render as 75.0% (Partial), not 0.0% (Failing)
+				{
+					ID:        "kube-agents/partial-credit",
+					Phase:     v1alpha1.EvalPhaseCompleted,
+					Samples:   1,
+					Successes: 0,
+					MeanScore: &meanPartial,
+				},
+				// Continuous MeanScore 0.25 with 0/1 passes -> 25.0% (Failing)
+				{
+					ID:        "kube-agents/low-credit",
+					Phase:     v1alpha1.EvalPhaseCompleted,
+					Samples:   1,
+					Successes: 0,
+					MeanScore: &meanFailing,
+				},
+				// Continuous MeanScore 1.0 -> 100.0% (Passing)
+				{
+					ID:        "kube-agents/full-credit",
+					Phase:     v1alpha1.EvalPhaseCompleted,
+					Samples:   1,
+					Successes: 1,
+					MeanScore: &meanPassing,
+				},
+				// Nil MeanScore falls back to Successes/Samples = 1/1 = 100.0% (Passing)
+				{
+					ID:        "kube-agents/binary-pass",
+					Phase:     v1alpha1.EvalPhaseCompleted,
+					Samples:   1,
+					Successes: 1,
+				},
+			},
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
+
+	// Overall pooled score: (0.75 + 0.25 + 1.0 + 1.0) / 4 = 3.0 / 4 = 75.0%
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+
+	if !strings.Contains(body, "75.0%") {
+		t.Errorf("expected MeanScore 75.0%% in overview body")
+	}
+	if !strings.Contains(body, "25.0%") {
+		t.Errorf("expected MeanScore 25.0%% in overview body")
+	}
+	if !strings.Contains(body, "100.0%") {
+		t.Errorf("expected 100.0%% in overview body")
+	}
+
+	// Default order: low-credit (25%) < partial-credit (75%) < binary-pass (100%) < full-credit (100%)
+	indexLow := strings.Index(body, ">kube-agents/low-credit<")
+	indexPartial := strings.Index(body, ">kube-agents/partial-credit<")
+	indexBinary := strings.Index(body, ">kube-agents/binary-pass<")
+	indexFull := strings.Index(body, ">kube-agents/full-credit<")
+	if !(indexLow < indexPartial && indexPartial < indexBinary && indexBinary < indexFull) {
+		t.Errorf("expected lowest-first order low < partial < binary < full, got %d, %d, %d, %d",
+			indexLow, indexPartial, indexBinary, indexFull)
+	}
+
+	// Single-prefix repo (all kube-agents/*) must NOT render a redundant Suite filter row
+	if strings.Contains(body, "?suite=") {
+		t.Errorf("did not expect suite filter chips when all evals share one suite prefix")
+	}
+
+	// Verify status bucket filtering routes partial-credit to ?status=partial (not failing)
+	cases := []struct {
+		status  string
+		want    []string
+		notWant []string
+	}{
+		{
+			status:  "failing",
+			want:    []string{"kube-agents/low-credit"},
+			notWant: []string{"kube-agents/partial-credit", "kube-agents/full-credit", "kube-agents/binary-pass"},
+		},
+		{
+			status:  "partial",
+			want:    []string{"kube-agents/partial-credit"},
+			notWant: []string{"kube-agents/low-credit", "kube-agents/full-credit", "kube-agents/binary-pass"},
+		},
+		{
+			status:  "passing",
+			want:    []string{"kube-agents/full-credit", "kube-agents/binary-pass"},
+			notWant: []string{"kube-agents/low-credit", "kube-agents/partial-credit"},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run("status="+testCase.status, func(t *testing.T) {
+			filterReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?status="+testCase.status, nil)
+			filterRecorder := httptest.NewRecorder()
+			server.ServeHTTP(filterRecorder, filterReq)
+			if filterRecorder.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK, got %d", filterRecorder.Code)
+			}
+			filterBody := filterRecorder.Body.String()
+			for _, evalID := range testCase.want {
+				if !strings.Contains(filterBody, ">"+evalID+"<") {
+					t.Errorf("expected %q in ?status=%s body", evalID, testCase.status)
+				}
+			}
+			for _, evalID := range testCase.notWant {
+				if strings.Contains(filterBody, ">"+evalID+"<") {
+					t.Errorf("did not expect %q in ?status=%s body", evalID, testCase.status)
+				}
+			}
+		})
+	}
+}
+
+func TestRepoOverview_ErroredEvals(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-errored",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: "bbbb222222222222222222222222222222222222",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:        "kube-agents/healthy-eval",
+					EvalSet:   "kind-kube-agents",
+					Phase:     v1alpha1.EvalPhaseCompleted,
+					Samples:   10,
+					Successes: 8,
+				},
+				{
+					ID:      "kube-agents/crashed-eval",
+					EvalSet: "kind-kube-agents",
+					Phase:   v1alpha1.EvalPhaseFailed,
+					Samples: 0,
+					Message: "sandbox timed out",
+				},
+				{
+					ID:           "kube-agents/all-samples-errored",
+					EvalSet:      "gcp-fleet-noop",
+					Phase:        v1alpha1.EvalPhaseCompleted,
+					Samples:      2,
+					Successes:    0,
+					ErrorSamples: 2,
+					ErrorSummary: "model backend returned 503",
+				},
+			},
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
+
+	// Unfiltered overview shows errored evals at the top under default score_asc and overall score reflects scored eval (80.0%)
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+
+	if !strings.Contains(body, "80.0%") {
+		t.Errorf("expected overall score 80.0%% unaffected by unscored errored evals")
+	}
+	if !strings.Contains(body, "?status=errored") {
+		t.Errorf("expected Errored status filter pill when errored evals are present")
+	}
+	if !strings.Contains(body, "sandbox timed out") || !strings.Contains(body, "model backend returned 503") {
+		t.Errorf("expected error details rendered for errored evals")
+	}
+
+	// Filtering to ?status=errored returns only the two errored evals
+	errReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?status=errored", nil)
+	errRecorder := httptest.NewRecorder()
+	server.ServeHTTP(errRecorder, errReq)
+	if errRecorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for ?status=errored, got %d", errRecorder.Code)
+	}
+	errBody := errRecorder.Body.String()
+	if strings.Count(errBody, `class="eval-row"`) != 2 {
+		t.Errorf("expected 2 errored eval rows, got %d", strings.Count(errBody, `class="eval-row"`))
+	}
+	if strings.Contains(errBody, ">kube-agents/healthy-eval<") {
+		t.Errorf("did not expect healthy-eval when filtering to ?status=errored")
+	}
+}
+
+func TestRepoOverview_SortOrders(t *testing.T) {
+	scheme := newTestScheme(t)
+	t1 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+
+	run1 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-sort-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(t1),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": t1.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "kube-agents/alpha", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9}, // 90% -> 50% (-40% regression)
+				{ID: "kube-agents/beta", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 2},  // 20% -> 20% (0% delta)
+				{ID: "kube-agents/gamma", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 5}, // 50% -> 100% (+50% improvement)
+			},
+		},
+	}
+
+	run2 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-sort-2",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(t2),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": t2.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "kube-agents/alpha", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 5},  // 50%
+				{ID: "kube-agents/beta", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 2},   // 20%
+				{ID: "kube-agents/gamma", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10}, // 100%
+			},
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run1, run2).Build()
+	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
+
+	cases := []struct {
+		name      string
+		query     string
+		wantOrder []string
+	}{
+		{
+			name:      "default_score_asc",
+			query:     "",
+			wantOrder: []string{"kube-agents/beta", "kube-agents/alpha", "kube-agents/gamma"},
+		},
+		{
+			name:      "score_desc",
+			query:     "?sort=score_desc",
+			wantOrder: []string{"kube-agents/gamma", "kube-agents/alpha", "kube-agents/beta"},
+		},
+		{
+			name:      "name",
+			query:     "?sort=name",
+			wantOrder: []string{"kube-agents/alpha", "kube-agents/beta", "kube-agents/gamma"},
+		},
+		{
+			name:      "delta_regressions_first",
+			query:     "?sort=delta",
+			wantOrder: []string{"kube-agents/alpha", "kube-agents/beta", "kube-agents/gamma"},
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner"+testCase.query, nil)
+			recorder := httptest.NewRecorder()
+			server.ServeHTTP(recorder, req)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK, got %d", recorder.Code)
+			}
+			body := recorder.Body.String()
+
+			previousIndex := -1
+			for _, evalID := range testCase.wantOrder {
+				idx := strings.Index(body, ">"+evalID+"<")
+				if idx == -1 {
+					t.Fatalf("expected eval %q in response", evalID)
+				}
+				if idx <= previousIndex {
+					t.Errorf("sort %s: expected %q after previous eval, order violated (idx=%d <= prev=%d)", testCase.name, evalID, idx, previousIndex)
+				}
+				previousIndex = idx
+			}
+		})
+	}
+}
+
+func TestRepoOverview_EvalSetSearchAndQueryPreservation(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	mainRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-run",
+			Namespace:         "team-ns",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "main111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "kube-agents/main-only", EvalSet: "kind-kube-agents", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9},
+			},
+		},
+	}
+
+	releaseRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-release-run",
+			Namespace:         "team-ns",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "release-1"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "rel2222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "kube-agents/fleet-upgrade", EvalSet: "gcp-fleet-noop", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 3},
+				{ID: "kube-agents/fleet-scale", EvalSet: "gcp-fleet-noop", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 7},
+				{ID: "kube-agents/tofu-plan", EvalSet: "gcp-fleet-tofu", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10},
+			},
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(mainRun, releaseRun).Build()
+	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
+
+	// Query with branch, namespace, evalSet, and search q
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?branch=release-1&namespace=team-ns&evalSet=gcp-fleet-noop&q=UPGRADE&sort=name", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+
+	// Only kube-agents/fleet-upgrade should match evalSet=gcp-fleet-noop + case-insensitive q=UPGRADE
+	if !strings.Contains(body, ">kube-agents/fleet-upgrade<") {
+		t.Errorf("expected matching eval kube-agents/fleet-upgrade in body")
+	}
+	for _, excluded := range []string{"kube-agents/fleet-scale", "kube-agents/tofu-plan", "kube-agents/main-only"} {
+		if strings.Contains(body, ">"+excluded+"<") {
+			t.Errorf("did not expect %q in filtered table", excluded)
+		}
+	}
+
+	// EvalSet chips should render with counts & scores for release-1
+	if !strings.Contains(body, "gcp-fleet-noop") || !strings.Contains(body, "gcp-fleet-tofu") {
+		t.Errorf("expected evalSet filter chips in body")
+	}
+
+	// Branch switcher must render both branches and preserve namespace
+	if !strings.Contains(body, "branch=main") || !strings.Contains(body, "branch=release-1") {
+		t.Errorf("expected branch switcher links for main and release-1")
+	}
+
+	// Hidden inputs in the search form must preserve branch, namespace, evalSet, and sort
+	for _, expectedInput := range []string{
+		`name="namespace" value="team-ns"`,
+		`name="branch" value="release-1"`,
+		`name="evalSet" value="gcp-fleet-noop"`,
+		`name="sort" value="name"`,
+	} {
+		if !strings.Contains(body, expectedInput) {
+			t.Errorf("expected search form hidden input %q to preserve query state", expectedInput)
+		}
+	}
+
+	// Filter/sort links must preserve branch and namespace
+	if !strings.Contains(body, "branch=release-1") || !strings.Contains(body, "namespace=team-ns") {
+		t.Errorf("expected links to preserve branch=release-1 and namespace=team-ns")
+	}
+
+	// Non-matching search renders zero eval rows with Reset filters link preserving branch & namespace
+	emptyReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?branch=release-1&namespace=team-ns&q=does-not-exist", nil)
+	emptyRecorder := httptest.NewRecorder()
+	server.ServeHTTP(emptyRecorder, emptyReq)
+	if emptyRecorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for non-matching filter, got %d", emptyRecorder.Code)
+	}
+	emptyBody := emptyRecorder.Body.String()
+	if rowCount := strings.Count(emptyBody, `class="eval-row"`); rowCount != 0 {
+		t.Errorf("expected 0 eval rows for non-matching search, got %d", rowCount)
+	}
+	if !strings.Contains(emptyBody, "/github.com/gke-labs/eval-runner?branch=release-1&amp;namespace=team-ns") {
+		t.Errorf("expected Reset filters link to preserve branch and namespace, got:\n%s", emptyBody)
+	}
+}
+
+func TestRepoOverview_DurationDisplay(t *testing.T) {
+	scheme := newTestScheme(t)
+	start := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	finishA := start.Add(2*time.Minute + 45*time.Second)
+	finishB := start.Add(45 * time.Second)
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-duration",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(start),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": start.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-2.5-pro",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "dur1111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:         "kube-agents/slow-eval",
+					Phase:      v1alpha1.EvalPhaseCompleted,
+					Samples:    1,
+					Successes:  0,
+					StartedAt:  &metav1.Time{Time: start},
+					FinishedAt: &metav1.Time{Time: finishA},
+				},
+				{
+					ID:         "kube-agents/fast-eval",
+					Phase:      v1alpha1.EvalPhaseCompleted,
+					Samples:    1,
+					Successes:  1,
+					StartedAt:  &metav1.Time{Time: start},
+					FinishedAt: &metav1.Time{Time: finishB},
+				},
+			},
+		},
+	}
+
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner"})
+
+	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+
+	if !strings.Contains(body, "2m 45s") {
+		t.Errorf("expected formatted duration 2m 45s in overview body")
+	}
+	if !strings.Contains(body, "45s") {
+		t.Errorf("expected formatted duration 45s in overview body")
 	}
 }
 
@@ -1140,14 +1639,14 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 		for _, expected := range []string{
 			"rebased-evals",
 			"agent/rebased-eval",
-			`<span class="headline-score">0.70</span>`,
+			"70.0%",
 			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
 		} {
 			if !strings.Contains(body, expected) {
 				t.Errorf("expected body to contain %q", expected)
 			}
 		}
-		if strings.Contains(body, `class="filter-label">Branch:</span>`) {
+		if strings.Contains(body, `class="branch-switcher"`) {
 			t.Errorf("did not expect multi-branch selector for single-branch repo")
 		}
 	})
@@ -1166,7 +1665,7 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 		defaultBody := defaultRecorder.Body.String()
 		for _, expected := range []string{
 			"agent/main-eval",
-			`<span class="headline-score">0.90</span>`,
+			"90.0%",
 			`/github.com/justinsb/kube-agents?branch=main`,
 			`/github.com/justinsb/kube-agents?branch=rebased-evals`,
 			`href="/github.com/justinsb/kube-agents/evals/agent"`,
@@ -1189,7 +1688,7 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 		overrideBody := overrideRecorder.Body.String()
 		for _, expected := range []string{
 			"agent/rebased-eval",
-			`<span class="headline-score">0.70</span>`,
+			"70.0%",
 			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
 		} {
 			if !strings.Contains(overrideBody, expected) {

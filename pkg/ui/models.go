@@ -104,31 +104,82 @@ func SuiteOf(evalID string) string {
 	return evalID
 }
 
-// RepoOverviewEvalRow represents a single eval in the RepoOverview table.
-type RepoOverviewEvalRow struct {
-	ID          string
-	SamplesLink string
-	RunLink     string
-	ScoreStr    string // e.g. "0.84" or "—"
-	CILabel     string // e.g. "[0.70, 0.94]" or "—"
-	DeltaStr    string // e.g. "Δ +0.10 [+0.02, +0.18]" or "—"
-	DeltaClass  string // "good", "bad", "neutral", or ""
-	HasDelta    bool
-	Sparkline   SparklineSVG
+// EvalStatusBucket classifies an eval into a status bucket on the repository overview.
+type EvalStatusBucket string
+
+const (
+	EvalStatusBucketAll     EvalStatusBucket = "all"
+	EvalStatusBucketFailing EvalStatusBucket = "failing"
+	EvalStatusBucketPartial EvalStatusBucket = "partial"
+	EvalStatusBucketPassing EvalStatusBucket = "passing"
+	EvalStatusBucketErrored EvalStatusBucket = "errored"
+)
+
+// EvalSortOrder defines the supported sort orders on the repository overview.
+type EvalSortOrder string
+
+const (
+	EvalSortScoreAsc  EvalSortOrder = "score_asc"
+	EvalSortScoreDesc EvalSortOrder = "score_desc"
+	EvalSortName      EvalSortOrder = "name"
+	EvalSortDelta     EvalSortOrder = "delta"
+)
+
+// RepoOverviewStatusFilter represents a status breakdown pill or filter chip.
+type RepoOverviewStatusFilter struct {
+	Bucket    EvalStatusBucket
+	Label     string
+	Threshold string
+	Count     int
+	Link      string
+	Active    bool
+	Class     string // "bad", "warn", "good", "errored", or "neutral"
 }
 
-// RepoOverviewSuiteRow represents an eval suite in the RepoOverview table.
-type RepoOverviewSuiteRow struct {
-	Name       string // e.g. "docs"
-	SuiteLink  string // link if route exists, else empty
-	ScoreStr   string // mean of its evals' scores, e.g. "0.70"
-	CILabel    string // interval from pooled samples, e.g. "[0.58, 0.82]"
-	EvalsCount int    // number of evals, e.g. 2
-	DeltaStr   string // delta vs previous commit with interval
-	DeltaClass string // "good", "bad", "neutral", or ""
-	HasDelta   bool
-	Sparkline  SparklineSVG
-	Evals      []RepoOverviewEvalRow
+// RepoOverviewFilterChip represents an evalSet or suite filter chip on the repository overview.
+type RepoOverviewFilterChip struct {
+	Name         string
+	Label        string
+	Count        int
+	ScorePercent string // e.g. "74%"
+	ScoreClass   string // "good", "warn", "bad", or "neutral"
+	HasScore     bool
+	Link         string
+	Active       bool
+}
+
+// RepoOverviewSortOption represents a selectable sort toggle on the repository overview.
+type RepoOverviewSortOption struct {
+	Order  EvalSortOrder
+	Label  string
+	Link   string
+	Active bool
+}
+
+// RepoOverviewEvalRow represents a single eval row in the redesigned repository overview table.
+type RepoOverviewEvalRow struct {
+	ID                string
+	Suite             string
+	SuiteLink         string
+	EvalSet           string
+	EvalSetFilterLink string
+	StatusBucket      EvalStatusBucket
+	HasScore          bool
+	IsErrored         bool
+	ErrorMessage      string
+	Point             float64
+	ScorePercent      string  // e.g. "75.0%" or "—"
+	CIPercent         string  // e.g. "[11.8%, 98.5%]" or ""
+	ScoreClass        string  // "good", "warn", "bad", or "neutral"
+	ScoreWidthPercent float64 // 0..100 for the horizontal progress bar
+	Samples           int
+	HasDelta          bool
+	DeltaValue        float64
+	DeltaStr          string // e.g. "+30.0% [+1.2%, +54.1%]" or "—"
+	DeltaClass        string // "good", "bad", "neutral", or ""
+	Sparkline         SparklineSVG
+	DurationStr       string // e.g. "2m 45s" or "—"
+	HasDuration       bool
 }
 
 // RepoBranchOption represents a selectable branch in the repository overview header.
@@ -140,36 +191,172 @@ type RepoBranchOption struct {
 
 // RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}).
 type RepoOverviewView struct {
-	ActiveTab           NavTab
-	Repo                RepoRef
-	Namespace           string
-	LinkNamespace       string
-	Branch              string
-	BranchLinks         []RepoBranchOption
+	ActiveTab      NavTab
+	Repo           RepoRef
+	Namespace      string
+	LinkNamespace  string
+	Branch         string
+	ExplicitBranch string
+	Branches       []RepoBranchOption
+	Cohort         string
+	IsEmpty        bool
+
+	// Hero card
+	HasOverallScore     bool
+	OverallScorePercent string
+	OverallCIPercent    string
+	OverallScoreClass   string
+	OverallSamples      int
+	OverallSparkline    SparklineSVG
+	CommitsCount        int
+	TrackedEvalsCount   int
+	OverallCommitSHA    string
+	OverallCommitShort  string
+	OverallTimeStr      string
+	OverallTimeUTC      string
 	InProgressRunsCount int
 	InProgressRunsLink  string
-	Cohort              string
-	IsEmpty             bool
 
-	// Headline
-	OverallScore       string
-	OverallCILabel     string
-	OverallCommitSHA   string
-	OverallCommitShort string
-	OverallCommitLink  string
-	OverallTimeStr     string
-	OverallTimeUTC     string
+	// Distribution bar & status breakdown
+	FailingCount      int
+	PartialCount      int
+	PassingCount      int
+	ErroredCount      int
+	FailingBarPercent float64
+	PartialBarPercent float64
+	PassingBarPercent float64
+	ErroredBarPercent float64
+	StatusPills       []RepoOverviewStatusFilter
 
-	// Suites and Evals
-	Suites []RepoOverviewSuiteRow
+	// Controls
+	EvalSetFilters   []RepoOverviewFilterChip
+	ActiveEvalSet    string
+	SuiteFilters     []RepoOverviewFilterChip
+	ActiveSuite      string
+	StatusFilters    []RepoOverviewStatusFilter
+	ActiveStatus     EvalStatusBucket
+	SearchQuery      string
+	SearchAction     string
+	ClearSearchLink  string
+	SortOptions      []RepoOverviewSortOption
+	ActiveSort       EvalSortOrder
+	HasActiveFilters bool
+	ResetFiltersLink string
+	ShowingCount     int
 
-	// Tiles below the suite table
-	TotalRunsCount        int
-	RunsLink              string
-	TotalComparisonsCount int
-	ComparisonsLink       string
-	TotalPullsCount       int
-	PullsLink             string
+	// Eval rows
+	Evals []RepoOverviewEvalRow
+}
+
+// parseEvalStatusBucket normalizes a status query parameter into a valid EvalStatusBucket.
+func parseEvalStatusBucket(raw string) EvalStatusBucket {
+	switch EvalStatusBucket(strings.ToLower(strings.TrimSpace(raw))) {
+	case EvalStatusBucketFailing:
+		return EvalStatusBucketFailing
+	case EvalStatusBucketPartial:
+		return EvalStatusBucketPartial
+	case EvalStatusBucketPassing:
+		return EvalStatusBucketPassing
+	case EvalStatusBucketErrored:
+		return EvalStatusBucketErrored
+	default:
+		return EvalStatusBucketAll
+	}
+}
+
+// parseEvalSortOrder normalizes a sort query parameter into a valid EvalSortOrder, defaulting to score_asc.
+func parseEvalSortOrder(raw string) EvalSortOrder {
+	switch EvalSortOrder(strings.ToLower(strings.TrimSpace(raw))) {
+	case EvalSortScoreDesc:
+		return EvalSortScoreDesc
+	case EvalSortName:
+		return EvalSortName
+	case EvalSortDelta:
+		return EvalSortDelta
+	default:
+		return EvalSortScoreAsc
+	}
+}
+
+// scoreHealthClass maps a [0, 1] score to a semantic health CSS class:
+// >= 80% green ("good"), 50-79% amber ("warn"), < 50% red ("bad").
+func scoreHealthClass(point float64) string {
+	clamped := clamp(point, 0.0, 1.0)
+	if clamped >= 0.80-1e-9 {
+		return "good"
+	}
+	if clamped >= 0.50-1e-9 {
+		return "warn"
+	}
+	return "bad"
+}
+
+// classifyEvalStatusBucket assigns an eval to its status bucket:
+// errored (latest observation failed with infra/execution error), passing (100%), partial (50%-99%), or failing (<50%).
+func classifyEvalStatusBucket(point float64, isErrored bool) EvalStatusBucket {
+	if isErrored {
+		return EvalStatusBucketErrored
+	}
+	clamped := clamp(point, 0.0, 1.0)
+	if clamped >= 1.0-1e-9 {
+		return EvalStatusBucketPassing
+	}
+	if clamped >= 0.50-1e-9 {
+		return EvalStatusBucketPartial
+	}
+	return EvalStatusBucketFailing
+}
+
+// formatScorePercent formats a [0, 1] score as a percentage with one decimal place (e.g. "77.9%").
+func formatScorePercent(point float64) string {
+	return fmt.Sprintf("%.1f%%", clamp(point, 0.0, 1.0)*100.0)
+}
+
+// formatScorePercentWhole formats a [0, 1] score as a whole-number percentage (e.g. "74%").
+func formatScorePercentWhole(point float64) string {
+	return fmt.Sprintf("%d%%", int(math.Round(clamp(point, 0.0, 1.0)*100.0)))
+}
+
+// formatPercentCI formats a [0, 1] confidence interval as percentages (e.g. "[73.6%, 81.8%]").
+func formatPercentCI(interval stats.Interval) string {
+	return fmt.Sprintf("[%.1f%%, %.1f%%]", clamp(interval.Lower, 0.0, 1.0)*100.0, clamp(interval.Upper, 0.0, 1.0)*100.0)
+}
+
+// formatDeltaPercentCI formats a delta point estimate and confidence interval in percentage points,
+// e.g. "+30.0% [+1.2%, +54.1%]".
+func formatDeltaPercentCI(delta, lower, upper float64) string {
+	deltaText, _ := signedFixed(delta*100.0, 1)
+	lowerText, _ := signedFixed(lower*100.0, 1)
+	upperText, _ := signedFixed(upper*100.0, 1)
+	return fmt.Sprintf("%s%% [%s%%, %s%%]", deltaText, lowerText, upperText)
+}
+
+// formatDurationSeconds formats a duration in seconds cleanly (e.g. "45s", "2m 45s", "1h 12m").
+func formatDurationSeconds(seconds float64) string {
+	if seconds <= 0 || math.IsNaN(seconds) || math.IsInf(seconds, 0) {
+		return "—"
+	}
+	totalSeconds := int(math.Round(seconds))
+	if totalSeconds < 1 {
+		return "<1s"
+	}
+	if totalSeconds < 60 {
+		return fmt.Sprintf("%ds", totalSeconds)
+	}
+	minutes := totalSeconds / 60
+	remainingSeconds := totalSeconds % 60
+	if minutes < 60 {
+		if remainingSeconds == 0 {
+			return fmt.Sprintf("%dm", minutes)
+		}
+		return fmt.Sprintf("%dm %ds", minutes, remainingSeconds)
+	}
+	hours := minutes / 60
+	remainingMinutes := minutes % 60
+	if remainingMinutes == 0 {
+		return fmt.Sprintf("%dh", hours)
+	}
+	return fmt.Sprintf("%dh %dm", hours, remainingMinutes)
 }
 
 // RunEvalRow represents a single eval in the /runs/<ns>/<name> detail view.
@@ -2925,20 +3112,26 @@ type CommitEntry struct {
 
 // EvalObservation represents a completed eval observation from a single Run.
 type EvalObservation struct {
-	RunName     string
-	Run         *v1alpha1.Run
-	EvalID      string
-	CommitSHA   string
-	CommitTime  time.Time
-	Model       string
-	Harness     string
-	Samples     int
-	Successes   int
-	SuccessRate *float64
-	ScoreStr    string
-	CIStr       string
-	Est         stats.Estimate
-	SamplesLink string
+	RunName         string
+	Run             *v1alpha1.Run
+	EvalID          string
+	EvalSet         string
+	CommitSHA       string
+	CommitTime      time.Time
+	Model           string
+	Harness         string
+	Samples         int
+	Successes       int
+	MeanScore       *float64
+	SuccessRate     *float64
+	DurationSeconds float64
+	HasDuration     bool
+	ErrorSamples    int
+	ErrorSummary    string
+	ScoreStr        string
+	CIStr           string
+	Est             stats.Estimate
+	SamplesLink     string
 }
 
 // TrendDimension specifies the dimension used to group trend lines.
@@ -3096,11 +3289,7 @@ func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []Comm
 		var est stats.Estimate
 		hasEst := false
 		if len(newestKeyObs) > 0 {
-			var tasks []stats.EvalCounts
-			for _, o := range newestKeyObs {
-				tasks = append(tasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-			}
-			est = stats.PooledWilson(tasks, 0.95)
+			est = pooledObservationEstimate(newestKeyObs, 0.95)
 			scoreStr = fmt.Sprintf("%.2f", est.Point)
 			ciStr = fmt.Sprintf("[%.2f, %.2f]", est.CI.Lower, est.CI.Upper)
 			hasEst = true
@@ -3120,11 +3309,7 @@ func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []Comm
 				CommitTime:     sc.CommitTime,
 			}
 			if len(matching) > 0 {
-				var mTasks []stats.EvalCounts
-				for _, o := range matching {
-					mTasks = append(mTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-				}
-				cEst := stats.PooledWilson(mTasks, 0.95)
+				cEst := pooledObservationEstimate(matching, 0.95)
 				p := cEst.Point
 				ci := v1alpha1.ConfidenceInterval{
 					Lower:      cEst.CI.Lower,

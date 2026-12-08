@@ -86,13 +86,14 @@ a:hover { text-decoration: underline; }
 }
 .nav-links {
   display: flex;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
 }
 .nav-link {
   font-size: 14px;
   font-weight: 500;
   color: var(--muted);
-  padding: 6px 14px;
+  padding: 6px 12px;
   border-radius: 6px;
   text-decoration: none;
   transition: all 0.15s ease;
@@ -105,6 +106,27 @@ a:hover { text-decoration: underline; }
 .nav-link.active {
   color: var(--indigo);
   background: var(--indigo-soft);
+  font-weight: 600;
+}
+.nav-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 6px;
+}
+.nav-group-secondary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.nav-group-secondary .nav-link {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 5px 10px;
+}
+.nav-group-secondary .nav-link.active {
+  color: var(--indigo);
   font-weight: 600;
 }
 
@@ -277,11 +299,14 @@ const repoHeaderPartial = wordmarkPartial + `{{- define "repo_header" }}
       </div>
       <nav class="nav-links">
         <a href="{{ repoLink .Repo "" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "overview" }}active{{ end }}">Overview</a>
-        <a href="{{ repoLink .Repo "#suites" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "evals" }}active{{ end }}">Evals</a>
-        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "runs" }}active{{ end }}">Runs</a>
-        <a href="{{ repoLink .Repo "/pulls" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "pulls" }}active{{ end }}">Pull requests</a>
-        <a href="{{ repoLink .Repo "/comparisons" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "comparisons" }}active{{ end }}">Comparisons</a>
-        <a href="{{ repoLink .Repo "/series" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "series" }}active{{ end }}">Series</a>
+        <a href="{{ repoLink .Repo "#evals" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "evals" }}active{{ end }}">Evals</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <span class="nav-group-secondary">
+          <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "runs" }}active{{ end }}">Runs</a>
+          <a href="{{ repoLink .Repo "/pulls" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "pulls" }}active{{ end }}">Pull requests</a>
+          <a href="{{ repoLink .Repo "/comparisons" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "comparisons" }}active{{ end }}">Comparisons</a>
+          <a href="{{ repoLink .Repo "/series" .LinkNamespace }}" class="nav-link {{ if eq .ActiveTab "series" }}active{{ end }}">Series</a>
+        </span>
       </nav>
       {{- else }}
       <a href="/runs" class="header-logo">{{ template "wordmark" }}</a>
@@ -362,44 +387,377 @@ const repoOverviewTemplate = `
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ if .Repo.Name }}{{ .Repo.Name }} · {{ end }}Overview · eval-runner</title>
   <style>` + baseCSS + `
-.overview-headline {
+.hero-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 24px;
+  margin-bottom: 20px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+.hero-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 14px;
+}
+.hero-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.hero-meta-items {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.hero-meta-sep {
+  color: var(--line);
+}
+.branch-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.branch-option {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.branch-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.branch-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.hero-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 18px;
+}
+.hero-score-block {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 12px 24px;
-  margin-bottom: 24px;
-  padding: 16px 20px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  gap: 8px 14px;
 }
-.overview-headline .headline-score {
-  font-size: 28px;
+.hero-score {
+  font-size: 36px;
   font-weight: 700;
-  color: var(--ink);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
-.overview-headline .headline-ci {
-  font-size: 16px;
+.score-good { color: var(--good); }
+.score-warn { color: var(--warn); }
+.score-bad { color: var(--bad); }
+.score-neutral { color: var(--ink); }
+.hero-ci {
+  font-size: 15px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.hero-samples {
+  font-size: 12px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  margin-left: 6px;
 }
-.overview-headline .headline-meta {
-  font-size: 14px;
+.hero-sparkline {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.hero-sparkline-caption {
+  font-size: 11px;
   color: var(--muted);
-  margin-left: auto;
 }
-.suite-row {
+.dist-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
   background: var(--neutral-soft);
+  margin-bottom: 12px;
+}
+.dist-seg {
+  height: 100%;
+}
+.dist-seg-bad { background: #dc2626; }
+.dist-seg-warn { background: #d97706; }
+.dist-seg-good { background: #16a34a; }
+.dist-seg-errored { background: #6b21a8; }
+.status-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 13px;
+  text-decoration: none;
+  transition: all 0.15s ease;
+}
+.status-pill:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.status-pill.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
   font-weight: 600;
 }
-.suite-row td {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
-.eval-row td.eval-name {
-  padding-left: 32px;
+.status-dot-bad { background: #dc2626; }
+.status-dot-warn { background: #d97706; }
+.status-dot-good { background: #16a34a; }
+.status-dot-errored { background: #6b21a8; }
+.status-pill-hint {
+  font-size: 11px;
+  color: var(--muted);
+}
+.status-pill-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.controls-stack {
+  padding: 16px 24px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.filter-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.filter-row-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-right: 4px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+.filter-chip:hover {
+  border-color: var(--muted);
+  background: var(--neutral-soft);
+  text-decoration: none;
+}
+.filter-chip.active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft);
+  color: var(--indigo);
+  font-weight: 600;
+}
+.filter-chip-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+.filter-chip.active .filter-chip-meta {
+  color: var(--indigo);
+  opacity: 0.85;
+}
+.controls-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+.toolbar-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.search-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.search-input {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  min-width: 210px;
+}
+.search-input:focus {
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 2px var(--indigo-soft);
+}
+.sort-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 2px;
+}
+.sort-option {
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.sort-option:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+.sort-option.active {
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.results-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.eval-id-cell {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.eval-id-link {
+  color: var(--ink);
+  font-weight: 500;
+}
+.eval-id-link:hover {
+  color: var(--indigo);
+}
+.evalset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  text-decoration: none;
+}
+.evalset-badge:hover {
+  border-color: var(--indigo);
+  color: var(--indigo);
+  text-decoration: none;
+}
+.eval-error-detail {
+  font-size: 12px;
+  color: var(--bad);
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.score-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 240px;
+}
+.score-bar-track {
+  width: 72px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--neutral-soft);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.score-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+.score-bar-good { background: #16a34a; }
+.score-bar-warn { background: #d97706; }
+.score-bar-bad { background: #dc2626; }
+.score-bar-neutral { background: var(--neutral); }
+.score-value {
+  font-family: var(--mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  min-width: 48px;
+  text-align: right;
+}
+.score-ci {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.score-n {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 .sparkline-svg {
   display: block;
@@ -414,25 +772,20 @@ const repoOverviewTemplate = `
     <div class="card">
       <div class="card-header">
         <h1 class="card-title">Overview</h1>
-        {{- if or (gt (len .BranchLinks) 1) (gt .InProgressRunsCount 0) }}
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-          {{- if gt .InProgressRunsCount 0 }}
-          <a href="{{ .InProgressRunsLink }}" class="chip pending" style="text-decoration:none;font-size:12px"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
-          {{- end }}
-          {{- if gt (len .BranchLinks) 1 }}
-          <div class="metric-filter-bar" style="margin:0">
-            <span class="filter-label">Branch:</span>
-            {{- range .BranchLinks }}
-            <a href="{{ .Link }}" class="filter-chip mono {{ if .Active }}active{{ end }}" style="font-size:12px;padding:3px 8px">{{ .Name }}</a>
+          {{- if .Branches }}
+          <div class="branch-switcher" aria-label="Branch">
+            {{- range .Branches }}
+            <a href="{{ .Link }}" class="branch-option {{ if .Active }}active{{ end }}">{{ .Name }}</a>
             {{- end }}
           </div>
           {{- else }}
           <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
           {{- end }}
+          {{- if gt .InProgressRunsCount 0 }}
+          <a href="{{ .InProgressRunsLink }}" class="chip pending"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
+          {{- end }}
         </div>
-        {{- else }}
-        <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
-        {{- end }}
       </div>
       <div class="card-body">
         <div class="empty-state">
@@ -441,104 +794,225 @@ const repoOverviewTemplate = `
       </div>
     </div>
     {{- else }}
-    <!-- 1. Headline -->
-    <div class="overview-headline">
-      <div>
-        <span class="headline-score">{{ .OverallScore }}</span>
-        <span class="headline-ci">{{ .OverallCILabel }}</span>
-      </div>
-      <div class="headline-meta">
-        at commit {{ if .OverallCommitLink }}<a href="{{ .OverallCommitLink }}" class="mono">{{ .OverallCommitShort }}</a>{{ else }}<span class="mono">{{ .OverallCommitShort }}</span>{{ end }} · <span title="{{ .OverallTimeUTC }}">{{ .OverallTimeStr }}</span>{{- if gt .InProgressRunsCount 0 }} <a href="{{ .InProgressRunsLink }}" class="chip pending" style="text-decoration:none;font-size:12px;margin-left:8px"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>{{- end }}
-      </div>
-    </div>
-
-    <!-- 2 & 3. Eval Suites & Evals Table -->
-    <div class="card" id="suites">
-      <div class="card-header">
-        <h1 class="card-title">Eval Suites</h1>
-        {{- if gt (len .BranchLinks) 1 }}
-        <div class="metric-filter-bar" style="margin:0">
-          <span class="filter-label">Branch:</span>
-          {{- range .BranchLinks }}
-          <a href="{{ .Link }}" class="filter-chip mono {{ if .Active }}active{{ end }}" style="font-size:12px;padding:3px 8px">{{ .Name }}</a>
+    <!-- 1. Estimated Overall Score Hero Card -->
+    <section class="hero-card">
+      <div class="hero-meta-row">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span class="hero-eyebrow">Estimated Overall Score</span>
+          {{- if .Cohort }}
+          <span class="chip neutral mono" style="font-size:11px">cohort: {{ .Cohort }}</span>
           {{- end }}
         </div>
-        {{- else }}
-        <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
+        <div class="hero-meta-items">
+          {{- if .Branches }}
+          <div class="branch-switcher" aria-label="Branch">
+            {{- range .Branches }}
+            <a href="{{ .Link }}" class="branch-option {{ if .Active }}active{{ end }}">{{ .Name }}</a>
+            {{- end }}
+          </div>
+          {{- else }}
+          <span>branch: <span class="mono" style="color:var(--ink)">{{ .Branch }}</span></span>
+          {{- end }}
+          <span class="hero-meta-sep">·</span>
+          <span><strong style="color:var(--ink)">{{ .TrackedEvalsCount }}</strong> {{ if eq .TrackedEvalsCount 1 }}eval{{ else }}evals{{ end }}</span>
+          {{- if .OverallCommitShort }}
+          <span class="hero-meta-sep">·</span>
+          <span>commit <span class="mono" style="color:var(--ink)">{{ .OverallCommitShort }}</span>{{- if .OverallTimeStr }} · <span title="{{ .OverallTimeUTC }}">{{ .OverallTimeStr }}</span>{{- end }}</span>
+          {{- end }}
+          {{- if gt .InProgressRunsCount 0 }}
+          <span class="hero-meta-sep">·</span>
+          <a href="{{ .InProgressRunsLink }}" class="chip pending"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
+          {{- end }}
+        </div>
+      </div>
+
+      <div class="hero-main">
+        <div class="hero-score-block">
+          <span class="hero-score score-{{ .OverallScoreClass }}">{{ .OverallScorePercent }}</span>
+          {{- if .HasOverallScore }}
+          <span class="hero-ci">{{ .OverallCIPercent }}</span>
+          <span class="hero-samples">95% CI · n={{ .OverallSamples }}</span>
+          {{- end }}
+        </div>
+        {{- if .OverallSparkline.HasPoints }}
+        <div class="hero-sparkline">
+          <svg viewBox="{{ .OverallSparkline.ViewBox }}" width="160" height="36" class="sparkline-svg" aria-label="Overall score trend">
+            {{- range .OverallSparkline.Polygons }}
+            <polygon points="{{ . }}" fill="var(--indigo)" fill-opacity="0.15" stroke="none"/>
+            {{- end }}
+            {{- range .OverallSparkline.Polylines }}
+            <polyline points="{{ .Points }}" fill="none" stroke="{{ .Stroke }}" stroke-width="1.75"/>
+            {{- end }}
+            {{- range .OverallSparkline.Circles }}
+            <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>
+            {{- end }}
+            {{- range .OverallSparkline.Ticks }}
+            <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
+            {{- end }}
+          </svg>
+          {{- if gt .CommitsCount 1 }}
+          <span class="hero-sparkline-caption">Trend across {{ .CommitsCount }} commits</span>
+          {{- end }}
+        </div>
         {{- end }}
       </div>
+
+      <div class="dist-bar" role="img" aria-label="Score distribution: {{ .FailingCount }} failing, {{ .PartialCount }} partial, {{ .PassingCount }} passing{{ if gt .ErroredCount 0 }}, {{ .ErroredCount }} errored{{ end }}">
+        {{- if gt .FailingCount 0 }}
+        <div class="dist-seg dist-seg-bad" style="width:{{ printf "%.2f" .FailingBarPercent }}%" title="Failing: {{ .FailingCount }}"></div>
+        {{- end }}
+        {{- if gt .PartialCount 0 }}
+        <div class="dist-seg dist-seg-warn" style="width:{{ printf "%.2f" .PartialBarPercent }}%" title="Partial: {{ .PartialCount }}"></div>
+        {{- end }}
+        {{- if gt .PassingCount 0 }}
+        <div class="dist-seg dist-seg-good" style="width:{{ printf "%.2f" .PassingBarPercent }}%" title="Passing: {{ .PassingCount }}"></div>
+        {{- end }}
+        {{- if gt .ErroredCount 0 }}
+        <div class="dist-seg dist-seg-errored" style="width:{{ printf "%.2f" .ErroredBarPercent }}%" title="Errored: {{ .ErroredCount }}"></div>
+        {{- end }}
+      </div>
+
+      <div class="status-pills">
+        {{- range .StatusPills }}
+        <a href="{{ .Link }}" class="status-pill {{ if .Active }}active{{ end }}">
+          <span class="status-dot status-dot-{{ .Class }}" aria-hidden="true"></span>
+          <span>{{ .Label }}</span>
+          {{- if .Threshold }}
+          <span class="status-pill-hint">{{ .Threshold }}</span>
+          {{- end }}
+          <span class="status-pill-count">{{ .Count }}</span>
+        </a>
+        {{- end }}
+      </div>
+    </section>
+
+    <!-- 2 & 3. Evals Controls and Table -->
+    <section class="card" id="evals">
+      <div class="controls-stack">
+        {{- if .EvalSetFilters }}
+        <div class="filter-row" aria-label="EvalSet filters">
+          <span class="filter-row-label">EvalSet</span>
+          {{- range .EvalSetFilters }}
+          <a href="{{ .Link }}" class="filter-chip {{ if .Active }}active{{ end }}">
+            <span class="{{ if .Name }}mono{{ end }}">{{ .Label }}</span>
+            <span class="filter-chip-meta">({{ .Count }}{{ if .HasScore }} · {{ .ScorePercent }}{{ end }})</span>
+          </a>
+          {{- end }}
+        </div>
+        {{- end }}
+
+        {{- if .SuiteFilters }}
+        <div class="filter-row" aria-label="Suite filters">
+          <span class="filter-row-label">Suite</span>
+          {{- range .SuiteFilters }}
+          <a href="{{ .Link }}" class="filter-chip {{ if .Active }}active{{ end }}">
+            <span class="{{ if .Name }}mono{{ end }}">{{ .Label }}</span>
+            <span class="filter-chip-meta">({{ .Count }}{{ if .HasScore }} · {{ .ScorePercent }}{{ end }})</span>
+          </a>
+          {{- end }}
+        </div>
+        {{- end }}
+
+        <div class="controls-toolbar">
+          <div class="filter-row" aria-label="Status filters">
+            {{- range .StatusFilters }}
+            <a href="{{ .Link }}" class="filter-chip {{ if .Active }}active{{ end }}">
+              <span>{{ .Label }}</span>
+              <span class="filter-chip-meta">({{ .Count }})</span>
+            </a>
+            {{- end }}
+          </div>
+
+          <div class="toolbar-right">
+            <form method="GET" action="{{ .SearchAction }}" class="search-form">
+              {{- if .LinkNamespace }}<input type="hidden" name="namespace" value="{{ .LinkNamespace }}">{{- end }}
+              {{- if .ExplicitBranch }}<input type="hidden" name="branch" value="{{ .ExplicitBranch }}">{{- end }}
+              {{- if .Cohort }}<input type="hidden" name="cohort" value="{{ .Cohort }}">{{- end }}
+              {{- if .ActiveEvalSet }}<input type="hidden" name="evalSet" value="{{ .ActiveEvalSet }}">{{- end }}
+              {{- if .ActiveSuite }}<input type="hidden" name="suite" value="{{ .ActiveSuite }}">{{- end }}
+              {{- if ne .ActiveStatus "all" }}<input type="hidden" name="status" value="{{ .ActiveStatus }}">{{- end }}
+              {{- if ne .ActiveSort "score_asc" }}<input type="hidden" name="sort" value="{{ .ActiveSort }}">{{- end }}
+              <input type="search" name="q" value="{{ .SearchQuery }}" placeholder="Filter evals…" class="search-input" aria-label="Filter evals by ID">
+              {{- if .SearchQuery }}
+              <a href="{{ .ClearSearchLink }}" style="font-size:12px;color:var(--muted)">Clear</a>
+              {{- end }}
+            </form>
+
+            <div class="sort-group" aria-label="Sort order">
+              {{- range .SortOptions }}
+              <a href="{{ .Link }}" class="sort-option {{ if .Active }}active{{ end }}">{{ .Label }}</a>
+              {{- end }}
+            </div>
+          </div>
+        </div>
+
+        <div class="results-summary">
+          <span>
+            {{- if .HasActiveFilters }}
+            Showing <strong style="color:var(--ink)">{{ .ShowingCount }}</strong> of {{ .TrackedEvalsCount }} {{ if eq .TrackedEvalsCount 1 }}eval{{ else }}evals{{ end }}
+            {{- else }}
+            <strong style="color:var(--ink)">{{ .TrackedEvalsCount }}</strong> {{ if eq .TrackedEvalsCount 1 }}eval{{ else }}evals{{ end }}
+            {{- end }}
+          </span>
+          {{- if .HasActiveFilters }}
+          <a href="{{ .ResetFiltersLink }}" style="font-size:12px">Reset filters</a>
+          {{- end }}
+        </div>
+      </div>
+
+      {{- if eq .ShowingCount 0 }}
+      <div class="card-body">
+        <div class="empty-state">
+          <p>No evals match the current filters. <a href="{{ .ResetFiltersLink }}">Reset filters</a></p>
+        </div>
+      </div>
+      {{- else }}
       <div style="overflow-x:auto">
         <table class="ci">
           <thead>
             <tr>
-              <th>Suite / Eval</th>
-              <th>Score (95% CI)</th>
-              <th>Evals</th>
+              <th>Eval</th>
+              <th>Estimated Score</th>
               <th>Δ vs prev</th>
               <th>Trend</th>
+              <th style="text-align:right">Duration</th>
             </tr>
           </thead>
           <tbody>
-            {{- range .Suites }}
-            <tr class="suite-row">
-              <td>
-                {{- if .SuiteLink }}
-                <a href="{{ .SuiteLink }}" class="mono" style="font-weight:600">{{ .Name }}</a>
-                {{- else }}
-                <span class="mono" style="font-weight:600">{{ .Name }}</span>
-                {{- end }}
-              </td>
-              <td>
-                <span class="mono" style="font-weight:600">{{ .ScoreStr }}</span>
-                <span style="font-size:12px;color:var(--muted);margin-left:4px">{{ .CILabel }}</span>
-              </td>
-              <td class="num">{{ .EvalsCount }}</td>
-              <td>
-                {{- if .HasDelta }}
-                <span class="chip {{ .DeltaClass }}">{{ .DeltaStr }}</span>
-                {{- else }}
-                <span style="color:var(--muted)">—</span>
-                {{- end }}
-              </td>
-              <td>
-                {{- if .Sparkline.HasPoints }}
-                <svg viewBox="{{ .Sparkline.ViewBox }}" width="120" height="28" class="sparkline-svg">
-                  {{- range .Sparkline.Polygons }}
-                  <polygon points="{{ . }}" fill="var(--indigo)" fill-opacity="0.15" stroke="none"/>
-                  {{- end }}
-                  {{- range .Sparkline.Polylines }}
-                  <polyline points="{{ .Points }}" fill="none" stroke="{{ .Stroke }}" stroke-width="1.5"/>
-                  {{- end }}
-                  {{- range .Sparkline.Circles }}
-                  <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>
-                  {{- end }}
-                  {{- range .Sparkline.Ticks }}
-                  <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
-                  {{- end }}
-                </svg>
-                {{- else }}
-                <span style="color:var(--muted)">—</span>
-                {{- end }}
-              </td>
-            </tr>
             {{- range .Evals }}
             <tr class="eval-row">
-              <td class="eval-name mono">
-                {{- if .SamplesLink }}
-                <a href="{{ .SamplesLink }}">{{ .ID }}</a>
-                {{- else }}
-                {{ .ID }}
-                {{- end }}
+              <td>
+                <div class="eval-id-cell">
+                  {{- if .SuiteLink }}
+                  <a href="{{ .SuiteLink }}" class="mono eval-id-link">{{ .ID }}</a>
+                  {{- else }}
+                  <span class="mono eval-id-link">{{ .ID }}</span>
+                  {{- end }}
+                  {{- if .EvalSet }}
+                  <a href="{{ .EvalSetFilterLink }}" class="evalset-badge">{{ .EvalSet }}</a>
+                  {{- end }}
+                  {{- if .IsErrored }}
+                  <span class="chip bad">Errored</span>
+                  {{- if .ErrorMessage }}
+                  <span class="eval-error-detail" title="{{ .ErrorMessage }}">{{ .ErrorMessage }}</span>
+                  {{- end }}
+                  {{- end }}
+                </div>
               </td>
               <td>
-                {{- if .RunLink }}
-                <a href="{{ .RunLink }}" class="mono">{{ .ScoreStr }}</a>
+                {{- if .HasScore }}
+                <div class="score-cell">
+                  <div class="score-bar-track" aria-hidden="true">
+                    <div class="score-bar-fill score-bar-{{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScoreWidthPercent }}%"></div>
+                  </div>
+                  <span class="score-value score-{{ .ScoreClass }}">{{ .ScorePercent }}</span>
+                  <span class="score-ci">{{ .CIPercent }}</span>
+                  <span class="score-n">n={{ .Samples }}</span>
+                </div>
                 {{- else }}
-                <span class="mono">{{ .ScoreStr }}</span>
+                <span style="color:var(--muted)">—</span>
                 {{- end }}
-                <span style="font-size:12px;color:var(--muted);margin-left:4px">{{ .CILabel }}</span>
               </td>
-              <td class="num" style="color:var(--muted)">—</td>
               <td>
                 {{- if .HasDelta }}
                 <span class="chip {{ .DeltaClass }}">{{ .DeltaStr }}</span>
@@ -566,32 +1040,18 @@ const repoOverviewTemplate = `
                 <span style="color:var(--muted)">—</span>
                 {{- end }}
               </td>
+              <td class="num mono" style="color:var(--muted);white-space:nowrap">{{ .DurationStr }}</td>
             </tr>
-            {{- end }}
             {{- end }}
           </tbody>
         </table>
       </div>
-      <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
-        Score at main for an eval is the pooled success rate (Wilson score interval) over the newest completed baseline observations on <code class="mono">{{ .Branch }}</code>. Suite scores are the mean of their evals' scores with the confidence interval from pooled samples. Overall score is the mean over suites.
-      </div>
-    </div>
+      {{- end }}
 
-    <!-- 4. Tiles below the table -->
-    <div class="meta-grid" style="margin-top:24px">
-      <div class="meta-tile">
-        <div class="label">Runs</div>
-        <div class="value num"><a href="{{ .RunsLink }}">{{ .TotalRunsCount }}</a></div>
+      <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
+        Estimated scores reflect each eval's latest completed baseline observations on <code class="mono">{{ .Branch }}</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.
       </div>
-      <div class="meta-tile">
-        <div class="label">Comparisons</div>
-        <div class="value num"><a href="{{ .ComparisonsLink }}">{{ .TotalComparisonsCount }}</a></div>
-      </div>
-      <div class="meta-tile">
-        <div class="label">Pull Requests</div>
-        <div class="value num"><a href="{{ .PullsLink }}">{{ .TotalPullsCount }}</a></div>
-      </div>
-    </div>
+    </section>
     {{- end }}
   </main>
 </body>

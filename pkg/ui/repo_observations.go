@@ -180,27 +180,6 @@ func collectRunningBaselineRuns(runs []v1alpha1.Run, ref RepoRef, branch, cohort
 	return running
 }
 
-func buildRepoBranchLinks(ref RepoRef, activeBranch string, availableBranches []string, cohort string, linkNamespace string) []RepoBranchOption {
-	if len(availableBranches) <= 1 {
-		return nil
-	}
-	sanitizedActive := sanitizeBranchLabel(activeBranch)
-	options := make([]RepoBranchOption, 0, len(availableBranches))
-	for _, candidateBranch := range availableBranches {
-		params := url.Values{}
-		params.Set("branch", candidateBranch)
-		if cohort != "" {
-			params.Set("cohort", cohort)
-		}
-		options = append(options, RepoBranchOption{
-			Name:   candidateBranch,
-			Link:   repoLink(ref, "?"+params.Encode(), linkNamespace),
-			Active: candidateBranch == activeBranch || candidateBranch == sanitizedActive,
-		})
-	}
-	return options
-}
-
 func buildInProgressRunsIndicator(ref RepoRef, runningRuns []*v1alpha1.Run, linkNamespace string) (int, string) {
 	if len(runningRuns) == 0 {
 		return 0, ""
@@ -211,63 +190,84 @@ func buildInProgressRunsIndicator(ref RepoRef, runningRuns []*v1alpha1.Run, link
 	return len(runningRuns), repoLink(ref, "/runs", linkNamespace)
 }
 
+// EvalErrorObservation records an eval observation that failed with infrastructure or execution errors.
+type EvalErrorObservation struct {
+	RunName         string
+	Run             *v1alpha1.Run
+	EvalID          string
+	EvalSet         string
+	CommitSHA       string
+	CommitTime      time.Time
+	Message         string
+	DurationSeconds float64
+	HasDuration     bool
+}
+
 // RepoObservations holds baseline observations for a repository on a resolved branch.
 type RepoObservations struct {
-	Ref               RepoRef
-	Branch            string
-	AvailableBranches []string
-	InProgressRuns    []*v1alpha1.Run
-	Cohort            string
-	LinkNS            string
-	TotalRuns         int
-	Commits           []CommitEntry
-	Observations      []EvalObservation
-	ByEval            map[string][]EvalObservation
-	ByCommit          map[string]map[string][]EvalObservation // taskID -> commitSHA -> observations
-	Suites            map[string][]string                     // suiteName -> sorted evalIDs
-	SortedSuites      []string
-	MatchedSeries     []seriesRun
+	Ref                 RepoRef
+	Branch              string
+	AvailableBranches   []string
+	InProgressRuns      []*v1alpha1.Run
+	RepoRuns            []*v1alpha1.Run
+	Cohort              string
+	LinkNS              string
+	TotalRuns           int
+	Commits             []CommitEntry
+	Observations        []EvalObservation
+	ByEval              map[string][]EvalObservation
+	ByCommit            map[string]map[string][]EvalObservation // evalID -> commitSHA -> observations
+	ErrorsByEval        map[string][]EvalErrorObservation
+	ErrorsByCommit      map[string]map[string][]EvalErrorObservation // evalID -> commitSHA -> error observations
+	LatestAttemptCommit map[string]string                            // evalID -> newest commitSHA where eval was observed
+	AllEvalIDs          []string
+	Suites              map[string][]string // suiteName -> sorted scored evalIDs
+	SortedSuites        []string
+	MatchedSeries       []seriesRun
 }
 
 // EvalScore holds computed scores and deltas for a single eval.
 type EvalScore struct {
-	ID          string
-	Point       float64
-	ScoreStr    string
-	CIStr       string
-	Est         stats.Estimate
-	HasDelta    bool
-	DeltaStr    string
-	DeltaClass  string
-	Delta       *stats.DeltaEstimate
-	NewestEvals []stats.EvalCounts
-	NewestTime  time.Time
-	NewestRun   *v1alpha1.Run
-	CommitSHA   string
-	CommitShort string
-	SamplesLink string
-	RunLink     string
+	ID                 string
+	EvalSet            string
+	Point              float64
+	ScoreStr           string
+	CIStr              string
+	Est                stats.Estimate
+	Samples            int
+	HasDelta           bool
+	DeltaStr           string
+	DeltaPercentStr    string
+	DeltaClass         string
+	Delta              *stats.DeltaEstimate
+	NewestObservations []EvalObservation
+	NewestTime         time.Time
+	NewestRun          *v1alpha1.Run
+	CommitSHA          string
+	CommitShort        string
+	SamplesLink        string
+	RunLink            string
 }
 
 // SuiteScore holds computed pooled scores and deltas for an eval suite.
 type SuiteScore struct {
-	Name        string
-	Point       float64
-	ScoreStr    string
-	CIStr       string
-	Est         stats.Estimate
-	HasDelta    bool
-	DeltaStr    string
-	DeltaClass  string
-	Delta       *stats.DeltaEstimate
-	EvalsCount  int
-	CommitSHA   string
-	CommitShort string
-	NewestTime  time.Time
-	NewestRun   *v1alpha1.Run
-	NewestEvals []stats.EvalCounts
-	Commits     []CommitEntry
-	Evals       []EvalScore
+	Name               string
+	Point              float64
+	ScoreStr           string
+	CIStr              string
+	Est                stats.Estimate
+	HasDelta           bool
+	DeltaStr           string
+	DeltaClass         string
+	Delta              *stats.DeltaEstimate
+	EvalsCount         int
+	CommitSHA          string
+	CommitShort        string
+	NewestTime         time.Time
+	NewestRun          *v1alpha1.Run
+	NewestObservations []EvalObservation
+	Commits            []CommitEntry
+	Evals              []EvalScore
 }
 
 // RepoScores holds computed suite scores and overall headline numbers.
@@ -282,6 +282,90 @@ type RepoScores struct {
 	CommitShort  string
 	NewestTime   time.Time
 	NewestRun    *v1alpha1.Run
+}
+
+func observationScoreSum(observation EvalObservation) float64 {
+	if observation.MeanScore != nil {
+		return clamp(*observation.MeanScore, 0.0, 1.0) * float64(observation.Samples)
+	}
+	return float64(observation.Successes)
+}
+
+func pooledObservationEstimate(observations []EvalObservation, confidence float64) stats.Estimate {
+	var totalSamples int
+	var totalScoreSum float64
+	for _, observation := range observations {
+		if observation.Samples <= 0 {
+			continue
+		}
+		totalSamples += observation.Samples
+		totalScoreSum += observationScoreSum(observation)
+	}
+	var estimate stats.Estimate
+	if totalSamples <= 0 {
+		estimate = stats.ProportionRate(0.0, 0, confidence)
+	} else {
+		estimate = stats.ProportionRate(totalScoreSum/float64(totalSamples), totalSamples, confidence)
+	}
+	estimate.Method = "pooled-wilson"
+	return estimate
+}
+
+func extractEvalObservationCounts(evalStatus v1alpha1.EvalStatus) (samples int, successes int, meanScore *float64, scored bool, errored bool) {
+	if evalStatus.Phase != v1alpha1.EvalPhaseCompleted && evalStatus.Phase != v1alpha1.EvalPhaseFailed {
+		return 0, 0, nil, false, false
+	}
+
+	allSamplesErrored := evalStatus.Samples > 0 &&
+		evalStatus.ErrorSamples >= evalStatus.Samples &&
+		evalStatus.Successes == 0 &&
+		(evalStatus.MeanScore == nil || *evalStatus.MeanScore <= 0)
+
+	failedWithoutScore := evalStatus.Phase == v1alpha1.EvalPhaseFailed &&
+		(evalStatus.Samples <= 0 || (evalStatus.Successes == 0 && evalStatus.SuccessRate == nil && evalStatus.MeanScore == nil))
+
+	if failedWithoutScore || allSamplesErrored {
+		return evalStatus.Samples, 0, nil, false, true
+	}
+
+	if evalStatus.Samples <= 0 {
+		return 0, 0, nil, false, false
+	}
+
+	resolvedSuccesses := pooling.EvalSuccesses(evalStatus)
+	var meanScoreCopy *float64
+	if evalStatus.MeanScore != nil {
+		clamped := clamp(*evalStatus.MeanScore, 0.0, 1.0)
+		meanScoreCopy = &clamped
+	}
+	return evalStatus.Samples, resolvedSuccesses, meanScoreCopy, true, false
+}
+
+func evalDurationSeconds(evalStatus v1alpha1.EvalStatus) (float64, bool) {
+	if evalStatus.StartedAt == nil || evalStatus.FinishedAt == nil {
+		return 0, false
+	}
+	if evalStatus.StartedAt.IsZero() || evalStatus.FinishedAt.IsZero() {
+		return 0, false
+	}
+	duration := evalStatus.FinishedAt.Sub(evalStatus.StartedAt.Time).Seconds()
+	if duration <= 0 {
+		return 0, false
+	}
+	return duration, true
+}
+
+func evalErrorMessage(evalStatus v1alpha1.EvalStatus) string {
+	if summary := strings.TrimSpace(evalStatus.ErrorSummary); summary != "" {
+		return summary
+	}
+	if message := strings.TrimSpace(evalStatus.Message); message != "" {
+		return message
+	}
+	if evalStatus.ErrorSamples > 0 {
+		return fmt.Sprintf("%d/%d samples errored", evalStatus.ErrorSamples, evalStatus.Samples)
+	}
+	return "execution error"
 }
 
 // collectRepoObservations lists runs in namespace and builds RepoObservations for the repository and branch.
@@ -306,9 +390,12 @@ func (s *Server) collectRepoObservations(ctx context.Context, ns string, ref Rep
 // buildRepoObservations processes a list of runs into structured RepoObservations.
 func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, cohort string, linkNS string, hasArtifactStorage bool) *RepoObservations {
 	var totalRuns int
+	var repoRuns []*v1alpha1.Run
 	for i := range runs {
-		if runBelongsToRepo(&runs[i], ref) {
+		run := &runs[i]
+		if runBelongsToRepo(run, ref) {
 			totalRuns++
+			repoRuns = append(repoRuns, run)
 		}
 	}
 
@@ -319,14 +406,14 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 	var orderedCommits []CommitEntry
 	seenCommits := make(map[string]bool)
 	for _, sr := range matched {
-		c := runCommitSHA(sr.run)
-		if c == "" {
+		commit := runCommitSHA(sr.run)
+		if commit == "" {
 			continue
 		}
-		if !seenCommits[c] {
-			seenCommits[c] = true
+		if !seenCommits[commit] {
+			seenCommits[commit] = true
 			orderedCommits = append(orderedCommits, CommitEntry{
-				SHA:        c,
+				SHA:        commit,
 				CommitTime: sr.commitTime,
 			})
 		}
@@ -334,6 +421,10 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 
 	byCommit := make(map[string]map[string][]EvalObservation)
 	byEval := make(map[string][]EvalObservation)
+	errorsByCommit := make(map[string]map[string][]EvalErrorObservation)
+	errorsByEval := make(map[string][]EvalErrorObservation)
+	latestAttemptCommit := make(map[string]string)
+	allEvalIDSet := make(map[string]bool)
 	suitesMap := make(map[string]map[string]bool)
 	var allObs []EvalObservation
 
@@ -344,83 +435,129 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 			continue
 		}
 		for idx := range run.Status.Evals {
-			t := &run.Status.Evals[idx]
-			if t.ID == "" {
+			evalStatus := &run.Status.Evals[idx]
+			if evalStatus.ID == "" {
 				continue
 			}
-			if tc, ok := pooling.ExtractEvalCounts(*t); ok {
-				samples := tc.Samples
-				succ := tc.Successes
-				est := stats.PooledWilsonFromTotals(succ, samples, 0.95)
+
+			samples, successes, meanScore, scored, errored := extractEvalObservationCounts(*evalStatus)
+			durationSeconds, hasDuration := evalDurationSeconds(*evalStatus)
+
+			if scored {
+				point := float64(successes) / float64(samples)
+				if meanScore != nil {
+					point = *meanScore
+				}
+				est := stats.ProportionRate(point, samples, 0.95)
+				est.Method = "pooled-wilson"
 				scoreStr := fmt.Sprintf("%.2f", est.Point)
 				ciStr := fmt.Sprintf("[%.2f, %.2f]", est.CI.Lower, est.CI.Upper)
 
 				samplesLink := ""
-				if t.LogPath != "" && hasArtifactStorage {
-					samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", run.Name, url.PathEscape(t.ID)), linkNS)
+				if evalStatus.LogPath != "" && hasArtifactStorage {
+					samplesLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", run.Name, url.PathEscape(evalStatus.ID)), linkNS)
 				}
 
 				obs := EvalObservation{
-					RunName:     run.Name,
-					Run:         run,
-					EvalID:      t.ID,
-					CommitSHA:   commit,
-					CommitTime:  sr.commitTime,
-					Model:       run.Spec.Model,
-					Harness:     run.Labels["evalrunner.gke-labs.dev/harness"],
-					Samples:     samples,
-					Successes:   succ,
-					SuccessRate: t.SuccessRate,
-					ScoreStr:    scoreStr,
-					CIStr:       ciStr,
-					Est:         est,
-					SamplesLink: samplesLink,
+					RunName:         run.Name,
+					Run:             run,
+					EvalID:          evalStatus.ID,
+					EvalSet:         evalStatus.EvalSet,
+					CommitSHA:       commit,
+					CommitTime:      sr.commitTime,
+					Model:           run.Spec.Model,
+					Harness:         run.Labels["evalrunner.gke-labs.dev/harness"],
+					Samples:         samples,
+					Successes:       successes,
+					MeanScore:       meanScore,
+					SuccessRate:     evalStatus.SuccessRate,
+					DurationSeconds: durationSeconds,
+					HasDuration:     hasDuration,
+					ErrorSamples:    evalStatus.ErrorSamples,
+					ErrorSummary:    evalStatus.ErrorSummary,
+					ScoreStr:        scoreStr,
+					CIStr:           ciStr,
+					Est:             est,
+					SamplesLink:     samplesLink,
 				}
 
-				if byCommit[t.ID] == nil {
-					byCommit[t.ID] = make(map[string][]EvalObservation)
+				if byCommit[evalStatus.ID] == nil {
+					byCommit[evalStatus.ID] = make(map[string][]EvalObservation)
 				}
-				byCommit[t.ID][commit] = append(byCommit[t.ID][commit], obs)
-				byEval[t.ID] = append(byEval[t.ID], obs)
+				byCommit[evalStatus.ID][commit] = append(byCommit[evalStatus.ID][commit], obs)
+				byEval[evalStatus.ID] = append(byEval[evalStatus.ID], obs)
 				allObs = append(allObs, obs)
 
-				suite := SuiteOf(t.ID)
+				latestAttemptCommit[evalStatus.ID] = commit
+				allEvalIDSet[evalStatus.ID] = true
+
+				suite := SuiteOf(evalStatus.ID)
 				if suitesMap[suite] == nil {
 					suitesMap[suite] = make(map[string]bool)
 				}
-				suitesMap[suite][t.ID] = true
+				suitesMap[suite][evalStatus.ID] = true
+			} else if errored {
+				errorObservation := EvalErrorObservation{
+					RunName:         run.Name,
+					Run:             run,
+					EvalID:          evalStatus.ID,
+					EvalSet:         evalStatus.EvalSet,
+					CommitSHA:       commit,
+					CommitTime:      sr.commitTime,
+					Message:         evalErrorMessage(*evalStatus),
+					DurationSeconds: durationSeconds,
+					HasDuration:     hasDuration,
+				}
+				if errorsByCommit[evalStatus.ID] == nil {
+					errorsByCommit[evalStatus.ID] = make(map[string][]EvalErrorObservation)
+				}
+				errorsByCommit[evalStatus.ID][commit] = append(errorsByCommit[evalStatus.ID][commit], errorObservation)
+				errorsByEval[evalStatus.ID] = append(errorsByEval[evalStatus.ID], errorObservation)
+				latestAttemptCommit[evalStatus.ID] = commit
+				allEvalIDSet[evalStatus.ID] = true
 			}
 		}
 	}
 
+	var allEvalIDs []string
+	for evalID := range allEvalIDSet {
+		allEvalIDs = append(allEvalIDs, evalID)
+	}
+	sort.Strings(allEvalIDs)
+
 	var sortedSuites []string
 	suites := make(map[string][]string)
-	for sName, evalSet := range suitesMap {
-		sortedSuites = append(sortedSuites, sName)
-		var eIDs []string
-		for eID := range evalSet {
-			eIDs = append(eIDs, eID)
+	for suiteName, evalSet := range suitesMap {
+		sortedSuites = append(sortedSuites, suiteName)
+		var evalIDs []string
+		for evalID := range evalSet {
+			evalIDs = append(evalIDs, evalID)
 		}
-		sort.Strings(eIDs)
-		suites[sName] = eIDs
+		sort.Strings(evalIDs)
+		suites[suiteName] = evalIDs
 	}
 	sort.Strings(sortedSuites)
 
 	return &RepoObservations{
-		Ref:               ref,
-		Branch:            resolvedBranch,
-		AvailableBranches: availableBranches,
-		InProgressRuns:    inProgressRuns,
-		Cohort:            cohort,
-		LinkNS:            linkNS,
-		TotalRuns:         totalRuns,
-		Commits:           orderedCommits,
-		Observations:      allObs,
-		ByEval:            byEval,
-		ByCommit:          byCommit,
-		Suites:            suites,
-		SortedSuites:      sortedSuites,
-		MatchedSeries:     matched,
+		Ref:                 ref,
+		Branch:              resolvedBranch,
+		AvailableBranches:   availableBranches,
+		InProgressRuns:      inProgressRuns,
+		RepoRuns:            repoRuns,
+		Cohort:              cohort,
+		LinkNS:              linkNS,
+		TotalRuns:           totalRuns,
+		Commits:             orderedCommits,
+		Observations:        allObs,
+		ByEval:              byEval,
+		ByCommit:            byCommit,
+		ErrorsByEval:        errorsByEval,
+		ErrorsByCommit:      errorsByCommit,
+		LatestAttemptCommit: latestAttemptCommit,
+		AllEvalIDs:          allEvalIDs,
+		Suites:              suites,
+		SortedSuites:        sortedSuites,
+		MatchedSeries:       matched,
 	}
 }
 
@@ -429,16 +566,16 @@ func suiteScores(obs *RepoObservations) RepoScores {
 	suitesResult := make(map[string]SuiteScore)
 	var sortedSuiteNames []string
 
-	for _, sName := range obs.SortedSuites {
-		evalIDsInSuite := obs.Suites[sName]
+	for _, suiteName := range obs.SortedSuites {
+		evalIDsInSuite := obs.Suites[suiteName]
 
 		var evalScoresInSuite []EvalScore
 
-		for _, eID := range evalIDsInSuite {
+		for _, evalID := range evalIDsInSuite {
 			var evalCommits []CommitEntry
-			for _, c := range obs.Commits {
-				if len(obs.ByCommit[eID][c.SHA]) > 0 {
-					evalCommits = append(evalCommits, c)
+			for _, commit := range obs.Commits {
+				if len(obs.ByCommit[evalID][commit.SHA]) > 0 {
+					evalCommits = append(evalCommits, commit)
 				}
 			}
 
@@ -447,19 +584,26 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			}
 
 			newestCommit := evalCommits[len(evalCommits)-1]
-			newestObs := obs.ByCommit[eID][newestCommit.SHA]
+			newestObservations := obs.ByCommit[evalID][newestCommit.SHA]
 
-			var newestTasks []stats.EvalCounts
 			var latestRun *v1alpha1.Run
 			var newestTime time.Time
-			for _, o := range newestObs {
-				newestTasks = append(newestTasks, stats.EvalCounts{
-					Successes: o.Successes,
-					Samples:   o.Samples,
-				})
-				latestRun = o.Run
-				if o.CommitTime.After(newestTime) {
-					newestTime = o.CommitTime
+			var evalSet string
+			for _, observation := range newestObservations {
+				latestRun = observation.Run
+				if observation.EvalSet != "" {
+					evalSet = observation.EvalSet
+				}
+				if observation.CommitTime.After(newestTime) {
+					newestTime = observation.CommitTime
+				}
+			}
+			if evalSet == "" {
+				for i := len(obs.ByEval[evalID]) - 1; i >= 0; i-- {
+					if obs.ByEval[evalID][i].EvalSet != "" {
+						evalSet = obs.ByEval[evalID][i].EvalSet
+						break
+					}
 				}
 			}
 			if newestTime.IsZero() && latestRun != nil {
@@ -469,28 +613,23 @@ func suiteScores(obs *RepoObservations) RepoScores {
 				}
 			}
 
-			evalEst := stats.PooledWilson(newestTasks, 0.95)
+			evalEst := pooledObservationEstimate(newestObservations, 0.95)
 			evalScoreStr := fmt.Sprintf("%.2f", evalEst.Point)
 			evalCIStr := fmt.Sprintf("[%.2f, %.2f]", evalEst.CI.Lower, evalEst.CI.Upper)
 
 			evalDeltaStr := "—"
+			evalDeltaPercentStr := "—"
 			evalDeltaClass := ""
 			evalHasDelta := false
 			var evalDelta *stats.DeltaEstimate
 			if len(evalCommits) > 1 {
-				prevCommit := evalCommits[len(evalCommits)-2]
-				prevObs := obs.ByCommit[eID][prevCommit.SHA]
-				var prevTasks []stats.EvalCounts
-				for _, o := range prevObs {
-					prevTasks = append(prevTasks, stats.EvalCounts{
-						Successes: o.Successes,
-						Samples:   o.Samples,
-					})
-				}
-				prevEst := stats.PooledWilson(prevTasks, 0.95)
-				delta := stats.DifferenceUnpaired(evalEst, prevEst, 0.95)
+				previousCommit := evalCommits[len(evalCommits)-2]
+				previousObservations := obs.ByCommit[evalID][previousCommit.SHA]
+				previousEstimate := pooledObservationEstimate(previousObservations, 0.95)
+				delta := stats.DifferenceUnpaired(evalEst, previousEstimate, 0.95)
 				evalDelta = &delta
 				evalDeltaStr = FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
+				evalDeltaPercentStr = formatDeltaPercentCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
 				evalDeltaClass = DeltaChipClass(delta.CI)
 				evalHasDelta = true
 			}
@@ -499,31 +638,34 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			evalSamplesLink := ""
 			if latestRun != nil {
 				evalRunLink = runLink(obs.Ref, latestRun.Name, obs.LinkNS, latestRun.Namespace)
-				for _, o := range newestObs {
-					if o.SamplesLink != "" {
-						evalSamplesLink = o.SamplesLink
+				for _, observation := range newestObservations {
+					if observation.SamplesLink != "" {
+						evalSamplesLink = observation.SamplesLink
 						break
 					}
 				}
 			}
 
 			evalScoresInSuite = append(evalScoresInSuite, EvalScore{
-				ID:          eID,
-				Point:       evalEst.Point,
-				ScoreStr:    evalScoreStr,
-				CIStr:       evalCIStr,
-				Est:         evalEst,
-				HasDelta:    evalHasDelta,
-				DeltaStr:    evalDeltaStr,
-				DeltaClass:  evalDeltaClass,
-				Delta:       evalDelta,
-				NewestEvals: newestTasks,
-				NewestTime:  newestTime,
-				NewestRun:   latestRun,
-				CommitSHA:   newestCommit.SHA,
-				CommitShort: ShortCommit(newestCommit.SHA),
-				SamplesLink: evalSamplesLink,
-				RunLink:     evalRunLink,
+				ID:                 evalID,
+				EvalSet:            evalSet,
+				Point:              evalEst.Point,
+				ScoreStr:           evalScoreStr,
+				CIStr:              evalCIStr,
+				Est:                evalEst,
+				Samples:            evalEst.N,
+				HasDelta:           evalHasDelta,
+				DeltaStr:           evalDeltaStr,
+				DeltaPercentStr:    evalDeltaPercentStr,
+				DeltaClass:         evalDeltaClass,
+				Delta:              evalDelta,
+				NewestObservations: newestObservations,
+				NewestTime:         newestTime,
+				NewestRun:          latestRun,
+				CommitSHA:          newestCommit.SHA,
+				CommitShort:        ShortCommit(newestCommit.SHA),
+				SamplesLink:        evalSamplesLink,
+				RunLink:            evalRunLink,
 			})
 		}
 
@@ -531,36 +673,36 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			continue
 		}
 
-		// Suite score at main = mean of its evals' scores with interval from pooled samples
+		// Suite score = mean of its evals' scores with interval from pooled samples
 		var sumEvalScores float64
-		var suiteTasks []stats.EvalCounts
+		var suiteObservations []EvalObservation
 		var newestSuiteTime time.Time
 		var newestSuiteRun *v1alpha1.Run
-		for _, es := range evalScoresInSuite {
-			sumEvalScores += es.Point
-			suiteTasks = append(suiteTasks, es.NewestEvals...)
-			if es.NewestTime.After(newestSuiteTime) {
-				newestSuiteTime = es.NewestTime
-				newestSuiteRun = es.NewestRun
+		for _, evalScore := range evalScoresInSuite {
+			sumEvalScores += evalScore.Point
+			suiteObservations = append(suiteObservations, evalScore.NewestObservations...)
+			if evalScore.NewestTime.After(newestSuiteTime) {
+				newestSuiteTime = evalScore.NewestTime
+				newestSuiteRun = evalScore.NewestRun
 			}
 		}
 		suiteScorePoint := sumEvalScores / float64(len(evalScoresInSuite))
-		suitePooledEst := stats.PooledWilson(suiteTasks, 0.95)
+		suitePooledEst := pooledObservationEstimate(suiteObservations, 0.95)
 		suiteScoreStr := fmt.Sprintf("%.2f", suiteScorePoint)
 		suiteCIStr := fmt.Sprintf("[%.2f, %.2f]", suitePooledEst.CI.Lower, suitePooledEst.CI.Upper)
 
 		// Suite commits in chronological order
 		var suiteCommits []CommitEntry
-		for _, c := range obs.Commits {
+		for _, commit := range obs.Commits {
 			hasObs := false
-			for _, eID := range evalIDsInSuite {
-				if len(obs.ByCommit[eID][c.SHA]) > 0 {
+			for _, evalID := range evalIDsInSuite {
+				if len(obs.ByCommit[evalID][commit.SHA]) > 0 {
 					hasObs = true
 					break
 				}
 			}
 			if hasObs {
-				suiteCommits = append(suiteCommits, c)
+				suiteCommits = append(suiteCommits, commit)
 			}
 		}
 
@@ -577,42 +719,36 @@ func suiteScores(obs *RepoObservations) RepoScores {
 		suiteHasDelta := false
 		var suiteDelta *stats.DeltaEstimate
 		if len(suiteCommits) > 1 {
-			prevCommit := suiteCommits[len(suiteCommits)-2]
-			var prevEvalScores []float64
-			var prevSuiteTasks []stats.EvalCounts
-			for _, eID := range evalIDsInSuite {
-				eObs := obs.ByCommit[eID][prevCommit.SHA]
-				if len(eObs) > 0 {
-					var eTasks []stats.EvalCounts
-					for _, o := range eObs {
-						eTasks = append(eTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-						prevSuiteTasks = append(prevSuiteTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-					}
-					eEst := stats.PooledWilson(eTasks, 0.95)
-					prevEvalScores = append(prevEvalScores, eEst.Point)
+			previousCommit := suiteCommits[len(suiteCommits)-2]
+			var previousEvalScores []float64
+			var previousSuiteObservations []EvalObservation
+			for _, evalID := range evalIDsInSuite {
+				evalObservations := obs.ByCommit[evalID][previousCommit.SHA]
+				if len(evalObservations) > 0 {
+					previousSuiteObservations = append(previousSuiteObservations, evalObservations...)
+					evalEstimate := pooledObservationEstimate(evalObservations, 0.95)
+					previousEvalScores = append(previousEvalScores, evalEstimate.Point)
 				}
 			}
-			if len(prevEvalScores) > 0 {
-				var prevSum float64
-				for _, s := range prevEvalScores {
-					prevSum += s
+			if len(previousEvalScores) > 0 {
+				var previousSum float64
+				for _, score := range previousEvalScores {
+					previousSum += score
 				}
-				prevSuitePoint := prevSum / float64(len(prevEvalScores))
-				prevSuitePooled := stats.PooledWilson(prevSuiteTasks, 0.95)
+				previousSuitePoint := previousSum / float64(len(previousEvalScores))
+				previousSuitePooled := pooledObservationEstimate(previousSuiteObservations, 0.95)
 
-				curSuiteEst := stats.Estimate{
+				currentSuiteEstimate := stats.Estimate{
 					Point:  suiteScorePoint,
-					CI:     suitePooledEst.CI,
 					N:      suitePooledEst.N,
 					Method: "pooled-wilson",
 				}
-				prevSuiteEst := stats.Estimate{
-					Point:  prevSuitePoint,
-					CI:     prevSuitePooled.CI,
-					N:      prevSuitePooled.N,
+				previousSuiteEstimate := stats.Estimate{
+					Point:  previousSuitePoint,
+					N:      previousSuitePooled.N,
 					Method: "pooled-wilson",
 				}
-				delta := stats.DifferenceUnpaired(curSuiteEst, prevSuiteEst, 0.95)
+				delta := stats.DifferenceUnpaired(currentSuiteEstimate, previousSuiteEstimate, 0.95)
 				suiteDelta = &delta
 				suiteDeltaStr = FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
 				suiteDeltaClass = DeltaChipClass(delta.CI)
@@ -620,67 +756,62 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			}
 		}
 
-		sScore := SuiteScore{
-			Name:        sName,
-			Point:       suiteScorePoint,
-			ScoreStr:    suiteScoreStr,
-			CIStr:       suiteCIStr,
-			Est:         suitePooledEst,
-			HasDelta:    suiteHasDelta,
-			DeltaStr:    suiteDeltaStr,
-			DeltaClass:  suiteDeltaClass,
-			Delta:       suiteDelta,
-			EvalsCount:  len(evalScoresInSuite),
-			CommitSHA:   suiteCommitSHA,
-			CommitShort: suiteCommitShort,
-			NewestTime:  newestSuiteTime,
-			NewestRun:   newestSuiteRun,
-			NewestEvals: suiteTasks,
-			Commits:     suiteCommits,
-			Evals:       evalScoresInSuite,
+		suiteScore := SuiteScore{
+			Name:               suiteName,
+			Point:              suiteScorePoint,
+			ScoreStr:           suiteScoreStr,
+			CIStr:              suiteCIStr,
+			Est:                suitePooledEst,
+			HasDelta:           suiteHasDelta,
+			DeltaStr:           suiteDeltaStr,
+			DeltaClass:         suiteDeltaClass,
+			Delta:              suiteDelta,
+			EvalsCount:         len(evalScoresInSuite),
+			CommitSHA:          suiteCommitSHA,
+			CommitShort:        suiteCommitShort,
+			NewestTime:         newestSuiteTime,
+			NewestRun:          newestSuiteRun,
+			NewestObservations: suiteObservations,
+			Commits:            suiteCommits,
+			Evals:              evalScoresInSuite,
 		}
-		suitesResult[sName] = sScore
-		sortedSuiteNames = append(sortedSuiteNames, sName)
+		suitesResult[suiteName] = suiteScore
+		sortedSuiteNames = append(sortedSuiteNames, suiteName)
 	}
 
-	// Overall headline score across all suites
+	// Overall headline score across all tracked scored evals
 	var overallPoint float64
-	var allTasks []stats.EvalCounts
-	for _, sName := range sortedSuiteNames {
-		sr := suitesResult[sName]
-		overallPoint += sr.Point
-		allTasks = append(allTasks, sr.NewestEvals...)
+	var allNewestObservations []EvalObservation
+	for _, suiteName := range sortedSuiteNames {
+		suiteResult := suitesResult[suiteName]
+		overallPoint += suiteResult.Point
+		allNewestObservations = append(allNewestObservations, suiteResult.NewestObservations...)
 	}
 	if len(sortedSuiteNames) > 0 {
 		overallPoint /= float64(len(sortedSuiteNames))
 	}
-	overallPooled := stats.PooledWilson(allTasks, 0.95)
+	overallPooled := pooledObservationEstimate(allNewestObservations, 0.95)
 	overallScoreStr := fmt.Sprintf("%.2f", overallPoint)
 	overallCIStr := fmt.Sprintf("[%.2f, %.2f]", overallPooled.CI.Lower, overallPooled.CI.Upper)
 
-	// Derive headline commit and time from newest commit that actually has observations
+	// Derive headline commit and time from newest commit that actually has observations (scored or errored)
 	var newestOverallCommitSHA string
 	var newestOverallTime time.Time
 	var newestOverallRun *v1alpha1.Run
 	for i := len(obs.Commits) - 1; i >= 0; i-- {
-		c := obs.Commits[i]
+		commit := obs.Commits[i]
 		hasAnyObs := false
-		for _, eList := range obs.Suites {
-			for _, eID := range eList {
-				if len(obs.ByCommit[eID][c.SHA]) > 0 {
-					hasAnyObs = true
-					break
-				}
-			}
-			if hasAnyObs {
+		for _, evalID := range obs.AllEvalIDs {
+			if len(obs.ByCommit[evalID][commit.SHA]) > 0 || len(obs.ErrorsByCommit[evalID][commit.SHA]) > 0 {
+				hasAnyObs = true
 				break
 			}
 		}
 		if hasAnyObs {
-			newestOverallCommitSHA = c.SHA
-			newestOverallTime = c.CommitTime
+			newestOverallCommitSHA = commit.SHA
+			newestOverallTime = commit.CommitTime
 			for _, sr := range obs.MatchedSeries {
-				if runCommitSHA(sr.run) == c.SHA {
+				if runCommitSHA(sr.run) == commit.SHA {
 					newestOverallRun = sr.run
 					break
 				}
@@ -706,32 +837,28 @@ func suiteScores(obs *RepoObservations) RepoScores {
 // EvalSparklineItems generates series items for an eval over the given sparkline commits.
 func (obs *RepoObservations) EvalSparklineItems(evalID string, sparklineCommits []CommitEntry) []SeriesItem {
 	var items []SeriesItem
-	for _, sc := range sparklineCommits {
-		obsList := obs.ByCommit[evalID][sc.SHA]
-		sItem := SeriesItem{
-			CommitSHA:      sc.SHA,
-			CommitSHAShort: ShortCommit(sc.SHA),
-			CommitTime:     sc.CommitTime,
+	for _, commit := range sparklineCommits {
+		obsList := obs.ByCommit[evalID][commit.SHA]
+		item := SeriesItem{
+			CommitSHA:      commit.SHA,
+			CommitSHAShort: ShortCommit(commit.SHA),
+			CommitTime:     commit.CommitTime,
 		}
 		if len(obsList) > 0 {
-			var cTasks []stats.EvalCounts
-			for _, o := range obsList {
-				cTasks = append(cTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-			}
-			cEst := stats.PooledWilson(cTasks, 0.95)
-			p := cEst.Point
+			commitEstimate := pooledObservationEstimate(obsList, 0.95)
+			point := commitEstimate.Point
 			ci := v1alpha1.ConfidenceInterval{
-				Lower:      cEst.CI.Lower,
-				Upper:      cEst.CI.Upper,
-				Confidence: cEst.Confidence,
-				Method:     cEst.Method,
+				Lower:      commitEstimate.CI.Lower,
+				Upper:      commitEstimate.CI.Upper,
+				Confidence: commitEstimate.Confidence,
+				Method:     commitEstimate.Method,
 			}
-			sItem.HasPoint = true
-			sItem.SuccessRate = &p
-			sItem.CI = &ci
-			sItem.ObservationCount = len(obsList)
+			item.HasPoint = true
+			item.SuccessRate = &point
+			item.CI = &ci
+			item.ObservationCount = len(obsList)
 		}
-		items = append(items, sItem)
+		items = append(items, item)
 	}
 	return items
 }
@@ -740,47 +867,43 @@ func (obs *RepoObservations) EvalSparklineItems(evalID string, sparklineCommits 
 func (obs *RepoObservations) SuiteSparklineItems(suiteName string, sparklineCommits []CommitEntry) []SeriesItem {
 	evalIDs := obs.Suites[suiteName]
 	var items []SeriesItem
-	for _, sc := range sparklineCommits {
-		sItem := SeriesItem{
-			CommitSHA:      sc.SHA,
-			CommitSHAShort: ShortCommit(sc.SHA),
-			CommitTime:     sc.CommitTime,
+	for _, commit := range sparklineCommits {
+		item := SeriesItem{
+			CommitSHA:      commit.SHA,
+			CommitSHAShort: ShortCommit(commit.SHA),
+			CommitTime:     commit.CommitTime,
 		}
-		var cEvalsScores []float64
-		var cSuiteTasks []stats.EvalCounts
+		var commitEvalScores []float64
+		var commitSuiteObservations []EvalObservation
 		obsInSuite := 0
-		for _, eID := range evalIDs {
-			obsList := obs.ByCommit[eID][sc.SHA]
+		for _, evalID := range evalIDs {
+			obsList := obs.ByCommit[evalID][commit.SHA]
 			if len(obsList) > 0 {
 				obsInSuite += len(obsList)
-				var eTasks []stats.EvalCounts
-				for _, o := range obsList {
-					eTasks = append(eTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-					cSuiteTasks = append(cSuiteTasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-				}
-				eEst := stats.PooledWilson(eTasks, 0.95)
-				cEvalsScores = append(cEvalsScores, eEst.Point)
+				commitSuiteObservations = append(commitSuiteObservations, obsList...)
+				evalEstimate := pooledObservationEstimate(obsList, 0.95)
+				commitEvalScores = append(commitEvalScores, evalEstimate.Point)
 			}
 		}
-		if len(cEvalsScores) > 0 {
+		if len(commitEvalScores) > 0 {
 			sum := 0.0
-			for _, s := range cEvalsScores {
-				sum += s
+			for _, score := range commitEvalScores {
+				sum += score
 			}
-			meanScore := sum / float64(len(cEvalsScores))
-			cEst := stats.PooledWilson(cSuiteTasks, 0.95)
+			meanScore := sum / float64(len(commitEvalScores))
+			commitEstimate := pooledObservationEstimate(commitSuiteObservations, 0.95)
 			ci := v1alpha1.ConfidenceInterval{
-				Lower:      cEst.CI.Lower,
-				Upper:      cEst.CI.Upper,
-				Confidence: cEst.Confidence,
-				Method:     cEst.Method,
+				Lower:      commitEstimate.CI.Lower,
+				Upper:      commitEstimate.CI.Upper,
+				Confidence: commitEstimate.Confidence,
+				Method:     commitEstimate.Method,
 			}
-			sItem.HasPoint = true
-			sItem.SuccessRate = &meanScore
-			sItem.CI = &ci
-			sItem.ObservationCount = obsInSuite
+			item.HasPoint = true
+			item.SuccessRate = &meanScore
+			item.CI = &ci
+			item.ObservationCount = obsInSuite
 		}
-		items = append(items, sItem)
+		items = append(items, item)
 	}
 	return items
 }
@@ -788,36 +911,31 @@ func (obs *RepoObservations) SuiteSparklineItems(suiteName string, sparklineComm
 // OverallSparklineItems generates series items pooled across all evals over the given sparkline commits.
 func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntry) []SeriesItem {
 	var items []SeriesItem
-	for _, sc := range sparklineCommits {
-		sItem := SeriesItem{
-			CommitSHA:      sc.SHA,
-			CommitSHAShort: ShortCommit(sc.SHA),
-			CommitTime:     sc.CommitTime,
+	for _, commit := range sparklineCommits {
+		item := SeriesItem{
+			CommitSHA:      commit.SHA,
+			CommitSHAShort: ShortCommit(commit.SHA),
+			CommitTime:     commit.CommitTime,
 		}
-		var cTasks []stats.EvalCounts
+		var commitObservations []EvalObservation
 		for _, obsList := range obs.ByCommit {
-			for _, o := range obsList[sc.SHA] {
-				cTasks = append(cTasks, stats.EvalCounts{
-					Successes: o.Successes,
-					Samples:   o.Samples,
-				})
-			}
+			commitObservations = append(commitObservations, obsList[commit.SHA]...)
 		}
-		if len(cTasks) > 0 {
-			cEst := stats.PooledWilson(cTasks, 0.95)
-			p := cEst.Point
+		if len(commitObservations) > 0 {
+			commitEstimate := pooledObservationEstimate(commitObservations, 0.95)
+			point := commitEstimate.Point
 			ci := v1alpha1.ConfidenceInterval{
-				Lower:      cEst.CI.Lower,
-				Upper:      cEst.CI.Upper,
-				Confidence: cEst.Confidence,
-				Method:     cEst.Method,
+				Lower:      commitEstimate.CI.Lower,
+				Upper:      commitEstimate.CI.Upper,
+				Confidence: commitEstimate.Confidence,
+				Method:     commitEstimate.Method,
 			}
-			sItem.HasPoint = true
-			sItem.SuccessRate = &p
-			sItem.CI = &ci
-			sItem.ObservationCount = len(cTasks)
+			item.HasPoint = true
+			item.SuccessRate = &point
+			item.CI = &ci
+			item.ObservationCount = len(commitObservations)
 		}
-		items = append(items, sItem)
+		items = append(items, item)
 	}
 	return items
 }
