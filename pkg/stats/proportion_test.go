@@ -79,6 +79,38 @@ func TestProportionWilsonKnownValues(t *testing.T) {
 	}
 }
 
+func TestProportionRate(t *testing.T) {
+	// Parity with Proportion for binary rates
+	binaryEstimate := Proportion(7, 10, 0.95)
+	rateEstimate := ProportionRate(0.70, 10, 0.95)
+	if rateEstimate != binaryEstimate {
+		t.Errorf("ProportionRate(0.70, 10, 0.95) = %+v, want %+v", rateEstimate, binaryEstimate)
+	}
+
+	// Continuous score with n=1 (e.g. MeanScore 0.75) yields bounded CI containing point estimate
+	continuousEstimate := ProportionRate(0.75, 1, 0.95)
+	if continuousEstimate.Point != 0.75 || continuousEstimate.N != 1 {
+		t.Errorf("ProportionRate(0.75, 1, 0.95) = %+v, want Point=0.75 N=1", continuousEstimate)
+	}
+	if !(continuousEstimate.CI.Lower >= 0.0 && continuousEstimate.CI.Lower < 0.75 && continuousEstimate.CI.Upper > 0.75 && continuousEstimate.CI.Upper <= 1.0) {
+		t.Errorf("ProportionRate(0.75, 1, 0.95) CI = %+v, want interval strictly containing 0.75 in [0, 1]", continuousEstimate.CI)
+	}
+
+	// Clamping out-of-range rates and n <= 0
+	if got := ProportionRate(-0.25, 10, 0.95); got.Point != 0.0 || got.CI.Lower != 0.0 {
+		t.Errorf("negative rate should clamp to 0, got %+v", got)
+	}
+	if got := ProportionRate(1.5, 10, 0.95); got.Point != 1.0 || got.CI.Upper != 1.0 {
+		t.Errorf("rate > 1 should clamp to 1, got %+v", got)
+	}
+	if got := ProportionRate(math.NaN(), 10, 0.95); got.Point != 0.0 {
+		t.Errorf("NaN rate should clamp to 0, got %+v", got)
+	}
+	if got := ProportionRate(0.5, 0, 0.95); got.CI.Lower != 0.0 || got.CI.Upper != 1.0 || got.N != 0 {
+		t.Errorf("n=0 should return [0, 1], got %+v", got)
+	}
+}
+
 func TestMeanStudentT(t *testing.T) {
 	// Empty scores
 	emptyEst := Mean([]float64{}, 0.95)
