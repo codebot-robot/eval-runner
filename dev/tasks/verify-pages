@@ -46,7 +46,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  ADAPTIVE_TRAJECTORY,
+  ADAPTIVE_BATCH_STEPS,
   PR_SCENARIOS,
   samplesForHalfWidth,
   waldInterval,
@@ -105,16 +105,24 @@ const n10 = samplesForHalfWidth(0.10, 0.5);
 const n5 = samplesForHalfWidth(0.05, 0.5);
 assert.ok(n5 >= n10 * 3.8 && n5 <= n10 * 4.2, `Expected ~4x scaling, got ${n10} -> ${n5}`);
 
-// Verify adaptive trajectory monotonicity and PR scenarios completeness.
-for (let i = 1; i < ADAPTIVE_TRAJECTORY.length; i += 1) {
-  assert.ok(
-    ADAPTIVE_TRAJECTORY[i].samples > ADAPTIVE_TRAJECTORY[i - 1].samples,
-    "ADAPTIVE_TRAJECTORY samples must strictly increase"
-  );
-  const prevWidth = ADAPTIVE_TRAJECTORY[i - 1].upper - ADAPTIVE_TRAJECTORY[i - 1].lower;
-  const currWidth = ADAPTIVE_TRAJECTORY[i].upper - ADAPTIVE_TRAJECTORY[i].lower;
-  assert.ok(currWidth < prevWidth, "ADAPTIVE_TRAJECTORY CI width must narrow as n grows");
+// Verify adaptive batch progression monotonicity and stopping-point alignment with docs/statistics.md §5.2.
+for (let i = 0; i < ADAPTIVE_BATCH_STEPS.length; i += 1) {
+  const step = ADAPTIVE_BATCH_STEPS[i];
+  const expectedLabel = step.lower > 0 ? "improved" : "continue";
+  assert.equal(step.label, expectedLabel, `Step n=${step.samples} label must match lower > 0`);
+  if (i > 0) {
+    assert.ok(
+      step.samples > ADAPTIVE_BATCH_STEPS[i - 1].samples,
+      "ADAPTIVE_BATCH_STEPS samples must strictly increase"
+    );
+    const prevWidth = ADAPTIVE_BATCH_STEPS[i - 1].upper - ADAPTIVE_BATCH_STEPS[i - 1].lower;
+    const currWidth = step.upper - step.lower;
+    assert.ok(currWidth < prevWidth, "ADAPTIVE_BATCH_STEPS CI width must narrow as n grows");
+  }
 }
+const firstStop = ADAPTIVE_BATCH_STEPS.find((step) => step.lower > 0);
+assert.ok(firstStop, "ADAPTIVE_BATCH_STEPS must contain a stopping batch with lower > 0");
+assert.equal(firstStop.samples, 48, "First batch clearing zero must align with docs/statistics.md §5.2 (n=48)");
 
 for (const key of ["improved", "regressed", "unchanged", "inconclusive"]) {
   const sc = PR_SCENARIOS[key];
