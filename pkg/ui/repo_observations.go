@@ -19,28 +19,214 @@ import (
 	"fmt"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// RepoObservations holds raw main-branch baseline observations for a repository.
+const defaultRepoBranch = "main"
+
+type repoBranchTimestamp struct {
+	branch       string
+	commitTime   time.Time
+	creationTime time.Time
+}
+
+// resolveRepoBranch resolves the active branch for a repository from its baseline Runs.
+// It collects all branches that have completed or failed base-* Runs for ref, sorted with
+// "main" first (when present) followed by remaining branches ordered newest baseline Run first
+// (tie-breaking alphabetically). When requestedBranch is non-empty, requestedBranch is preserved.
+// Otherwise, "main" is preferred when baseline Runs exist on "main", falling back to the branch
+// with the newest baseline Run (by commit time, then CreationTimestamp). If no completed or failed
+// baseline Runs exist on any branch, in-progress Running baseline Runs are checked using the same
+// preference order before falling back to "main".
+func resolveRepoBranch(runs []v1alpha1.Run, ref RepoRef, requestedBranch string) (string, []string) {
+	completedBranches := collectBaselineBranchTimestamps(runs, ref, func(phase v1alpha1.RunPhase) bool {
+		return phase == v1alpha1.RunPhaseCompleted || phase == v1alpha1.RunPhaseFailed
+	})
+	availableBranches := sortedRepoBranchNames(completedBranches)
+
+	trimmedRequest := strings.TrimSpace(requestedBranch)
+	if trimmedRequest != "" {
+		return trimmedRequest, availableBranches
+	}
+
+	if len(availableBranches) > 0 {
+		return availableBranches[0], availableBranches
+	}
+
+	runningBranches := sortedRepoBranchNames(collectBaselineBranchTimestamps(runs, ref, func(phase v1alpha1.RunPhase) bool {
+		return phase == v1alpha1.RunPhaseRunning
+	}))
+	if len(runningBranches) > 0 {
+		return runningBranches[0], nil
+	}
+
+	return defaultRepoBranch, nil
+}
+
+func collectBaselineBranchTimestamps(runs []v1alpha1.Run, ref RepoRef, matchPhase func(v1alpha1.RunPhase) bool) map[string]repoBranchTimestamp {
+	latestByBranch := make(map[string]repoBranchTimestamp)
+	for i := range runs {
+		run := &runs[i]
+		if !matchPhase(run.Status.Phase) {
+			continue
+		}
+		if !strings.HasPrefix(run.Name, "base-") {
+			continue
+		}
+		branchLabel := strings.TrimSpace(run.Labels[consumer.LabelBranch])
+		if branchLabel == "" {
+			continue
+		}
+		runRef, ok := runRepoRef(run)
+		if !ok || !runRef.Equal(ref) {
+			continue
+		}
+		commitTime, _ := pooling.RunCommitTime(run)
+		creationTime := run.CreationTimestamp.Time
+		existing, found := latestByBranch[branchLabel]
+		if !found || isNewerBranchRun(commitTime, creationTime, existing.commitTime, existing.creationTime) {
+			latestByBranch[branchLabel] = repoBranchTimestamp{
+				branch:       branchLabel,
+				commitTime:   commitTime,
+				creationTime: creationTime,
+			}
+		}
+	}
+	return latestByBranch
+}
+
+func isNewerBranchRun(commitTime, creationTime, otherCommitTime, otherCreationTime time.Time) bool {
+	if !commitTime.Equal(otherCommitTime) {
+		return commitTime.After(otherCommitTime)
+	}
+	return creationTime.After(otherCreationTime)
+}
+
+func sortedRepoBranchNames(byBranch map[string]repoBranchTimestamp) []string {
+	if len(byBranch) == 0 {
+		return nil
+	}
+	entries := make([]repoBranchTimestamp, 0, len(byBranch))
+	for _, entry := range byBranch {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].branch == defaultRepoBranch {
+			return true
+		}
+		if entries[j].branch == defaultRepoBranch {
+			return false
+		}
+		if !entries[i].commitTime.Equal(entries[j].commitTime) {
+			return entries[i].commitTime.After(entries[j].commitTime)
+		}
+		if !entries[i].creationTime.Equal(entries[j].creationTime) {
+			return entries[i].creationTime.After(entries[j].creationTime)
+		}
+		return entries[i].branch < entries[j].branch
+	})
+	branches := make([]string, len(entries))
+	for i, entry := range entries {
+		branches[i] = entry.branch
+	}
+	return branches
+}
+
+func collectRunningBaselineRuns(runs []v1alpha1.Run, ref RepoRef, branch, cohort string) []*v1alpha1.Run {
+	var running []*v1alpha1.Run
+	sanitizedBranch := sanitizeBranchLabel(branch)
+	for i := range runs {
+		run := &runs[i]
+		if run.Status.Phase != v1alpha1.RunPhaseRunning {
+			continue
+		}
+		if !strings.HasPrefix(run.Name, "base-") {
+			continue
+		}
+		runBranch := strings.TrimSpace(run.Labels[consumer.LabelBranch])
+		if runBranch == "" {
+			continue
+		}
+		if runBranch != branch && runBranch != sanitizedBranch {
+			continue
+		}
+		if cohort != "" && run.Spec.Cohort != cohort {
+			continue
+		}
+		runRef, ok := runRepoRef(run)
+		if !ok || !runRef.Equal(ref) {
+			continue
+		}
+		running = append(running, run)
+	}
+	sort.Slice(running, func(i, j int) bool {
+		timeI, _ := pooling.RunCommitTime(running[i])
+		timeJ, _ := pooling.RunCommitTime(running[j])
+		if !timeI.Equal(timeJ) {
+			return timeI.After(timeJ)
+		}
+		if !running[i].CreationTimestamp.Time.Equal(running[j].CreationTimestamp.Time) {
+			return running[i].CreationTimestamp.Time.After(running[j].CreationTimestamp.Time)
+		}
+		return running[i].Name < running[j].Name
+	})
+	return running
+}
+
+func buildRepoBranchLinks(ref RepoRef, activeBranch string, availableBranches []string, cohort string, linkNamespace string) []RepoBranchOption {
+	if len(availableBranches) <= 1 {
+		return nil
+	}
+	sanitizedActive := sanitizeBranchLabel(activeBranch)
+	options := make([]RepoBranchOption, 0, len(availableBranches))
+	for _, candidateBranch := range availableBranches {
+		params := url.Values{}
+		params.Set("branch", candidateBranch)
+		if cohort != "" {
+			params.Set("cohort", cohort)
+		}
+		options = append(options, RepoBranchOption{
+			Name:   candidateBranch,
+			Link:   repoLink(ref, "?"+params.Encode(), linkNamespace),
+			Active: candidateBranch == activeBranch || candidateBranch == sanitizedActive,
+		})
+	}
+	return options
+}
+
+func buildInProgressRunsIndicator(ref RepoRef, runningRuns []*v1alpha1.Run, linkNamespace string) (int, string) {
+	if len(runningRuns) == 0 {
+		return 0, ""
+	}
+	if len(runningRuns) == 1 {
+		return 1, runLink(ref, runningRuns[0].Name, linkNamespace, runningRuns[0].Namespace)
+	}
+	return len(runningRuns), repoLink(ref, "/runs", linkNamespace)
+}
+
+// RepoObservations holds baseline observations for a repository on a resolved branch.
 type RepoObservations struct {
-	Ref           RepoRef
-	Branch        string
-	Cohort        string
-	LinkNS        string
-	TotalRuns     int
-	Commits       []CommitEntry
-	Observations  []EvalObservation
-	ByEval        map[string][]EvalObservation
-	ByCommit      map[string]map[string][]EvalObservation // taskID -> commitSHA -> observations
-	Suites        map[string][]string                     // suiteName -> sorted evalIDs
-	SortedSuites  []string
-	MatchedSeries []seriesRun
+	Ref               RepoRef
+	Branch            string
+	AvailableBranches []string
+	InProgressRuns    []*v1alpha1.Run
+	Cohort            string
+	LinkNS            string
+	TotalRuns         int
+	Commits           []CommitEntry
+	Observations      []EvalObservation
+	ByEval            map[string][]EvalObservation
+	ByCommit          map[string]map[string][]EvalObservation // taskID -> commitSHA -> observations
+	Suites            map[string][]string                     // suiteName -> sorted evalIDs
+	SortedSuites      []string
+	MatchedSeries     []seriesRun
 }
 
 // EvalScore holds computed scores and deltas for a single eval.
@@ -118,7 +304,7 @@ func (s *Server) collectRepoObservations(ctx context.Context, ns string, ref Rep
 }
 
 // buildRepoObservations processes a list of runs into structured RepoObservations.
-func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, branch, cohort string, linkNS string, hasArtifactStorage bool) *RepoObservations {
+func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, cohort string, linkNS string, hasArtifactStorage bool) *RepoObservations {
 	var totalRuns int
 	for i := range runs {
 		if runBelongsToRepo(&runs[i], ref) {
@@ -126,7 +312,9 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, branch, cohort stri
 		}
 	}
 
-	matched := collectSeries(runs, ref, branch, cohort)
+	resolvedBranch, availableBranches := resolveRepoBranch(runs, ref, requestedBranch)
+	inProgressRuns := collectRunningBaselineRuns(runs, ref, resolvedBranch, cohort)
+	matched := collectSeries(runs, ref, resolvedBranch, cohort)
 
 	var orderedCommits []CommitEntry
 	seenCommits := make(map[string]bool)
@@ -219,18 +407,20 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, branch, cohort stri
 	sort.Strings(sortedSuites)
 
 	return &RepoObservations{
-		Ref:           ref,
-		Branch:        branch,
-		Cohort:        cohort,
-		LinkNS:        linkNS,
-		TotalRuns:     totalRuns,
-		Commits:       orderedCommits,
-		Observations:  allObs,
-		ByEval:        byEval,
-		ByCommit:      byCommit,
-		Suites:        suites,
-		SortedSuites:  sortedSuites,
-		MatchedSeries: matched,
+		Ref:               ref,
+		Branch:            resolvedBranch,
+		AvailableBranches: availableBranches,
+		InProgressRuns:    inProgressRuns,
+		Cohort:            cohort,
+		LinkNS:            linkNS,
+		TotalRuns:         totalRuns,
+		Commits:           orderedCommits,
+		Observations:      allObs,
+		ByEval:            byEval,
+		ByCommit:          byCommit,
+		Suites:            suites,
+		SortedSuites:      sortedSuites,
+		MatchedSeries:     matched,
 	}
 }
 

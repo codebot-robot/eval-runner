@@ -813,3 +813,66 @@ func TestBadgeLabel_WordmarkDotAndJSON(t *testing.T) {
 		}
 	})
 }
+
+func TestBadgeHandler_NonMainOnlyBranchResolution(t *testing.T) {
+	commitTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rateRebased := 0.84
+	rebasedRun := createTestRun("base-rebased", "rebased-evals", "bbbb222222222222222222222222222222222222", commitTime, []v1alpha1.EvalStatus{
+		{
+			ID:          "suite/rebased-eval",
+			Phase:       v1alpha1.EvalPhaseCompleted,
+			Samples:     100,
+			Successes:   84,
+			SuccessRate: &rateRebased,
+		},
+	})
+	server := setupBadgeTestServer(t, rebasedRun)
+
+	svgRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.svg", nil)
+	svgRecorder := httptest.NewRecorder()
+	server.ServeHTTP(svgRecorder, svgRequest)
+	if svgRecorder.Code != http.StatusOK {
+		t.Fatalf("badge.svg status = %d, want 200", svgRecorder.Code)
+	}
+	if !strings.Contains(svgRecorder.Body.String(), "84%") {
+		t.Errorf("expected badge.svg to resolve rebased-evals and show 84%%, got:\n%s", svgRecorder.Body.String())
+	}
+
+	jsonRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json", nil)
+	jsonRecorder := httptest.NewRecorder()
+	server.ServeHTTP(jsonRecorder, jsonRequest)
+	if jsonRecorder.Code != http.StatusOK {
+		t.Fatalf("badge.json status = %d, want 200", jsonRecorder.Code)
+	}
+	var badgeResponse ShieldsEndpointResponse
+	if err := json.Unmarshal(jsonRecorder.Body.Bytes(), &badgeResponse); err != nil {
+		t.Fatalf("unmarshal badge.json: %v", err)
+	}
+	if !strings.HasPrefix(badgeResponse.Message, "84%") {
+		t.Errorf("badge.json message = %q, want prefix 84%%", badgeResponse.Message)
+	}
+
+	sparklineRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/sparkline.svg", nil)
+	sparklineRecorder := httptest.NewRecorder()
+	server.ServeHTTP(sparklineRecorder, sparklineRequest)
+	if sparklineRecorder.Code != http.StatusOK {
+		t.Fatalf("sparkline.svg status = %d, want 200", sparklineRecorder.Code)
+	}
+	if !strings.Contains(sparklineRecorder.Body.String(), "<circle") {
+		t.Errorf("expected sparkline.svg to render data point from rebased-evals, got:\n%s", sparklineRecorder.Body.String())
+	}
+
+	overrideRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json?branch=main", nil)
+	overrideRecorder := httptest.NewRecorder()
+	server.ServeHTTP(overrideRecorder, overrideRequest)
+	if overrideRecorder.Code != http.StatusOK {
+		t.Fatalf("override badge.json status = %d, want 200", overrideRecorder.Code)
+	}
+	var overrideResponse ShieldsEndpointResponse
+	if err := json.Unmarshal(overrideRecorder.Body.Bytes(), &overrideResponse); err != nil {
+		t.Fatalf("unmarshal override badge.json: %v", err)
+	}
+	if overrideResponse.Message != "no data" {
+		t.Errorf("explicit ?branch=main message = %q, want %q", overrideResponse.Message, "no data")
+	}
+}

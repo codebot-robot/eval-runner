@@ -414,7 +414,25 @@ const repoOverviewTemplate = `
     <div class="card">
       <div class="card-header">
         <h1 class="card-title">Overview</h1>
+        {{- if or (gt (len .BranchLinks) 1) (gt .InProgressRunsCount 0) }}
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          {{- if gt .InProgressRunsCount 0 }}
+          <a href="{{ .InProgressRunsLink }}" class="chip pending" style="text-decoration:none;font-size:12px"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
+          {{- end }}
+          {{- if gt (len .BranchLinks) 1 }}
+          <div class="metric-filter-bar" style="margin:0">
+            <span class="filter-label">Branch:</span>
+            {{- range .BranchLinks }}
+            <a href="{{ .Link }}" class="filter-chip mono {{ if .Active }}active{{ end }}" style="font-size:12px;padding:3px 8px">{{ .Name }}</a>
+            {{- end }}
+          </div>
+          {{- else }}
+          <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
+          {{- end }}
+        </div>
+        {{- else }}
         <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
+        {{- end }}
       </div>
       <div class="card-body">
         <div class="empty-state">
@@ -430,7 +448,7 @@ const repoOverviewTemplate = `
         <span class="headline-ci">{{ .OverallCILabel }}</span>
       </div>
       <div class="headline-meta">
-        at commit {{ if .OverallCommitLink }}<a href="{{ .OverallCommitLink }}" class="mono">{{ .OverallCommitShort }}</a>{{ else }}<span class="mono">{{ .OverallCommitShort }}</span>{{ end }} · <span title="{{ .OverallTimeUTC }}">{{ .OverallTimeStr }}</span>
+        at commit {{ if .OverallCommitLink }}<a href="{{ .OverallCommitLink }}" class="mono">{{ .OverallCommitShort }}</a>{{ else }}<span class="mono">{{ .OverallCommitShort }}</span>{{ end }} · <span title="{{ .OverallTimeUTC }}">{{ .OverallTimeStr }}</span>{{- if gt .InProgressRunsCount 0 }} <a href="{{ .InProgressRunsLink }}" class="chip pending" style="text-decoration:none;font-size:12px;margin-left:8px"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>{{- end }}
       </div>
     </div>
 
@@ -438,7 +456,16 @@ const repoOverviewTemplate = `
     <div class="card" id="suites">
       <div class="card-header">
         <h1 class="card-title">Eval Suites</h1>
+        {{- if gt (len .BranchLinks) 1 }}
+        <div class="metric-filter-bar" style="margin:0">
+          <span class="filter-label">Branch:</span>
+          {{- range .BranchLinks }}
+          <a href="{{ .Link }}" class="filter-chip mono {{ if .Active }}active{{ end }}" style="font-size:12px;padding:3px 8px">{{ .Name }}</a>
+          {{- end }}
+        </div>
+        {{- else }}
         <span style="font-size:13px;color:var(--muted)">branch: <span class="mono">{{ .Branch }}</span></span>
+        {{- end }}
       </div>
       <div style="overflow-x:auto">
         <table class="ci">
@@ -2448,6 +2475,10 @@ const repoSuiteDetailTemplate = `
         <span class="mono" style="font-weight:600;font-size:16px;color:var(--ink)">{{ .SuiteName }}</span>
         <span style="color:var(--muted)">·</span>
         <span>{{ .EvalsCount }} {{ if eq .EvalsCount 1 }}eval{{ else }}evals{{ end }}</span>
+        {{- if and .Branch (ne .Branch "main") }}
+        <span style="color:var(--muted)">·</span>
+        <span>branch <span class="mono">{{ .Branch }}</span></span>
+        {{- end }}
         {{- if .CurrentCommitShort }}
         <span style="color:var(--muted)">·</span>
         <span>at commit <span class="mono">{{ .CurrentCommitShort }}</span></span>

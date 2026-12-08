@@ -905,3 +905,108 @@ func TestRepoSuiteDetail_AtCommitHeader_PicksScoreCommit(t *testing.T) {
 		t.Errorf("suite header incorrectly picked newest run commit 3333333 with no completed samples")
 	}
 }
+
+func TestServerRepoSuiteDetail_BranchResolutionAndOverride(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rateMain := 0.90
+	rateRebased := 0.60
+
+	runRebased := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-rebased-suite",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "rebased-evals",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/justinsb/kube-agents.git",
+				Commit: "bbbb222",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "agent/rebased-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 6, SuccessRate: &rateRebased},
+			},
+		},
+	}
+
+	runMain := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-suite",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/justinsb/kube-agents.git",
+				Commit: "aaaa111",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "agent/main-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rateMain},
+			},
+		},
+	}
+
+	t.Run("NonMainOnlyRepoResolvesBranch", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runRebased).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents/evals/agent", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"agent/rebased-eval",
+			`href="/github.com/justinsb/kube-agents?branch=rebased-evals"`,
+			"rebased-evals",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("ExplicitBranchOverridesMain", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runMain, runRebased).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		defaultRequest := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents/evals/agent", nil)
+		defaultRecorder := httptest.NewRecorder()
+		server.ServeHTTP(defaultRecorder, defaultRequest)
+		if defaultRecorder.Code != http.StatusOK {
+			t.Fatalf("default status = %d, want 200", defaultRecorder.Code)
+		}
+		if !strings.Contains(defaultRecorder.Body.String(), "agent/main-eval") || strings.Contains(defaultRecorder.Body.String(), "agent/rebased-eval") {
+			t.Errorf("expected default suite detail to show main branch eval only")
+		}
+
+		overrideRequest := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals", nil)
+		overrideRecorder := httptest.NewRecorder()
+		server.ServeHTTP(overrideRecorder, overrideRequest)
+		if overrideRecorder.Code != http.StatusOK {
+			t.Fatalf("override status = %d, want 200: %s", overrideRecorder.Code, overrideRecorder.Body.String())
+		}
+		overrideBody := overrideRecorder.Body.String()
+		if !strings.Contains(overrideBody, "agent/rebased-eval") || strings.Contains(overrideBody, "agent/main-eval") {
+			t.Errorf("expected ?branch=rebased-evals suite detail to show rebased-evals eval only")
+		}
+		if !strings.Contains(overrideBody, `href="/github.com/justinsb/kube-agents?branch=rebased-evals"`) {
+			t.Errorf("expected Back to Overview link to preserve ?branch=rebased-evals")
+		}
+	})
+}

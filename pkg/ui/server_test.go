@@ -8172,6 +8172,43 @@ func TestServerRepoSeries(t *testing.T) {
 		}
 	})
 
+	t.Run("QueryBranchOverride", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/series?branch=feature/branch-1", nil)
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for ?branch= query override, got %d: %s", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, "(feature/branch-1)") {
+			t.Errorf("expected (feature/branch-1) in card title, body: %s", body)
+		}
+		if !strings.Contains(body, "/github.com/gke-labs/eval-runner/runs/base-branch-1") {
+			t.Errorf("expected repo-scoped run link for overridden branch")
+		}
+	})
+
+	t.Run("NonMainOnlyResolvesActiveBranch", func(t *testing.T) {
+		nonMainClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runBranchSlash).Build()
+		nonMainServer := NewServer(Config{Client: nonMainClient})
+
+		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/series", nil)
+		w := httptest.NewRecorder()
+		nonMainServer.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for non-main-only /series, got %d: %s", w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, "(feature_branch-1)") {
+			t.Errorf("expected resolved branch (feature_branch-1) in card title, body: %s", body)
+		}
+		if !strings.Contains(body, "/github.com/gke-labs/eval-runner/runs/base-branch-1") {
+			t.Errorf("expected repo-scoped run link for resolved branch")
+		}
+	})
+
 	t.Run("UnknownRepository_404FixedString", func(t *testing.T) {
 		for _, path := range []string{
 			"/github.com/nonexistent/repo/series",

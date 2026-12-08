@@ -947,3 +947,422 @@ func TestRepoOverview_HeadTopUpObservationCount2(t *testing.T) {
 		t.Errorf("expected body to contain pooled score 0.81 or 81%%, body:\n%s", body)
 	}
 }
+
+func TestResolveRepoBranch(t *testing.T) {
+	targetRepo := RepoRef{Host: "github.com", Owner: "justinsb", Name: "kube-agents"}
+	baseTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	makeBaselineRun := func(name, repoURL, branch string, phase v1alpha1.RunPhase, commitTime, creationTime time.Time) v1alpha1.Run {
+		annotations := map[string]string{}
+		if !commitTime.IsZero() {
+			annotations["evalrunner.gke-labs.dev/commit-time"] = commitTime.UTC().Format(time.RFC3339)
+		}
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(creationTime),
+				Labels: map[string]string{
+					"evalrunner.gke-labs.dev/branch": branch,
+				},
+				Annotations: annotations,
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "abcdef1"},
+			},
+			Status: v1alpha1.RunStatus{Phase: phase},
+		}
+	}
+
+	t.Run("EmptyRepoFallsBackToMain", func(t *testing.T) {
+		branch, availableBranches := resolveRepoBranch(nil, targetRepo, "")
+		if branch != "main" {
+			t.Errorf("branch = %q, want %q", branch, "main")
+		}
+		if len(availableBranches) != 0 {
+			t.Errorf("availableBranches = %v, want empty", availableBranches)
+		}
+	})
+
+	t.Run("NonMainOnlySelectsNewestBaselineBranchByCommitTime", func(t *testing.T) {
+		runs := []v1alpha1.Run{
+			makeBaselineRun("base-older-commit", "https://github.com/justinsb/kube-agents.git", "older-evals", v1alpha1.RunPhaseCompleted, baseTime, baseTime.Add(2*time.Hour)),
+			makeBaselineRun("base-newer-commit", "https://github.com/justinsb/kube-agents.git", "rebased-evals", v1alpha1.RunPhaseCompleted, baseTime.Add(time.Hour), baseTime.Add(time.Hour)),
+			makeBaselineRun("pr-99-cand", "https://github.com/justinsb/kube-agents.git", "main", v1alpha1.RunPhaseCompleted, baseTime.Add(3*time.Hour), baseTime.Add(3*time.Hour)),
+			makeBaselineRun("base-other-repo", "https://github.com/other/repo.git", "main", v1alpha1.RunPhaseCompleted, baseTime.Add(3*time.Hour), baseTime.Add(3*time.Hour)),
+		}
+
+		branch, availableBranches := resolveRepoBranch(runs, targetRepo, "")
+		if branch != "rebased-evals" {
+			t.Errorf("branch = %q, want %q", branch, "rebased-evals")
+		}
+		wantBranches := []string{"rebased-evals", "older-evals"}
+		if fmt.Sprint(availableBranches) != fmt.Sprint(wantBranches) {
+			t.Errorf("availableBranches = %v, want %v", availableBranches, wantBranches)
+		}
+	})
+
+	t.Run("FallsBackToCreationTimestampWhenCommitTimeMissing", func(t *testing.T) {
+		runs := []v1alpha1.Run{
+			makeBaselineRun("base-alpha", "https://github.com/justinsb/kube-agents.git", "alpha", v1alpha1.RunPhaseCompleted, time.Time{}, baseTime),
+			makeBaselineRun("base-beta", "https://github.com/justinsb/kube-agents.git", "beta", v1alpha1.RunPhaseFailed, time.Time{}, baseTime.Add(time.Hour)),
+		}
+
+		branch, availableBranches := resolveRepoBranch(runs, targetRepo, "")
+		if branch != "beta" {
+			t.Errorf("branch = %q, want %q", branch, "beta")
+		}
+		wantBranches := []string{"beta", "alpha"}
+		if fmt.Sprint(availableBranches) != fmt.Sprint(wantBranches) {
+			t.Errorf("availableBranches = %v, want %v", availableBranches, wantBranches)
+		}
+	})
+
+	t.Run("PrefersMainWhenMainHasBaselineRuns", func(t *testing.T) {
+		runs := []v1alpha1.Run{
+			makeBaselineRun("base-main", "https://github.com/justinsb/kube-agents.git", "main", v1alpha1.RunPhaseCompleted, baseTime, baseTime),
+			makeBaselineRun("base-rebased", "https://github.com/justinsb/kube-agents.git", "rebased-evals", v1alpha1.RunPhaseCompleted, baseTime.Add(2*time.Hour), baseTime.Add(2*time.Hour)),
+		}
+
+		branch, availableBranches := resolveRepoBranch(runs, targetRepo, "")
+		if branch != "main" {
+			t.Errorf("branch = %q, want %q", branch, "main")
+		}
+		wantBranches := []string{"main", "rebased-evals"}
+		if fmt.Sprint(availableBranches) != fmt.Sprint(wantBranches) {
+			t.Errorf("availableBranches = %v, want %v", availableBranches, wantBranches)
+		}
+	})
+
+	t.Run("ExplicitBranchOverridesAutoSelection", func(t *testing.T) {
+		runs := []v1alpha1.Run{
+			makeBaselineRun("base-main", "https://github.com/justinsb/kube-agents.git", "main", v1alpha1.RunPhaseCompleted, baseTime, baseTime),
+			makeBaselineRun("base-rebased", "https://github.com/justinsb/kube-agents.git", "rebased-evals", v1alpha1.RunPhaseCompleted, baseTime.Add(time.Hour), baseTime.Add(time.Hour)),
+		}
+
+		branch, availableBranches := resolveRepoBranch(runs, targetRepo, "rebased-evals")
+		if branch != "rebased-evals" {
+			t.Errorf("branch = %q, want %q", branch, "rebased-evals")
+		}
+		if len(availableBranches) != 2 {
+			t.Errorf("availableBranches = %v, want 2 branches", availableBranches)
+		}
+	})
+
+	t.Run("FirstRunningBaselineRunOnNonMainBranch", func(t *testing.T) {
+		runs := []v1alpha1.Run{
+			makeBaselineRun("base-running", "https://github.com/justinsb/kube-agents.git", "rebased-evals", v1alpha1.RunPhaseRunning, baseTime, baseTime),
+		}
+
+		branch, availableBranches := resolveRepoBranch(runs, targetRepo, "")
+		if branch != "rebased-evals" {
+			t.Errorf("branch = %q, want %q", branch, "rebased-evals")
+		}
+		if len(availableBranches) != 0 {
+			t.Errorf("availableBranches = %v, want empty when no completed/failed runs exist", availableBranches)
+		}
+	})
+}
+
+func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rateMain := 0.90
+	rateRebased := 0.70
+
+	runRebased := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-rebased-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "rebased-evals",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/justinsb/kube-agents.git",
+				Commit: "bbbb222",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "agent/rebased-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 7, SuccessRate: &rateRebased},
+			},
+		},
+	}
+
+	runMain := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Add(-time.Hour).Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/justinsb/kube-agents.git",
+				Commit: "aaaa111",
+			},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "agent/main-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rateMain},
+			},
+		},
+	}
+
+	t.Run("NonMainOnlyRepoResolvesActiveBranchAutomatically", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runRebased).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "No observations recorded") {
+			t.Errorf("expected non-empty overview for non-main-only repo, got empty state")
+		}
+		for _, expected := range []string{
+			"rebased-evals",
+			"agent/rebased-eval",
+			`<span class="headline-score">0.70</span>`,
+			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, `class="filter-label">Branch:</span>`) {
+			t.Errorf("did not expect multi-branch selector for single-branch repo")
+		}
+	})
+
+	t.Run("MultiBranchRepoDefaultsToMainWithBranchSelectorAndSupportsOverride", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runMain, runRebased).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		defaultRequest := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		defaultRecorder := httptest.NewRecorder()
+		server.ServeHTTP(defaultRecorder, defaultRequest)
+
+		if defaultRecorder.Code != http.StatusOK {
+			t.Fatalf("default status = %d, want 200", defaultRecorder.Code)
+		}
+		defaultBody := defaultRecorder.Body.String()
+		for _, expected := range []string{
+			"agent/main-eval",
+			`<span class="headline-score">0.90</span>`,
+			`/github.com/justinsb/kube-agents?branch=main`,
+			`/github.com/justinsb/kube-agents?branch=rebased-evals`,
+			`href="/github.com/justinsb/kube-agents/evals/agent"`,
+		} {
+			if !strings.Contains(defaultBody, expected) {
+				t.Errorf("expected default multi-branch overview to contain %q", expected)
+			}
+		}
+		if strings.Contains(defaultBody, "agent/rebased-eval") {
+			t.Errorf("did not expect rebased-evals eval on default main view")
+		}
+
+		overrideRequest := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents?branch=rebased-evals", nil)
+		overrideRecorder := httptest.NewRecorder()
+		server.ServeHTTP(overrideRecorder, overrideRequest)
+
+		if overrideRecorder.Code != http.StatusOK {
+			t.Fatalf("override status = %d, want 200", overrideRecorder.Code)
+		}
+		overrideBody := overrideRecorder.Body.String()
+		for _, expected := range []string{
+			"agent/rebased-eval",
+			`<span class="headline-score">0.70</span>`,
+			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
+		} {
+			if !strings.Contains(overrideBody, expected) {
+				t.Errorf("expected explicit branch overview to contain %q", expected)
+			}
+		}
+		if strings.Contains(overrideBody, "agent/main-eval") {
+			t.Errorf("did not expect main eval when ?branch=rebased-evals is requested")
+		}
+	})
+}
+
+func TestRepoOverview_InProgressRunsIndicator(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	rateCompleted := 0.80
+
+	completedMainRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-completed",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git", Commit: "1111111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "agent/eval-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 8, SuccessRate: &rateCompleted},
+			},
+		},
+	}
+
+	runningMainRun1 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-running-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git", Commit: "2222222"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	runningMainRun2 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-running-2",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(time.Minute)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git", Commit: "3333333"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	runningCandidateRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "pr-12-running",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git", Commit: "4444444"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	runningOtherBranchRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-rebased-running",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "rebased-evals",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git", Commit: "5555555"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	t.Run("SingleRunningBaselineRunLinksToRun", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(completedMainRun, runningMainRun1, runningCandidateRun, runningOtherBranchRun).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `href="/github.com/justinsb/kube-agents/runs/base-main-running-1"`) {
+			t.Errorf("expected link to single running baseline Run in header")
+		}
+		if !strings.Contains(body, "1 run in progress") {
+			t.Errorf("expected '1 run in progress' pill in header")
+		}
+	})
+
+	t.Run("MultipleRunningBaselineRunsLinkToRunsList", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(completedMainRun, runningMainRun1, runningMainRun2).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, "2 runs in progress") {
+			t.Errorf("expected '2 runs in progress' pill in header")
+		}
+		if !strings.Contains(body, `href="/github.com/justinsb/kube-agents/runs" class="chip pending"`) {
+			t.Errorf("expected multiple running baseline Runs pill to link to /runs")
+		}
+	})
+
+	t.Run("FirstRunningBaselineRunOnNonMainBranchEmptyState", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runningOtherBranchRun).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`No observations recorded on <code class="mono">rebased-evals</code>`,
+			`href="/github.com/justinsb/kube-agents/runs/base-rebased-running"`,
+			"1 run in progress",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("NoIndicatorForCandidateOrOtherBranchRunningRunsOnly", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(completedMainRun, runningCandidateRun, runningOtherBranchRun).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/justinsb/kube-agents", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "in progress") {
+			t.Errorf("did not expect in-progress indicator when active branch has no running baseline Runs")
+		}
+	})
+}
