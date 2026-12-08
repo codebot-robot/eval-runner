@@ -22,20 +22,21 @@ import (
 // DefaultConfidence is the standard two-sided confidence level (95%).
 const DefaultConfidence = 0.95
 
-// Proportion computes the sample success rate and the Wilson score confidence interval.
+// ProportionRate computes the Wilson score confidence interval for a rate in [0, 1]
+// observed over n samples (supporting both binary proportions and continuous mean scores).
 // If confidence is not in (0, 1), it defaults to DefaultConfidence (0.95).
 //
 // Why Wilson score interval over Wald:
 // In agent evaluations, small sample sizes (e.g. n=10..96) and extreme success rates
 // (near 0.0 or 1.0) are very common. The textbook Wald interval (p ± z * sqrt(p(1-p)/n))
 // has notoriously poor coverage properties for small n, often collapses to a degenerate
-// zero-width interval [0, 0] or [1, 1] when successes are 0 or n, and can produce bounds
+// zero-width interval [0, 0] or [1, 1] when rates are 0 or 1, and can produce bounds
 // strictly outside [0, 1].
 //
 // In contrast, the Wilson score interval inverts the score test under the binomial distribution.
 // It naturally respects the [0, 1] parameter boundary, provides non-degenerate intervals for
-// 0/n and n/n, and maintains actual coverage close to nominal confidence even for small n.
-func Proportion(successes, n int, confidence float64) Estimate {
+// 0 and 1, and maintains actual coverage close to nominal confidence even for small n.
+func ProportionRate(rate float64, n int, confidence float64) Estimate {
 	if confidence <= 0 || confidence >= 1 {
 		confidence = DefaultConfidence
 	}
@@ -50,32 +51,45 @@ func Proportion(successes, n int, confidence float64) Estimate {
 		}
 	}
 
-	if successes < 0 {
-		successes = 0
-	} else if successes > n {
-		successes = n
+	clampedRate := rate
+	if math.IsNaN(clampedRate) || clampedRate < 0.0 {
+		clampedRate = 0.0
+	} else if clampedRate > 1.0 {
+		clampedRate = 1.0
 	}
 
-	nF := float64(n)
-	p := float64(successes) / nF
+	samplesFloat := float64(n)
+	zScore := NormalQuantile((1.0 + confidence) / 2.0)
+	zScoreSquared := zScore * zScore
 
-	z := NormalQuantile((1.0 + confidence) / 2.0)
-	z2 := z * z
-
-	denom := 1.0 + z2/nF
-	center := (p + z2/(2.0*nF)) / denom
-	margin := (z / denom) * math.Sqrt(p*(1.0-p)/nF+z2/(4.0*nF*nF))
+	denominator := 1.0 + zScoreSquared/samplesFloat
+	center := (clampedRate + zScoreSquared/(2.0*samplesFloat)) / denominator
+	margin := (zScore / denominator) * math.Sqrt(clampedRate*(1.0-clampedRate)/samplesFloat+zScoreSquared/(4.0*samplesFloat*samplesFloat))
 
 	lower := math.Max(0.0, center-margin)
 	upper := math.Min(1.0, center+margin)
 
 	return Estimate{
-		Point:      p,
+		Point:      clampedRate,
 		CI:         Interval{Lower: lower, Upper: upper},
 		Confidence: confidence,
 		N:          n,
 		Method:     "wilson",
 	}
+}
+
+// Proportion computes the sample success rate and the Wilson score confidence interval.
+// If confidence is not in (0, 1), it defaults to DefaultConfidence (0.95).
+func Proportion(successes, n int, confidence float64) Estimate {
+	if n <= 0 {
+		return ProportionRate(0.0, 0, confidence)
+	}
+	if successes < 0 {
+		successes = 0
+	} else if successes > n {
+		successes = n
+	}
+	return ProportionRate(float64(successes)/float64(n), n, confidence)
 }
 
 // EvalCounts represents sample and success counts for an evaluated eval.

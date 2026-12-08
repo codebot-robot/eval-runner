@@ -782,10 +782,11 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
-	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
-	cohortFilter := strings.TrimSpace(r.URL.Query().Get("cohort"))
+	query := r.URL.Query()
+	explicitBranch := strings.TrimSpace(query.Get("branch"))
+	cohortFilter := strings.TrimSpace(query.Get("cohort"))
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch, cohortFilter)
+	obs, err := s.collectRepoObservations(ctx, ns, ref, explicitBranch, cohortFilter)
 	if err != nil {
 		if apierrors.IsForbidden(err) {
 			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
@@ -795,151 +796,17 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		return
 	}
 
-	branch := obs.Branch
-	branchLinks := buildRepoBranchLinks(ref, branch, obs.AvailableBranches, cohortFilter, linkNS)
-	inProgressRunsCount, inProgressRunsLink := buildInProgressRunsIndicator(ref, obs.InProgressRuns, linkNS)
-
-	var compList v1alpha1.ComparisonList
-	if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
-		if apierrors.IsForbidden(err) {
-			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
-			return
-		}
-		httpError(w, http.StatusInternalServerError, "failed to list comparisons", "k8s list comparisons failed", err)
-		return
+	params := repoOverviewQueryParams{
+		LinkNamespace:  linkNS,
+		ExplicitBranch: explicitBranch,
+		Cohort:         cohortFilter,
+		EvalSet:        strings.TrimSpace(query.Get("evalSet")),
+		Suite:          strings.TrimSpace(query.Get("suite")),
+		Status:         parseEvalStatusBucket(query.Get("status")),
+		SearchQuery:    strings.TrimSpace(query.Get("q")),
+		Sort:           parseEvalSortOrder(query.Get("sort")),
 	}
-
-	var totalComparisons int
-	for i := range compList.Items {
-		if cRef, ok := comparisonRepoRef(ctx, &compList.Items[i], s.readerFor(ns)); ok && cRef.Equal(ref) {
-			totalComparisons++
-		}
-	}
-	totalPulls := len(groupPullRequests(compList.Items, &ref))
-
-	if len(obs.MatchedSeries) == 0 || len(obs.Observations) == 0 {
-		view := RepoOverviewView{
-			ActiveTab:             NavTabOverview,
-			Repo:                  ref,
-			Namespace:             ns,
-			LinkNamespace:         linkNS,
-			Branch:                branch,
-			BranchLinks:           branchLinks,
-			InProgressRunsCount:   inProgressRunsCount,
-			InProgressRunsLink:    inProgressRunsLink,
-			Cohort:                cohortFilter,
-			TotalRunsCount:        obs.TotalRuns,
-			RunsLink:              repoLink(ref, "/runs", linkNS),
-			TotalComparisonsCount: totalComparisons,
-			ComparisonsLink:       repoLink(ref, "/comparisons", linkNS),
-			TotalPullsCount:       totalPulls,
-			PullsLink:             repoLink(ref, "/pulls", linkNS),
-			IsEmpty:               true,
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := RenderRepoOverview(w, view); err != nil {
-			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
-		}
-		return
-	}
-
-	const suiteRouteExists = true
-
-	// For sparklines, use up to the last 20 commits on the resolved branch
-	sparklineCommits := obs.Commits
-	if len(sparklineCommits) > 20 {
-		sparklineCommits = sparklineCommits[len(sparklineCommits)-20:]
-	}
-
-	scores := suiteScores(obs)
-
-	var suiteRows []RepoOverviewSuiteRow
-	for _, sName := range scores.SortedSuites {
-		sScore := scores.Suites[sName]
-		var evalRowsInSuite []RepoOverviewEvalRow
-
-		for _, eScore := range sScore.Evals {
-			evalSpark := BuildSparklineSVG(obs.EvalSparklineItems(eScore.ID, sparklineCommits))
-			evalRowsInSuite = append(evalRowsInSuite, RepoOverviewEvalRow{
-				ID:          eScore.ID,
-				SamplesLink: eScore.SamplesLink,
-				RunLink:     eScore.RunLink,
-				ScoreStr:    eScore.ScoreStr,
-				CILabel:     eScore.CIStr,
-				DeltaStr:    eScore.DeltaStr,
-				DeltaClass:  eScore.DeltaClass,
-				HasDelta:    eScore.HasDelta,
-				Sparkline:   evalSpark,
-			})
-		}
-
-		suiteSpark := BuildSparklineSVG(obs.SuiteSparklineItems(sName, sparklineCommits))
-
-		suiteLink := ""
-		if suiteRouteExists {
-			suiteSuffix := "/evals/" + url.PathEscape(sName)
-			if requestedBranch != "" || branch != defaultRepoBranch {
-				suiteSuffix += "?branch=" + url.QueryEscape(branch)
-			}
-			suiteLink = repoLink(ref, suiteSuffix, linkNS)
-		}
-
-		suiteRows = append(suiteRows, RepoOverviewSuiteRow{
-			Name:       sName,
-			SuiteLink:  suiteLink,
-			ScoreStr:   sScore.ScoreStr,
-			CILabel:    sScore.CIStr,
-			EvalsCount: len(evalRowsInSuite),
-			DeltaStr:   sScore.DeltaStr,
-			DeltaClass: sScore.DeltaClass,
-			HasDelta:   sScore.HasDelta,
-			Sparkline:  suiteSpark,
-			Evals:      evalRowsInSuite,
-		})
-	}
-
-	overallCommitShort := scores.CommitShort
-	var overallCommitLink string
-	if scores.NewestRun != nil {
-		overallCommitLink = repoLink(ref, "/runs/"+scores.NewestRun.Name, linkNS)
-	}
-
-	newestOverallTime := scores.NewestTime
-	if newestOverallTime.IsZero() && scores.NewestRun != nil {
-		newestOverallTime, _ = pooling.RunCommitTime(scores.NewestRun)
-		if newestOverallTime.IsZero() {
-			newestOverallTime = scores.NewestRun.CreationTimestamp.Time
-		}
-	}
-	overallTimeStr := FormatAge(metav1.Time{Time: newestOverallTime})
-	overallTimeUTC := newestOverallTime.UTC().Format(time.RFC3339)
-
-	view := RepoOverviewView{
-		ActiveTab:             NavTabOverview,
-		Repo:                  ref,
-		Namespace:             ns,
-		LinkNamespace:         linkNS,
-		Branch:                branch,
-		BranchLinks:           branchLinks,
-		InProgressRunsCount:   inProgressRunsCount,
-		InProgressRunsLink:    inProgressRunsLink,
-		Cohort:                cohortFilter,
-		IsEmpty:               len(suiteRows) == 0,
-		OverallScore:          scores.OverallScore,
-		OverallCILabel:        scores.OverallCI,
-		OverallCommitSHA:      scores.CommitSHA,
-		OverallCommitShort:    overallCommitShort,
-		OverallCommitLink:     overallCommitLink,
-		OverallTimeStr:        overallTimeStr,
-		OverallTimeUTC:        overallTimeUTC,
-		Suites:                suiteRows,
-		TotalRunsCount:        obs.TotalRuns,
-		RunsLink:              repoLink(ref, "/runs", linkNS),
-		TotalComparisonsCount: totalComparisons,
-		ComparisonsLink:       repoLink(ref, "/comparisons", linkNS),
-		TotalPullsCount:       totalPulls,
-		PullsLink:             repoLink(ref, "/pulls", linkNS),
-	}
+	view := buildRepoOverviewView(obs, ns, params)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := RenderRepoOverview(w, view); err != nil {
@@ -1115,11 +982,7 @@ func newestChangedCommit(commits []CommitEntry, obsByCommit map[string][]EvalObs
 		if len(obs) == 0 {
 			continue
 		}
-		var tasks []stats.EvalCounts
-		for _, o := range obs {
-			tasks = append(tasks, stats.EvalCounts{Successes: o.Successes, Samples: o.Samples})
-		}
-		est := stats.PooledWilson(tasks, 0.95)
+		est := pooledObservationEstimate(obs, 0.95)
 		scoredCommits = append(scoredCommits, commitScore{sha: c.SHA, point: est.Point})
 	}
 	if len(scoredCommits) == 0 {
