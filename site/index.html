@@ -1,0 +1,1039 @@
+<!doctype html>
+<!--
+Copyright 2026 Google LLC
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>eval-runner — CI for Evals (CI Stands for Confidence Interval)</title>
+  <meta name="description" content="Continuous statistical evaluation for AI agents. Run evals in isolated sandboxes on every pull request and bound the confidence interval within your budget of time and dollars.">
+  <meta property="og:title" content="eval-runner — CI for Evals">
+  <meta property="og:description" content="CI stands for confidence interval. Adaptive, paired statistical evaluation of AI agents on Kubernetes.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://gke-labs.github.io/eval-runner/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body id="top">
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#top" aria-label="eval-runner home">
+        <img class="brand-mark" src="./favicon.svg" alt="" width="28" height="28">
+        <span>eval-runner</span>
+      </a>
+
+      <nav class="chapter-nav" aria-label="Story chapters">
+        <a href="#skills-vs-evals">01 Evals</a>
+        <a href="#not-unit-tests">02 Stochastic</a>
+        <a href="#confidence-intervals">03 Intervals</a>
+        <a href="#brute-force">04 Cost Wall</a>
+        <a href="#adaptive-ci">05 Adaptive CI</a>
+        <a href="#polling-math">06 Polling Math</a>
+        <a href="#architecture">07 Architecture</a>
+      </nav>
+
+      <div class="header-actions">
+        <span class="kbd-hint" title="Use J and K keys to step through chapters during a live demo">
+          <kbd>J</kbd>/<kbd>K</kbd> demo step
+        </span>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/gke-labs/eval-runner" target="_blank" rel="noopener noreferrer">
+          GitHub ↗
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="container hero-grid">
+        <div>
+          <div class="accent-rule" aria-hidden="true"></div>
+          <p class="kicker">Continuous Statistical Evaluation for AI Agents</p>
+          <h1 id="hero-title">CI for evals.</h1>
+          <p class="hero-subtitle">CI stands for confidence interval.</p>
+          <p class="hero-lead">
+            Skills make an agent capable. <strong>Evals</strong> prove it—and keep every prompt,
+            tool, skill, or model change from silently breaking reliability. <code>eval-runner</code>
+            runs your evals in isolated Kubernetes sandboxes and uses adaptive statistics to measure
+            every pull request within your budget of time and dollars.
+          </p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#skills-vs-evals">Walk Through the Story ↓</a>
+            <a class="btn btn-secondary" href="https://github.com/gke-labs/eval-runner/blob/main/docs/statistics.md" target="_blank" rel="noopener noreferrer">Read docs/statistics.md ↗</a>
+          </div>
+          <div class="hero-meta">
+            <span><span class="chip indigo">Kubernetes-native</span></span>
+            <span><span class="chip teal">Adaptive paired sampling</span></span>
+            <span><span class="chip neutral">Apache 2.0 · gke-labs</span></span>
+          </div>
+        </div>
+
+        <!-- Realistic PR Comment Card -->
+        <aside class="pr-window" aria-label="Example pull request comment posted by eval-runner">
+          <div class="pr-window-bar">
+            <i></i><i></i><i></i>
+            <span class="pr-window-url">github.com/acme/support-agent/pull/418</span>
+          </div>
+          <div class="pr-window-body">
+            <div class="pr-comment-head">
+              <div class="pr-bot-id">
+                <div class="pr-avatar" aria-hidden="true">er</div>
+                <div>
+                  <strong>eval-runner</strong> <span class="chip neutral">bot</span>
+                </div>
+              </div>
+              <span class="mono" style="font-size:12px;color:var(--muted)">14 min · paired vs main</span>
+            </div>
+
+            <div class="pr-verdict-line">
+              <span class="chip good"><span class="dot"></span>IMPROVED</span>
+              <span class="num" style="font-size:13px">3f9c2e1 vs a81d0c4 · P(improvement) = 0.98</span>
+            </div>
+
+            <table class="pr-table">
+              <thead>
+                <tr>
+                  <th>Eval</th>
+                  <th>Base</th>
+                  <th>PR</th>
+                  <th>Δ (95% CI)</th>
+                  <th>Verdict</th>
+                  <th>n</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">triage/runbook_lookup</td>
+                  <td class="num">0.61</td>
+                  <td class="num">0.84</td>
+                  <td>
+                    <div class="cibar" title="+0.23 [+0.11, +0.35]">
+                      <div class="axis"></div>
+                      <div class="zero"></div>
+                      <div class="range good-c" style="left:61%;width:24%"></div>
+                      <div class="pt good-c" style="left:73%"></div>
+                    </div>
+                  </td>
+                  <td><span class="chip good"><span class="dot"></span>improved</span></td>
+                  <td class="num">48</td>
+                </tr>
+                <tr>
+                  <td class="mono">triage/escalation_policy</td>
+                  <td class="num">0.88</td>
+                  <td class="num">0.89</td>
+                  <td>
+                    <div class="cibar" title="+0.01 [-0.03, +0.05]">
+                      <div class="axis"></div>
+                      <div class="zero"></div>
+                      <div class="range neutral-c" style="left:47%;width:8%"></div>
+                      <div class="pt neutral-c" style="left:51%"></div>
+                    </div>
+                  </td>
+                  <td><span class="chip neutral"><span class="dot"></span>unchanged</span></td>
+                  <td class="num">48</td>
+                </tr>
+                <tr>
+                  <td class="mono">triage/summary_quality</td>
+                  <td class="num">0.74</td>
+                  <td class="num">0.73</td>
+                  <td>
+                    <div class="cibar" title="-0.01 [-0.05, +0.03]">
+                      <div class="axis"></div>
+                      <div class="zero"></div>
+                      <div class="range neutral-c" style="left:45%;width:8%"></div>
+                      <div class="pt neutral-c" style="left:49%"></div>
+                    </div>
+                  </td>
+                  <td><span class="chip neutral"><span class="dot"></span>unchanged</span></td>
+                  <td class="num">32</td>
+                </tr>
+              </tbody>
+            </table>
+
+            <div class="pr-footer">
+              <span>$4.10 spent · 128 of 3,200 possible samples</span>
+              <span>all evals decided · stopped early</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- Chapter 01: Skills vs Evals -->
+    <section class="chapter" id="skills-vs-evals" aria-labelledby="ch1-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">01 / Skills vs. Evals</span>
+          <h2 id="ch1-title">Skills make an agent great. Evals prove it—and keep it great.</h2>
+          <p class="chapter-lead">
+            In traditional software engineering, you would never ship production code without unit tests.
+            In agent engineering, <strong>evals</strong> play that exact role: they turn prompts, skills,
+            tools, and model swaps from guesswork into verifiable engineering.
+          </p>
+        </div>
+
+        <div class="grid-2">
+          <div class="card analogy-card">
+            <span class="analogy-tag">Traditional Software</span>
+            <div class="analogy-pair">
+              <div class="analogy-box">
+                <h3>Code &amp; Libraries</h3>
+                <p>Give the application its capabilities and features.</p>
+              </div>
+              <div class="analogy-arrow" aria-hidden="true">↔</div>
+              <div class="analogy-box">
+                <h3>Unit Tests</h3>
+                <p>Prove behavior works today and catch regressions on every PR.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="card analogy-card">
+            <span class="analogy-tag">AI Agents</span>
+            <div class="analogy-pair">
+              <div class="analogy-box">
+                <h3>Skills, Prompts &amp; Tools</h3>
+                <p>Teach the agent workflows, runbooks, and domain judgment.</p>
+              </div>
+              <div class="analogy-arrow" aria-hidden="true">↔</div>
+              <div class="analogy-box highlight">
+                <h3>Evals</h3>
+                <p>Measure whether the agent actually succeeds—and stays reliably great across changes.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout">
+          <strong>A skill without an eval is an unverified claim.</strong> Adding a new skill can improve
+          one workflow while quietly regressing escalation safety or instruction-following elsewhere.
+          Continuous evaluation tests every pull request against your <code>Baseline</code> so improvements
+          compound instead of drifting.
+        </div>
+
+        <!-- Clean inline SVG showing the continuous eval feedback loop -->
+        <div class="viz-card" style="margin-top:24px;padding:22px 24px">
+          <div class="svg-frame">
+            <svg viewBox="0 0 920 124" role="img" aria-label="Continuous agent evaluation loop from PR change to sandboxed eval run to paired statistical comparison and PR verdict">
+              <defs>
+                <marker id="arrow-indigo" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#4F46E5"/>
+                </marker>
+              </defs>
+              <g font-family="var(--sans)">
+                <!-- Node 1 -->
+                <rect x="8" y="18" width="194" height="86" rx="12" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.5"/>
+                <text x="24" y="45" font-size="11" font-family="var(--mono)" fill="#4F46E5" font-weight="600">1. CHANGE</text>
+                <text x="24" y="68" font-size="15" font-weight="700" fill="#111827">Pull Request</text>
+                <text x="24" y="88" font-size="12.5" fill="#6B7280">Skill, prompt, tool, or model</text>
+
+                <line x1="204" y1="61" x2="236" y2="61" stroke="#4F46E5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+
+                <!-- Node 2 -->
+                <rect x="242" y="18" width="206" height="86" rx="12" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="1.5"/>
+                <text x="258" y="45" font-size="11" font-family="var(--mono)" fill="#4F46E5" font-weight="600">2. EXECUTE</text>
+                <text x="258" y="68" font-size="15" font-weight="700" fill="#111827">Sandboxed Run</text>
+                <text x="258" y="88" font-size="12.5" fill="#6B7280">Isolated pods · recorded trajectories</text>
+
+                <line x1="450" y1="61" x2="482" y2="61" stroke="#4F46E5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+
+                <!-- Node 3 -->
+                <rect x="488" y="18" width="206" height="86" rx="12" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
+                <text x="504" y="45" font-size="11" font-family="var(--mono)" fill="#4F46E5" font-weight="600">3. ESTIMATE</text>
+                <text x="504" y="68" font-size="15" font-weight="700" fill="#111827">Paired Comparison</text>
+                <text x="504" y="88" font-size="12.5" fill="#374151">Candidate vs. Baseline 95% CI</text>
+
+                <line x1="696" y1="61" x2="728" y2="61" stroke="#4F46E5" stroke-width="2" marker-end="url(#arrow-indigo)"/>
+
+                <!-- Node 4 -->
+                <rect x="734" y="18" width="178" height="86" rx="12" fill="#DCFCE7" stroke="#15803D" stroke-width="1.5"/>
+                <text x="750" y="45" font-size="11" font-family="var(--mono)" fill="#15803D" font-weight="600">4. DECIDE</text>
+                <text x="750" y="68" font-size="15" font-weight="700" fill="#111827">PR Verdict</text>
+                <text x="750" y="88" font-size="12.5" fill="#15803D">IMPROVED · stop early</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 02: Why Evals Aren't Like Unit Tests -->
+    <section class="chapter alt" id="not-unit-tests" aria-labelledby="ch2-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">02 / Why Evals Aren't Unit Tests</span>
+          <h2 id="ch2-title">An agent is a distribution, not a deterministic function.</h2>
+          <p class="chapter-lead">
+            Unit tests run in milliseconds, cost fractions of a cent, and return the same boolean
+            every time. Agent evals invoke LLMs inside real environments, take minutes, spend real
+            dollars, and are fundamentally <strong>stochastic</strong>—running an eval once cannot
+            tell you its true reliability.
+          </p>
+        </div>
+
+        <div class="compare-table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Dimension</th>
+                <th>Traditional Unit Test</th>
+                <th class="col-eval">AI Agent Eval</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Execution engine</td>
+                <td>Deterministic compiled or interpreted code</td>
+                <td class="col-eval"><strong>Non-deterministic LLM inference</strong> + multi-turn tool calls</td>
+              </tr>
+              <tr>
+                <td>Environment</td>
+                <td>In-process mocks or lightweight stubs</td>
+                <td class="col-eval"><strong>Full digital-twin environment</strong> (isolated <code>Sandbox</code>, Kind cluster, Docker, filesystem, <code>Service Portal</code>)</td>
+              </tr>
+              <tr>
+                <td>Runtime</td>
+                <td>Milliseconds</td>
+                <td class="col-eval"><strong>Minutes per sample</strong> across multi-step agent trajectories</td>
+              </tr>
+              <tr>
+                <td>Cost</td>
+                <td>Negligible (~$0.00001)</td>
+                <td class="col-eval"><strong>Measurable dollars</strong> in model tokens and sandbox compute</td>
+              </tr>
+              <tr>
+                <td>Outcome model</td>
+                <td>Binary pass / fail (100% or 0%)</td>
+                <td class="col-eval"><strong>Stochastic score distribution</strong>—one pass or one failure is only a single draw</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Interactive Simulator: Roll the Agent -->
+        <div class="viz-card" aria-labelledby="sim-title">
+          <div class="viz-header">
+            <div>
+              <h3 class="viz-title" id="sim-title">Interactive Demo: Why running an eval once misleads you</h3>
+              <p class="viz-subtitle">
+                Suppose an agent has a hidden true pass rate. Run 1 sample and look at how wide the 95% confidence interval is—then run more samples to watch reality emerge.
+              </p>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="sim-reveal" aria-pressed="false">Reveal true rate</button>
+          </div>
+
+          <div class="controls-bar">
+            <button type="button" class="btn btn-primary btn-sm" id="sim-run-1">+ Run 1 Sample</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="sim-run-5">+ Run 5 Samples</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="sim-run-20">+ Run 20 Samples</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sim-reset">Reset</button>
+          </div>
+
+          <div class="sample-tiles" id="sim-tiles" aria-live="polite" aria-label="Sample outcomes"></div>
+
+          <div class="svg-frame">
+            <svg id="sim-ci-svg" viewBox="0 0 760 104" role="img" aria-label="Live 95% Wilson confidence interval for simulated samples"></svg>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Passed / Total</div>
+              <div class="metric-value" id="sim-count">1 / 1</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Observed Rate</div>
+              <div class="metric-value indigo" id="sim-rate">100.0%</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">95% Wilson CI</div>
+              <div class="metric-value" id="sim-ci">[20.7%, 100.0%]</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Uncertainty Width</div>
+              <div class="metric-value warn" id="sim-width">79.3 pts</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 03: Statistical Estimation & Confidence Intervals -->
+    <section class="chapter" id="confidence-intervals" aria-labelledby="ch3-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">03 / Statistical Estimation &amp; Confidence Intervals</span>
+          <h2 id="ch3-title">More samples narrow the interval—and pairing sharpens PR deltas.</h2>
+          <p class="chapter-lead">
+            Running an eval once gives a huge range of plausible true pass rates. Running <em>N</em>
+            samples shrinks the 95% confidence interval proportionally to <strong>1 / &radic;N</strong>.
+            To judge a pull request, <code>eval-runner</code> pairs <code>Candidate</code> and
+            <code>Baseline</code> samples on identical inputs and tracks the confidence interval on Δ.
+          </p>
+        </div>
+
+        <!-- 3A: Wilson Score CI Explorer -->
+        <div class="viz-card" aria-labelledby="wilson-title">
+          <div class="viz-header">
+            <div>
+              <h3 class="viz-title" id="wilson-title">Graph A · How uncertainty shrinks with sample count <em>N</em></h3>
+              <p class="viz-subtitle">
+                Explore the exact 95% Wilson score interval implemented in <code>pkg/stats.Proportion</code>.
+              </p>
+            </div>
+            <div class="preset-row">
+              <button type="button" class="btn btn-ghost btn-sm" data-wilson-preset data-wilson-n="1" data-wilson-p="100">n=1 (1/1)</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-wilson-preset data-wilson-n="10" data-wilson-p="100">10/10 (100%)</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-wilson-preset data-wilson-n="10" data-wilson-p="70">n=10 (70%)</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-wilson-preset data-wilson-n="48" data-wilson-p="70">n=48</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-wilson-preset data-wilson-n="200" data-wilson-p="70">n=200</button>
+            </div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="control-group">
+              <label class="control-label" for="wilson-n">
+                <span>Samples evaluated (<em>N</em>)</span>
+                <output id="wilson-n-out" for="wilson-n">n = 10</output>
+              </label>
+              <input type="range" id="wilson-n" min="1" max="200" step="1" value="10">
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="wilson-p">
+                <span>Observed pass rate</span>
+                <output id="wilson-p-out" for="wilson-p">70% (7/10)</output>
+              </label>
+              <input type="range" id="wilson-p" min="0" max="100" step="5" value="70">
+            </div>
+          </div>
+
+          <div class="svg-frame">
+            <svg id="wilson-svg" viewBox="0 0 800 330" role="img" aria-label="Chart of 95% Wilson score confidence interval width narrowing from N=1 to N=200"></svg>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Point Estimate</div>
+              <div class="metric-value indigo" id="wilson-point">70.0%</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">95% Wilson CI (eval-runner)</div>
+              <div class="metric-value" id="wilson-ci">[39.7%, 89.2%]</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Half-Width (Margin of Error)</div>
+              <div class="metric-value" id="wilson-width">±24.8 pts</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Textbook Wald CI (for contrast)</div>
+              <div class="metric-value" style="color:var(--muted)" id="wilson-wald">[41.6%, 98.4%]</div>
+            </div>
+          </div>
+
+          <div class="callout" id="wilson-note" style="margin-top:16px"></div>
+        </div>
+
+        <!-- 3B: PR vs Baseline Paired Comparison Visualizer -->
+        <div class="viz-card" aria-labelledby="pr-comp-title">
+          <div class="viz-header">
+            <div>
+              <h3 class="viz-title" id="pr-comp-title">Graph B · Comparing a Pull Request against Baseline</h3>
+              <p class="viz-subtitle">
+                Switch scenarios to see how <code>eval-runner</code> reads the 95% CI on paired Δ = Candidate &minus; Baseline.
+              </p>
+            </div>
+            <span id="pr-verdict-chip" class="chip good"><span class="dot"></span>IMPROVED</span>
+          </div>
+
+          <div class="tab-group" role="tablist" aria-label="Pull request comparison scenarios">
+            <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-pr-scenario="improved">Clear Improvement</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-pr-scenario="regressed">Regression Caught</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-pr-scenario="unchanged">Statistically Unchanged</button>
+            <button type="button" class="tab-btn" role="tab" aria-selected="false" data-pr-scenario="inconclusive">Inconclusive</button>
+          </div>
+
+          <div class="svg-frame">
+            <svg id="pr-delta-svg" viewBox="0 0 800 180" role="img" aria-label="Paired delta confidence interval relative to zero and the plus-minus 0.05 equivalence margin"></svg>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Eval</div>
+              <div class="metric-value" style="font-size:15px" id="pr-eval-name">triage/runbook_lookup</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Baseline → PR</div>
+              <div class="metric-value" style="font-size:17px"><span id="pr-base-rate">61%</span> → <span id="pr-cand-rate" class="indigo">84%</span></div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Paired Δ (95% CI)</div>
+              <div class="metric-value" style="font-size:15px" id="pr-delta-val">+0.23 [+0.11, +0.35]</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Paired Outcomes</div>
+              <div class="metric-value" style="font-size:15px" id="pr-wlt">15W / 4L / 29T (n=48)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">P(improvement)</div>
+              <div class="metric-value indigo" id="pr-pimp">0.99</div>
+            </div>
+          </div>
+
+          <div class="callout teal" style="margin-top:16px">
+            <strong>Stopping rule:</strong> <span id="pr-stopping-rule"></span><br>
+            <span class="mono" style="font-size:13px" id="pr-action-hint"></span>
+          </div>
+          <p style="font-size:14px;color:var(--muted);margin:14px 0 0">
+            <strong>Why paired sampling matters:</strong> Some benchmark prompts are easy for every agent;
+            others are hard. Scoring Candidate and Baseline on the exact same stable sample IDs cancels out
+            prompt difficulty (<span class="mono">Cov(X_cand, X_base) &gt; 0</span>), cutting variance dramatically
+            so fewer samples establish statistical significance.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 04: Why Brute Force Fails -->
+    <section class="chapter alt" id="brute-force" aria-labelledby="ch4-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">04 / Why Brute Force Fails</span>
+          <h2 id="ch4-title">Running every eval 1,000 times on every PR breaks your budget and velocity.</h2>
+          <p class="chapter-lead">
+            Because confidence intervals narrow at <strong>1 / &radic;N</strong>, tightening a margin of
+            error by 2&times; costs <strong>4&times;</strong> the samples, dollars, and wall-clock time.
+            Naive fixed-<em>N</em> CI forces an ugly choice between flying blind and going broke.
+          </p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card card-white cost-card naive">
+            <span class="chip bad">Brute Force</span>
+            <div class="cost-big">$1,400+</div>
+            <div class="cost-sub">3,200+ samples · 6h 40m per PR</div>
+            <p class="cost-desc">
+              Running every eval 1,000 times on every pull request yields razor-thin error bars—at an
+              unsustainable bill and an all-day merge queue.
+            </p>
+          </div>
+
+          <div class="card card-white cost-card blind">
+            <span class="chip warn">Single-Shot (n = 1)</span>
+            <div class="cost-big">$0.08</div>
+            <div class="cost-sub">1 sample per eval · 2 min per PR</div>
+            <p class="cost-desc">
+              Fast and cheap, but statistically meaningless. A 70% agent passes once 70% of the time and
+              fails 30% of the time—turning CI into a noisy coin flip.
+            </p>
+          </div>
+
+          <div class="card card-white cost-card featured">
+            <span class="chip indigo">eval-runner (Adaptive)</span>
+            <div class="cost-big">$4.10</div>
+            <div class="cost-sub">128 paired samples · 14 min · same verdict</div>
+            <p class="cost-desc">
+              Bounds the confidence interval rather than running a fixed huge batch—stopping each eval the
+              moment its verdict is statistically clear.
+            </p>
+          </div>
+        </div>
+
+        <!-- Interactive Quadratic Cost Wall -->
+        <div class="viz-card" aria-labelledby="cost-wall-title">
+          <div class="viz-header">
+            <div>
+              <h3 class="viz-title" id="cost-wall-title">Interactive: Feel the 1 / W&sup2; Quadratic Cost Wall</h3>
+              <p class="viz-subtitle">
+                Tighten the target margin of error and watch fixed-<em>N</em> sample requirements explode across a suite.
+              </p>
+            </div>
+          </div>
+
+          <div class="controls-bar">
+            <div class="control-group">
+              <label class="control-label" for="cost-margin">
+                <span>Target margin of error (95% CI)</span>
+                <output id="cost-margin-out" for="cost-margin">±5%</output>
+              </label>
+              <input type="range" id="cost-margin" min="2" max="15" step="1" value="5">
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-evals">
+                <span>Evals in repository suite</span>
+                <output id="cost-evals-out" for="cost-evals">10 evals</output>
+              </label>
+              <input type="range" id="cost-evals" min="1" max="40" step="1" value="10">
+            </div>
+            <div class="control-group">
+              <label class="control-label" for="cost-price">
+                <span>Cost per sample (tokens + sandbox)</span>
+                <output id="cost-price-out" for="cost-price">$0.25 / sample</output>
+              </label>
+              <input type="range" id="cost-price" min="5" max="150" step="5" value="25">
+            </div>
+          </div>
+
+          <div class="svg-frame">
+            <svg id="cost-wall-svg" viewBox="0 0 780 252" role="img" aria-label="Bar chart showing samples required per eval jumping quadratically from plus-minus 15 percent down to plus-minus 2 percent"></svg>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Fixed Samples / Eval</div>
+              <div class="metric-value" id="cost-samples-per-eval">385</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Total Samples / PR</div>
+              <div class="metric-value" id="cost-total-samples">3,850</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Fixed-N Cost / PR</div>
+              <div class="metric-value bad" id="cost-total-dollars">$962.50</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 05: The Problem eval-runner Solves -->
+    <section class="chapter" id="adaptive-ci" aria-labelledby="ch5-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">05 / The Problem eval-runner Solves</span>
+          <h2 id="ch5-title">Bound the confidence interval, not the budget.</h2>
+          <p class="chapter-lead">
+            Given a finite budget of <strong>time and dollars</strong>, <code>eval-runner</code> answers
+            <em>“how does this PR change our eval scores?”</em> as accurately as possible—spending samples
+            where there is signal and stopping adaptively the moment the answer is clear.
+          </p>
+        </div>
+
+        <!-- Interactive Adaptive Sampling Replay -->
+        <div class="viz-card" style="margin-top:0" aria-labelledby="adaptive-title">
+          <div class="viz-header">
+            <div>
+              <h3 class="viz-title" id="adaptive-title">Interactive Replay · Adaptive paired batching on <code>triage/runbook_lookup</code></h3>
+              <p class="viz-subtitle">
+                Step batch by batch through the worked example from <code>docs/statistics.md</code>. Watch the 95% bootstrap CI clear zero and stop early.
+              </p>
+            </div>
+            <span id="adaptive-status" class="chip good"><span class="dot"></span>IMPROVED · stop!</span>
+          </div>
+
+          <div class="controls-bar">
+            <button type="button" class="btn btn-primary btn-sm" id="adaptive-play">Play Batches</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="adaptive-next">Step Batch →</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="adaptive-reset">Reset to n=4</button>
+            <div class="control-group" style="min-width:180px">
+              <label class="control-label" for="adaptive-step">
+                <span>Batch progress</span>
+                <output id="adaptive-samples" for="adaptive-step">n = 48 pairs</output>
+              </label>
+              <input type="range" id="adaptive-step" min="0" max="10" step="1" value="7">
+            </div>
+          </div>
+
+          <div class="svg-frame">
+            <svg id="adaptive-svg" viewBox="0 0 800 342" role="img" aria-label="Confidence interval on paired delta narrowing across batches from n=4 to n=96 until it clears zero"></svg>
+          </div>
+
+          <div class="metrics-strip">
+            <div class="metric-box">
+              <div class="metric-label">Current Paired Δ (95% CI)</div>
+              <div class="metric-value indigo" style="font-size:16px" id="adaptive-delta">+0.23 [+0.11, +0.35]</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">Spend vs. Brute Force</div>
+              <div class="metric-value good" style="font-size:16px" id="adaptive-saved">$2.05 (99.9% saved vs. $1,400)</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 Smart Budget Allocation Strategies -->
+        <div class="grid-2" style="margin-top:24px">
+          <div class="card strategy-card">
+            <h3><span class="step-badge">1</span> Spend budget where there is signal</h3>
+            <p>
+              Don't burn samples on an eval that has passed 100% across the last twenty runs.
+              <code>eval-runner</code> prioritizes high-signal evals using historical variance, failure
+              likelihood, and PR path affinity (<code>paths</code>) so your dollars investigate real risk.
+            </p>
+          </div>
+
+          <div class="card strategy-card">
+            <h3><span class="step-badge">2</span> Stop adaptively per eval</h3>
+            <p>
+              Each batch extends only the undecided evals. As soon as an eval's 95% CI clears zero
+              (<code>improved</code> or <code>regressed</code>) or fits inside the equivalence margin
+              (<code>±0.05</code> → <code>unchanged</code>), it stops immediately.
+            </p>
+          </div>
+
+          <div class="card strategy-card">
+            <h3><span class="step-badge">3</span> Reuse Baselines &amp; pool branch heads</h3>
+            <p>
+              Completed <code>Baseline</code> <code>Run</code>s are reused across pull requests via
+              deterministic batch keys, while periodic head top-ups incrementally pool observations on
+              <code>main</code> so your reference scores stay tight without re-running from scratch.
+            </p>
+          </div>
+
+          <div class="card strategy-card">
+            <h3><span class="step-badge">4</span> Enforce hard time &amp; dollar budgets</h3>
+            <p>
+              Set a comparison-wide <code>spec.budgetUSD</code> or <code>maxSamplesPerEval</code>.
+              Before launching a batch, the controller projects token cost and shrinks the window to fit—while
+              reviewers can always opt in with <code>/eval more &lt;n&gt;</code>.
+            </p>
+          </div>
+        </div>
+
+        <!-- Stopping Rule Decision Tree SVG -->
+        <div class="viz-card" style="margin-top:24px;padding:24px">
+          <h3 class="viz-title" style="margin-bottom:4px">Stopping Rule Decision Tree (<code>pkg/stats.Decide</code>)</h3>
+          <p class="viz-subtitle" style="margin-bottom:16px">
+            Evaluated after every paired batch once at least <code>MinPairsToDecide = 8</code> pairs have completed.
+          </p>
+          <div class="svg-frame">
+            <svg viewBox="0 0 880 230" role="img" aria-label="Stopping rule flowchart branching from paired 95% CI to IMPROVED, REGRESSED, UNCHANGED, INCONCLUSIVE, or continue next batch">
+              <g font-family="var(--sans)">
+                <!-- Root -->
+                <rect x="290" y="10" width="300" height="44" rx="10" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.5"/>
+                <text x="440" y="37" text-anchor="middle" font-size="14" font-weight="700" fill="#3730A3">Paired 95% CI on Δ (n ≥ 8)</text>
+
+                <!-- Connectors down -->
+                <path d="M 440 54 L 440 78 M 115 78 L 765 78 M 115 78 L 115 104 M 330 78 L 330 104 M 550 78 L 550 104 M 765 78 L 765 104" fill="none" stroke="#94A3B8" stroke-width="1.5"/>
+
+                <!-- Branch 1: Improved -->
+                <rect x="20" y="104" width="190" height="58" rx="10" fill="#DCFCE7" stroke="#15803D" stroke-width="1.5"/>
+                <text x="115" y="128" text-anchor="middle" font-size="12" font-family="var(--mono)" fill="#15803D" font-weight="600">CI lower &gt; 0</text>
+                <text x="115" y="149" text-anchor="middle" font-size="14" font-weight="700" fill="#15803D">IMPROVED · stop</text>
+
+                <!-- Branch 2: Regressed -->
+                <rect x="235" y="104" width="190" height="58" rx="10" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.5"/>
+                <text x="330" y="128" text-anchor="middle" font-size="12" font-family="var(--mono)" fill="#B91C1C" font-weight="600">CI upper &lt; 0</text>
+                <text x="330" y="149" text-anchor="middle" font-size="14" font-weight="700" fill="#B91C1C">REGRESSED · stop</text>
+
+                <!-- Branch 3: Unchanged -->
+                <rect x="455" y="104" width="190" height="58" rx="10" fill="#F3F4F6" stroke="#6B7280" stroke-width="1.5"/>
+                <text x="550" y="128" text-anchor="middle" font-size="12" font-family="var(--mono)" fill="#374151" font-weight="600">CI inside ±0.05</text>
+                <text x="550" y="149" text-anchor="middle" font-size="14" font-weight="700" fill="#374151">UNCHANGED · stop</text>
+
+                <!-- Branch 4: Unresolved -->
+                <rect x="670" y="104" width="190" height="58" rx="10" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+                <text x="765" y="128" text-anchor="middle" font-size="12" font-family="var(--mono)" fill="#B45309" font-weight="600">Still spans 0 &amp; ±0.05</text>
+                <text x="765" y="149" text-anchor="middle" font-size="13.5" font-weight="700" fill="#B45309">Budget / Cap hit?</text>
+
+                <!-- Sub-branches from Branch 4 -->
+                <path d="M 765 162 L 765 178 M 620 178 L 835 178 M 620 178 L 620 192 M 835 178 L 835 192" fill="none" stroke="#94A3B8" stroke-width="1.5"/>
+                <rect x="525" y="192" width="190" height="32" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+                <text x="620" y="212" text-anchor="middle" font-size="12.5" font-weight="700" fill="#B45309">Yes → INCONCLUSIVE</text>
+
+                <rect x="730" y="192" width="142" height="32" rx="8" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.2"/>
+                <text x="801" y="212" text-anchor="middle" font-size="12.5" font-weight="700" fill="#4F46E5">No → Next batch</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 06: Classic Statistics (Polling Voters) -->
+    <section class="chapter alt" id="polling-math" aria-labelledby="ch6-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">06 / Not Magic — Classic Statistics</span>
+          <h2 id="ch6-title">It's the exact same math behind polling voters.</h2>
+          <p class="chapter-lead">
+            Nothing in <code>eval-runner</code> is hand-wavy AI magic. Estimating an agent's true
+            reliability and detecting whether a change moved the needle—without exhausting every
+            possible input—is a century-old, deeply researched statistics problem.
+          </p>
+        </div>
+
+        <div class="poll-grid">
+          <div class="compare-table-wrap">
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>Polling Voters</th>
+                  <th class="col-eval">Evaluating AI Agents</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>You don't interview 150 million voters to learn how an election leans.</td>
+                  <td class="col-eval">You don't run 10,000 samples per eval on every PR to know if a change helped.</td>
+                </tr>
+                <tr>
+                  <td>A poll reports <strong>54% ± 3%</strong>—always honest about its margin of error.</td>
+                  <td class="col-eval">Every <code>Run</code> reports a success rate with its <strong>95% confidence interval</strong>.</td>
+                </tr>
+                <tr>
+                  <td>Panel tracking surveys the <em>same voters</em> before and after a debate to reduce noise.</td>
+                  <td class="col-eval"><strong>Paired sampling</strong> scores Candidate and Baseline on identical sample IDs.</td>
+                </tr>
+                <tr>
+                  <td>When two candidates sit inside the margin of error, pollsters call it a <strong>statistical tie</strong>.</td>
+                  <td class="col-eval">When the CI spans zero, <code>eval-runner</code> calls it <code>INCONCLUSIVE</code> or <code>UNCHANGED</code> instead of faking certainty.</td>
+                </tr>
+                <tr>
+                  <td>Sequential trials stop early once an effect is unmistakable (clinical &amp; A/B testing).</td>
+                  <td class="col-eval">Adaptive batching stops each eval once its CI clears zero or fits within <code>±0.05</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="card card-white">
+            <h3 style="margin:0 0 6px;font-size:18px">Implemented in <code>pkg/stats</code></h3>
+            <p style="margin:0 0 16px;font-size:14px;color:var(--muted)">
+              Pure Go statistical core with zero external dependencies, covering binary scores, partial credit, and multi-eval cohorts.
+            </p>
+            <ul class="method-list">
+              <li class="method-item">
+                <div class="method-item-head">
+                  <strong>Wilson Score Interval</strong>
+                  <span class="chip indigo">binary</span>
+                </div>
+                <p>Bounded in [0, 1] with accurate ~95% coverage at small <em>n</em> and non-zero intervals at 0/n and n/n.</p>
+              </li>
+              <li class="method-item">
+                <div class="method-item-head">
+                  <strong>Student's <em>t</em>-Interval</strong>
+                  <span class="chip teal">partial credit</span>
+                </div>
+                <p>Automatically selected whenever scorers emit continuous fractional scores in [0, 1].</p>
+              </li>
+              <li class="method-item">
+                <div class="method-item-head">
+                  <strong>Bootstrap Percentile CI</strong>
+                  <span class="chip good">paired Δ</span>
+                </div>
+                <p>2,000 seeded resamples over paired differences without assuming normality on {-1, 0, +1} outcomes.</p>
+              </li>
+              <li class="method-item">
+                <div class="method-item-head">
+                  <strong>Rubin's Bayesian Bootstrap</strong>
+                  <span class="chip neutral">P(improvement)</span>
+                </div>
+                <p>Dirichlet-weighted posterior with uniform prior and symmetric tie-splitting (parity yields P = 0.50).</p>
+              </li>
+              <li class="method-item">
+                <div class="method-item-head">
+                  <strong>Newcombe &amp; Welch Intervals</strong>
+                  <span class="chip neutral">branch series</span>
+                </div>
+                <p>Unpaired commit-to-commit deltas and Pooled Wilson cohort curves on tracked branches.</p>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Chapter 07: Architecture & Go Deeper -->
+    <section class="chapter" id="architecture" aria-labelledby="ch7-title">
+      <div class="container">
+        <div class="chapter-header">
+          <span class="chapter-num">07 / How eval-runner Works</span>
+          <h2 id="ch7-title">Kubernetes-native, zero-trust sandboxes, built for real repositories.</h2>
+          <p class="chapter-lead">
+            Your repository declares its evals in code via <code>.evals/list</code>. Everything else—isolated
+            <code>Sandbox</code> execution, egress credential injection via <code>Service Portal</code>,
+            <code>Trajectory</code> storage, and adaptive statistical verdicts—is handled by the controller.
+          </p>
+        </div>
+
+        <!-- Architecture Diagram SVG -->
+        <div class="viz-card" style="margin-top:0;padding:24px">
+          <div class="svg-frame">
+            <svg viewBox="0 0 920 198" role="img" aria-label="eval-runner architecture diagram showing GitHub PRs, Controller, isolated Sandbox pods with Service Portal, Artifact Sink, and Web UI">
+              <defs>
+                <marker id="arch-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748B"/>
+                </marker>
+              </defs>
+              <g font-family="var(--sans)">
+                <!-- GitHub -->
+                <rect x="8" y="42" width="150" height="106" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+                <text x="83" y="70" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="#6B7280" font-weight="600">FORGE</text>
+                <text x="83" y="93" text-anchor="middle" font-size="14.5" font-weight="700" fill="#111827">GitHub / Git</text>
+                <text x="83" y="114" text-anchor="middle" font-size="12" fill="#6B7280">PRs, pushes,</text>
+                <text x="83" y="131" text-anchor="middle" font-size="12" fill="#6B7280">/eval more &lt;n&gt;</text>
+
+                <line x1="160" y1="95" x2="196" y2="95" stroke="#64748B" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+
+                <!-- Controller -->
+                <rect x="202" y="22" width="212" height="146" rx="14" fill="#EEF2FF" stroke="#4F46E5" stroke-width="1.8"/>
+                <text x="308" y="48" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="#4F46E5" font-weight="600">NAMESPACE: eval-runner</text>
+                <text x="308" y="73" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">eval-runner Controller</text>
+                <text x="308" y="96" text-anchor="middle" font-size="12" fill="#374151">• Run &amp; Comparison CRDs</text>
+                <text x="308" y="116" text-anchor="middle" font-size="12" fill="#374151">• Adaptive paired batches</text>
+                <text x="308" y="136" text-anchor="middle" font-size="12" fill="#374151">• PR comments &amp; checks</text>
+                <text x="308" y="156" text-anchor="middle" font-size="12" fill="#374151">• Web UI &amp; badges</text>
+
+                <!-- Controller to Sandbox -->
+                <line x1="416" y1="68" x2="466" y2="68" stroke="#64748B" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+                <text x="441" y="60" text-anchor="middle" font-size="10.5" font-family="var(--mono)" fill="#6B7280">mTLS</text>
+
+                <!-- Sandbox -->
+                <rect x="472" y="14" width="216" height="96" rx="12" fill="#FFFFFF" stroke="#14B8A6" stroke-width="1.8"/>
+                <text x="580" y="38" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="#0F766E" font-weight="600">eval-runner-sandbox</text>
+                <text x="580" y="60" text-anchor="middle" font-size="14.5" font-weight="700" fill="#111827">Zero-Privilege Sandbox</text>
+                <text x="580" y="80" text-anchor="middle" font-size="12" fill="#374151">.evals/list · Evals &amp; EvalSets</text>
+                <text x="580" y="98" text-anchor="middle" font-size="11.5" fill="#6B7280">No K8s token · No real API keys</text>
+
+                <!-- Sandbox to Service Portal -->
+                <line x1="690" y1="62" x2="726" y2="62" stroke="#64748B" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+
+                <!-- Service Portal -->
+                <rect x="732" y="14" width="180" height="96" rx="12" fill="#CCFBF1" stroke="#14B8A6" stroke-width="1.5"/>
+                <text x="822" y="38" text-anchor="middle" font-size="11" font-family="var(--mono)" fill="#0F766E" font-weight="600">EGRESS MEDIATION</text>
+                <text x="822" y="60" text-anchor="middle" font-size="14.5" font-weight="700" fill="#111827">Service Portal</text>
+                <text x="822" y="80" text-anchor="middle" font-size="12" fill="#0F766E">Allow-listed hosts &amp;</text>
+                <text x="822" y="98" text-anchor="middle" font-size="12" fill="#0F766E">credential injection</text>
+
+                <!-- Controller to Artifact Sink -->
+                <line x1="416" y1="144" x2="466" y2="144" stroke="#64748B" stroke-width="1.8" marker-end="url(#arch-arrow)"/>
+
+                <!-- Artifact Sink -->
+                <rect x="472" y="124" width="440" height="62" rx="12" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+                <text x="492" y="149" font-size="11" font-family="var(--mono)" fill="#6B7280" font-weight="600">ARTIFACT SINK (GCS / LOCAL)</text>
+                <text x="492" y="171" font-size="13" fill="#111827" font-weight="600">Manifests · Sample Trajectories (Inspect AI) · Paired Comparison Tables</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <div class="grid-3" style="margin-top:24px">
+          <div class="card">
+            <h3 style="margin:0 0 8px;font-size:17px">Eval discovery via code</h3>
+            <p style="margin:0;font-size:14px;color:var(--ink-2)">
+              Repositories expose an executable <code>.evals/list</code> entrypoint that emits a JSON
+              <code>Manifest</code> of <code>Eval</code>s, warm-sandbox <code>EvalSet</code>s,
+              <code>Prebuild</code>s, and declarative resources.
+            </p>
+          </div>
+          <div class="card">
+            <h3 style="margin:0 0 8px;font-size:17px">Zero-trust isolation</h3>
+            <p style="margin:0;font-size:14px;color:var(--ink-2)">
+              Untrusted code runs in isolated <code>agent-sandbox</code> pods over mTLS with zero cloud
+              or Kubernetes secrets. A per-pod <code>Service Portal</code> mediates egress and swaps in
+              model credentials outside the sandbox.
+            </p>
+          </div>
+          <div class="card">
+            <h3 style="margin:0 0 8px;font-size:17px">Inspectable trajectories</h3>
+            <p style="margin:0;font-size:14px;color:var(--ink-2)">
+              Every <code>Sample</code>'s full <code>Trajectory</code>—prompts, tool outputs, tokens,
+              and latency—is pulled into the <code>Artifact Sink</code> and browsable in the web UI
+              directly from every PR comment.
+            </p>
+          </div>
+        </div>
+
+        <!-- Closing Takeaway Bridge to Live Demo -->
+        <aside class="demo-bridge" aria-labelledby="demo-bridge-title">
+          <div class="accent-rule" aria-hidden="true"></div>
+          <p class="kicker">The Bottom Line</p>
+          <h3 id="demo-bridge-title">A lot of statistics and infrastructure under the hood—one honest score on your PR.</h3>
+          <p>
+            Wilson intervals, paired bootstrap resampling, Bayesian posterior probabilities, mTLS sandboxes,
+            and <code>Service Portal</code> egress mediation all work quietly in the background. What lands
+            on your pull request is simple: <strong>one clear, honest score with a confidence interval</strong>—so
+            you know whether your agent got better, stayed equivalent, or needs more signal before you merge.
+          </p>
+        </aside>
+
+        <!-- Go Deeper Documentation Links -->
+        <h3 style="margin:44px 0 16px;font-size:22px;letter-spacing:-0.015em">Explore the Repository &amp; Documentation</h3>
+        <div class="grid-3">
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">README.md</div>
+              <h3>Get Started on GitHub</h3>
+              <p>Repository overview, core concepts, badges, and recommended branch-protection setup.</p>
+            </div>
+            <span class="doc-card-cta">Open repository ↗</span>
+          </a>
+
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner/blob/main/docs/statistics.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">docs/statistics.md</div>
+              <h3>Statistical Methods &amp; Stopping Rules</h3>
+              <p>Deep dive into Wilson intervals, paired bootstrap CIs, Rubin's Bayesian Bootstrap, budgets, and <code>evalstats</code>.</p>
+            </div>
+            <span class="doc-card-cta">Read statistics guide ↗</span>
+          </a>
+
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">docs/architecture.md</div>
+              <h3>System Architecture</h3>
+              <p>Controller, <code>Run</code> &amp; <code>Comparison</code> CRDs, mTLS sandboxes, <code>Service Portal</code>, and trust boundaries.</p>
+            </div>
+            <span class="doc-card-cta">Read architecture doc ↗</span>
+          </a>
+
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner/blob/main/docs/terminology.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">docs/terminology.md</div>
+              <h3>Canonical Terminology</h3>
+              <p>Glossary of domain nouns: <code>Eval</code>, <code>EvalSet</code>, <code>Run</code>, <code>Trajectory</code>, <code>Service Portal</code>, and <code>Replay</code>.</p>
+            </div>
+            <span class="doc-card-cta">Browse glossary ↗</span>
+          </a>
+
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner/blob/main/docs/development.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">docs/development.md</div>
+              <h3>Development Guide</h3>
+              <p>Run <code>eval-runner</code> locally on Kind, execute end-to-end tests, and test Inspect evals.</p>
+            </div>
+            <span class="doc-card-cta">Open dev guide ↗</span>
+          </a>
+
+          <a class="doc-card" href="https://github.com/gke-labs/eval-runner/blob/main/docs/decisions.md" target="_blank" rel="noopener noreferrer">
+            <div>
+              <div class="doc-card-path">docs/decisions.md</div>
+              <h3>Architecture Decisions (ADRs)</h3>
+              <p>Recorded design choices and trade-offs across adaptive batching, sandboxing, and forge polling.</p>
+            </div>
+            <span class="doc-card-cta">Read ADRs ↗</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>eval-runner</strong> · CI for evals · Apache 2.0 License · Not an officially supported Google product.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/gke-labs/eval-runner" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/gke-labs/eval-runner/blob/main/docs/statistics.md" target="_blank" rel="noopener noreferrer">Statistics</a>
+        <a href="https://github.com/gke-labs/eval-runner/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+        <a href="https://github.com/gke-labs/eval-runner/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">License</a>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
