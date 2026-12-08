@@ -128,3 +128,68 @@ func TestHandleRepoEstimatesJSON(t *testing.T) {
 		t.Errorf("invalid namespace status = %d, want 400", badNamespaceRecorder.Code)
 	}
 }
+
+func TestHandleRepoEstimatesJSON_BranchResolution(t *testing.T) {
+	commitTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	rebasedRun := createTestRun("base-rebased", "rebased-evals", "bbbb222", commitTime, []v1alpha1.EvalStatus{
+		{ID: "suite/rebased-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 3},
+	})
+	rebasedRun.Spec.Model = "google/gemini-2.5-pro"
+
+	mainRun := createTestRun("base-main", "main", "aaaa111", commitTime.Add(-time.Hour), []v1alpha1.EvalStatus{
+		{ID: "suite/main-eval", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4},
+	})
+	mainRun.Spec.Model = "google/gemini-2.5-pro"
+
+	t.Run("NonMainOnlyResolvesAutomatically", func(t *testing.T) {
+		server := setupBadgeTestServer(t, rebasedRun)
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/estimates.json", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+
+		var estimate pooling.HistoryEstimate
+		if err := json.Unmarshal(recorder.Body.Bytes(), &estimate); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if estimate.Branch != "rebased-evals" || estimate.RunCount != 1 || len(estimate.Evals) != 1 || estimate.Evals[0].ID != "suite/rebased-eval" {
+			t.Fatalf("unexpected non-main estimate: %+v", estimate)
+		}
+	})
+
+	t.Run("MultiBranchDefaultsToMainAndHonorsExplicitBranch", func(t *testing.T) {
+		server := setupBadgeTestServer(t, mainRun, rebasedRun)
+
+		defaultRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/estimates.json", nil)
+		defaultRecorder := httptest.NewRecorder()
+		server.ServeHTTP(defaultRecorder, defaultRequest)
+		if defaultRecorder.Code != http.StatusOK {
+			t.Fatalf("default status = %d, want 200", defaultRecorder.Code)
+		}
+		var defaultEstimate pooling.HistoryEstimate
+		if err := json.Unmarshal(defaultRecorder.Body.Bytes(), &defaultEstimate); err != nil {
+			t.Fatalf("unmarshal default response: %v", err)
+		}
+		if defaultEstimate.Branch != "main" || defaultEstimate.RunCount != 1 || len(defaultEstimate.Evals) != 1 || defaultEstimate.Evals[0].ID != "suite/main-eval" {
+			t.Fatalf("unexpected default estimate: %+v", defaultEstimate)
+		}
+
+		overrideRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/estimates.json?branch=rebased-evals", nil)
+		overrideRecorder := httptest.NewRecorder()
+		server.ServeHTTP(overrideRecorder, overrideRequest)
+		if overrideRecorder.Code != http.StatusOK {
+			t.Fatalf("override status = %d, want 200", overrideRecorder.Code)
+		}
+		var overrideEstimate pooling.HistoryEstimate
+		if err := json.Unmarshal(overrideRecorder.Body.Bytes(), &overrideEstimate); err != nil {
+			t.Fatalf("unmarshal override response: %v", err)
+		}
+		if overrideEstimate.Branch != "rebased-evals" || overrideEstimate.RunCount != 1 || len(overrideEstimate.Evals) != 1 || overrideEstimate.Evals[0].ID != "suite/rebased-eval" {
+			t.Fatalf("unexpected override estimate: %+v", overrideEstimate)
+		}
+	})
+}

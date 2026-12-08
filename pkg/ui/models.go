@@ -131,15 +131,25 @@ type RepoOverviewSuiteRow struct {
 	Evals      []RepoOverviewEvalRow
 }
 
+// RepoBranchOption represents a selectable branch in the repository overview header.
+type RepoBranchOption struct {
+	Name   string
+	Link   string
+	Active bool
+}
+
 // RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}).
 type RepoOverviewView struct {
-	ActiveTab     NavTab
-	Repo          RepoRef
-	Namespace     string
-	LinkNamespace string
-	Branch        string
-	Cohort        string
-	IsEmpty       bool
+	ActiveTab           NavTab
+	Repo                RepoRef
+	Namespace           string
+	LinkNamespace       string
+	Branch              string
+	BranchLinks         []RepoBranchOption
+	InProgressRunsCount int
+	InProgressRunsLink  string
+	Cohort              string
+	IsEmpty             bool
 
 	// Headline
 	OverallScore       string
@@ -2959,6 +2969,7 @@ type RepoSuiteDetailView struct {
 	Repo               RepoRef
 	Namespace          string
 	LinkNamespace      string
+	Branch             string
 	SuiteName          string
 	SuiteScore         string
 	SuiteCI            string

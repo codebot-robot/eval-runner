@@ -361,10 +361,8 @@ func (s *Server) handleRepoEstimatesJSON(w http.ResponseWriter, r *http.Request)
 	for i := range runList.Items {
 		runs[i] = &runList.Items[i]
 	}
-	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
-	if branch == "" {
-		branch = "main"
-	}
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	branch, _ := resolveRepoBranch(runList.Items, ref, requestedBranch)
 	body, err := json.Marshal(pooling.EstimateHistory(runs, pooling.HistoryEstimateOptions{
 		Repository: ref,
 		Branch:     branch,
@@ -784,13 +782,10 @@ func (s *Server) handleRepoOverview(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
-	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
-	if branch == "" {
-		branch = "main"
-	}
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
 	cohortFilter := strings.TrimSpace(r.URL.Query().Get("cohort"))
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, branch, cohortFilter)
+	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch, cohortFilter)
 	if err != nil {
 		if apierrors.IsForbidden(err) {
 			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
@@ -799,6 +794,10 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
 		return
 	}
+
+	branch := obs.Branch
+	branchLinks := buildRepoBranchLinks(ref, branch, obs.AvailableBranches, cohortFilter, linkNS)
+	inProgressRunsCount, inProgressRunsLink := buildInProgressRunsIndicator(ref, obs.InProgressRuns, linkNS)
 
 	var compList v1alpha1.ComparisonList
 	if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
@@ -825,6 +824,9 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 			Namespace:             ns,
 			LinkNamespace:         linkNS,
 			Branch:                branch,
+			BranchLinks:           branchLinks,
+			InProgressRunsCount:   inProgressRunsCount,
+			InProgressRunsLink:    inProgressRunsLink,
 			Cohort:                cohortFilter,
 			TotalRunsCount:        obs.TotalRuns,
 			RunsLink:              repoLink(ref, "/runs", linkNS),
@@ -843,7 +845,7 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 
 	const suiteRouteExists = true
 
-	// For sparklines, use up to the last 20 main-branch commits
+	// For sparklines, use up to the last 20 commits on the resolved branch
 	sparklineCommits := obs.Commits
 	if len(sparklineCommits) > 20 {
 		sparklineCommits = sparklineCommits[len(sparklineCommits)-20:]
@@ -875,7 +877,11 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 
 		suiteLink := ""
 		if suiteRouteExists {
-			suiteLink = repoLink(ref, "/evals/"+url.PathEscape(sName), linkNS)
+			suiteSuffix := "/evals/" + url.PathEscape(sName)
+			if requestedBranch != "" || branch != defaultRepoBranch {
+				suiteSuffix += "?branch=" + url.QueryEscape(branch)
+			}
+			suiteLink = repoLink(ref, suiteSuffix, linkNS)
 		}
 
 		suiteRows = append(suiteRows, RepoOverviewSuiteRow{
@@ -914,6 +920,9 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		Namespace:             ns,
 		LinkNamespace:         linkNS,
 		Branch:                branch,
+		BranchLinks:           branchLinks,
+		InProgressRunsCount:   inProgressRunsCount,
+		InProgressRunsLink:    inProgressRunsLink,
 		Cohort:                cohortFilter,
 		IsEmpty:               len(suiteRows) == 0,
 		OverallScore:          scores.OverallScore,
@@ -960,8 +969,9 @@ func (s *Server) handleRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, suiteName string) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, "main")
+	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch)
 	if err != nil {
 		if apierrors.IsForbidden(err) {
 			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
@@ -972,7 +982,7 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 	}
 
 	if len(obs.MatchedSeries) == 0 {
-		httpError(w, http.StatusNotFound, "suite not found", fmt.Sprintf("no runs for repo %s branch main in namespace %s", ref.String(), ns), nil)
+		httpError(w, http.StatusNotFound, "suite not found", fmt.Sprintf("no runs for repo %s branch %s in namespace %s", ref.String(), obs.Branch, ns), nil)
 		return
 	}
 
@@ -1061,11 +1071,17 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
+	overviewSuffix := ""
+	if requestedBranch != "" || obs.Branch != defaultRepoBranch {
+		overviewSuffix = "?branch=" + url.QueryEscape(obs.Branch)
+	}
+
 	view := RepoSuiteDetailView{
 		ActiveTab:          NavTabEvals,
 		Repo:               ref,
 		Namespace:          ns,
 		LinkNamespace:      linkNS,
+		Branch:             obs.Branch,
 		SuiteName:          suiteName,
 		SuiteScore:         suiteScore.ScoreStr,
 		SuiteCI:            suiteScore.CIStr,
@@ -1076,7 +1092,7 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 		CurrentCommitSHA:   suiteScore.CommitSHA,
 		CurrentCommitShort: suiteScore.CommitShort,
 		Evals:              evalSections,
-		OverviewLink:       repoLink(ref, "", linkNS),
+		OverviewLink:       repoLink(ref, overviewSuffix, linkNS),
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2940,10 +2956,9 @@ func (s *Server) handleRepoSeries(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
 	}
-	branch := r.PathValue("branch")
-	branch = strings.TrimSuffix(branch, "/")
+	branch := strings.TrimSuffix(strings.TrimSpace(r.PathValue("branch")), "/")
 	if branch == "" {
-		branch = "main"
+		branch = strings.TrimSpace(r.URL.Query().Get("branch"))
 	}
 	ns, err := s.namespaceFor(r)
 	if err != nil {
@@ -3026,6 +3041,9 @@ func (s *Server) renderSeriesDetail(w http.ResponseWriter, r *http.Request, ns s
 
 func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, repoOrHash, branch string, runList *v1alpha1.RunList) {
 	linkNS := s.linkNamespace(ns)
+	if !ref.IsZero() && branch == "" {
+		branch, _ = resolveRepoBranch(runList.Items, ref, "")
+	}
 	cohortFilter := strings.TrimSpace(r.URL.Query().Get("cohort"))
 
 	n := 50

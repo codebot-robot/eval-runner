@@ -329,13 +329,10 @@ func (s *Server) resolveRepoBadgeData(ctx context.Context, r *http.Request, ref 
 		label = evalID
 	}
 
-	branch := strings.TrimSpace(r.URL.Query().Get("branch"))
-	if branch == "" {
-		branch = "main"
-	}
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
 	cohortFilter := strings.TrimSpace(r.URL.Query().Get("cohort"))
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, branch, cohortFilter)
+	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch, cohortFilter)
 	if err != nil {
 		return nil, nil, nil, http.StatusInternalServerError, err
 	}
