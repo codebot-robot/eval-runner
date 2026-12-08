@@ -816,7 +816,7 @@ func TestRepoOverview_NamespaceLinks(t *testing.T) {
 	body := w.Body.String()
 	for _, expected := range []string{
 		"namespace: custom-ns",
-		"/github.com/gke-labs/eval-runner/evals/custom?namespace=custom-ns",
+		"/github.com/gke-labs/eval-runner/eval/custom/task?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/runs?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/pulls?namespace=custom-ns",
 		"/github.com/gke-labs/eval-runner/comparisons?namespace=custom-ns",
@@ -1640,7 +1640,7 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 			"rebased-evals",
 			"agent/rebased-eval",
 			"70.0%",
-			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
+			`/github.com/justinsb/kube-agents/eval/agent/rebased-eval?branch=rebased-evals`,
 		} {
 			if !strings.Contains(body, expected) {
 				t.Errorf("expected body to contain %q", expected)
@@ -1668,7 +1668,7 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 			"90.0%",
 			`/github.com/justinsb/kube-agents?branch=main`,
 			`/github.com/justinsb/kube-agents?branch=rebased-evals`,
-			`href="/github.com/justinsb/kube-agents/evals/agent"`,
+			`href="/github.com/justinsb/kube-agents/eval/agent/main-eval"`,
 		} {
 			if !strings.Contains(defaultBody, expected) {
 				t.Errorf("expected default multi-branch overview to contain %q", expected)
@@ -1689,7 +1689,7 @@ func TestRepoOverview_BranchResolutionAndSelector(t *testing.T) {
 		for _, expected := range []string{
 			"agent/rebased-eval",
 			"70.0%",
-			`/github.com/justinsb/kube-agents/evals/agent?branch=rebased-evals`,
+			`/github.com/justinsb/kube-agents/eval/agent/rebased-eval?branch=rebased-evals`,
 		} {
 			if !strings.Contains(overrideBody, expected) {
 				t.Errorf("expected explicit branch overview to contain %q", expected)

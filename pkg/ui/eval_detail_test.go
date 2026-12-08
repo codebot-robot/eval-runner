@@ -1,0 +1,875 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package ui
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func TestRepoOverview_LinksEveryEvalToPerEvalDetailPage(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	rateHalf := 0.5
+	ratePass := 1.0
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-release-1",
+			Namespace:         "custom-ns",
+			CreationTimestamp: metav1.NewTime(now.Add(-15 * time.Minute)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "release-v2",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Add(-15 * time.Minute).Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "kube-agents/alert-config-terraform-promql-probe",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   1,
+					SuccessRate: &rateHalf,
+				},
+				{
+					ID:          "smoke",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     1,
+					Successes:   1,
+					SuccessRate: &ratePass,
+				},
+				{
+					ID:      "infra/errored-setup",
+					Phase:   v1alpha1.EvalPhaseFailed,
+					Samples: 0,
+					Message: "sandbox startup failed",
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	// Verify links are generated even when artifact storage is not configured.
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?branch=release-v2&namespace=custom-ns", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	for _, expected := range []string{
+		`href="/github.com/gke-labs/eval-runner/eval/kube-agents/alert-config-terraform-promql-probe?branch=release-v2&amp;namespace=custom-ns"`,
+		`href="/github.com/gke-labs/eval-runner/eval/smoke?branch=release-v2&amp;namespace=custom-ns"`,
+		`href="/github.com/gke-labs/eval-runner/eval/infra/errored-setup?branch=release-v2&amp;namespace=custom-ns"`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected overview body to contain %q, got:\n%s", expected, body)
+		}
+	}
+}
+
+func TestRepoEvalDetail_SlashID_MeanScore_FailedExecutions_AndTrendChart(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+
+	evalID := "kube-agents/alert-config-terraform-promql-probe"
+	commitOlder := "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	commitMiddle := "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	commitNewest := "3333333ccccccccccccccccccccccccccccccccc"
+
+	singleSampleLog := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-only-1", "passed": false, "score": 0.75, "message": "partial credit on promql probe"}
+		]
+	}`)
+	multiSampleLog := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-1", "passed": true, "score": 1.0, "message": "passed"},
+			{"id": "sample-2", "passed": false, "score": 0.0, "message": "failed"}
+		]
+	}`)
+
+	storedNewest, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: evalID, Commit: commitNewest, Model: "gemini-2.5-pro", SampleCount: 1,
+	}, "results.json", singleSampleLog)
+	if err != nil {
+		t.Fatalf("store newest artifact: %v", err)
+	}
+	storedOlder, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: evalID, Commit: commitOlder, Model: "gemini-2.5-pro", SampleCount: 2,
+	}, "results.json", multiSampleLog)
+	if err != nil {
+		t.Fatalf("store older artifact: %v", err)
+	}
+	storedMiddleExtra, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: evalID, Commit: commitMiddle, Model: "gemini-2.5-pro",
+	}, "sandbox-stderr.log", []byte("terraform apply timed out\n"))
+	if err != nil {
+		t.Fatalf("store extra artifact: %v", err)
+	}
+
+	meanScoreNewest := 0.75
+	rateZero := 0.0
+	rateHalf := 0.5
+
+	olderStart := metav1.NewTime(now.Add(-3 * time.Hour))
+	olderFinish := metav1.NewTime(now.Add(-3*time.Hour + 90*time.Second))
+
+	middleStart := metav1.NewTime(now.Add(-2 * time.Hour))
+	middleFinish := metav1.NewTime(now.Add(-2*time.Hour + 300*time.Second))
+
+	newestStart := metav1.NewTime(now.Add(-30 * time.Minute))
+	newestFinish := metav1.NewTime(now.Add(-30*time.Minute + 150*time.Second))
+
+	runOlder := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-1111111",
+			Namespace:         "eval-runner",
+			CreationTimestamp: olderStart,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commitOlder},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          evalID,
+					EvalSet:     "gcp-fleet-tofu",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   1,
+					SuccessRate: &rateHalf,
+					LogPath:     storedOlder.Location,
+					StartedAt:   &olderStart,
+					FinishedAt:  &olderFinish,
+					Tokens:      &v1alpha1.EvalTokens{Total: 12400},
+				},
+			},
+		},
+	}
+
+	runMiddleFailed := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-2222222",
+			Namespace:         "eval-runner",
+			CreationTimestamp: middleStart,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commitMiddle},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseFailed,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:         evalID,
+					EvalSet:    "gcp-fleet-tofu",
+					Phase:      v1alpha1.EvalPhaseFailed,
+					Samples:    0,
+					Message:    "sandbox timed out waiting for promql probe",
+					StartedAt:  &middleStart,
+					FinishedAt: &middleFinish,
+					Artifacts: []v1alpha1.EvalArtifact{
+						{Name: "sandbox-stderr.log", Path: storedMiddleExtra.Location, SizeBytes: 26},
+					},
+				},
+			},
+		},
+	}
+
+	runNewest := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-3333333",
+			Namespace:         "eval-runner",
+			CreationTimestamp: newestStart,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-30 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commitNewest},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          evalID,
+					EvalSet:     "gcp-fleet-tofu",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     1,
+					Successes:   0,
+					SuccessRate: &rateZero,
+					MeanScore:   &meanScoreNewest,
+					LogPath:     storedNewest.Location,
+					StartedAt:   &newestStart,
+					FinishedAt:  &newestFinish,
+					Tokens:      &v1alpha1.EvalTokens{Total: 41200},
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runOlder, runMiddleFailed, runNewest).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner", ArtifactSink: sink})
+
+	for _, requestPath := range []string{
+		"/github.com/gke-labs/eval-runner/eval/" + evalID,
+		"/github.com/gke-labs/eval-runner/eval/kube-agents%2Falert-config-terraform-promql-probe",
+	} {
+		request := httptest.NewRequest(http.MethodGet, requestPath, nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200 OK, got %d: %s", requestPath, recorder.Code, recorder.Body.String())
+		}
+
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			// Breadcrumb & summary metadata
+			`<a href="/github.com/gke-labs/eval-runner">eval-runner</a>`,
+			`<a href="/github.com/gke-labs/eval-runner#evals">Evals</a>`,
+			evalID,
+			"gcp-fleet-tofu",
+			"0.75",   // MeanScore honored over binary 0/1
+			"95% CI", // Confidence interval displayed
+			"3</strong> executions",
+			"3</strong> samples",
+			"2m",                   // Median of scored durations (90s, 150s) -> 120s = 2m
+			"Infra error rate 33%", // 1 failed execution out of 3 attempts
+			// Multi-commit SVG trend chart rendered
+			"<svg ",
+			// Execution statuses, error message, tokens, and model
+			"Partial",
+			"Error",
+			"sandbox timed out waiting for promql probe",
+			"41,200 tok",
+			"12,400 tok",
+			"gemini-2.5-pro",
+			// Single-sample execution uses ?view=transcript shortcut
+			`/github.com/gke-labs/eval-runner/runs/base-3333333/evals/kube-agents%2Falert-config-terraform-promql-probe/samples?view=transcript`,
+			"View transcript →",
+			// Failed execution with only extra artifacts links to logs
+			`/github.com/gke-labs/eval-runner/runs/base-2222222/evals/kube-agents%2Falert-config-terraform-promql-probe/samples#logs-artifacts`,
+			"View logs →",
+			// Multi-sample execution opens samples list without ?view=transcript
+			`href="/github.com/gke-labs/eval-runner/runs/base-1111111/evals/kube-agents%2Falert-config-terraform-promql-probe/samples"`,
+			// Secondary Run links
+			`href="/github.com/gke-labs/eval-runner/runs/base-3333333"`,
+			`href="/github.com/gke-labs/eval-runner/runs/base-2222222"`,
+			`href="/github.com/gke-labs/eval-runner/runs/base-1111111"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("GET %s: expected body to contain %q", requestPath, expected)
+			}
+		}
+
+		// Verify newest-first ordering inside the Recent Executions table body.
+		tableBodyStart := strings.Index(body, "<tbody>")
+		if tableBodyStart < 0 {
+			t.Fatalf("expected <tbody> in response")
+		}
+		tableBody := body[tableBodyStart:]
+		newestIndex := strings.Index(tableBody, "base-3333333")
+		middleIndex := strings.Index(tableBody, "base-2222222")
+		olderIndex := strings.Index(tableBody, "base-1111111")
+		if newestIndex < 0 || middleIndex < 0 || olderIndex < 0 || !(newestIndex < middleIndex && middleIndex < olderIndex) {
+			t.Errorf("expected newest-first run ordering in table body (base-3333333 < base-2222222 < base-1111111), got indices %d, %d, %d", newestIndex, middleIndex, olderIndex)
+		}
+	}
+}
+
+func TestRepoEvalDetail_SingleCommitOmitsTrendChartAndHandlesOnlyFailedEval(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	ratePass := 1.0
+	rateZero := 0.0
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-single",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-10 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "aaaa111"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseFailed,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "simple-pass",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     4,
+					Successes:   4,
+					SuccessRate: &ratePass,
+				},
+				{
+					ID:          "simple-fail",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     1,
+					Successes:   0,
+					SuccessRate: &rateZero,
+				},
+				{
+					ID:      "only-errored",
+					Phase:   v1alpha1.EvalPhaseFailed,
+					Samples: 0,
+					Message: "container OOMKilled",
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("SingleCommitEvalOmitsChart", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/simple-pass", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "<svg ") {
+			t.Errorf("expected single-commit eval detail page to omit trend chart SVG")
+		}
+		if !strings.Contains(body, "1.00") || !strings.Contains(body, "4/4 (100%)") || !strings.Contains(body, "Pass") {
+			t.Errorf("expected passing binary score fallback in body:\n%s", body)
+		}
+		if strings.Contains(body, "Infra error rate") {
+			t.Errorf("expected no infra error rate chip when error rate is 0")
+		}
+	})
+
+	t.Run("ZeroOfOneCompletedRendersFailChip", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/simple-fail", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, "0.00") || !strings.Contains(body, "0/1 (0%)") || !strings.Contains(body, "Fail") {
+			t.Errorf("expected failing binary score display in body:\n%s", body)
+		}
+	})
+
+	t.Run("OnlyFailedEvalRenders200WithErrorDetails", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/only-errored", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for failed-only eval, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"only-errored",
+			"container OOMKilled",
+			"Infra error rate 100%",
+			"Error",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q, got:\n%s", expected, body)
+			}
+		}
+	})
+}
+
+func TestRepoEvalDetail_ActiveBranchResolutionAndNotFound(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	ratePass := 1.0
+	runOnFeatureBranch := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-rebased-1",
+			Namespace:         "custom-ns",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "rebased-evals"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "bbbb222"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "kube-agents/feature-eval",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     1,
+					Successes:   1,
+					SuccessRate: &ratePass,
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runOnFeatureBranch).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("ResolvesNonMainActiveBranchWhenOmitted", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/feature-eval?namespace=custom-ns", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"rebased-evals",
+			`href="/github.com/gke-labs/eval-runner?branch=rebased-evals&amp;namespace=custom-ns"`,
+			`href="/github.com/gke-labs/eval-runner/runs/base-rebased-1?namespace=custom-ns"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("UnknownEvalReturns404WithoutReflectingInput", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/does-not-exist?namespace=custom-ns", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 Not Found, got %d", recorder.Code)
+		}
+		if strings.Contains(recorder.Body.String(), "does-not-exist") {
+			t.Errorf("expected 404 body not to reflect unknown eval ID, got %q", recorder.Body.String())
+		}
+	})
+
+	t.Run("InvalidNamespaceReturns400", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/feature-eval?namespace=INVALID_NS", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 Bad Request, got %d", recorder.Code)
+		}
+	})
+}
+
+func TestSingleSampleTranscriptDirectRedirectAndEvalFirstBreadcrumbs(t *testing.T) {
+	scheme := newTestScheme(t)
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+
+	commit := "abcdef1234567890"
+	singleEvalID := "kube-agents/single-sample-eval"
+	multiEvalID := "kube-agents/multi-sample-eval"
+	corruptEvalID := "kube-agents/corrupt-log-eval"
+
+	singleResults := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-only-42", "passed": false, "score": 0.0, "message": "probe assertion failed"}
+		]
+	}`)
+	multiResults := []byte(`{
+		"schemaVersion": 1,
+		"samples": [
+			{"id": "sample-a", "passed": true, "score": 1.0, "message": "ok"},
+			{"id": "sample-b", "passed": false, "score": 0.0, "message": "boom"}
+		]
+	}`)
+
+	storedSingle, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: singleEvalID, Commit: commit, Model: "gemini-2.5-pro", SampleCount: 1,
+	}, "results.json", singleResults)
+	if err != nil {
+		t.Fatalf("store single results: %v", err)
+	}
+	storedMulti, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: multiEvalID, Commit: commit, Model: "gemini-2.5-pro", SampleCount: 2,
+	}, "results.json", multiResults)
+	if err != nil {
+		t.Fatalf("store multi results: %v", err)
+	}
+	storedCorrupt, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		EvalID: corruptEvalID, Commit: commit, Model: "gemini-2.5-pro",
+	}, "results.json", []byte(`{invalid-json`))
+	if err != nil {
+		t.Fatalf("store corrupt results: %v", err)
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "base-abcdef1",
+			Namespace: "custom-ns",
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "rebased-evals",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: commit,
+			},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:      singleEvalID,
+					Phase:   v1alpha1.EvalPhaseCompleted,
+					Samples: 1,
+					LogPath: storedSingle.Location,
+				},
+				{
+					ID:      multiEvalID,
+					Phase:   v1alpha1.EvalPhaseCompleted,
+					Samples: 2,
+					LogPath: storedMulti.Location,
+				},
+				{
+					ID:      corruptEvalID,
+					Phase:   v1alpha1.EvalPhaseFailed,
+					Samples: 0,
+					LogPath: storedCorrupt.Location,
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner", ArtifactSink: sink})
+
+	t.Run("SingleSampleRedirectsDirectlyToTranscriptAndPreservesBranchAndNamespace", func(t *testing.T) {
+		request := httptest.NewRequest(
+			http.MethodGet,
+			"/github.com/gke-labs/eval-runner/runs/base-abcdef1/evals/kube-agents%2Fsingle-sample-eval/samples?view=transcript&branch=rebased-evals&namespace=custom-ns",
+			nil,
+		)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusFound {
+			t.Fatalf("expected 302 Found for 1-sample ?view=transcript, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		expectedLocation := "/github.com/gke-labs/eval-runner/runs/base-abcdef1/evals/kube-agents%2Fsingle-sample-eval/samples/sample-only-42?branch=rebased-evals&namespace=custom-ns"
+		if location := recorder.Header().Get("Location"); location != expectedLocation {
+			t.Fatalf("Location = %q, want %q", location, expectedLocation)
+		}
+
+		// Follow the redirect and verify eval-first breadcrumbs and Run badge on the transcript page.
+		transcriptRequest := httptest.NewRequest(http.MethodGet, expectedLocation, nil)
+		transcriptRecorder := httptest.NewRecorder()
+		server.ServeHTTP(transcriptRecorder, transcriptRequest)
+
+		if transcriptRecorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK on transcript page, got %d: %s", transcriptRecorder.Code, transcriptRecorder.Body.String())
+		}
+		transcriptBody := transcriptRecorder.Body.String()
+		for _, expected := range []string{
+			`<a href="/github.com/gke-labs/eval-runner?branch=rebased-evals&amp;namespace=custom-ns">Overview</a>`,
+			`<a href="/github.com/gke-labs/eval-runner/eval/kube-agents/single-sample-eval?branch=rebased-evals&amp;namespace=custom-ns" class="mono">kube-agents/single-sample-eval</a>`,
+			`<span class="mono">Sample sample-only-42</span>`,
+			`<a href="/github.com/gke-labs/eval-runner/runs/base-abcdef1?namespace=custom-ns" class="run-meta-badge mono">Run base-abcdef1</a>`,
+		} {
+			if !strings.Contains(transcriptBody, expected) {
+				t.Errorf("expected transcript body to contain %q, got:\n%s", expected, transcriptBody)
+			}
+		}
+	})
+
+	t.Run("MultiSampleViewTranscriptFallsBackToSamplesListWithEvalFirstBreadcrumbs", func(t *testing.T) {
+		request := httptest.NewRequest(
+			http.MethodGet,
+			"/github.com/gke-labs/eval-runner/runs/base-abcdef1/evals/kube-agents%2Fmulti-sample-eval/samples?view=transcript&namespace=custom-ns",
+			nil,
+		)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK fallback for multi-sample ?view=transcript, got %d", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"sample-a",
+			"sample-b",
+			// Infers non-main branch from the baseline Run label when ?branch= is omitted.
+			`<a href="/github.com/gke-labs/eval-runner?branch=rebased-evals&amp;namespace=custom-ns">Overview</a>`,
+			`<a href="/github.com/gke-labs/eval-runner/eval/kube-agents/multi-sample-eval?branch=rebased-evals&amp;namespace=custom-ns" class="mono">kube-agents/multi-sample-eval</a>`,
+			`<a href="/github.com/gke-labs/eval-runner/runs/base-abcdef1?namespace=custom-ns" class="run-meta-badge mono">Run base-abcdef1</a>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected multi-sample list body to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("UnparsableLogViewTranscriptFallsBackGracefully", func(t *testing.T) {
+		request := httptest.NewRequest(
+			http.MethodGet,
+			"/github.com/gke-labs/eval-runner/runs/base-abcdef1/evals/kube-agents%2Fcorrupt-log-eval/samples?view=transcript&namespace=custom-ns",
+			nil,
+		)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK graceful fallback for unparsable log, got %d", recorder.Code)
+		}
+	})
+}
+
+func TestRepoEvalDetail_MultiModelLegendEmitsNoZgotmplZ(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	rateHigh := 0.9
+	rateMid := 0.6
+
+	makeRun := func(name, commit, model string, offset time.Duration, successes int, rate float64) *v1alpha1.Run {
+		timestamp := metav1.NewTime(now.Add(offset))
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: timestamp,
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": timestamp.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commit},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{
+						ID:          "kube-agents/multi-model-eval",
+						Phase:       v1alpha1.EvalPhaseCompleted,
+						Samples:     10,
+						Successes:   successes,
+						SuccessRate: &rate,
+					},
+				},
+			},
+		}
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		makeRun("base-1-pro", "1111111", "gemini-2.5-pro", -2*time.Hour, 9, rateHigh),
+		makeRun("base-1-flash", "1111111", "gemini-2.5-flash", -2*time.Hour, 6, rateMid),
+		makeRun("base-2-pro", "2222222", "gemini-2.5-pro", -1*time.Hour, 9, rateHigh),
+		makeRun("base-2-flash", "2222222", "gemini-2.5-flash", -1*time.Hour, 6, rateMid),
+	).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/multi-model-eval", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "ZgotmplZ") {
+		t.Fatalf("expected no ZgotmplZ in rendered multi-model eval detail page:\n%s", body)
+	}
+	for _, expected := range []string{
+		"gemini-2.5-pro",
+		"gemini-2.5-flash",
+		`<rect width="10" height="10" rx="2" fill="var(--`,
+		`<table class="ci">`,
+	} {
+		if !strings.Contains(body, expected) {
+			t.Errorf("expected body to contain %q", expected)
+		}
+	}
+}
+
+func TestRepoEvalDetail_AllSamplesErroredCompletedEvalConsistency(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	rateZero := 0.0
+	ratePass := 1.0
+
+	olderStart := metav1.NewTime(now.Add(-2 * time.Hour))
+	olderFinish := metav1.NewTime(now.Add(-2*time.Hour + 60*time.Second))
+	newestStart := metav1.NewTime(now.Add(-30 * time.Minute))
+	newestFinish := metav1.NewTime(now.Add(-30*time.Minute + 300*time.Second))
+
+	runOlderScored := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-1111111",
+			Namespace:         "eval-runner",
+			CreationTimestamp: olderStart,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": olderStart.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "kube-agents/errored-latest",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &ratePass,
+					StartedAt:   &olderStart,
+					FinishedAt:  &olderFinish,
+				},
+			},
+		},
+	}
+
+	runNewestAllErrored := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-2222222",
+			Namespace:         "eval-runner",
+			CreationTimestamp: newestStart,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": newestStart.Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:           "kube-agents/errored-latest",
+					Phase:        v1alpha1.EvalPhaseCompleted,
+					Samples:      2,
+					Successes:    0,
+					SuccessRate:  &rateZero,
+					ErrorSamples: 2,
+					ErrorSummary: "upstream model HTTP 503",
+					StartedAt:    &newestStart,
+					FinishedAt:   &newestFinish,
+				},
+				{
+					ID:           "kube-agents/only-all-errored",
+					Phase:        v1alpha1.EvalPhaseCompleted,
+					Samples:      2,
+					Successes:    0,
+					SuccessRate:  &rateZero,
+					ErrorSamples: 2,
+					ErrorSummary: "rate limit exceeded",
+					StartedAt:    &newestStart,
+					FinishedAt:   &newestFinish,
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runOlderScored, runNewestAllErrored).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("AllSamplesErroredDoesNotInjectZeroScoreOrChartPointOrSkewScoredDuration", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/errored-latest", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		// Header retains the scored commit (1.00) and scored duration (1m), not 0.00 or 3m.
+		for _, expected := range []string{
+			`<span class="eval-score-value mono good">1.00</span>`,
+			`<span class="eval-meta-label">Median duration</span> <span class="mono">1m</span>`,
+			"Infra error rate 50%",
+			"upstream model HTTP 503",
+			"Error",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q, got:\n%s", expected, body)
+			}
+		}
+		// Only 1 commit has scored samples, so the multi-commit trend chart should be omitted.
+		if strings.Contains(body, "Score Over Time") {
+			t.Errorf("expected trend chart to be omitted when only 1 commit has scored samples")
+		}
+	})
+
+	t.Run("OnlyAllSamplesErroredShowsUnscoredSummary", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/kube-agents/only-all-errored", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`<span class="eval-score-value mono neutral">—</span>`,
+			"No scored samples on main",
+			"Infra error rate 100%",
+			"rate limit exceeded",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q, got:\n%s", expected, body)
+			}
+		}
+		if strings.Contains(body, "0.00") {
+			t.Errorf("expected unscored all-errored eval not to report 0.00")
+		}
+	})
+}

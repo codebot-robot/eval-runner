@@ -748,9 +748,9 @@ func TestOverviewAndSuitePageAgreeOnSuiteScore(t *testing.T) {
 		expectedHTMLDelta = "Δ &#43;0.05 [−0.17, &#43;0.24]"
 	)
 
-	// 1. Assert Overview shows the docs evals linked to /evals/docs with matching scores
-	if !strings.Contains(bodyOverview, `/evals/docs`) {
-		t.Fatalf("expected overview to link docs evals to /evals/docs:\n%s", bodyOverview)
+	// 1. Assert Overview shows the docs evals linked to their per-eval detail pages with matching scores
+	if !strings.Contains(bodyOverview, `/eval/docs/`) {
+		t.Fatalf("expected overview to link docs evals to /eval/docs/...:\n%s", bodyOverview)
 	}
 	if !strings.Contains(bodyOverview, "90.0%") || !strings.Contains(bodyOverview, "70.0%") {
 		t.Errorf("expected overview to display eval scores 90.0%% and 70.0%% for docs evals, got:\n%s", bodyOverview)

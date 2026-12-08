@@ -684,6 +684,7 @@ func sampleRepoOverviewView() RepoOverviewView {
 	evalRows := []RepoOverviewEvalRow{
 		{
 			ID:                "triage/escalation_check",
+			EvalLink:          "/github.com/gke-labs/eval-runner/eval/triage/escalation_check",
 			Suite:             "triage",
 			SuiteLink:         "/github.com/gke-labs/eval-runner/evals/triage",
 			EvalSet:           "kind-triage",
@@ -706,6 +707,7 @@ func sampleRepoOverviewView() RepoOverviewView {
 		},
 		{
 			ID:                "triage/runbook_lookup",
+			EvalLink:          "/github.com/gke-labs/eval-runner/eval/triage/runbook_lookup",
 			Suite:             "triage",
 			SuiteLink:         "/github.com/gke-labs/eval-runner/evals/triage",
 			EvalSet:           "kind-triage",

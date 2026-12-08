@@ -319,6 +319,8 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifact-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); text-decoration: none; }
 .artifact-chip:hover { background: var(--indigo-soft); border-color: #C7D2FE; text-decoration: none; }
 .artifact-chip-size { color: var(--muted); font-size: 11px; }
+.run-meta-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--canvas); border: 1px solid var(--line); color: var(--muted); font-size: 12px; text-decoration: none; }
+.run-meta-badge:hover { color: var(--ink); border-color: var(--muted); text-decoration: none; }
 </style>
 </head>
 <body>
@@ -350,15 +352,14 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
   <main class="container">
     <div class="card">
       <div class="breadcrumb">
-        <a href="/github.com/gke-labs/eval-runner/runs">Runs</a> / <a href="/github.com/gke-labs/eval-runner/runs/sample-run">sample-run</a> / <a href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples">devops-bench/crashloop</a> / <span class="mono">sample-001</span>
+        <a href="/github.com/gke-labs/eval-runner">Overview</a> / <a href="/github.com/gke-labs/eval-runner/eval/devops-bench/crashloop" class="mono">devops-bench/crashloop</a> / <span class="mono">Sample sample-001</span>
       </div>
 
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
         <h2 style="font-size:20px;font-weight:600;margin:0">
           <span class="mono">sample-001</span> · <span class="chip chip-bad">FAIL</span> · 24.5s · 18,400 tokens
         </h2>
-        <div class="meta mono" style="font-size:12px;color:var(--muted)">
-          <span class="log-path mono" title="/tmp/eval-runner-sink/runs/abcdef1234567890/devops-bench%2Fcrashloop/results.json">/tmp/eval-runner-sink/runs/abcdef1234567890/devops-bench%2Fcrashloop/results.json</span>
+        <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px"><a href="/github.com/gke-labs/eval-runner/runs/sample-run" class="run-meta-badge mono">Run sample-run</a><span>·</span><a href="/github.com/gke-labs/eval-runner/runs/sample-run/evals/devops-bench%2Fcrashloop/samples" style="color:var(--muted)">All samples</a><span>·</span><span class="log-path mono" title="/tmp/eval-runner-sink/runs/abcdef1234567890/devops-bench%2Fcrashloop/results.json">/tmp/eval-runner-sink/runs/abcdef1234567890/devops-bench%2Fcrashloop/results.json</span>
         </div>
       </div>
 

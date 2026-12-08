@@ -317,6 +317,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 		isErrored := len(scoredAtLatest) == 0 && len(errorsAtLatest) > 0
 
 		suiteName := SuiteOf(evalID)
+		evalLink := evalDetailLink(obs.Ref, evalID, obs.Branch, preserveBranchOnSuiteLink, obs.LinkNS)
 		suiteLink := ""
 		if scoredSuites[suiteName] {
 			suiteSuffix := "/evals/" + url.PathEscape(suiteName)
@@ -357,6 +358,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 
 			row = RepoOverviewEvalRow{
 				ID:                evalID,
+				EvalLink:          evalLink,
 				Suite:             suiteName,
 				SuiteLink:         suiteLink,
 				EvalSet:           evalSet,
@@ -398,6 +400,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 
 			row = RepoOverviewEvalRow{
 				ID:                evalID,
+				EvalLink:          evalLink,
 				Suite:             suiteName,
 				SuiteLink:         suiteLink,
 				EvalSet:           evalScore.EvalSet,

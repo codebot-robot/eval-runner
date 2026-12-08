@@ -125,8 +125,8 @@ func runUISmoke(t *testing.T, harness *Harness, runName string, requireSamples b
 	if requireSamples {
 		rawPhase := strings.TrimSpace(harness.runCmd("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "jsonpath={.status.phase}"))
 		if rawPhase == string(v1alpha1.RunPhaseCompleted) {
-			if !strings.Contains(string(bodyHome), `class="eval-row"`) || !strings.Contains(string(bodyHome), repoRef.Path()+"/evals/docs") {
-				t.Errorf("expected eval row linking to /evals/docs in repo home HTML")
+			if !strings.Contains(string(bodyHome), `class="eval-row"`) || !strings.Contains(string(bodyHome), repoRef.Path()+"/eval/") {
+				t.Errorf("expected eval row linking to /eval/ in repo home HTML")
 			}
 			evalIDsOut := harness.runCmd("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "jsonpath={.status.evals[*].id}")
 			for _, evalID := range strings.Fields(evalIDsOut) {
