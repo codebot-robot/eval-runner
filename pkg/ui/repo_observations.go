@@ -210,10 +210,13 @@ type RepoObservations struct {
 	Ref                 RepoRef
 	Branch              string
 	AvailableBranches   []string
+	Model               string
+	AvailableModels     []string
 	InProgressRuns      []*v1alpha1.Run
 	RepoRuns            []*v1alpha1.Run
 	Cohort              string
 	LinkNS              string
+	hasArtifactStorage  bool
 	TotalRuns           int
 	Commits             []CommitEntry
 	Observations        []EvalObservation
@@ -389,6 +392,81 @@ func (s *Server) collectRepoObservations(ctx context.Context, ns string, ref Rep
 	return obs, nil
 }
 
+type repoModelTimestamp struct {
+	model        string
+	commitTime   time.Time
+	creationTime time.Time
+}
+
+// collectAvailableModels returns distinct non-empty Spec.Model values from matched series Runs,
+// ordered newest Run first (by commit time, then CreationTimestamp, then model name ascending).
+// Runs with at least one eval entry are preferred so discovery-only Runs do not affect model order.
+func collectAvailableModels(matched []seriesRun) []string {
+	latestWithEvals := make(map[string]repoModelTimestamp)
+	latestAny := make(map[string]repoModelTimestamp)
+
+	for _, entry := range matched {
+		if entry.run == nil {
+			continue
+		}
+		model := strings.TrimSpace(entry.run.Spec.Model)
+		if model == "" {
+			continue
+		}
+		commitTime := entry.commitTime
+		creationTime := entry.run.CreationTimestamp.Time
+		updateLatest := func(target map[string]repoModelTimestamp) {
+			existing, found := target[model]
+			if !found || isNewerBranchRun(commitTime, creationTime, existing.commitTime, existing.creationTime) {
+				target[model] = repoModelTimestamp{
+					model:        model,
+					commitTime:   commitTime,
+					creationTime: creationTime,
+				}
+			}
+		}
+		updateLatest(latestAny)
+		hasEval := false
+		for i := range entry.run.Status.Evals {
+			if entry.run.Status.Evals[i].ID != "" {
+				hasEval = true
+				break
+			}
+		}
+		if hasEval {
+			updateLatest(latestWithEvals)
+		}
+	}
+
+	source := latestWithEvals
+	if len(source) == 0 {
+		source = latestAny
+	}
+	if len(source) == 0 {
+		return nil
+	}
+
+	entries := make([]repoModelTimestamp, 0, len(source))
+	for _, entry := range source {
+		entries = append(entries, entry)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if !entries[i].commitTime.Equal(entries[j].commitTime) {
+			return entries[i].commitTime.After(entries[j].commitTime)
+		}
+		if !entries[i].creationTime.Equal(entries[j].creationTime) {
+			return entries[i].creationTime.After(entries[j].creationTime)
+		}
+		return entries[i].model < entries[j].model
+	})
+
+	models := make([]string, len(entries))
+	for i, entry := range entries {
+		models[i] = entry.model
+	}
+	return models
+}
+
 // buildRepoObservations processes a list of runs into structured RepoObservations.
 func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, cohort string, linkNS string, hasArtifactStorage bool) *RepoObservations {
 	var totalRuns int
@@ -404,7 +482,76 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 	resolvedBranch, availableBranches := resolveRepoBranch(runs, ref, requestedBranch)
 	inProgressRuns := collectRunningBaselineRuns(runs, ref, resolvedBranch, cohort)
 	matched := collectSeries(runs, ref, resolvedBranch, cohort)
+	availableModels := collectAvailableModels(matched)
 
+	return buildRepoObservationsFromSeries(
+		ref,
+		resolvedBranch,
+		availableBranches,
+		"",
+		availableModels,
+		inProgressRuns,
+		repoRuns,
+		cohort,
+		linkNS,
+		hasArtifactStorage,
+		totalRuns,
+		matched,
+	)
+}
+
+// forModel returns a RepoObservations scoped exclusively to runs matching model while preserving
+// branch, available models, and repository metadata. No additional Kubernetes List is performed.
+func (obs *RepoObservations) forModel(model string) *RepoObservations {
+	trimmedModel := strings.TrimSpace(model)
+	if obs == nil || trimmedModel == "" {
+		return obs
+	}
+
+	filteredMatched := make([]seriesRun, 0, len(obs.MatchedSeries))
+	for _, entry := range obs.MatchedSeries {
+		if entry.run != nil && strings.TrimSpace(entry.run.Spec.Model) == trimmedModel {
+			filteredMatched = append(filteredMatched, entry)
+		}
+	}
+
+	filteredInProgress := make([]*v1alpha1.Run, 0, len(obs.InProgressRuns))
+	for _, run := range obs.InProgressRuns {
+		if run != nil && strings.TrimSpace(run.Spec.Model) == trimmedModel {
+			filteredInProgress = append(filteredInProgress, run)
+		}
+	}
+
+	return buildRepoObservationsFromSeries(
+		obs.Ref,
+		obs.Branch,
+		obs.AvailableBranches,
+		trimmedModel,
+		obs.AvailableModels,
+		filteredInProgress,
+		obs.RepoRuns,
+		obs.Cohort,
+		obs.LinkNS,
+		obs.hasArtifactStorage,
+		obs.TotalRuns,
+		filteredMatched,
+	)
+}
+
+func buildRepoObservationsFromSeries(
+	ref RepoRef,
+	resolvedBranch string,
+	availableBranches []string,
+	model string,
+	availableModels []string,
+	inProgressRuns []*v1alpha1.Run,
+	repoRuns []*v1alpha1.Run,
+	cohort string,
+	linkNS string,
+	hasArtifactStorage bool,
+	totalRuns int,
+	matched []seriesRun,
+) *RepoObservations {
 	var orderedCommits []CommitEntry
 	seenCommits := make(map[string]bool)
 	for _, sr := range matched {
@@ -548,10 +695,13 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 		Ref:                 ref,
 		Branch:              resolvedBranch,
 		AvailableBranches:   availableBranches,
+		Model:               model,
+		AvailableModels:     availableModels,
 		InProgressRuns:      inProgressRuns,
 		RepoRuns:            repoRuns,
 		Cohort:              cohort,
 		LinkNS:              linkNS,
+		hasArtifactStorage:  hasArtifactStorage,
 		TotalRuns:           totalRuns,
 		Commits:             orderedCommits,
 		Observations:        allObs,

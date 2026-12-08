@@ -876,3 +876,51 @@ func TestBadgeHandler_NonMainOnlyBranchResolution(t *testing.T) {
 		t.Errorf("explicit ?branch=main message = %q, want %q", overrideResponse.Message, "no data")
 	}
 }
+
+func TestBadgeEndpoints_MultiModelNoPoolingAndFilter(t *testing.T) {
+	now := time.Now().UTC()
+	rate90 := 0.90
+	rate30 := 0.30
+
+	flashRun := createTestRun("base-flash", "main", "1111111111111111111111111111111111111111", now.Add(-5*time.Minute), []v1alpha1.EvalStatus{
+		{ID: "suite/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rate90},
+	})
+	flashRun.Spec.Model = "gemini-3.8-flash"
+
+	neonRun := createTestRun("base-neon", "main", "1111111111111111111111111111111111111111", now.Add(-10*time.Minute), []v1alpha1.EvalStatus{
+		{ID: "suite/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 3, SuccessRate: &rate30},
+	})
+	neonRun.Spec.Model = "neon"
+
+	server := setupBadgeTestServer(t, flashRun, neonRun)
+
+	// Default badge picks newest model (gemini-3.8-flash = 90%), never pooling into 60%.
+	defaultRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json", nil)
+	defaultRecorder := httptest.NewRecorder()
+	server.ServeHTTP(defaultRecorder, defaultRequest)
+	if defaultRecorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", defaultRecorder.Code)
+	}
+	var defaultResponse ShieldsEndpointResponse
+	if err := json.Unmarshal(defaultRecorder.Body.Bytes(), &defaultResponse); err != nil {
+		t.Fatalf("unmarshal badge.json: %v", err)
+	}
+	if !strings.HasPrefix(defaultResponse.Message, "90%") {
+		t.Errorf("default multi-model badge message = %q, want prefix 90%% (newest model without pooling)", defaultResponse.Message)
+	}
+
+	// Explicit ?model=neon returns neon's 30% score.
+	neonRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json?model=neon", nil)
+	neonRecorder := httptest.NewRecorder()
+	server.ServeHTTP(neonRecorder, neonRequest)
+	if neonRecorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", neonRecorder.Code)
+	}
+	var neonResponse ShieldsEndpointResponse
+	if err := json.Unmarshal(neonRecorder.Body.Bytes(), &neonResponse); err != nil {
+		t.Fatalf("unmarshal badge.json?model=neon: %v", err)
+	}
+	if !strings.HasPrefix(neonResponse.Message, "30%") {
+		t.Errorf("model=neon badge message = %q, want prefix 30%%", neonResponse.Message)
+	}
+}

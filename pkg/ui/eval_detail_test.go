@@ -1011,15 +1011,26 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 			}
 		}
 
-		// Verify Repository Overview reports the exact same median cost ($0.04) for triage/costed-multi.
+		// Verify Repository Overview agrees on $0.04 median cost for google/gemini-2.5-pro
+		// in both default Model Comparison mode and single-model (?model=) mode.
 		overviewRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
 		overviewRecorder := httptest.NewRecorder()
 		server.ServeHTTP(overviewRecorder, overviewRequest)
 		if overviewRecorder.Code != http.StatusOK {
 			t.Fatalf("overview status = %d, want 200", overviewRecorder.Code)
 		}
-		if !strings.Contains(overviewRecorder.Body.String(), `title="Median cost across 2 executions (default prices)">$0.04</td>`) {
-			t.Errorf("expected overview to agree on $0.04 median cost for triage/costed-multi")
+		if !strings.Contains(overviewRecorder.Body.String(), `title="Median cost across 2 executions (default prices)">· $0.04</span>`) {
+			t.Errorf("expected multi-model compare overview to agree on $0.04 median cost for triage/costed-multi")
+		}
+
+		filteredOverviewRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?model=google/gemini-2.5-pro", nil)
+		filteredOverviewRecorder := httptest.NewRecorder()
+		server.ServeHTTP(filteredOverviewRecorder, filteredOverviewRequest)
+		if filteredOverviewRecorder.Code != http.StatusOK {
+			t.Fatalf("filtered overview status = %d, want 200", filteredOverviewRecorder.Code)
+		}
+		if !strings.Contains(filteredOverviewRecorder.Body.String(), `title="Median cost across 2 executions (default prices)">$0.04</td>`) {
+			t.Errorf("expected model-filtered overview to agree on $0.04 median cost for triage/costed-multi")
 		}
 	})
 
@@ -1061,6 +1072,201 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 			if strings.Contains(body, unexpected) {
 				t.Errorf("did not expect unpriced eval detail body to contain %q", unexpected)
 			}
+		}
+	})
+}
+
+func TestRepoEvalDetail_MultiModelNoCrossModelPoolingAndFilter(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	rateHigh := 0.90
+	rateLow := 0.30
+
+	flashRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-flash-eval",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-3.8-flash",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "cccc1111dddd2222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/multi-model-eval", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rateHigh},
+			},
+		},
+	}
+
+	neonRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-neon-eval",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "neon",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "cccc1111dddd2222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/multi-model-eval", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 3, SuccessRate: &rateLow},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(flashRun, neonRun).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("UnfilteredShowsPerModelScoresWithoutPooling", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/suite/multi-model-eval", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "ZgotmplZ") {
+			t.Fatalf("unexpected ZgotmplZ in multi-model eval detail HTML")
+		}
+		// Must NOT pool 0.90 and 0.30 into a single 0.60 headline score.
+		if strings.Contains(body, `>0.60<`) {
+			t.Errorf("expected eval detail not to pool gemini-3.8-flash and neon into 0.60")
+		}
+		for _, expected := range []string{
+			"All models",
+			"gemini-3.8-flash",
+			"neon",
+			`>0.90<`,
+			`>0.30<`,
+			"base-flash-eval",
+			"base-neon-eval",
+			`href="/github.com/gke-labs/eval-runner/eval/suite/multi-model-eval?model=neon"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected multi-model eval detail to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("FilteredByModelShowsSingleModelHeadlineAndExecutions", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/suite/multi-model-eval?model=neon", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`<span class="eval-meta-label">Model</span> <span class="mono">neon</span>`,
+			`<span class="eval-score-value mono bad">0.30</span>`,
+			"base-neon-eval",
+			`href="/github.com/gke-labs/eval-runner?model=neon"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected model=neon eval detail to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, "base-flash-eval") {
+			t.Errorf("did not expect gemini-3.8-flash execution in model=neon filtered view")
+		}
+	})
+
+	t.Run("UnknownModelRendersEmptyStateWithFilterLinks", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/suite/multi-model-eval?model=unknown-model", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`No executions recorded for model <code class="mono">unknown-model</code>`,
+			"All models",
+			"gemini-3.8-flash",
+			"neon",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected unknown-model eval detail to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("ErroredOnlyModelColorMatchesScoredChartLines", func(t *testing.T) {
+		rate70 := 0.70
+		rate85 := 0.85
+		erroredAlphaRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "base-alpha-err",
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Minute)),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-1 * time.Minute).Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Model: "alpha-errored",
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "eeee1111ffff2222"},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseFailed,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "suite/multi-model-eval", EvalSet: "core", Phase: v1alpha1.EvalPhaseFailed, Samples: 2, ErrorSamples: 2, ErrorSummary: "backend error"},
+				},
+			},
+		}
+		flashSecondCommitRun := flashRun.DeepCopy()
+		flashSecondCommitRun.Name = "base-flash-eval-2"
+		flashSecondCommitRun.CreationTimestamp = metav1.NewTime(now.Add(-2 * time.Minute))
+		flashSecondCommitRun.Annotations["evalrunner.gke-labs.dev/commit-time"] = now.Add(-2 * time.Minute).Format(time.RFC3339)
+		flashSecondCommitRun.Spec.Repo.Commit = "eeee1111ffff2222"
+		flashSecondCommitRun.Status.Evals[0].SuccessRate = &rate85
+		flashSecondCommitRun.Status.Evals[0].Successes = 8
+
+		neonSecondCommitRun := neonRun.DeepCopy()
+		neonSecondCommitRun.Name = "base-neon-eval-2"
+		neonSecondCommitRun.CreationTimestamp = metav1.NewTime(now.Add(-3 * time.Minute))
+		neonSecondCommitRun.Annotations["evalrunner.gke-labs.dev/commit-time"] = now.Add(-2 * time.Minute).Format(time.RFC3339)
+		neonSecondCommitRun.Spec.Repo.Commit = "eeee1111ffff2222"
+		neonSecondCommitRun.Status.Evals[0].SuccessRate = &rate70
+		neonSecondCommitRun.Status.Evals[0].Successes = 7
+
+		colorClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			erroredAlphaRun, flashRun, neonRun, flashSecondCommitRun, neonSecondCommitRun,
+		).Build()
+		colorServer := NewServer(Config{Client: colorClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/suite/multi-model-eval", nil)
+		recorder := httptest.NewRecorder()
+		colorServer.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		// Alphabetical palette assignment: alpha-errored -> var(--indigo), gemini-3.8-flash -> var(--teal), neon -> #d97706.
+		// Chart lines must use var(--teal) and #d97706 to match the model pill and card swatches.
+		for _, expected := range []string{
+			`stroke="var(--teal)"`,
+			`stroke="#d97706"`,
+			`<rect width="10" height="10" rx="2" fill="var(--teal)"/>`,
+			`<rect width="10" height="10" rx="2" fill="#d97706"/>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected chart lines and swatches to share consistent colors (%q)", expected)
+			}
+		}
+		if strings.Contains(body, `stroke="var(--indigo)"`) {
+			t.Errorf("expected chart not to reassign var(--indigo) from alpha-errored to a scored model")
 		}
 	})
 }
