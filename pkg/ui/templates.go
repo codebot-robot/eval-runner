@@ -983,7 +983,9 @@ const repoOverviewTemplate = `
             <tr class="eval-row">
               <td>
                 <div class="eval-id-cell">
-                  {{- if .SuiteLink }}
+                  {{- if .EvalLink }}
+                  <a href="{{ .EvalLink }}" class="mono eval-id-link">{{ .ID }}</a>
+                  {{- else if .SuiteLink }}
                   <a href="{{ .SuiteLink }}" class="mono eval-id-link">{{ .ID }}</a>
                   {{- else }}
                   <span class="mono eval-id-link">{{ .ID }}</span>
@@ -1970,6 +1972,8 @@ details.ev.bad > .ev-body { border-top-color: #FECACA; }
 .artifact-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; font-size: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; color: var(--indigo); text-decoration: none; }
 .artifact-chip:hover { background: var(--indigo-soft); border-color: #C7D2FE; text-decoration: none; }
 .artifact-chip-size { color: var(--muted); font-size: 11px; }
+.run-meta-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--canvas); border: 1px solid var(--line); color: var(--muted); font-size: 12px; text-decoration: none; }
+.run-meta-badge:hover { color: var(--ink); border-color: var(--muted); text-decoration: none; }
 `
 
 const evalSamplesListTemplate = `
@@ -1987,7 +1991,7 @@ const evalSamplesListTemplate = `
     <div class="card">
       <div class="breadcrumb">
         {{- if .Repo.Host }}
-        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <span class="mono">{{ .EvalID }}</span>
+        <a href="{{ if .OverviewLink }}{{ .OverviewLink }}{{ else }}{{ repoLink .Repo "" .LinkNamespace }}{{ end }}">Overview</a> / <a href="{{ if .EvalDetailLink }}{{ .EvalDetailLink }}{{ else }}{{ repoLink .Repo (printf "/eval/%s" (escapeEvalPath .EvalID)) .LinkNamespace }}{{ end }}" class="mono">{{ .EvalID }}</a> / <span>Samples</span>
         {{- else }}
         <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <span class="mono">{{ .EvalID }}</span>
         {{- end }}
@@ -1995,8 +1999,8 @@ const evalSamplesListTemplate = `
 
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
         <h1 class="card-title mono" style="font-size:22px">{{ .EvalID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
-        <div class="meta mono" style="font-size:12px;color:var(--muted)">
-          commit <span class="mono">{{ .Commit }}</span> · {{ .Model }}{{- if .LogPath }} · <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
+        <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span>{{- end }}<span>commit <span class="mono">{{ .Commit }}</span></span><span>·</span><span>{{ .Model }}</span>{{- if .LogPath }}<span>·</span><span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
         </div>
       </div>
       {{- if .EvalMessage }}
@@ -2139,7 +2143,7 @@ const sampleTranscriptTemplate = `
     <div class="card">
       <div class="breadcrumb">
         {{- if .Repo.Host }}
-        <a href="{{ repoLink .Repo "/runs" .LinkNamespace }}">Runs</a> / <a href="{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}">{{ .RunName }}</a> / <a href="{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}">{{ .EvalID }}</a> / <span class="mono">{{ .SampleID }}</span>
+        <a href="{{ if .OverviewLink }}{{ .OverviewLink }}{{ else }}{{ repoLink .Repo "" .LinkNamespace }}{{ end }}">Overview</a> / <a href="{{ if .EvalDetailLink }}{{ .EvalDetailLink }}{{ else }}{{ repoLink .Repo (printf "/eval/%s" (escapeEvalPath .EvalID)) .LinkNamespace }}{{ end }}" class="mono">{{ .EvalID }}</a> / <span class="mono">Sample {{ .SampleID }}</span>
         {{- else }}
         <a href="/runs">Runs</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}">{{ .RunName }}</a> / <a href="/runs/{{ .Namespace }}/{{ .RunName }}/evals/{{ .EscapedEvalID }}/samples">{{ .EvalID }}</a> / <span class="mono">{{ .SampleID }}</span>
         {{- end }}
@@ -2149,8 +2153,9 @@ const sampleTranscriptTemplate = `
         <h2 style="font-size:20px;font-weight:600;margin:0">
           <span class="mono">{{ .SampleID }}</span> · <span class="chip chip-{{ .StatusClass }}">{{ .StatusUpper }}</span> · {{ .LatencyStr }} · {{ .TokensStr }} tokens
         </h2>
-        <div class="meta mono" style="font-size:12px;color:var(--muted)">
-          <span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>
+        <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span><a href="{{ if .SamplesLink }}{{ .SamplesLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s/evals/%s/samples" .RunName .EscapedEvalID) .LinkNamespace }}{{ end }}" style="color:var(--muted)">All samples</a>{{- if .LogPath }}<span>·</span>{{- end }}{{- end }}
+          {{- if .LogPath }}<span class="log-path mono" title="{{ .LogPath }}">{{ .LogPath }}</span>{{- end }}
         </div>
       </div>
       {{- if .Error }}
@@ -2268,9 +2273,10 @@ const sampleTranscriptTemplate = `
 `
 
 var funcMap = template.FuncMap{
-	"repoLink":      repoLink,
-	"repoIndexLink": repoIndexLink,
-	"runLink":       runLink,
+	"repoLink":       repoLink,
+	"repoIndexLink":  repoIndexLink,
+	"runLink":        runLink,
+	"escapeEvalPath": escapeEvalPath,
 	"metricLink": func(linkNS, metric string) string {
 		v := url.Values{}
 		v.Set("metric", metric)
@@ -2319,6 +2325,7 @@ var (
 	tmplRepoIndex        = parseTemplate("repo_index", repoIndexTemplate)
 	tmplRepoOverview     = parseTemplate("repo_overview", repoOverviewTemplate)
 	tmplRepoSuiteDetail  = parseTemplate("repo_suite_detail", repoSuiteDetailTemplate)
+	tmplRepoEvalDetail   = parseTemplate("repo_eval_detail", repoEvalDetailTemplate)
 
 	// TmplComparisonTable is the parsed template for the comparison table sub-template.
 	TmplComparisonTable = tmplComparisonTable
@@ -3069,6 +3076,211 @@ const repoSuiteDetailTemplate = `
     <div class="card" style="margin-top:24px">
       <div style="padding:14px 24px;font-size:12px;color:var(--muted);line-height:1.5">
         Score at main is the pooled Wilson success rate over the newest completed baseline observations at the current commit. An observation is one completed eval result on one Run.
+      </div>
+    </div>
+  </main>
+</body>
+</html>
+`
+
+const repoEvalDetailTemplate = `
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .EvalID }} · {{ .Repo.Owner }}/{{ .Repo.Name }} · eval-runner</title>
+  <style>` + baseCSS + `
+    .eval-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+    .eval-breadcrumb { font-size: 13px; color: var(--muted); }
+    .eval-breadcrumb a { color: var(--indigo); text-decoration: none; }
+    .eval-breadcrumb a:hover { text-decoration: underline; }
+    .eval-summary-body { padding: 20px 24px; display: flex; flex-direction: column; gap: 16px; }
+    .eval-score-row { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+    .eval-score-value { font-size: 36px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+    .eval-score-value.good { color: var(--good); }
+    .eval-score-value.warn { color: var(--warn); }
+    .eval-score-value.bad { color: var(--bad); }
+    .eval-score-value.neutral { color: var(--muted); }
+    .eval-score-ci { font-size: 14px; color: var(--muted); }
+    .eval-score-bar-track { height: 8px; max-width: 360px; border-radius: 999px; background: var(--line); overflow: hidden; }
+    .eval-score-bar-fill { height: 100%; border-radius: 999px; }
+    .eval-score-bar-fill.good { background: var(--good); }
+    .eval-score-bar-fill.warn { background: var(--warn); }
+    .eval-score-bar-fill.bad { background: var(--bad); }
+    .eval-meta-chips { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .eval-meta-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--canvas); border: 1px solid var(--line); font-size: 12px; color: var(--ink-2); }
+    .eval-meta-chip strong { font-weight: 600; color: var(--ink); }
+    .eval-meta-label { color: var(--muted); }
+    .exec-status-cell { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .exec-score-text { font-size: 13px; color: var(--ink); }
+    .exec-error-text { font-size: 12px; color: var(--bad); max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; }
+    .exec-sub-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .exec-action-link { font-size: 13px; font-weight: 500; color: var(--indigo); white-space: nowrap; }
+    .exec-run-link { font-size: 12px; color: var(--muted); white-space: nowrap; }
+    .exec-run-link:hover { color: var(--ink); }
+  </style>
+</head>
+<body>{{ template "repo_header" . }}
+  <main class="container">
+    <div class="eval-top-bar">
+      <div class="eval-breadcrumb">
+        <a href="{{ .OverviewLink }}">{{ .Repo.Name }}</a> / <a href="{{ .EvalsLink }}">Evals</a> / <span class="mono">{{ .EvalID }}</span>
+      </div>
+      <a href="{{ .OverviewLink }}" style="font-size:13px;color:var(--indigo)">← Back to Overview</a>
+    </div>
+
+    <!-- Eval Summary Card -->
+    <div class="card">
+      <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:6px">
+        <h1 class="card-title mono" style="font-size:20px;word-break:break-word">{{ .EvalID }}</h1>
+        <div class="eval-meta-chips">
+          {{- if .EvalSet }}
+          <span class="eval-meta-chip"><span class="eval-meta-label">EvalSet</span> <span class="mono">{{ .EvalSet }}</span></span>
+          {{- end }}
+          <span class="eval-meta-chip"><span class="eval-meta-label">Branch</span> <span class="mono">{{ .Branch }}</span></span>
+          <span class="eval-meta-chip"><strong>{{ .TotalExecutions }}</strong> {{ if eq .TotalExecutions 1 }}execution{{ else }}executions{{ end }} · <strong>{{ .TotalSamples }}</strong> {{ if eq .TotalSamples 1 }}sample{{ else }}samples{{ end }}</span>
+          {{- if .MedianDurationStr }}
+          <span class="eval-meta-chip"><span class="eval-meta-label">Median duration</span> <span class="mono">{{ .MedianDurationStr }}</span></span>
+          {{- end }}
+          {{- if .HasInfrastructureErrorRate }}
+          <span class="chip bad"><span class="dot"></span>Infra error rate {{ .InfrastructureErrorRateStr }}</span>
+          {{- end }}
+          {{- if .LatestCommitShort }}
+          <span class="eval-meta-chip"><span class="eval-meta-label">Latest commit</span> <a href="{{ .LatestRunLink }}" class="mono">{{ .LatestCommitShort }}</a>{{- if .LatestTimeStr }} · <span class="ts" title="{{ .LatestTimeUTC }}">{{ .LatestTimeStr }}</span>{{- end }}</span>
+          {{- end }}
+        </div>
+      </div>
+      <div class="eval-summary-body">
+        <div class="eval-score-row">
+          <span class="eval-score-value mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
+          {{- if .HasScore }}
+          <span class="eval-score-ci mono">95% CI {{ .CIStr }}</span>
+          {{- else }}
+          <span class="eval-score-ci">No scored samples on {{ .Branch }}</span>
+          {{- end }}
+        </div>
+        {{- if .HasScore }}
+        <div class="eval-score-bar-track" aria-hidden="true">
+          <div class="eval-score-bar-fill {{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScorePercent }}%"></div>
+        </div>
+        {{- end }}
+      </div>
+    </div>
+
+    {{- if .HasTrendChart }}
+    <!-- Score-over-Time Trend Chart -->
+    <div class="card" style="margin-top:20px">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Score Over Time</h2>
+          {{- if and .FirstCommitShort .LastCommitShort }}
+          <div style="font-size:12px;color:var(--muted);margin-top:2px">
+            Commits <span class="mono">{{ .FirstCommitShort }}</span> → <span class="mono">{{ .LastCommitShort }}</span>
+          </div>
+          {{- end }}
+        </div>
+        {{- if .HasModelBreakdown }}
+        <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12px">
+          {{- range .ModelLegend }}
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            <svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="{{ .Color }}"/></svg>
+            <span class="mono">{{ .Name }}</span>
+            <span class="mono" style="color:var(--muted)">{{ .ScoreStr }} {{ .CIStr }}</span>
+          </span>
+          {{- end }}
+        </div>
+        {{- end }}
+      </div>
+      <div style="padding:16px 24px">
+        {{- $svg := .SVG }}
+        <svg viewBox="{{ $svg.ViewBox }}" width="100%" height="220" style="display:block">
+          {{- range $svg.YAxisTicks }}
+          <line x1="{{ $svg.X0 }}" y1="{{ .Y1 }}" x2="{{ $svg.X1 }}" y2="{{ .Y1 }}" stroke="var(--line)" stroke-width="1" stroke-dasharray="3,3"/>
+          <text x="{{ .X }}" y="{{ .Y }}" text-anchor="end" font-size="11" fill="var(--muted)" font-family="var(--mono)">{{ .Text }}</text>
+          {{- end }}
+          <line x1="{{ $svg.X0 }}" y1="{{ $svg.Y1 }}" x2="{{ $svg.X1 }}" y2="{{ $svg.Y1 }}" stroke="var(--line)" stroke-width="1"/>
+          <line x1="{{ $svg.X0 }}" y1="{{ $svg.Y0 }}" x2="{{ $svg.X0 }}" y2="{{ $svg.Y1 }}" stroke="var(--line)" stroke-width="1"/>
+          {{- range $i, $poly := $svg.Polygons }}
+          <polygon points="{{ $poly }}" fill="{{ if $svg.PolygonFills }}{{ index $svg.PolygonFills $i }}{{ else }}var(--indigo){{ end }}" fill-opacity="0.15" stroke="none"/>
+          {{- end }}
+          {{- range $svg.Polylines }}
+          <polyline points="{{ .Points }}" fill="none" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="2"/>
+          {{- end }}
+          {{- range $svg.Circles }}
+          <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>
+          {{- end }}
+          {{- range $svg.Ticks }}
+          <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
+          {{- end }}
+          {{- range $svg.XAxisTicks }}
+          <line x1="{{ .X }}" y1="{{ .Y1 }}" x2="{{ .X }}" y2="{{ .Y2 }}" stroke="var(--line)" stroke-width="1"/>
+          <text x="{{ .X }}" y="{{ .TextY }}" text-anchor="middle" font-size="10" fill="var(--muted)" font-family="var(--mono)">{{ .Text }}</text>
+          {{- end }}
+        </svg>
+      </div>
+    </div>
+    {{- end }}
+
+    <!-- Recent Executions Table -->
+    <div class="card" style="margin-top:20px">
+      <div class="card-header">
+        <h2 class="card-title">Recent Executions</h2>
+        <span style="font-size:12px;color:var(--muted)">Newest first across baseline Runs on <span class="mono">{{ .Branch }}</span></span>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="ci">
+          <thead>
+            <tr>
+              <th>Status &amp; Score</th>
+              <th>Commit &amp; Time</th>
+              <th>Duration &amp; Tokens</th>
+              <th>Model</th>
+              <th>Transcript</th>
+              <th>Run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{- range .Executions }}
+            <tr>
+              <td>
+                <div class="exec-status-cell">
+                  <span class="chip {{ .StatusClass }}"><span class="dot"></span>{{ .StatusLabel }}</span>
+                  {{- if .ScoreSummary }}
+                  <span class="exec-score-text mono">{{ .ScoreSummary }}</span>
+                  {{- end }}
+                  {{- if .ErrorSummary }}
+                  <span class="exec-error-text mono" title="{{ .ErrorFull }}">{{ .ErrorSummary }}</span>
+                  {{- else if gt .ErrorSamples 0 }}
+                  <span class="exec-sub-meta mono">{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>
+                  {{- end }}
+                </div>
+              </td>
+              <td>
+                <div class="mono">{{ if .CommitShort }}{{ .CommitShort }}{{ else }}—{{ end }}</div>
+                <div class="exec-sub-meta ts"{{ if .TimeUTC }} title="{{ .TimeUTC }}"{{ end }}>{{ .TimeStr }}</div>
+              </td>
+              <td>
+                <div class="mono">{{ .DurationStr }}</div>
+                {{- if .TokensStr }}
+                <div class="exec-sub-meta mono">{{ .TokensStr }} tok</div>
+                {{- end }}
+              </td>
+              <td class="mono">{{ if .Model }}{{ .Model }}{{ else }}—{{ end }}</td>
+              <td>
+                {{- if .ActionLink }}
+                <a href="{{ .ActionLink }}" class="exec-action-link">{{ .ActionLabel }}</a>
+                {{- else }}
+                <span style="color:var(--muted)">—</span>
+                {{- end }}
+              </td>
+              <td>
+                <a href="{{ .RunLink }}" class="exec-run-link mono">{{ .RunName }}</a>
+              </td>
+            </tr>
+            {{- end }}
+          </tbody>
+        </table>
       </div>
     </div>
   </main>

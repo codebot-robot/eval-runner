@@ -324,6 +324,7 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/series", s.handleRepoSeries)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/series/{$}", s.handleRepoSeries)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/series/{branch...}", s.handleRepoSeries)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/eval/{evalID...}", s.handleRepoEvalDetail)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/evals/{suite...}", s.handleRepoEvalSuiteDetail)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/badge.svg", s.handleRepoBadgeSVG)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/sparkline.svg", s.handleRepoSparklineSVG)
@@ -4271,15 +4272,24 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 
 	linkNS := s.linkNamespace(ns)
 	artifactRows := buildEvalArtifactRows(matchedEval.Artifacts, ref, ns, linkNS, name, evalID, s.hasArtifactStorage())
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	overviewLink, evalDetailPageLink, runDetailLink, samplesListLink := evalSamplesBreadcrumbLinks(ref, run, evalID, requestedBranch, linkNS)
+	activeTab := NavTabRuns
+	if ref.Host != "" {
+		activeTab = NavTabEvals
+	}
 
 	if !s.hasArtifactStorage() {
 		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, eval=%s)", ns, name, evalID)
 		if sampleID == "" {
 			view := EvalSamplesListView{
-				ActiveTab:      NavTabRuns,
+				ActiveTab:      activeTab,
 				Repo:           ref,
 				Namespace:      ns,
 				LinkNamespace:  linkNS,
+				OverviewLink:   overviewLink,
+				EvalDetailLink: evalDetailPageLink,
+				RunLink:        runDetailLink,
 				RunName:        name,
 				EvalID:         evalID,
 				EscapedEvalID:  url.PathEscape(evalID),
@@ -4309,10 +4319,14 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 			}
 		}
 		view := SampleTranscriptView{
-			ActiveTab:       NavTabRuns,
+			ActiveTab:       activeTab,
 			Repo:            ref,
 			Namespace:       ns,
 			LinkNamespace:   linkNS,
+			OverviewLink:    overviewLink,
+			EvalDetailLink:  evalDetailPageLink,
+			RunLink:         runDetailLink,
+			SamplesLink:     samplesListLink,
 			RunName:         name,
 			EvalID:          evalID,
 			EscapedEvalID:   url.PathEscape(evalID),
@@ -4333,10 +4347,10 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 	}
 
 	if sampleID == "" {
-		s.renderEvalSamplesList(w, r, ns, ref, name, matchedEval, commit, run.Spec.Model, artifactRows)
+		s.renderEvalSamplesList(w, r, ns, ref, run, matchedEval, commit, run.Spec.Model, artifactRows)
 		return
 	}
-	s.renderSampleTranscript(w, r, ns, ref, name, matchedEval, sampleID, artifactRows)
+	s.renderSampleTranscript(w, r, ns, ref, run, matchedEval, sampleID, artifactRows)
 }
 
 // Eval samples list size guards.
@@ -4345,17 +4359,27 @@ const (
 	maxSampleTooltipBytes = 512
 )
 
-func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedEval *v1alpha1.EvalStatus, commit, model string, artifactRows []EvalArtifactRow) {
+func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, commit, model string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
+	name := run.Name
 	evalID := matchedEval.ID
 	logPath := matchedEval.LogPath
 	logHash := matchedEval.LogHash
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	overviewLink, evalDetailPageLink, runDetailLink, _ := evalSamplesBreadcrumbLinks(ref, run, evalID, requestedBranch, linkNS)
+	activeTab := NavTabRuns
+	if ref.Host != "" {
+		activeTab = NavTabEvals
+	}
 	view := EvalSamplesListView{
-		ActiveTab:      NavTabRuns,
+		ActiveTab:      activeTab,
 		Repo:           ref,
 		Namespace:      ns,
 		LinkNamespace:  linkNS,
+		OverviewLink:   overviewLink,
+		EvalDetailLink: evalDetailPageLink,
+		RunLink:        runDetailLink,
 		RunName:        name,
 		EvalID:         evalID,
 		EscapedEvalID:  url.PathEscape(evalID),
@@ -4434,6 +4458,21 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 
+	if r.URL.Query().Get("view") == "transcript" && !isFallback && len(samples) == 1 && samples[0].ID != "" {
+		var sampleLink string
+		if ref.Host != "" {
+			suffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(samples[0].ID))
+			if requestedBranch != "" {
+				suffix += "?branch=" + url.QueryEscape(requestedBranch)
+			}
+			sampleLink = repoLink(ref, suffix, linkNS)
+		} else {
+			sampleLink = BuildEvalSampleLink(ns, name, evalID, samples[0].ID)
+		}
+		http.Redirect(w, r, sampleLink, http.StatusFound)
+		return
+	}
+
 	totalSamples := len(samples)
 	view.TotalSamples = totalSamples
 
@@ -4499,7 +4538,11 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		var sampleLink string
 		if !isFallback {
 			if ref.Host != "" {
-				sampleLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sRecord.ID)), linkNS)
+				sampleSuffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sRecord.ID))
+				if requestedBranch != "" {
+					sampleSuffix += "?branch=" + url.QueryEscape(requestedBranch)
+				}
+				sampleLink = repoLink(ref, sampleSuffix, linkNS)
 			} else {
 				sampleLink = BuildEvalSampleLink(ns, name, evalID, sRecord.ID)
 			}
@@ -4539,25 +4582,40 @@ const (
 	maxTranscriptFieldBytes = 16 * 1024
 )
 
-func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, name string, matchedEval *v1alpha1.EvalStatus, sampleID string, artifactRows []EvalArtifactRow) {
+func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, sampleID string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
+	name := run.Name
 	evalID := matchedEval.ID
 	logPath := matchedEval.LogPath
 	logHash := matchedEval.LogHash
+	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	overviewLink, evalDetailPageLink, runDetailLink, samplesListLink := evalSamplesBreadcrumbLinks(ref, run, evalID, requestedBranch, linkNS)
+	activeTab := NavTabRuns
+	if ref.Host != "" {
+		activeTab = NavTabEvals
+	}
 	var evalLogsLink string
 	if len(artifactRows) > 0 {
 		if ref.Host != "" {
-			evalLogsLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(evalID)), linkNS) + "#logs-artifacts"
+			logsSuffix := fmt.Sprintf("/runs/%s/evals/%s/samples", name, url.PathEscape(evalID))
+			if requestedBranch != "" {
+				logsSuffix += "?branch=" + url.QueryEscape(requestedBranch)
+			}
+			evalLogsLink = repoLink(ref, logsSuffix, linkNS) + "#logs-artifacts"
 		} else {
 			evalLogsLink = BuildEvalSamplesListLink(ns, name, evalID) + "#logs-artifacts"
 		}
 	}
 	view := SampleTranscriptView{
-		ActiveTab:       NavTabRuns,
+		ActiveTab:       activeTab,
 		Repo:            ref,
 		Namespace:       ns,
 		LinkNamespace:   linkNS,
+		OverviewLink:    overviewLink,
+		EvalDetailLink:  evalDetailPageLink,
+		RunLink:         runDetailLink,
+		SamplesLink:     samplesListLink,
 		RunName:         name,
 		EvalID:          evalID,
 		EscapedEvalID:   url.PathEscape(evalID),
@@ -4658,8 +4716,13 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	var collapseAllLink, expandAllLink string
 	if ref.Host != "" {
 		sampleSuffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sampleID))
-		collapseAllLink = repoLink(ref, sampleSuffix, linkNS)
-		expandAllLink = repoLink(ref, sampleSuffix+"?expand=all", linkNS)
+		if requestedBranch != "" {
+			collapseAllLink = repoLink(ref, sampleSuffix+"?branch="+url.QueryEscape(requestedBranch), linkNS)
+			expandAllLink = repoLink(ref, sampleSuffix+"?branch="+url.QueryEscape(requestedBranch)+"&expand=all", linkNS)
+		} else {
+			collapseAllLink = repoLink(ref, sampleSuffix, linkNS)
+			expandAllLink = repoLink(ref, sampleSuffix+"?expand=all", linkNS)
+		}
 	} else {
 		collapseAllLink = BuildEvalSampleLink(ns, name, evalID, sampleID)
 		expandAllLink = collapseAllLink + "?expand=all"

@@ -159,6 +159,7 @@ type RepoOverviewSortOption struct {
 // RepoOverviewEvalRow represents a single eval row in the redesigned repository overview table.
 type RepoOverviewEvalRow struct {
 	ID                string
+	EvalLink          string
 	Suite             string
 	SuiteLink         string
 	EvalSet           string
@@ -2746,6 +2747,9 @@ type EvalSamplesListView struct {
 	Repo             RepoRef
 	Namespace        string
 	LinkNamespace    string
+	OverviewLink     string
+	EvalDetailLink   string
+	RunLink          string
 	RunName          string
 	EvalID           string
 	EscapedEvalID    string
@@ -2878,6 +2882,10 @@ type SampleTranscriptView struct {
 	Repo                   RepoRef
 	Namespace              string
 	LinkNamespace          string
+	OverviewLink           string
+	EvalDetailLink         string
+	RunLink                string
+	SamplesLink            string
 	RunName                string
 	EvalID                 string
 	EscapedEvalID          string
@@ -3402,7 +3410,9 @@ func BuildRepoSuiteChartSVG(lines []DimensionLine, allObsForEval []EvalObservati
 		for _, o := range allObsForEval {
 			if o.CommitSHA == c.SHA {
 				rate := o.Est.Point
-				if o.SuccessRate != nil {
+				if o.MeanScore != nil {
+					rate = clamp(*o.MeanScore, 0.0, 1.0)
+				} else if o.SuccessRate != nil {
 					rate = *o.SuccessRate
 				}
 				val := evalDimensionValue(o, dimension)
