@@ -1145,6 +1145,37 @@ input[type="range"] {
   color: var(--ink-2);
 }
 
+/* Closing Demo Takeaway Bridge */
+.demo-bridge {
+  margin-top: 32px;
+  padding: 28px 32px;
+  border-radius: var(--radius-lg);
+  border: 1px solid rgba(79, 70, 229, 0.25);
+  background:
+    radial-gradient(ellipse 70% 80% at 100% 0%, rgba(20, 184, 166, 0.1), transparent 65%),
+    linear-gradient(135deg, var(--indigo-soft) 0%, var(--surface) 55%);
+  box-shadow: var(--shadow-md);
+}
+
+.demo-bridge .accent-rule {
+  margin-bottom: 14px;
+}
+
+.demo-bridge h3 {
+  margin: 0 0 10px;
+  font-size: clamp(21px, 2.5vw, 26px);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.demo-bridge p {
+  margin: 0;
+  font-size: 16px;
+  color: var(--ink-2);
+  max-width: 860px;
+}
+
 /* Docs Link Cards (Chapter 7) */
 .doc-card {
   display: flex;

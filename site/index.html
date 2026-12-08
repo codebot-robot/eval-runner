@@ -124,8 +124,8 @@ limitations under the License.
                     <div class="cibar" title="+0.23 [+0.11, +0.35]">
                       <div class="axis"></div>
                       <div class="zero"></div>
-                      <div class="range good-c" style="left:62%;width:24%"></div>
-                      <div class="pt good-c" style="left:74%"></div>
+                      <div class="range good-c" style="left:61%;width:24%"></div>
+                      <div class="pt good-c" style="left:73%"></div>
                     </div>
                   </td>
                   <td><span class="chip good"><span class="dot"></span>improved</span></td>
@@ -134,39 +134,39 @@ limitations under the License.
                 <tr>
                   <td class="mono">triage/escalation_policy</td>
                   <td class="num">0.88</td>
-                  <td class="num">0.90</td>
+                  <td class="num">0.89</td>
                   <td>
-                    <div class="cibar" title="+0.02 [-0.05, +0.09]">
+                    <div class="cibar" title="+0.01 [-0.03, +0.05]">
                       <div class="axis"></div>
                       <div class="zero"></div>
-                      <div class="range neutral-c" style="left:45%;width:14%"></div>
-                      <div class="pt neutral-c" style="left:52%"></div>
+                      <div class="range neutral-c" style="left:47%;width:8%"></div>
+                      <div class="pt neutral-c" style="left:51%"></div>
+                    </div>
+                  </td>
+                  <td><span class="chip neutral"><span class="dot"></span>unchanged</span></td>
+                  <td class="num">48</td>
+                </tr>
+                <tr>
+                  <td class="mono">triage/summary_quality</td>
+                  <td class="num">0.74</td>
+                  <td class="num">0.73</td>
+                  <td>
+                    <div class="cibar" title="-0.01 [-0.05, +0.03]">
+                      <div class="axis"></div>
+                      <div class="zero"></div>
+                      <div class="range neutral-c" style="left:45%;width:8%"></div>
+                      <div class="pt neutral-c" style="left:49%"></div>
                     </div>
                   </td>
                   <td><span class="chip neutral"><span class="dot"></span>unchanged</span></td>
                   <td class="num">32</td>
                 </tr>
-                <tr>
-                  <td class="mono">triage/summary_quality</td>
-                  <td class="num">0.72</td>
-                  <td class="num">0.75</td>
-                  <td>
-                    <div class="cibar" title="+0.03 [-0.08, +0.14]">
-                      <div class="axis"></div>
-                      <div class="zero"></div>
-                      <div class="range warn-c" style="left:42%;width:22%"></div>
-                      <div class="pt warn-c" style="left:53%"></div>
-                    </div>
-                  </td>
-                  <td><span class="chip warn"><span class="dot"></span>inconclusive</span></td>
-                  <td class="num">16</td>
-                </tr>
               </tbody>
             </table>
 
             <div class="pr-footer">
-              <span>$4.10 spent · 96 of 3,200 possible samples</span>
-              <span>/eval more 32</span>
+              <span>$4.10 spent · 128 of 3,200 possible samples</span>
+              <span>all evals decided · stopped early</span>
             </div>
           </div>
         </aside>
@@ -543,7 +543,7 @@ limitations under the License.
           <div class="card card-white cost-card featured">
             <span class="chip indigo">eval-runner (Adaptive)</span>
             <div class="cost-big">$4.10</div>
-            <div class="cost-sub">96 paired samples · 14 min · same verdict</div>
+            <div class="cost-sub">128 paired samples · 14 min · same verdict</div>
             <p class="cost-desc">
               Bounds the confidence interval rather than running a fixed huge batch—stopping each eval the
               moment its verdict is statistically clear.
@@ -945,6 +945,19 @@ limitations under the License.
             </p>
           </div>
         </div>
+
+        <!-- Closing Takeaway Bridge to Live Demo -->
+        <aside class="demo-bridge" aria-labelledby="demo-bridge-title">
+          <div class="accent-rule" aria-hidden="true"></div>
+          <p class="kicker">The Bottom Line</p>
+          <h3 id="demo-bridge-title">A lot of statistics and infrastructure under the hood—one honest score on your PR.</h3>
+          <p>
+            Wilson intervals, paired bootstrap resampling, Bayesian posterior probabilities, mTLS sandboxes,
+            and <code>Service Portal</code> egress mediation all work quietly in the background. What lands
+            on your pull request is simple: <strong>one clear, honest score with a confidence interval</strong>—so
+            you know whether your agent got better, stayed equivalent, or needs more signal before you merge.
+          </p>
+        </aside>
 
         <!-- Go Deeper Documentation Links -->
         <h3 style="margin:44px 0 16px;font-size:22px;letter-spacing:-0.015em">Explore the Repository &amp; Documentation</h3>

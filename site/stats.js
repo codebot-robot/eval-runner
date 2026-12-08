@@ -94,17 +94,18 @@ export function samplesForHalfWidth(targetHalfWidth, rate = 0.5) {
 }
 
 /**
- * Worked example trajectory from docs/statistics.md §5.2 and docs/concept/ui/budget.html
- * for triage/runbook_lookup (paired Candidate vs Baseline).
+ * Worked example batch progression from docs/statistics.md §5.2 and docs/concept/ui/budget.html
+ * for triage/runbook_lookup (paired Candidate vs Baseline). All batches with n < 48 span zero
+ * (lower <= 0) and continue; n = 48 is the first batch where lower > 0 (improved, stop).
  */
-export const ADAPTIVE_TRAJECTORY = [
+export const ADAPTIVE_BATCH_STEPS = [
   { samples: 4, lower: -0.42, upper: 0.78, label: "continue", costUSD: 0.17 },
   { samples: 8, lower: -0.21, upper: 0.60, label: "continue", costUSD: 0.34 },
   { samples: 12, lower: -0.12, upper: 0.52, label: "continue", costUSD: 0.51 },
   { samples: 16, lower: -0.06, upper: 0.48, label: "continue", costUSD: 0.68 },
-  { samples: 24, lower: 0.00, upper: 0.43, label: "continue", costUSD: 1.02 },
-  { samples: 32, lower: 0.04, upper: 0.40, label: "improved", costUSD: 1.37 },
-  { samples: 40, lower: 0.07, upper: 0.38, label: "improved", costUSD: 1.71 },
+  { samples: 24, lower: -0.02, upper: 0.44, label: "continue", costUSD: 1.02 },
+  { samples: 32, lower: -0.01, upper: 0.41, label: "continue", costUSD: 1.37 },
+  { samples: 40, lower: 0.00, upper: 0.38, label: "continue", costUSD: 1.71 },
   { samples: 48, lower: 0.11, upper: 0.35, label: "improved", costUSD: 2.05 },
   { samples: 64, lower: 0.13, upper: 0.33, label: "improved", costUSD: 2.73 },
   { samples: 80, lower: 0.14, upper: 0.32, label: "improved", costUSD: 3.42 },

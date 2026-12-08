@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import {
-  ADAPTIVE_TRAJECTORY,
+  ADAPTIVE_BATCH_STEPS,
   DEFAULT_EQUIVALENCE_MARGIN,
   PR_SCENARIOS,
   formatPercent,
@@ -766,7 +766,7 @@ function initCostWall() {
     const pricePerSample = Number(sliderPrice.value) / 100;
 
     const perEvalSamples = samplesForHalfWidth(marginPct / 100, 0.5);
-    // Paired PR comparison evaluates both candidate and baseline when uncached
+    // Candidate samples across the suite (assuming baseline is already cached/reused).
     const totalSamples = perEvalSamples * evalCount;
     const totalCost = totalSamples * pricePerSample;
 
@@ -778,15 +778,15 @@ function initCostWall() {
     outTotalSamples.textContent = totalSamples.toLocaleString();
     outTotalDollars.textContent = `$${totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-    // Draw bar chart for margins 15%, 10%, 5%, 3%, 2% showing quadratic wall
+    // Draw bar chart of reference margins plus the active slider margin so every value 2..15 highlights cleanly.
     clearNode(svg);
-    const margins = [15, 10, 7, 5, 3, 2];
+    const margins = Array.from(new Set([15, 10, 7, 5, 3, 2, marginPct])).sort((a, b) => b - a);
     const maxSamples = samplesForHalfWidth(0.02, 0.5);
     const x0 = 68;
     const x1 = 740;
     const y0 = 24;
     const y1 = 198;
-    const barGap = 18;
+    const barGap = 14;
     const barWidth = (x1 - x0 - barGap * (margins.length + 1)) / margins.length;
 
     svg.appendChild(svgEl("line", { x1: x0, y1: y1, x2: x1, y2: y1, stroke: "#CBD5E1", "stroke-width": 1.5 }));
@@ -897,8 +897,11 @@ function initAdaptiveReplay() {
 
   if (!svg || !sliderStep) return;
 
-  // Index 7 is n=48 (worked example stopping point in docs/statistics.md §5.2)
-  let currentStep = 7;
+  // Derive the first stopping batch dynamically (first step where CI lower > 0, i.e. n=48).
+  const firstStopIndex = ADAPTIVE_BATCH_STEPS.findIndex((step) => step.lower > 0);
+  const stopIndex = firstStopIndex >= 0 ? firstStopIndex : ADAPTIVE_BATCH_STEPS.length - 1;
+  sliderStep.max = String(ADAPTIVE_BATCH_STEPS.length - 1);
+  let currentStep = stopIndex;
   let timer = null;
 
   function stopPlayback() {
@@ -911,7 +914,7 @@ function initAdaptiveReplay() {
 
   function render() {
     sliderStep.value = String(currentStep);
-    const point = ADAPTIVE_TRAJECTORY[currentStep];
+    const point = ADAPTIVE_BATCH_STEPS[currentStep];
     const mid = (point.lower + point.upper) / 2;
     const isDecided = point.lower > 0;
     const bruteForceCost = 1400;
@@ -1039,8 +1042,8 @@ function initAdaptiveReplay() {
     );
 
     // Draw future ghost points faintly to show what adaptive stopping avoids running
-    for (let i = currentStep + 1; i < ADAPTIVE_TRAJECTORY.length; i += 1) {
-      const p = ADAPTIVE_TRAJECTORY[i];
+    for (let i = currentStep + 1; i < ADAPTIVE_BATCH_STEPS.length; i += 1) {
+      const p = ADAPTIVE_BATCH_STEPS[i];
       const cx = px(p.samples);
       svg.appendChild(
         svgEl("line", {
@@ -1058,7 +1061,7 @@ function initAdaptiveReplay() {
 
     // Draw evaluated points up to currentStep
     for (let i = 0; i <= currentStep; i += 1) {
-      const p = ADAPTIVE_TRAJECTORY[i];
+      const p = ADAPTIVE_BATCH_STEPS[i];
       const cx = px(p.samples);
       const loY = py(p.lower);
       const hiY = py(p.upper);
@@ -1121,7 +1124,7 @@ function initAdaptiveReplay() {
 
   btnStep.addEventListener("click", () => {
     stopPlayback();
-    currentStep = (currentStep + 1) % ADAPTIVE_TRAJECTORY.length;
+    currentStep = (currentStep + 1) % ADAPTIVE_BATCH_STEPS.length;
     render();
   });
 
@@ -1136,17 +1139,17 @@ function initAdaptiveReplay() {
       stopPlayback();
       return;
     }
-    if (currentStep >= 7) {
+    if (currentStep >= stopIndex) {
       currentStep = 0;
       render();
     }
     btnPlay.textContent = "Pause";
     timer = setInterval(() => {
-      if (currentStep < ADAPTIVE_TRAJECTORY.length - 1) {
+      if (currentStep < ADAPTIVE_BATCH_STEPS.length - 1) {
         currentStep += 1;
         render();
-        // Pause automatically once the worked stopping point n=48 is reached during demo playback
-        if (ADAPTIVE_TRAJECTORY[currentStep].samples === 48) {
+        // Pause automatically at the first batch where the CI clears zero (lower > 0).
+        if (ADAPTIVE_BATCH_STEPS[currentStep].lower > 0) {
           stopPlayback();
         }
       } else {
