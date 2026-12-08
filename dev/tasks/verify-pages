@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+set -o errexit
+set -o nounset
+set -o pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "${REPO_ROOT}"
+
+# 1. Verify expected static site files exist.
+REQUIRED_FILES=(
+  site/index.html
+  site/styles.css
+  site/app.js
+  site/stats.js
+  site/favicon.svg
+  site/.nojekyll
+)
+for required in "${REQUIRED_FILES[@]}"; do
+  if [[ ! -f "${required}" ]]; then
+    echo "ERROR: missing required Pages file: ${required}" >&2
+    exit 1
+  fi
+done
+
+# 2. Check JavaScript syntax.
+node --check site/stats.js
+node --check site/app.js
+
+# 3. Verify local asset links, internal anchors, and statistical formulas against docs/statistics.md.
+node --input-type=module <<'EOF'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  ADAPTIVE_TRAJECTORY,
+  PR_SCENARIOS,
+  samplesForHalfWidth,
+  waldInterval,
+  wilsonInterval,
+} from "./site/stats.js";
+
+const siteDir = path.resolve("site");
+const html = fs.readFileSync(path.join(siteDir, "index.html"), "utf8");
+
+// Ensure every relative ./ asset referenced in index.html exists in site/.
+for (const match of html.matchAll(/(?:href|src)="\.\/([^"]+)"/g)) {
+  const assetPath = path.join(siteDir, match[1]);
+  assert.ok(fs.existsSync(assetPath), `Referenced asset does not exist: site/${match[1]}`);
+}
+
+// Ensure every internal #anchor link resolves to an id in index.html.
+const ids = new Set(Array.from(html.matchAll(/\bid="([^"]+)"/g), (m) => m[1]));
+for (const match of html.matchAll(/href="#([^"]+)"/g)) {
+  assert.ok(ids.has(match[1]), `Internal anchor #${match[1]} has no matching id in site/index.html`);
+}
+
+// Ensure every getElementById(...) call in app.js targets an id present in index.html.
+const appJs = fs.readFileSync(path.join(siteDir, "app.js"), "utf8");
+for (const match of appJs.matchAll(/getElementById\("([^"]+)"\)/g)) {
+  assert.ok(ids.has(match[1]), `site/app.js references missing element id="${match[1]}"`);
+}
+
+// Validate Wilson score intervals against docs/statistics.md §1.1 benchmarks.
+const assertClose = (actual, expected, tol, label) => {
+  assert.ok(
+    Math.abs(actual - expected) <= tol,
+    `${label}: expected ${expected}, got ${actual}`
+  );
+};
+
+const sevenOfTen = wilsonInterval(7, 10);
+assertClose(sevenOfTen.point, 0.7, 1e-6, "7/10 point");
+assertClose(sevenOfTen.lower, 0.397, 0.002, "7/10 lower");
+assertClose(sevenOfTen.upper, 0.892, 0.002, "7/10 upper");
+
+const zeroOfTen = wilsonInterval(0, 10);
+assertClose(zeroOfTen.lower, 0.0, 1e-6, "0/10 lower");
+assertClose(zeroOfTen.upper, 0.278, 0.002, "0/10 upper");
+
+const tenOfTen = wilsonInterval(10, 10);
+assertClose(tenOfTen.lower, 0.722, 0.002, "10/10 lower");
+assertClose(tenOfTen.upper, 1.0, 1e-6, "10/10 upper");
+
+// Wald degenerates to [1, 1] at 10/10 while Wilson remains non-zero width.
+const waldTenOfTen = waldInterval(10, 10);
+assert.equal(waldTenOfTen.width, 0, "Wald width at 10/10 should be 0");
+assert.ok(tenOfTen.width > 0.25, "Wilson width at 10/10 should reflect real uncertainty");
+
+// Verify quadratic 1/W^2 scaling: halving half-width requires ~4x samples.
+const n10 = samplesForHalfWidth(0.10, 0.5);
+const n5 = samplesForHalfWidth(0.05, 0.5);
+assert.ok(n5 >= n10 * 3.8 && n5 <= n10 * 4.2, `Expected ~4x scaling, got ${n10} -> ${n5}`);
+
+// Verify adaptive trajectory monotonicity and PR scenarios completeness.
+for (let i = 1; i < ADAPTIVE_TRAJECTORY.length; i += 1) {
+  assert.ok(
+    ADAPTIVE_TRAJECTORY[i].samples > ADAPTIVE_TRAJECTORY[i - 1].samples,
+    "ADAPTIVE_TRAJECTORY samples must strictly increase"
+  );
+  const prevWidth = ADAPTIVE_TRAJECTORY[i - 1].upper - ADAPTIVE_TRAJECTORY[i - 1].lower;
+  const currWidth = ADAPTIVE_TRAJECTORY[i].upper - ADAPTIVE_TRAJECTORY[i].lower;
+  assert.ok(currWidth < prevWidth, "ADAPTIVE_TRAJECTORY CI width must narrow as n grows");
+}
+
+for (const key of ["improved", "regressed", "unchanged", "inconclusive"]) {
+  const sc = PR_SCENARIOS[key];
+  assert.ok(sc, `Missing PR scenario: ${key}`);
+  assert.ok(sc.lower <= sc.delta && sc.delta <= sc.upper, `Delta out of CI bounds for ${key}`);
+  assert.equal(sc.wins + sc.losses + sc.ties, sc.pairs, `W/L/T must sum to pairs for ${key}`);
+}
+
+console.log("Pages verification passed: assets, anchors, syntax, and statistical formulas OK.");
+EOF
