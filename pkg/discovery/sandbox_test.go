@@ -2434,3 +2434,101 @@ func TestBuildEvalSandbox_GKEClusterKubeconfig(t *testing.T) {
 		t.Errorf("kubeconfig missing current-context:\n%s", kubeconfigData)
 	}
 }
+
+func TestBuildWorkloadSandbox_EvalModelEnv(t *testing.T) {
+	digest := AuthTokenDigest("dummy-token")
+	lookupEnv := func(envVars []corev1.EnvVar, name string) (string, bool) {
+		for _, envVar := range envVars {
+			if envVar.Name == name {
+				return envVar.Value, true
+			}
+		}
+		return "", false
+	}
+
+	runWithModel := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "model-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"},
+			Model: "  google/gemini-2.5-pro  ",
+		},
+	}
+	runWithoutModel := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "no-model-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"},
+		},
+	}
+
+	t.Run("command-only eval sandbox receives EVAL_MODEL when Run.spec.model is set", func(t *testing.T) {
+		sb := BuildEvalSandbox(runWithModel, "k8s/debug-pod", EvalSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "kube-agents-eval:v1",
+			AuthTokenDigest: digest,
+			SandboxEval:     true,
+		})
+		got, ok := lookupEnv(sb.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable)
+		if !ok || got != "google/gemini-2.5-pro" {
+			t.Errorf("%s = (%q, %v), want (%q, true)", EvalModelEnvironmentVariable, got, ok, "google/gemini-2.5-pro")
+		}
+	})
+
+	t.Run("inspect eval sandbox receives EVAL_MODEL when Run.spec.model is set", func(t *testing.T) {
+		sb := BuildEvalSandbox(runWithModel, "docs/readme", EvalSandboxConfig{
+			Namespace:         "eval-runner-sandbox",
+			SampleRunnerImage: "sample-runner:latest",
+			AuthTokenDigest:   digest,
+			SandboxEval:       false,
+		})
+		got, ok := lookupEnv(sb.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable)
+		if !ok || got != "google/gemini-2.5-pro" {
+			t.Errorf("%s = (%q, %v), want (%q, true)", EvalModelEnvironmentVariable, got, ok, "google/gemini-2.5-pro")
+		}
+	})
+
+	t.Run("evalSet sandbox receives EVAL_MODEL when Run.spec.model is set", func(t *testing.T) {
+		sb := BuildEvalSetSandbox(runWithModel, "cluster-suite", "1", EvalSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "kube-agents-eval:v1",
+			AuthTokenDigest: digest,
+			SandboxEval:     true,
+		})
+		got, ok := lookupEnv(sb.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable)
+		if !ok || got != "google/gemini-2.5-pro" {
+			t.Errorf("%s = (%q, %v), want (%q, true)", EvalModelEnvironmentVariable, got, ok, "google/gemini-2.5-pro")
+		}
+	})
+
+	t.Run("prebuild sandbox omits EVAL_MODEL even when Run.spec.model is set", func(t *testing.T) {
+		sb := BuildPrebuildSandbox(runWithModel, "kind-images", EvalSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "docker:27",
+			AuthTokenDigest: digest,
+		})
+		if got, ok := lookupEnv(sb.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable); ok {
+			t.Errorf("expected %s to be omitted from prebuild sandbox, got %q", EvalModelEnvironmentVariable, got)
+		}
+	})
+
+	t.Run("eval and evalSet sandboxes omit EVAL_MODEL when Run.spec.model is empty", func(t *testing.T) {
+		evalSB := BuildEvalSandbox(runWithoutModel, "k8s/debug-pod", EvalSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "kube-agents-eval:v1",
+			AuthTokenDigest: digest,
+			SandboxEval:     true,
+		})
+		if got, ok := lookupEnv(evalSB.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable); ok {
+			t.Errorf("expected %s to be omitted from eval sandbox when model is empty, got %q", EvalModelEnvironmentVariable, got)
+		}
+
+		evalSetSB := BuildEvalSetSandbox(runWithoutModel, "cluster-suite", "1", EvalSandboxConfig{
+			Namespace:       "eval-runner-sandbox",
+			Image:           "kube-agents-eval:v1",
+			AuthTokenDigest: digest,
+			SandboxEval:     true,
+		})
+		if got, ok := lookupEnv(evalSetSB.Spec.PodTemplate.Spec.Containers[0].Env, EvalModelEnvironmentVariable); ok {
+			t.Errorf("expected %s to be omitted from evalSet sandbox when model is empty, got %q", EvalModelEnvironmentVariable, got)
+		}
+	})
+}

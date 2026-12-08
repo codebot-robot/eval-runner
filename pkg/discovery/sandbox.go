@@ -150,6 +150,10 @@ const (
 	// sandboxes pointing at the in-cluster OCI registry service portal hostname when enabled.
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
 
+	// EvalModelEnvironmentVariable is the environment variable injected into eval and evalSet
+	// sandboxes carrying Run.spec.model when set.
+	EvalModelEnvironmentVariable = "EVAL_MODEL"
+
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
 	DefaultDockerInDockerCPURequest = "2"
 
@@ -805,6 +809,14 @@ fi
 			Name:  EvalImageRegistryEnvironmentVariable,
 			Value: imageRegistry,
 		})
+	}
+	if role != RolePrebuild && run != nil {
+		if model := strings.TrimSpace(run.Spec.Model); model != "" {
+			evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+				Name:  EvalModelEnvironmentVariable,
+				Value: model,
+			})
+		}
 	}
 
 	sandbox := &sandboxv1beta1.Sandbox{

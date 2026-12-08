@@ -5409,3 +5409,70 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 		}
 	})
 }
+
+func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
+	const targetModel = "google/gemini-2.5-pro"
+
+	sandboxResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+	}
+	manifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{
+			{
+				Name:         "model-suite",
+				Image:        "kube-agents-eval:v1",
+				Resources:    sandboxResources,
+				SetupCommand: []string{"./setup.sh"},
+				ResetCommand: []string{"./reset.sh"},
+				MaxSandboxes: ptr.To(1),
+			},
+		},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "suite/eval-1", Image: "kube-agents-eval:v1", Command: []string{"./eval.sh", "1"}, Resources: sandboxResources, EvalSet: "model-suite"},
+			{ID: "suite/eval-2", Image: "kube-agents-eval:v1", Command: []string{"./eval.sh", "2"}, Resources: sandboxResources, EvalSet: "model-suite"},
+		},
+	}
+
+	run := newPendingTestRun("run-evalset-model", "eval-runner", "suite/eval-1", "suite/eval-2")
+	run.Spec.Model = targetModel
+
+	config := DefaultClusterConfig()
+	config.MaxParallelEvals = 4
+	harness := newPooledResourceTestHarness(t, config, manifest, run)
+	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+	currentRun := harness.reconcileUntil(t, runKey, 1, func(*v1alpha1.Run) bool { return true })
+	if len(currentRun.Status.EvalSetPools) != 1 || len(currentRun.Status.EvalSetPools[0].Sandboxes) != 1 {
+		t.Fatalf("expected 1 warm sandbox created, got pools=%+v", currentRun.Status.EvalSetPools)
+	}
+	warmStatus := currentRun.Status.EvalSetPools[0].Sandboxes[0]
+	sandbox := harness.createReadyPod(t, warmStatus.SandboxName, "pod-evalset-model-1", "10.0.0.41")
+
+	var foundContainerModelEnv bool
+	for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+		if envVar.Name == discovery.EvalModelEnvironmentVariable {
+			foundContainerModelEnv = true
+			if envVar.Value != targetModel {
+				t.Errorf("container env %s = %q, want %q", discovery.EvalModelEnvironmentVariable, envVar.Value, targetModel)
+			}
+		}
+	}
+	if !foundContainerModelEnv {
+		t.Errorf("expected container env %s=%q on warm evalSet sandbox, got %+v", discovery.EvalModelEnvironmentVariable, targetModel, sandbox.Spec.PodTemplate.Spec.Containers[0].Env)
+	}
+
+	currentRun = harness.reconcileUntil(t, runKey, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
+	if currentRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+		t.Fatalf("expected run Completed, got phase=%s pools=%+v", currentRun.Status.Phase, currentRun.Status.EvalSetPools)
+	}
+
+	starts := harness.recordedStarts()
+	if len(starts) != 4 {
+		t.Fatalf("expected 4 StartAsync calls (setup, eval-1, reset, eval-2), got %d", len(starts))
+	}
+	for idx, start := range starts {
+		if got := start.env[discovery.EvalModelEnvironmentVariable]; got != targetModel {
+			t.Errorf("start[%d] (%v) env[%s] = %q, want %q", idx, start.command, discovery.EvalModelEnvironmentVariable, got, targetModel)
+		}
+	}
+}
