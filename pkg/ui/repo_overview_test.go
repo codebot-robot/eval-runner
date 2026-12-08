@@ -1865,3 +1865,228 @@ func TestRepoOverview_InProgressRunsIndicator(t *testing.T) {
 		}
 	})
 }
+
+func TestRepoOverview_CostStatsAndGracefulDegradation(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	rateHigh := 0.85
+	rateLow := 0.40
+	costAlphaRun1 := 0.02
+	costAlphaRun2 := 0.06
+	costBetaSmall := 0.0042
+	costErrored := 0.018
+	run1Total := 0.0242
+	otherBranchCost := 9.99
+
+	runOlder := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-1111111",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Add(-2 * time.Hour).Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase:   v1alpha1.RunPhaseCompleted,
+			CostUSD: &run1Total,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/alpha",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     4,
+					Successes:   3,
+					SuccessRate: &rateHigh,
+					CostUSD:     &costAlphaRun1,
+					CostSource:  v1alpha1.CostSourceConfigMap,
+				},
+				{
+					ID:          "triage/beta-cheap",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     4,
+					Successes:   2,
+					SuccessRate: &rateLow,
+					CostUSD:     &costBetaSmall,
+					CostSource:  v1alpha1.CostSourceConfigMap,
+				},
+			},
+		},
+	}
+
+	// Second run omits Run.Status.CostUSD to verify fallback sum from EvalStatus.CostUSD
+	// and mixes default pricing provenance with an unpriced eval and a priced errored eval.
+	runNewer := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-main-2222222",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "main",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Add(-1 * time.Hour).Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/alpha",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     4,
+					Successes:   3,
+					SuccessRate: &rateHigh,
+					CostUSD:     &costAlphaRun2,
+					CostSource:  v1alpha1.CostSourceDefault,
+				},
+				{
+					ID:          "triage/unpriced",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     4,
+					Successes:   4,
+					SuccessRate: &rateHigh,
+				},
+				{
+					ID:         "triage/errored",
+					Phase:      v1alpha1.EvalPhaseFailed,
+					Samples:    0,
+					Message:    "sandbox crashed",
+					CostUSD:    &costErrored,
+					CostSource: v1alpha1.CostSourceDefault,
+				},
+			},
+		},
+	}
+
+	// Other-branch run must not pollute main's spend summary.
+	runOtherBranch := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-feature-3333333",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-30 * time.Minute)),
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/branch": "feature",
+			},
+			Annotations: map[string]string{
+				"evalrunner.gke-labs.dev/commit-time": now.Add(-30 * time.Minute).Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "3333333"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase:   v1alpha1.RunPhaseCompleted,
+			CostUSD: &otherBranchCost,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/other",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &rateHigh,
+					CostUSD:     &otherBranchCost,
+					CostSource:  v1alpha1.CostSourceConfigMap,
+				},
+			},
+		},
+	}
+
+	t.Run("SurfacesOverviewSpendAndPerEvalMedianCost", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runOlder, runNewer, runOtherBranch).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?branch=main", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+
+		// Overview spend: 0.0242 + (0.06 + 0.018) = 0.1022 -> $0.10 across 2 runs.
+		// Per-eval costs: alpha median(0.02, 0.06) = $0.04; beta-cheap = $0.0042; errored = $0.02.
+		for _, expected := range []string{
+			`<strong class="mono" style="color:var(--ink)">$0.10</strong> spent (2 runs)`,
+			`title="Recorded spend across 2 baseline runs on main (default prices)"`,
+			`<th style="text-align:right">Cost</th>`,
+			`title="Median cost across 2 executions (default prices)">$0.04</td>`,
+			`title="configmap prices">$0.0042</td>`,
+			`title="default prices">$0.02</td>`,
+			`Per-eval cost shows the median recorded cost across baseline executions.`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected overview body to contain %q, got:\n%s", expected, body)
+			}
+		}
+		if strings.Contains(body, "$9.99") {
+			t.Errorf("did not expect other-branch spend $9.99 on main overview")
+		}
+	})
+
+	t.Run("DegradesGracefullyWhenNoCostRecorded", func(t *testing.T) {
+		unpricedRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "base-main-unpriced",
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels: map[string]string{
+					"evalrunner.gke-labs.dev/branch": "main",
+				},
+				Annotations: map[string]string{
+					"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339),
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "4444444"},
+				Model: "custom/unpriced-model",
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{
+						ID:          "triage/unpriced-only",
+						Phase:       v1alpha1.EvalPhaseCompleted,
+						Samples:     4,
+						Successes:   3,
+						SuccessRate: &rateHigh,
+					},
+				},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(unpricedRun).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, unexpected := range []string{
+			`<th style="text-align:right">Cost</th>`,
+			`spent (`,
+			`Per-eval cost shows`,
+		} {
+			if strings.Contains(body, unexpected) {
+				t.Errorf("did not expect unpriced overview body to contain %q", unexpected)
+			}
+		}
+	})
+}

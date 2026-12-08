@@ -15,12 +15,14 @@
 package ui
 
 import (
+	"fmt"
 	"math"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -161,6 +163,101 @@ func resolveEvalDurations(obs *RepoObservations) map[string]float64 {
 	return durations
 }
 
+type evalCostSummary struct {
+	hasCost    bool
+	costStr    string
+	costSource v1alpha1.CostSource
+	tooltip    string
+}
+
+func resolveEvalCosts(obs *RepoObservations) map[string]evalCostSummary {
+	costs := make(map[string]evalCostSummary)
+	for _, evalID := range obs.AllEvalIDs {
+		var samples []float64
+		var costSource v1alpha1.CostSource
+		for _, observation := range obs.ByEval[evalID] {
+			if costUSD, ok := validCostUSD(observation.CostUSD); ok {
+				samples = append(samples, costUSD)
+				costSource = mergeCostSource(costSource, observation.CostSource)
+			}
+		}
+		if len(samples) == 0 {
+			for _, errorObservation := range obs.ErrorsByEval[evalID] {
+				if costUSD, ok := validCostUSD(errorObservation.CostUSD); ok {
+					samples = append(samples, costUSD)
+					costSource = mergeCostSource(costSource, errorObservation.CostSource)
+				}
+			}
+		}
+		if len(samples) == 0 {
+			continue
+		}
+		sourceTooltip := FormatCostTooltip(costSource)
+		var tooltip string
+		if len(samples) > 1 {
+			tooltip = fmt.Sprintf("Median cost across %d executions", len(samples))
+			if sourceTooltip != "" {
+				tooltip += " (" + sourceTooltip + ")"
+			}
+		} else {
+			tooltip = sourceTooltip
+		}
+		costs[evalID] = evalCostSummary{
+			hasCost:    true,
+			costStr:    FormatCostUSD(stats.Median(samples)),
+			costSource: costSource,
+			tooltip:    tooltip,
+		}
+	}
+	return costs
+}
+
+type overviewSpendSummary struct {
+	hasCost    bool
+	costStr    string
+	runsCount  int
+	costSource v1alpha1.CostSource
+	tooltip    string
+}
+
+func resolveOverviewSpend(obs *RepoObservations) overviewSpendSummary {
+	var totalCostUSD float64
+	var costSource v1alpha1.CostSource
+	costRunsCount := 0
+	for _, seriesRunEntry := range obs.MatchedSeries {
+		if runCost, runSource, ok := resolveRunCost(seriesRunEntry.run); ok {
+			totalCostUSD += runCost
+			costRunsCount++
+			costSource = mergeCostSource(costSource, runSource)
+		}
+	}
+	if costRunsCount == 0 {
+		return overviewSpendSummary{}
+	}
+
+	totalRunsCount := len(obs.MatchedSeries)
+	var tooltip string
+	switch {
+	case costRunsCount < totalRunsCount:
+		tooltip = fmt.Sprintf("Recorded spend across %d of %d baseline runs on %s", costRunsCount, totalRunsCount, obs.Branch)
+	case costRunsCount == 1:
+		tooltip = fmt.Sprintf("Recorded spend across 1 baseline run on %s", obs.Branch)
+	default:
+		tooltip = fmt.Sprintf("Recorded spend across %d baseline runs on %s", costRunsCount, obs.Branch)
+	}
+	if sourceTooltip := FormatCostTooltip(costSource); sourceTooltip != "" {
+		tooltip += " (" + sourceTooltip + ")"
+	}
+
+	return overviewSpendSummary{
+		hasCost:    true,
+		costStr:    FormatCostUSD(totalCostUSD),
+		runsCount:  costRunsCount,
+		costSource: costSource,
+		tooltip:    tooltip,
+	}
+}
+
 func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoOverviewQueryParams) RepoOverviewView {
 	basePath := repoLink(obs.Ref, "", "")
 	branches := buildRepoOverviewBranches(basePath, obs.Branch, obs.AvailableBranches, params)
@@ -190,6 +287,7 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 	scores := suiteScores(obs)
 	summary := buildRepoOverviewRows(obs, scores, sparklineCommits, basePath, params)
 	counts := summary.counts
+	overviewSpend := resolveOverviewSpend(obs)
 
 	overallEstimate := pooledObservationEstimate(summary.scoredNewestObservations, 0.95)
 	hasOverallScore := overallEstimate.N > 0
@@ -229,6 +327,13 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 
 	filteredRows := filterRepoOverviewRows(summary.rows, params)
 	sortRepoOverviewRows(filteredRows, params.Sort)
+	hasEvalCost := false
+	for _, row := range filteredRows {
+		if row.HasCost {
+			hasEvalCost = true
+			break
+		}
+	}
 
 	hasActiveFilters := params.EvalSet != "" || params.Suite != "" || params.Status != EvalStatusBucketAll || params.SearchQuery != ""
 	resetParams := repoOverviewQueryParams{
@@ -242,53 +347,59 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 	overallTimeStr, overallTimeUTC := formatRepoOverviewTimestamp(scores)
 
 	return RepoOverviewView{
-		ActiveTab:           NavTabOverview,
-		Repo:                obs.Ref,
-		Namespace:           namespace,
-		LinkNamespace:       obs.LinkNS,
-		Branch:              obs.Branch,
-		ExplicitBranch:      params.ExplicitBranch,
-		Branches:            branches,
-		Cohort:              obs.Cohort,
-		IsEmpty:             counts.tracked == 0,
-		HasOverallScore:     hasOverallScore,
-		OverallScorePercent: overallScorePercent,
-		OverallCIPercent:    overallCIPercent,
-		OverallScoreClass:   overallScoreClass,
-		OverallSamples:      overallEstimate.N,
-		OverallSparkline:    BuildSparklineSVGWithOptions(obs.OverallSparklineItems(sparklineCommits), 160, 36),
-		CommitsCount:        len(sparklineCommits),
-		TrackedEvalsCount:   counts.tracked,
-		OverallCommitSHA:    scores.CommitSHA,
-		OverallCommitShort:  scores.CommitShort,
-		OverallTimeStr:      overallTimeStr,
-		OverallTimeUTC:      overallTimeUTC,
-		InProgressRunsCount: inProgressRunsCount,
-		InProgressRunsLink:  inProgressRunsLink,
-		FailingCount:        counts.failing,
-		PartialCount:        counts.partial,
-		PassingCount:        counts.passing,
-		ErroredCount:        counts.errored,
-		FailingBarPercent:   failingBarPercent,
-		PartialBarPercent:   partialBarPercent,
-		PassingBarPercent:   passingBarPercent,
-		ErroredBarPercent:   erroredBarPercent,
-		StatusPills:         buildRepoOverviewStatusFilters(basePath, params, counts, false, true),
-		EvalSetFilters:      evalSetFilters,
-		ActiveEvalSet:       params.EvalSet,
-		SuiteFilters:        suiteFilters,
-		ActiveSuite:         params.Suite,
-		StatusFilters:       buildRepoOverviewStatusFilters(basePath, params, counts, true, false),
-		ActiveStatus:        params.Status,
-		SearchQuery:         params.SearchQuery,
-		SearchAction:        basePath,
-		ClearSearchLink:     clearSearchParams.url(basePath),
-		SortOptions:         buildRepoOverviewSortOptions(basePath, params),
-		ActiveSort:          params.Sort,
-		HasActiveFilters:    hasActiveFilters,
-		ResetFiltersLink:    resetParams.url(basePath),
-		ShowingCount:        len(filteredRows),
-		Evals:               filteredRows,
+		ActiveTab:            NavTabOverview,
+		Repo:                 obs.Ref,
+		Namespace:            namespace,
+		LinkNamespace:        obs.LinkNS,
+		Branch:               obs.Branch,
+		ExplicitBranch:       params.ExplicitBranch,
+		Branches:             branches,
+		Cohort:               obs.Cohort,
+		IsEmpty:              counts.tracked == 0,
+		HasOverallScore:      hasOverallScore,
+		OverallScorePercent:  overallScorePercent,
+		OverallCIPercent:     overallCIPercent,
+		OverallScoreClass:    overallScoreClass,
+		OverallSamples:       overallEstimate.N,
+		OverallSparkline:     BuildSparklineSVGWithOptions(obs.OverallSparklineItems(sparklineCommits), 160, 36),
+		CommitsCount:         len(sparklineCommits),
+		TrackedEvalsCount:    counts.tracked,
+		OverallCommitSHA:     scores.CommitSHA,
+		OverallCommitShort:   scores.CommitShort,
+		OverallTimeStr:       overallTimeStr,
+		OverallTimeUTC:       overallTimeUTC,
+		HasOverallCost:       overviewSpend.hasCost,
+		OverallCostStr:       overviewSpend.costStr,
+		OverallCostRunsCount: overviewSpend.runsCount,
+		OverallCostSource:    overviewSpend.costSource,
+		OverallCostTooltip:   overviewSpend.tooltip,
+		InProgressRunsCount:  inProgressRunsCount,
+		InProgressRunsLink:   inProgressRunsLink,
+		FailingCount:         counts.failing,
+		PartialCount:         counts.partial,
+		PassingCount:         counts.passing,
+		ErroredCount:         counts.errored,
+		FailingBarPercent:    failingBarPercent,
+		PartialBarPercent:    partialBarPercent,
+		PassingBarPercent:    passingBarPercent,
+		ErroredBarPercent:    erroredBarPercent,
+		StatusPills:          buildRepoOverviewStatusFilters(basePath, params, counts, false, true),
+		EvalSetFilters:       evalSetFilters,
+		ActiveEvalSet:        params.EvalSet,
+		SuiteFilters:         suiteFilters,
+		ActiveSuite:          params.Suite,
+		StatusFilters:        buildRepoOverviewStatusFilters(basePath, params, counts, true, false),
+		ActiveStatus:         params.Status,
+		SearchQuery:          params.SearchQuery,
+		SearchAction:         basePath,
+		ClearSearchLink:      clearSearchParams.url(basePath),
+		SortOptions:          buildRepoOverviewSortOptions(basePath, params),
+		ActiveSort:           params.Sort,
+		HasActiveFilters:     hasActiveFilters,
+		ResetFiltersLink:     resetParams.url(basePath),
+		ShowingCount:         len(filteredRows),
+		HasEvalCost:          hasEvalCost,
+		Evals:                filteredRows,
 	}
 }
 
@@ -303,6 +414,7 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 	}
 
 	durationByEvalID := resolveEvalDurations(obs)
+	costByEvalID := resolveEvalCosts(obs)
 	summary := repoOverviewRowsSummary{
 		evalSetGroups: make(map[string]*evalGroupAccumulator),
 		suiteGroups:   make(map[string]*evalGroupAccumulator),
@@ -333,6 +445,11 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 		durationStr := "—"
 		if hasDuration {
 			durationStr = formatDurationSeconds(durationSeconds)
+		}
+		evalCost := costByEvalID[evalID]
+		costStr := "—"
+		if evalCost.hasCost {
+			costStr = evalCost.costStr
 		}
 
 		var row RepoOverviewEvalRow
@@ -373,6 +490,10 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				Sparkline:         evalSparkline,
 				DurationStr:       durationStr,
 				HasDuration:       hasDuration,
+				HasCost:           evalCost.hasCost,
+				CostStr:           costStr,
+				CostSource:        evalCost.costSource,
+				CostTooltip:       evalCost.tooltip,
 			}
 			summary.counts.errored++
 		} else if evalScore, ok := scoredByID[evalID]; ok {
@@ -421,6 +542,10 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				Sparkline:         evalSparkline,
 				DurationStr:       durationStr,
 				HasDuration:       hasDuration,
+				HasCost:           evalCost.hasCost,
+				CostStr:           costStr,
+				CostSource:        evalCost.costSource,
+				CostTooltip:       evalCost.tooltip,
 			}
 			rowObservations = evalScore.NewestObservations
 			summary.scoredNewestObservations = append(summary.scoredNewestObservations, evalScore.NewestObservations...)

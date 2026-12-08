@@ -53,6 +53,10 @@ type RunListItem struct {
 	Samples     int
 	SampleRange string // compact, e.g. "samples 9-16"
 	Rates       string
+	HasCost     bool
+	CostStr     string // e.g. "$0.14" or "$0.0042"
+	CostSource  v1alpha1.CostSource
+	CostTooltip string // "default prices" or "configmap prices"
 	Commit      string // short commit
 	Age         string // e.g. "14m"
 	Link        string // "/runs/<ns>/<name>"
@@ -65,6 +69,7 @@ type RunsListView struct {
 	Namespace     string
 	LinkNamespace string
 	Runs          []RunListItem
+	HasCost       bool
 	TotalCount    int
 	Offset        int
 	Limit         int
@@ -181,6 +186,10 @@ type RepoOverviewEvalRow struct {
 	Sparkline         SparklineSVG
 	DurationStr       string // e.g. "2m 45s" or "—"
 	HasDuration       bool
+	HasCost           bool
+	CostStr           string // e.g. "$0.04" or "$0.0042" or "—"
+	CostSource        v1alpha1.CostSource
+	CostTooltip       string
 }
 
 // RepoBranchOption represents a selectable branch in the repository overview header.
@@ -203,20 +212,25 @@ type RepoOverviewView struct {
 	IsEmpty        bool
 
 	// Hero card
-	HasOverallScore     bool
-	OverallScorePercent string
-	OverallCIPercent    string
-	OverallScoreClass   string
-	OverallSamples      int
-	OverallSparkline    SparklineSVG
-	CommitsCount        int
-	TrackedEvalsCount   int
-	OverallCommitSHA    string
-	OverallCommitShort  string
-	OverallTimeStr      string
-	OverallTimeUTC      string
-	InProgressRunsCount int
-	InProgressRunsLink  string
+	HasOverallScore      bool
+	OverallScorePercent  string
+	OverallCIPercent     string
+	OverallScoreClass    string
+	OverallSamples       int
+	OverallSparkline     SparklineSVG
+	CommitsCount         int
+	TrackedEvalsCount    int
+	OverallCommitSHA     string
+	OverallCommitShort   string
+	OverallTimeStr       string
+	OverallTimeUTC       string
+	HasOverallCost       bool
+	OverallCostStr       string
+	OverallCostRunsCount int
+	OverallCostSource    v1alpha1.CostSource
+	OverallCostTooltip   string
+	InProgressRunsCount  int
+	InProgressRunsLink   string
 
 	// Distribution bar & status breakdown
 	FailingCount      int
@@ -246,7 +260,8 @@ type RepoOverviewView struct {
 	ShowingCount     int
 
 	// Eval rows
-	Evals []RepoOverviewEvalRow
+	HasEvalCost bool
+	Evals       []RepoOverviewEvalRow
 }
 
 // parseEvalStatusBucket normalizes a status query parameter into a valid EvalStatusBucket.
@@ -744,6 +759,67 @@ func FormatCostTooltip(source v1alpha1.CostSource) string {
 	default:
 		return ""
 	}
+}
+
+// FormatCostUSD formats a USD amount for display in the UI.
+// Amounts of at least $0.01 use two decimal places (e.g. "$0.14", "$1.25");
+// smaller positive amounts use four decimal places (e.g. "$0.0013") or "<$0.0001".
+func FormatCostUSD(costUSD float64) string {
+	if costUSD <= 0 {
+		return "$0.00"
+	}
+	if costUSD < 0.00005 {
+		return "<$0.0001"
+	}
+	if costUSD < 0.00995 {
+		return fmt.Sprintf("$%.4f", costUSD)
+	}
+	return fmt.Sprintf("$%.2f", costUSD)
+}
+
+func validCostUSD(costUSD *float64) (float64, bool) {
+	if costUSD == nil || math.IsNaN(*costUSD) || math.IsInf(*costUSD, 0) || *costUSD < 0 {
+		return 0, false
+	}
+	return *costUSD, true
+}
+
+// mergeCostSource combines two cost provenance values. If either uses built-in
+// default prices, default takes precedence so users know fallback prices contributed.
+func mergeCostSource(current, next v1alpha1.CostSource) v1alpha1.CostSource {
+	if current == v1alpha1.CostSourceDefault || next == v1alpha1.CostSourceDefault {
+		return v1alpha1.CostSourceDefault
+	}
+	if current == v1alpha1.CostSourceConfigMap || next == v1alpha1.CostSourceConfigMap {
+		return v1alpha1.CostSourceConfigMap
+	}
+	return ""
+}
+
+// resolveRunCost returns the recorded USD cost and provenance for a Run,
+// preferring Run.Status.CostUSD and falling back to summing EvalStatus.CostUSD.
+func resolveRunCost(run *v1alpha1.Run) (float64, v1alpha1.CostSource, bool) {
+	if run == nil {
+		return 0, "", false
+	}
+	var costSource v1alpha1.CostSource
+	var evalSum float64
+	hasEvalCost := false
+	for index := range run.Status.Evals {
+		evalStatus := &run.Status.Evals[index]
+		if evalCost, ok := validCostUSD(evalStatus.CostUSD); ok {
+			evalSum += evalCost
+			hasEvalCost = true
+			costSource = mergeCostSource(costSource, evalStatus.CostSource)
+		}
+	}
+	if runCost, ok := validCostUSD(run.Status.CostUSD); ok {
+		return runCost, costSource, true
+	}
+	if hasEvalCost {
+		return evalSum, costSource, true
+	}
+	return 0, "", false
 }
 
 // ComparisonRows maps a Comparison resource into a slice of ComparisonEvalRow
@@ -3134,6 +3210,8 @@ type EvalObservation struct {
 	SuccessRate     *float64
 	DurationSeconds float64
 	HasDuration     bool
+	CostUSD         *float64
+	CostSource      v1alpha1.CostSource
 	ErrorSamples    int
 	ErrorSummary    string
 	ScoreStr        string

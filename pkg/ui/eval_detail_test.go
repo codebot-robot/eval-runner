@@ -873,3 +873,185 @@ func TestRepoEvalDetail_AllSamplesErroredCompletedEvalConsistency(t *testing.T) 
 		}
 	})
 }
+
+func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	ratePass := 1.0
+	rateHalf := 0.5
+	costExec1 := 0.02
+	costExec2 := 0.06
+	costSingle := 0.0035
+
+	run1 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-1111111",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-3 * time.Hour)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-3 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/costed-multi",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   1,
+					SuccessRate: &rateHalf,
+					CostUSD:     &costExec1,
+					CostSource:  v1alpha1.CostSourceConfigMap,
+				},
+				{
+					ID:          "triage/costed-single",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &ratePass,
+					CostUSD:     &costSingle,
+					CostSource:  v1alpha1.CostSourceConfigMap,
+				},
+			},
+		},
+	}
+
+	run2 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-2222222",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/costed-multi",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &ratePass,
+					CostUSD:     &costExec2,
+					CostSource:  v1alpha1.CostSourceDefault,
+				},
+				{
+					ID:          "triage/unpriced",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &ratePass,
+				},
+			},
+		},
+	}
+
+	// Third run has no CostUSD on triage/costed-multi so the executions table shows "—" for it.
+	run3 := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-3333333",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-1 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "3333333"},
+			Model: "custom/unpriced-model",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:          "triage/costed-multi",
+					Phase:       v1alpha1.EvalPhaseCompleted,
+					Samples:     2,
+					Successes:   2,
+					SuccessRate: &ratePass,
+				},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run1, run2, run3).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("MultipleCostedExecutionsShowMedianTotalAndPerExecutionCosts", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/triage/costed-multi", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`<span class="eval-meta-chip" title="default prices"><span class="eval-meta-label">Median cost</span> <span class="mono">$0.04</span> <span class="eval-meta-label">·</span> <span class="mono">$0.08</span> <span class="eval-meta-label">total</span></span>`,
+			`<th style="text-align:right">Cost</th>`,
+			`title="default prices">$0.06</td>`,
+			`title="configmap prices">$0.02</td>`,
+			`;color:var(--muted)">—</td>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected eval detail body to contain %q, got:\n%s", expected, body)
+			}
+		}
+
+		// Verify Repository Overview reports the exact same median cost ($0.04) for triage/costed-multi.
+		overviewReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+		overviewRec := httptest.NewRecorder()
+		server.ServeHTTP(overviewRec, overviewReq)
+		if overviewRec.Code != http.StatusOK {
+			t.Fatalf("overview status = %d, want 200", overviewRec.Code)
+		}
+		if !strings.Contains(overviewRec.Body.String(), `title="Median cost across 2 executions (default prices)">$0.04</td>`) {
+			t.Errorf("expected overview to agree on $0.04 median cost for triage/costed-multi")
+		}
+	})
+
+	t.Run("SingleCostedExecutionOmitsRedundantTotalSuffix", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/triage/costed-single", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, `<span class="eval-meta-chip" title="configmap prices"><span class="eval-meta-label">Median cost</span> <span class="mono">$0.0035</span></span>`) {
+			t.Errorf("expected single-execution median cost chip without total suffix, got:\n%s", body)
+		}
+		if !strings.Contains(body, `title="configmap prices">$0.0035</td>`) {
+			t.Errorf("expected execution cost cell with $0.0035")
+		}
+	})
+
+	t.Run("UnpricedEvalOmitsCostChipAndCostColumn", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/triage/unpriced", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, unexpected := range []string{
+			`Median cost`,
+			`<th style="text-align:right">Cost</th>`,
+		} {
+			if strings.Contains(body, unexpected) {
+				t.Errorf("did not expect unpriced eval detail body to contain %q", unexpected)
+			}
+		}
+	})
+}
