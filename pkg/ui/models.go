@@ -448,9 +448,8 @@ type SuiteStratumView struct {
 	Name           string
 	EvaluatedEvals int
 	TotalEvals     int
-	WeightPct      string
+	WeightPercent  string
 	CandidateScore string
-	BaselineScore  string
 	Delta          string
 }
 
@@ -463,86 +462,81 @@ type SuiteEstimateView struct {
 	BaselineScore         string // e.g. "88.6%"
 	Delta                 string // e.g. "+2.4 pp"
 	DeltaCI               string // e.g. "[-1.8 pp, +6.1 pp]"
-	DeltaClass            string // "good", "bad", or "neutral"
 	DeltaMethodTooltip    string
 	CoverageText          string // e.g. "48 / 433 evals evaluated"
-	CoveragePct           string // e.g. "11.1%"
+	CoveragePercent       string // e.g. "11.1%"
 	EvaluatedEvals        int
 	TotalEvals            int
 	HasFullStrataCoverage bool
-	UsedBaselineHistory   bool
 	Strata                []SuiteStratumView
 }
 
 // NewSuiteEstimateView builds a formatted UI view model from a SuiteEstimateStatus when the
 // score is modeled from a subset of the full suite.
-func NewSuiteEstimateView(est *v1alpha1.SuiteEstimateStatus) *SuiteEstimateView {
-	if est == nil || !est.IsSubset || est.TotalEvals <= 0 {
+func NewSuiteEstimateView(estimate *v1alpha1.SuiteEstimateStatus) *SuiteEstimateView {
+	if estimate == nil || !estimate.IsSubset || estimate.TotalEvals <= 0 {
 		return nil
 	}
 
-	coveragePct := float64(est.EvaluatedEvals) / float64(est.TotalEvals) * 100.0
+	coveragePercent := float64(estimate.EvaluatedEvals) / float64(estimate.TotalEvals) * 100.0
+	deltaText, deltaCI, deltaMethodTooltip := formatSuiteEstimateDelta(estimate)
+
 	view := &SuiteEstimateView{
-		Score:                 fmt.Sprintf("%.1f%%", est.Score*100.0),
-		ScoreCI:               fmt.Sprintf("[%.1f%%, %.1f%%]", est.ScoreCI.Lower*100.0, est.ScoreCI.Upper*100.0),
-		ScoreMethodTooltip:    FormatMethodTooltip(est.ScoreCI.Method),
-		CoverageText:          fmt.Sprintf("%d / %d evals evaluated", est.EvaluatedEvals, est.TotalEvals),
-		CoveragePct:           fmt.Sprintf("%.1f%%", coveragePct),
-		EvaluatedEvals:        est.EvaluatedEvals,
-		TotalEvals:            est.TotalEvals,
-		HasFullStrataCoverage: est.HasFullStrataCoverage,
-		UsedBaselineHistory:   est.UsedBaselineHistory,
+		Score:                 fmt.Sprintf("%.1f%%", estimate.Score*100.0),
+		ScoreCI:               fmt.Sprintf("[%.1f%%, %.1f%%]", estimate.ScoreCI.Lower*100.0, estimate.ScoreCI.Upper*100.0),
+		ScoreMethodTooltip:    FormatMethodTooltip(estimate.ScoreCI.Method),
+		Delta:                 deltaText,
+		DeltaCI:               deltaCI,
+		DeltaMethodTooltip:    deltaMethodTooltip,
+		CoverageText:          fmt.Sprintf("%d / %d evals evaluated", estimate.EvaluatedEvals, estimate.TotalEvals),
+		CoveragePercent:       fmt.Sprintf("%.1f%%", coveragePercent),
+		EvaluatedEvals:        estimate.EvaluatedEvals,
+		TotalEvals:            estimate.TotalEvals,
+		HasFullStrataCoverage: estimate.HasFullStrataCoverage,
+		Strata:                formatSuiteStrataViews(estimate.Strata),
 	}
-
-	if est.BaselineScore != nil {
-		view.BaselineScore = fmt.Sprintf("%.1f%%", *est.BaselineScore*100.0)
+	if estimate.BaselineScore != nil {
+		view.BaselineScore = fmt.Sprintf("%.1f%%", *estimate.BaselineScore*100.0)
 	}
-
-	if est.Delta != nil {
-		dStr, _ := signedFixed(*est.Delta*100.0, 1)
-		view.Delta = dStr + " pp"
-		if est.DeltaCI != nil {
-			lStr, _ := signedFixed(est.DeltaCI.Lower*100.0, 1)
-			uStr, _ := signedFixed(est.DeltaCI.Upper*100.0, 1)
-			view.DeltaCI = fmt.Sprintf("[%s pp, %s pp]", lStr, uStr)
-			switch {
-			case est.DeltaCI.Lower > 0:
-				view.DeltaClass = "good"
-			case est.DeltaCI.Upper < 0:
-				view.DeltaClass = "bad"
-			default:
-				view.DeltaClass = "neutral"
-			}
-		} else {
-			view.DeltaClass = "neutral"
-		}
-		view.DeltaMethodTooltip = FormatMethodTooltip(est.DeltaMethod)
-	}
-
-	if len(est.Strata) > 0 {
-		view.Strata = make([]SuiteStratumView, 0, len(est.Strata))
-		for _, s := range est.Strata {
-			row := SuiteStratumView{
-				Name:           s.Name,
-				EvaluatedEvals: s.EvaluatedEvals,
-				TotalEvals:     s.TotalEvals,
-				WeightPct:      fmt.Sprintf("%.0f%%", s.Weight*100.0),
-			}
-			if s.CandidateScore != nil {
-				row.CandidateScore = fmt.Sprintf("%.1f%%", *s.CandidateScore*100.0)
-			}
-			if s.BaselineScore != nil {
-				row.BaselineScore = fmt.Sprintf("%.1f%%", *s.BaselineScore*100.0)
-			}
-			if s.Delta != nil {
-				dStr, _ := signedFixed(*s.Delta*100.0, 1)
-				row.Delta = dStr + " pp"
-			}
-			view.Strata = append(view.Strata, row)
-		}
-	}
-
 	return view
+}
+
+func formatSuiteEstimateDelta(estimate *v1alpha1.SuiteEstimateStatus) (string, string, string) {
+	if estimate == nil || estimate.Delta == nil {
+		return "", "", ""
+	}
+	deltaText, _ := signedFixed(*estimate.Delta*100.0, 1)
+	deltaCI := ""
+	if estimate.DeltaCI != nil {
+		lowerText, _ := signedFixed(estimate.DeltaCI.Lower*100.0, 1)
+		upperText, _ := signedFixed(estimate.DeltaCI.Upper*100.0, 1)
+		deltaCI = fmt.Sprintf("[%s pp, %s pp]", lowerText, upperText)
+	}
+	return deltaText + " pp", deltaCI, FormatMethodTooltip(estimate.DeltaMethod)
+}
+
+func formatSuiteStrataViews(strata []v1alpha1.SuiteStratumStatus) []SuiteStratumView {
+	if len(strata) == 0 {
+		return nil
+	}
+	views := make([]SuiteStratumView, 0, len(strata))
+	for _, stratum := range strata {
+		row := SuiteStratumView{
+			Name:           stratum.Name,
+			EvaluatedEvals: stratum.EvaluatedEvals,
+			TotalEvals:     stratum.TotalEvals,
+			WeightPercent:  fmt.Sprintf("%.0f%%", stratum.Weight*100.0),
+		}
+		if stratum.CandidateScore != nil {
+			row.CandidateScore = fmt.Sprintf("%.1f%%", *stratum.CandidateScore*100.0)
+		}
+		if stratum.Delta != nil {
+			deltaText, _ := signedFixed(*stratum.Delta*100.0, 1)
+			row.Delta = deltaText + " pp"
+		}
+		views = append(views, row)
+	}
+	return views
 }
 
 // RunDetailView is the view model for the /runs/<ns>/<name> detail page.

@@ -549,7 +549,7 @@ To give reviewers intuition into whether evaluating more samples would help reso
 
 On large repositories (hundreds of evals), evaluating the entire suite for every candidate model or pull request is slow and costly. Simply prioritizing historically failing evals without accounting for selection bias underestimates the true full-suite score, while skipping consistently-passing evals creates a blind spot for regressions.
 
-`eval-runner` addresses both with **stratified subset selection** (`pkg/pooling.SelectStratifiedEvals`, configured via `Run.spec.evalSubset` or `Comparison.spec.evalSubset`) and **unbiased finite-population full-suite estimation** (`pkg/stats.EstimateStratifiedSuite`):
+`eval-runner` addresses both with **stratified subset selection** (`pkg/pooling.SelectStratifiedEvals`, configured via `Run.spec.evalSubset`) and **unbiased finite-population full-suite estimation** (`pkg/stats.EstimateStratifiedSuite`):
 
 - **Strata Partition**: Discovered evals are partitioned into mutually exclusive, exhaustive strata using historical Run observations (or baseline Run scores):
   - `failing`: historically observed with pass rate $< 50\%$.

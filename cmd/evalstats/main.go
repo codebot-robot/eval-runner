@@ -453,8 +453,8 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 				return err
 			}
 		}
-		if est := run.Status.Summary.SuiteEstimate; est != nil && est.IsSubset {
-			if err := printSuiteEstimateLine(w, est); err != nil {
+		if estimate := run.Status.Summary.SuiteEstimate; estimate != nil && estimate.IsSubset {
+			if err := printSuiteEstimateLine(w, estimate); err != nil {
 				return err
 			}
 		}
@@ -463,20 +463,20 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 	return nil
 }
 
-func printSuiteEstimateLine(w io.Writer, est *v1alpha1.SuiteEstimateStatus) error {
-	if est == nil || !est.IsSubset || est.TotalEvals <= 0 {
+func printSuiteEstimateLine(writer io.Writer, estimate *v1alpha1.SuiteEstimateStatus) error {
+	if estimate == nil || !estimate.IsSubset || estimate.TotalEvals <= 0 {
 		return nil
 	}
 	line := fmt.Sprintf("Estimated full-suite score: %.1f%% [%.1f%%, %.1f%%]",
-		est.Score*100.0, est.ScoreCI.Lower*100.0, est.ScoreCI.Upper*100.0)
-	if est.Delta != nil {
-		line += fmt.Sprintf(" · Δ %+.1f pp", *est.Delta*100.0)
-		if est.DeltaCI != nil {
-			line += fmt.Sprintf(" [%+.1f pp, %+.1f pp]", est.DeltaCI.Lower*100.0, est.DeltaCI.Upper*100.0)
+		estimate.Score*100.0, estimate.ScoreCI.Lower*100.0, estimate.ScoreCI.Upper*100.0)
+	if estimate.Delta != nil {
+		line += fmt.Sprintf(" · Δ %+.1f pp", *estimate.Delta*100.0)
+		if estimate.DeltaCI != nil {
+			line += fmt.Sprintf(" [%+.1f pp, %+.1f pp]", estimate.DeltaCI.Lower*100.0, estimate.DeltaCI.Upper*100.0)
 		}
 	}
-	line += fmt.Sprintf(" (%d / %d evals evaluated · modeled from subset)", est.EvaluatedEvals, est.TotalEvals)
-	_, err := fmt.Fprintln(w, line)
+	line += fmt.Sprintf(" (%d / %d evals evaluated · modeled from subset)", estimate.EvaluatedEvals, estimate.TotalEvals)
+	_, err := fmt.Fprintln(writer, line)
 	return err
 }
 
@@ -579,8 +579,8 @@ func PrintComparisonTable(w io.Writer, comp *v1alpha1.Comparison) error {
 			return err
 		}
 	}
-	if est := comp.Status.SuiteEstimate; est != nil && est.IsSubset {
-		if err := printSuiteEstimateLine(w, est); err != nil {
+	if estimate := comp.Status.SuiteEstimate; estimate != nil && estimate.IsSubset {
+		if err := printSuiteEstimateLine(w, estimate); err != nil {
 			return err
 		}
 	}
