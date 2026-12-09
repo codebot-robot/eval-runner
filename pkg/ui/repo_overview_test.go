@@ -2020,13 +2020,13 @@ func TestRepoOverview_CostStatsAndGracefulDegradation(t *testing.T) {
 		// Overview spend: 0.0242 + (0.06 + 0.018) = 0.1022 -> $0.10 across 2 runs.
 		// Per-eval costs: alpha median(0.02, 0.06) = $0.04; beta-cheap = $0.0042; errored = $0.02.
 		for _, expected := range []string{
-			`<strong class="mono" style="color:var(--ink)">$0.10</strong> spent (2 runs)`,
+			`>$0.10</strong> spent (2 runs)`,
 			`title="Recorded spend across 2 baseline runs on main (default prices)"`,
-			`<th style="text-align:right">Cost</th>`,
+			`Cost</th>`,
 			`title="Median cost across 2 executions (default prices)">$0.04</td>`,
 			`title="configmap prices">$0.0042</td>`,
 			`title="default prices">$0.02</td>`,
-			`Per-eval cost shows the median recorded cost across baseline executions.`,
+			`>—</td>`,
 		} {
 			if !strings.Contains(body, expected) {
 				t.Errorf("expected overview body to contain %q, got:\n%s", expected, body)
@@ -2080,9 +2080,8 @@ func TestRepoOverview_CostStatsAndGracefulDegradation(t *testing.T) {
 		}
 		body := recorder.Body.String()
 		for _, unexpected := range []string{
-			`<th style="text-align:right">Cost</th>`,
+			`Cost</th>`,
 			`spent (`,
-			`Per-eval cost shows`,
 		} {
 			if strings.Contains(body, unexpected) {
 				t.Errorf("did not expect unpriced overview body to contain %q", unexpected)

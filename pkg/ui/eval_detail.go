@@ -58,7 +58,6 @@ type RepoEvalDetailView struct {
 	MedianCostStr              string
 	TotalCostStr               string
 	CostExecutionsCount        int
-	CostSource                 v1alpha1.CostSource
 	CostTooltip                string
 	HasInfrastructureErrorRate bool
 	InfrastructureErrorRateStr string
@@ -95,7 +94,6 @@ type RepoEvalExecutionRow struct {
 	TokensStr   string
 	HasCost     bool
 	CostStr     string
-	CostSource  v1alpha1.CostSource
 	CostTooltip string
 	Model       string
 
@@ -145,7 +143,6 @@ type evalSummaryMetrics struct {
 	medianCostStr              string
 	totalCostStr               string
 	costExecutionsCount        int
-	costSource                 v1alpha1.CostSource
 	costTooltip                string
 	hasInfrastructureErrorRate bool
 	infrastructureErrorRateStr string
@@ -500,7 +497,6 @@ func computeEvalSummary(collection evalExecutionCollection) evalSummaryMetrics {
 		summary.medianCostStr = FormatCostUSD(stats.Median(costsForMedian))
 		summary.totalCostStr = FormatCostUSD(collection.totalCostUSD)
 		summary.costExecutionsCount = collection.costCount
-		summary.costSource = collection.costSource
 		summary.costTooltip = FormatCostTooltip(collection.costSource)
 	}
 
@@ -571,12 +567,10 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 
 		hasCost := false
 		costStr := "—"
-		var costSource v1alpha1.CostSource
 		costTooltip := ""
 		if costUSD, ok := validCostUSD(evalStatus.CostUSD); ok {
 			hasCost = true
 			costStr = FormatCostUSD(costUSD)
-			costSource = evalStatus.CostSource
 			costTooltip = FormatCostTooltip(evalStatus.CostSource)
 		}
 
@@ -623,7 +617,6 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 			TokensStr:    tokensStr,
 			HasCost:      hasCost,
 			CostStr:      costStr,
-			CostSource:   costSource,
 			CostTooltip:  costTooltip,
 			Model:        run.Spec.Model,
 			ActionLabel:  actionLabel,
@@ -723,7 +716,6 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 		MedianCostStr:              summary.medianCostStr,
 		TotalCostStr:               summary.totalCostStr,
 		CostExecutionsCount:        summary.costExecutionsCount,
-		CostSource:                 summary.costSource,
 		CostTooltip:                summary.costTooltip,
 		HasInfrastructureErrorRate: summary.hasInfrastructureErrorRate,
 		InfrastructureErrorRateStr: summary.infrastructureErrorRateStr,

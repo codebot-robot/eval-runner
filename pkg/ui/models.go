@@ -55,7 +55,6 @@ type RunListItem struct {
 	Rates       string
 	HasCost     bool
 	CostStr     string // e.g. "$0.14" or "$0.0042"
-	CostSource  v1alpha1.CostSource
 	CostTooltip string // "default prices" or "configmap prices"
 	Commit      string // short commit
 	Age         string // e.g. "14m"
@@ -188,7 +187,6 @@ type RepoOverviewEvalRow struct {
 	HasDuration       bool
 	HasCost           bool
 	CostStr           string // e.g. "$0.04" or "$0.0042" or "—"
-	CostSource        v1alpha1.CostSource
 	CostTooltip       string
 }
 
@@ -227,7 +225,6 @@ type RepoOverviewView struct {
 	HasOverallCost       bool
 	OverallCostStr       string
 	OverallCostRunsCount int
-	OverallCostSource    v1alpha1.CostSource
 	OverallCostTooltip   string
 	InProgressRunsCount  int
 	InProgressRunsLink   string

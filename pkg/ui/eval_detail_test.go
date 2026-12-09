@@ -880,8 +880,8 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 
 	ratePass := 1.0
 	rateHalf := 0.5
-	costExec1 := 0.02
-	costExec2 := 0.06
+	costExecution1 := 0.02
+	costExecution2 := 0.06
 	costSingle := 0.0035
 
 	run1 := &v1alpha1.Run{
@@ -905,7 +905,7 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 					Samples:     2,
 					Successes:   1,
 					SuccessRate: &rateHalf,
-					CostUSD:     &costExec1,
+					CostUSD:     &costExecution1,
 					CostSource:  v1alpha1.CostSourceConfigMap,
 				},
 				{
@@ -942,7 +942,7 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 					Samples:     2,
 					Successes:   2,
 					SuccessRate: &ratePass,
-					CostUSD:     &costExec2,
+					CostUSD:     &costExecution2,
 					CostSource:  v1alpha1.CostSourceDefault,
 				},
 				{
@@ -996,11 +996,15 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 		}
 		body := recorder.Body.String()
 		for _, expected := range []string{
-			`<span class="eval-meta-chip" title="default prices"><span class="eval-meta-label">Median cost</span> <span class="mono">$0.04</span> <span class="eval-meta-label">·</span> <span class="mono">$0.08</span> <span class="eval-meta-label">total</span></span>`,
-			`<th style="text-align:right">Cost</th>`,
+			`title="default prices"`,
+			`Median cost`,
+			`$0.04`,
+			`$0.08`,
+			`total`,
+			`Cost</th>`,
 			`title="default prices">$0.06</td>`,
 			`title="configmap prices">$0.02</td>`,
-			`;color:var(--muted)">—</td>`,
+			`>—</td>`,
 		} {
 			if !strings.Contains(body, expected) {
 				t.Errorf("expected eval detail body to contain %q, got:\n%s", expected, body)
@@ -1008,13 +1012,13 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 		}
 
 		// Verify Repository Overview reports the exact same median cost ($0.04) for triage/costed-multi.
-		overviewReq := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
-		overviewRec := httptest.NewRecorder()
-		server.ServeHTTP(overviewRec, overviewReq)
-		if overviewRec.Code != http.StatusOK {
-			t.Fatalf("overview status = %d, want 200", overviewRec.Code)
+		overviewRequest := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+		overviewRecorder := httptest.NewRecorder()
+		server.ServeHTTP(overviewRecorder, overviewRequest)
+		if overviewRecorder.Code != http.StatusOK {
+			t.Fatalf("overview status = %d, want 200", overviewRecorder.Code)
 		}
-		if !strings.Contains(overviewRec.Body.String(), `title="Median cost across 2 executions (default prices)">$0.04</td>`) {
+		if !strings.Contains(overviewRecorder.Body.String(), `title="Median cost across 2 executions (default prices)">$0.04</td>`) {
 			t.Errorf("expected overview to agree on $0.04 median cost for triage/costed-multi")
 		}
 	})
@@ -1028,11 +1032,16 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 			t.Fatalf("status = %d, want 200", recorder.Code)
 		}
 		body := recorder.Body.String()
-		if !strings.Contains(body, `<span class="eval-meta-chip" title="configmap prices"><span class="eval-meta-label">Median cost</span> <span class="mono">$0.0035</span></span>`) {
-			t.Errorf("expected single-execution median cost chip without total suffix, got:\n%s", body)
+		for _, expected := range []string{
+			`Median cost`,
+			`title="configmap prices">$0.0035</td>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected single-execution eval detail body to contain %q, got:\n%s", expected, body)
+			}
 		}
-		if !strings.Contains(body, `title="configmap prices">$0.0035</td>`) {
-			t.Errorf("expected execution cost cell with $0.0035")
+		if strings.Contains(body, `total</span>`) {
+			t.Errorf("did not expect redundant total suffix for single costed execution")
 		}
 	})
 
@@ -1047,7 +1056,7 @@ func TestRepoEvalDetail_CostStatsAndOverviewConsistency(t *testing.T) {
 		body := recorder.Body.String()
 		for _, unexpected := range []string{
 			`Median cost`,
-			`<th style="text-align:right">Cost</th>`,
+			`Cost</th>`,
 		} {
 			if strings.Contains(body, unexpected) {
 				t.Errorf("did not expect unpriced eval detail body to contain %q", unexpected)

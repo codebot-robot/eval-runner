@@ -164,38 +164,37 @@ func resolveEvalDurations(obs *RepoObservations) map[string]float64 {
 }
 
 type evalCostSummary struct {
-	hasCost    bool
-	costStr    string
-	costSource v1alpha1.CostSource
-	tooltip    string
+	hasCost bool
+	costStr string
+	tooltip string
 }
 
 func resolveEvalCosts(obs *RepoObservations) map[string]evalCostSummary {
 	costs := make(map[string]evalCostSummary)
 	for _, evalID := range obs.AllEvalIDs {
-		var samples []float64
+		var executionCosts []float64
 		var costSource v1alpha1.CostSource
 		for _, observation := range obs.ByEval[evalID] {
 			if costUSD, ok := validCostUSD(observation.CostUSD); ok {
-				samples = append(samples, costUSD)
+				executionCosts = append(executionCosts, costUSD)
 				costSource = mergeCostSource(costSource, observation.CostSource)
 			}
 		}
-		if len(samples) == 0 {
+		if len(executionCosts) == 0 {
 			for _, errorObservation := range obs.ErrorsByEval[evalID] {
 				if costUSD, ok := validCostUSD(errorObservation.CostUSD); ok {
-					samples = append(samples, costUSD)
+					executionCosts = append(executionCosts, costUSD)
 					costSource = mergeCostSource(costSource, errorObservation.CostSource)
 				}
 			}
 		}
-		if len(samples) == 0 {
+		if len(executionCosts) == 0 {
 			continue
 		}
 		sourceTooltip := FormatCostTooltip(costSource)
 		var tooltip string
-		if len(samples) > 1 {
-			tooltip = fmt.Sprintf("Median cost across %d executions", len(samples))
+		if len(executionCosts) > 1 {
+			tooltip = fmt.Sprintf("Median cost across %d executions", len(executionCosts))
 			if sourceTooltip != "" {
 				tooltip += " (" + sourceTooltip + ")"
 			}
@@ -203,21 +202,19 @@ func resolveEvalCosts(obs *RepoObservations) map[string]evalCostSummary {
 			tooltip = sourceTooltip
 		}
 		costs[evalID] = evalCostSummary{
-			hasCost:    true,
-			costStr:    FormatCostUSD(stats.Median(samples)),
-			costSource: costSource,
-			tooltip:    tooltip,
+			hasCost: true,
+			costStr: FormatCostUSD(stats.Median(executionCosts)),
+			tooltip: tooltip,
 		}
 	}
 	return costs
 }
 
 type overviewSpendSummary struct {
-	hasCost    bool
-	costStr    string
-	runsCount  int
-	costSource v1alpha1.CostSource
-	tooltip    string
+	hasCost   bool
+	costStr   string
+	runsCount int
+	tooltip   string
 }
 
 func resolveOverviewSpend(obs *RepoObservations) overviewSpendSummary {
@@ -250,11 +247,10 @@ func resolveOverviewSpend(obs *RepoObservations) overviewSpendSummary {
 	}
 
 	return overviewSpendSummary{
-		hasCost:    true,
-		costStr:    FormatCostUSD(totalCostUSD),
-		runsCount:  costRunsCount,
-		costSource: costSource,
-		tooltip:    tooltip,
+		hasCost:   true,
+		costStr:   FormatCostUSD(totalCostUSD),
+		runsCount: costRunsCount,
+		tooltip:   tooltip,
 	}
 }
 
@@ -371,7 +367,6 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 		HasOverallCost:       overviewSpend.hasCost,
 		OverallCostStr:       overviewSpend.costStr,
 		OverallCostRunsCount: overviewSpend.runsCount,
-		OverallCostSource:    overviewSpend.costSource,
 		OverallCostTooltip:   overviewSpend.tooltip,
 		InProgressRunsCount:  inProgressRunsCount,
 		InProgressRunsLink:   inProgressRunsLink,
@@ -492,7 +487,6 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				HasDuration:       hasDuration,
 				HasCost:           evalCost.hasCost,
 				CostStr:           costStr,
-				CostSource:        evalCost.costSource,
 				CostTooltip:       evalCost.tooltip,
 			}
 			summary.counts.errored++
@@ -544,7 +538,6 @@ func buildRepoOverviewRows(obs *RepoObservations, scores RepoScores, sparklineCo
 				HasDuration:       hasDuration,
 				HasCost:           evalCost.hasCost,
 				CostStr:           costStr,
-				CostSource:        evalCost.costSource,
 				CostTooltip:       evalCost.tooltip,
 			}
 			rowObservations = evalScore.NewestObservations

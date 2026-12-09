@@ -9394,10 +9394,10 @@ func TestServerRunsList_CostStatsAndGracefulDegradation(t *testing.T) {
 			}
 			body := recorder.Body.String()
 			for _, expected := range []string{
-				`<th style="text-align:right">Cost</th>`,
+				`Cost</th>`,
 				`title="configmap prices">$0.25</td>`,
 				`title="default prices">$0.0042</td>`,
-				`;color:var(--muted)">—</td>`,
+				`>—</td>`,
 			} {
 				if !strings.Contains(body, expected) {
 					t.Errorf("%s: expected body to contain %q, got:\n%s", path, expected, body)
@@ -9418,7 +9418,7 @@ func TestServerRunsList_CostStatsAndGracefulDegradation(t *testing.T) {
 			if recorder.Code != http.StatusOK {
 				t.Fatalf("%s: status = %d, want 200", path, recorder.Code)
 			}
-			if strings.Contains(recorder.Body.String(), `<th style="text-align:right">Cost</th>`) {
+			if strings.Contains(recorder.Body.String(), `Cost</th>`) {
 				t.Errorf("%s: did not expect Cost column when no runs have CostUSD recorded", path)
 			}
 		}

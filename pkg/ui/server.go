@@ -656,13 +656,9 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		costUSD, costSource, hasCost := resolveRunCost(run)
-		costStr := ""
-		costTooltip := ""
+		costStr, costTooltip, hasCost := formatRunListCost(run)
 		if hasCost {
 			hasAnyCost = true
-			costStr = FormatCostUSD(costUSD)
-			costTooltip = FormatCostTooltip(costSource)
 		}
 
 		items = append(items, RunListItem{
@@ -676,7 +672,6 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			Rates:       rates,
 			HasCost:     hasCost,
 			CostStr:     costStr,
-			CostSource:  costSource,
 			CostTooltip: costTooltip,
 			Commit:      ShortCommit(run.Spec.Repo.Commit),
 			Age:         FormatAge(run.CreationTimestamp),
@@ -724,6 +719,14 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 	if err := tmplRunsList.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 	}
+}
+
+func formatRunListCost(run *v1alpha1.Run) (string, string, bool) {
+	costUSD, costSource, hasCost := resolveRunCost(run)
+	if !hasCost {
+		return "", "", false
+	}
+	return FormatCostUSD(costUSD), FormatCostTooltip(costSource), true
 }
 
 func runCommitSHA(run *v1alpha1.Run) string {
@@ -1119,13 +1122,9 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 			}
 		}
 
-		costUSD, costSource, hasCost := resolveRunCost(run)
-		costStr := ""
-		costTooltip := ""
+		costStr, costTooltip, hasCost := formatRunListCost(run)
 		if hasCost {
 			hasAnyCost = true
-			costStr = FormatCostUSD(costUSD)
-			costTooltip = FormatCostTooltip(costSource)
 		}
 
 		items = append(items, RunListItem{
@@ -1139,7 +1138,6 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 			Rates:       rates,
 			HasCost:     hasCost,
 			CostStr:     costStr,
-			CostSource:  costSource,
 			CostTooltip: costTooltip,
 			Commit:      ShortCommit(run.Spec.Repo.Commit),
 			Age:         FormatAge(run.CreationTimestamp),
