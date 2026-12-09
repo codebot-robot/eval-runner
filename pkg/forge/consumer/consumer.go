@@ -79,6 +79,15 @@ func (c *Consumer) UpdateConfig(cfg Config) {
 	c.cfg = cfg
 }
 
+func (c *Consumer) logNoModelOnce() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.defaultModelLogged {
+		log.Printf("consumer: defaultModel is unset; skipping Run and Comparison creation")
+		c.defaultModelLogged = true
+	}
+}
+
 // ConsumeEvent executes the corresponding Kubernetes mutations for an Event synchronously.
 func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 	if ev == nil || c.client == nil {
@@ -87,39 +96,38 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 
 	c.mu.Lock()
 	cfg := c.cfg
-	modelLogged := c.defaultModelLogged
-	if cfg.DefaultModel == "" {
-		if !modelLogged {
-			log.Printf("consumer: defaultModel is unset; skipping Run and Comparison creation")
-			c.defaultModelLogged = true
-		}
-	}
 	c.mu.Unlock()
 
 	switch e := ev.(type) {
 	case BranchAdvancedEvent:
-		if strings.TrimSpace(cfg.DefaultModel) == "" {
+		models := c.resolvedModels(cfg, e.Repo)
+		if len(models) == 0 {
+			c.logNoModelOnce()
 			return nil
 		}
-		return c.processBranchAdvanced(ctx, cfg, e)
+		return c.processBranchAdvanced(ctx, cfg, e, models)
 
 	case ChangeOpenedEvent:
-		if strings.TrimSpace(cfg.DefaultModel) == "" {
-			return nil
-		}
 		if !c.pullRequestsEnabled(cfg, e.Repo) {
 			return nil
 		}
-		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL)
+		model := c.primaryModel(cfg, e.Repo)
+		if model == "" {
+			c.logNoModelOnce()
+			return nil
+		}
+		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL, model)
 
 	case ChangeUpdatedEvent:
-		if strings.TrimSpace(cfg.DefaultModel) == "" {
-			return nil
-		}
 		if !c.pullRequestsEnabled(cfg, e.Repo) {
 			return nil
 		}
-		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL)
+		model := c.primaryModel(cfg, e.Repo)
+		if model == "" {
+			c.logNoModelOnce()
+			return nil
+		}
+		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL, model)
 
 	case ChangeClosedEvent:
 		// ChangeClosed should run cleanup even if defaultModel is unset
@@ -154,11 +162,8 @@ func repoIdentifier(ref forge.RepoRef) string {
 }
 
 func (c *Consumer) findRepoConfig(cfg Config, repo forge.RepoRef) (RepoConfig, bool) {
-	identifier := repoIdentifier(repo)
 	for _, tracked := range cfg.TrackedRepos {
-		if (!tracked.Ref.IsZero() && tracked.Ref.Equal(repo)) ||
-			strings.EqualFold(tracked.Name, identifier) ||
-			strings.EqualFold(tracked.Name, repo.String()) {
+		if tracked.MatchesRef(repo) {
 			return tracked, true
 		}
 	}
@@ -170,6 +175,52 @@ func (c *Consumer) pullRequestsEnabled(cfg Config, repo forge.RepoRef) bool {
 		return tracked.PullRequestsEnabled()
 	}
 	return true
+}
+
+func (c *Consumer) resolvedModels(cfg Config, repo forge.RepoRef) []string {
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		return tracked.ResolvedModels(cfg.DefaultModel)
+	}
+	if trimmed := strings.TrimSpace(cfg.DefaultModel); trimmed != "" {
+		return []string{trimmed}
+	}
+	return nil
+}
+
+func (c *Consumer) primaryModel(cfg Config, repo forge.RepoRef) string {
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		return tracked.PrimaryModel(cfg.DefaultModel)
+	}
+	return strings.TrimSpace(cfg.DefaultModel)
+}
+
+func (c *Consumer) compareModelsEnabled(cfg Config, repo forge.RepoRef) bool {
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		return tracked.CompareModelsEnabled()
+	}
+	return false
+}
+
+func (c *Consumer) resolveBaselineRunName(ctx context.Context, namespace, repo, commitSHA, model string, isPrimary, isMultiRepo bool) (string, error) {
+	defaultName := BaselineRunName(repo, commitSHA, isMultiRepo)
+	modelName := BaselineRunNameForModel(repo, commitSHA, model, isMultiRepo)
+
+	var existing v1alpha1.Run
+	err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &existing)
+	if err == nil {
+		if existing.Spec.Model == model {
+			return defaultName, nil
+		}
+		return modelName, nil
+	}
+	if !apierrors.IsNotFound(err) {
+		return "", err
+	}
+
+	if isPrimary {
+		return defaultName, nil
+	}
+	return modelName, nil
 }
 
 func (c *Consumer) isBaselineBranch(cfg Config, repo forge.RepoRef, branch string) bool {
@@ -190,7 +241,7 @@ func (c *Consumer) isBaselineBranch(cfg Config, repo forge.RepoRef, branch strin
 	return branch == "main"
 }
 
-func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev BranchAdvancedEvent) error {
+func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev BranchAdvancedEvent, models []string) error {
 	branch := ev.Branch
 	if branch == "" {
 		branch = "main"
@@ -200,26 +251,12 @@ func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev Bra
 	}
 
 	targetRepo := repoIdentifier(ev.Repo)
-	baseRunName := BaselineRunName(targetRepo, ev.NewSHA, cfg.IsMultiRepo)
 	sanitizedRepo := SanitizeLabelValue(targetRepo)
 	sanitizedBranch := SanitizeLabelValue(branch)
 
-	labels := map[string]string{
-		LabelRepo:       sanitizedRepo,
-		LabelTargetRepo: sanitizedRepo,
-		LabelHeadSHA:    ev.NewSHA,
-		LabelBranch:     sanitizedBranch,
-	}
-
-	var annotations map[string]string
 	commitTime := ev.CommitTime
 	if commitTime == "" && ev.Commit != nil && !ev.Commit.Time.IsZero() {
 		commitTime = ev.Commit.Time.Format("2006-01-02T15:04:05Z07:00")
-	}
-	if commitTime != "" {
-		annotations = map[string]string{
-			AnnotationCommitTime: commitTime,
-		}
 	}
 
 	cloneURL, err := c.getCloneURL(ev.Repo, ev.CloneURL)
@@ -227,37 +264,113 @@ func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev Bra
 		return fmt.Errorf("failed to resolve clone URL for branch %s on %s: %w", branch, targetRepo, err)
 	}
 
-	baseRun := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        baseRunName,
-			Namespace:   cfg.Namespace,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: v1alpha1.RunSpec{
-			Repo: v1alpha1.RepoSpec{
-				URL:    cloneURL,
-				Commit: ev.NewSHA,
+	runNames := make([]string, len(models))
+	for i, model := range models {
+		baseRunName, err := c.resolveBaselineRunName(ctx, cfg.Namespace, targetRepo, ev.NewSHA, model, i == 0, cfg.IsMultiRepo)
+		if err != nil {
+			return fmt.Errorf("failed to resolve baseline run name for commit %s (model %s): %w", ev.NewSHA, model, err)
+		}
+
+		labels := map[string]string{
+			LabelRepo:       sanitizedRepo,
+			LabelTargetRepo: sanitizedRepo,
+			LabelHeadSHA:    ev.NewSHA,
+			LabelBranch:     sanitizedBranch,
+		}
+
+		var annotations map[string]string
+		if commitTime != "" {
+			annotations = map[string]string{
+				AnnotationCommitTime: commitTime,
+			}
+		}
+
+		baseRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        baseRunName,
+				Namespace:   cfg.Namespace,
+				Labels:      labels,
+				Annotations: annotations,
 			},
-			Model:  cfg.DefaultModel,
-			Cohort: cfg.DefaultCohort,
-			SampleRange: &v1alpha1.SampleRange{
-				Start: 1,
-				End:   cfg.DefaultBatchSize,
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    cloneURL,
+					Commit: ev.NewSHA,
+				},
+				Model:  model,
+				Cohort: cfg.DefaultCohort,
+				SampleRange: &v1alpha1.SampleRange{
+					Start: 1,
+					End:   cfg.DefaultBatchSize,
+				},
 			},
-		},
+		}
+
+		if err := c.CreateOrUpdateRun(ctx, baseRun); err != nil {
+			return fmt.Errorf("failed to reconcile push baseline run %s/%s: %w", cfg.Namespace, baseRunName, err)
+		}
+		runNames[i] = baseRunName
+
+		log.Printf("consumer: successfully reconciled push baseline run %s/%s for commit %s (branch %s, model %s)",
+			cfg.Namespace, baseRunName, ev.NewSHA, branch, model)
 	}
 
-	if err := c.CreateOrUpdateRun(ctx, baseRun); err != nil {
-		return fmt.Errorf("failed to reconcile push baseline run %s/%s: %w", cfg.Namespace, baseRunName, err)
+	if len(models) > 1 && c.compareModelsEnabled(cfg, ev.Repo) {
+		if err := c.reconcileModelComparisons(ctx, cfg, targetRepo, sanitizedRepo, sanitizedBranch, ev.NewSHA, models, runNames); err != nil {
+			return err
+		}
 	}
 
-	log.Printf("consumer: successfully reconciled push baseline run %s/%s for commit %s (branch %s)",
-		cfg.Namespace, baseRunName, ev.NewSHA, branch)
 	return nil
 }
 
-func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config, repo forge.RepoRef, cr forge.ChangeRequest, candCloneURLHint, baseCloneURLHint string) error {
+func (c *Consumer) reconcileModelComparisons(
+	ctx context.Context,
+	cfg Config,
+	targetRepo, sanitizedRepo, sanitizedBranch, commitSHA string,
+	models, runNames []string,
+) error {
+	primaryModel := models[0]
+	primaryRunName := runNames[0]
+	for i := 1; i < len(models); i++ {
+		candidateModel := models[i]
+		candidateRunName := runNames[i]
+		comparisonName := ModelComparisonName(targetRepo, commitSHA, primaryModel, candidateModel, cfg.IsMultiRepo)
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      comparisonName,
+				Namespace: cfg.Namespace,
+				Labels: map[string]string{
+					LabelRepo:       sanitizedRepo,
+					LabelTargetRepo: sanitizedRepo,
+					LabelHeadSHA:    commitSHA,
+					LabelBranch:     sanitizedBranch,
+				},
+			},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline: v1alpha1.ComparisonRunRef{
+					Run: primaryRunName,
+				},
+				Candidate: v1alpha1.ComparisonRunRef{
+					Run: candidateRunName,
+				},
+				Sampling: &v1alpha1.ComparisonSamplingSpec{
+					BatchSize:         cfg.DefaultBatchSize,
+					MaxSamplesPerEval: cfg.DefaultMaxSamplesPerEval,
+				},
+				BudgetUSD: cfg.DefaultBudgetUSD,
+			},
+		}
+		if err := c.CreateOrUpdateComparison(ctx, comparison); err != nil {
+			return fmt.Errorf("failed to reconcile model comparison %s/%s: %w", cfg.Namespace, comparisonName, err)
+		}
+		log.Printf("consumer: successfully reconciled model comparison %s/%s for commit %s (baseline %s vs candidate %s)",
+			cfg.Namespace, comparisonName, commitSHA, primaryModel, candidateModel)
+	}
+	return nil
+}
+
+func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config, repo forge.RepoRef, cr forge.ChangeRequest, candCloneURLHint, baseCloneURLHint, model string) error {
 	prNum := cr.Number
 	headSHA := cr.Head.SHA
 	baseSHA := cr.Base.SHA
@@ -348,11 +461,24 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 		candRunName = existingComp.Spec.Candidate.Run
 	}
 
-	defaultBaseRunName := BaselineRunName(baseRepo, baseSHA, cfg.IsMultiRepo)
+	var defaultBaseRunName string
 	if existingComp != nil && existingComp.Spec.PullRequest != nil &&
 		strings.EqualFold(existingComp.Spec.PullRequest.BaseSHA, baseSHA) &&
 		existingComp.Spec.Baseline.Run != "" {
-		defaultBaseRunName = existingComp.Spec.Baseline.Run
+		var existingBaseline v1alpha1.Run
+		err := c.client.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: existingComp.Spec.Baseline.Run}, &existingBaseline)
+		if err == nil && existingBaseline.Spec.Model == model {
+			defaultBaseRunName = existingComp.Spec.Baseline.Run
+		} else if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to get existing baseline run %s/%s: %w", cfg.Namespace, existingComp.Spec.Baseline.Run, err)
+		}
+	}
+	if defaultBaseRunName == "" {
+		var err error
+		defaultBaseRunName, err = c.resolveBaselineRunName(ctx, cfg.Namespace, baseRepo, baseSHA, model, true, cfg.IsMultiRepo)
+		if err != nil {
+			return fmt.Errorf("failed to resolve baseline run name for commit %s (model %s): %w", baseSHA, model, err)
+		}
 	}
 
 	// 1. Candidate Run
@@ -372,7 +498,7 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 				URL:    candCloneURL,
 				Commit: headSHA,
 			},
-			Model: cfg.DefaultModel,
+			Model: model,
 			SampleRange: &v1alpha1.SampleRange{
 				Start: 1,
 				End:   cfg.DefaultBatchSize,
@@ -384,14 +510,14 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 	}
 
 	// 2. Baseline Run with Cache Reuse
-	baselineRunName, err := c.FindCompletedBaselineRun(ctx, cfg.Namespace, baseSHA, baseCloneURL, cfg.DefaultModel, baseRepo, cfg.IsMultiRepo)
+	baselineRunName, err := c.FindCompletedBaselineRun(ctx, cfg.Namespace, baseSHA, baseCloneURL, model, baseRepo, cfg.IsMultiRepo)
 	if err != nil {
 		log.Printf("warning: error checking baseline cache for commit %s: %v", baseSHA, err)
 	}
 
 	if baselineRunName != "" {
 		log.Printf("consumer: reusing completed baseline run %s/%s for base commit %s (model %s)",
-			cfg.Namespace, baselineRunName, baseSHA, cfg.DefaultModel)
+			cfg.Namespace, baselineRunName, baseSHA, model)
 	} else {
 		baselineRunName = defaultBaseRunName
 		baseRun := &v1alpha1.Run{
@@ -409,7 +535,7 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 					URL:    baseCloneURL,
 					Commit: baseSHA,
 				},
-				Model: cfg.DefaultModel,
+				Model: model,
 				SampleRange: &v1alpha1.SampleRange{
 					Start: 1,
 					End:   cfg.DefaultBatchSize,
@@ -587,6 +713,21 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 		return "", err
 	}
 
+	if modelName := BaselineRunNameForModel(repo, commit, model, isMultiRepo); modelName != defaultName {
+		var modelRun v1alpha1.Run
+		err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: modelName}, &modelRun)
+		if err == nil {
+			if modelRun.Status.Phase == v1alpha1.RunPhaseCompleted &&
+				modelRun.Spec.Model == model &&
+				strings.EqualFold(modelRun.Spec.Repo.Commit, commit) &&
+				modelRun.Spec.Repo.URL == expectedURL {
+				return modelRun.Name, nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return "", err
+		}
+	}
+
 	var runList v1alpha1.RunList
 	if err := c.client.List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{LabelHeadSHA: commit}); err != nil {
 		return "", err
@@ -752,12 +893,31 @@ func RepoHash(repo string) string {
 	return hex.EncodeToString(h[:])[:7]
 }
 
+// ModelHash returns a deterministic 7-character lowercase hexadecimal SHA-256 hash of a model identifier.
+func ModelHash(model string) string {
+	normalized := strings.TrimSpace(model)
+	h := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(h[:])[:7]
+}
+
 // ComparisonName returns the deterministic Comparison resource name for a PR.
 func ComparisonName(repo string, prNum int, isMultiRepo bool) string {
 	if isMultiRepo && repo != "" {
 		return fmt.Sprintf("pr-%s-%d", RepoHash(repo), prNum)
 	}
 	return fmt.Sprintf("pr-%d", prNum)
+}
+
+// ModelComparisonName returns the deterministic Comparison resource name for comparing
+// candidateModel against baselineModel at the same commit.
+func ModelComparisonName(repo string, commitSHA string, baselineModel string, candidateModel string, isMultiRepo bool) string {
+	sha7 := ShortSHA(commitSHA)
+	baselineHash := ModelHash(baselineModel)
+	candidateHash := ModelHash(candidateModel)
+	if isMultiRepo && repo != "" {
+		return fmt.Sprintf("model-%s-%s-%s-%s", RepoHash(repo), sha7, baselineHash, candidateHash)
+	}
+	return fmt.Sprintf("model-%s-%s-%s", sha7, baselineHash, candidateHash)
 }
 
 // CandidateRunName returns the deterministic candidate Run resource name for a PR and head commit.
@@ -776,6 +936,16 @@ func BaselineRunName(repo string, commitSHA string, isMultiRepo bool) string {
 		return fmt.Sprintf("base-%s-%s", RepoHash(repo), sha7)
 	}
 	return fmt.Sprintf("base-%s", sha7)
+}
+
+// BaselineRunNameForModel returns the deterministic baseline Run resource name for a commit and model.
+// When model is empty, it falls back to BaselineRunName.
+func BaselineRunNameForModel(repo string, commitSHA string, model string, isMultiRepo bool) string {
+	base := BaselineRunName(repo, commitSHA, isMultiRepo)
+	if strings.TrimSpace(model) == "" {
+		return base
+	}
+	return fmt.Sprintf("%s-%s", base, ModelHash(model))
 }
 
 // SanitizeLabelValue normalizes a string into a valid Kubernetes label value.

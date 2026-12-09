@@ -4681,3 +4681,78 @@ func TestWebhook_PullRequestsDisabled(t *testing.T) {
 		t.Errorf("unexpected comparison target repository: %+v", comps.Items[0].Spec.PullRequest)
 	}
 }
+
+func TestFindComparisonForHeadSHA_IgnoresModelComparisons(t *testing.T) {
+	scheme := newTestScheme()
+	headSHA := "abcdef1234567890abcdef1234567890abcdef12"
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	prComparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "pr-42",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+			Labels: map[string]string{
+				LabelRepo:       "gke-labs_eval-runner",
+				LabelTargetRepo: "gke-labs_eval-runner",
+				LabelHeadSHA:    headSHA,
+			},
+		},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-0000000"},
+			Candidate: v1alpha1.ComparisonRunRef{Run: "pr-42-abcdef1"},
+			PullRequest: &v1alpha1.PullRequestSpec{
+				Repository: "gke-labs/eval-runner",
+				Number:     42,
+				HeadSHA:    headSHA,
+				BaseSHA:    "0000000000000000000000000000000000000000",
+			},
+		},
+	}
+
+	newerModelComparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "model-abcdef1-422e5ba-16a8dce",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(5 * time.Minute)),
+			Labels: map[string]string{
+				LabelRepo:       "gke-labs_eval-runner",
+				LabelTargetRepo: "gke-labs_eval-runner",
+				LabelHeadSHA:    headSHA,
+				LabelBranch:     "main",
+			},
+		},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-abcdef1"},
+			Candidate: v1alpha1.ComparisonRunRef{Run: "base-abcdef1-16a8dce"},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(prComparison, newerModelComparison).Build()
+	server := NewServer(Config{
+		Namespace: "eval-runner",
+		Client:    fakeClient,
+	})
+
+	matched, err := server.findComparisonForHeadSHA(t.Context(), "gke-labs/eval-runner", headSHA)
+	if err != nil {
+		t.Fatalf("findComparisonForHeadSHA failed: %v", err)
+	}
+	if matched == nil || matched.Name != prComparison.Name {
+		t.Fatalf("findComparisonForHeadSHA = %v, want PR comparison %q (must skip newer model comparison)", matched, prComparison.Name)
+	}
+
+	// When only a non-PR model comparison exists at headSHA, lookup must return nil.
+	onlyModelClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(newerModelComparison.DeepCopy()).Build()
+	onlyModelServer := NewServer(Config{
+		Namespace: "eval-runner",
+		Client:    onlyModelClient,
+	})
+	matched, err = onlyModelServer.findComparisonForHeadSHA(t.Context(), "gke-labs/eval-runner", headSHA)
+	if err != nil {
+		t.Fatalf("findComparisonForHeadSHA (model only) failed: %v", err)
+	}
+	if matched != nil {
+		t.Errorf("expected nil when only model comparison exists, got %q", matched.Name)
+	}
+}

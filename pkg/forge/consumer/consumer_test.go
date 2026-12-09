@@ -1175,3 +1175,335 @@ func TestConsumer_PullRequestsDisabled(t *testing.T) {
 		t.Errorf("expected 2 comparisons (for enabled and default repos), got %d", len(comps.Items))
 	}
 }
+
+func TestConsumer_MultiModelBranchRuns(t *testing.T) {
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+	repoRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	models := []string{
+		"google/gemini-3.8-flash",
+		"google/gemini-3.7-flash",
+		"google/gemini-4-neon",
+	}
+
+	// Verify explicit repo models work even when global DefaultModel is unset.
+	eventConsumer := New(fakeClient, Config{
+		Namespace:        "eval-runner",
+		DefaultModel:     "",
+		DefaultBatchSize: 8,
+		TrackedRepos: []RepoConfig{
+			{
+				Name:     "gke-labs/eval-runner",
+				Ref:      repoRef,
+				Branches: []string{"main"},
+				Models:   models,
+			},
+		},
+	})
+
+	commitSHA := "1234567890abcdef1234567890abcdef12345678"
+	event := BranchAdvancedEvent{
+		Repo:     repoRef,
+		Branch:   "main",
+		NewSHA:   commitSHA,
+		CloneURL: "https://github.com/gke-labs/eval-runner.git",
+	}
+	if err := eventConsumer.ConsumeEvent(t.Context(), event); err != nil {
+		t.Fatalf("BranchAdvancedEvent failed: %v", err)
+	}
+
+	var runs v1alpha1.RunList
+	if err := fakeClient.List(t.Context(), &runs, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	if len(runs.Items) != 3 {
+		t.Fatalf("expected 3 baseline runs (one per model), got %d", len(runs.Items))
+	}
+
+	byModel := make(map[string]v1alpha1.Run)
+	for _, run := range runs.Items {
+		if !strings.HasPrefix(run.Name, "base-") {
+			t.Errorf("expected baseline run name to start with base-, got %q", run.Name)
+		}
+		if run.Labels[LabelBranch] != "main" {
+			t.Errorf("run %s branch label = %q, want main", run.Name, run.Labels[LabelBranch])
+		}
+		byModel[run.Spec.Model] = run
+	}
+
+	wantPrimary := BaselineRunName("gke-labs/eval-runner", commitSHA, false)
+	if byModel[models[0]].Name != wantPrimary {
+		t.Errorf("primary model run name = %q, want %q", byModel[models[0]].Name, wantPrimary)
+	}
+	for _, secondary := range models[1:] {
+		wantName := BaselineRunNameForModel("gke-labs/eval-runner", commitSHA, secondary, false)
+		if byModel[secondary].Name != wantName {
+			t.Errorf("secondary model %q run name = %q, want %q", secondary, byModel[secondary].Name, wantName)
+		}
+	}
+
+	// compareModels is omitted (defaults to false), so no Comparisons should be created.
+	var comparisons v1alpha1.ComparisonList
+	if err := fakeClient.List(t.Context(), &comparisons, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comparisons.Items) != 0 {
+		t.Errorf("expected 0 comparisons when compareModels is unset, got %d", len(comparisons.Items))
+	}
+
+	// Reordering models on the same commit must reuse existing runs without collisions or duplicates.
+	eventConsumer.UpdateConfig(Config{
+		Namespace:        "eval-runner",
+		DefaultBatchSize: 8,
+		TrackedRepos: []RepoConfig{
+			{
+				Name:     "gke-labs/eval-runner",
+				Ref:      repoRef,
+				Branches: []string{"main"},
+				Models:   []string{models[1], models[0], models[2]},
+			},
+		},
+	})
+	if err := eventConsumer.ConsumeEvent(t.Context(), event); err != nil {
+		t.Fatalf("reordered BranchAdvancedEvent failed: %v", err)
+	}
+	if err := fakeClient.List(t.Context(), &runs, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list runs after reorder: %v", err)
+	}
+	if len(runs.Items) != 3 {
+		t.Fatalf("expected still 3 baseline runs after model reorder, got %d", len(runs.Items))
+	}
+}
+
+func TestConsumer_MultiModelComparisonsAndPRPrimaryModel(t *testing.T) {
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+	repoRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	otherRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "legacy-repo"}
+
+	compareModels := true
+	budget := 12.5
+	primaryModel := "google/gemini-3.8-flash"
+	model2 := "google/gemini-3.7-flash"
+	model3 := "google/gemini-4-neon"
+
+	eventConsumer := New(fakeClient, Config{
+		Namespace:                "eval-runner",
+		DefaultModel:             "google/default-fallback",
+		DefaultBatchSize:         8,
+		DefaultMaxSamplesPerEval: 32,
+		DefaultBudgetUSD:         &budget,
+		IsMultiRepo:              true,
+		TrackedRepos: []RepoConfig{
+			{
+				Name:          "gke-labs/eval-runner",
+				Ref:           repoRef,
+				Branches:      []string{"main"},
+				Models:        []string{primaryModel, model2, model3},
+				CompareModels: &compareModels,
+			},
+			{
+				Name:     "gke-labs/legacy-repo",
+				Ref:      otherRef,
+				Branches: []string{"main"},
+			},
+		},
+	})
+
+	baseSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	headSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	head2SHA := "cccccccccccccccccccccccccccccccccccccccc"
+
+	// 1. Branch advance creates 3 multi-repo baseline Runs and 2 model-to-model Comparisons.
+	if err := eventConsumer.ConsumeEvent(t.Context(), BranchAdvancedEvent{
+		Repo:     repoRef,
+		Branch:   "main",
+		NewSHA:   baseSHA,
+		CloneURL: "https://github.com/gke-labs/eval-runner.git",
+	}); err != nil {
+		t.Fatalf("BranchAdvancedEvent failed: %v", err)
+	}
+
+	// Legacy repo without explicit models falls back to DefaultModel and creates 1 Run and 0 Comparisons.
+	if err := eventConsumer.ConsumeEvent(t.Context(), BranchAdvancedEvent{
+		Repo:     otherRef,
+		Branch:   "main",
+		NewSHA:   baseSHA,
+		CloneURL: "https://github.com/gke-labs/legacy-repo.git",
+	}); err != nil {
+		t.Fatalf("legacy BranchAdvancedEvent failed: %v", err)
+	}
+
+	wantPrimaryRun := BaselineRunName("gke-labs/eval-runner", baseSHA, true)
+	wantModel2Run := BaselineRunNameForModel("gke-labs/eval-runner", baseSHA, model2, true)
+	wantModel3Run := BaselineRunNameForModel("gke-labs/eval-runner", baseSHA, model3, true)
+
+	for _, testCase := range []struct {
+		name  string
+		model string
+	}{
+		{wantPrimaryRun, primaryModel},
+		{wantModel2Run, model2},
+		{wantModel3Run, model3},
+		{BaselineRunName("gke-labs/legacy-repo", baseSHA, true), "google/default-fallback"},
+	} {
+		var run v1alpha1.Run
+		if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: testCase.name}, &run); err != nil {
+			t.Fatalf("expected run %s to exist: %v", testCase.name, err)
+		}
+		if run.Spec.Model != testCase.model {
+			t.Errorf("run %s model = %q, want %q", testCase.name, run.Spec.Model, testCase.model)
+		}
+	}
+
+	var comparisons v1alpha1.ComparisonList
+	if err := fakeClient.List(t.Context(), &comparisons, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comparisons.Items) != 2 {
+		t.Fatalf("expected 2 model-to-model comparisons, got %d", len(comparisons.Items))
+	}
+
+	for _, testCase := range []struct {
+		candidateModel string
+		candidateRun   string
+	}{
+		{model2, wantModel2Run},
+		{model3, wantModel3Run},
+	} {
+		comparisonName := ModelComparisonName("gke-labs/eval-runner", baseSHA, primaryModel, testCase.candidateModel, true)
+		var comparison v1alpha1.Comparison
+		if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: comparisonName}, &comparison); err != nil {
+			t.Fatalf("expected model comparison %s to exist: %v", comparisonName, err)
+		}
+		if comparison.Spec.Baseline.Run != wantPrimaryRun {
+			t.Errorf("comparison %s baseline = %q, want %q", comparisonName, comparison.Spec.Baseline.Run, wantPrimaryRun)
+		}
+		if comparison.Spec.Candidate.Run != testCase.candidateRun {
+			t.Errorf("comparison %s candidate = %q, want %q", comparisonName, comparison.Spec.Candidate.Run, testCase.candidateRun)
+		}
+		if comparison.Spec.PullRequest != nil {
+			t.Errorf("model comparison %s must not have PullRequest set", comparisonName)
+		}
+		if comparison.Spec.Sampling == nil || comparison.Spec.Sampling.BatchSize != 8 || comparison.Spec.Sampling.MaxSamplesPerEval != 32 {
+			t.Errorf("unexpected sampling spec on %s: %+v", comparisonName, comparison.Spec.Sampling)
+		}
+		if comparison.Spec.BudgetUSD == nil || *comparison.Spec.BudgetUSD != budget {
+			t.Errorf("unexpected budget on %s: %v", comparisonName, comparison.Spec.BudgetUSD)
+		}
+		if comparison.Labels[LabelBranch] != "main" || comparison.Labels[LabelHeadSHA] != baseSHA {
+			t.Errorf("unexpected labels on %s: %+v", comparisonName, comparison.Labels)
+		}
+	}
+
+	// 2. LivePRNumbers must ignore model-to-model Comparisons.
+	livePRs, err := eventConsumer.LivePRNumbers(t.Context(), repoRef)
+	if err != nil {
+		t.Fatalf("LivePRNumbers failed: %v", err)
+	}
+	if len(livePRs) != 0 {
+		t.Errorf("expected 0 live PR numbers from model comparisons, got %v", livePRs)
+	}
+
+	// 3. Mark primary baseline Run Completed and open a PR: PR should use primaryModel and reuse wantPrimaryRun.
+	var primaryRun v1alpha1.Run
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: wantPrimaryRun}, &primaryRun); err != nil {
+		t.Fatalf("failed to get primary run: %v", err)
+	}
+	primaryRun.Status.Phase = v1alpha1.RunPhaseCompleted
+	if err := fakeClient.Update(t.Context(), &primaryRun); err != nil {
+		t.Fatalf("failed to mark primary run completed: %v", err)
+	}
+
+	if err := eventConsumer.ConsumeEvent(t.Context(), ChangeOpenedEvent{
+		Repo: repoRef,
+		Change: forge.ChangeRequest{
+			ID:     "55",
+			Number: 55,
+			Title:  "feat: test PR primary model",
+			State:  "open",
+			Head:   forge.ChangeRequestHead{Ref: "feat", SHA: headSHA, RepoRef: repoRef},
+			Base:   forge.ChangeRequestBase{Ref: "main", SHA: baseSHA},
+		},
+		CandidateCloneURL: "https://github.com/gke-labs/eval-runner.git",
+		BaselineCloneURL:  "https://github.com/gke-labs/eval-runner.git",
+	}); err != nil {
+		t.Fatalf("ChangeOpenedEvent failed: %v", err)
+	}
+
+	prComparisonName := ComparisonName("gke-labs/eval-runner", 55, true)
+	var prComparison v1alpha1.Comparison
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: prComparisonName}, &prComparison); err != nil {
+		t.Fatalf("expected PR comparison %s to exist: %v", prComparisonName, err)
+	}
+	if prComparison.Spec.Baseline.Run != wantPrimaryRun {
+		t.Errorf("PR comparison baseline = %q, want reused primary run %q", prComparison.Spec.Baseline.Run, wantPrimaryRun)
+	}
+	var candidateRun v1alpha1.Run
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: prComparison.Spec.Candidate.Run}, &candidateRun); err != nil {
+		t.Fatalf("expected PR candidate run %s to exist: %v", prComparison.Spec.Candidate.Run, err)
+	}
+	if candidateRun.Spec.Model != primaryModel {
+		t.Errorf("PR candidate run model = %q, want primary model %q", candidateRun.Spec.Model, primaryModel)
+	}
+
+	// 4. Reordering primary model while PR #55 is open and pushing a new commit at the same baseSHA
+	// must NOT reuse the old primary model's baseline Run for the new primary model's candidate Run.
+	eventConsumer.UpdateConfig(Config{
+		Namespace:                "eval-runner",
+		DefaultModel:             "google/default-fallback",
+		DefaultBatchSize:         8,
+		DefaultMaxSamplesPerEval: 32,
+		DefaultBudgetUSD:         &budget,
+		IsMultiRepo:              true,
+		TrackedRepos: []RepoConfig{
+			{
+				Name:          "gke-labs/eval-runner",
+				Ref:           repoRef,
+				Branches:      []string{"main"},
+				Models:        []string{model2, primaryModel, model3},
+				CompareModels: &compareModels,
+			},
+			{
+				Name:     "gke-labs/legacy-repo",
+				Ref:      otherRef,
+				Branches: []string{"main"},
+			},
+		},
+	})
+
+	if err := eventConsumer.ConsumeEvent(t.Context(), ChangeUpdatedEvent{
+		Repo:       repoRef,
+		OldHeadSHA: headSHA,
+		Change: forge.ChangeRequest{
+			ID:     "55",
+			Number: 55,
+			Title:  "feat: test PR primary model",
+			State:  "open",
+			Head:   forge.ChangeRequestHead{Ref: "feat", SHA: head2SHA, RepoRef: repoRef},
+			Base:   forge.ChangeRequestBase{Ref: "main", SHA: baseSHA},
+		},
+		CandidateCloneURL: "https://github.com/gke-labs/eval-runner.git",
+		BaselineCloneURL:  "https://github.com/gke-labs/eval-runner.git",
+	}); err != nil {
+		t.Fatalf("ChangeUpdatedEvent after primary model reorder failed: %v", err)
+	}
+
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: prComparisonName}, &prComparison); err != nil {
+		t.Fatalf("failed to re-fetch PR comparison %s: %v", prComparisonName, err)
+	}
+	if prComparison.Spec.Baseline.Run != wantModel2Run {
+		t.Errorf("PR comparison baseline after primary model reorder = %q, want %q (not %q)",
+			prComparison.Spec.Baseline.Run, wantModel2Run, wantPrimaryRun)
+	}
+	var updatedBaselineRun v1alpha1.Run
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: prComparison.Spec.Baseline.Run}, &updatedBaselineRun); err != nil {
+		t.Fatalf("failed to get updated baseline run: %v", err)
+	}
+	var updatedCandidateRun v1alpha1.Run
+	if err := fakeClient.Get(t.Context(), client.ObjectKey{Namespace: "eval-runner", Name: prComparison.Spec.Candidate.Run}, &updatedCandidateRun); err != nil {
+		t.Fatalf("failed to get updated candidate run: %v", err)
+	}
+	if updatedBaselineRun.Spec.Model != model2 || updatedCandidateRun.Spec.Model != model2 {
+		t.Errorf("PR comparison models must match new primary %q, got baseline=%q candidate=%q",
+			model2, updatedBaselineRun.Spec.Model, updatedCandidateRun.Spec.Model)
+	}
+}

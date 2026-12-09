@@ -2079,3 +2079,176 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 		t.Errorf("expected ChangeOpened event after re-enabling pullRequests, got %v", recorded)
 	}
 }
+
+func TestParseRepoConfigList_ModelsAndCompareModels(t *testing.T) {
+	raw := `
+- name: gke-labs/eval-runner
+  branches: [main]
+  models:
+    - " google/gemini-3.8-flash "
+    - google/gemini-3.7-flash
+    - google/gemini-3.8-flash
+    - google/gemini-4-neon
+  compareModels: true
+- name: gke-labs/legacy-repo
+  branches: [main]
+`
+	repos, err := ParseRepoConfigList(raw)
+	if err != nil {
+		t.Fatalf("ParseRepoConfigList failed: %v", err)
+	}
+	if len(repos) != 2 {
+		t.Fatalf("expected 2 repos, got %d", len(repos))
+	}
+
+	wantModels := []string{"google/gemini-3.8-flash", "google/gemini-3.7-flash", "google/gemini-4-neon"}
+	if fmt.Sprintf("%v", repos[0].Models) != fmt.Sprintf("%v", wantModels) {
+		t.Errorf("repos[0].Models = %v, want %v", repos[0].Models, wantModels)
+	}
+	if !repos[0].CompareModelsEnabled() {
+		t.Errorf("expected repos[0].CompareModelsEnabled()=true")
+	}
+	if got := repos[0].PrimaryModel("fallback"); got != "google/gemini-3.8-flash" {
+		t.Errorf("repos[0].PrimaryModel = %q, want google/gemini-3.8-flash", got)
+	}
+
+	if len(repos[1].Models) != 0 {
+		t.Errorf("expected repos[1].Models empty, got %v", repos[1].Models)
+	}
+	if repos[1].CompareModelsEnabled() {
+		t.Errorf("expected repos[1].CompareModelsEnabled()=false when omitted")
+	}
+	if got := repos[1].ResolvedModels("google/default-model"); fmt.Sprintf("%v", got) != "[google/default-model]" {
+		t.Errorf("repos[1].ResolvedModels = %v, want [google/default-model]", got)
+	}
+
+	badRaw := `
+- name: gke-labs/eval-runner
+  models:
+    - google/gemini-3.8-flash
+    - "   "
+`
+	if _, err := ParseRepoConfigList(badRaw); err == nil {
+		t.Errorf("expected error for empty model entry, got nil")
+	}
+}
+
+func TestSyncer_ModelsConfigChange_ReemitsTrackedBranches(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "models-reemit.db")
+	boltStore, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer boltStore.Close()
+
+	ref := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	mainSHA := "1111111111111111111111111111111111111111"
+
+	currentRefs := []*plumbing.Reference{
+		plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA),
+	}
+	gitRemote := gitremote.New(gitremote.WithRefLister(func(ctx context.Context, url string) ([]*plumbing.Reference, error) {
+		return currentRefs, nil
+	}))
+
+	fakeForge := &countingFakeForge{
+		branches: []forge.Branch{{Name: "main", SHA: mainSHA}},
+		commits: map[string]*forge.Commit{
+			mainSHA: {SHA: mainSHA},
+		},
+	}
+	registry := forge.NewRegistry(fakeForge)
+	registry.Register("github.com", fakeForge)
+
+	var triggerConcurrentUpdate bool
+	var repoSyncer *Syncer
+	eventConsumer := &recordingConsumer{
+		onConsume: func(event consumer.Event) error {
+			if triggerConcurrentUpdate {
+				triggerConcurrentUpdate = false
+				compareModels := true
+				repoSyncer.UpdateConfig([]RepoConfig{{
+					Name:          "gke-labs/eval-runner",
+					Ref:           ref,
+					Branches:      []string{"main"},
+					Models:        []string{"google/gemini-3.8-flash", "google/gemini-3.7-flash", "google/gemini-4-neon"},
+					CompareModels: &compareModels,
+				}}, 60*time.Second, 1*time.Hour, 10)
+			}
+			return nil
+		},
+	}
+	repoSyncer = New(SyncerOptions{
+		Store:                 boltStore,
+		Registry:              registry,
+		GitRemoteForge:        gitRemote,
+		Consumer:              eventConsumer,
+		Repositories:          []RepoConfig{{Name: "gke-labs/eval-runner", Ref: ref, Branches: []string{"main"}, Models: []string{"google/gemini-3.8-flash"}}},
+		LsRemoteInterval:      60 * time.Second,
+		FullReconcileInterval: 1 * time.Hour,
+	})
+
+	ctx := t.Context()
+
+	// 1. Initial sync seeds branch and commit.
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	eventConsumer.getAndClearEvents()
+	_ = fakeForge.getAndClearCalls()
+
+	// 2. Unchanged fill-in tick emits nothing.
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("unchanged SyncRepo failed: %v", err)
+	}
+	if events := eventConsumer.getAndClearEvents(); len(events) != 0 {
+		t.Fatalf("expected 0 events on unchanged tick, got %d", len(events))
+	}
+
+	// 3. Updating models on the repo causes the next fill-in tick to re-emit BranchAdvancedEvent
+	// for the tracked branch without extra GitHub API calls (commit is cached in store).
+	compareModels := true
+	repoSyncer.UpdateConfig([]RepoConfig{{
+		Name:          "gke-labs/eval-runner",
+		Ref:           ref,
+		Branches:      []string{"main"},
+		Models:        []string{"google/gemini-3.8-flash", "google/gemini-3.7-flash"},
+		CompareModels: &compareModels,
+	}}, 60*time.Second, 1*time.Hour, 10)
+
+	// Simulate a concurrent UpdateConfig arriving while SyncRepo is in-flight.
+	triggerConcurrentUpdate = true
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("SyncRepo after model config update failed: %v", err)
+	}
+	events := eventConsumer.getAndClearEvents()
+	if len(events) != 1 || events[0].EventKind() != consumer.EventBranchAdvanced {
+		t.Fatalf("expected 1 BranchAdvancedEvent after model config update, got %v", events)
+	}
+	branchAdvancedEvent := events[0].(consumer.BranchAdvancedEvent)
+	if branchAdvancedEvent.Branch != "main" || branchAdvancedEvent.NewSHA != mainSHA {
+		t.Errorf("unexpected BranchAdvancedEvent: %+v", branchAdvancedEvent)
+	}
+	if calls := fakeForge.getAndClearCalls(); len(calls) != 0 {
+		t.Errorf("expected 0 GitHub API calls when commit is cached, got %v", calls)
+	}
+
+	// 4. Because a concurrent UpdateConfig incremented the generation during step 3,
+	// the next SyncRepo must still re-emit BranchAdvancedEvent instead of losing it.
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("SyncRepo after concurrent UpdateConfig failed: %v", err)
+	}
+	events = eventConsumer.getAndClearEvents()
+	if len(events) != 1 || events[0].EventKind() != consumer.EventBranchAdvanced {
+		t.Fatalf("expected 1 BranchAdvancedEvent for concurrent UpdateConfig, got %v", events)
+	}
+
+	// 5. Subsequent unchanged tick emits 0 events (reemit generation cleared).
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("second unchanged SyncRepo failed: %v", err)
+	}
+	if events := eventConsumer.getAndClearEvents(); len(events) != 0 {
+		t.Fatalf("expected 0 events after reemit cleared, got %d", len(events))
+	}
+}

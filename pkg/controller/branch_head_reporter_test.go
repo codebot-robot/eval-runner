@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -1811,4 +1812,155 @@ func TestBranchHeadReporting_TransientErrorsStillRetry(t *testing.T) {
 			t.Fatalf("expected non-zero githubCheckRun.id after recovery, got %+v", finalRun.Status.GitHubCheckRun)
 		}
 	})
+}
+
+func TestBranchHeadReporting_MultiModelPrimaryOnly(t *testing.T) {
+	scheme := setupScheme(t)
+	ghServer := github.NewFakeGitHubServer()
+	defer ghServer.Close()
+
+	now := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	commitSHA := "abcdef1234567890abcdef1234567890abcdef12"
+	primaryModel := "google/gemini-3.8-flash"
+	secondaryModel := "google/gemini-3.7-flash"
+
+	ratePrimary := 1.0
+	rateSecondary := 0.0
+
+	primaryRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consumer.BaselineRunName("gke-labs/eval-runner", commitSHA, false),
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "gke-labs_eval-runner",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    commitSHA,
+			},
+			Annotations: map[string]string{
+				consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: commitSHA,
+			},
+			Model: primaryModel,
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 8, SuccessRate: &ratePrimary},
+			},
+		},
+	}
+
+	secondaryRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      consumer.BaselineRunNameForModel("gke-labs/eval-runner", commitSHA, secondaryModel, false),
+			Namespace: "eval-runner",
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "gke-labs_eval-runner",
+				consumer.LabelBranch:     "main",
+				consumer.LabelHeadSHA:    commitSHA,
+			},
+			Annotations: map[string]string{
+				consumer.AnnotationCommitTime: now.Format(time.RFC3339),
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner.git",
+				Commit: commitSHA,
+			},
+			Model: secondaryModel,
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 0, SuccessRate: &rateSecondary},
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(primaryRun, secondaryRun).
+		WithStatusSubresource(primaryRun, secondaryRun).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		SandboxClient:       &sandboxclient.FakeClient{},
+		SandboxNamespace:    "eval-runner-sandbox",
+		ControllerNamespace: "eval-runner",
+		GitHubClient:        ghServer.Client("test-token"),
+		Config: ClusterConfig{
+			GitHub: GitHubConfig{UIBaseURL: "https://dotevals.com"},
+			Repositories: []consumer.RepoConfig{
+				{
+					Name:     "gke-labs/eval-runner",
+					Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+					Branches: []string{"main"},
+					Models:   []string{primaryModel, secondaryModel},
+				},
+			},
+		},
+		Now: func() time.Time { return now },
+	}
+
+	// Reconciling the secondary model run must NOT create a check run.
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: secondaryRun.Name},
+	}); err != nil {
+		t.Fatalf("reconcile secondary run failed: %v", err)
+	}
+	if len(ghServer.CheckRuns()) != 0 {
+		t.Fatalf("expected 0 check runs for secondary model, got %d", len(ghServer.CheckRuns()))
+	}
+
+	// Reconciling the primary model run posts a check run with ONLY the primary model's score (100%, n=8).
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: primaryRun.Name},
+	}); err != nil {
+		t.Fatalf("reconcile primary run failed: %v", err)
+	}
+	checkRuns := ghServer.CheckRuns()
+	if len(checkRuns) != 1 {
+		t.Fatalf("expected 1 check run for primary model, got %d", len(checkRuns))
+	}
+	if !strings.Contains(checkRuns[0].Title, "100%") || !strings.Contains(checkRuns[0].Title, "n=8") {
+		t.Errorf("check run title = %q, expected primary-only 100%% and n=8 (not pooled with secondary model)", checkRuns[0].Title)
+	}
+
+	// Downgrading repository config from [primaryModel, secondaryModel] to [primaryModel]
+	// must still prevent leftover secondaryModel runs from overwriting primaryModel's check run.
+	reconciler.Config.Repositories = []consumer.RepoConfig{
+		{
+			Name:     "gke-labs/eval-runner",
+			Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+			Branches: []string{"main"},
+			Models:   []string{primaryModel},
+		},
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: secondaryRun.Name},
+	}); err != nil {
+		t.Fatalf("reconcile leftover secondary run after downgrade failed: %v", err)
+	}
+	checkRuns = ghServer.CheckRuns()
+	if len(checkRuns) != 1 || !strings.Contains(checkRuns[0].Title, "100%") {
+		t.Errorf("leftover secondary run after single-model downgrade must not overwrite check run, got %+v", checkRuns)
+	}
+
+	// A RepoConfig on a different host with the same owner/name must not match github.com.
+	otherHostRepo := consumer.RepoConfig{
+		Name:   "gitlab.com/gke-labs/eval-runner",
+		Ref:    forge.RepoRef{Host: "gitlab.com", Owner: "gke-labs", Name: "eval-runner"},
+		Models: []string{primaryModel},
+	}
+	if otherHostRepo.MatchesRef(forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}) {
+		t.Errorf("expected MatchesRef to reject mismatched host")
+	}
 }

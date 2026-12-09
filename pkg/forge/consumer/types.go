@@ -15,6 +15,7 @@
 package consumer
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -136,17 +137,87 @@ func (e ChangeClosedEvent) Repository() forge.RepoRef { return e.Repo }
 
 // RepoConfig specifies a repository to track and its baseline branches.
 type RepoConfig struct {
-	Name         string        `json:"name"`
-	Ref          forge.RepoRef `json:"ref,omitempty"`
-	CloneURL     string        `json:"cloneURL,omitempty"`
-	Branches     []string      `json:"branches,omitempty"`
-	PullRequests *bool         `json:"pullRequests,omitempty"`
+	Name          string        `json:"name"`
+	Ref           forge.RepoRef `json:"ref,omitempty"`
+	CloneURL      string        `json:"cloneURL,omitempty"`
+	Branches      []string      `json:"branches,omitempty"`
+	PullRequests  *bool         `json:"pullRequests,omitempty"`
+	Models        []string      `json:"models,omitempty"`
+	CompareModels *bool         `json:"compareModels,omitempty"`
 }
 
 // PullRequestsEnabled reports whether automatic pull request evaluation is enabled for this repository.
 // It defaults to true when PullRequests is unset.
 func (repo RepoConfig) PullRequestsEnabled() bool {
 	return repo.PullRequests == nil || *repo.PullRequests
+}
+
+// CompareModelsEnabled reports whether automatic same-commit model-to-model Comparisons
+// are enabled for this repository. It defaults to false when CompareModels is unset.
+func (repo RepoConfig) CompareModelsEnabled() bool {
+	return repo.CompareModels != nil && *repo.CompareModels
+}
+
+// MatchesRef reports whether this repository configuration refers to ref.
+func (repo RepoConfig) MatchesRef(ref forge.RepoRef) bool {
+	if !repo.Ref.IsZero() {
+		return repo.Ref.Equal(ref)
+	}
+	if repo.Name == "" {
+		return false
+	}
+	identifier := repoIdentifier(ref)
+	return strings.EqualFold(repo.Name, identifier) || strings.EqualFold(repo.Name, ref.String())
+}
+
+// NormalizeModels trims whitespace from each model entry, rejects empty entries,
+// and deduplicates while preserving first-seen order.
+func NormalizeModels(models []string) ([]string, error) {
+	for _, model := range models {
+		if strings.TrimSpace(model) == "" {
+			return nil, fmt.Errorf("model entries cannot be empty")
+		}
+	}
+	return dedupeNonEmptyModels(models), nil
+}
+
+func dedupeNonEmptyModels(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(models))
+	normalized := make([]string, 0, len(models))
+	for _, model := range models {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		normalized = append(normalized, trimmed)
+	}
+	return normalized
+}
+
+// ResolvedModels returns the deduplicated list of tracked models for this repository.
+// When Models is omitted or empty, it falls back to defaultModel.
+// The first model in the returned slice is the primary baseline model.
+func (repo RepoConfig) ResolvedModels(defaultModel string) []string {
+	if normalized := dedupeNonEmptyModels(repo.Models); len(normalized) > 0 {
+		return normalized
+	}
+	if trimmed := strings.TrimSpace(defaultModel); trimmed != "" {
+		return []string{trimmed}
+	}
+	return nil
+}
+
+// PrimaryModel returns the primary baseline model for this repository, defaulting to defaultModel.
+func (repo RepoConfig) PrimaryModel(defaultModel string) string {
+	models := repo.ResolvedModels(defaultModel)
+	if len(models) == 0 {
+		return ""
+	}
+	return models[0]
 }
 
 // RepoGetter retrieves stored repository metadata by reference.
