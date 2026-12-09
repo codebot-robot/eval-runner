@@ -174,6 +174,12 @@ type ComparisonSpec struct {
 	// +optional
 	Evals []string `json:"evals,omitempty"`
 
+	// EvalSubset optionally selects a budgeted, high-signal stratified subset of discovered
+	// evals to compare while modeling an unbiased full-suite score and delta.
+	// Ignored when Evals is explicitly set.
+	// +optional
+	EvalSubset *EvalSubsetSpec `json:"evalSubset,omitempty"`
+
 	// PullRequest references an optional GitHub pull request to report results to.
 	// +optional
 	PullRequest *PullRequestSpec `json:"pullRequest,omitempty"`
@@ -578,6 +584,11 @@ type ComparisonStatus struct {
 	// Summary provides aggregate statistics across evals in the Comparison.
 	// +optional
 	Summary *ComparisonSummary `json:"summary,omitempty"`
+
+	// SuiteEstimate records the unbiased estimated full-suite score, delta, and confidence intervals
+	// when this Comparison evaluates a subset of the full suite.
+	// +optional
+	SuiteEstimate *SuiteEstimateStatus `json:"suiteEstimate,omitempty"`
 
 	// Affinity records changed-file affinity metadata for pull requests.
 	// +optional

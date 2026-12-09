@@ -553,6 +553,32 @@ type RepoSpec struct {
 	Commit string `json:"commit"`
 }
 
+// EvalSubsetSpec configures budgeted stratified subset selection across eval strata
+// (such as historically failing, uncertain, unseen, and passing evals).
+type EvalSubsetSpec struct {
+	// MaxEvals caps the number of evals selected from the full suite.
+	// +kubebuilder:validation:Minimum=1
+	// +optional
+	MaxEvals *int `json:"maxEvals,omitempty"`
+
+	// TimeBudget optionally bounds the estimated execution duration of the selected subset
+	// (e.g. "15m", "30m").
+	// +optional
+	TimeBudget *metav1.Duration `json:"timeBudget,omitempty"`
+
+	// MinPassingFraction is the minimum fraction of the subset budget reserved for the
+	// consistently-passing stratum to maintain full-suite regression coverage (default: 0.20).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	MinPassingFraction *float64 `json:"minPassingFraction,omitempty"`
+
+	// Seed optionally pins the deterministic random seed for within-stratum sampling.
+	// When unset, the controller derives a deterministic seed from the resource name and commit.
+	// +optional
+	Seed *int64 `json:"seed,omitempty"`
+}
+
 // RunSpec defines the desired state of Run.
 // +kubebuilder:validation:XValidation:rule="!(has(self.limit) && has(self.sampleRange))",message="limit and sampleRange are mutually exclusive"
 type RunSpec struct {
@@ -569,6 +595,12 @@ type RunSpec struct {
 	// If empty, all evals with empty resources are eligible.
 	// +optional
 	Evals []string `json:"evals,omitempty"`
+
+	// EvalSubset optionally selects a budgeted, high-signal stratified subset of discovered
+	// evals while maintaining statistical coverage across the full suite.
+	// Ignored when Evals is explicitly set.
+	// +optional
+	EvalSubset *EvalSubsetSpec `json:"evalSubset,omitempty"`
 
 	// Limit is an optional per-eval cap on samples (passed to Inspect as --limit).
 	// Mutually exclusive with SampleRange.
@@ -874,6 +906,105 @@ type ScoreRange struct {
 	Max float64 `json:"max"`
 }
 
+// SuiteStratumStatus records per-stratum weights, coverage, and observed means for a
+// modeled full-suite score estimate.
+type SuiteStratumStatus struct {
+	// Name identifies the stratum (for example, "failing", "uncertain", "unseen", or "passing").
+	// +kubebuilder:validation:Required
+	Name string `json:"name"`
+
+	// TotalEvals is the total number of evals belonging to this stratum across the full suite.
+	// +kubebuilder:validation:Minimum=1
+	TotalEvals int `json:"totalEvals"`
+
+	// EvaluatedEvals is the number of evals evaluated from this stratum.
+	// +kubebuilder:validation:Minimum=0
+	EvaluatedEvals int `json:"evaluatedEvals"`
+
+	// Weight is the stratum's share of the full suite (TotalEvals / suite TotalEvals).
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	Weight float64 `json:"weight"`
+
+	// CandidateScore is the mean observed candidate score in this stratum.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	CandidateScore *float64 `json:"candidateScore,omitempty"`
+
+	// BaselineScore is the mean baseline score in this stratum when available.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	BaselineScore *float64 `json:"baselineScore,omitempty"`
+
+	// Delta is the mean paired delta (candidate - baseline) in this stratum when available.
+	// +kubebuilder:validation:Minimum=-1
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	Delta *float64 `json:"delta,omitempty"`
+}
+
+// SuiteEstimateStatus records an unbiased full-suite score (and optional baseline score and delta)
+// with confidence intervals modeled from a prioritized or stratified subset of evals.
+type SuiteEstimateStatus struct {
+	// Score is the unbiased estimated full-suite score in [0, 1].
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	Score float64 `json:"score"`
+
+	// ScoreCI is the two-sided confidence interval for Score.
+	ScoreCI ConfidenceInterval `json:"scoreCI"`
+
+	// BaselineScore is the estimated full-suite baseline score in [0, 1] when available.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	BaselineScore *float64 `json:"baselineScore,omitempty"`
+
+	// BaselineScoreCI is the two-sided confidence interval for BaselineScore when available.
+	// +optional
+	BaselineScoreCI *ConfidenceInterval `json:"baselineScoreCI,omitempty"`
+
+	// Delta is the unbiased estimated full-suite delta (candidate - baseline) in [-1, 1] when available.
+	// +kubebuilder:validation:Minimum=-1
+	// +kubebuilder:validation:Maximum=1
+	// +optional
+	Delta *float64 `json:"delta,omitempty"`
+
+	// DeltaCI is the two-sided confidence interval for Delta when available.
+	// +optional
+	DeltaCI *DeltaConfidenceInterval `json:"deltaCI,omitempty"`
+
+	// DeltaMethod is the statistical method used to compute DeltaCI (e.g. "stratified-paired").
+	// +optional
+	DeltaMethod string `json:"deltaMethod,omitempty"`
+
+	// EvaluatedEvals is the number of evals evaluated across all strata.
+	// +kubebuilder:validation:Minimum=0
+	EvaluatedEvals int `json:"evaluatedEvals"`
+
+	// TotalEvals is the total number of evals in the full suite.
+	// +kubebuilder:validation:Minimum=1
+	TotalEvals int `json:"totalEvals"`
+
+	// IsSubset is true when EvaluatedEvals < TotalEvals (i.e. the score is modeled from a subset).
+	// +optional
+	IsSubset bool `json:"isSubset,omitempty"`
+
+	// HasFullStrataCoverage is true when every non-empty stratum has at least one evaluated eval.
+	// +optional
+	HasFullStrataCoverage bool `json:"hasFullStrataCoverage,omitempty"`
+
+	// UsedBaselineHistory is true when historical baseline scores were used in the difference estimator.
+	// +optional
+	UsedBaselineHistory bool `json:"usedBaselineHistory,omitempty"`
+
+	// Strata records per-stratum weights, coverage, and observed means.
+	// +optional
+	Strata []SuiteStratumStatus `json:"strata,omitempty"`
+}
+
 // RunSummary provides aggregate statistics across evals in a Run.
 type RunSummary struct {
 	// Evals is a compact string representing completed vs total evals (e.g. "2/2").
@@ -903,6 +1034,11 @@ type RunSummary struct {
 	// Rates is a compact string of per-eval rates and confidence intervals for wide printer column display.
 	// +optional
 	Rates string `json:"rates,omitempty"`
+
+	// SuiteEstimate records the unbiased estimated full-suite score and confidence interval
+	// when this Run evaluates a subset of the discovered suite.
+	// +optional
+	SuiteEstimate *SuiteEstimateStatus `json:"suiteEstimate,omitempty"`
 }
 
 // RunStatus defines the observed state of Run.
