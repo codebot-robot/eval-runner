@@ -20,19 +20,19 @@ import (
 	"testing"
 )
 
-func float64Ptr(v float64) *float64 {
-	return &v
+func float64Pointer(value float64) *float64 {
+	return &value
 }
 
 func TestEstimateStratifiedSuite_Empty(t *testing.T) {
-	est := EstimateStratifiedSuite(nil, 0.95)
-	if est.TotalEvals != 0 || est.EvaluatedEvals != 0 {
-		t.Fatalf("expected 0 evals, got %d/%d", est.EvaluatedEvals, est.TotalEvals)
+	estimate := EstimateStratifiedSuite(nil, 0.95)
+	if estimate.TotalEvals != 0 || estimate.EvaluatedEvals != 0 {
+		t.Fatalf("expected 0 evals, got %d/%d", estimate.EvaluatedEvals, estimate.TotalEvals)
 	}
-	if est.Score.CI.Lower != 0.0 || est.Score.CI.Upper != 1.0 {
-		t.Errorf("expected [0, 1] CI for empty input, got %+v", est.Score.CI)
+	if estimate.Score.CI.Lower != 0.0 || estimate.Score.CI.Upper != 1.0 {
+		t.Errorf("expected [0, 1] CI for empty input, got %+v", estimate.Score.CI)
 	}
-	if est.Delta != nil || est.BaselineScore != nil {
+	if estimate.Delta != nil || estimate.BaselineScore != nil {
 		t.Errorf("expected nil delta and baseline for empty input")
 	}
 }
@@ -41,131 +41,284 @@ func TestEstimateStratifiedSuite_CorrectsSelectionBias(t *testing.T) {
 	// 433 total evals: 60 high-signal (40% pass) and 373 passing (100% pass).
 	// True full-suite pass rate = (60*0.40 + 373*1.00) / 433 = 397 / 433 = 0.91686.
 	// Evaluating 38 high-signal + 10 passing = 48 evals:
-	// Naive average would be (15.2 + 10) / 48 = 52.5% (severely biased downward!).
-	highSignalObs := make([]StratifiedEvalObservation, 38)
-	for i := range highSignalObs {
+	// Naive average would be (15.2 + 10) / 48 = 52.5% (severely biased downward).
+	highSignalObservations := make([]StratifiedEvalObservation, 38)
+	for i := range highSignalObservations {
 		score := 0.0
 		if i < 15 {
 			score = 1.0
 		}
-		highSignalObs[i] = StratifiedEvalObservation{
+		highSignalObservations[i] = StratifiedEvalObservation{
 			CandidateScore:   score,
 			CandidateSamples: 8,
-			BaselineScore:    float64Ptr(0.40),
+			BaselineScore:    float64Pointer(0.40),
 		}
 	}
-	passingObs := make([]StratifiedEvalObservation, 10)
-	for i := range passingObs {
-		passingObs[i] = StratifiedEvalObservation{
+	passingObservations := make([]StratifiedEvalObservation, 10)
+	for i := range passingObservations {
+		passingObservations[i] = StratifiedEvalObservation{
 			CandidateScore:   1.0,
 			CandidateSamples: 8,
-			BaselineScore:    float64Ptr(1.0),
+			BaselineScore:    float64Pointer(1.0),
 		}
 	}
 
-	est := EstimateStratifiedSuite([]StratumInput{
+	estimate := EstimateStratifiedSuite([]StratumInput{
 		{
 			Name:         "high-signal",
 			TotalEvals:   60,
-			BaselineMean: float64Ptr(0.40),
-			Observations: highSignalObs,
+			BaselineMean: float64Pointer(0.40),
+			Observations: highSignalObservations,
 		},
 		{
 			Name:         "passing",
 			TotalEvals:   373,
-			BaselineMean: float64Ptr(1.0),
-			Observations: passingObs,
+			BaselineMean: float64Pointer(1.0),
+			Observations: passingObservations,
 		},
 	}, 0.95)
 
 	wantPoint := (60.0*(15.0/38.0) + 373.0*1.0) / 433.0
-	if math.Abs(est.Score.Point-wantPoint) > 1e-6 {
-		t.Fatalf("Score.Point = %.5f, want %.5f", est.Score.Point, wantPoint)
+	if math.Abs(estimate.Score.Point-wantPoint) > 1e-6 {
+		t.Fatalf("Score.Point = %.5f, want %.5f", estimate.Score.Point, wantPoint)
 	}
-	if !est.IsSubset || est.EvaluatedEvals != 48 || est.TotalEvals != 433 {
-		t.Errorf("coverage metadata mismatch: %+v", est)
+	if !estimate.IsSubset || estimate.EvaluatedEvals != 48 || estimate.TotalEvals != 433 {
+		t.Errorf("coverage metadata mismatch: %+v", estimate)
 	}
-	if !est.HasFullStrataCoverage {
+	if !estimate.HasFullStrataCoverage {
 		t.Errorf("expected HasFullStrataCoverage=true")
 	}
-	if !est.UsedBaselineHistory || est.Score.Method != "stratified-difference" {
-		t.Errorf("expected stratified-difference with baseline history, got method=%q used=%v", est.Score.Method, est.UsedBaselineHistory)
+	if !estimate.UsedBaselineHistory || estimate.Score.Method != "stratified-difference" {
+		t.Errorf("expected stratified-difference with baseline history, got method=%q used=%v", estimate.Score.Method, estimate.UsedBaselineHistory)
 	}
-	// Passing stratum has 10/10 passes out of 373: CI must NOT collapse to a tiny symmetric interval around 91.6%.
-	// It should honestly reflect regression risk in the remaining 363 passing evals on the lower side,
-	// while remaining tight on the upper side because passing cannot exceed 100%.
-	lowerWidth := est.Score.Point - est.Score.CI.Lower
-	upperWidth := est.Score.CI.Upper - est.Score.Point
+	if !estimate.Strata[0].UsedDifferenceEstimator {
+		t.Errorf("expected stratum 0 UsedDifferenceEstimator=true")
+	}
+	// Passing stratum has 10/10 passes out of 373: CI must honestly reflect regression risk
+	// on the lower side while remaining tight on the upper side because passing cannot exceed 100%.
+	lowerWidth := estimate.Score.Point - estimate.Score.CI.Lower
+	upperWidth := estimate.Score.CI.Upper - estimate.Score.Point
 	if lowerWidth < 0.15 {
-		t.Errorf("expected honest lower half-width >= 0.15 for 10/373 passing sample, got %.4f (CI=%+v)", lowerWidth, est.Score.CI)
+		t.Errorf("expected honest lower half-width >= 0.15 for 10/373 passing sample, got %.4f (CI=%+v)", lowerWidth, estimate.Score.CI)
 	}
 	if upperWidth > 0.05 {
-		t.Errorf("expected tight upper half-width <= 0.05 when passing is at 100%%, got %.4f (CI=%+v)", upperWidth, est.Score.CI)
+		t.Errorf("expected tight upper half-width <= 0.05 when passing is at 100%%, got %.4f (CI=%+v)", upperWidth, estimate.Score.CI)
 	}
-	if est.Delta == nil {
+	if estimate.Delta == nil {
 		t.Fatalf("expected non-nil Delta estimate")
 	}
-	if est.Delta.Method != "stratified-paired" {
-		t.Errorf("Delta.Method = %q, want stratified-paired", est.Delta.Method)
+	if estimate.Delta.Method != "stratified-paired" {
+		t.Errorf("Delta.Method = %q, want stratified-paired", estimate.Delta.Method)
 	}
-	if est.Delta.CI.Lower >= 0 || est.Delta.CI.Upper <= 0 {
-		t.Errorf("expected delta CI to include 0 when candidate matches baseline, got %+v", est.Delta.CI)
+	if estimate.Delta.CI.Lower >= 0 || estimate.Delta.CI.Upper <= 0 {
+		t.Errorf("expected delta CI to include 0 when candidate matches baseline, got %+v", estimate.Delta.CI)
 	}
 }
 
 func TestEstimateStratifiedSuite_UncoveredStratumConservativeBounds(t *testing.T) {
 	// Only high-signal stratum evaluated; passing stratum (weight 80%) has 0 observations.
-	highObs := make([]StratifiedEvalObservation, 20)
-	for i := range highObs {
-		highObs[i] = StratifiedEvalObservation{
+	highSignalObservations := make([]StratifiedEvalObservation, 20)
+	for i := range highSignalObservations {
+		highSignalObservations[i] = StratifiedEvalObservation{
 			CandidateScore: 0.5,
-			BaselineScore:  float64Ptr(0.5),
+			BaselineScore:  float64Pointer(0.5),
 		}
 	}
 
-	est := EstimateStratifiedSuite([]StratumInput{
-		{Name: "failing", TotalEvals: 20, BaselineMean: float64Ptr(0.5), Observations: highObs},
-		{Name: "passing", TotalEvals: 80, BaselineMean: float64Ptr(1.0), Observations: nil},
+	estimate := EstimateStratifiedSuite([]StratumInput{
+		{Name: "failing", TotalEvals: 20, BaselineMean: float64Pointer(0.5), Observations: highSignalObservations},
+		{Name: "passing", TotalEvals: 80, BaselineMean: float64Pointer(1.0), Observations: nil},
 	}, 0.95)
 
-	if est.HasFullStrataCoverage {
+	if estimate.HasFullStrataCoverage {
 		t.Fatalf("expected HasFullStrataCoverage=false when passing stratum has 0 observations")
 	}
-	// Passing stratum (weight 0.80, baseline 1.0) is unsampled, so candidate could drop to 0 there -> CI lower must drop by at least 0.80.
-	if est.Score.Point-est.Score.CI.Lower < 0.80-1e-9 {
-		t.Errorf("expected conservative Manski lower margin >= 0.80 for unsampled passing stratum, got point=%.3f lower=%.3f", est.Score.Point, est.Score.CI.Lower)
+	if estimate.Score.Point-estimate.Score.CI.Lower < 0.80-1e-9 {
+		t.Errorf("expected conservative Manski lower margin >= 0.80 for unsampled passing stratum, got point=%.3f lower=%.3f", estimate.Score.Point, estimate.Score.CI.Lower)
 	}
-	if est.Delta == nil {
+	if estimate.Delta == nil {
 		t.Fatalf("expected non-nil Delta")
 	}
-	if est.Delta.CI.Lower > -0.80+1e-9 {
-		t.Errorf("expected conservative delta lower bound <= -0.80 for unsampled passing stratum, got %+v", est.Delta.CI)
+	if estimate.Delta.CI.Lower > -0.80+1e-9 {
+		t.Errorf("expected conservative delta lower bound <= -0.80 for unsampled passing stratum, got %+v", estimate.Delta.CI)
 	}
 }
 
+func TestEstimateStratifiedSuite_EdgeCases(t *testing.T) {
+	t.Run("single_observation_per_stratum", func(t *testing.T) {
+		estimate := EstimateStratifiedSuite([]StratumInput{
+			{
+				Name:       "failing",
+				TotalEvals: 20,
+				Observations: []StratifiedEvalObservation{
+					{CandidateScore: 0.0, CandidateSamples: 5, BaselineScore: float64Pointer(0.2)},
+				},
+			},
+			{
+				Name:       "passing",
+				TotalEvals: 80,
+				Observations: []StratifiedEvalObservation{
+					{CandidateScore: 1.0, CandidateSamples: 5, BaselineScore: float64Pointer(1.0)},
+				},
+			},
+		}, 0.95)
+
+		if !estimate.HasFullStrataCoverage || estimate.EvaluatedEvals != 2 || estimate.TotalEvals != 100 {
+			t.Fatalf("unexpected coverage metadata: %+v", estimate)
+		}
+		if math.Abs(estimate.Score.Point-0.80) > 1e-6 {
+			t.Errorf("Score.Point = %.4f, want 0.8000", estimate.Score.Point)
+		}
+		if estimate.Score.CI.Lower >= 0.50 || estimate.Score.CI.Upper <= 0.80 {
+			t.Errorf("expected wide honest CI for n_h=1, got %+v", estimate.Score.CI)
+		}
+		if estimate.Delta == nil || estimate.Delta.CI.Lower >= 0 || estimate.Delta.CI.Upper <= 0 {
+			t.Errorf("expected wide honest delta CI for n_h=1, got %+v", estimate.Delta)
+		}
+	})
+
+	t.Run("all_zero_and_all_one_suites", func(t *testing.T) {
+		zeroObservations := make([]StratifiedEvalObservation, 10)
+		oneObservations := make([]StratifiedEvalObservation, 10)
+		for i := range 10 {
+			zeroObservations[i] = StratifiedEvalObservation{CandidateScore: 0.0, CandidateSamples: 4}
+			oneObservations[i] = StratifiedEvalObservation{CandidateScore: 1.0, CandidateSamples: 4}
+		}
+
+		allZero := EstimateStratifiedSuite([]StratumInput{
+			{Name: "all", TotalEvals: 100, Observations: zeroObservations},
+		}, 0.95)
+		if allZero.Score.Point != 0.0 || allZero.Score.CI.Lower != 0.0 || allZero.Score.CI.Upper <= 0.15 {
+			t.Errorf("unexpected all-zero suite estimate: %+v", allZero.Score)
+		}
+
+		allOne := EstimateStratifiedSuite([]StratumInput{
+			{Name: "all", TotalEvals: 100, Observations: oneObservations},
+		}, 0.95)
+		if allOne.Score.Point != 1.0 || allOne.Score.CI.Upper != 1.0 || allOne.Score.CI.Lower >= 0.85 {
+			t.Errorf("unexpected all-one suite estimate: %+v", allOne.Score)
+		}
+	})
+
+	t.Run("non_finite_values_are_safely_guarded", func(t *testing.T) {
+		estimate := EstimateStratifiedSuite([]StratumInput{
+			{
+				Name:         "non-finite",
+				TotalEvals:   10,
+				BaselineMean: float64Pointer(math.Inf(1)),
+				Observations: []StratifiedEvalObservation{
+					{
+						CandidateScore:   math.NaN(),
+						CandidateSamples: 1,
+						BaselineScore:    float64Pointer(math.Inf(-1)),
+					},
+					{
+						CandidateScore:   math.Inf(1),
+						CandidateSamples: 1,
+						BaselineScore:    float64Pointer(math.NaN()),
+					},
+				},
+			},
+		}, math.NaN())
+
+		if !isFinite(estimate.Score.Point) || !isFinite(estimate.Score.CI.Lower) || !isFinite(estimate.Score.CI.Upper) {
+			t.Fatalf("non-finite score estimate produced: %+v", estimate.Score)
+		}
+		if estimate.Score.CI.Lower < 0.0 || estimate.Score.CI.Upper > 1.0 {
+			t.Errorf("score CI out of [0, 1]: %+v", estimate.Score.CI)
+		}
+		if estimate.UsedBaselineHistory {
+			t.Errorf("expected +Inf BaselineMean to be ignored")
+		}
+		if estimate.Delta != nil {
+			t.Errorf("expected non-finite BaselineScore observations to suppress delta")
+		}
+
+		infSampleEstimate := proportionRateFloat(0.5, math.Inf(1), 0.95)
+		if infSampleEstimate.CI.Lower != 0.0 || infSampleEstimate.CI.Upper != 1.0 {
+			t.Errorf("expected [0, 1] fallback for +Inf sample count, got %+v", infSampleEstimate.CI)
+		}
+	})
+
+	t.Run("difference_estimator_overshoot_preserves_full_margin", func(t *testing.T) {
+		// Stratum has BaselineMean = 0.80, but the sampled observations happen to have low
+		// BaselineScore = 0.20 and CandidateScore = 0.90 (meanDifference = +0.70), so raw
+		// difference estimate is 0.80 + 0.70 = 1.50 (overshoots 1.0 by 0.50).
+		// Anchoring CI around the clamped point (1.0) ensures Lower is strictly < 1.0 rather
+		// than being artificially inflated by the 0.50 overshoot.
+		observations := make([]StratifiedEvalObservation, 10)
+		for i := range observations {
+			observations[i] = StratifiedEvalObservation{
+				CandidateScore:   0.90,
+				CandidateSamples: 4,
+				BaselineScore:    float64Pointer(0.20),
+			}
+		}
+
+		upperOvershoot := EstimateStratifiedSuite([]StratumInput{
+			{
+				Name:         "overshoot-high",
+				TotalEvals:   100,
+				BaselineMean: float64Pointer(0.80),
+				Observations: observations,
+			},
+		}, 0.95)
+		if upperOvershoot.Score.Point != 1.0 {
+			t.Fatalf("expected clamped point 1.0, got %.4f", upperOvershoot.Score.Point)
+		}
+		if upperOvershoot.Score.CI.Lower >= 0.90 {
+			t.Errorf("expected Lower anchored around clamped 1.0 (< 0.90), got %+v", upperOvershoot.Score.CI)
+		}
+
+		// Lower overshoot: BaselineMean = 0.20, sampled BaselineScore = 0.90, CandidateScore = 0.10
+		// -> raw point = 0.20 - 0.80 = -0.60, clamped to 0.0; Upper must be anchored around 0.0.
+		lowObservations := make([]StratifiedEvalObservation, 10)
+		for i := range lowObservations {
+			lowObservations[i] = StratifiedEvalObservation{
+				CandidateScore:   0.10,
+				CandidateSamples: 4,
+				BaselineScore:    float64Pointer(0.90),
+			}
+		}
+		lowerOvershoot := EstimateStratifiedSuite([]StratumInput{
+			{
+				Name:         "overshoot-low",
+				TotalEvals:   100,
+				BaselineMean: float64Pointer(0.20),
+				Observations: lowObservations,
+			},
+		}, 0.95)
+		if lowerOvershoot.Score.Point != 0.0 {
+			t.Fatalf("expected clamped point 0.0, got %.4f", lowerOvershoot.Score.Point)
+		}
+		if lowerOvershoot.Score.CI.Upper <= 0.10 {
+			t.Errorf("expected Upper anchored around clamped 0.0 (> 0.10), got %+v", lowerOvershoot.Score.CI)
+		}
+	})
+}
+
 func TestEstimateStratifiedSuite_CINarrowsAsCoverageIncreases(t *testing.T) {
-	// Deterministic population of 400 evals: 80 failing/uncertain (40% pass) + 320 passing (100% pass).
-	buildObs := func(n int, passRate float64, baseRate float64) []StratifiedEvalObservation {
-		obs := make([]StratifiedEvalObservation, n)
-		passes := int(math.Round(float64(n) * passRate))
-		for i := range n {
+	buildObservations := func(count int, passRate float64, baselineRate float64) []StratifiedEvalObservation {
+		observations := make([]StratifiedEvalObservation, count)
+		passes := int(math.Round(float64(count) * passRate))
+		for i := range count {
 			score := 0.0
 			if i < passes {
 				score = 1.0
 			}
-			obs[i] = StratifiedEvalObservation{
+			observations[i] = StratifiedEvalObservation{
 				CandidateScore:   score,
 				CandidateSamples: 8,
-				BaselineScore:    float64Ptr(baseRate),
+				BaselineScore:    float64Pointer(baselineRate),
 				BaselineSamples:  8,
 			}
 		}
-		return obs
+		return observations
 	}
 
 	steps := []struct {
-		nHigh int
-		nPass int
+		highCount    int
+		passingCount int
 	}{
 		{10, 5},
 		{25, 20},
@@ -174,344 +327,318 @@ func TestEstimateStratifiedSuite_CINarrowsAsCoverageIncreases(t *testing.T) {
 		{80, 320},
 	}
 
-	prevScoreWidth := math.Inf(1)
-	prevDeltaWidth := math.Inf(1)
+	previousScoreWidth := math.Inf(1)
+	previousDeltaWidth := math.Inf(1)
 	for _, step := range steps {
-		est := EstimateStratifiedSuite([]StratumInput{
-			{Name: "high-signal", TotalEvals: 80, BaselineMean: float64Ptr(0.40), Observations: buildObs(step.nHigh, 0.40, 0.40)},
-			{Name: "passing", TotalEvals: 320, BaselineMean: float64Ptr(1.0), Observations: buildObs(step.nPass, 1.0, 1.0)},
+		estimate := EstimateStratifiedSuite([]StratumInput{
+			{Name: "high-signal", TotalEvals: 80, BaselineMean: float64Pointer(0.40), Observations: buildObservations(step.highCount, 0.40, 0.40)},
+			{Name: "passing", TotalEvals: 320, BaselineMean: float64Pointer(1.0), Observations: buildObservations(step.passingCount, 1.0, 1.0)},
 		}, 0.95)
 
-		scoreWidth := est.Score.CI.Upper - est.Score.CI.Lower
-		deltaWidth := est.Delta.CI.Upper - est.Delta.CI.Lower
-		t.Logf("n=(%d/80, %d/320) -> score=%.3f [%.3f, %.3f] (w=%.4f), delta=%+.3f [%+.3f, %+.3f] (w=%.4f)",
-			step.nHigh, step.nPass,
-			est.Score.Point, est.Score.CI.Lower, est.Score.CI.Upper, scoreWidth,
-			est.Delta.Delta, est.Delta.CI.Lower, est.Delta.CI.Upper, deltaWidth)
-
-		if scoreWidth >= prevScoreWidth {
-			t.Errorf("score CI did not narrow at n=(%d,%d): width %.4f >= prev %.4f", step.nHigh, step.nPass, scoreWidth, prevScoreWidth)
+		scoreWidth := estimate.Score.CI.Upper - estimate.Score.CI.Lower
+		deltaWidth := estimate.Delta.CI.Upper - estimate.Delta.CI.Lower
+		if scoreWidth >= previousScoreWidth {
+			t.Errorf("score CI did not narrow at n=(%d,%d): width %.4f >= prev %.4f", step.highCount, step.passingCount, scoreWidth, previousScoreWidth)
 		}
-		if deltaWidth >= prevDeltaWidth {
-			t.Errorf("delta CI did not narrow at n=(%d,%d): width %.4f >= prev %.4f", step.nHigh, step.nPass, deltaWidth, prevDeltaWidth)
+		if deltaWidth >= previousDeltaWidth {
+			t.Errorf("delta CI did not narrow at n=(%d,%d): width %.4f >= prev %.4f", step.highCount, step.passingCount, deltaWidth, previousDeltaWidth)
 		}
-		prevScoreWidth = scoreWidth
-		prevDeltaWidth = deltaWidth
+		previousScoreWidth = scoreWidth
+		previousDeltaWidth = deltaWidth
 	}
 }
 
 func TestEstimateStratifiedSuite_FullSuiteUsesWithinEvalCI(t *testing.T) {
-	// Single-stratum full suite with 100% coverage and per-eval CIs provided.
-	obs := []StratifiedEvalObservation{
+	observations := []StratifiedEvalObservation{
 		{
 			ID:               "eval-1",
 			CandidateScore:   0.80,
 			CandidateSamples: 10,
 			CandidateCI:      &Interval{Lower: 0.49, Upper: 0.94},
-			BaselineScore:    float64Ptr(0.60),
+			BaselineScore:    float64Pointer(0.60),
 			BaselineSamples:  10,
 			DeltaCI:          &Interval{Lower: -0.05, Upper: 0.45},
 		},
 	}
 
-	est := EstimateStratifiedSuite([]StratumInput{
-		{Name: "all", TotalEvals: 1, Observations: obs},
+	estimate := EstimateStratifiedSuite([]StratumInput{
+		{Name: "all", TotalEvals: 1, Observations: observations},
 	}, 0.95)
 
-	if est.IsSubset {
+	if estimate.IsSubset {
 		t.Fatalf("expected IsSubset=false when all evals evaluated")
 	}
-	if math.Abs(est.Score.CI.Lower-0.49) > 1e-6 || math.Abs(est.Score.CI.Upper-0.94) > 1e-6 {
-		t.Errorf("expected exact single-eval CI [0.49, 0.94], got %+v", est.Score.CI)
+	if math.Abs(estimate.Score.CI.Lower-0.49) > 1e-6 || math.Abs(estimate.Score.CI.Upper-0.94) > 1e-6 {
+		t.Errorf("expected exact single-eval CI [0.49, 0.94], got %+v", estimate.Score.CI)
 	}
-	if est.Delta == nil || math.Abs(est.Delta.CI.Lower-(-0.05)) > 1e-6 || math.Abs(est.Delta.CI.Upper-0.45) > 1e-6 {
-		t.Errorf("expected exact single-eval delta CI [-0.05, 0.45], got %+v", est.Delta)
+	if estimate.Delta == nil || math.Abs(estimate.Delta.CI.Lower-(-0.05)) > 1e-6 || math.Abs(estimate.Delta.CI.Upper-0.45) > 1e-6 {
+		t.Errorf("expected exact single-eval delta CI [-0.05, 0.45], got %+v", estimate.Delta)
 	}
 }
 
 func TestEstimateStratifiedSuite_DifferenceEstimatorNarrowsCIWithCorrelatedBaseline(t *testing.T) {
-	// Within a heterogeneous stratum (scores ranging from 0.1 to 0.9), candidate tracks baseline + 0.05.
-	// The difference estimator should have a strictly narrower CI than the direct estimator.
-	nTotal := 100
-	nSample := 25
-	baseScores := make([]float64, nTotal)
-	baseSum := 0.0
-	for i := range nTotal {
-		baseScores[i] = float64(i) / float64(nTotal-1)
-		baseSum += baseScores[i]
+	totalCount := 100
+	sampleCount := 25
+	baselineScores := make([]float64, totalCount)
+	baselineSum := 0.0
+	for i := range totalCount {
+		baselineScores[i] = float64(i) / float64(totalCount-1)
+		baselineSum += baselineScores[i]
 	}
-	baseMean := baseSum / float64(nTotal)
+	baselineMean := baselineSum / float64(totalCount)
 
-	directObs := make([]StratifiedEvalObservation, nSample)
-	diffObs := make([]StratifiedEvalObservation, nSample)
-	for i := range nSample {
-		idx := i * 4
-		b := baseScores[idx]
-		c := math.Min(1.0, b+0.05)
-		directObs[i] = StratifiedEvalObservation{CandidateScore: c, CandidateSamples: 10}
-		diffObs[i] = StratifiedEvalObservation{CandidateScore: c, CandidateSamples: 10, BaselineScore: float64Ptr(b)}
+	directObservations := make([]StratifiedEvalObservation, sampleCount)
+	differenceObservations := make([]StratifiedEvalObservation, sampleCount)
+	for i := range sampleCount {
+		baselineScore := baselineScores[i*4]
+		candidateScore := math.Min(1.0, baselineScore+0.05)
+		directObservations[i] = StratifiedEvalObservation{CandidateScore: candidateScore, CandidateSamples: 10}
+		differenceObservations[i] = StratifiedEvalObservation{CandidateScore: candidateScore, CandidateSamples: 10, BaselineScore: float64Pointer(baselineScore)}
 	}
 
-	directEst := EstimateStratifiedSuite([]StratumInput{
-		{Name: "mixed", TotalEvals: nTotal, Observations: directObs},
+	directEstimate := EstimateStratifiedSuite([]StratumInput{
+		{Name: "mixed", TotalEvals: totalCount, Observations: directObservations},
 	}, 0.95)
-	diffEst := EstimateStratifiedSuite([]StratumInput{
-		{Name: "mixed", TotalEvals: nTotal, BaselineMean: float64Ptr(baseMean), Observations: diffObs},
+	differenceEstimate := EstimateStratifiedSuite([]StratumInput{
+		{Name: "mixed", TotalEvals: totalCount, BaselineMean: float64Pointer(baselineMean), Observations: differenceObservations},
 	}, 0.95)
 
-	directWidth := directEst.Score.CI.Upper - directEst.Score.CI.Lower
-	diffWidth := diffEst.Score.CI.Upper - diffEst.Score.CI.Lower
-	if diffWidth >= directWidth {
-		t.Errorf("expected difference estimator CI width (%.4f) < direct CI width (%.4f)", diffWidth, directWidth)
+	directWidth := directEstimate.Score.CI.Upper - directEstimate.Score.CI.Lower
+	differenceWidth := differenceEstimate.Score.CI.Upper - differenceEstimate.Score.CI.Lower
+	if differenceWidth >= directWidth {
+		t.Errorf("expected difference estimator CI width (%.4f) < direct CI width (%.4f)", differenceWidth, directWidth)
 	}
 }
 
 func TestEstimateStratifiedSuite_MonteCarloUnbiasednessAndCoverage(t *testing.T) {
-	// Simulates stratified sampling without replacement across realistic 400-eval populations,
-	// verifying that:
-	// 1. Stratified score and delta estimators are unbiased (unlike naive subset averages).
-	// 2. Empirical 95% CI coverage is >= 93% across all scenarios, including:
-	//    - No regression (passing stratum 100%)
-	//    - Hidden regression in passing stratum (passing drops to 92%)
-	//    - Strong improvement in failing stratum
-	//    - Stale/shifted baseline history (difference estimator must STILL be unbiased and cover!)
 	type evalTruth struct {
-		stratum  int
-		baseline float64
-		cand     float64
+		stratum   int
+		baseline  float64
+		candidate float64
 	}
 
 	scenarios := []struct {
 		name               string
 		strataSizes        []int
-		nSample            []int
+		sampleCounts       []int
 		useBaselineHistory bool
 		buildPopulation    func(rng *rand.Rand) []evalTruth
 	}{
 		{
 			name:               "no_regression_binary_with_baseline_history",
 			strataSizes:        []int{30, 50, 320},
-			nSample:            []int{20, 25, 25},
+			sampleCounts:       []int{20, 25, 25},
 			useBaselineHistory: true,
 			buildPopulation: func(rng *rand.Rand) []evalTruth {
-				var pop []evalTruth
-				// Stratum 0: failing (baseline 0.25, cand 0.30)
+				var population []evalTruth
 				for i := range 30 {
-					b := 0.0
+					baseline := 0.0
 					if i < 8 {
-						b = 1.0
+						baseline = 1.0
 					}
-					c := b
+					candidate := baseline
 					if i == 8 || i == 9 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 0, baseline: b, cand: c})
+					population = append(population, evalTruth{stratum: 0, baseline: baseline, candidate: candidate})
 				}
-				// Stratum 1: uncertain (baseline 0.65, cand 0.70)
 				for i := range 50 {
-					b := 0.0
+					baseline := 0.0
 					if i < 32 {
-						b = 1.0
+						baseline = 1.0
 					}
-					c := b
+					candidate := baseline
 					if i >= 32 && i < 35 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 1, baseline: b, cand: c})
+					population = append(population, evalTruth{stratum: 1, baseline: baseline, candidate: candidate})
 				}
-				// Stratum 2: passing (baseline 1.0, cand 1.0)
 				for range 320 {
-					pop = append(pop, evalTruth{stratum: 2, baseline: 1.0, cand: 1.0})
+					population = append(population, evalTruth{stratum: 2, baseline: 1.0, candidate: 1.0})
 				}
-				return pop
+				return population
 			},
 		},
 		{
 			name:               "hidden_regression_in_passing_stratum",
 			strataSizes:        []int{30, 50, 320},
-			nSample:            []int{20, 25, 25},
+			sampleCounts:       []int{20, 25, 25},
 			useBaselineHistory: true,
 			buildPopulation: func(rng *rand.Rand) []evalTruth {
-				var pop []evalTruth
+				var population []evalTruth
 				for i := range 30 {
-					b := 0.0
+					baseline := 0.0
 					if i < 6 {
-						b = 1.0
+						baseline = 1.0
 					}
-					c := b
+					candidate := baseline
 					if i >= 6 && i < 12 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 0, baseline: b, cand: c})
+					population = append(population, evalTruth{stratum: 0, baseline: baseline, candidate: candidate})
 				}
 				for i := range 50 {
-					b := 0.0
+					baseline := 0.0
 					if i < 30 {
-						b = 1.0
+						baseline = 1.0
 					}
-					c := b
+					candidate := baseline
 					if i >= 30 && i < 36 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 1, baseline: b, cand: c})
+					population = append(population, evalTruth{stratum: 1, baseline: baseline, candidate: candidate})
 				}
-				// 25 of 320 previously passing evals silently regressed (~7.8% regression)!
 				for i := range 320 {
-					c := 1.0
+					candidate := 1.0
 					if i < 25 {
-						c = 0.0
+						candidate = 0.0
 					}
-					pop = append(pop, evalTruth{stratum: 2, baseline: 1.0, cand: c})
+					population = append(population, evalTruth{stratum: 2, baseline: 1.0, candidate: candidate})
 				}
-				return pop
+				return population
 			},
 		},
 		{
 			name:               "direct_stratified_without_baseline_history",
 			strataSizes:        []int{40, 60, 300},
-			nSample:            []int{25, 30, 30},
+			sampleCounts:       []int{25, 30, 30},
 			useBaselineHistory: false,
 			buildPopulation: func(rng *rand.Rand) []evalTruth {
-				var pop []evalTruth
+				var population []evalTruth
 				for i := range 40 {
-					c := 0.0
+					candidate := 0.0
 					if i < 12 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 0, baseline: 0.25, cand: c})
+					population = append(population, evalTruth{stratum: 0, baseline: 0.25, candidate: candidate})
 				}
 				for i := range 60 {
-					c := 0.0
+					candidate := 0.0
 					if i < 42 {
-						c = 1.0
+						candidate = 1.0
 					}
-					pop = append(pop, evalTruth{stratum: 1, baseline: 0.65, cand: c})
+					population = append(population, evalTruth{stratum: 1, baseline: 0.65, candidate: candidate})
 				}
 				for i := range 300 {
-					c := 1.0
+					candidate := 1.0
 					if i < 15 {
-						c = 0.0
+						candidate = 0.0
 					}
-					pop = append(pop, evalTruth{stratum: 2, baseline: 1.0, cand: c})
+					population = append(population, evalTruth{stratum: 2, baseline: 1.0, candidate: candidate})
 				}
-				return pop
+				return population
 			},
 		},
 		{
 			name:               "stale_shifted_baseline_history_still_unbiased",
 			strataSizes:        []int{50, 50, 300},
-			nSample:            []int{25, 25, 30},
+			sampleCounts:       []int{25, 25, 30},
 			useBaselineHistory: true,
 			buildPopulation: func(rng *rand.Rand) []evalTruth {
-				var pop []evalTruth
-				// Continuous partial-credit scores where baseline history is systematically shifted
-				// from the candidate truth, testing that the difference estimator stays unbiased.
+				var population []evalTruth
 				for i := range 50 {
-					b := 0.1 + 0.3*float64(i)/49.0
-					c := math.Min(1.0, b+0.25)
-					pop = append(pop, evalTruth{stratum: 0, baseline: b, cand: c})
+					baseline := 0.1 + 0.3*float64(i)/49.0
+					candidate := math.Min(1.0, baseline+0.25)
+					population = append(population, evalTruth{stratum: 0, baseline: baseline, candidate: candidate})
 				}
 				for i := range 50 {
-					b := 0.5 + 0.4*float64(i)/49.0
-					c := math.Max(0.0, b-0.15)
-					pop = append(pop, evalTruth{stratum: 1, baseline: b, cand: c})
+					baseline := 0.5 + 0.4*float64(i)/49.0
+					candidate := math.Max(0.0, baseline-0.15)
+					population = append(population, evalTruth{stratum: 1, baseline: baseline, candidate: candidate})
 				}
 				for i := range 300 {
-					b := 0.90 + 0.10*float64(i)/299.0
-					c := b
+					baseline := 0.90 + 0.10*float64(i)/299.0
+					candidate := baseline
 					if i < 20 {
-						c = 0.40
+						candidate = 0.40
 					}
-					pop = append(pop, evalTruth{stratum: 2, baseline: b, cand: c})
+					population = append(population, evalTruth{stratum: 2, baseline: baseline, candidate: candidate})
 				}
-				return pop
+				return population
 			},
 		},
 	}
 
 	const trials = 1200
 
-	for sIdx, tc := range scenarios {
-		t.Run(tc.name, func(t *testing.T) {
-			rng := rand.New(rand.NewSource(2026 + int64(sIdx)*101))
-			pop := tc.buildPopulation(rng)
+	for scenarioIndex, scenario := range scenarios {
+		t.Run(scenario.name, func(t *testing.T) {
+			rng := rand.New(rand.NewSource(2026 + int64(scenarioIndex)*101))
+			population := scenario.buildPopulation(rng)
 
-			byStratum := make([][]evalTruth, len(tc.strataSizes))
-			trueCandSum := 0.0
-			trueBaseSum := 0.0
-			stratumBaseMeans := make([]float64, len(tc.strataSizes))
-			for _, item := range pop {
+			byStratum := make([][]evalTruth, len(scenario.strataSizes))
+			trueCandidateSum := 0.0
+			trueBaselineSum := 0.0
+			stratumBaselineMeans := make([]float64, len(scenario.strataSizes))
+			for _, item := range population {
 				byStratum[item.stratum] = append(byStratum[item.stratum], item)
-				trueCandSum += item.cand
-				trueBaseSum += item.baseline
-				stratumBaseMeans[item.stratum] += item.baseline
+				trueCandidateSum += item.candidate
+				trueBaselineSum += item.baseline
+				stratumBaselineMeans[item.stratum] += item.baseline
 			}
-			for h := range stratumBaseMeans {
-				stratumBaseMeans[h] /= float64(len(byStratum[h]))
+			for stratumIndex := range stratumBaselineMeans {
+				stratumBaselineMeans[stratumIndex] /= float64(len(byStratum[stratumIndex]))
 			}
-			trueScore := trueCandSum / float64(len(pop))
-			trueDelta := (trueCandSum - trueBaseSum) / float64(len(pop))
+			trueScore := trueCandidateSum / float64(len(population))
+			trueDelta := (trueCandidateSum - trueBaselineSum) / float64(len(population))
 
-			var sumScoreEst, sumDeltaEst, sumNaive float64
+			var sumScoreEstimate, sumDeltaEstimate, sumNaive float64
 			scoreCovered := 0
 			deltaCovered := 0
 
 			for range trials {
 				inputs := make([]StratumInput, len(byStratum))
 				naiveSum := 0.0
-				naiveN := 0
-				for h, members := range byStratum {
-					n := tc.nSample[h]
-					perm := rng.Perm(len(members))
-					obs := make([]StratifiedEvalObservation, n)
-					for i := range n {
-						m := members[perm[i]]
-						o := StratifiedEvalObservation{
-							CandidateScore:   m.cand,
+				naiveCount := 0
+				for stratumIndex, members := range byStratum {
+					sampleCount := scenario.sampleCounts[stratumIndex]
+					permutation := rng.Perm(len(members))
+					observations := make([]StratifiedEvalObservation, sampleCount)
+					for i := range sampleCount {
+						member := members[permutation[i]]
+						observation := StratifiedEvalObservation{
+							CandidateScore:   member.candidate,
 							CandidateSamples: 10,
 						}
-						if tc.useBaselineHistory {
-							b := m.baseline
-							o.BaselineScore = &b
+						if scenario.useBaselineHistory {
+							baselineValue := member.baseline
+							observation.BaselineScore = &baselineValue
 						}
-						obs[i] = o
-						naiveSum += m.cand
-						naiveN++
+						observations[i] = observation
+						naiveSum += member.candidate
+						naiveCount++
 					}
-					in := StratumInput{
+					input := StratumInput{
 						Name:         "stratum",
 						TotalEvals:   len(members),
-						Observations: obs,
+						Observations: observations,
 					}
-					if tc.useBaselineHistory {
-						bm := stratumBaseMeans[h]
-						in.BaselineMean = &bm
+					if scenario.useBaselineHistory {
+						baselineMean := stratumBaselineMeans[stratumIndex]
+						input.BaselineMean = &baselineMean
 					}
-					inputs[h] = in
+					inputs[stratumIndex] = input
 				}
 
-				est := EstimateStratifiedSuite(inputs, 0.95)
-				sumScoreEst += est.Score.Point
-				sumNaive += naiveSum / float64(naiveN)
-				if est.Score.CI.Lower <= trueScore+1e-12 && trueScore <= est.Score.CI.Upper+1e-12 {
+				estimate := EstimateStratifiedSuite(inputs, 0.95)
+				sumScoreEstimate += estimate.Score.Point
+				sumNaive += naiveSum / float64(naiveCount)
+				if estimate.Score.CI.Lower <= trueScore+1e-12 && trueScore <= estimate.Score.CI.Upper+1e-12 {
 					scoreCovered++
 				}
-				if tc.useBaselineHistory && est.Delta != nil {
-					sumDeltaEst += est.Delta.Delta
-					if est.Delta.CI.Lower <= trueDelta+1e-12 && trueDelta <= est.Delta.CI.Upper+1e-12 {
+				if scenario.useBaselineHistory && estimate.Delta != nil {
+					sumDeltaEstimate += estimate.Delta.Delta
+					if estimate.Delta.CI.Lower <= trueDelta+1e-12 && trueDelta <= estimate.Delta.CI.Upper+1e-12 {
 						deltaCovered++
 					}
 				}
 			}
 
-			meanEst := sumScoreEst / float64(trials)
+			meanEstimate := sumScoreEstimate / float64(trials)
 			meanNaive := sumNaive / float64(trials)
-			scoreBias := meanEst - trueScore
+			scoreBias := meanEstimate - trueScore
 			naiveBias := meanNaive - trueScore
-			scoreCovRate := float64(scoreCovered) / float64(trials)
-
-			t.Logf("trueScore=%.4f meanStrat=%.4f (bias=%+.4f) meanNaive=%.4f (naiveBias=%+.4f) scoreCov=%.3f",
-				trueScore, meanEst, scoreBias, meanNaive, naiveBias, scoreCovRate)
+			scoreCoverageRate := float64(scoreCovered) / float64(trials)
 
 			if math.Abs(scoreBias) > 0.01 {
 				t.Errorf("stratified score estimator bias too large: %+.4f (want |bias| <= 0.01)", scoreBias)
@@ -519,21 +646,19 @@ func TestEstimateStratifiedSuite_MonteCarloUnbiasednessAndCoverage(t *testing.T)
 			if math.Abs(naiveBias) < 0.05 {
 				t.Errorf("expected test population to demonstrate substantial naive selection bias, got %+.4f", naiveBias)
 			}
-			if scoreCovRate < 0.93 {
-				t.Errorf("score 95%% CI empirical coverage = %.3f, want >= 0.93", scoreCovRate)
+			if scoreCoverageRate < 0.93 {
+				t.Errorf("score 95%% CI empirical coverage = %.3f, want >= 0.93", scoreCoverageRate)
 			}
 
-			if tc.useBaselineHistory {
-				meanDelta := sumDeltaEst / float64(trials)
+			if scenario.useBaselineHistory {
+				meanDelta := sumDeltaEstimate / float64(trials)
 				deltaBias := meanDelta - trueDelta
-				deltaCovRate := float64(deltaCovered) / float64(trials)
-				t.Logf("trueDelta=%+.4f meanDelta=%+.4f (bias=%+.4f) deltaCov=%.3f",
-					trueDelta, meanDelta, deltaBias, deltaCovRate)
+				deltaCoverageRate := float64(deltaCovered) / float64(trials)
 				if math.Abs(deltaBias) > 0.01 {
 					t.Errorf("stratified delta estimator bias too large: %+.4f (want |bias| <= 0.01)", deltaBias)
 				}
-				if deltaCovRate < 0.93 {
-					t.Errorf("delta 95%% CI empirical coverage = %.3f, want >= 0.93", deltaCovRate)
+				if deltaCoverageRate < 0.93 {
+					t.Errorf("delta 95%% CI empirical coverage = %.3f, want >= 0.93", deltaCoverageRate)
 				}
 			}
 		})

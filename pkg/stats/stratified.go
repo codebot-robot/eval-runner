@@ -63,14 +63,14 @@ type StratumInput struct {
 
 // StratumSummary summarizes the contribution of one stratum to a StratifiedSuiteEstimate.
 type StratumSummary struct {
-	Name              string   `json:"name"`
-	TotalEvals        int      `json:"totalEvals"`
-	EvaluatedEvals    int      `json:"evaluatedEvals"`
-	Weight            float64  `json:"weight"`
-	CandidateMean     *float64 `json:"candidateMean,omitempty"`
-	BaselineMean      *float64 `json:"baselineMean,omitempty"`
-	DeltaMean         *float64 `json:"deltaMean,omitempty"`
-	UsedDifferenceEst bool     `json:"usedDifferenceEstimator,omitempty"`
+	Name                    string   `json:"name"`
+	TotalEvals              int      `json:"totalEvals"`
+	EvaluatedEvals          int      `json:"evaluatedEvals"`
+	Weight                  float64  `json:"weight"`
+	CandidateMean           *float64 `json:"candidateMean,omitempty"`
+	BaselineMean            *float64 `json:"baselineMean,omitempty"`
+	DeltaMean               *float64 `json:"deltaMean,omitempty"`
+	UsedDifferenceEstimator bool     `json:"usedDifferenceEstimator,omitempty"`
 }
 
 // StratifiedSuiteEstimate holds an unbiased estimated full-suite score (and optional baseline score
@@ -108,6 +108,43 @@ type StratifiedSuiteEstimate struct {
 	Strata []StratumSummary `json:"strata,omitempty"`
 }
 
+type normalizedStratum struct {
+	name         string
+	totalEvals   int
+	baselineMean *float64
+	observations []StratifiedEvalObservation
+}
+
+type stratifiedAccumulator struct {
+	confidence            float64
+	totalEvals            int
+	evaluatedEvals        int
+	hasFullStrataCoverage bool
+	usedBaselineHistory   bool
+	canComputeBaseline    bool
+	canComputeDelta       bool
+
+	scorePoint          float64
+	scoreCoveredLowerSq float64
+	scoreCoveredUpperSq float64
+	scoreUncoveredLower float64
+	scoreUncoveredUpper float64
+
+	baselinePoint          float64
+	baselineCoveredLowerSq float64
+	baselineCoveredUpperSq float64
+	baselineUncoveredLower float64
+	baselineUncoveredUpper float64
+
+	deltaPoint          float64
+	deltaCoveredLowerSq float64
+	deltaCoveredUpperSq float64
+	deltaUncoveredLower float64
+	deltaUncoveredUpper float64
+
+	summaries []StratumSummary
+}
+
 // EstimateStratifiedSuite computes an unbiased estimated full-suite candidate score
 // (and optional baseline score and delta) with honest two-sided confidence intervals
 // from a stratified subset of evals.
@@ -125,44 +162,11 @@ type StratifiedSuiteEstimate struct {
 //   - Uncovered strata (n_h = 0, N_h > 0) contribute conservative linear Manski bounds so the CI
 //     never understates epistemic uncertainty about unsampled strata.
 func EstimateStratifiedSuite(strata []StratumInput, confidence float64) StratifiedSuiteEstimate {
-	if confidence <= 0 || confidence >= 1 {
+	if !isFinite(confidence) || confidence <= 0 || confidence >= 1 {
 		confidence = DefaultConfidence
 	}
 
-	type normalizedStratum struct {
-		name         string
-		totalEvals   int
-		baselineMean *float64
-		observations []StratifiedEvalObservation
-	}
-
-	normalized := make([]normalizedStratum, 0, len(strata))
-	totalEvals := 0
-	evaluatedEvals := 0
-	for _, stratum := range strata {
-		nObs := len(stratum.Observations)
-		nTotal := stratum.TotalEvals
-		if nTotal <= 0 && nObs == 0 {
-			continue
-		}
-		if nTotal < nObs {
-			nTotal = nObs
-		}
-		var baseMean *float64
-		if stratum.BaselineMean != nil && !math.IsNaN(*stratum.BaselineMean) {
-			clamped := clampScore(*stratum.BaselineMean)
-			baseMean = &clamped
-		}
-		normalized = append(normalized, normalizedStratum{
-			name:         stratum.Name,
-			totalEvals:   nTotal,
-			baselineMean: baseMean,
-			observations: stratum.Observations,
-		})
-		totalEvals += nTotal
-		evaluatedEvals += nObs
-	}
-
+	normalized, totalEvals, evaluatedEvals := normalizeStratifiedInputs(strata)
 	if totalEvals == 0 {
 		return StratifiedSuiteEstimate{
 			Score: Estimate{
@@ -175,468 +179,519 @@ func EstimateStratifiedSuite(strata []StratumInput, confidence float64) Stratifi
 		}
 	}
 
-	hasFullStrataCoverage := true
-	usedBaselineHistory := false
+	hasFullStrataCoverage, canComputeBaseline, canComputeDelta := determineBaselineAndDeltaSupport(normalized, evaluatedEvals)
+	accumulator := stratifiedAccumulator{
+		confidence:            confidence,
+		totalEvals:            totalEvals,
+		evaluatedEvals:        evaluatedEvals,
+		hasFullStrataCoverage: hasFullStrataCoverage,
+		canComputeBaseline:    canComputeBaseline,
+		canComputeDelta:       canComputeDelta,
+		summaries:             make([]StratumSummary, 0, len(normalized)),
+	}
 
+	for _, stratum := range normalized {
+		if len(stratum.observations) == 0 {
+			accumulator.accumulateUncoveredStratum(stratum)
+		} else {
+			accumulator.accumulateCoveredStratum(stratum)
+		}
+	}
+
+	return accumulator.buildEstimate()
+}
+
+func normalizeStratifiedInputs(strata []StratumInput) ([]normalizedStratum, int, int) {
+	normalized := make([]normalizedStratum, 0, len(strata))
+	totalEvals := 0
+	evaluatedEvals := 0
+
+	for _, stratum := range strata {
+		observedCount := len(stratum.Observations)
+		totalCount := stratum.TotalEvals
+		if totalCount <= 0 && observedCount == 0 {
+			continue
+		}
+		if totalCount < observedCount {
+			totalCount = observedCount
+		}
+		var baselineMean *float64
+		if stratum.BaselineMean != nil && isFinite(*stratum.BaselineMean) {
+			clamped := clampScore(*stratum.BaselineMean)
+			baselineMean = &clamped
+		}
+		normalized = append(normalized, normalizedStratum{
+			name:         stratum.Name,
+			totalEvals:   totalCount,
+			baselineMean: baselineMean,
+			observations: stratum.Observations,
+		})
+		totalEvals += totalCount
+		evaluatedEvals += observedCount
+	}
+
+	return normalized, totalEvals, evaluatedEvals
+}
+
+func determineBaselineAndDeltaSupport(strata []normalizedStratum, evaluatedEvals int) (bool, bool, bool) {
+	hasFullStrataCoverage := true
 	canComputeDelta := evaluatedEvals > 0
-	canComputeBaseline := false
+	anyBaseline := false
 	baselineComplete := true
 
-	for _, stratum := range normalized {
-		nObs := len(stratum.observations)
-		if nObs == 0 {
+	for _, stratum := range strata {
+		if len(stratum.observations) == 0 {
 			hasFullStrataCoverage = false
 			if stratum.baselineMean != nil {
-				canComputeBaseline = true
+				anyBaseline = true
 			} else {
 				baselineComplete = false
 			}
 			continue
 		}
-		allHaveBaseline := true
-		for _, obs := range stratum.observations {
-			if obs.BaselineScore == nil || math.IsNaN(*obs.BaselineScore) {
-				allHaveBaseline = false
-				break
-			}
+
+		if allObservationsHaveBaseline(stratum.observations) {
+			anyBaseline = true
+			continue
 		}
-		if !allHaveBaseline {
-			canComputeDelta = false
-			if stratum.baselineMean == nil {
-				baselineComplete = false
-			} else {
-				canComputeBaseline = true
-			}
-		} else {
-			canComputeBaseline = true
-		}
-	}
-	canComputeBaseline = canComputeBaseline && baselineComplete
-
-	var (
-		scorePoint          float64
-		scoreCoveredLowerSq float64
-		scoreCoveredUpperSq float64
-		scoreUncoveredLower float64
-		scoreUncoveredUpper float64
-
-		basePoint          float64
-		baseCoveredLowerSq float64
-		baseCoveredUpperSq float64
-		baseUncoveredLower float64
-		baseUncoveredUpper float64
-
-		deltaPoint          float64
-		deltaCoveredLowerSq float64
-		deltaCoveredUpperSq float64
-		deltaUncoveredLower float64
-		deltaUncoveredUpper float64
-	)
-
-	summaries := make([]StratumSummary, 0, len(normalized))
-
-	for _, stratum := range normalized {
-		nTotal := stratum.totalEvals
-		nObs := len(stratum.observations)
-		weight := float64(nTotal) / float64(totalEvals)
-		fpc := 1.0 - float64(nObs)/float64(nTotal)
-
-		summary := StratumSummary{
-			Name:           stratum.name,
-			TotalEvals:     nTotal,
-			EvaluatedEvals: nObs,
-			Weight:         weight,
-		}
+		canComputeDelta = false
 		if stratum.baselineMean != nil {
-			b := *stratum.baselineMean
-			summary.BaselineMean = &b
-		}
-
-		if nObs == 0 {
-			if stratum.baselineMean != nil {
-				anchor := *stratum.baselineMean
-				scorePoint += weight * anchor
-				scoreUncoveredLower += weight * anchor
-				scoreUncoveredUpper += weight * (1.0 - anchor)
-				if canComputeBaseline {
-					basePoint += weight * anchor
-				}
-				if canComputeDelta {
-					deltaUncoveredLower += weight * anchor
-					deltaUncoveredUpper += weight * (1.0 - anchor)
-				}
-			} else {
-				scorePoint += weight * 0.5
-				scoreUncoveredLower += weight * 0.5
-				scoreUncoveredUpper += weight * 0.5
-				if canComputeDelta {
-					deltaUncoveredLower += weight
-					deltaUncoveredUpper += weight
-				}
-			}
-			summaries = append(summaries, summary)
-			continue
-		}
-
-		candSum := 0.0
-		baseSum := 0.0
-		allHaveBaseline := true
-		for _, obs := range stratum.observations {
-			candSum += clampScore(obs.CandidateScore)
-			if obs.BaselineScore == nil || math.IsNaN(*obs.BaselineScore) {
-				allHaveBaseline = false
-			} else {
-				baseSum += clampScore(*obs.BaselineScore)
-			}
-		}
-		candMean := candSum / float64(nObs)
-		candMeanCopy := candMean
-		summary.CandidateMean = &candMeanCopy
-
-		candWithinLower, candWithinUpper := stratifiedScoreWithinHalfWidths(stratum.observations, candMean, confidence)
-
-		var diffs []float64
-		var meanDiff float64
-		if allHaveBaseline {
-			diffs = make([]float64, nObs)
-			diffSum := 0.0
-			for i, obs := range stratum.observations {
-				d := clampScore(obs.CandidateScore) - clampScore(*obs.BaselineScore)
-				diffs[i] = d
-				diffSum += d
-			}
-			meanDiff = diffSum / float64(nObs)
-			deltaMeanCopy := meanDiff
-			summary.DeltaMean = &deltaMeanCopy
-			if summary.BaselineMean == nil {
-				observedBaseMean := baseSum / float64(nObs)
-				summary.BaselineMean = &observedBaseMean
-			}
-		}
-
-		if stratum.baselineMean != nil && allHaveBaseline {
-			usedBaselineHistory = true
-			summary.UsedDifferenceEst = true
-			baseMean := *stratum.baselineMean
-			scorePoint += weight * (baseMean + meanDiff)
-
-			diffBetweenLower, diffBetweenUpper := stratifiedDiffBetweenHalfWidths(diffs, &baseMean, confidence)
-			lowerSq := fpc*diffBetweenLower*diffBetweenLower + (1.0-fpc)*candWithinLower*candWithinLower
-			upperSq := fpc*diffBetweenUpper*diffBetweenUpper + (1.0-fpc)*candWithinUpper*candWithinUpper
-			scoreCoveredLowerSq += weight * weight * lowerSq
-			scoreCoveredUpperSq += weight * weight * upperSq
+			anyBaseline = true
 		} else {
-			scorePoint += weight * candMean
-			betweenEst := proportionRateFloat(candMean, float64(nObs), confidence)
-			betweenLower := candMean - betweenEst.CI.Lower
-			betweenUpper := betweenEst.CI.Upper - candMean
-			lowerSq := fpc*betweenLower*betweenLower + (1.0-fpc)*candWithinLower*candWithinLower
-			upperSq := fpc*betweenUpper*betweenUpper + (1.0-fpc)*candWithinUpper*candWithinUpper
-			scoreCoveredLowerSq += weight * weight * lowerSq
-			scoreCoveredUpperSq += weight * weight * upperSq
+			baselineComplete = false
 		}
-
-		if canComputeBaseline {
-			if stratum.baselineMean != nil {
-				basePoint += weight * (*stratum.baselineMean)
-			} else if allHaveBaseline {
-				obsBaseMean := baseSum / float64(nObs)
-				basePoint += weight * obsBaseMean
-				baseBetweenEst := proportionRateFloat(obsBaseMean, float64(nObs), confidence)
-				baseBetweenLower := obsBaseMean - baseBetweenEst.CI.Lower
-				baseBetweenUpper := baseBetweenEst.CI.Upper - obsBaseMean
-				baseWithinLower, baseWithinUpper := stratifiedBaselineWithinHalfWidths(stratum.observations, obsBaseMean, confidence)
-				lowerSq := fpc*baseBetweenLower*baseBetweenLower + (1.0-fpc)*baseWithinLower*baseWithinLower
-				upperSq := fpc*baseBetweenUpper*baseBetweenUpper + (1.0-fpc)*baseWithinUpper*baseWithinUpper
-				baseCoveredLowerSq += weight * weight * lowerSq
-				baseCoveredUpperSq += weight * weight * upperSq
-			}
-		}
-
-		if canComputeDelta && allHaveBaseline {
-			deltaPoint += weight * meanDiff
-			diffBetweenLower, diffBetweenUpper := stratifiedDiffBetweenHalfWidths(diffs, stratum.baselineMean, confidence)
-			diffWithinLower, diffWithinUpper := stratifiedDeltaWithinHalfWidths(stratum.observations, diffs, candMean, stratum.baselineMean, confidence)
-			lowerSq := fpc*diffBetweenLower*diffBetweenLower + (1.0-fpc)*diffWithinLower*diffWithinLower
-			upperSq := fpc*diffBetweenUpper*diffBetweenUpper + (1.0-fpc)*diffWithinUpper*diffWithinUpper
-			deltaCoveredLowerSq += weight * weight * lowerSq
-			deltaCoveredUpperSq += weight * weight * upperSq
-		}
-
-		summaries = append(summaries, summary)
 	}
 
+	return hasFullStrataCoverage, anyBaseline && baselineComplete, canComputeDelta
+}
+
+func allObservationsHaveBaseline(observations []StratifiedEvalObservation) bool {
+	for _, observation := range observations {
+		if observation.BaselineScore == nil || !isFinite(*observation.BaselineScore) {
+			return false
+		}
+	}
+	return len(observations) > 0
+}
+
+func (acc *stratifiedAccumulator) accumulateUncoveredStratum(stratum normalizedStratum) {
+	weight := float64(stratum.totalEvals) / float64(acc.totalEvals)
+	summary := StratumSummary{
+		Name:           stratum.name,
+		TotalEvals:     stratum.totalEvals,
+		EvaluatedEvals: 0,
+		Weight:         weight,
+	}
+
+	if stratum.baselineMean != nil {
+		anchor := *stratum.baselineMean
+		summary.BaselineMean = &anchor
+		acc.scorePoint += weight * anchor
+		acc.scoreUncoveredLower += weight * anchor
+		acc.scoreUncoveredUpper += weight * (1.0 - anchor)
+		if acc.canComputeBaseline {
+			acc.baselinePoint += weight * anchor
+		}
+		if acc.canComputeDelta {
+			acc.deltaUncoveredLower += weight * anchor
+			acc.deltaUncoveredUpper += weight * (1.0 - anchor)
+		}
+	} else {
+		acc.scorePoint += weight * 0.5
+		acc.scoreUncoveredLower += weight * 0.5
+		acc.scoreUncoveredUpper += weight * 0.5
+		if acc.canComputeDelta {
+			acc.deltaUncoveredLower += weight
+			acc.deltaUncoveredUpper += weight
+		}
+	}
+
+	acc.summaries = append(acc.summaries, summary)
+}
+
+func (acc *stratifiedAccumulator) accumulateCoveredStratum(stratum normalizedStratum) {
+	totalCount := stratum.totalEvals
+	observedCount := len(stratum.observations)
+	weight := float64(totalCount) / float64(acc.totalEvals)
+	finitePopulationCorrection := 1.0 - float64(observedCount)/float64(totalCount)
+
+	summary := StratumSummary{
+		Name:           stratum.name,
+		TotalEvals:     totalCount,
+		EvaluatedEvals: observedCount,
+		Weight:         weight,
+	}
+	if stratum.baselineMean != nil {
+		baselineMeanCopy := *stratum.baselineMean
+		summary.BaselineMean = &baselineMeanCopy
+	}
+
+	candidateSum := 0.0
+	baselineSum := 0.0
+	allHaveBaseline := true
+	for _, observation := range stratum.observations {
+		candidateSum += clampScore(observation.CandidateScore)
+		if observation.BaselineScore == nil || !isFinite(*observation.BaselineScore) {
+			allHaveBaseline = false
+		} else {
+			baselineSum += clampScore(*observation.BaselineScore)
+		}
+	}
+
+	candidateMean := candidateSum / float64(observedCount)
+	candidateMeanCopy := candidateMean
+	summary.CandidateMean = &candidateMeanCopy
+
+	candidateWithinLower, candidateWithinUpper := stratifiedScoreWithinHalfWidths(stratum.observations, candidateMean, acc.confidence)
+
+	var differences []float64
+	var meanDifference float64
+	if allHaveBaseline {
+		differences, meanDifference = computeObservationDifferences(stratum.observations)
+		deltaMeanCopy := meanDifference
+		summary.DeltaMean = &deltaMeanCopy
+		if summary.BaselineMean == nil {
+			observedBaselineMean := baselineSum / float64(observedCount)
+			summary.BaselineMean = &observedBaselineMean
+		}
+	}
+
+	if stratum.baselineMean != nil && allHaveBaseline {
+		acc.usedBaselineHistory = true
+		summary.UsedDifferenceEstimator = true
+		baselineMean := *stratum.baselineMean
+		acc.scorePoint += weight * (baselineMean + meanDifference)
+
+		diffBetweenLower, diffBetweenUpper := stratifiedDifferenceBetweenHalfWidths(differences, &baselineMean, acc.confidence)
+		lowerSq, upperSq := combineTwoStageHalfWidths(finitePopulationCorrection, diffBetweenLower, diffBetweenUpper, candidateWithinLower, candidateWithinUpper)
+		acc.scoreCoveredLowerSq += weight * weight * lowerSq
+		acc.scoreCoveredUpperSq += weight * weight * upperSq
+	} else {
+		acc.scorePoint += weight * candidateMean
+		betweenEstimate := proportionRateFloat(candidateMean, float64(observedCount), acc.confidence)
+		betweenLower := candidateMean - betweenEstimate.CI.Lower
+		betweenUpper := betweenEstimate.CI.Upper - candidateMean
+		lowerSq, upperSq := combineTwoStageHalfWidths(finitePopulationCorrection, betweenLower, betweenUpper, candidateWithinLower, candidateWithinUpper)
+		acc.scoreCoveredLowerSq += weight * weight * lowerSq
+		acc.scoreCoveredUpperSq += weight * weight * upperSq
+	}
+
+	if acc.canComputeBaseline {
+		if stratum.baselineMean != nil {
+			acc.baselinePoint += weight * (*stratum.baselineMean)
+		} else if allHaveBaseline {
+			observedBaselineMean := baselineSum / float64(observedCount)
+			acc.baselinePoint += weight * observedBaselineMean
+			baseBetweenEstimate := proportionRateFloat(observedBaselineMean, float64(observedCount), acc.confidence)
+			baseBetweenLower := observedBaselineMean - baseBetweenEstimate.CI.Lower
+			baseBetweenUpper := baseBetweenEstimate.CI.Upper - observedBaselineMean
+			baseWithinLower, baseWithinUpper := stratifiedBaselineWithinHalfWidths(stratum.observations, observedBaselineMean, acc.confidence)
+			lowerSq, upperSq := combineTwoStageHalfWidths(finitePopulationCorrection, baseBetweenLower, baseBetweenUpper, baseWithinLower, baseWithinUpper)
+			acc.baselineCoveredLowerSq += weight * weight * lowerSq
+			acc.baselineCoveredUpperSq += weight * weight * upperSq
+		}
+	}
+
+	if acc.canComputeDelta && allHaveBaseline {
+		acc.deltaPoint += weight * meanDifference
+		diffBetweenLower, diffBetweenUpper := stratifiedDifferenceBetweenHalfWidths(differences, stratum.baselineMean, acc.confidence)
+		diffWithinLower, diffWithinUpper := stratifiedDeltaWithinHalfWidths(stratum.observations, differences, candidateMean, stratum.baselineMean, acc.confidence)
+		lowerSq, upperSq := combineTwoStageHalfWidths(finitePopulationCorrection, diffBetweenLower, diffBetweenUpper, diffWithinLower, diffWithinUpper)
+		acc.deltaCoveredLowerSq += weight * weight * lowerSq
+		acc.deltaCoveredUpperSq += weight * weight * upperSq
+	}
+
+	acc.summaries = append(acc.summaries, summary)
+}
+
+func (acc *stratifiedAccumulator) buildEstimate() StratifiedSuiteEstimate {
 	scoreMethod := "stratified-wilson"
-	if usedBaselineHistory {
+	if acc.usedBaselineHistory {
 		scoreMethod = "stratified-difference"
 	}
 
-	scoreLowerMargin := math.Sqrt(scoreCoveredLowerSq) + scoreUncoveredLower
-	scoreUpperMargin := math.Sqrt(scoreCoveredUpperSq) + scoreUncoveredUpper
-	clampedScorePoint := clampScore(scorePoint)
-	scoreEstimate := Estimate{
-		Point: clampedScorePoint,
-		CI: Interval{
-			Lower: clampScore(scorePoint - scoreLowerMargin),
-			Upper: clampScore(scorePoint + scoreUpperMargin),
-		},
-		Confidence: confidence,
-		N:          evaluatedEvals,
-		Method:     scoreMethod,
-	}
+	scoreLowerMargin := math.Sqrt(acc.scoreCoveredLowerSq) + acc.scoreUncoveredLower
+	scoreUpperMargin := math.Sqrt(acc.scoreCoveredUpperSq) + acc.scoreUncoveredUpper
+	clampedScorePoint := clampScore(acc.scorePoint)
 
 	result := StratifiedSuiteEstimate{
-		Score:                 scoreEstimate,
-		EvaluatedEvals:        evaluatedEvals,
-		TotalEvals:            totalEvals,
-		Coverage:              float64(evaluatedEvals) / float64(totalEvals),
-		IsSubset:              evaluatedEvals < totalEvals,
-		HasFullStrataCoverage: hasFullStrataCoverage,
-		UsedBaselineHistory:   usedBaselineHistory,
-		Strata:                summaries,
+		Score: Estimate{
+			Point: clampedScorePoint,
+			CI: Interval{
+				Lower: clampScore(clampedScorePoint - scoreLowerMargin),
+				Upper: clampScore(clampedScorePoint + scoreUpperMargin),
+			},
+			Confidence: acc.confidence,
+			N:          acc.evaluatedEvals,
+			Method:     scoreMethod,
+		},
+		EvaluatedEvals:        acc.evaluatedEvals,
+		TotalEvals:            acc.totalEvals,
+		Coverage:              float64(acc.evaluatedEvals) / float64(acc.totalEvals),
+		IsSubset:              acc.evaluatedEvals < acc.totalEvals,
+		HasFullStrataCoverage: acc.hasFullStrataCoverage,
+		UsedBaselineHistory:   acc.usedBaselineHistory,
+		Strata:                acc.summaries,
 	}
 
-	if canComputeBaseline {
-		baseLowerMargin := math.Sqrt(baseCoveredLowerSq) + baseUncoveredLower
-		baseUpperMargin := math.Sqrt(baseCoveredUpperSq) + baseUncoveredUpper
-		clampedBasePoint := clampScore(basePoint)
-		baseEst := Estimate{
-			Point: clampedBasePoint,
+	if acc.canComputeBaseline {
+		baselineLowerMargin := math.Sqrt(acc.baselineCoveredLowerSq) + acc.baselineUncoveredLower
+		baselineUpperMargin := math.Sqrt(acc.baselineCoveredUpperSq) + acc.baselineUncoveredUpper
+		clampedBaselinePoint := clampScore(acc.baselinePoint)
+		baselineEstimate := Estimate{
+			Point: clampedBaselinePoint,
 			CI: Interval{
-				Lower: clampScore(basePoint - baseLowerMargin),
-				Upper: clampScore(basePoint + baseUpperMargin),
+				Lower: clampScore(clampedBaselinePoint - baselineLowerMargin),
+				Upper: clampScore(clampedBaselinePoint + baselineUpperMargin),
 			},
-			Confidence: confidence,
-			N:          evaluatedEvals,
+			Confidence: acc.confidence,
+			N:          acc.evaluatedEvals,
 			Method:     "stratified-wilson",
 		}
-		result.BaselineScore = &baseEst
+		result.BaselineScore = &baselineEstimate
 	}
 
-	if canComputeDelta {
-		deltaLowerMargin := math.Sqrt(deltaCoveredLowerSq) + deltaUncoveredLower
-		deltaUpperMargin := math.Sqrt(deltaCoveredUpperSq) + deltaUncoveredUpper
-		clampedDelta := clampDelta(deltaPoint)
-		deltaEst := DeltaEstimate{
+	if acc.canComputeDelta {
+		deltaLowerMargin := math.Sqrt(acc.deltaCoveredLowerSq) + acc.deltaUncoveredLower
+		deltaUpperMargin := math.Sqrt(acc.deltaCoveredUpperSq) + acc.deltaUncoveredUpper
+		clampedDelta := clampDelta(acc.deltaPoint)
+		deltaEstimate := DeltaEstimate{
 			Delta: clampedDelta,
 			CI: Interval{
-				Lower: clampDelta(deltaPoint - deltaLowerMargin),
-				Upper: clampDelta(deltaPoint + deltaUpperMargin),
+				Lower: clampDelta(clampedDelta - deltaLowerMargin),
+				Upper: clampDelta(clampedDelta + deltaUpperMargin),
 			},
-			Confidence: confidence,
+			Confidence: acc.confidence,
 			Method:     "stratified-paired",
 		}
-		result.Delta = &deltaEst
+		result.Delta = &deltaEstimate
 	}
 
 	return result
 }
 
+func computeObservationDifferences(observations []StratifiedEvalObservation) ([]float64, float64) {
+	differences := make([]float64, len(observations))
+	sum := 0.0
+	for i, observation := range observations {
+		difference := clampScore(observation.CandidateScore) - clampScore(*observation.BaselineScore)
+		differences[i] = difference
+		sum += difference
+	}
+	return differences, sum / float64(len(observations))
+}
+
+func combineTwoStageHalfWidths(finitePopulationCorrection, betweenLower, betweenUpper, withinLower, withinUpper float64) (float64, float64) {
+	lowerSq := finitePopulationCorrection*betweenLower*betweenLower + (1.0-finitePopulationCorrection)*withinLower*withinLower
+	upperSq := finitePopulationCorrection*betweenUpper*betweenUpper + (1.0-finitePopulationCorrection)*withinUpper*withinUpper
+	return lowerSq, upperSq
+}
+
 func stratifiedScoreWithinHalfWidths(observations []StratifiedEvalObservation, meanScore, confidence float64) (float64, float64) {
-	n := len(observations)
-	if n == 0 {
+	count := len(observations)
+	if count == 0 {
 		return 0, 0
 	}
 	allHaveCI := true
-	for _, obs := range observations {
-		if obs.CandidateCI == nil {
+	for _, observation := range observations {
+		if observation.CandidateCI == nil || !isFinite(observation.CandidateCI.Lower) || !isFinite(observation.CandidateCI.Upper) {
 			allHaveCI = false
 			break
 		}
 	}
 	if allHaveCI {
 		lowerSq, upperSq := 0.0, 0.0
-		for _, obs := range observations {
-			score := clampScore(obs.CandidateScore)
-			l := math.Max(0, score-clampScore(obs.CandidateCI.Lower))
-			u := math.Max(0, clampScore(obs.CandidateCI.Upper)-score)
-			lowerSq += l * l
-			upperSq += u * u
+		for _, observation := range observations {
+			score := clampScore(observation.CandidateScore)
+			lowerHalf := math.Max(0, score-clampScore(observation.CandidateCI.Lower))
+			upperHalf := math.Max(0, clampScore(observation.CandidateCI.Upper)-score)
+			lowerSq += lowerHalf * lowerHalf
+			upperSq += upperHalf * upperHalf
 		}
-		invN := 1.0 / float64(n)
-		return math.Sqrt(lowerSq) * invN, math.Sqrt(upperSq) * invN
+		inverseCount := 1.0 / float64(count)
+		return math.Sqrt(lowerSq) * inverseCount, math.Sqrt(upperSq) * inverseCount
 	}
 
-	effectiveSamples := kishEffectiveSampleCount(observations, func(obs StratifiedEvalObservation) int {
-		return obs.CandidateSamples
+	effectiveSamples := kishEffectiveSampleCount(observations, func(observation StratifiedEvalObservation) int {
+		return observation.CandidateSamples
 	})
-	est := proportionRateFloat(meanScore, effectiveSamples, confidence)
-	return meanScore - est.CI.Lower, est.CI.Upper - meanScore
+	estimate := proportionRateFloat(meanScore, effectiveSamples, confidence)
+	return meanScore - estimate.CI.Lower, estimate.CI.Upper - meanScore
 }
 
 func stratifiedBaselineWithinHalfWidths(observations []StratifiedEvalObservation, meanScore, confidence float64) (float64, float64) {
-	n := len(observations)
-	if n == 0 {
+	count := len(observations)
+	if count == 0 {
 		return 0, 0
 	}
 	allHaveCI := true
-	for _, obs := range observations {
-		if obs.BaselineCI == nil {
+	for _, observation := range observations {
+		if observation.BaselineCI == nil || !isFinite(observation.BaselineCI.Lower) || !isFinite(observation.BaselineCI.Upper) {
 			allHaveCI = false
 			break
 		}
 	}
 	if allHaveCI {
 		lowerSq, upperSq := 0.0, 0.0
-		for _, obs := range observations {
-			score := clampScore(*obs.BaselineScore)
-			l := math.Max(0, score-clampScore(obs.BaselineCI.Lower))
-			u := math.Max(0, clampScore(obs.BaselineCI.Upper)-score)
-			lowerSq += l * l
-			upperSq += u * u
+		for _, observation := range observations {
+			score := clampScore(*observation.BaselineScore)
+			lowerHalf := math.Max(0, score-clampScore(observation.BaselineCI.Lower))
+			upperHalf := math.Max(0, clampScore(observation.BaselineCI.Upper)-score)
+			lowerSq += lowerHalf * lowerHalf
+			upperSq += upperHalf * upperHalf
 		}
-		invN := 1.0 / float64(n)
-		return math.Sqrt(lowerSq) * invN, math.Sqrt(upperSq) * invN
+		inverseCount := 1.0 / float64(count)
+		return math.Sqrt(lowerSq) * inverseCount, math.Sqrt(upperSq) * inverseCount
 	}
 
-	effectiveSamples := kishEffectiveSampleCount(observations, func(obs StratifiedEvalObservation) int {
-		return obs.BaselineSamples
+	effectiveSamples := kishEffectiveSampleCount(observations, func(observation StratifiedEvalObservation) int {
+		return observation.BaselineSamples
 	})
-	est := proportionRateFloat(meanScore, effectiveSamples, confidence)
-	return meanScore - est.CI.Lower, est.CI.Upper - meanScore
+	estimate := proportionRateFloat(meanScore, effectiveSamples, confidence)
+	return meanScore - estimate.CI.Lower, estimate.CI.Upper - meanScore
 }
 
 func stratifiedDeltaWithinHalfWidths(
 	observations []StratifiedEvalObservation,
-	diffs []float64,
-	candMean float64,
+	differences []float64,
+	candidateMean float64,
 	baselineMean *float64,
 	confidence float64,
 ) (float64, float64) {
-	n := len(observations)
-	if n == 0 {
+	count := len(observations)
+	if count == 0 {
 		return 0, 0
 	}
 	allHaveDeltaCI := true
-	for _, obs := range observations {
-		if obs.DeltaCI == nil {
+	for _, observation := range observations {
+		if observation.DeltaCI == nil || !isFinite(observation.DeltaCI.Lower) || !isFinite(observation.DeltaCI.Upper) {
 			allHaveDeltaCI = false
 			break
 		}
 	}
 	if allHaveDeltaCI {
 		lowerSq, upperSq := 0.0, 0.0
-		for i, obs := range observations {
-			d := diffs[i]
-			l := math.Max(0, d-clampDelta(obs.DeltaCI.Lower))
-			u := math.Max(0, clampDelta(obs.DeltaCI.Upper)-d)
-			lowerSq += l * l
-			upperSq += u * u
+		for i, observation := range observations {
+			difference := differences[i]
+			lowerHalf := math.Max(0, difference-clampDelta(observation.DeltaCI.Lower))
+			upperHalf := math.Max(0, clampDelta(observation.DeltaCI.Upper)-difference)
+			lowerSq += lowerHalf * lowerHalf
+			upperSq += upperHalf * upperHalf
 		}
-		invN := 1.0 / float64(n)
-		return math.Sqrt(lowerSq) * invN, math.Sqrt(upperSq) * invN
+		inverseCount := 1.0 / float64(count)
+		return math.Sqrt(lowerSq) * inverseCount, math.Sqrt(upperSq) * inverseCount
 	}
 
 	anyBaselineSamples := false
-	for _, obs := range observations {
-		if obs.BaselineSamples > 0 {
+	for _, observation := range observations {
+		if observation.BaselineSamples > 0 {
 			anyBaselineSamples = true
 			break
 		}
 	}
 	if !anyBaselineSamples {
 		// Comparing against fixed historical baseline: within-eval uncertainty comes from candidate sampling.
-		return stratifiedScoreWithinHalfWidths(observations, candMean, confidence)
+		return stratifiedScoreWithinHalfWidths(observations, candidateMean, confidence)
 	}
 
-	effectivePairs := kishEffectiveSampleCount(observations, func(obs StratifiedEvalObservation) int {
-		candSamples := max(obs.CandidateSamples, 1)
-		if obs.BaselineSamples > 0 {
-			return min(candSamples, obs.BaselineSamples)
+	effectivePairs := kishEffectiveSampleCount(observations, func(observation StratifiedEvalObservation) int {
+		candidateSamples := max(observation.CandidateSamples, 1)
+		if observation.BaselineSamples > 0 {
+			return min(candidateSamples, observation.BaselineSamples)
 		}
-		return candSamples
+		return candidateSamples
 	})
-	return gainLossWilsonHalfWidths(diffs, effectivePairs, baselineMean, confidence)
+	return gainLossWilsonHalfWidths(differences, effectivePairs, baselineMean, confidence)
 }
 
-func stratifiedDiffBetweenHalfWidths(diffs []float64, baselineMean *float64, confidence float64) (float64, float64) {
-	n := len(diffs)
-	if n == 0 {
+func stratifiedDifferenceBetweenHalfWidths(differences []float64, baselineMean *float64, confidence float64) (float64, float64) {
+	count := len(differences)
+	if count == 0 {
 		return 0, 0
 	}
 
-	wilsonLower, wilsonUpper := gainLossWilsonHalfWidths(diffs, float64(n), baselineMean, confidence)
+	wilsonLower, wilsonUpper := gainLossWilsonHalfWidths(differences, float64(count), baselineMean, confidence)
 
-	empHalf := 0.0
-	if n >= 2 {
+	empiricalHalfWidth := 0.0
+	if count >= 2 {
 		mean := 0.0
-		for _, d := range diffs {
-			mean += d
+		for _, difference := range differences {
+			mean += difference
 		}
-		mean /= float64(n)
-		sumSq := 0.0
-		for _, d := range diffs {
-			delta := d - mean
-			sumSq += delta * delta
+		mean /= float64(count)
+		sumSquaredDeviations := 0.0
+		for _, difference := range differences {
+			deviation := difference - mean
+			sumSquaredDeviations += deviation * deviation
 		}
-		variance := sumSq / float64(n-1)
-		z := NormalQuantile((1.0 + confidence) / 2.0)
-		empHalf = z * math.Sqrt(variance/float64(n))
+		variance := sumSquaredDeviations / float64(count-1)
+		zScore := NormalQuantile((1.0 + confidence) / 2.0)
+		empiricalHalfWidth = zScore * math.Sqrt(variance/float64(count))
 	}
 
-	return math.Max(empHalf, wilsonLower), math.Max(empHalf, wilsonUpper)
+	return math.Max(empiricalHalfWidth, wilsonLower), math.Max(empiricalHalfWidth, wilsonUpper)
 }
 
-func gainLossWilsonHalfWidths(diffs []float64, effectiveN float64, baselineMean *float64, confidence float64) (float64, float64) {
-	n := len(diffs)
-	if n == 0 || effectiveN <= 0 {
+func gainLossWilsonHalfWidths(differences []float64, effectiveCount float64, baselineMean *float64, confidence float64) (float64, float64) {
+	count := len(differences)
+	if count == 0 || !isFinite(effectiveCount) || effectiveCount <= 0 {
 		return 0, 0
 	}
 	gainSum, lossSum := 0.0, 0.0
-	for _, d := range diffs {
-		if d > 0 {
-			gainSum += d
-		} else if d < 0 {
-			lossSum += -d
+	for _, difference := range differences {
+		if difference > 0 {
+			gainSum += difference
+		} else if difference < 0 {
+			lossSum += -difference
 		}
 	}
-	meanGain := gainSum / float64(n)
-	meanLoss := lossSum / float64(n)
+	meanGain := gainSum / float64(count)
+	meanLoss := lossSum / float64(count)
 
-	gainEst := proportionRateFloat(meanGain, effectiveN, confidence)
-	lossEst := proportionRateFloat(meanLoss, effectiveN, confidence)
+	gainEstimate := proportionRateFloat(meanGain, effectiveCount, confidence)
+	lossEstimate := proportionRateFloat(meanLoss, effectiveCount, confidence)
 
-	gainUpper := gainEst.CI.Upper
-	lossUpper := lossEst.CI.Upper
-	if baselineMean != nil {
-		base := clampScore(*baselineMean)
-		maxGain := math.Max(meanGain, 1.0-base)
-		maxLoss := math.Max(meanLoss, base)
+	gainUpper := gainEstimate.CI.Upper
+	lossUpper := lossEstimate.CI.Upper
+	if baselineMean != nil && isFinite(*baselineMean) {
+		baseline := clampScore(*baselineMean)
+		maxGain := math.Max(meanGain, 1.0-baseline)
+		maxLoss := math.Max(meanLoss, baseline)
 		gainUpper = math.Min(gainUpper, maxGain)
 		lossUpper = math.Min(lossUpper, maxLoss)
 	}
 
-	lower := math.Hypot(math.Max(0, meanGain-gainEst.CI.Lower), math.Max(0, lossUpper-meanLoss))
-	upper := math.Hypot(math.Max(0, gainUpper-meanGain), math.Max(0, meanLoss-lossEst.CI.Lower))
+	lower := math.Hypot(math.Max(0, meanGain-gainEstimate.CI.Lower), math.Max(0, lossUpper-meanLoss))
+	upper := math.Hypot(math.Max(0, gainUpper-meanGain), math.Max(0, meanLoss-lossEstimate.CI.Lower))
 	return lower, upper
 }
 
 func kishEffectiveSampleCount(observations []StratifiedEvalObservation, sampleCount func(StratifiedEvalObservation) int) float64 {
-	n := len(observations)
-	if n == 0 {
+	count := len(observations)
+	if count == 0 {
 		return 0
 	}
-	invSum := 0.0
-	for _, obs := range observations {
-		m := sampleCount(obs)
-		if m <= 0 {
-			m = 1
+	inverseSum := 0.0
+	for _, observation := range observations {
+		samples := sampleCount(observation)
+		if samples <= 0 {
+			samples = 1
 		}
-		invSum += 1.0 / float64(m)
+		inverseSum += 1.0 / float64(samples)
 	}
-	if invSum <= 0 {
-		return float64(n)
+	if inverseSum <= 0 {
+		return float64(count)
 	}
-	return float64(n*n) / invSum
+	return float64(count*count) / inverseSum
 }
 
 // proportionRateFloat computes the Wilson score interval for a rate in [0, 1] with a continuous
-// effective sample count n > 0.
-func proportionRateFloat(rate, n, confidence float64) Estimate {
-	if confidence <= 0 || confidence >= 1 {
+// effective sample count sampleCount > 0.
+func proportionRateFloat(rate, sampleCount, confidence float64) Estimate {
+	if !isFinite(confidence) || confidence <= 0 || confidence >= 1 {
 		confidence = DefaultConfidence
 	}
-	if n <= 0 || math.IsNaN(n) {
+	if !isFinite(sampleCount) || sampleCount <= 0 {
 		return Estimate{
 			Point:      0.0,
 			CI:         Interval{Lower: 0.0, Upper: 1.0},
@@ -647,12 +702,12 @@ func proportionRateFloat(rate, n, confidence float64) Estimate {
 	}
 
 	clampedRate := clampScore(rate)
-	z := NormalQuantile((1.0 + confidence) / 2.0)
-	z2 := z * z
+	zScore := NormalQuantile((1.0 + confidence) / 2.0)
+	zSquared := zScore * zScore
 
-	denom := 1.0 + z2/n
-	center := (clampedRate + z2/(2.0*n)) / denom
-	margin := (z / denom) * math.Sqrt(clampedRate*(1.0-clampedRate)/n+z2/(4.0*n*n))
+	denominator := 1.0 + zSquared/sampleCount
+	center := (clampedRate + zSquared/(2.0*sampleCount)) / denominator
+	margin := (zScore / denominator) * math.Sqrt(clampedRate*(1.0-clampedRate)/sampleCount+zSquared/(4.0*sampleCount*sampleCount))
 
 	return Estimate{
 		Point: clampedRate,
@@ -661,9 +716,13 @@ func proportionRateFloat(rate, n, confidence float64) Estimate {
 			Upper: clampScore(center + margin),
 		},
 		Confidence: confidence,
-		N:          int(math.Round(n)),
+		N:          int(math.Round(sampleCount)),
 		Method:     "wilson",
 	}
+}
+
+func isFinite(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0)
 }
 
 func clampScore(value float64) float64 {
