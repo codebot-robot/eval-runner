@@ -330,11 +330,6 @@ func (in *ComparisonSpec) DeepCopyInto(out *ComparisonSpec) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
-	if in.EvalSubset != nil {
-		in, out := &in.EvalSubset, &out.EvalSubset
-		*out = new(EvalSubsetSpec)
-		(*in).DeepCopyInto(*out)
-	}
 	if in.PullRequest != nil {
 		in, out := &in.PullRequest, &out.PullRequest
 		*out = new(PullRequestSpec)
@@ -721,11 +716,6 @@ func (in *EvalSubsetSpec) DeepCopyInto(out *EvalSubsetSpec) {
 	if in.MaxEvals != nil {
 		in, out := &in.MaxEvals, &out.MaxEvals
 		*out = new(int)
-		**out = **in
-	}
-	if in.TimeBudget != nil {
-		in, out := &in.TimeBudget, &out.TimeBudget
-		*out = new(v1.Duration)
 		**out = **in
 	}
 	if in.MinPassingFraction != nil {
@@ -1731,11 +1721,6 @@ func (in *SuiteEstimateStatus) DeepCopyInto(out *SuiteEstimateStatus) {
 	if in.BaselineScore != nil {
 		in, out := &in.BaselineScore, &out.BaselineScore
 		*out = new(float64)
-		**out = **in
-	}
-	if in.BaselineScoreCI != nil {
-		in, out := &in.BaselineScoreCI, &out.BaselineScoreCI
-		*out = new(ConfidenceInterval)
 		**out = **in
 	}
 	if in.Delta != nil {
