@@ -84,7 +84,7 @@ type Syncer struct {
 	repoLoops         map[string]*repoLoop
 	lastFullReconcile map[string]time.Time
 	hasEverSynced     map[string]bool
-	reemitBranches    map[string]bool
+	reemitGeneration  map[string]uint64
 	suppressed        map[string]bool
 }
 
@@ -149,7 +149,7 @@ func New(opts SyncerOptions) *Syncer {
 		repoLoops:             make(map[string]*repoLoop),
 		lastFullReconcile:     make(map[string]time.Time),
 		hasEverSynced:         make(map[string]bool),
-		reemitBranches:        make(map[string]bool),
+		reemitGeneration:      make(map[string]uint64),
 		suppressed:            make(map[string]bool),
 	}
 }
@@ -248,7 +248,7 @@ func (s *Syncer) UpdateConfig(repos []RepoConfig, lsRemote, fullRec time.Duratio
 			rl.cancel()
 			stoppedLoops = append(stoppedLoops, rl)
 			delete(s.repoLoops, rKey)
-			delete(s.reemitBranches, rKey)
+			delete(s.reemitGeneration, rKey)
 		}
 	}
 
@@ -260,7 +260,7 @@ func (s *Syncer) UpdateConfig(repos []RepoConfig, lsRemote, fullRec time.Duratio
 				delete(s.lastFullReconcile, rKey)
 			}
 			if repoBranchConfigChanged(oldRepo, newRepo) {
-				s.reemitBranches[rKey] = true
+				s.reemitGeneration[rKey]++
 			}
 		}
 		if rl, exists := s.repoLoops[rKey]; exists {
@@ -556,12 +556,12 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 	s.mu.RLock()
 	hasSynced := s.hasEverSynced[rKey]
 	lastFull := s.lastFullReconcile[rKey]
-	reemit := s.reemitBranches[rKey]
+	seenReemitGeneration := s.reemitGeneration[rKey]
 	s.mu.RUnlock()
 
 	// 3. gitremote-only repositories do one ls-remote per tick
 	if f.Kind() == "gitremote" {
-		return s.syncGitRemoteOnly(ctx, ref, repoCfg, cloneURL, remoteRefs, reemit)
+		return s.syncGitRemoteOnly(ctx, ref, repoCfg, cloneURL, remoteRefs, seenReemitGeneration)
 	}
 
 	useLSRemote := (lsErr == nil && len(remoteRefs) > 0)
@@ -598,7 +598,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 				len(diff.UpdatedBranches) > 0 ||
 				len(diff.DeletedBranches) > 0
 		}
-		if !diff.HasChanges && !reemit {
+		if !diff.HasChanges && seenReemitGeneration == 0 {
 			// Zero API calls when unchanged!
 			SyncsTotal.WithLabelValues(ref.String(), "success").Inc()
 			return nil
@@ -610,7 +610,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		}
 
 		// Fill in only changed refs: NO Repository() and NO full /pulls list!
-		return s.syncFillIn(ctx, f, ref, repoCfg, cloneURL, diff, storedBranches, storedCRs, reemit)
+		return s.syncFillIn(ctx, f, ref, repoCfg, cloneURL, diff, storedBranches, storedCRs, seenReemitGeneration)
 	}
 
 	// Full reconcile tick (seeding tick or periodic reconcile)
@@ -618,10 +618,11 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		return nil
 	}
 
-	return s.syncFullReconcile(ctx, f, ref, repoCfg, cloneURL, remoteRefs, storedBranches, storedCRs, pullRequestsEnabled, reemit)
+	return s.syncFullReconcile(ctx, f, ref, repoCfg, cloneURL, remoteRefs, storedBranches, storedCRs, pullRequestsEnabled, seenReemitGeneration)
 }
 
-func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, repoCfg RepoConfig, cloneURL string, remoteRefs []*plumbing.Reference, reemit bool) error {
+func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, repoCfg RepoConfig, cloneURL string, remoteRefs []*plumbing.Reference, seenReemitGeneration uint64) error {
+	reemit := seenReemitGeneration > 0
 	branches := gitremote.ExtractBranches(remoteRefs)
 	defaultBranch := gitremote.ExtractSymbolicHEAD(remoteRefs)
 
@@ -689,7 +690,7 @@ func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, repoC
 		}
 	}
 	if reemit {
-		s.clearReemitBranches(ref)
+		s.clearReemitGeneration(ref, seenReemitGeneration)
 	}
 
 	if s.store != nil {
@@ -724,8 +725,9 @@ func (s *Syncer) syncFillIn(
 	diff RefDiff,
 	storedBranches []forge.Branch,
 	storedCRs []forge.ChangeRequest,
-	reemit bool,
+	seenReemitGeneration uint64,
 ) error {
+	reemit := seenReemitGeneration > 0
 	var events []consumer.Event
 	var newCommits []*forge.Commit
 
@@ -919,7 +921,7 @@ func (s *Syncer) syncFillIn(
 		}
 	}
 	if reemit {
-		s.clearReemitBranches(ref)
+		s.clearReemitGeneration(ref, seenReemitGeneration)
 	}
 
 	// 4. Commit to store with validators traveling in the batch
@@ -959,8 +961,9 @@ func (s *Syncer) syncFullReconcile(
 	storedBranches []forge.Branch,
 	storedCRs []forge.ChangeRequest,
 	pullRequestsEnabled bool,
-	reemit bool,
+	seenReemitGeneration uint64,
 ) error {
+	reemit := seenReemitGeneration > 0
 	var repoMeta *forge.Repository
 	if r, rErr := f.Repository(ctx, ref); rErr == nil && r != nil {
 		repoMeta = r
@@ -1243,7 +1246,7 @@ func (s *Syncer) syncFullReconcile(
 		}
 	}
 	if reemit {
-		s.clearReemitBranches(ref)
+		s.clearReemitGeneration(ref, seenReemitGeneration)
 	}
 
 	batch := &store.SyncBatch{
@@ -1319,10 +1322,12 @@ func isCROpen(cr forge.ChangeRequest) bool {
 	return strings.EqualFold(cr.State, "open") && !cr.Merged
 }
 
-func (s *Syncer) clearReemitBranches(ref forge.RepoRef) {
+func (s *Syncer) clearReemitGeneration(ref forge.RepoRef, seenGeneration uint64) {
 	rKey := strings.ToLower(ref.String())
 	s.mu.Lock()
-	delete(s.reemitBranches, rKey)
+	if s.reemitGeneration[rKey] == seenGeneration {
+		delete(s.reemitGeneration, rKey)
+	}
 	s.mu.Unlock()
 }
 

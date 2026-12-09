@@ -164,11 +164,10 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 }
 
 type repoBranchTarget struct {
-	repoConfig    *syncer.RepoConfig
-	targetRepo    string
-	branch        string
-	model         string
-	filterByModel bool
+	repoConfig *syncer.RepoConfig
+	targetRepo string
+	branch     string
+	model      string
 }
 
 // RunTopUpPass evaluates all tracked branch heads and spawns top-up runs where needed.
@@ -350,9 +349,6 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 
 		model := seedRun.Spec.Model
 		if model == "" {
-			model = target.model
-		}
-		if model == "" {
 			model = cfg.Model.DefaultModel
 		}
 		cohort := seedRun.Spec.Cohort
@@ -473,10 +469,9 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 				if len(configuredModels) > 0 {
 					for _, m := range configuredModels {
 						targets = append(targets, repoBranchTarget{
-							repoConfig:    repo,
-							branch:        b,
-							model:         m,
-							filterByModel: true,
+							repoConfig: repo,
+							branch:     b,
+							model:      m,
 						})
 					}
 					continue
@@ -498,10 +493,9 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 				sort.Strings(discoveredModels)
 				for _, m := range discoveredModels {
 					targets = append(targets, repoBranchTarget{
-						repoConfig:    repo,
-						branch:        b,
-						model:         m,
-						filterByModel: true,
+						repoConfig: repo,
+						branch:     b,
+						model:      m,
 					})
 				}
 			}
@@ -532,10 +526,9 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 		if !seen[key] {
 			seen[key] = true
 			targets = append(targets, repoBranchTarget{
-				targetRepo:    tRepo,
-				branch:        branch,
-				model:         run.Spec.Model,
-				filterByModel: true,
+				targetRepo: tRepo,
+				branch:     branch,
+				model:      run.Spec.Model,
 			})
 		}
 	}
@@ -568,7 +561,7 @@ func (r *HeadTopUpRunner) filterRunsForTarget(runs []*v1alpha1.Run, target repoB
 			}
 		}
 
-		if target.filterByModel && run.Spec.Model != target.model {
+		if run.Spec.Model != target.model {
 			continue
 		}
 

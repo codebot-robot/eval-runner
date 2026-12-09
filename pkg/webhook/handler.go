@@ -374,6 +374,9 @@ func (s *Server) findComparisonForHeadSHA(ctx context.Context, targetRepo, headS
 	var best *v1alpha1.Comparison
 	for i := range compList.Items {
 		comp := &compList.Items[i]
+		if comp.Spec.PullRequest == nil {
+			continue
+		}
 
 		// 1. Check head SHA exact match on labels or spec
 		compHeadSHA := comp.Labels[LabelHeadSHA]

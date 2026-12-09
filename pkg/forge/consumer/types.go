@@ -15,6 +15,7 @@
 package consumer
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -157,24 +158,52 @@ func (repo RepoConfig) CompareModelsEnabled() bool {
 	return repo.CompareModels != nil && *repo.CompareModels
 }
 
+// MatchesRef reports whether this repository configuration refers to ref.
+func (repo RepoConfig) MatchesRef(ref forge.RepoRef) bool {
+	if !repo.Ref.IsZero() {
+		return repo.Ref.Equal(ref)
+	}
+	if repo.Name == "" {
+		return false
+	}
+	identifier := repoIdentifier(ref)
+	return strings.EqualFold(repo.Name, identifier) || strings.EqualFold(repo.Name, ref.String())
+}
+
+// NormalizeModels trims whitespace from each model entry, rejects empty entries,
+// and deduplicates while preserving first-seen order.
+func NormalizeModels(models []string) ([]string, error) {
+	for _, model := range models {
+		if strings.TrimSpace(model) == "" {
+			return nil, fmt.Errorf("model entries cannot be empty")
+		}
+	}
+	return dedupeNonEmptyModels(models), nil
+}
+
+func dedupeNonEmptyModels(models []string) []string {
+	if len(models) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(models))
+	normalized := make([]string, 0, len(models))
+	for _, model := range models {
+		trimmed := strings.TrimSpace(model)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		normalized = append(normalized, trimmed)
+	}
+	return normalized
+}
+
 // ResolvedModels returns the deduplicated list of tracked models for this repository.
 // When Models is omitted or empty, it falls back to defaultModel.
 // The first model in the returned slice is the primary baseline model.
 func (repo RepoConfig) ResolvedModels(defaultModel string) []string {
-	if len(repo.Models) > 0 {
-		seen := make(map[string]bool, len(repo.Models))
-		resolved := make([]string, 0, len(repo.Models))
-		for _, m := range repo.Models {
-			trimmed := strings.TrimSpace(m)
-			if trimmed == "" || seen[trimmed] {
-				continue
-			}
-			seen[trimmed] = true
-			resolved = append(resolved, trimmed)
-		}
-		if len(resolved) > 0 {
-			return resolved
-		}
+	if normalized := dedupeNonEmptyModels(repo.Models); len(normalized) > 0 {
+		return normalized
 	}
 	if trimmed := strings.TrimSpace(defaultModel); trimmed != "" {
 		return []string{trimmed}

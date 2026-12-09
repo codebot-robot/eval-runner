@@ -1933,4 +1933,34 @@ func TestBranchHeadReporting_MultiModelPrimaryOnly(t *testing.T) {
 	if !strings.Contains(checkRuns[0].Title, "100%") || !strings.Contains(checkRuns[0].Title, "n=8") {
 		t.Errorf("check run title = %q, expected primary-only 100%% and n=8 (not pooled with secondary model)", checkRuns[0].Title)
 	}
+
+	// Downgrading repository config from [primaryModel, secondaryModel] to [primaryModel]
+	// must still prevent leftover secondaryModel runs from overwriting primaryModel's check run.
+	reconciler.Config.Repositories = []consumer.RepoConfig{
+		{
+			Name:     "gke-labs/eval-runner",
+			Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+			Branches: []string{"main"},
+			Models:   []string{primaryModel},
+		},
+	}
+	if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{
+		NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: secondaryRun.Name},
+	}); err != nil {
+		t.Fatalf("reconcile leftover secondary run after downgrade failed: %v", err)
+	}
+	checkRuns = ghServer.CheckRuns()
+	if len(checkRuns) != 1 || !strings.Contains(checkRuns[0].Title, "100%") {
+		t.Errorf("leftover secondary run after single-model downgrade must not overwrite check run, got %+v", checkRuns)
+	}
+
+	// A RepoConfig on a different host with the same owner/name must not match github.com.
+	otherHostRepo := consumer.RepoConfig{
+		Name:   "gitlab.com/gke-labs/eval-runner",
+		Ref:    forge.RepoRef{Host: "gitlab.com", Owner: "gke-labs", Name: "eval-runner"},
+		Models: []string{primaryModel},
+	}
+	if otherHostRepo.MatchesRef(forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}) {
+		t.Errorf("expected MatchesRef to reject mismatched host")
+	}
 }

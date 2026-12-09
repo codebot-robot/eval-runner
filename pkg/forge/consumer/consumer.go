@@ -162,11 +162,8 @@ func repoIdentifier(ref forge.RepoRef) string {
 }
 
 func (c *Consumer) findRepoConfig(cfg Config, repo forge.RepoRef) (RepoConfig, bool) {
-	identifier := repoIdentifier(repo)
 	for _, tracked := range cfg.TrackedRepos {
-		if (!tracked.Ref.IsZero() && tracked.Ref.Equal(repo)) ||
-			strings.EqualFold(tracked.Name, identifier) ||
-			strings.EqualFold(tracked.Name, repo.String()) {
+		if tracked.MatchesRef(repo) {
 			return tracked, true
 		}
 	}
@@ -191,11 +188,10 @@ func (c *Consumer) resolvedModels(cfg Config, repo forge.RepoRef) []string {
 }
 
 func (c *Consumer) primaryModel(cfg Config, repo forge.RepoRef) string {
-	models := c.resolvedModels(cfg, repo)
-	if len(models) == 0 {
-		return ""
+	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
+		return tracked.PrimaryModel(cfg.DefaultModel)
 	}
-	return models[0]
+	return strings.TrimSpace(cfg.DefaultModel)
 }
 
 func (c *Consumer) compareModelsEnabled(cfg Config, repo forge.RepoRef) bool {
@@ -320,45 +316,57 @@ func (c *Consumer) processBranchAdvanced(ctx context.Context, cfg Config, ev Bra
 	}
 
 	if len(models) > 1 && c.compareModelsEnabled(cfg, ev.Repo) {
-		primaryModel := models[0]
-		primaryRunName := runNames[0]
-		for i := 1; i < len(models); i++ {
-			candModel := models[i]
-			candRunName := runNames[i]
-			compName := ModelComparisonName(targetRepo, ev.NewSHA, primaryModel, candModel, cfg.IsMultiRepo)
-			comp := &v1alpha1.Comparison{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      compName,
-					Namespace: cfg.Namespace,
-					Labels: map[string]string{
-						LabelRepo:       sanitizedRepo,
-						LabelTargetRepo: sanitizedRepo,
-						LabelHeadSHA:    ev.NewSHA,
-						LabelBranch:     sanitizedBranch,
-					},
-				},
-				Spec: v1alpha1.ComparisonSpec{
-					Baseline: v1alpha1.ComparisonRunRef{
-						Run: primaryRunName,
-					},
-					Candidate: v1alpha1.ComparisonRunRef{
-						Run: candRunName,
-					},
-					Sampling: &v1alpha1.ComparisonSamplingSpec{
-						BatchSize:         cfg.DefaultBatchSize,
-						MaxSamplesPerEval: cfg.DefaultMaxSamplesPerEval,
-					},
-					BudgetUSD: cfg.DefaultBudgetUSD,
-				},
-			}
-			if err := c.CreateOrUpdateComparison(ctx, comp); err != nil {
-				return fmt.Errorf("failed to reconcile model comparison %s/%s: %w", cfg.Namespace, compName, err)
-			}
-			log.Printf("consumer: successfully reconciled model comparison %s/%s for commit %s (baseline %s vs candidate %s)",
-				cfg.Namespace, compName, ev.NewSHA, primaryModel, candModel)
+		if err := c.reconcileModelComparisons(ctx, cfg, targetRepo, sanitizedRepo, sanitizedBranch, ev.NewSHA, models, runNames); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+func (c *Consumer) reconcileModelComparisons(
+	ctx context.Context,
+	cfg Config,
+	targetRepo, sanitizedRepo, sanitizedBranch, commitSHA string,
+	models, runNames []string,
+) error {
+	primaryModel := models[0]
+	primaryRunName := runNames[0]
+	for i := 1; i < len(models); i++ {
+		candidateModel := models[i]
+		candidateRunName := runNames[i]
+		comparisonName := ModelComparisonName(targetRepo, commitSHA, primaryModel, candidateModel, cfg.IsMultiRepo)
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      comparisonName,
+				Namespace: cfg.Namespace,
+				Labels: map[string]string{
+					LabelRepo:       sanitizedRepo,
+					LabelTargetRepo: sanitizedRepo,
+					LabelHeadSHA:    commitSHA,
+					LabelBranch:     sanitizedBranch,
+				},
+			},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline: v1alpha1.ComparisonRunRef{
+					Run: primaryRunName,
+				},
+				Candidate: v1alpha1.ComparisonRunRef{
+					Run: candidateRunName,
+				},
+				Sampling: &v1alpha1.ComparisonSamplingSpec{
+					BatchSize:         cfg.DefaultBatchSize,
+					MaxSamplesPerEval: cfg.DefaultMaxSamplesPerEval,
+				},
+				BudgetUSD: cfg.DefaultBudgetUSD,
+			},
+		}
+		if err := c.CreateOrUpdateComparison(ctx, comparison); err != nil {
+			return fmt.Errorf("failed to reconcile model comparison %s/%s: %w", cfg.Namespace, comparisonName, err)
+		}
+		log.Printf("consumer: successfully reconciled model comparison %s/%s for commit %s (baseline %s vs candidate %s)",
+			cfg.Namespace, comparisonName, commitSHA, primaryModel, candidateModel)
+	}
 	return nil
 }
 
@@ -457,8 +465,15 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 	if existingComp != nil && existingComp.Spec.PullRequest != nil &&
 		strings.EqualFold(existingComp.Spec.PullRequest.BaseSHA, baseSHA) &&
 		existingComp.Spec.Baseline.Run != "" {
-		defaultBaseRunName = existingComp.Spec.Baseline.Run
-	} else {
+		var existingBaseline v1alpha1.Run
+		err := c.client.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: existingComp.Spec.Baseline.Run}, &existingBaseline)
+		if err == nil && existingBaseline.Spec.Model == model {
+			defaultBaseRunName = existingComp.Spec.Baseline.Run
+		} else if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to get existing baseline run %s/%s: %w", cfg.Namespace, existingComp.Spec.Baseline.Run, err)
+		}
+	}
+	if defaultBaseRunName == "" {
 		var err error
 		defaultBaseRunName, err = c.resolveBaselineRunName(ctx, cfg.Namespace, baseRepo, baseSHA, model, true, cfg.IsMultiRepo)
 		if err != nil {
@@ -880,8 +895,8 @@ func RepoHash(repo string) string {
 
 // ModelHash returns a deterministic 7-character lowercase hexadecimal SHA-256 hash of a model identifier.
 func ModelHash(model string) string {
-	norm := strings.TrimSpace(model)
-	h := sha256.Sum256([]byte(norm))
+	normalized := strings.TrimSpace(model)
+	h := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(h[:])[:7]
 }
 
@@ -897,12 +912,12 @@ func ComparisonName(repo string, prNum int, isMultiRepo bool) string {
 // candidateModel against baselineModel at the same commit.
 func ModelComparisonName(repo string, commitSHA string, baselineModel string, candidateModel string, isMultiRepo bool) string {
 	sha7 := ShortSHA(commitSHA)
-	baseHash := ModelHash(baselineModel)
-	candHash := ModelHash(candidateModel)
+	baselineHash := ModelHash(baselineModel)
+	candidateHash := ModelHash(candidateModel)
 	if isMultiRepo && repo != "" {
-		return fmt.Sprintf("model-%s-%s-%s-%s", RepoHash(repo), sha7, baseHash, candHash)
+		return fmt.Sprintf("model-%s-%s-%s-%s", RepoHash(repo), sha7, baselineHash, candidateHash)
 	}
-	return fmt.Sprintf("model-%s-%s-%s", sha7, baseHash, candHash)
+	return fmt.Sprintf("model-%s-%s-%s", sha7, baselineHash, candidateHash)
 }
 
 // CandidateRunName returns the deterministic candidate Run resource name for a PR and head commit.

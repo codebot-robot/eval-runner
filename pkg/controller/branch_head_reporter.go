@@ -229,24 +229,6 @@ func isTrackedBranchRun(run *v1alpha1.Run) bool {
 		run.Labels[consumer.LabelBranch] != ""
 }
 
-func repoConfigMatchesRef(repo consumer.RepoConfig, ref forge.RepoRef) bool {
-	if !repo.Ref.IsZero() {
-		if repo.Ref.Equal(ref) {
-			return true
-		}
-		if strings.EqualFold(repo.Ref.Owner, ref.Owner) && strings.EqualFold(repo.Ref.Name, ref.Name) {
-			return true
-		}
-	}
-	if repo.Name != "" {
-		ownerName := fmt.Sprintf("%s/%s", ref.Owner, ref.Name)
-		if strings.EqualFold(repo.Name, ownerName) || strings.EqualFold(repo.Name, ref.String()) {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *RunReconciler) shouldReportBranchHeadModel(repoRef forge.RepoRef, model string) bool {
 	r.cfgMu.RLock()
 	repos := r.Config.Repositories
@@ -254,9 +236,9 @@ func (r *RunReconciler) shouldReportBranchHeadModel(repoRef forge.RepoRef, model
 	r.cfgMu.RUnlock()
 
 	for _, repo := range repos {
-		if repoConfigMatchesRef(repo, repoRef) {
-			models := repo.ResolvedModels(defaultModel)
-			if len(models) > 1 && model != "" && model != models[0] {
+		if repo.MatchesRef(repoRef) {
+			primaryModel := repo.PrimaryModel(defaultModel)
+			if primaryModel != "" && model != "" && model != primaryModel {
 				return false
 			}
 			return true
