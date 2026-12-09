@@ -1459,14 +1459,11 @@ func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *
 	})
 }
 
-func isStaleBatchRun(existingRun *v1alpha1.Run, targetCommit, targetModel string) bool {
-	if targetCommit != "" && existingRun.Spec.Repo.Commit != targetCommit {
+func isStaleBatchRun(existingRun, targetRun *v1alpha1.Run) bool {
+	if targetRun.Spec.Repo.Commit != "" && existingRun.Spec.Repo.Commit != targetRun.Spec.Repo.Commit {
 		return true
 	}
-	if targetModel != "" && existingRun.Spec.Model != targetModel {
-		return true
-	}
-	return false
+	return existingRun.Spec.Model != targetRun.Spec.Model
 }
 
 func disambiguatedBaselineBatchRunName(comparisonName string, batchIndex int, batchKey string) string {
@@ -1475,10 +1472,10 @@ func disambiguatedBaselineBatchRunName(comparisonName string, batchIndex int, ba
 		keySuffix = keySuffix[:8]
 	}
 	suffix := fmt.Sprintf("-b%d-base-%s", batchIndex, keySuffix)
-	maxBaseLen := 63 - len(suffix)
+	maxBaseLength := 63 - len(suffix)
 	base := comparisonName
-	if len(base) > maxBaseLen {
-		base = strings.TrimRight(base[:maxBaseLen], "-")
+	if len(base) > maxBaseLength {
+		base = strings.TrimRight(base[:maxBaseLength], "-")
 	}
 	return base + suffix
 }
@@ -1522,7 +1519,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 
 	var existingRun v1alpha1.Run
 	err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
-	if err == nil && role == RoleBaseline && isStaleBatchRun(&existingRun, templateRun.Spec.Repo.Commit, templateRun.Spec.Model) {
+	if err == nil && role == RoleBaseline && isStaleBatchRun(&existingRun, templateRun) {
 		// Another Comparison may still reference the previous shared baseline batch Run,
 		// so leave it intact and disambiguate the new baseline batch Run name with the batchKey.
 		runName = disambiguatedBaselineBatchRunName(comp.Name, batchIndex, batchKey)
@@ -1579,7 +1576,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 		if existingRun.DeletionTimestamp != nil {
 			return "", fmt.Errorf("batch run %q is terminating: waiting for cleanup: %w", runName, errBatchRunTerminating)
 		}
-		if role == RoleCandidate && isStaleBatchRun(&existingRun, templateRun.Spec.Repo.Commit, templateRun.Spec.Model) {
+		if role == RoleCandidate && isStaleBatchRun(&existingRun, templateRun) {
 			return "", fmt.Errorf("stale batch run %q exists for commit %s model %s (want commit %s model %s); cleanup pending", runName, existingRun.Spec.Repo.Commit, existingRun.Spec.Model, templateRun.Spec.Repo.Commit, templateRun.Spec.Model)
 		}
 	}
@@ -2086,17 +2083,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 
 		// Delete stale candidate extension Runs from previous candidate commits or models before persisting status reset.
-		candidateCommit := ""
-		candidateModel := ""
-		if cRun != nil {
-			candidateCommit = cRun.Spec.Repo.Commit
-			candidateModel = cRun.Spec.Model
-		} else if comp.Spec.PullRequest != nil {
-			candidateCommit = comp.Spec.PullRequest.HeadSHA
-		}
-
-		deleteAllCandidateExtensions := candChanged && cRun == nil && candidateCommit == "" && candidateModel == ""
-		if candidateCommit != "" || candidateModel != "" || deleteAllCandidateExtensions {
+		if cRun != nil || candChanged {
 			var runList v1alpha1.RunList
 			if err := r.List(ctx, &runList, client.InNamespace(comp.Namespace), client.MatchingLabels{LabelComparison: comp.Name}); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed listing runs for comparison %s: %w", comp.Name, err)
@@ -2106,7 +2093,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				if run.Labels[LabelRole] != RoleCandidate {
 					continue
 				}
-				if !deleteAllCandidateExtensions && !isStaleBatchRun(run, candidateCommit, candidateModel) {
+				if cRun != nil && !isStaleBatchRun(run, cRun) {
 					continue
 				}
 				if run.DeletionTimestamp != nil {
@@ -2364,7 +2351,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 			break
 		}
-		if isStaleBatchRun(&cRun, candidateRun.Spec.Repo.Commit, candidateRun.Spec.Model) {
+		if isStaleBatchRun(&cRun, &candidateRun) {
 			break
 		}
 		if cRun.DeletionTimestamp != nil {
@@ -2376,7 +2363,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", baseName, err)
 			}
-		} else if isStaleBatchRun(&bRun, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model) {
+		} else if isStaleBatchRun(&bRun, &baselineRun) {
 			staleBaseCollision = true
 		} else {
 			if bRun.DeletionTimestamp != nil {
