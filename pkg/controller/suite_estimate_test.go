@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,34 +56,34 @@ func manifestSHA256(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func buildHistoryBaselineRun(namespace, name, repoURL, branch, model string, manifest *v1alpha1.Manifest) *v1alpha1.Run {
-	now := metav1.NewTime(time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC))
+func buildHistoryBaselineRun(namespace, name, repoURL, branch, model string, createdAt time.Time, manifest *v1alpha1.Manifest) *v1alpha1.Run {
+	created := metav1.NewTime(createdAt)
 	evals := make([]v1alpha1.EvalStatus, 0, len(manifest.Evals))
-	for _, ev := range manifest.Evals {
+	for _, evalEntry := range manifest.Evals {
 		var rate float64
 		var successes int
 		switch {
-		case ev.ID[:7] == "failing":
+		case strings.HasPrefix(evalEntry.ID, "failing/"):
 			rate, successes = 0.20, 2
-		case ev.ID[:9] == "uncertain":
+		case strings.HasPrefix(evalEntry.ID, "uncertain/"):
 			rate, successes = 0.70, 7
 		default:
 			rate, successes = 1.00, 10
 		}
-		r := rate
+		rateCopy := rate
 		evals = append(evals, v1alpha1.EvalStatus{
-			ID:          ev.ID,
+			ID:          evalEntry.ID,
 			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     10,
 			Successes:   successes,
-			SuccessRate: &r,
+			SuccessRate: &rateCopy,
 		})
 	}
 	return &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:              name,
 			Namespace:         namespace,
-			CreationTimestamp: now,
+			CreationTimestamp: created,
 			Labels: map[string]string{
 				configkeys.LabelBranch: branch,
 			},
@@ -109,10 +110,11 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 	}
 
 	const (
-		ns      = "default"
-		repoURL = "https://github.com/example/large-suite.git"
-		commit  = "2222222222222222222222222222222222222222"
+		namespace       = "default"
+		repoURL         = "https://github.com/example/large-suite.git"
+		candidateCommit = "2222222222222222222222222222222222222222"
 	)
+	baseTime := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	manifest := buildControllerLargeManifest()
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -121,9 +123,9 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 
 	sink := artifacts.NewInMemorySink()
 	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
-		RunNamespace: ns,
+		RunNamespace: namespace,
 		RunName:      "candidate-new-model",
-		Commit:       commit,
+		Commit:       candidateCommit,
 		EvalCount:    len(manifest.Evals),
 	}, manifestBytes)
 	if err != nil {
@@ -131,19 +133,20 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 	}
 	manifestHash := manifestSHA256(manifestBytes)
 
-	// Sibling baseline Run on main with baseline model provides history for a brand-new candidate model.
-	historyRun := buildHistoryBaselineRun(ns, "baseline-main", repoURL, "main", "google/gemini-baseline", manifest)
+	// Sibling baseline Run created BEFORE candidateRun provides history for a brand-new candidate model.
+	historyRun := buildHistoryBaselineRun(namespace, "baseline-main", repoURL, "main", "google/gemini-baseline", baseTime, manifest)
 
 	candidateRun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "candidate-new-model",
-			Namespace: ns,
+			Name:              "candidate-new-model",
+			Namespace:         namespace,
+			CreationTimestamp: metav1.NewTime(baseTime.Add(5 * time.Minute)),
 			Labels: map[string]string{
 				configkeys.LabelBranch: "main",
 			},
 		},
 		Spec: v1alpha1.RunSpec{
-			Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: commit},
+			Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: candidateCommit},
 			Model: "google/gemini-new-candidate",
 			EvalSubset: &v1alpha1.EvalSubsetSpec{
 				MaxEvals: ptr.To(12),
@@ -160,14 +163,14 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 		},
 	}
 
-	c := fake.NewClientBuilder().
+	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&v1alpha1.Run{}).
 		WithObjects(historyRun, candidateRun).
 		Build()
 
 	reconciler := &RunReconciler{
-		Client:       c,
+		Client:       kubeClient,
 		Scheme:       scheme,
 		ArtifactSink: sink,
 	}
@@ -183,38 +186,51 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 		id := selectedStatuses[i].ID
 		var rate float64
 		switch {
-		case id[:7] == "failing":
+		case strings.HasPrefix(id, "failing/"):
 			strataHit["failing"]++
 			rate = 0.20
-		case id[:9] == "uncertain":
+		case strings.HasPrefix(id, "uncertain/"):
 			strataHit["uncertain"]++
 			rate = 0.70
 		default:
 			strataHit["passing"]++
 			rate = 1.00
 		}
-		r := rate
+		rateCopy := rate
 		selectedStatuses[i].Phase = v1alpha1.EvalPhaseCompleted
 		selectedStatuses[i].Samples = 10
 		selectedStatuses[i].Successes = int(math.Round(rate * 10))
-		selectedStatuses[i].SuccessRate = &r
+		selectedStatuses[i].SuccessRate = &rateCopy
 	}
 	if strataHit["failing"] == 0 || strataHit["uncertain"] == 0 || strataHit["passing"] == 0 {
 		t.Fatalf("expected all 3 strata covered in 12-eval subset, got %v", strataHit)
 	}
 
-	// 2. Persist completed evals on candidateRun and reconcile Running -> Completed to verify SuiteEstimate.
+	// 2. Add a newer baseline Run created AFTER candidateRun with inverted outcomes (0% on passing)
+	//    and clear the in-memory cache to verify CreationTimestamp anchoring prevents post-hoc strata drift.
+	laterRun := buildHistoryBaselineRun(namespace, "later-baseline-main", repoURL, "main", "google/gemini-baseline", baseTime.Add(10*time.Minute), manifest)
+	for i := range laterRun.Status.Evals {
+		zero := 0.0
+		laterRun.Status.Evals[i].Successes = 0
+		laterRun.Status.Evals[i].SuccessRate = &zero
+	}
+	if err := kubeClient.Create(ctx, laterRun); err != nil {
+		t.Fatalf("Create laterRun: %v", err)
+	}
+	reconciler.evictCachedSuiteHistory(namespace + "/" + candidateRun.Name)
+
+	// 3. Persist completed evals on candidateRun and reconcile Running -> Completed to verify SuiteEstimate.
 	candidateRun.Status.Evals = selectedStatuses
-	if err := c.Status().Update(ctx, candidateRun); err != nil {
+	if err := kubeClient.Status().Update(ctx, candidateRun); err != nil {
 		t.Fatalf("status update: %v", err)
 	}
 
-	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: candidateRun.Name}}); err != nil {
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: candidateRun.Name}}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
 
 	var updated v1alpha1.Run
-	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: candidateRun.Name}, &updated); err != nil {
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: candidateRun.Name}, &updated); err != nil {
 		t.Fatalf("Get updated Run: %v", err)
 	}
 	if updated.Status.Phase != v1alpha1.RunPhaseCompleted {
@@ -224,20 +240,20 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 		t.Fatalf("expected Run.Status.Summary.SuiteEstimate to be populated")
 	}
 
-	est := updated.Status.Summary.SuiteEstimate
+	estimate := updated.Status.Summary.SuiteEstimate
 	// True full-suite score = (4*0.20 + 6*0.70 + 30*1.00) / 40 = 35 / 40 = 0.875.
 	wantScore := 0.875
-	if math.Abs(est.Score-wantScore) > 1e-6 {
-		t.Errorf("SuiteEstimate.Score = %.5f, want %.5f", est.Score, wantScore)
+	if math.Abs(estimate.Score-wantScore) > 1e-6 {
+		t.Errorf("SuiteEstimate.Score = %.5f, want %.5f", estimate.Score, wantScore)
 	}
-	if est.EvaluatedEvals != 12 || est.TotalEvals != 40 || !est.IsSubset {
-		t.Errorf("unexpected coverage: %d/%d isSubset=%v", est.EvaluatedEvals, est.TotalEvals, est.IsSubset)
+	if estimate.EvaluatedEvals != 12 || estimate.TotalEvals != 40 || !estimate.IsSubset {
+		t.Errorf("unexpected coverage: %d/%d isSubset=%v", estimate.EvaluatedEvals, estimate.TotalEvals, estimate.IsSubset)
 	}
-	if !est.HasFullStrataCoverage || !est.UsedBaselineHistory {
-		t.Errorf("expected full strata coverage and baseline history usage: %+v", est)
+	if !estimate.HasFullStrataCoverage || !estimate.UsedBaselineHistory {
+		t.Errorf("expected full strata coverage and baseline history usage: %+v", estimate)
 	}
-	if est.Delta == nil || math.Abs(*est.Delta) > 1e-6 {
-		t.Errorf("expected delta ~0, got %+v", est.Delta)
+	if estimate.Delta == nil || math.Abs(*estimate.Delta) > 1e-6 {
+		t.Errorf("expected delta ~0 anchored to pre-creation history, got %+v", estimate.Delta)
 	}
 }
 
@@ -249,11 +265,12 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 	}
 
 	const (
-		ns         = "default"
-		repoURL    = "https://github.com/example/large-suite.git"
-		baseCommit = "1111111111111111111111111111111111111111"
-		candCommit = "2222222222222222222222222222222222222222"
+		namespace       = "default"
+		repoURL         = "https://github.com/example/large-suite.git"
+		baselineCommit  = "1111111111111111111111111111111111111111"
+		candidateCommit = "2222222222222222222222222222222222222222"
 	)
+	baseTime := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	manifest := buildControllerLargeManifest()
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -262,9 +279,9 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 
 	sink := artifacts.NewInMemorySink()
 	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
-		RunNamespace: ns,
-		RunName:      "cand-subset",
-		Commit:       candCommit,
+		RunNamespace: namespace,
+		RunName:      "candidate-subset",
+		Commit:       candidateCommit,
 		EvalCount:    len(manifest.Evals),
 	}, manifestBytes)
 	if err != nil {
@@ -273,14 +290,12 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 	manifestHash := manifestSHA256(manifestBytes)
 
 	// Build a full 40-eval baseline Run and a 12-eval stratified candidate Run.
-	baseRun := buildHistoryBaselineRun(ns, "base-full", repoURL, "main", "google/gemini-base", manifest)
-	baseRun.Status.Discovery.ManifestPath = manifestURI
-	baseRun.Status.Discovery.ManifestHash = manifestHash
+	baselineRun := buildHistoryBaselineRun(namespace, "baseline-full", repoURL, "main", "google/gemini-base", baseTime, manifest)
+	baselineRun.Status.Discovery.ManifestPath = manifestURI
+	baselineRun.Status.Discovery.ManifestHash = manifestHash
 
 	// Candidate evaluates 4 failing, 4 uncertain, 4 passing = 12 evals, improving failing 0.20 -> 0.70 (+0.50).
-	// True full-suite baseline = 35/40 = 0.875.
-	// True full-suite delta = (4 * +0.50) / 40 = +0.050.
-	// True full-suite candidate = 0.925.
+	// True full-suite baseline = 35/40 = 0.875; delta = +0.050; candidate = 0.925.
 	selectedIDs := []string{
 		"failing/eval-00", "failing/eval-01", "failing/eval-02", "failing/eval-03",
 		"uncertain/eval-00", "uncertain/eval-01", "uncertain/eval-02", "uncertain/eval-03",
@@ -292,76 +307,76 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 	}
 
 	makeScores := func(passes, total int) []stats.SampleScore {
-		out := make([]stats.SampleScore, total)
+		scores := make([]stats.SampleScore, total)
 		for i := range total {
 			score := 0.0
 			if i < passes {
 				score = 1.0
 			}
-			out[i] = stats.SampleScore{ID: fmt.Sprintf("s%d", i+1), Score: score}
+			scores[i] = stats.SampleScore{ID: fmt.Sprintf("s%d", i+1), Score: score}
 		}
-		return out
+		return scores
 	}
 
-	// Store synthetic Inspect logs for the 12 compared evals on both baseline and candidate.
-	for i := range baseRun.Status.Evals {
-		id := baseRun.Status.Evals[i].ID
+	for i := range baselineRun.Status.Evals {
+		id := baselineRun.Status.Evals[i].ID
 		if !selectedSet[id] {
 			continue
 		}
-		passes := baseRun.Status.Evals[i].Successes
+		passes := baselineRun.Status.Evals[i].Successes
 		logData := makeSyntheticInspectLog(id, makeScores(passes, 10))
-		loc, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
-			RunNamespace: ns,
-			RunName:      baseRun.Name,
-			Commit:       baseCommit,
+		location, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
+			RunNamespace: namespace,
+			RunName:      baselineRun.Name,
+			Commit:       baselineCommit,
 			EvalID:       id,
 		}, "eval.json", logData)
 		if err != nil {
-			t.Fatalf("StoreEvalFile base %s: %v", id, err)
+			t.Fatalf("StoreEvalFile baseline %s: %v", id, err)
 		}
-		baseRun.Status.Evals[i].LogPath = loc
+		baselineRun.Status.Evals[i].LogPath = location
 	}
 
-	candEvals := make([]v1alpha1.EvalStatus, 0, len(selectedIDs))
+	candidateEvals := make([]v1alpha1.EvalStatus, 0, len(selectedIDs))
 	for _, id := range selectedIDs {
 		var passes int
 		switch {
-		case id[:7] == "failing":
+		case strings.HasPrefix(id, "failing/"):
 			passes = 7
-		case id[:9] == "uncertain":
+		case strings.HasPrefix(id, "uncertain/"):
 			passes = 7
 		default:
 			passes = 10
 		}
 		rate := float64(passes) / 10.0
 		logData := makeSyntheticInspectLog(id, makeScores(passes, 10))
-		loc, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
-			RunNamespace: ns,
-			RunName:      "cand-subset",
-			Commit:       candCommit,
+		location, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
+			RunNamespace: namespace,
+			RunName:      "candidate-subset",
+			Commit:       candidateCommit,
 			EvalID:       id,
 		}, "eval.json", logData)
 		if err != nil {
-			t.Fatalf("StoreEvalFile cand %s: %v", id, err)
+			t.Fatalf("StoreEvalFile candidate %s: %v", id, err)
 		}
-		candEvals = append(candEvals, v1alpha1.EvalStatus{
+		candidateEvals = append(candidateEvals, v1alpha1.EvalStatus{
 			ID:          id,
 			Phase:       v1alpha1.EvalPhaseCompleted,
 			Samples:     10,
 			Successes:   passes,
 			SuccessRate: &rate,
-			LogPath:     loc,
+			LogPath:     location,
 		})
 	}
 
-	candRun := &v1alpha1.Run{
+	candidateRun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "cand-subset",
-			Namespace: ns,
+			Name:              "candidate-subset",
+			Namespace:         namespace,
+			CreationTimestamp: metav1.NewTime(baseTime.Add(5 * time.Minute)),
 		},
 		Spec: v1alpha1.RunSpec{
-			Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: candCommit},
+			Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: candidateCommit},
 			Model: "google/gemini-candidate",
 			Evals: selectedIDs,
 		},
@@ -372,39 +387,40 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 				ManifestHash: manifestHash,
 				EvalCount:    len(manifest.Evals),
 			},
-			Evals: candEvals,
+			Evals: candidateEvals,
 		},
 	}
 
-	comp := &v1alpha1.Comparison{
+	comparison := &v1alpha1.Comparison{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      "comp-subset-model",
-			Namespace: ns,
+			Name:              "comparison-subset-model",
+			Namespace:         namespace,
+			CreationTimestamp: metav1.NewTime(baseTime.Add(6 * time.Minute)),
 		},
 		Spec: v1alpha1.ComparisonSpec{
-			Baseline:  v1alpha1.ComparisonRunRef{Run: baseRun.Name},
-			Candidate: v1alpha1.ComparisonRunRef{Run: candRun.Name},
+			Baseline:  v1alpha1.ComparisonRunRef{Run: baselineRun.Name},
+			Candidate: v1alpha1.ComparisonRunRef{Run: candidateRun.Name},
 		},
 	}
 
-	c := fake.NewClientBuilder().
+	kubeClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.Comparison{}).
-		WithObjects(baseRun, candRun, comp).
+		WithObjects(baselineRun, candidateRun, comparison).
 		Build()
 
 	reconciler := &ComparisonReconciler{
-		Client:       c,
+		Client:       kubeClient,
 		Scheme:       scheme,
 		ArtifactSink: sink,
 	}
 
-	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: comp.Name}}); err != nil {
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: comparison.Name}}); err != nil {
 		t.Fatalf("Reconcile comparison: %v", err)
 	}
 
 	var updated v1alpha1.Comparison
-	if err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: comp.Name}, &updated); err != nil {
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Name}, &updated); err != nil {
 		t.Fatalf("Get updated Comparison: %v", err)
 	}
 	if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
@@ -414,20 +430,20 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 		t.Fatalf("expected Comparison.Status.SuiteEstimate to be populated")
 	}
 
-	est := updated.Status.SuiteEstimate
-	if est.EvaluatedEvals != 12 || est.TotalEvals != 40 || !est.IsSubset {
-		t.Errorf("unexpected coverage: %d/%d isSubset=%v", est.EvaluatedEvals, est.TotalEvals, est.IsSubset)
+	estimate := updated.Status.SuiteEstimate
+	if estimate.EvaluatedEvals != 12 || estimate.TotalEvals != 40 || !estimate.IsSubset {
+		t.Errorf("unexpected coverage: %d/%d isSubset=%v", estimate.EvaluatedEvals, estimate.TotalEvals, estimate.IsSubset)
 	}
-	if math.Abs(est.Score-0.925) > 1e-6 {
-		t.Errorf("SuiteEstimate.Score = %.5f, want 0.92500", est.Score)
+	if math.Abs(estimate.Score-0.925) > 1e-6 {
+		t.Errorf("SuiteEstimate.Score = %.5f, want 0.92500", estimate.Score)
 	}
-	if est.BaselineScore == nil || math.Abs(*est.BaselineScore-0.875) > 1e-6 {
-		t.Errorf("SuiteEstimate.BaselineScore = %+v, want 0.87500", est.BaselineScore)
+	if estimate.BaselineScore == nil || math.Abs(*estimate.BaselineScore-0.875) > 1e-6 {
+		t.Errorf("SuiteEstimate.BaselineScore = %+v, want 0.87500", estimate.BaselineScore)
 	}
-	if est.Delta == nil || math.Abs(*est.Delta-0.050) > 1e-6 {
-		t.Errorf("SuiteEstimate.Delta = %+v, want +0.05000", est.Delta)
+	if estimate.Delta == nil || math.Abs(*estimate.Delta-0.050) > 1e-6 {
+		t.Errorf("SuiteEstimate.Delta = %+v, want +0.05000", estimate.Delta)
 	}
-	if est.DeltaCI == nil || est.DeltaCI.Lower > *est.Delta || est.DeltaCI.Upper < *est.Delta {
-		t.Errorf("invalid DeltaCI %+v around delta %.4f", est.DeltaCI, *est.Delta)
+	if estimate.DeltaCI == nil || estimate.DeltaCI.Lower > *estimate.Delta || estimate.DeltaCI.Upper < *estimate.Delta {
+		t.Errorf("invalid DeltaCI %+v around delta %.4f", estimate.DeltaCI, *estimate.Delta)
 	}
 }

@@ -2439,16 +2439,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	// If any batch Run is not terminal, the Comparison is RUNNING and re-evaluates on Run updates
 	if !allBatchesTerminal {
 		aff := r.resolveAffinity(ctx, &comp, &candidateRun, &baselineRun)
-		effectiveComp := &comp
-		if len(comp.Spec.Evals) == 0 && comp.Spec.EvalSubset != nil {
-			subsetManifest := r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
-			if subsetIDs := r.resolveComparisonEvalSubset(ctx, &comp, &baselineRun, &candidateRun, subsetManifest); len(subsetIDs) > 0 {
-				compCopy := comp.DeepCopy()
-				compCopy.Spec.Evals = subsetIDs
-				effectiveComp = compCopy
-			}
-		}
-		allTaskIDs := determineRunningTaskIDs(effectiveComp, &baselineRun, &candidateRun)
+		allTaskIDs := determineRunningTaskIDs(&comp, &baselineRun, &candidateRun)
 		taskIDs := allTaskIDs
 		if aff.active {
 			if aff.mode == configkeys.AffinityModePrune {
@@ -2591,18 +2582,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	aff := r.resolveAffinity(ctx, &comp, &candidateRun, &baselineRun)
 
 	var subsetManifest *v1alpha1.Manifest
-	effectiveComp := &comp
-	if len(comp.Spec.Evals) == 0 && comp.Spec.EvalSubset != nil {
-		subsetManifest = r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
-		if subsetIDs := r.resolveComparisonEvalSubset(ctx, &comp, &baselineRun, &candidateRun, subsetManifest); len(subsetIDs) > 0 {
-			compCopy := comp.DeepCopy()
-			compCopy.Spec.Evals = subsetIDs
-			effectiveComp = compCopy
-		}
-	}
-
-	taskIDs, unexecuted, candidateFailed := determineCompletedTaskIDs(effectiveComp, &baselineRun, &candidateRun)
-	skippedNotPlanned := determineSkippedTaskIDs(effectiveComp, &baselineRun, &candidateRun)
+	taskIDs, unexecuted, candidateFailed := determineCompletedTaskIDs(&comp, &baselineRun, &candidateRun)
+	skippedNotPlanned := determineSkippedTaskIDs(&comp, &baselineRun, &candidateRun)
 
 	var prunedTasks []string
 	if aff.active {

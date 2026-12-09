@@ -27,31 +27,36 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/stats"
 )
 
+type cachedSuiteHistory struct {
+	estimate *pooling.HistoryEstimate
+}
+
 func stratifiedSelectionOptionsFromSpec(spec *v1alpha1.EvalSubsetSpec, seedParts ...string) pooling.StratifiedSelectionOptions {
 	if spec == nil {
 		return pooling.StratifiedSelectionOptions{}
 	}
-	opts := pooling.StratifiedSelectionOptions{
+	options := pooling.StratifiedSelectionOptions{
 		MinPassingFraction: spec.MinPassingFraction,
 	}
 	if spec.MaxEvals != nil && *spec.MaxEvals > 0 {
-		opts.MaxEvals = *spec.MaxEvals
-	}
-	if spec.TimeBudget != nil && spec.TimeBudget.Duration > 0 {
-		opts.TimeBudget = spec.TimeBudget.Duration
+		options.MaxEvals = *spec.MaxEvals
 	}
 	if spec.Seed != nil && *spec.Seed != 0 {
-		opts.Seed = *spec.Seed
+		options.Seed = *spec.Seed
 	} else {
-		opts.Seed = pooling.DeriveStratifiedSeed(seedParts...)
+		options.Seed = pooling.DeriveStratifiedSeed(seedParts...)
 	}
-	return opts
+	return options
 }
 
+// loadRepoHistoryEstimate loads historical Run estimates for a repository, strictly anchored to
+// Runs created before beforeTime (when non-zero) so design strata remain immutable even if newer
+// baseline Runs complete while the target Run or Comparison is in flight.
 func loadRepoHistoryEstimate(
 	ctx context.Context,
 	reader client.Reader,
 	namespace, repoURL, branch, model, excludeRunName string,
+	beforeTime time.Time,
 ) *pooling.HistoryEstimate {
 	if reader == nil || namespace == "" {
 		return nil
@@ -64,6 +69,9 @@ func loadRepoHistoryEstimate(
 	for i := range runList.Items {
 		item := &runList.Items[i]
 		if item.Name == excludeRunName {
+			continue
+		}
+		if !beforeTime.IsZero() && (item.CreationTimestamp.IsZero() || !item.CreationTimestamp.Time.Before(beforeTime)) {
 			continue
 		}
 		runs = append(runs, item)
@@ -92,38 +100,64 @@ func loadRepoHistoryEstimate(
 		candidates = append(candidates, pooling.HistoryEstimateOptions{Repository: repoRef})
 	}
 
-	for _, opt := range candidates {
-		est := pooling.EstimateHistory(runs, opt)
-		if est != nil && len(est.Evals) > 0 {
-			return est
+	for _, option := range candidates {
+		estimate := pooling.EstimateHistory(runs, option)
+		if estimate != nil && len(estimate.Evals) > 0 {
+			return estimate
 		}
 	}
 	return nil
 }
 
-func countManifestUniqueEvals(manifest *v1alpha1.Manifest) int {
-	if manifest == nil {
-		return 0
+func (r *RunReconciler) getOrLoadSuiteHistory(ctx context.Context, run *v1alpha1.Run) *pooling.HistoryEstimate {
+	if run == nil {
+		return nil
 	}
-	seen := make(map[string]bool, len(manifest.Evals))
-	for _, ev := range manifest.Evals {
-		if ev.ID != "" {
-			seen[ev.ID] = true
+	key := run.Namespace + "/" + run.Name
+	r.suiteHistoryCacheLock.RLock()
+	if r.suiteHistoryCache != nil {
+		if entry, ok := r.suiteHistoryCache[key]; ok {
+			r.suiteHistoryCacheLock.RUnlock()
+			return entry.estimate
 		}
 	}
-	for _, set := range manifest.EvalSets {
-		for _, ev := range set.Evals {
-			if ev.ID != "" {
-				seen[ev.ID] = true
-			}
-		}
+	r.suiteHistoryCacheLock.RUnlock()
+
+	branch := ""
+	if run.Labels != nil {
+		branch = run.Labels[configkeys.LabelBranch]
 	}
-	return len(seen)
+	history := loadRepoHistoryEstimate(
+		ctx,
+		r.Client,
+		run.Namespace,
+		run.Spec.Repo.URL,
+		branch,
+		run.Spec.Model,
+		run.Name,
+		run.CreationTimestamp.Time,
+	)
+
+	r.suiteHistoryCacheLock.Lock()
+	if r.suiteHistoryCache == nil {
+		r.suiteHistoryCache = make(map[string]cachedSuiteHistory)
+	}
+	r.suiteHistoryCache[key] = cachedSuiteHistory{estimate: history}
+	r.suiteHistoryCacheLock.Unlock()
+	return history
+}
+
+func (r *RunReconciler) evictCachedSuiteHistory(key string) {
+	r.suiteHistoryCacheLock.Lock()
+	defer r.suiteHistoryCacheLock.Unlock()
+	if r.suiteHistoryCache != nil {
+		delete(r.suiteHistoryCache, key)
+	}
 }
 
 func hasScoredRunEval(evals []v1alpha1.EvalStatus) bool {
-	for _, ev := range evals {
-		if ev.Phase == v1alpha1.EvalPhaseCompleted && (ev.SuccessRate != nil || ev.MeanScore != nil) {
+	for _, evalStatus := range evals {
+		if evalStatus.Phase == v1alpha1.EvalPhaseCompleted && (evalStatus.SuccessRate != nil || evalStatus.MeanScore != nil) {
 			return true
 		}
 	}
@@ -138,7 +172,7 @@ func shouldComputeRunSuiteEstimate(run *v1alpha1.Run, manifest *v1alpha1.Manifes
 		return true
 	}
 	if manifest != nil {
-		total := countManifestUniqueEvals(manifest)
+		total := pooling.CountManifestEvals(manifest)
 		if total > 0 && len(evals) < total {
 			return true
 		}
@@ -149,9 +183,8 @@ func shouldComputeRunSuiteEstimate(run *v1alpha1.Run, manifest *v1alpha1.Manifes
 	return false
 }
 
-func computeRunSuiteEstimateStatus(
+func (r *RunReconciler) computeRunSuiteEstimateStatus(
 	ctx context.Context,
-	reader client.Reader,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
 	evals []v1alpha1.EvalStatus,
@@ -160,28 +193,23 @@ func computeRunSuiteEstimateStatus(
 		return nil
 	}
 
-	branch := ""
-	if run.Labels != nil {
-		branch = run.Labels[configkeys.LabelBranch]
-	}
-	history := loadRepoHistoryEstimate(ctx, reader, run.Namespace, run.Spec.Repo.URL, branch, run.Spec.Model, run.Name)
-
+	history := r.getOrLoadSuiteHistory(ctx, run)
 	runCopy := run.DeepCopy()
 	runCopy.Status.Evals = evals
-	est := pooling.EstimateRunSuiteScore(runCopy, manifest, history, stats.DefaultConfidence)
-	if est == nil {
+	estimate := pooling.EstimateRunSuiteScore(runCopy, manifest, history, stats.DefaultConfidence)
+	if estimate == nil {
 		return nil
 	}
-	if !est.IsSubset && run.Spec.EvalSubset == nil {
+	if !estimate.IsSubset && run.Spec.EvalSubset == nil {
 		return nil
 	}
-	return pooling.SuiteEstimateToStatus(est)
+	return pooling.SuiteEstimateToStatus(estimate)
 }
 
 func countScoredComparisonEvals(evals []v1alpha1.ComparisonEvalStatus) int {
 	count := 0
-	for _, ev := range evals {
-		if ev.BaseRate != nil && ev.CandidateRate != nil {
+	for _, evalStatus := range evals {
+		if evalStatus.BaseRate != nil && evalStatus.CandidateRate != nil {
 			count++
 		}
 	}
@@ -189,36 +217,33 @@ func countScoredComparisonEvals(evals []v1alpha1.ComparisonEvalStatus) int {
 }
 
 func shouldComputeComparisonSuiteEstimate(
-	comp *v1alpha1.Comparison,
-	baseRun, candRun *v1alpha1.Run,
+	comparison *v1alpha1.Comparison,
+	baselineRun, candidateRun *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
 	evals []v1alpha1.ComparisonEvalStatus,
 ) bool {
-	if comp == nil {
+	if comparison == nil {
 		return false
 	}
 	scoredCount := countScoredComparisonEvals(evals)
 	if scoredCount == 0 {
 		return false
 	}
-	if comp.Spec.EvalSubset != nil {
-		return true
-	}
-	totalSuite := countManifestUniqueEvals(manifest)
-	if baseRun != nil {
-		if len(baseRun.Status.Evals) > totalSuite {
-			totalSuite = len(baseRun.Status.Evals)
+	totalSuite := pooling.CountManifestEvals(manifest)
+	if baselineRun != nil {
+		if len(baselineRun.Status.Evals) > totalSuite {
+			totalSuite = len(baselineRun.Status.Evals)
 		}
-		if baseRun.Status.Discovery != nil && baseRun.Status.Discovery.EvalCount > totalSuite {
-			totalSuite = baseRun.Status.Discovery.EvalCount
+		if baselineRun.Status.Discovery != nil && baselineRun.Status.Discovery.EvalCount > totalSuite {
+			totalSuite = baselineRun.Status.Discovery.EvalCount
 		}
 	}
-	if candRun != nil {
-		if len(candRun.Status.Evals) > totalSuite {
-			totalSuite = len(candRun.Status.Evals)
+	if candidateRun != nil {
+		if len(candidateRun.Status.Evals) > totalSuite {
+			totalSuite = len(candidateRun.Status.Evals)
 		}
-		if candRun.Status.Discovery != nil && candRun.Status.Discovery.EvalCount > totalSuite {
-			totalSuite = candRun.Status.Discovery.EvalCount
+		if candidateRun.Status.Discovery != nil && candidateRun.Status.Discovery.EvalCount > totalSuite {
+			totalSuite = candidateRun.Status.Discovery.EvalCount
 		}
 	}
 	return totalSuite > 0 && scoredCount < totalSuite
@@ -227,12 +252,12 @@ func shouldComputeComparisonSuiteEstimate(
 func computeComparisonSuiteEstimateStatus(
 	ctx context.Context,
 	reader client.Reader,
-	comp *v1alpha1.Comparison,
-	baseRun, candRun *v1alpha1.Run,
+	comparison *v1alpha1.Comparison,
+	baselineRun, candidateRun *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
 	evals []v1alpha1.ComparisonEvalStatus,
 ) *v1alpha1.SuiteEstimateStatus {
-	if !shouldComputeComparisonSuiteEstimate(comp, baseRun, candRun, manifest, evals) {
+	if !shouldComputeComparisonSuiteEstimate(comparison, baselineRun, candidateRun, manifest, evals) {
 		return nil
 	}
 
@@ -240,125 +265,52 @@ func computeComparisonSuiteEstimateStatus(
 	branch := ""
 	model := ""
 	excludeRun := ""
-	if baseRun != nil {
-		repoURL = baseRun.Spec.Repo.URL
-		model = baseRun.Spec.Model
-		if baseRun.Labels != nil {
-			branch = baseRun.Labels[configkeys.LabelBranch]
+	var beforeTime time.Time
+	if baselineRun != nil {
+		repoURL = baselineRun.Spec.Repo.URL
+		model = baselineRun.Spec.Model
+		if baselineRun.Labels != nil {
+			branch = baselineRun.Labels[configkeys.LabelBranch]
 		}
 	}
-	if candRun != nil {
+	if candidateRun != nil {
 		if repoURL == "" {
-			repoURL = candRun.Spec.Repo.URL
+			repoURL = candidateRun.Spec.Repo.URL
 		}
-		excludeRun = candRun.Name
+		excludeRun = candidateRun.Name
+		beforeTime = candidateRun.CreationTimestamp.Time
+	}
+	if beforeTime.IsZero() && comparison != nil {
+		beforeTime = comparison.CreationTimestamp.Time
 	}
 
-	history := loadRepoHistoryEstimate(ctx, reader, comp.Namespace, repoURL, branch, model, excludeRun)
+	history := loadRepoHistoryEstimate(ctx, reader, comparison.Namespace, repoURL, branch, model, excludeRun, beforeTime)
 
-	compCopy := comp.DeepCopy()
-	compCopy.Status.Evals = evals
-	est := pooling.EstimateComparisonSuiteScore(compCopy, baseRun, candRun, manifest, history, stats.DefaultConfidence)
-	if est == nil {
+	comparisonCopy := comparison.DeepCopy()
+	comparisonCopy.Status.Evals = evals
+	estimate := pooling.EstimateComparisonSuiteScore(comparisonCopy, baselineRun, candidateRun, manifest, history, stats.DefaultConfidence)
+	if estimate == nil || !estimate.IsSubset {
 		return nil
 	}
-	if !est.IsSubset && comp.Spec.EvalSubset == nil {
-		return nil
-	}
-	return pooling.SuiteEstimateToStatus(est)
+	return pooling.SuiteEstimateToStatus(estimate)
 }
 
 func (r *RunReconciler) selectStratifiedSubset(ctx context.Context, run *v1alpha1.Run, manifest *v1alpha1.Manifest) []string {
 	if run == nil || run.Spec.EvalSubset == nil || manifest == nil {
 		return nil
 	}
-	branch := ""
-	if run.Labels != nil {
-		branch = run.Labels[configkeys.LabelBranch]
-	}
-	history := loadRepoHistoryEstimate(ctx, r.Client, run.Namespace, run.Spec.Repo.URL, branch, run.Spec.Model, run.Name)
-	opts := stratifiedSelectionOptionsFromSpec(run.Spec.EvalSubset, run.Namespace, run.Name, run.Spec.Repo.Commit)
-	selection := pooling.SelectStratifiedEvals(manifest, history, opts)
+	history := r.getOrLoadSuiteHistory(ctx, run)
+	options := stratifiedSelectionOptionsFromSpec(run.Spec.EvalSubset, run.Namespace, run.Name, run.Spec.Repo.Commit)
+	selection := pooling.SelectStratifiedEvals(manifest, history, options)
 	return selection.Evals
-}
-
-func (r *ComparisonReconciler) resolveComparisonEvalSubset(
-	ctx context.Context,
-	comp *v1alpha1.Comparison,
-	baseRun, candRun *v1alpha1.Run,
-	manifest *v1alpha1.Manifest,
-) []string {
-	if comp == nil || len(comp.Spec.Evals) > 0 || comp.Spec.EvalSubset == nil {
-		return nil
-	}
-	if manifest == nil {
-		manifest = synthesizeManifestFromRuns(baseRun, candRun)
-	}
-	if manifest == nil {
-		return nil
-	}
-	repoURL := ""
-	branch := ""
-	model := ""
-	excludeRun := ""
-	commit := ""
-	if baseRun != nil {
-		repoURL = baseRun.Spec.Repo.URL
-		model = baseRun.Spec.Model
-		if baseRun.Labels != nil {
-			branch = baseRun.Labels[configkeys.LabelBranch]
-		}
-	}
-	if candRun != nil {
-		if repoURL == "" {
-			repoURL = candRun.Spec.Repo.URL
-		}
-		excludeRun = candRun.Name
-		commit = candRun.Spec.Repo.Commit
-	}
-	history := loadRepoHistoryEstimate(ctx, r.Client, comp.Namespace, repoURL, branch, model, excludeRun)
-	if history == nil && baseRun != nil && len(baseRun.Status.Evals) > 0 {
-		history = pooling.EstimateHistory([]*v1alpha1.Run{baseRun}, pooling.HistoryEstimateOptions{
-			MaxRuns: 1,
-		})
-	}
-	opts := stratifiedSelectionOptionsFromSpec(comp.Spec.EvalSubset, comp.Namespace, comp.Name, commit)
-	selection := pooling.SelectStratifiedEvals(manifest, history, opts)
-	return selection.Evals
-}
-
-func synthesizeManifestFromRuns(baseRun, candRun *v1alpha1.Run) *v1alpha1.Manifest {
-	seen := make(map[string]bool)
-	var evals []v1alpha1.ManifestEval
-	add := func(id, evalSet string) {
-		if id == "" || seen[id] {
-			return
-		}
-		seen[id] = true
-		evals = append(evals, v1alpha1.ManifestEval{ID: id, EvalSet: evalSet})
-	}
-	if baseRun != nil {
-		for _, ev := range baseRun.Status.Evals {
-			add(ev.ID, ev.EvalSet)
-		}
-	}
-	if candRun != nil {
-		for _, ev := range candRun.Status.Evals {
-			add(ev.ID, ev.EvalSet)
-		}
-	}
-	if len(evals) == 0 {
-		return nil
-	}
-	return &v1alpha1.Manifest{Evals: evals}
 }
 
 // loadManifestBestEffort returns the discovered manifest for a Comparison without failing reconciliation
 // if artifact storage is unavailable or the manifest has not been written yet.
-func (r *ComparisonReconciler) loadManifestBestEffort(ctx context.Context, candRun, baseRun *v1alpha1.Run) *v1alpha1.Manifest {
+func (r *ComparisonReconciler) loadManifestBestEffort(ctx context.Context, candidateRun, baselineRun *v1alpha1.Run) *v1alpha1.Manifest {
 	loadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	manifest, err := r.loadManifest(loadCtx, candRun, baseRun)
+	manifest, err := r.loadManifest(loadCtx, candidateRun, baselineRun)
 	if err != nil {
 		return nil
 	}

@@ -339,6 +339,9 @@ type RunReconciler struct {
 	manifestCacheLock sync.RWMutex
 	manifestCache     map[string]*v1alpha1.Manifest
 
+	suiteHistoryCacheLock sync.RWMutex
+	suiteHistoryCache     map[string]cachedSuiteHistory
+
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
 
@@ -976,10 +979,11 @@ func (r *RunReconciler) setCachedManifest(key string, m *v1alpha1.Manifest) {
 
 func (r *RunReconciler) evictCachedManifest(key string) {
 	r.manifestCacheLock.Lock()
-	defer r.manifestCacheLock.Unlock()
 	if r.manifestCache != nil {
 		delete(r.manifestCache, key)
 	}
+	r.manifestCacheLock.Unlock()
+	r.evictCachedSuiteHistory(key)
 }
 
 // SetCachedManifest pre-seeds the in-memory manifest cache for a Run (e.g. in tests).
@@ -2902,14 +2906,18 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 	if allFinished {
-		var completionManifest *v1alpha1.Manifest
-		if completedCount > 0 && (run.Spec.EvalSubset != nil || len(run.Spec.Evals) > 0 || (run.Status.Discovery != nil && run.Status.Discovery.EvalCount > len(run.Status.Evals))) {
-			m, manifestLoadErr := r.getOrLoadManifest(ctx, run)
-			if manifestLoadErr != nil {
-				logger.V(1).Info("manifest unavailable on run completion; falling back to history/discovery for suite estimate", "run", run.Name, "error", manifestLoadErr)
-			} else {
-				completionManifest = m
+		var suiteEstimate *v1alpha1.SuiteEstimateStatus
+		if completedCount > 0 {
+			var completionManifest *v1alpha1.Manifest
+			if run.Spec.EvalSubset != nil || len(run.Spec.Evals) > 0 || (run.Status.Discovery != nil && run.Status.Discovery.EvalCount > len(run.Status.Evals)) {
+				manifest, manifestLoadErr := r.getOrLoadManifest(ctx, run)
+				if manifestLoadErr != nil {
+					logger.V(1).Info("manifest unavailable on run completion; falling back to history/discovery for suite estimate", "run", run.Name, "error", manifestLoadErr)
+				} else {
+					completionManifest = manifest
+				}
 			}
+			suiteEstimate = r.computeRunSuiteEstimateStatus(ctx, run, completionManifest, run.Status.Evals)
 		}
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		teardownStartedAt := r.now()
@@ -2928,7 +2936,6 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 		if completedCount > 0 {
 			logger.Info("Tasks finished with at least one completed; marking Run as Completed", "run", run.Name, "completed", completedCount)
-			suiteEstimate := computeRunSuiteEstimateStatus(ctx, r.Client, run, completionManifest, run.Status.Evals)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
 				recordBulkEvalSetPoolTeardowns(status, teardown)
@@ -4658,7 +4665,7 @@ func (r *RunReconciler) applyExecutionResultStatus(
 	// Pre-compute updated eval statuses to build SuiteEstimate outside the status update closure.
 	previewStatus := run.Status.DeepCopy()
 	applyExecutionResultDecisions(previewStatus, run.Spec, decisions, now)
-	suiteEstimate := computeRunSuiteEstimateStatus(ctx, r.Client, run, manifest, previewStatus.Evals)
+	suiteEstimate := r.computeRunSuiteEstimateStatus(ctx, run, manifest, previewStatus.Evals)
 
 	// Update task statuses FIRST before deleting sandboxes.
 	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
