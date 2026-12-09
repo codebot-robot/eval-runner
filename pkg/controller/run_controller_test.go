@@ -6646,8 +6646,8 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 				}
 			}
 			if taskID == "sandbox-only-task" {
-				if len(container.Env) != 0 {
-					t.Errorf("Expected 0 environment variables in sandbox-only-task, got: %+v", container.Env)
+				if len(container.Env) != 1 || container.Env[0].Name != discovery.EvalModelEnvironmentVariable || container.Env[0].Value != "google/gemini-3.5-flash-lite" {
+					t.Errorf("Expected only %s=google/gemini-3.5-flash-lite in sandbox-only-task, got: %+v", discovery.EvalModelEnvironmentVariable, container.Env)
 				}
 			}
 		}
@@ -15690,6 +15690,130 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 			}
 			if updatedOtherNamespace.Status.Phase != v1alpha1.RunPhaseDiscovering {
 				t.Errorf("expiredOtherNamespace phase = %s, want Discovering", updatedOtherNamespace.Status.Phase)
+			}
+		})
+	}
+}
+
+func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
+	testCases := []struct {
+		name      string
+		model     string
+		wantValue string
+		wantSet   bool
+	}{
+		{
+			name:      "propagates EVAL_MODEL when Run.spec.model is set",
+			model:     "google/gemini-2.5-pro",
+			wantValue: "google/gemini-2.5-pro",
+			wantSet:   true,
+		},
+		{
+			name:    "omits EVAL_MODEL when Run.spec.model is empty",
+			model:   "",
+			wantSet: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := setupScheme(t)
+			manifest := &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:      "k8s/command-only",
+						Image:   "kube-agents-eval:v1",
+						Command: []string{"./run-eval.sh"},
+						Resources: []v1alpha1.ManifestResource{
+							{Type: v1alpha1.ResourceTypeSandbox},
+						},
+					},
+				},
+			}
+			run := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "cmd-model-run",
+					Namespace: "eval-runner",
+				},
+				Spec: v1alpha1.RunSpec{
+					Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "deadbeef1234"},
+					Model: testCase.model,
+				},
+				Status: v1alpha1.RunStatus{
+					Phase: v1alpha1.RunPhaseRunning,
+					Discovery: &v1alpha1.RunDiscoveryStatus{
+						EvalCount:         1,
+						EligibleEvalCount: 1,
+						EvalIDs:           []string{"k8s/command-only"},
+					},
+					Evals: []v1alpha1.EvalStatus{
+						{ID: "k8s/command-only", Phase: v1alpha1.EvalPhasePending},
+					},
+				},
+			}
+
+			fakeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(run).
+				WithStatusSubresource(run).
+				Build()
+			fakeSandboxClient := &sandboxclient.FakeClient{
+				PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+					return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+				},
+				ReadFileFn: func(ctx context.Context, filePath string) ([]byte, error) {
+					if filePath == "/out/results.json" {
+						return []byte(`{"schemaVersion": 1, "samples": [{"id": "s1", "passed": true, "score": 1.0}]}`), nil
+					}
+					return nil, os.ErrNotExist
+				},
+			}
+
+			reconciler := &RunReconciler{
+				Client:           fakeClient,
+				Scheme:           scheme,
+				SandboxNamespace: "eval-runner-sandbox",
+				SandboxClient:    fakeSandboxClient,
+				ArtifactSink:     artifacts.NewInMemorySink(),
+				Config:           ClusterConfig{MaxParallelEvals: 2},
+			}
+			reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+			request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+			if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+				t.Fatalf("turn 1 reconcile failed: %v", err)
+			}
+
+			sandboxName := discovery.EvalSandboxNameForRun(run.Name, "k8s/command-only")
+			var sandbox sandboxv1beta1.Sandbox
+			if err := fakeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: sandboxName}, &sandbox); err != nil {
+				t.Fatalf("get eval sandbox failed: %v", err)
+			}
+
+			var gotContainerValue string
+			var hasContainerEnv bool
+			for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
+				if envVar.Name == discovery.EvalModelEnvironmentVariable {
+					gotContainerValue = envVar.Value
+					hasContainerEnv = true
+				}
+			}
+			if hasContainerEnv != testCase.wantSet || gotContainerValue != testCase.wantValue {
+				t.Errorf("sandbox container %s = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotContainerValue, hasContainerEnv, testCase.wantValue, testCase.wantSet)
+			}
+
+			createScheduledReadySandboxPod(t, fakeClient, sandboxName, "pod-uid-cmd-model", "10.0.0.51")
+
+			if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+				t.Fatalf("turn 2 reconcile failed: %v", err)
+			}
+
+			if len(fakeSandboxClient.StartAsyncCalls) != 1 {
+				t.Fatalf("expected 1 StartAsync call, got %d", len(fakeSandboxClient.StartAsyncCalls))
+			}
+			gotProcessValue, hasProcessEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env[discovery.EvalModelEnvironmentVariable]
+			if hasProcessEnv != testCase.wantSet || gotProcessValue != testCase.wantValue {
+				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessValue, hasProcessEnv, testCase.wantValue, testCase.wantSet)
 			}
 		})
 	}

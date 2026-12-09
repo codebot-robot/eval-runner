@@ -1459,6 +1459,27 @@ func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *
 	})
 }
 
+func isStaleBatchRun(existingRun, targetRun *v1alpha1.Run) bool {
+	if targetRun.Spec.Repo.Commit != "" && existingRun.Spec.Repo.Commit != targetRun.Spec.Repo.Commit {
+		return true
+	}
+	return existingRun.Spec.Model != targetRun.Spec.Model
+}
+
+func disambiguatedBaselineBatchRunName(comparisonName string, batchIndex int, batchKey string) string {
+	keySuffix := batchKey
+	if len(keySuffix) > 8 {
+		keySuffix = keySuffix[:8]
+	}
+	suffix := fmt.Sprintf("-b%d-base-%s", batchIndex, keySuffix)
+	maxBaseLength := 63 - len(suffix)
+	base := comparisonName
+	if len(base) > maxBaseLength {
+		base = strings.TrimRight(base[:maxBaseLength], "-")
+	}
+	return base + suffix
+}
+
 // ensureBatchRun gets or creates a batch Run (candidate or baseline), performing baseline reuse
 // lookup when role is RoleBaseline. Returns the name of the batch Run.
 func (r *ComparisonReconciler) ensureBatchRun(
@@ -1472,8 +1493,9 @@ func (r *ComparisonReconciler) ensureBatchRun(
 ) (string, error) {
 	logger := log.FromContext(ctx)
 
+	var batchKey string
 	if role == RoleBaseline {
-		batchKey := ComputeBatchKey(templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
+		batchKey = ComputeBatchKey(templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
 		existingBase, err := r.findCompletedBaselineRun(ctx, comp.Namespace, templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
 		if err != nil {
 			return "", fmt.Errorf("failed looking up baseline run for reuse: %w", err)
@@ -1496,7 +1518,14 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	runName := fmt.Sprintf("%s-b%d-%s", comp.Name, batchIndex, roleSuffix)
 
 	var existingRun v1alpha1.Run
-	if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun); apierrors.IsNotFound(err) {
+	err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
+	if err == nil && role == RoleBaseline && isStaleBatchRun(&existingRun, templateRun) {
+		// Another Comparison may still reference the previous shared baseline batch Run,
+		// so leave it intact and disambiguate the new baseline batch Run name with the batchKey.
+		runName = disambiguatedBaselineBatchRunName(comp.Name, batchIndex, batchKey)
+		err = r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
+	}
+	if apierrors.IsNotFound(err) {
 		spec := templateRun.Spec.DeepCopy()
 		spec.Evals = tasks
 		spec.SampleRange = &window
@@ -1508,7 +1537,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 			LabelRole:       role,
 		}
 		if role == RoleBaseline {
-			labels[LabelBatchKey] = ComputeBatchKey(templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
+			labels[LabelBatchKey] = batchKey
 		}
 		// Copy target-repo, repo, pr, and head-sha labels from templateRun if present
 		for _, k := range []string{LabelTargetRepo, LabelRepo, LabelPR, LabelHeadSHA} {
@@ -1547,8 +1576,8 @@ func (r *ComparisonReconciler) ensureBatchRun(
 		if existingRun.DeletionTimestamp != nil {
 			return "", fmt.Errorf("batch run %q is terminating: waiting for cleanup: %w", runName, errBatchRunTerminating)
 		}
-		if role == RoleCandidate && templateRun.Spec.Repo.Commit != "" && existingRun.Spec.Repo.Commit != templateRun.Spec.Repo.Commit {
-			return "", fmt.Errorf("stale batch run %q exists for commit %s (want %s); cleanup pending", runName, existingRun.Spec.Repo.Commit, templateRun.Spec.Repo.Commit)
+		if role == RoleCandidate && isStaleBatchRun(&existingRun, templateRun) {
+			return "", fmt.Errorf("stale batch run %q exists for commit %s model %s (want commit %s model %s); cleanup pending", runName, existingRun.Spec.Repo.Commit, existingRun.Spec.Model, templateRun.Spec.Repo.Commit, templateRun.Spec.Model)
 		}
 	}
 
@@ -2053,15 +2082,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			return ctrl.Result{}, fmt.Errorf("failed looking up candidate run %s: %w", comp.Spec.Candidate.Run, err)
 		}
 
-		// Delete stale candidate extension Runs from previous candidate commits before persisting status reset.
-		candidateCommit := ""
-		if cRun != nil {
-			candidateCommit = cRun.Spec.Repo.Commit
-		} else if comp.Spec.PullRequest != nil {
-			candidateCommit = comp.Spec.PullRequest.HeadSHA
-		}
-
-		if candidateCommit != "" {
+		// Delete stale candidate extension Runs from previous candidate commits or models before persisting status reset.
+		if cRun != nil || candChanged {
 			var runList v1alpha1.RunList
 			if err := r.List(ctx, &runList, client.InNamespace(comp.Namespace), client.MatchingLabels{LabelComparison: comp.Name}); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed listing runs for comparison %s: %w", comp.Name, err)
@@ -2071,7 +2093,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				if run.Labels[LabelRole] != RoleCandidate {
 					continue
 				}
-				if run.Spec.Repo.Commit == candidateCommit {
+				if cRun != nil && !isStaleBatchRun(run, cRun) {
 					continue
 				}
 				if run.DeletionTimestamp != nil {
@@ -2087,6 +2109,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					"comparison", comp.Name,
 					"run", run.Name,
 					"oldCommit", run.Spec.Repo.Commit,
+					"oldModel", run.Spec.Model,
 				)
 			}
 		}
@@ -2328,30 +2351,55 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 			break
 		}
-		if candidateRun.Spec.Repo.Commit != "" && cRun.Spec.Repo.Commit != candidateRun.Spec.Repo.Commit {
+		if isStaleBatchRun(&cRun, &candidateRun) {
 			break
 		}
 		if cRun.DeletionTimestamp != nil {
 			break
 		}
+		baseFound := false
+		staleBaseCollision := false
 		if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: baseName}, &bRun); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", baseName, err)
 			}
-			// Baseline may have been reused from another Comparison (batch-key label).
-			if cRun.Spec.SampleRange != nil {
+		} else if isStaleBatchRun(&bRun, &baselineRun) {
+			staleBaseCollision = true
+		} else {
+			if bRun.DeletionTimestamp != nil {
+				break
+			}
+			baseFound = true
+		}
+		if !baseFound && cRun.Spec.SampleRange != nil {
+			// Baseline may have been disambiguated (when an older shared baseline Run occupied
+			// <comp>-b<k>-base) or reused from another Comparison via batch-key.
+			baseBatchKey := ComputeBatchKey(baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
+			disambiguatedBaseName := disambiguatedBaselineBatchRunName(comp.Name, k, baseBatchKey)
+			if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: disambiguatedBaseName}, &bRun); err == nil {
+				if bRun.DeletionTimestamp != nil {
+					break
+				}
+				baseName = disambiguatedBaseName
+				baseFound = true
+			} else if !apierrors.IsNotFound(err) {
+				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", disambiguatedBaseName, err)
+			}
+			if !baseFound {
 				reused, lerr := r.findCompletedBaselineRun(ctx, comp.Namespace, baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
 				if lerr != nil {
 					return ctrl.Result{}, lerr
 				}
 				if reused != nil {
 					baseName = reused.Name
+					baseFound = true
 					if addErr := r.addOwnerReferenceToRun(ctx, reused, &comp); addErr != nil {
 						return ctrl.Result{}, fmt.Errorf("failed to add owner reference to reused baseline run %q: %w", reused.Name, addErr)
 					}
 				}
 			}
-		} else if bRun.DeletionTimestamp != nil {
+		}
+		if staleBaseCollision && !baseFound {
 			break
 		}
 		batches = append(batches, v1alpha1.ComparisonBatchStatus{

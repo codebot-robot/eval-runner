@@ -2706,8 +2706,19 @@ func taskGKECluster(run *v1alpha1.Run, taskID string) (clusterResourceName strin
 	return "", ""
 }
 
-func taskResourceEnv(gcpProject, gkeCluster, gkeClusterEndpoint string) map[string]string {
+func evalModelEnv(model string) map[string]string {
+	model = strings.TrimSpace(model)
+	if model == "" {
+		return nil
+	}
+	return map[string]string{
+		discovery.EvalModelEnvironmentVariable: model,
+	}
+}
+
+func evalProcessEnv(model, gcpProject, gkeCluster, gkeClusterEndpoint string) map[string]string {
 	return mergeTaskEnv(
+		evalModelEnv(model),
 		gcpProjectTaskEnv(gcpProject),
 		gkeClusterTaskEnv(gkeCluster, gkeClusterEndpoint),
 	)
@@ -5756,7 +5767,7 @@ func (r *RunReconciler) executeSandboxTask(
 	commandResult, commandErr := executeSandboxWithTimeout(commandContext, sbClient, sandboxclient.ProcessConfig{
 		Command: targetTask.Command,
 		Cwd:     cwd,
-		Env:     taskResourceEnv(taskGCPProject(run, taskID), gkeClusterResourceName, gkeClusterEndpoint),
+		Env:     evalProcessEnv(run.Spec.Model, taskGCPProject(run, taskID), gkeClusterResourceName, gkeClusterEndpoint),
 	})
 	commandCancel()
 	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "task command", isStepTimeout(commandContext, commandErr), commandResult, commandErr, taskID, effRange); failed {
@@ -5846,7 +5857,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		cwd = "/workspace"
 	}
 	gkeClusterResourceName, gkeClusterEndpoint := taskGKECluster(run, task.ID)
-	taskEnv := taskResourceEnv(taskGCPProject(run, task.ID), gkeClusterResourceName, gkeClusterEndpoint)
+	taskEnv := evalProcessEnv(run.Spec.Model, taskGCPProject(run, task.ID), gkeClusterResourceName, gkeClusterEndpoint)
 
 	sessionName := task.SessionName
 	var session v1alpha1.Session
@@ -6407,7 +6418,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 			Command: targetTask.Command,
 			Cwd:     cwd,
-			Env:     taskResourceEnv(task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
+			Env:     evalProcessEnv(run.Spec.Model, task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -6552,7 +6563,7 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 			Command: inspectCmd,
 			Cwd:     cwd,
-			Env:     taskResourceEnv(task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
+			Env:     evalProcessEnv(run.Spec.Model, task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {

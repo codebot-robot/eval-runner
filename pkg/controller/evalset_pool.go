@@ -259,11 +259,11 @@ func evalSetRequiresGKECluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	return false
 }
 
-func warmSandboxTaskEnv(warm *warmSandbox) map[string]string {
+func warmSandboxEvalEnv(model string, warm *warmSandbox) map[string]string {
 	if warm == nil {
-		return nil
+		return evalModelEnv(model)
 	}
-	return taskResourceEnv(warm.gcpProject, warm.gkeCluster, warm.gkeClusterEndpoint)
+	return evalProcessEnv(model, warm.gcpProject, warm.gkeCluster, warm.gkeClusterEndpoint)
 }
 
 func evalSetCommandWorkingDirectory(run *v1alpha1.Run, workdir string) string {
@@ -1600,7 +1600,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	startErr := sandboxClient.StartAsync(startContext, setupExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.SetupCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxTaskEnv(warm),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -1995,7 +1995,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.ResetCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxTaskEnv(warm),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -2415,7 +2415,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
-					Env:     warmSandboxTaskEnv(item.warm),
+					Env:     warmSandboxEvalEnv(run.Spec.Model, item.warm),
 				})
 				startCancel()
 				if closeErr := sandboxClient.Close(); closeErr != nil {

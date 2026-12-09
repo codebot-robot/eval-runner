@@ -2434,3 +2434,61 @@ func TestBuildEvalSandbox_GKEClusterKubeconfig(t *testing.T) {
 		t.Errorf("kubeconfig missing current-context:\n%s", kubeconfigData)
 	}
 }
+
+func TestBuildWorkloadSandbox_EvalModelEnv(t *testing.T) {
+	baseConfig := EvalSandboxConfig{
+		Namespace:         "eval-runner-sandbox",
+		Image:             "kube-agents-eval:v1",
+		SampleRunnerImage: "sample-runner:latest",
+		AuthTokenDigest:   AuthTokenDigest("dummy-token"),
+		SandboxEval:       true,
+	}
+	testCases := []struct {
+		name      string
+		model     string
+		role      string
+		inspect   bool
+		wantValue string
+	}{
+		{name: "command-only eval trims model", model: "  google/gemini-2.5-pro  ", role: RoleSample, wantValue: "google/gemini-2.5-pro"},
+		{name: "inspect eval sets model", model: "google/gemini-2.5-pro", role: RoleSample, inspect: true, wantValue: "google/gemini-2.5-pro"},
+		{name: "evalSet sandbox trims model", model: "  google/gemini-2.5-pro  ", role: RoleEvalSet, wantValue: "google/gemini-2.5-pro"},
+		{name: "prebuild sandbox omits model", model: "google/gemini-2.5-pro", role: RolePrebuild},
+		{name: "eval sandbox omits whitespace model", model: "   ", role: RoleSample},
+		{name: "evalSet sandbox omits empty model", model: "", role: RoleEvalSet},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			run := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "model-run", Namespace: "eval-runner"},
+				Spec: v1alpha1.RunSpec{
+					Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"},
+					Model: testCase.model,
+				},
+			}
+			config := baseConfig
+			config.SandboxEval = !testCase.inspect
+			var envVars []corev1.EnvVar
+			switch testCase.role {
+			case RoleSample:
+				envVars = BuildEvalSandbox(run, "k8s/debug-pod", config).Spec.PodTemplate.Spec.Containers[0].Env
+			case RoleEvalSet:
+				envVars = BuildEvalSetSandbox(run, "cluster-suite", "1", config).Spec.PodTemplate.Spec.Containers[0].Env
+			case RolePrebuild:
+				envVars = BuildPrebuildSandbox(run, "kind-images", config).Spec.PodTemplate.Spec.Containers[0].Env
+			}
+			var gotValue string
+			var gotSet bool
+			for _, envVar := range envVars {
+				if envVar.Name == EvalModelEnvironmentVariable {
+					gotValue, gotSet = envVar.Value, true
+				}
+			}
+			wantSet := testCase.wantValue != ""
+			if gotSet != wantSet || gotValue != testCase.wantValue {
+				t.Errorf("%s = (%q, %v), want (%q, %v)", EvalModelEnvironmentVariable, gotValue, gotSet, testCase.wantValue, wantSet)
+			}
+		})
+	}
+}

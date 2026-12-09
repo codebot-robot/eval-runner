@@ -19568,3 +19568,438 @@ func TestComparisonReconciler_HeadMove_CandidateRunNotFound(t *testing.T) {
 		t.Errorf("expected phase Completed, got %v", curComp.Status.Phase)
 	}
 }
+
+type sameCommitModelFixture struct {
+	t          *testing.T
+	client     client.Client
+	reconciler *ComparisonReconciler
+	sink       *artifacts.InMemorySink
+	request    ctrl.Request
+	comparison *v1alpha1.Comparison
+	repoURL    string
+	commit     string
+	evalID     string
+}
+
+func newSameCommitModelFixture(t *testing.T, comparison *v1alpha1.Comparison, runs ...*v1alpha1.Run) *sameCommitModelFixture {
+	t.Helper()
+	scheme := setupScheme(t)
+	sink := artifacts.NewInMemorySink()
+
+	objects := make([]client.Object, 0, len(runs)+1)
+	objects = append(objects, comparison)
+	for _, run := range runs {
+		objects = append(objects, run)
+	}
+	fakeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objects...).
+		WithStatusSubresource(&v1alpha1.Comparison{}, &v1alpha1.Run{}).
+		Build()
+
+	return &sameCommitModelFixture{
+		t:          t,
+		client:     fakeClient,
+		reconciler: &ComparisonReconciler{Client: fakeClient, Scheme: scheme, ArtifactSink: sink},
+		sink:       sink,
+		request:    ctrl.Request{NamespacedName: types.NamespacedName{Namespace: comparison.Namespace, Name: comparison.Name}},
+		comparison: comparison,
+		repoURL:    "https://github.com/gke-labs/kube-agents.git",
+		commit:     "1111222233334444555566667777888899990000",
+		evalID:     "k8s/debug-pod",
+	}
+}
+
+func storeSameCommitScores(t *testing.T, sink *artifacts.InMemorySink, commit, evalID, runName string, startID int, scores []float64) string {
+	t.Helper()
+	samples := make([]stats.SampleScore, len(scores))
+	for i, score := range scores {
+		samples[i] = stats.SampleScore{ID: fmt.Sprintf("%d", startID+i), Score: score}
+	}
+	stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		Commit:       commit,
+		RunNamespace: "eval-runner",
+		RunName:      runName,
+		EvalID:       evalID,
+	}, runName+".json", makeSyntheticInspectLogWithDataset(evalID, samples, 8))
+	if err != nil {
+		t.Fatalf("store %s artifact: %v", runName, err)
+	}
+	return stored.Location
+}
+
+func (f *sameCommitModelFixture) createCompletedRun(name, model string, scores []float64) *v1alpha1.Run {
+	f.t.Helper()
+	logPath := storeSameCommitScores(f.t, f.sink, f.commit, f.evalID, name, 1, scores)
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:        v1alpha1.RepoSpec{URL: f.repoURL, Commit: f.commit},
+			Model:       model,
+			Evals:       []string{f.evalID},
+			SampleRange: &v1alpha1.SampleRange{Start: 1, End: len(scores)},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: f.evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: logPath, Samples: len(scores), PossibleSamples: 8},
+			},
+			Summary: &v1alpha1.RunSummary{TotalSamples: len(scores)},
+		},
+	}
+	if err := f.client.Create(f.t.Context(), run); err != nil {
+		f.t.Fatalf("create run %s: %v", name, err)
+	}
+	return run
+}
+
+func (f *sameCommitModelFixture) completeBatchRun(run *v1alpha1.Run, startID int, scores []float64) {
+	f.t.Helper()
+	logPath := storeSameCommitScores(f.t, f.sink, f.commit, f.evalID, run.Name, startID, scores)
+	run.Status = v1alpha1.RunStatus{
+		Phase: v1alpha1.RunPhaseCompleted,
+		Evals: []v1alpha1.EvalStatus{
+			{ID: f.evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: logPath, Samples: len(scores), PossibleSamples: 8},
+		},
+		Summary: &v1alpha1.RunSummary{TotalSamples: len(scores)},
+	}
+	if err := f.client.Status().Update(f.t.Context(), run); err != nil {
+		f.t.Fatalf("update status for %s: %v", run.Name, err)
+	}
+}
+
+func (f *sameCommitModelFixture) getComparison() v1alpha1.Comparison {
+	f.t.Helper()
+	var currentComparison v1alpha1.Comparison
+	if err := f.client.Get(f.t.Context(), f.request.NamespacedName, &currentComparison); err != nil {
+		f.t.Fatalf("get comparison %s: %v", f.comparison.Name, err)
+	}
+	return currentComparison
+}
+
+func (f *sameCommitModelFixture) getRun(name string) v1alpha1.Run {
+	f.t.Helper()
+	var run v1alpha1.Run
+	if err := f.client.Get(f.t.Context(), types.NamespacedName{Namespace: f.comparison.Namespace, Name: name}, &run); err != nil {
+		f.t.Fatalf("get run %s: %v", name, err)
+	}
+	return run
+}
+
+func TestComparisonReconciler_SameCommitModelComparison_AdaptivePairedBatching(t *testing.T) {
+	testCases := []struct {
+		name             string
+		baselineModel    string
+		candidateModel   string
+		baselineScores1  []float64
+		candidateScores1 []float64
+		baselineScores2  []float64
+		candidateScores2 []float64
+	}{
+		{
+			name:             "cross-model comparison (modelA vs modelB) runs adaptive paired batching cleanly",
+			baselineModel:    "google/gemini-2.5-flash",
+			candidateModel:   "google/gemini-2.5-pro",
+			baselineScores1:  []float64{0, 0, 1, 0},
+			candidateScores1: []float64{1, 1, 1, 0},
+			baselineScores2:  []float64{0, 0, 0, 0},
+			candidateScores2: []float64{1, 1, 1, 1},
+		},
+		{
+			name:             "same-model A/A comparison (modelA vs modelA) runs adaptive paired batching cleanly",
+			baselineModel:    "google/gemini-2.5-flash",
+			candidateModel:   "google/gemini-2.5-flash",
+			baselineScores1:  []float64{1, 0, 1, 0},
+			candidateScores1: []float64{0, 1, 1, 0},
+			baselineScores2:  []float64{1, 0, 1, 0},
+			candidateScores2: []float64{1, 0, 1, 0},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			comparison := &v1alpha1.Comparison{
+				ObjectMeta: metav1.ObjectMeta{Name: "same-commit-model-comparison", Namespace: "eval-runner", UID: "same-commit-uid"},
+				Spec: v1alpha1.ComparisonSpec{
+					Baseline:  v1alpha1.ComparisonRunRef{Run: "baseline-batch-1"},
+					Candidate: v1alpha1.ComparisonRunRef{Run: "candidate-batch-1"},
+					Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 8},
+				},
+			}
+			fixture := newSameCommitModelFixture(t, comparison)
+			fixture.createCompletedRun("baseline-batch-1", testCase.baselineModel, testCase.baselineScores1)
+			fixture.createCompletedRun("candidate-batch-1", testCase.candidateModel, testCase.candidateScores1)
+
+			// Reconcile 1: batch 1 is inconclusive, so batch 2 paired Runs must be scheduled.
+			if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+				t.Fatalf("first reconcile failed: %v", err)
+			}
+
+			updatedComparison := fixture.getComparison()
+			if updatedComparison.Status.Phase != v1alpha1.ComparisonPhaseRunning || len(updatedComparison.Status.Batches) != 2 {
+				t.Fatalf("expected Running with 2 batches, got phase=%v batches=%d", updatedComparison.Status.Phase, len(updatedComparison.Status.Batches))
+			}
+
+			batch2Baseline := fixture.getRun(updatedComparison.Status.Batches[1].BaselineRun)
+			batch2Candidate := fixture.getRun(updatedComparison.Status.Batches[1].CandidateRun)
+			if batch2Baseline.Spec.Repo.Commit != fixture.commit || batch2Baseline.Spec.Model != testCase.baselineModel {
+				t.Errorf("batch 2 baseline = (commit=%q, model=%q), want (%q, %q)", batch2Baseline.Spec.Repo.Commit, batch2Baseline.Spec.Model, fixture.commit, testCase.baselineModel)
+			}
+			if batch2Candidate.Spec.Repo.Commit != fixture.commit || batch2Candidate.Spec.Model != testCase.candidateModel {
+				t.Errorf("batch 2 candidate = (commit=%q, model=%q), want (%q, %q)", batch2Candidate.Spec.Repo.Commit, batch2Candidate.Spec.Model, fixture.commit, testCase.candidateModel)
+			}
+			wantBaselineBatchKey := ComputeBatchKey(fixture.repoURL, fixture.commit, testCase.baselineModel, []string{fixture.evalID}, v1alpha1.SampleRange{Start: 5, End: 8})
+			if batch2Baseline.Labels[LabelBatchKey] != wantBaselineBatchKey {
+				t.Errorf("batch 2 baseline batch-key = %q, want %q", batch2Baseline.Labels[LabelBatchKey], wantBaselineBatchKey)
+			}
+			if _, hasCandidateBatchKey := batch2Candidate.Labels[LabelBatchKey]; hasCandidateBatchKey {
+				t.Errorf("batch 2 candidate must not carry %s label", LabelBatchKey)
+			}
+
+			fixture.completeBatchRun(&batch2Baseline, 5, testCase.baselineScores2)
+			fixture.completeBatchRun(&batch2Candidate, 5, testCase.candidateScores2)
+
+			// Reconcile 2: batch 2 completes -> Comparison reaches Completed at maxSamples=8.
+			if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+				t.Fatalf("second reconcile failed: %v", err)
+			}
+
+			updatedComparison = fixture.getComparison()
+			if updatedComparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted {
+				t.Errorf("expected phase Completed after batch 2, got %v (message=%q)", updatedComparison.Status.Phase, updatedComparison.Status.Message)
+			}
+			if len(updatedComparison.Status.Evals) != 1 || updatedComparison.Status.Evals[0].Pairs != 8 {
+				t.Errorf("expected 1 eval with 8 paired samples, got %+v", updatedComparison.Status.Evals)
+			}
+		})
+	}
+}
+
+func TestComparisonReconciler_SameCommitModelChange_StaleBatchHandling(t *testing.T) {
+	const (
+		modelA = "google/gemini-2.5-flash"
+		modelB = "google/gemini-2.5-pro"
+		modelC = "anthropic/claude-sonnet-4-5"
+	)
+
+	t.Run("candidate model change on same commit deletes stale candidate batch run and schedules fresh batch", func(t *testing.T) {
+		swapCases := []struct {
+			name        string
+			targetModel string
+		}{
+			{name: "modelA to modelB", targetModel: modelB},
+			{name: "modelA to empty model", targetModel: ""},
+		}
+
+		for _, swapCase := range swapCases {
+			t.Run(swapCase.name, func(t *testing.T) {
+				comparison := &v1alpha1.Comparison{
+					ObjectMeta: metav1.ObjectMeta{Name: "model-swap-comparison", Namespace: "eval-runner", UID: "model-swap-uid"},
+					Spec: v1alpha1.ComparisonSpec{
+						Baseline:  v1alpha1.ComparisonRunRef{Run: "baseline-model-a"},
+						Candidate: v1alpha1.ComparisonRunRef{Run: "candidate-model-a"},
+						Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 8},
+					},
+				}
+				fixture := newSameCommitModelFixture(t, comparison)
+				fixture.createCompletedRun("baseline-model-a", modelA, []float64{1, 0, 1, 0})
+				fixture.createCompletedRun("candidate-model-a", modelA, []float64{0, 1, 1, 0})
+				fixture.createCompletedRun("candidate-target", swapCase.targetModel, []float64{1, 1, 0, 0})
+
+				if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+					t.Fatalf("initial reconcile failed: %v", err)
+				}
+				if got := fixture.getRun(comparison.Name + "-b2-cand").Spec.Model; got != modelA {
+					t.Fatalf("initial batch 2 candidate model = %q, want %q", got, modelA)
+				}
+
+				currentComparison := fixture.getComparison()
+				currentComparison.Spec.Candidate.Run = "candidate-target"
+				if err := fixture.client.Update(t.Context(), &currentComparison); err != nil {
+					t.Fatalf("update comparison candidate run: %v", err)
+				}
+
+				if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+					t.Fatalf("reconcile after model change failed: %v", err)
+				}
+
+				if got := fixture.getRun(comparison.Name + "-b2-cand").Spec.Model; got != swapCase.targetModel {
+					t.Errorf("batch 2 candidate model after swap = %q, want %q", got, swapCase.targetModel)
+				}
+				if got := fixture.getRun(comparison.Name + "-b2-base").Spec.Model; got != modelA {
+					t.Errorf("batch 2 baseline model = %q, want %q", got, modelA)
+				}
+			})
+		}
+	})
+
+	t.Run("stale candidate batch run with same commit but different model is not adopted in discovery or ensureBatchRun", func(t *testing.T) {
+		targetModels := []struct {
+			name        string
+			targetModel string
+		}{
+			{name: "target modelB rejects stale modelA", targetModel: modelB},
+			{name: "empty target model rejects stale modelA", targetModel: ""},
+		}
+
+		for _, targetCase := range targetModels {
+			t.Run(targetCase.name, func(t *testing.T) {
+				comparison := &v1alpha1.Comparison{
+					ObjectMeta: metav1.ObjectMeta{Name: "stale-model-comparison", Namespace: "eval-runner", UID: "stale-model-uid"},
+					Spec: v1alpha1.ComparisonSpec{
+						Baseline:  v1alpha1.ComparisonRunRef{Run: "baseline-same-commit"},
+						Candidate: v1alpha1.ComparisonRunRef{Run: "candidate-target"},
+						Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 8},
+					},
+					Status: v1alpha1.ComparisonStatus{
+						ObservedBaselineRun:  "baseline-same-commit",
+						ObservedCandidateRun: "candidate-target",
+					},
+				}
+				fixture := newSameCommitModelFixture(t, comparison)
+				fixture.createCompletedRun("baseline-same-commit", modelA, []float64{1, 0, 1, 0})
+				fixture.createCompletedRun("candidate-target", targetCase.targetModel, []float64{0, 1, 1, 0})
+
+				staleBatch2Candidate := &v1alpha1.Run{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      comparison.Name + "-b2-cand",
+						Namespace: comparison.Namespace,
+						Labels:    map[string]string{LabelComparison: comparison.Name, LabelRole: RoleCandidate, LabelBatch: "2"},
+					},
+					Spec: v1alpha1.RunSpec{
+						Repo:        v1alpha1.RepoSpec{URL: fixture.repoURL, Commit: fixture.commit},
+						Model:       modelA,
+						Evals:       []string{fixture.evalID},
+						SampleRange: &v1alpha1.SampleRange{Start: 5, End: 8},
+					},
+				}
+				if err := fixture.client.Create(t.Context(), staleBatch2Candidate); err != nil {
+					t.Fatalf("create stale batch 2 candidate run: %v", err)
+				}
+
+				_, err := fixture.reconciler.Reconcile(t.Context(), fixture.request)
+				if err == nil || !strings.Contains(err.Error(), "stale batch run") || !strings.Contains(err.Error(), "cleanup pending") {
+					t.Fatalf("expected stale batch run cleanup pending error, got: %v", err)
+				}
+
+				if currentComparison := fixture.getComparison(); len(currentComparison.Status.Batches) > 1 {
+					t.Errorf("stale batch 2 run with different model must not be adopted into status.batches, got %+v", currentComparison.Status.Batches)
+				}
+			})
+		}
+	})
+
+	t.Run("candidate swap on same-commit PR deletes stale candidate batch runs even before new candidate run exists", func(t *testing.T) {
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "pr-same-commit-swap", Namespace: "eval-runner", UID: "pr-same-commit-uid"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "baseline-model-a"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "candidate-model-a"},
+				PullRequest: &v1alpha1.PullRequestSpec{
+					Repository: "gke-labs/kube-agents",
+					Number:     42,
+					BaseSHA:    "1111222233334444555566667777888899990000",
+					HeadSHA:    "1111222233334444555566667777888899990000",
+				},
+				Sampling: &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 8},
+			},
+		}
+		fixture := newSameCommitModelFixture(t, comparison)
+		fixture.createCompletedRun("baseline-model-a", modelA, []float64{1, 0, 1, 0})
+		fixture.createCompletedRun("candidate-model-a", modelA, []float64{0, 1, 1, 0})
+
+		// Reconcile 1: schedules batch 2 for modelA.
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("initial reconcile failed: %v", err)
+		}
+		batch2CandidateKey := types.NamespacedName{Namespace: comparison.Namespace, Name: comparison.Name + "-b2-cand"}
+		if got := fixture.getRun(batch2CandidateKey.Name).Spec.Model; got != modelA {
+			t.Fatalf("initial batch 2 candidate model = %q, want %q", got, modelA)
+		}
+
+		// Point comparison to a not-yet-created candidate Run on the same PR HeadSHA.
+		currentComparison := fixture.getComparison()
+		currentComparison.Spec.Candidate.Run = "candidate-model-b"
+		if err := fixture.client.Update(t.Context(), &currentComparison); err != nil {
+			t.Fatalf("update comparison candidate run: %v", err)
+		}
+
+		// Reconcile 2 (candChanged && candidateRun == nil): must delete stale batch 2 candidate Run and preserve baseline Run.
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("reconcile with missing new candidate run failed: %v", err)
+		}
+		var deletedCandidate v1alpha1.Run
+		if err := fixture.client.Get(t.Context(), batch2CandidateKey, &deletedCandidate); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected stale batch 2 candidate run to be deleted when new candidate run does not exist yet, got err=%v", err)
+		}
+		if got := fixture.getRun(comparison.Name + "-b2-base").Spec.Model; got != modelA {
+			t.Errorf("expected baseline batch 2 run to survive, got model=%q", got)
+		}
+
+		// Reconcile 3: once candidate-model-b is created on the same commit, fresh batch 2 schedules cleanly without deadlock.
+		fixture.createCompletedRun("candidate-model-b", modelB, []float64{1, 1, 0, 0})
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("reconcile after creating new candidate run failed: %v", err)
+		}
+		if got := fixture.getRun(batch2CandidateKey.Name).Spec.Model; got != modelB {
+			t.Errorf("fresh batch 2 candidate model = %q, want %q", got, modelB)
+		}
+	})
+
+	t.Run("baseline model change on same commit preserves shared baseline batch run and creates disambiguated baseline batch run", func(t *testing.T) {
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "baseline-model-swap", Namespace: "eval-runner", UID: "baseline-swap-uid"},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:  v1alpha1.ComparisonRunRef{Run: "baseline-model-a"},
+				Candidate: v1alpha1.ComparisonRunRef{Run: "candidate-model-b"},
+				Sampling:  &v1alpha1.ComparisonSamplingSpec{BatchSize: 4, MaxSamplesPerEval: 8},
+			},
+		}
+		fixture := newSameCommitModelFixture(t, comparison)
+		fixture.createCompletedRun("baseline-model-a", modelA, []float64{1, 0, 1, 0})
+		fixture.createCompletedRun("baseline-model-c", modelC, []float64{0, 1, 0, 1})
+		fixture.createCompletedRun("candidate-model-b", modelB, []float64{0, 1, 1, 0})
+
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("initial reconcile failed: %v", err)
+		}
+
+		currentComparison := fixture.getComparison()
+		currentComparison.Spec.Baseline.Run = "baseline-model-c"
+		if err := fixture.client.Update(t.Context(), &currentComparison); err != nil {
+			t.Fatalf("update comparison baseline run: %v", err)
+		}
+
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("reconcile after baseline model change failed: %v", err)
+		}
+
+		currentComparison = fixture.getComparison()
+		if len(currentComparison.Status.Batches) != 2 {
+			t.Fatalf("expected 2 batches after baseline model swap, got %d", len(currentComparison.Status.Batches))
+		}
+		newBaselineName := currentComparison.Status.Batches[1].BaselineRun
+		if newBaselineName == comparison.Name+"-b2-base" {
+			t.Fatalf("expected disambiguated baseline batch run name, got stale %q", newBaselineName)
+		}
+		if got := fixture.getRun(comparison.Name + "-b2-base").Spec.Model; got != modelA {
+			t.Errorf("old shared baseline model = %q, want %q", got, modelA)
+		}
+		if got := fixture.getRun(newBaselineName).Spec.Model; got != modelC {
+			t.Errorf("new baseline batch run model = %q, want %q", got, modelC)
+		}
+
+		// Clear status.Batches to verify state recovery discovers the disambiguated modelC baseline Run.
+		currentComparison.Status.Batches = nil
+		if err := fixture.client.Status().Update(t.Context(), &currentComparison); err != nil {
+			t.Fatalf("clear status batches: %v", err)
+		}
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.request); err != nil {
+			t.Fatalf("state recovery reconcile failed: %v", err)
+		}
+		currentComparison = fixture.getComparison()
+		if len(currentComparison.Status.Batches) != 2 || currentComparison.Status.Batches[1].BaselineRun != newBaselineName {
+			t.Errorf("state recovery batches = %+v, want batch 2 baseline %q", currentComparison.Status.Batches, newBaselineName)
+		}
+	})
+}

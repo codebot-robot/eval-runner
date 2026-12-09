@@ -30,6 +30,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"golang.org/x/oauth2"
@@ -730,11 +731,12 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		}
 		gotEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env
 		wantEnv := map[string]string{
-			"GOOGLE_CLOUD_PROJECT":       created.projectID,
-			"CLOUDSDK_CORE_PROJECT":      created.projectID,
-			"PROJECT_ID":                 created.projectID,
-			"CLOUDSDK_AUTH_ACCESS_TOKEN": "service-portal-placeholder",
-			"GOOGLE_OAUTH_ACCESS_TOKEN":  "service-portal-placeholder",
+			discovery.EvalModelEnvironmentVariable: "mockllm/model",
+			"GOOGLE_CLOUD_PROJECT":                 created.projectID,
+			"CLOUDSDK_CORE_PROJECT":                created.projectID,
+			"PROJECT_ID":                           created.projectID,
+			"CLOUDSDK_AUTH_ACCESS_TOKEN":           "service-portal-placeholder",
+			"GOOGLE_OAUTH_ACCESS_TOKEN":            "service-portal-placeholder",
 		}
 		if len(gotEnv) != len(wantEnv) {
 			t.Fatalf("StartAsync env = %v, want %v", gotEnv, wantEnv)
