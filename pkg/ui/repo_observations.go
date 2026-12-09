@@ -201,6 +201,8 @@ type EvalErrorObservation struct {
 	Message         string
 	DurationSeconds float64
 	HasDuration     bool
+	CostUSD         *float64
+	CostSource      v1alpha1.CostSource
 }
 
 // RepoObservations holds baseline observations for a repository on a resolved branch.
@@ -473,6 +475,8 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 					SuccessRate:     evalStatus.SuccessRate,
 					DurationSeconds: durationSeconds,
 					HasDuration:     hasDuration,
+					CostUSD:         evalStatus.CostUSD,
+					CostSource:      evalStatus.CostSource,
 					ErrorSamples:    evalStatus.ErrorSamples,
 					ErrorSummary:    evalStatus.ErrorSummary,
 					ScoreStr:        scoreStr,
@@ -507,6 +511,8 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 					Message:         evalErrorMessage(*evalStatus),
 					DurationSeconds: durationSeconds,
 					HasDuration:     hasDuration,
+					CostUSD:         evalStatus.CostUSD,
+					CostSource:      evalStatus.CostSource,
 				}
 				if errorsByCommit[evalStatus.ID] == nil {
 					errorsByCommit[evalStatus.ID] = make(map[string][]EvalErrorObservation)

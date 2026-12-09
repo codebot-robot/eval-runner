@@ -9314,3 +9314,113 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestServerRunsList_CostStatsAndGracefulDegradation(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+
+	runExplicitCost := 0.25
+	evalSubCent1 := 0.0015
+	evalSubCent2 := 0.0027
+
+	runWithStatusCost := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-status-cost",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now),
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase:   v1alpha1.RunPhaseCompleted,
+			CostUSD: &runExplicitCost,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/a", Phase: v1alpha1.EvalPhaseCompleted, CostUSD: &runExplicitCost, CostSource: v1alpha1.CostSourceConfigMap},
+			},
+		},
+	}
+
+	// Run omits Status.CostUSD to verify fallback summing across Status.Evals.
+	runWithEvalFallbackCost := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-eval-fallback-cost",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+			Model: "google/gemini-2.5-flash",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/a", Phase: v1alpha1.EvalPhaseCompleted, CostUSD: &evalSubCent1, CostSource: v1alpha1.CostSourceConfigMap},
+				{ID: "eval/b", Phase: v1alpha1.EvalPhaseCompleted, CostUSD: &evalSubCent2, CostSource: v1alpha1.CostSourceDefault},
+			},
+		},
+	}
+
+	runUnpriced := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-unpriced",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "3333333"},
+			Model: "custom/unpriced",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "eval/a", Phase: v1alpha1.EvalPhaseCompleted},
+			},
+		},
+	}
+
+	t.Run("SurfacesRunCostOnGlobalAndRepoRunsLists", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runWithStatusCost, runWithEvalFallbackCost, runUnpriced).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		for _, path := range []string{"/runs", "/github.com/gke-labs/eval-runner/runs"} {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			recorder := httptest.NewRecorder()
+			server.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d, want 200: %s", path, recorder.Code, recorder.Body.String())
+			}
+			body := recorder.Body.String()
+			for _, expected := range []string{
+				`Cost</th>`,
+				`title="configmap prices">$0.25</td>`,
+				`title="default prices">$0.0042</td>`,
+				`>—</td>`,
+			} {
+				if !strings.Contains(body, expected) {
+					t.Errorf("%s: expected body to contain %q, got:\n%s", path, expected, body)
+				}
+			}
+		}
+	})
+
+	t.Run("OmitsCostColumnWhenNoRunHasCost", func(t *testing.T) {
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runUnpriced).Build()
+		server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+		for _, path := range []string{"/runs", "/github.com/gke-labs/eval-runner/runs"} {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			recorder := httptest.NewRecorder()
+			server.ServeHTTP(recorder, request)
+
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("%s: status = %d, want 200", path, recorder.Code)
+			}
+			if strings.Contains(recorder.Body.String(), `Cost</th>`) {
+				t.Errorf("%s: did not expect Cost column when no runs have CostUSD recorded", path)
+			}
+		}
+	})
+}

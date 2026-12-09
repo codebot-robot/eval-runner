@@ -612,7 +612,9 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 
 	pageRuns := runList.Items[start:end]
 	items := make([]RunListItem, 0, len(pageRuns))
-	for _, run := range pageRuns {
+	hasAnyCost := false
+	for index := range pageRuns {
+		run := &pageRuns[index]
 		evals := "—"
 		samples := 0
 		rates := ""
@@ -654,6 +656,11 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		costStr, costTooltip, hasCost := formatRunListCost(run)
+		if hasCost {
+			hasAnyCost = true
+		}
+
 		items = append(items, RunListItem{
 			Name:        run.Name,
 			Namespace:   run.Namespace,
@@ -663,6 +670,9 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 			Samples:     samples,
 			SampleRange: sampleRangeStr,
 			Rates:       rates,
+			HasCost:     hasCost,
+			CostStr:     costStr,
+			CostTooltip: costTooltip,
 			Commit:      ShortCommit(run.Spec.Repo.Commit),
 			Age:         FormatAge(run.CreationTimestamp),
 			Link:        fmt.Sprintf("/runs/%s/%s", run.Namespace, run.Name),
@@ -694,6 +704,7 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 		LinkNamespace: s.linkNamespace(ns),
 		Namespace:     ns,
 		Runs:          items,
+		HasCost:       hasAnyCost,
 		TotalCount:    totalCount,
 		Offset:        start,
 		Limit:         limit,
@@ -708,6 +719,14 @@ func (s *Server) handleRunsList(w http.ResponseWriter, r *http.Request) {
 	if err := tmplRunsList.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 	}
+}
+
+func formatRunListCost(run *v1alpha1.Run) (string, string, bool) {
+	costUSD, costSource, hasCost := resolveRunCost(run)
+	if !hasCost {
+		return "", "", false
+	}
+	return FormatCostUSD(costUSD), FormatCostTooltip(costSource), true
 }
 
 func runCommitSHA(run *v1alpha1.Run) string {
@@ -1065,7 +1084,9 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 
 	page := filtered[start:end]
 	items := make([]RunListItem, 0, len(page))
-	for _, run := range page {
+	hasAnyCost := false
+	for index := range page {
+		run := &page[index]
 		tasksCompleted := 0
 		for _, t := range run.Status.Evals {
 			if t.Phase == v1alpha1.EvalPhaseCompleted {
@@ -1101,6 +1122,11 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 			}
 		}
 
+		costStr, costTooltip, hasCost := formatRunListCost(run)
+		if hasCost {
+			hasAnyCost = true
+		}
+
 		items = append(items, RunListItem{
 			Name:        run.Name,
 			Namespace:   run.Namespace,
@@ -1110,6 +1136,9 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 			Samples:     samples,
 			SampleRange: sampleRangeStr,
 			Rates:       rates,
+			HasCost:     hasCost,
+			CostStr:     costStr,
+			CostTooltip: costTooltip,
 			Commit:      ShortCommit(run.Spec.Repo.Commit),
 			Age:         FormatAge(run.CreationTimestamp),
 			Link:        repoLink(ref, "/runs/"+run.Name, linkNS),
@@ -1147,6 +1176,7 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 		Namespace:     ns,
 		LinkNamespace: linkNS,
 		Runs:          items,
+		HasCost:       hasAnyCost,
 		TotalCount:    totalCount,
 		Offset:        start,
 		Limit:         limit,

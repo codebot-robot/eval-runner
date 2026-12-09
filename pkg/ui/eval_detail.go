@@ -54,6 +54,11 @@ type RepoEvalDetailView struct {
 	TotalExecutions            int
 	TotalSamples               int
 	MedianDurationStr          string
+	HasCost                    bool
+	MedianCostStr              string
+	TotalCostStr               string
+	CostExecutionsCount        int
+	CostTooltip                string
 	HasInfrastructureErrorRate bool
 	InfrastructureErrorRateStr string
 	LatestCommitSHA            string
@@ -87,6 +92,9 @@ type RepoEvalExecutionRow struct {
 
 	DurationStr string
 	TokensStr   string
+	HasCost     bool
+	CostStr     string
+	CostTooltip string
 	Model       string
 
 	ActionLabel string // "View transcript →" or "View logs →"
@@ -114,6 +122,11 @@ type evalExecutionCollection struct {
 	totalSamples               int
 	scoredDurations            []float64
 	allDurations               []float64
+	scoredCosts                []float64
+	allCosts                   []float64
+	totalCostUSD               float64
+	costCount                  int
+	costSource                 v1alpha1.CostSource
 	infrastructureErrors       int
 	totalAttempts              int
 }
@@ -126,6 +139,11 @@ type evalSummaryMetrics struct {
 	ciStr                      string
 	scoreClass                 string
 	medianDurationStr          string
+	hasCost                    bool
+	medianCostStr              string
+	totalCostStr               string
+	costExecutionsCount        int
+	costTooltip                string
 	hasInfrastructureErrorRate bool
 	infrastructureErrorRateStr string
 }
@@ -349,6 +367,16 @@ func collectEvalExecutions(seriesRuns []seriesRun, evalID string) evalExecutionC
 				}
 			}
 
+			if costUSD, ok := validCostUSD(evalStatus.CostUSD); ok {
+				collection.allCosts = append(collection.allCosts, costUSD)
+				if scoredSamples > 0 || hasScore {
+					collection.scoredCosts = append(collection.scoredCosts, costUSD)
+				}
+				collection.totalCostUSD += costUSD
+				collection.costCount++
+				collection.costSource = mergeCostSource(collection.costSource, evalStatus.CostSource)
+			}
+
 			priorFailures := max(evalStatus.FailureAttempts, 0)
 			collection.totalAttempts += 1 + priorFailures
 			collection.infrastructureErrors += priorFailures
@@ -460,6 +488,18 @@ func computeEvalSummary(collection evalExecutionCollection) evalSummaryMetrics {
 		summary.medianDurationStr = formatDurationSeconds(stats.Median(durationsForMedian))
 	}
 
+	costsForMedian := collection.scoredCosts
+	if len(costsForMedian) == 0 {
+		costsForMedian = collection.allCosts
+	}
+	if len(costsForMedian) > 0 {
+		summary.hasCost = true
+		summary.medianCostStr = FormatCostUSD(stats.Median(costsForMedian))
+		summary.totalCostStr = FormatCostUSD(collection.totalCostUSD)
+		summary.costExecutionsCount = collection.costCount
+		summary.costTooltip = FormatCostTooltip(collection.costSource)
+	}
+
 	if collection.infrastructureErrors > 0 && collection.totalAttempts > 0 {
 		errorRate := float64(collection.infrastructureErrors) / float64(collection.totalAttempts)
 		summary.hasInfrastructureErrorRate = true
@@ -525,6 +565,15 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 			tokensStr = FormatTokens(evalStatus.Tokens.Total)
 		}
 
+		hasCost := false
+		costStr := "—"
+		costTooltip := ""
+		if costUSD, ok := validCostUSD(evalStatus.CostUSD); ok {
+			hasCost = true
+			costStr = FormatCostUSD(costUSD)
+			costTooltip = FormatCostTooltip(evalStatus.CostSource)
+		}
+
 		actionLabel := ""
 		actionLink := ""
 		artifactCount := countValidEvalArtifacts(evalStatus.Artifacts)
@@ -566,6 +615,9 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 			TimeUTC:      timeUTC,
 			DurationStr:  durationStr,
 			TokensStr:    tokensStr,
+			HasCost:      hasCost,
+			CostStr:      costStr,
+			CostTooltip:  costTooltip,
 			Model:        run.Spec.Model,
 			ActionLabel:  actionLabel,
 			ActionLink:   actionLink,
@@ -660,6 +712,11 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 		TotalExecutions:            len(executionRows),
 		TotalSamples:               collection.totalSamples,
 		MedianDurationStr:          summary.medianDurationStr,
+		HasCost:                    summary.hasCost,
+		MedianCostStr:              summary.medianCostStr,
+		TotalCostStr:               summary.totalCostStr,
+		CostExecutionsCount:        summary.costExecutionsCount,
+		CostTooltip:                summary.costTooltip,
 		HasInfrastructureErrorRate: summary.hasInfrastructureErrorRate,
 		InfrastructureErrorRateStr: summary.infrastructureErrorRateStr,
 		LatestCommitSHA:            latest.commitSHA,

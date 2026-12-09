@@ -819,6 +819,10 @@ const repoOverviewTemplate = `
           <span class="hero-meta-sep">·</span>
           <span>commit <span class="mono" style="color:var(--ink)">{{ .OverallCommitShort }}</span>{{- if .OverallTimeStr }} · <span title="{{ .OverallTimeUTC }}">{{ .OverallTimeStr }}</span>{{- end }}</span>
           {{- end }}
+          {{- if .HasOverallCost }}
+          <span class="hero-meta-sep">·</span>
+          <span{{ if .OverallCostTooltip }} title="{{ .OverallCostTooltip }}"{{ end }}><strong class="mono" style="color:var(--ink)">{{ .OverallCostStr }}</strong> spent ({{ .OverallCostRunsCount }} {{ if eq .OverallCostRunsCount 1 }}run{{ else }}runs{{ end }})</span>
+          {{- end }}
           {{- if gt .InProgressRunsCount 0 }}
           <span class="hero-meta-sep">·</span>
           <a href="{{ .InProgressRunsLink }}" class="chip pending"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
@@ -976,6 +980,9 @@ const repoOverviewTemplate = `
               <th>Δ vs prev</th>
               <th>Trend</th>
               <th style="text-align:right">Duration</th>
+              {{- if .HasEvalCost }}
+              <th style="text-align:right">Cost</th>
+              {{- end }}
             </tr>
           </thead>
           <tbody>
@@ -1043,6 +1050,9 @@ const repoOverviewTemplate = `
                 {{- end }}
               </td>
               <td class="num mono" style="color:var(--muted);white-space:nowrap">{{ .DurationStr }}</td>
+              {{- if $.HasEvalCost }}
+              <td class="num mono" style="color:var(--muted);white-space:nowrap"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ .CostStr }}</td>
+              {{- end }}
             </tr>
             {{- end }}
           </tbody>
@@ -1051,7 +1061,7 @@ const repoOverviewTemplate = `
       {{- end }}
 
       <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
-        Estimated scores reflect each eval's latest completed baseline observations on <code class="mono">{{ .Branch }}</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.
+        Estimated scores reflect each eval's latest completed baseline observations on <code class="mono">{{ .Branch }}</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.{{- if .HasEvalCost }} Per-eval cost shows the median recorded cost across baseline executions.{{- end }}
       </div>
     </section>
     {{- end }}
@@ -1086,11 +1096,15 @@ const runsListTemplate = `
               <th>Evals</th>
               <th>Samples</th>
               <th>Rates</th>
+              {{- if .HasCost }}
+              <th style="text-align:right">Cost</th>
+              {{- end }}
               <th>Commit</th>
               <th>Age</th>
             </tr>
           </thead>
           <tbody>
+            {{- $hasCost := .HasCost }}
             {{ range .Runs }}
             <tr>
               <td><a href="{{ .Link }}" class="mono" style="font-weight:600">{{ .Name }}</a></td>
@@ -1098,12 +1112,15 @@ const runsListTemplate = `
               <td class="num">{{ .Evals }}</td>
               <td class="num">{{ if .SampleRange }}{{ .SampleRange }}{{ else }}{{ .Samples }}{{ end }}</td>
               <td class="mono" style="font-size:13px">{{ if .Rates }}{{ .Rates }}{{ else }}—{{ end }}</td>
+              {{- if $hasCost }}
+              <td class="num mono" style="font-size:13px;white-space:nowrap{{ if not .HasCost }};color:var(--muted){{ end }}"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+              {{- end }}
               <td><span class="mono" style="font-size:13px">{{ if .Commit }}{{ .Commit }}{{ else }}—{{ end }}</span></td>
               <td style="color:var(--muted);font-size:13px">{{ .Age }}</td>
             </tr>
             {{ else }}
             <tr>
-              <td colspan="7" class="empty-state">No Runs found.</td>
+              <td colspan="{{ if .HasCost }}8{{ else }}7{{ end }}" class="empty-state">No Runs found.</td>
             </tr>
             {{ end }}
           </tbody>
@@ -3189,6 +3206,9 @@ const repoEvalDetailTemplate = `
           {{- if .MedianDurationStr }}
           <span class="eval-meta-chip"><span class="eval-meta-label">Median duration</span> <span class="mono">{{ .MedianDurationStr }}</span></span>
           {{- end }}
+          {{- if .HasCost }}
+          <span class="eval-meta-chip"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}><span class="eval-meta-label">Median cost</span> <span class="mono">{{ .MedianCostStr }}</span>{{- if gt .CostExecutionsCount 1 }} <span class="eval-meta-label">·</span> <span class="mono">{{ .TotalCostStr }}</span> <span class="eval-meta-label">total</span>{{- end }}</span>
+          {{- end }}
           {{- if .HasInfrastructureErrorRate }}
           <span class="chip bad"><span class="dot"></span>Infra error rate {{ .InfrastructureErrorRateStr }}</span>
           {{- end }}
@@ -3281,12 +3301,16 @@ const repoEvalDetailTemplate = `
               <th>Status &amp; Score</th>
               <th>Commit &amp; Time</th>
               <th>Duration &amp; Tokens</th>
+              {{- if .HasCost }}
+              <th style="text-align:right">Cost</th>
+              {{- end }}
               <th>Model</th>
               <th>Transcript</th>
               <th>Run</th>
             </tr>
           </thead>
           <tbody>
+            {{- $hasCost := .HasCost }}
             {{- range .Executions }}
             <tr>
               <td>
@@ -3312,6 +3336,9 @@ const repoEvalDetailTemplate = `
                 <div class="exec-sub-meta mono">{{ .TokensStr }} tok</div>
                 {{- end }}
               </td>
+              {{- if $hasCost }}
+              <td class="num mono" style="white-space:nowrap{{ if not .HasCost }};color:var(--muted){{ end }}"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+              {{- end }}
               <td class="mono">{{ if .Model }}{{ .Model }}{{ else }}—{{ end }}</td>
               <td>
                 {{- if .ActionLink }}
