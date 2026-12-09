@@ -15779,8 +15779,8 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 			}
 			reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
-			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+			if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
 				t.Fatalf("turn 1 reconcile failed: %v", err)
 			}
 
@@ -15790,30 +15790,30 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 				t.Fatalf("get eval sandbox failed: %v", err)
 			}
 
-			var gotContainerVal string
+			var gotContainerValue string
 			var hasContainerEnv bool
 			for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
 				if envVar.Name == discovery.EvalModelEnvironmentVariable {
-					gotContainerVal = envVar.Value
+					gotContainerValue = envVar.Value
 					hasContainerEnv = true
 				}
 			}
-			if hasContainerEnv != testCase.wantSet || gotContainerVal != testCase.wantValue {
-				t.Errorf("sandbox container %s = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotContainerVal, hasContainerEnv, testCase.wantValue, testCase.wantSet)
+			if hasContainerEnv != testCase.wantSet || gotContainerValue != testCase.wantValue {
+				t.Errorf("sandbox container %s = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotContainerValue, hasContainerEnv, testCase.wantValue, testCase.wantSet)
 			}
 
 			createScheduledReadySandboxPod(t, fakeClient, sandboxName, "pod-uid-cmd-model", "10.0.0.51")
 
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
 				t.Fatalf("turn 2 reconcile failed: %v", err)
 			}
 
 			if len(fakeSandboxClient.StartAsyncCalls) != 1 {
 				t.Fatalf("expected 1 StartAsync call, got %d", len(fakeSandboxClient.StartAsyncCalls))
 			}
-			gotProcessVal, hasProcessEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env[discovery.EvalModelEnvironmentVariable]
-			if hasProcessEnv != testCase.wantSet || gotProcessVal != testCase.wantValue {
-				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessVal, hasProcessEnv, testCase.wantValue, testCase.wantSet)
+			gotProcessValue, hasProcessEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env[discovery.EvalModelEnvironmentVariable]
+			if hasProcessEnv != testCase.wantSet || gotProcessValue != testCase.wantValue {
+				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessValue, hasProcessEnv, testCase.wantValue, testCase.wantSet)
 			}
 		})
 	}

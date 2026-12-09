@@ -5470,9 +5470,9 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 	if len(starts) != 4 {
 		t.Fatalf("expected 4 StartAsync calls (setup, eval-1, reset, eval-2), got %d", len(starts))
 	}
-	for idx, start := range starts {
+	for i, start := range starts {
 		if got := start.env[discovery.EvalModelEnvironmentVariable]; got != targetModel {
-			t.Errorf("start[%d] (%v) env[%s] = %q, want %q", idx, start.command, discovery.EvalModelEnvironmentVariable, got, targetModel)
+			t.Errorf("start[%d] (%v) env[%s] = %q, want %q", i, start.command, discovery.EvalModelEnvironmentVariable, got, targetModel)
 		}
 	}
 }
