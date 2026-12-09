@@ -1515,6 +1515,11 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		latencySummaryFormatted = fmt.Sprintf("%.2fs / %.2fs", avgP50, avgP95)
 	}
 
+	var suiteEstimate *SuiteEstimateView
+	if run.Status.Summary != nil {
+		suiteEstimate = NewSuiteEstimateView(run.Status.Summary.SuiteEstimate)
+	}
+
 	view := RunDetailView{
 		ActiveTab:         NavTabRuns,
 		Repo:              ref,
@@ -1547,6 +1552,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		MeanSuccessRate:   meanSuccessRate,
 		SuccessRateRange:  successRateRange,
 		CompactRates:      compactRates,
+		SuiteEstimate:     suiteEstimate,
 		Evals:             evalRows,
 	}
 

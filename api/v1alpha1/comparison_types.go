@@ -579,6 +579,11 @@ type ComparisonStatus struct {
 	// +optional
 	Summary *ComparisonSummary `json:"summary,omitempty"`
 
+	// SuiteEstimate records the unbiased estimated full-suite score, delta, and confidence intervals
+	// when this Comparison evaluates a subset of the full suite.
+	// +optional
+	SuiteEstimate *SuiteEstimateStatus `json:"suiteEstimate,omitempty"`
+
 	// Affinity records changed-file affinity metadata for pull requests.
 	// +optional
 	Affinity *ComparisonAffinityStatus `json:"affinity,omitempty"`

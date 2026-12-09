@@ -2581,6 +2581,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	// All current batch Runs are terminal; perform pairing and comparison
 	aff := r.resolveAffinity(ctx, &comp, &candidateRun, &baselineRun)
 
+	var subsetManifest *v1alpha1.Manifest
 	taskIDs, unexecuted, candidateFailed := determineCompletedTaskIDs(&comp, &baselineRun, &candidateRun)
 	skippedNotPlanned := determineSkippedTaskIDs(&comp, &baselineRun, &candidateRun)
 
@@ -3286,6 +3287,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				batchMsg = fmt.Sprintf("%s; skipped (unmatched): %s", batchMsg, github.FormatIDList(prunedTasks, github.MaxIDList))
 			}
 
+			var partialSuiteEstimate *v1alpha1.SuiteEstimateStatus
+			if shouldComputeComparisonSuiteEstimate(&comp, &baselineRun, &candidateRun, subsetManifest, partialStatuses) {
+				if subsetManifest == nil {
+					subsetManifest = r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
+				}
+				partialSuiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.Client, &comp, &baselineRun, &candidateRun, subsetManifest, partialStatuses)
+			}
+
 			return r.updateComparisonStatus(ctx, &comp, &baselineRun, &candidateRun, func(status *v1alpha1.ComparisonStatus) {
 				status.Phase = v1alpha1.ComparisonPhaseRunning
 				status.CompletionTime = nil
@@ -3294,6 +3303,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				status.ObservedCandidateRun = comp.Spec.Candidate.Run
 				status.ObservedBaselineRun = comp.Spec.Baseline.Run
 				status.Evals = partialStatuses
+				status.SuiteEstimate = partialSuiteEstimate
 				status.CostUSD = partialCompCost
 				if partialPossibleSamples > 0 {
 					status.PossibleSamples = partialPossibleSamples
@@ -3839,6 +3849,14 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
+	var suiteEstimate *v1alpha1.SuiteEstimateStatus
+	if shouldComputeComparisonSuiteEstimate(&comp, &baselineRun, &candidateRun, subsetManifest, taskStatuses) {
+		if subsetManifest == nil {
+			subsetManifest = r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
+		}
+		suiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.Client, &comp, &baselineRun, &candidateRun, subsetManifest, taskStatuses)
+	}
+
 	// Store paired table as comparisons/<name>.json in the artifact sink
 	artifact := ComparisonArtifact{
 		Comparison:            comp.Name,
@@ -3862,6 +3880,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		Affinity:              aff.status,
 		AffinityMatched:       aff.matchedCount,
 		Budget:                compBudget,
+		SuiteEstimate:         suiteEstimate,
 	}
 
 	var summaryPath string
@@ -3911,6 +3930,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		status.ObservedCandidateRun = comp.Spec.Candidate.Run
 		status.ObservedBaselineRun = comp.Spec.Baseline.Run
 		status.Evals = taskStatuses
+		status.SuiteEstimate = suiteEstimate
 		status.CostUSD = compCost
 		if totalPossibleSamples > 0 {
 			status.PossibleSamples = totalPossibleSamples

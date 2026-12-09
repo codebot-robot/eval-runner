@@ -92,6 +92,12 @@ func FormatMethodTooltip(method string) string {
 		return "Unpaired Welch t-interval (95%)"
 	case "bootstrap":
 		return "Percentile bootstrap interval (95%)"
+	case "stratified-difference":
+		return "Stratified finite-population difference estimator with baseline history and two-stage MOVER Wilson interval (95%)"
+	case "stratified-wilson":
+		return "Stratified finite-population estimator with two-stage MOVER Wilson interval (95%)"
+	case "stratified-paired":
+		return "Stratified finite-population paired delta estimator with two-stage MOVER interval (95%)"
 	default:
 		return method
 	}

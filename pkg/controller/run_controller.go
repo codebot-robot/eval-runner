@@ -339,6 +339,9 @@ type RunReconciler struct {
 	manifestCacheLock sync.RWMutex
 	manifestCache     map[string]*v1alpha1.Manifest
 
+	suiteHistoryCacheLock sync.RWMutex
+	suiteHistoryCache     map[string]cachedSuiteHistory
+
 	discoveryTrackerMu sync.Mutex
 	discoveryTrackers  map[types.NamespacedName]*discoveryAttemptTracker
 
@@ -976,10 +979,11 @@ func (r *RunReconciler) setCachedManifest(key string, m *v1alpha1.Manifest) {
 
 func (r *RunReconciler) evictCachedManifest(key string) {
 	r.manifestCacheLock.Lock()
-	defer r.manifestCacheLock.Unlock()
 	if r.manifestCache != nil {
 		delete(r.manifestCache, key)
 	}
+	r.manifestCacheLock.Unlock()
+	r.evictCachedSuiteHistory(key)
 }
 
 // SetCachedManifest pre-seeds the in-memory manifest cache for a Run (e.g. in tests).
@@ -1311,7 +1315,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return r.failRun(ctx, &run, nil, fmt.Sprintf("failed to load manifest: %v", loadErr))
 		}
 
-		initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
+		initialTasks := r.initializeTasksForRun(ctx, &run, manifest)
 		dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Phase = v1alpha1.RunPhaseRunning
@@ -2005,7 +2009,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, nil
 	}
 
-	initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
+	initialTasks := r.initializeTasksForRun(ctx, &run, manifest)
 	initialPrebuilds := initializePrebuilds(initialTasks, manifest)
 	dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 	err = r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
@@ -2814,12 +2818,32 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 	}
 }
 
+func (r *RunReconciler) initializeTasksForRun(ctx context.Context, run *v1alpha1.Run, manifest *v1alpha1.Manifest) []v1alpha1.EvalStatus {
+	spec := run.Spec
+	if len(spec.Evals) == 0 && spec.EvalSubset != nil && manifest != nil {
+		if selectedIDs := r.selectStratifiedSubset(ctx, run, manifest); len(selectedIDs) > 0 {
+			spec.Evals = selectedIDs
+		}
+	}
+	return r.initializeTasks(ctx, spec, manifest)
+}
+
 func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.EvalStatus {
 	var statuses []v1alpha1.EvalStatus
 	manifestMap := make(map[string]v1alpha1.ManifestEval)
 	if manifest != nil {
 		for _, t := range manifest.Evals {
 			manifestMap[t.ID] = t
+		}
+		for _, set := range manifest.EvalSets {
+			for _, t := range set.Evals {
+				if _, exists := manifestMap[t.ID]; !exists {
+					if t.EvalSet == "" {
+						t.EvalSet = set.Name
+					}
+					manifestMap[t.ID] = t
+				}
+			}
 		}
 	}
 	effRange := EffectiveSampleRange(spec)
@@ -2882,6 +2906,19 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 	if allFinished {
+		var suiteEstimate *v1alpha1.SuiteEstimateStatus
+		if completedCount > 0 {
+			var completionManifest *v1alpha1.Manifest
+			if run.Spec.EvalSubset != nil || len(run.Spec.Evals) > 0 || (run.Status.Discovery != nil && run.Status.Discovery.EvalCount > len(run.Status.Evals)) {
+				manifest, manifestLoadErr := r.getOrLoadManifest(ctx, run)
+				if manifestLoadErr != nil {
+					logger.V(1).Info("manifest unavailable on run completion; falling back to history/discovery for suite estimate", "run", run.Name, "error", manifestLoadErr)
+				} else {
+					completionManifest = manifest
+				}
+			}
+			suiteEstimate = r.computeRunSuiteEstimateStatus(ctx, run, completionManifest, run.Status.Evals)
+		}
 		r.evictCachedManifest(run.Namespace + "/" + run.Name)
 		teardownStartedAt := r.now()
 		deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name)
@@ -2909,6 +2946,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 					}
 				}
 				status.Summary = ComputeRunSummary(status.Evals)
+				if status.Summary != nil {
+					status.Summary.SuiteEstimate = suiteEstimate
+				}
 			})
 			return ctrl.Result{}, err
 		}
@@ -2995,7 +3035,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	if len(run.Status.Evals) == 0 && manifest != nil {
-		initialTasks := r.initializeTasks(ctx, run.Spec, manifest)
+		initialTasks := r.initializeTasksForRun(ctx, run, manifest)
 		initialPrebuilds := initializePrebuilds(initialTasks, manifest)
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 			status.Prebuilds = initialPrebuilds
@@ -3440,7 +3480,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	executionDecisions := decideExecutionResults(run.Status.Evals, taskResults)
 	deadlineExceeded := r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline)
 
-	if err := r.applyExecutionResultStatus(ctx, req.NamespacedName, run.Spec, executionDecisions, taskResults, deadlineExceeded); err != nil {
+	if err := r.applyExecutionResultStatus(ctx, req.NamespacedName, run, manifest, executionDecisions, taskResults, deadlineExceeded); err != nil {
 		return ctrl.Result{}, err
 	}
 	if deadlineExceeded {
@@ -4615,14 +4655,24 @@ func decideExecutionResult(task v1alpha1.EvalStatus, result taskExecutionResult)
 func (r *RunReconciler) applyExecutionResultStatus(
 	ctx context.Context,
 	runKey types.NamespacedName,
-	runSpec v1alpha1.RunSpec,
+	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
 	decisions map[string]executionResultDecision,
 	taskResults map[string]taskExecutionResult,
 	deadlineExceeded bool,
 ) error {
+	now := metav1.NewTime(r.now())
+	// Pre-compute updated eval statuses to build SuiteEstimate outside the status update closure.
+	previewStatus := run.Status.DeepCopy()
+	applyExecutionResultDecisions(previewStatus, run.Spec, decisions, now)
+	suiteEstimate := r.computeRunSuiteEstimateStatus(ctx, run, manifest, previewStatus.Evals)
+
 	// Update task statuses FIRST before deleting sandboxes.
 	return r.updateRunStatus(ctx, runKey, func(status *v1alpha1.RunStatus, generation int64) {
-		applyExecutionResultDecisions(status, runSpec, decisions, metav1.NewTime(r.now()))
+		applyExecutionResultDecisions(status, run.Spec, decisions, now)
+		if status.Summary != nil && suiteEstimate != nil {
+			status.Summary.SuiteEstimate = suiteEstimate
+		}
 		if deadlineExceeded {
 			r.markDeadlineCutOff(status, generation, taskResults)
 		}
