@@ -545,6 +545,40 @@ To give reviewers intuition into whether evaluating more samples would help reso
   - Accessible HTML table beneath the chart displaying $n$, $\Delta$, $95\%\text{ CI}$, and the categorical decision at each boundary for screen readers and automated testing.
 - **Resilience**: If the comparison artifact is missing or exceeds the maximum artifact size cap, the view renders a graceful note ("history not available") without failing the HTTP request. If artifact storage is unreachable, "artifact storage unavailable" is displayed.
 
+### 5.9 Stratified Subset Selection and Full-Suite Score Modeling
+
+On large repositories (hundreds of evals), evaluating the entire suite for every candidate model or pull request is slow and costly. Simply prioritizing historically failing evals without accounting for selection bias underestimates the true full-suite score, while skipping consistently-passing evals creates a blind spot for regressions.
+
+`eval-runner` addresses both with **stratified subset selection** (`pkg/pooling.SelectStratifiedEvals`, configured via `Run.spec.evalSubset` or `Comparison.spec.evalSubset`) and **unbiased finite-population full-suite estimation** (`pkg/stats.EstimateStratifiedSuite`):
+
+- **Strata Partition**: Discovered evals are partitioned into mutually exclusive, exhaustive strata using historical Run observations (or baseline Run scores):
+  - `failing`: historically observed with pass rate $< 50\%$.
+  - `uncertain`: historically observed with $50\% \le \text{pass rate} < 100\%$.
+  - `unseen`: no historical observations yet.
+  - `passing`: consistently passing ($100\%$ historical pass rate).
+- **Budgeted Allocation with Coverage Floor**:
+  - High-signal strata (`failing`, `uncertain`, `unseen`) are prioritized first (becoming take-all certainty strata when budget exceeds high-signal count).
+  - A configurable minimum share of the budget (`minPassingFraction`, default `0.20`) is reserved for the `passing` stratum (and at least one eval per non-empty stratum when budget permits) so regressions in consistently-passing evals remain detectable.
+  - Within each partially-sampled stratum ($n_h < N_h$), evals are chosen via deterministic seeded Fisher-Yates sampling without replacement so every eval in the stratum has equal inclusion probability $n_h / N_h$, eliminating within-stratum selection bias.
+- **Unbiased Full-Suite Point Estimators**:
+  - Let stratum $h$ have population size $N_h$, weight $W_h = N_h / N$, and $n_h$ evaluated evals.
+  - **Direct stratified score** (`Method: "stratified-wilson"`):
+    $$\hat{\mu} = \sum_{h=1}^{H} W_h \bar{y}_h$$
+  - **Stratified difference estimator** (`Method: "stratified-difference"`, used whenever full-stratum baseline means $\bar{B}_h$ and matching per-eval baseline scores $b_{h,i}$ are known from a full baseline Run or Run history):
+    $$\hat{\mu} = \sum_{h=1}^{H} W_h \left(\bar{B}_h + \frac{1}{n_h}\sum_{i=1}^{n_h}(y_{h,i} - b_{h,i})\right)$$
+    This estimator remains design-unbiased even when historical baseline scores are shifted, while substantially reducing variance whenever candidate and baseline scores correlate across evals.
+  - **Stratified paired delta** (`Method: "stratified-paired"`):
+    $$\hat{\Delta} = \sum_{h=1}^{H} W_h \bar{d}_h, \qquad d_{h,i} = y_{h,i} - b_{h,i}$$
+- **Two-Stage Finite-Population Confidence Intervals**:
+  - Each covered stratum combines between-eval finite-population uncertainty and within-eval sampling uncertainty via Cochran's two-stage identity with finite-population correction $f_h = 1 - n_h / N_h$:
+    $$(\delta_h^\pm)^2 = f_h \cdot (\delta_{h,\text{between}}^\pm)^2 + (1 - f_h) \cdot (\delta_{h,\text{within}}^\pm)^2$$
+  - Asymmetric Wilson / gain-loss MOVER half-widths ensure boundary strata (for example, `10/10` sampled passing evals out of `373`) never collapse to a degenerate zero-width CI, honestly reflecting unobserved regression risk on the lower side while narrowing smoothly as $n_h \to N_h$.
+  - Uncovered strata ($n_h = 0, N_h > 0$) set `hasFullStrataCoverage: false` and contribute conservative linear Manski bounds so epistemic uncertainty is never understated.
+- **Status and UI Surfacing**:
+  - `Run.status.summary.suiteEstimate` and `Comparison.status.suiteEstimate` (plus `ComparisonArtifact.suiteEstimate`) persist the modeled full-suite score, baseline score, delta, 95% CIs, per-stratum breakdown, and coverage (`evaluatedEvals / totalEvals`).
+  - The Web UI, GitHub PR comments / Check Runs, and `evalstats` CLI clearly flag subset-modeled scores alongside coverage (e.g., `48 / 433 evals evaluated`).
+
+
 
 
 

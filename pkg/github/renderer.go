@@ -518,6 +518,11 @@ func RenderComparisonMarkdown(comp *v1alpha1.Comparison, baseRun, candRun *v1alp
 		header.WriteString("\n\n")
 	}
 
+	if suiteLine := FormatSuiteEstimateMarkdown(comp.Status.SuiteEstimate); suiteLine != "" {
+		header.WriteString(suiteLine)
+		header.WriteString("\n\n")
+	}
+
 	headerStr := header.String()
 
 	// 3. Table
@@ -582,6 +587,28 @@ func RenderComparisonMarkdown(comp *v1alpha1.Comparison, baseRun, candRun *v1alp
 	return sb.String()
 }
 
+// FormatSuiteEstimateMarkdown formats a single-line markdown summary of a modeled full-suite
+// score and delta from a prioritized eval subset, or returns empty when not a subset estimate.
+func FormatSuiteEstimateMarkdown(est *v1alpha1.SuiteEstimateStatus) string {
+	if est == nil || !est.IsSubset || est.TotalEvals <= 0 {
+		return ""
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Estimated full-suite score: **%.1f%%** (95%% CI `[%.1f%%, %.1f%%]`",
+		est.Score*100.0, est.ScoreCI.Lower*100.0, est.ScoreCI.Upper*100.0)
+	if est.Delta != nil {
+		fmt.Fprintf(&sb, ", Δ **%+.1f pp**", *est.Delta*100.0)
+		if est.DeltaCI != nil {
+			fmt.Fprintf(&sb, " `[%+.1f pp, %+.1f pp]`", est.DeltaCI.Lower*100.0, est.DeltaCI.Upper*100.0)
+		}
+	}
+	fmt.Fprintf(&sb, ") — **%d / %d evals evaluated** (modeled from stratified subset)", est.EvaluatedEvals, est.TotalEvals)
+	if !est.HasFullStrataCoverage {
+		sb.WriteString(" · *partial strata coverage*")
+	}
+	return sb.String()
+}
+
 // RenderCheckRunText renders the markdown text body for a GitHub Check Run:
 // the per-task table, followed by footer links (web view, trajectories),
 // and for failures the collapsed technical details that #417 introduced.
@@ -593,6 +620,9 @@ func RenderCheckRunText(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Ru
 	}
 
 	tableHeader, rowStrings := BuildComparisonTable(comp, baseRun, candRun, uiBaseURL)
+	if suiteLine := FormatSuiteEstimateMarkdown(comp.Status.SuiteEstimate); suiteLine != "" {
+		tableHeader = suiteLine + "\n\n" + tableHeader
+	}
 	footerStr := BuildComparisonFooter(comp, baseRun, candRun, uiBaseURL)
 
 	var detailsBlock string

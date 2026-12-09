@@ -453,9 +453,31 @@ func PrintRunTable(w io.Writer, run *v1alpha1.Run) error {
 				return err
 			}
 		}
+		if est := run.Status.Summary.SuiteEstimate; est != nil && est.IsSubset {
+			if err := printSuiteEstimateLine(w, est); err != nil {
+				return err
+			}
+		}
 	}
 
 	return nil
+}
+
+func printSuiteEstimateLine(w io.Writer, est *v1alpha1.SuiteEstimateStatus) error {
+	if est == nil || !est.IsSubset || est.TotalEvals <= 0 {
+		return nil
+	}
+	line := fmt.Sprintf("Estimated full-suite score: %.1f%% [%.1f%%, %.1f%%]",
+		est.Score*100.0, est.ScoreCI.Lower*100.0, est.ScoreCI.Upper*100.0)
+	if est.Delta != nil {
+		line += fmt.Sprintf(" · Δ %+.1f pp", *est.Delta*100.0)
+		if est.DeltaCI != nil {
+			line += fmt.Sprintf(" [%+.1f pp, %+.1f pp]", est.DeltaCI.Lower*100.0, est.DeltaCI.Upper*100.0)
+		}
+	}
+	line += fmt.Sprintf(" (%d / %d evals evaluated · modeled from subset)", est.EvaluatedEvals, est.TotalEvals)
+	_, err := fmt.Fprintln(w, line)
+	return err
 }
 
 // PrintRunJSON writes JSON output for a Run.
@@ -485,15 +507,16 @@ func PrintRunJSON(w io.Writer, run *v1alpha1.Run) error {
 
 // ComparisonOutput encapsulates the Comparison output in JSON mode.
 type ComparisonOutput struct {
-	Comparison   string                          `json:"comparison"`
-	Phase        string                          `json:"phase,omitempty"`
-	Verdict      string                          `json:"verdict,omitempty"`
-	PImprovement *float64                        `json:"pImprovement,omitempty"`
-	Baseline     string                          `json:"baseline"`
-	Candidate    string                          `json:"candidate"`
-	Evals        []v1alpha1.ComparisonEvalStatus `json:"evals"`
-	SummaryPath  string                          `json:"summaryPath,omitempty"`
-	Message      string                          `json:"message,omitempty"`
+	Comparison    string                          `json:"comparison"`
+	Phase         string                          `json:"phase,omitempty"`
+	Verdict       string                          `json:"verdict,omitempty"`
+	PImprovement  *float64                        `json:"pImprovement,omitempty"`
+	Baseline      string                          `json:"baseline"`
+	Candidate     string                          `json:"candidate"`
+	Evals         []v1alpha1.ComparisonEvalStatus `json:"evals"`
+	SuiteEstimate *v1alpha1.SuiteEstimateStatus   `json:"suiteEstimate,omitempty"`
+	SummaryPath   string                          `json:"summaryPath,omitempty"`
+	Message       string                          `json:"message,omitempty"`
 }
 
 // PrintComparisonTable writes a formatted table of comparison results matching the PR comment mockup.
@@ -556,6 +579,11 @@ func PrintComparisonTable(w io.Writer, comp *v1alpha1.Comparison) error {
 			return err
 		}
 	}
+	if est := comp.Status.SuiteEstimate; est != nil && est.IsSubset {
+		if err := printSuiteEstimateLine(w, est); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
@@ -563,15 +591,16 @@ func PrintComparisonTable(w io.Writer, comp *v1alpha1.Comparison) error {
 // PrintComparisonJSON writes JSON output for a Comparison.
 func PrintComparisonJSON(w io.Writer, comp *v1alpha1.Comparison) error {
 	out := ComparisonOutput{
-		Comparison:   comp.Name,
-		Phase:        string(comp.Status.Phase),
-		Verdict:      string(comp.Status.Verdict),
-		PImprovement: comp.Status.PImprovement,
-		Baseline:     comp.Spec.Baseline.Run,
-		Candidate:    comp.Spec.Candidate.Run,
-		Evals:        comp.Status.Evals,
-		SummaryPath:  comp.Status.SummaryPath,
-		Message:      comp.Status.Message,
+		Comparison:    comp.Name,
+		Phase:         string(comp.Status.Phase),
+		Verdict:       string(comp.Status.Verdict),
+		PImprovement:  comp.Status.PImprovement,
+		Baseline:      comp.Spec.Baseline.Run,
+		Candidate:     comp.Spec.Candidate.Run,
+		Evals:         comp.Status.Evals,
+		SuiteEstimate: comp.Status.SuiteEstimate,
+		SummaryPath:   comp.Status.SummaryPath,
+		Message:       comp.Status.Message,
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

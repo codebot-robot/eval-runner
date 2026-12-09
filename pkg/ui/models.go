@@ -443,6 +443,108 @@ const (
 	MetricFilterCost    MetricFilter = "cost"
 )
 
+// SuiteStratumView formats per-stratum coverage and score details for a modeled full-suite estimate.
+type SuiteStratumView struct {
+	Name           string
+	EvaluatedEvals int
+	TotalEvals     int
+	WeightPct      string
+	CandidateScore string
+	BaselineScore  string
+	Delta          string
+}
+
+// SuiteEstimateView formats an unbiased full-suite score and optional delta modeled from a
+// prioritized eval subset for RunDetailView and ComparisonDetailView.
+type SuiteEstimateView struct {
+	Score                 string // e.g. "91.0%"
+	ScoreCI               string // e.g. "[76.4%, 93.7%]"
+	ScoreMethodTooltip    string
+	BaselineScore         string // e.g. "88.6%"
+	Delta                 string // e.g. "+2.4 pp"
+	DeltaCI               string // e.g. "[-1.8 pp, +6.1 pp]"
+	DeltaClass            string // "good", "bad", or "neutral"
+	DeltaMethodTooltip    string
+	CoverageText          string // e.g. "48 / 433 evals evaluated"
+	CoveragePct           string // e.g. "11.1%"
+	EvaluatedEvals        int
+	TotalEvals            int
+	HasFullStrataCoverage bool
+	UsedBaselineHistory   bool
+	Strata                []SuiteStratumView
+}
+
+// NewSuiteEstimateView builds a formatted UI view model from a SuiteEstimateStatus when the
+// score is modeled from a subset of the full suite.
+func NewSuiteEstimateView(est *v1alpha1.SuiteEstimateStatus) *SuiteEstimateView {
+	if est == nil || !est.IsSubset || est.TotalEvals <= 0 {
+		return nil
+	}
+
+	coveragePct := float64(est.EvaluatedEvals) / float64(est.TotalEvals) * 100.0
+	view := &SuiteEstimateView{
+		Score:                 fmt.Sprintf("%.1f%%", est.Score*100.0),
+		ScoreCI:               fmt.Sprintf("[%.1f%%, %.1f%%]", est.ScoreCI.Lower*100.0, est.ScoreCI.Upper*100.0),
+		ScoreMethodTooltip:    FormatMethodTooltip(est.ScoreCI.Method),
+		CoverageText:          fmt.Sprintf("%d / %d evals evaluated", est.EvaluatedEvals, est.TotalEvals),
+		CoveragePct:           fmt.Sprintf("%.1f%%", coveragePct),
+		EvaluatedEvals:        est.EvaluatedEvals,
+		TotalEvals:            est.TotalEvals,
+		HasFullStrataCoverage: est.HasFullStrataCoverage,
+		UsedBaselineHistory:   est.UsedBaselineHistory,
+	}
+
+	if est.BaselineScore != nil {
+		view.BaselineScore = fmt.Sprintf("%.1f%%", *est.BaselineScore*100.0)
+	}
+
+	if est.Delta != nil {
+		dStr, _ := signedFixed(*est.Delta*100.0, 1)
+		view.Delta = dStr + " pp"
+		if est.DeltaCI != nil {
+			lStr, _ := signedFixed(est.DeltaCI.Lower*100.0, 1)
+			uStr, _ := signedFixed(est.DeltaCI.Upper*100.0, 1)
+			view.DeltaCI = fmt.Sprintf("[%s pp, %s pp]", lStr, uStr)
+			switch {
+			case est.DeltaCI.Lower > 0:
+				view.DeltaClass = "good"
+			case est.DeltaCI.Upper < 0:
+				view.DeltaClass = "bad"
+			default:
+				view.DeltaClass = "neutral"
+			}
+		} else {
+			view.DeltaClass = "neutral"
+		}
+		view.DeltaMethodTooltip = FormatMethodTooltip(est.DeltaMethod)
+	}
+
+	if len(est.Strata) > 0 {
+		view.Strata = make([]SuiteStratumView, 0, len(est.Strata))
+		for _, s := range est.Strata {
+			row := SuiteStratumView{
+				Name:           s.Name,
+				EvaluatedEvals: s.EvaluatedEvals,
+				TotalEvals:     s.TotalEvals,
+				WeightPct:      fmt.Sprintf("%.0f%%", s.Weight*100.0),
+			}
+			if s.CandidateScore != nil {
+				row.CandidateScore = fmt.Sprintf("%.1f%%", *s.CandidateScore*100.0)
+			}
+			if s.BaselineScore != nil {
+				row.BaselineScore = fmt.Sprintf("%.1f%%", *s.BaselineScore*100.0)
+			}
+			if s.Delta != nil {
+				dStr, _ := signedFixed(*s.Delta*100.0, 1)
+				row.Delta = dStr + " pp"
+			}
+			view.Strata = append(view.Strata, row)
+		}
+	}
+
+	return view
+}
+
 // RunDetailView is the view model for the /runs/<ns>/<name> detail page.
 type RunDetailView struct {
 	ActiveTab       NavTab
@@ -478,6 +580,7 @@ type RunDetailView struct {
 	MeanSuccessRate   string
 	SuccessRateRange  string
 	CompactRates      string
+	SuiteEstimate     *SuiteEstimateView
 
 	Evals []RunEvalRow
 }
@@ -1424,6 +1527,9 @@ type ComparisonDetailView struct {
 	// EvaluatedEvals counts the evals in status.evals that were not skipped.
 	EvaluatedEvals int
 
+	// SuiteEstimate holds the modeled full-suite score, delta, and coverage when evaluated on a subset.
+	SuiteEstimate *SuiteEstimateView
+
 	// Summary contains aggregate comparison headline and footer data.
 	Summary ComparisonSummaryData
 
@@ -2011,6 +2117,12 @@ func FormatMethodTooltip(method string) string {
 		return "Welch t interval from (mean, sd, n) (unpaired)"
 	case "pooled-wilson", "pooled_wilson":
 		return "Pooled Wilson score interval over summed successes and samples across cohort evals"
+	case "stratified-difference":
+		return "Stratified finite-population difference estimator with baseline history and two-stage MOVER Wilson interval (95%)"
+	case "stratified-wilson":
+		return "Stratified finite-population estimator with two-stage MOVER Wilson interval (95%)"
+	case "stratified-paired":
+		return "Stratified finite-population paired delta estimator with two-stage MOVER interval (95%)"
 	default:
 		return method
 	}
@@ -2376,6 +2488,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		Deltas:           ComputeRunDeltas(comp, baseRun, candRun),
 		RegressedEvals:   RegressedEvalRows(comp),
 		EvaluatedEvals:   evaluatedEvalCount(comp),
+		SuiteEstimate:    NewSuiteEstimateView(comp.Status.SuiteEstimate),
 		Summary:          summary,
 		BaseRun:          summary.BaseRun,
 		BaseCommit:       summary.BaseCommit,

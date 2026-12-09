@@ -417,3 +417,65 @@ func TestPrintComparisonJSON(t *testing.T) {
 		t.Errorf("Expected 1 unchanged eval, got %+v", parsed.Evals)
 	}
 }
+
+func TestPrintSuiteEstimate(t *testing.T) {
+	delta := 0.024
+	suiteEst := &v1alpha1.SuiteEstimateStatus{
+		Score: 0.910,
+		ScoreCI: v1alpha1.ConfidenceInterval{
+			Lower:      0.764,
+			Upper:      0.937,
+			Confidence: 0.95,
+			Method:     "stratified-difference",
+		},
+		Delta: &delta,
+		DeltaCI: &v1alpha1.DeltaConfidenceInterval{
+			Lower: -0.018,
+			Upper: 0.061,
+		},
+		EvaluatedEvals:        48,
+		TotalEvals:            433,
+		IsSubset:              true,
+		HasFullStrataCoverage: true,
+	}
+
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "comp-subset"},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:  v1alpha1.ComparisonRunRef{Run: "base-full"},
+			Candidate: v1alpha1.ComparisonRunRef{Run: "cand-subset"},
+		},
+		Status: v1alpha1.ComparisonStatus{
+			Phase:         v1alpha1.ComparisonPhaseCompleted,
+			Verdict:       v1alpha1.ComparisonVerdictImproved,
+			SuiteEstimate: suiteEst,
+		},
+	}
+
+	var tableBuf bytes.Buffer
+	if err := PrintComparisonTable(&tableBuf, comp); err != nil {
+		t.Fatalf("PrintComparisonTable failed: %v", err)
+	}
+	out := tableBuf.String()
+	for _, want := range []string{
+		"Estimated full-suite score: 91.0% [76.4%, 93.7%]",
+		"+2.4 pp [-1.8 pp, +6.1 pp]",
+		"48 / 433 evals evaluated",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("PrintComparisonTable missing %q:\n%s", want, out)
+		}
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := PrintComparisonJSON(&jsonBuf, comp); err != nil {
+		t.Fatalf("PrintComparisonJSON failed: %v", err)
+	}
+	var parsed ComparisonOutput
+	if err := json.Unmarshal(jsonBuf.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal ComparisonOutput: %v", err)
+	}
+	if parsed.SuiteEstimate == nil || parsed.SuiteEstimate.EvaluatedEvals != 48 || parsed.SuiteEstimate.TotalEvals != 433 {
+		t.Errorf("unexpected SuiteEstimate in JSON output: %+v", parsed.SuiteEstimate)
+	}
+}

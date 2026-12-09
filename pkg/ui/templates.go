@@ -1195,6 +1195,46 @@ const runDetailTemplate = `
           </div>
         </div>
 
+        {{- with .SuiteEstimate }}
+        <div class="suite-estimate-banner" style="margin:14px 0;padding:12px 16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt, #f8fafc)">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:14px">Estimated full-suite score</strong>
+              <span class="chip neutral"><span class="dot"></span>modeled from subset</span>
+              {{- if not .HasFullStrataCoverage }}
+              <span class="chip warn"><span class="dot"></span>partial strata coverage</span>
+              {{- end }}
+            </div>
+            <div class="mono" style="font-size:13px;color:var(--muted)">{{ .CoverageText }} ({{ .CoveragePct }})</div>
+          </div>
+          <div class="meta-grid" style="margin:0">
+            <div class="meta-tile">
+              <div class="label">Modeled Score (95% CI)</div>
+              <div class="value num"{{ if .ScoreMethodTooltip }} title="{{ .ScoreMethodTooltip }}"{{ end }}>{{ .Score }} <span style="font-size:13px;font-weight:normal;color:var(--muted)">{{ .ScoreCI }}</span></div>
+            </div>
+            {{- if .BaselineScore }}
+            <div class="meta-tile">
+              <div class="label">Baseline Full Suite</div>
+              <div class="value num">{{ .BaselineScore }}</div>
+            </div>
+            {{- end }}
+            {{- if .Delta }}
+            <div class="meta-tile">
+              <div class="label">Estimated Delta (95% CI)</div>
+              <div class="value num"{{ if .DeltaMethodTooltip }} title="{{ .DeltaMethodTooltip }}"{{ end }}>{{ .Delta }}{{ if .DeltaCI }} <span style="font-size:13px;font-weight:normal;color:var(--muted)">{{ .DeltaCI }}</span>{{ end }}</div>
+            </div>
+            {{- end }}
+          </div>
+          {{- if .Strata }}
+          <div style="margin-top:8px;font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:12px">
+            {{- range .Strata }}
+            <span class="mono">{{ .Name }}: {{ .EvaluatedEvals }}/{{ .TotalEvals }} ({{ .WeightPct }}){{ if .CandidateScore }} · {{ .CandidateScore }}{{ end }}</span>
+            {{- end }}
+          </div>
+          {{- end }}
+        </div>
+        {{- end }}
+
         {{ if or .TotalCost .TokensSummary .LatencySummary }}
         <div class="meta-grid">
           <div class="meta-tile">
@@ -1734,6 +1774,46 @@ const comparisonDetailTemplate = `
           {{- end }}
         {{ else }}<div class="reason-text">{{ template "reason_segments" $reason.Plain }}</div>{{ end }}</div>
         {{ end }}
+
+        {{- with .SuiteEstimate }}
+        <div class="suite-estimate-banner" style="margin:14px 0;padding:12px 16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt, #f8fafc)">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong style="font-size:14px">Estimated full-suite score</strong>
+              <span class="chip neutral"><span class="dot"></span>modeled from subset</span>
+              {{- if not .HasFullStrataCoverage }}
+              <span class="chip warn"><span class="dot"></span>partial strata coverage</span>
+              {{- end }}
+            </div>
+            <div class="mono" style="font-size:13px;color:var(--muted)">{{ .CoverageText }} ({{ .CoveragePct }})</div>
+          </div>
+          <div class="meta-grid" style="margin:0">
+            <div class="meta-tile">
+              <div class="label">Candidate Full Suite (95% CI)</div>
+              <div class="value num"{{ if .ScoreMethodTooltip }} title="{{ .ScoreMethodTooltip }}"{{ end }}>{{ .Score }} <span style="font-size:13px;font-weight:normal;color:var(--muted)">{{ .ScoreCI }}</span></div>
+            </div>
+            {{- if .BaselineScore }}
+            <div class="meta-tile">
+              <div class="label">Baseline Full Suite</div>
+              <div class="value num">{{ .BaselineScore }}</div>
+            </div>
+            {{- end }}
+            {{- if .Delta }}
+            <div class="meta-tile">
+              <div class="label">Estimated Full-Suite Δ (95% CI)</div>
+              <div class="value num"{{ if .DeltaMethodTooltip }} title="{{ .DeltaMethodTooltip }}"{{ end }}>{{ .Delta }}{{ if .DeltaCI }} <span style="font-size:13px;font-weight:normal;color:var(--muted)">{{ .DeltaCI }}</span>{{ end }}</div>
+            </div>
+            {{- end }}
+          </div>
+          {{- if .Strata }}
+          <div style="margin-top:8px;font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:12px">
+            {{- range .Strata }}
+            <span class="mono">{{ .Name }}: {{ .EvaluatedEvals }}/{{ .TotalEvals }} ({{ .WeightPct }}){{ if .CandidateScore }} · {{ .CandidateScore }}{{ end }}{{ if .Delta }} ({{ .Delta }}){{ end }}</span>
+            {{- end }}
+          </div>
+          {{- end }}
+        </div>
+        {{- end }}
 
         {{- if .RegressedEvals }}
         <h2 style="font-size:17px;font-weight:600;margin:20px 0 8px">Regressed evals <span style="font-size:13px;font-weight:500;color:var(--muted)">{{ len .RegressedEvals }} of {{ .EvaluatedEvals }}</span></h2>
