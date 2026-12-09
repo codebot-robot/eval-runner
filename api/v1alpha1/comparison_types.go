@@ -174,12 +174,6 @@ type ComparisonSpec struct {
 	// +optional
 	Evals []string `json:"evals,omitempty"`
 
-	// EvalSubset optionally selects a budgeted, high-signal stratified subset of discovered
-	// evals to compare while modeling an unbiased full-suite score and delta.
-	// Ignored when Evals is explicitly set.
-	// +optional
-	EvalSubset *EvalSubsetSpec `json:"evalSubset,omitempty"`
-
 	// PullRequest references an optional GitHub pull request to report results to.
 	// +optional
 	PullRequest *PullRequestSpec `json:"pullRequest,omitempty"`

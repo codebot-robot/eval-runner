@@ -561,11 +561,6 @@ type EvalSubsetSpec struct {
 	// +optional
 	MaxEvals *int `json:"maxEvals,omitempty"`
 
-	// TimeBudget optionally bounds the estimated execution duration of the selected subset
-	// (e.g. "15m", "30m").
-	// +optional
-	TimeBudget *metav1.Duration `json:"timeBudget,omitempty"`
-
 	// MinPassingFraction is the minimum fraction of the subset budget reserved for the
 	// consistently-passing stratum to maintain full-suite regression coverage (default: 0.20).
 	// +kubebuilder:validation:Minimum=0
@@ -961,10 +956,6 @@ type SuiteEstimateStatus struct {
 	// +kubebuilder:validation:Maximum=1
 	// +optional
 	BaselineScore *float64 `json:"baselineScore,omitempty"`
-
-	// BaselineScoreCI is the two-sided confidence interval for BaselineScore when available.
-	// +optional
-	BaselineScoreCI *ConfidenceInterval `json:"baselineScoreCI,omitempty"`
 
 	// Delta is the unbiased estimated full-suite delta (candidate - baseline) in [-1, 1] when available.
 	// +kubebuilder:validation:Minimum=-1
