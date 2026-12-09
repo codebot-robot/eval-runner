@@ -136,17 +136,59 @@ func (e ChangeClosedEvent) Repository() forge.RepoRef { return e.Repo }
 
 // RepoConfig specifies a repository to track and its baseline branches.
 type RepoConfig struct {
-	Name         string        `json:"name"`
-	Ref          forge.RepoRef `json:"ref,omitempty"`
-	CloneURL     string        `json:"cloneURL,omitempty"`
-	Branches     []string      `json:"branches,omitempty"`
-	PullRequests *bool         `json:"pullRequests,omitempty"`
+	Name          string        `json:"name"`
+	Ref           forge.RepoRef `json:"ref,omitempty"`
+	CloneURL      string        `json:"cloneURL,omitempty"`
+	Branches      []string      `json:"branches,omitempty"`
+	PullRequests  *bool         `json:"pullRequests,omitempty"`
+	Models        []string      `json:"models,omitempty"`
+	CompareModels *bool         `json:"compareModels,omitempty"`
 }
 
 // PullRequestsEnabled reports whether automatic pull request evaluation is enabled for this repository.
 // It defaults to true when PullRequests is unset.
 func (repo RepoConfig) PullRequestsEnabled() bool {
 	return repo.PullRequests == nil || *repo.PullRequests
+}
+
+// CompareModelsEnabled reports whether automatic same-commit model-to-model Comparisons
+// are enabled for this repository. It defaults to false when CompareModels is unset.
+func (repo RepoConfig) CompareModelsEnabled() bool {
+	return repo.CompareModels != nil && *repo.CompareModels
+}
+
+// ResolvedModels returns the deduplicated list of tracked models for this repository.
+// When Models is omitted or empty, it falls back to defaultModel.
+// The first model in the returned slice is the primary baseline model.
+func (repo RepoConfig) ResolvedModels(defaultModel string) []string {
+	if len(repo.Models) > 0 {
+		seen := make(map[string]bool, len(repo.Models))
+		resolved := make([]string, 0, len(repo.Models))
+		for _, m := range repo.Models {
+			trimmed := strings.TrimSpace(m)
+			if trimmed == "" || seen[trimmed] {
+				continue
+			}
+			seen[trimmed] = true
+			resolved = append(resolved, trimmed)
+		}
+		if len(resolved) > 0 {
+			return resolved
+		}
+	}
+	if trimmed := strings.TrimSpace(defaultModel); trimmed != "" {
+		return []string{trimmed}
+	}
+	return nil
+}
+
+// PrimaryModel returns the primary baseline model for this repository, defaulting to defaultModel.
+func (repo RepoConfig) PrimaryModel(defaultModel string) string {
+	models := repo.ResolvedModels(defaultModel)
+	if len(models) == 0 {
+		return ""
+	}
+	return models[0]
 }
 
 // RepoGetter retrieves stored repository metadata by reference.

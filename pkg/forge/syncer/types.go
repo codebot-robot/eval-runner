@@ -69,6 +69,22 @@ func ParseRepoConfigList(raw string) ([]RepoConfig, error) {
 		if len(list[i].Branches) == 0 {
 			list[i].Branches = []string{"main"}
 		}
+		if len(list[i].Models) > 0 {
+			seen := make(map[string]bool, len(list[i].Models))
+			normalized := make([]string, 0, len(list[i].Models))
+			for _, m := range list[i].Models {
+				trimmedModel := strings.TrimSpace(m)
+				if trimmedModel == "" {
+					return nil, fmt.Errorf("invalid repository %q: model entries cannot be empty", name)
+				}
+				if seen[trimmedModel] {
+					continue
+				}
+				seen[trimmedModel] = true
+				normalized = append(normalized, trimmedModel)
+			}
+			list[i].Models = normalized
+		}
 	}
 
 	return list, nil

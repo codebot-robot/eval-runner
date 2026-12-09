@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,6 +84,7 @@ type Syncer struct {
 	repoLoops         map[string]*repoLoop
 	lastFullReconcile map[string]time.Time
 	hasEverSynced     map[string]bool
+	reemitBranches    map[string]bool
 	suppressed        map[string]bool
 }
 
@@ -147,6 +149,7 @@ func New(opts SyncerOptions) *Syncer {
 		repoLoops:             make(map[string]*repoLoop),
 		lastFullReconcile:     make(map[string]time.Time),
 		hasEverSynced:         make(map[string]bool),
+		reemitBranches:        make(map[string]bool),
 		suppressed:            make(map[string]bool),
 	}
 }
@@ -245,14 +248,20 @@ func (s *Syncer) UpdateConfig(repos []RepoConfig, lsRemote, fullRec time.Duratio
 			rl.cancel()
 			stoppedLoops = append(stoppedLoops, rl)
 			delete(s.repoLoops, rKey)
+			delete(s.reemitBranches, rKey)
 		}
 	}
 
 	// 2. Re-arm running existing loops
 	for rKey, newRepo := range newRepoMap {
-		if oldRepo, existed := oldRepoMap[rKey]; existed && !oldRepo.PullRequestsEnabled() && newRepo.PullRequestsEnabled() {
-			delete(s.hasEverSynced, rKey)
-			delete(s.lastFullReconcile, rKey)
+		if oldRepo, existed := oldRepoMap[rKey]; existed {
+			if !oldRepo.PullRequestsEnabled() && newRepo.PullRequestsEnabled() {
+				delete(s.hasEverSynced, rKey)
+				delete(s.lastFullReconcile, rKey)
+			}
+			if repoBranchConfigChanged(oldRepo, newRepo) {
+				s.reemitBranches[rKey] = true
+			}
 		}
 		if rl, exists := s.repoLoops[rKey]; exists {
 			select {
@@ -543,20 +552,21 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		}
 	}
 
+	rKey := strings.ToLower(ref.String())
+	s.mu.RLock()
+	hasSynced := s.hasEverSynced[rKey]
+	lastFull := s.lastFullReconcile[rKey]
+	reemit := s.reemitBranches[rKey]
+	s.mu.RUnlock()
+
 	// 3. gitremote-only repositories do one ls-remote per tick
 	if f.Kind() == "gitremote" {
-		return s.syncGitRemoteOnly(ctx, ref, cloneURL, remoteRefs)
+		return s.syncGitRemoteOnly(ctx, ref, repoCfg, cloneURL, remoteRefs, reemit)
 	}
 
 	useLSRemote := (lsErr == nil && len(remoteRefs) > 0)
 
 	// 4. Check if full reconcile is due
-	s.mu.RLock()
-	rKey := strings.ToLower(ref.String())
-	hasSynced := s.hasEverSynced[rKey]
-	lastFull := s.lastFullReconcile[rKey]
-	s.mu.RUnlock()
-
 	isFullReconcile := !hasSynced || time.Since(lastFull) >= snap.fullReconcileInterval || !useLSRemote
 
 	var storedBranches []forge.Branch
@@ -588,7 +598,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 				len(diff.UpdatedBranches) > 0 ||
 				len(diff.DeletedBranches) > 0
 		}
-		if !diff.HasChanges {
+		if !diff.HasChanges && !reemit {
 			// Zero API calls when unchanged!
 			SyncsTotal.WithLabelValues(ref.String(), "success").Inc()
 			return nil
@@ -600,7 +610,7 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		}
 
 		// Fill in only changed refs: NO Repository() and NO full /pulls list!
-		return s.syncFillIn(ctx, f, ref, cloneURL, diff, storedBranches, storedCRs)
+		return s.syncFillIn(ctx, f, ref, repoCfg, cloneURL, diff, storedBranches, storedCRs, reemit)
 	}
 
 	// Full reconcile tick (seeding tick or periodic reconcile)
@@ -608,10 +618,10 @@ func (s *Syncer) SyncRepo(ctx context.Context, ref forge.RepoRef) error {
 		return nil
 	}
 
-	return s.syncFullReconcile(ctx, f, ref, cloneURL, remoteRefs, storedBranches, storedCRs, pullRequestsEnabled)
+	return s.syncFullReconcile(ctx, f, ref, repoCfg, cloneURL, remoteRefs, storedBranches, storedCRs, pullRequestsEnabled, reemit)
 }
 
-func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, cloneURL string, remoteRefs []*plumbing.Reference) error {
+func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, repoCfg RepoConfig, cloneURL string, remoteRefs []*plumbing.Reference, reemit bool) error {
 	branches := gitremote.ExtractBranches(remoteRefs)
 	defaultBranch := gitremote.ExtractSymbolicHEAD(remoteRefs)
 
@@ -632,7 +642,9 @@ func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, clone
 		storedBranchMap[b.Name] = b.SHA
 	}
 
+	emittedBranches := make(map[string]bool)
 	for _, b := range diff.NewBranches {
+		emittedBranches[b.Name] = true
 		events = append(events, consumer.BranchAdvancedEvent{
 			Repo:     ref,
 			Branch:   b.Name,
@@ -642,6 +654,7 @@ func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, clone
 		})
 	}
 	for _, b := range diff.UpdatedBranches {
+		emittedBranches[b.Name] = true
 		events = append(events, consumer.BranchAdvancedEvent{
 			Repo:     ref,
 			Branch:   b.Name,
@@ -649,6 +662,20 @@ func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, clone
 			NewSHA:   b.SHA,
 			CloneURL: cloneURL,
 		})
+	}
+	if reemit {
+		for _, b := range branches {
+			if emittedBranches[b.Name] || !branchIsTracked(repoCfg, b.Name) {
+				continue
+			}
+			events = append(events, consumer.BranchAdvancedEvent{
+				Repo:     ref,
+				Branch:   b.Name,
+				OldSHA:   b.SHA,
+				NewSHA:   b.SHA,
+				CloneURL: cloneURL,
+			})
+		}
 	}
 
 	// Consume events before commit
@@ -660,6 +687,9 @@ func (s *Syncer) syncGitRemoteOnly(ctx context.Context, ref forge.RepoRef, clone
 				return fmt.Errorf("consumer failed on event for %s: %w", ref.String(), err)
 			}
 		}
+	}
+	if reemit {
+		s.clearReemitBranches(ref)
 	}
 
 	if s.store != nil {
@@ -689,10 +719,12 @@ func (s *Syncer) syncFillIn(
 	ctx context.Context,
 	f forge.Forge,
 	ref forge.RepoRef,
+	repoCfg RepoConfig,
 	cloneURL string,
 	diff RefDiff,
 	storedBranches []forge.Branch,
 	storedCRs []forge.ChangeRequest,
+	reemit bool,
 ) error {
 	var events []consumer.Event
 	var newCommits []*forge.Commit
@@ -709,7 +741,9 @@ func (s *Syncer) syncFillIn(
 	}
 
 	// 1. Process branch changes
+	emittedBranches := make(map[string]bool)
 	for _, b := range append(diff.NewBranches, diff.UpdatedBranches...) {
+		emittedBranches[b.Name] = true
 		commit, err := s.fetchCommitIfUnknown(ctx, f, ref, b.SHA)
 		if err != nil {
 			recordError(ref, "fetch_commit")
@@ -727,6 +761,34 @@ func (s *Syncer) syncFillIn(
 			Commit:   commit,
 			CloneURL: cloneURL,
 		})
+	}
+	if reemit {
+		deletedBranches := make(map[string]bool, len(diff.DeletedBranches))
+		for _, name := range diff.DeletedBranches {
+			deletedBranches[name] = true
+		}
+		for _, b := range storedBranches {
+			if deletedBranches[b.Name] || emittedBranches[b.Name] || !branchIsTracked(repoCfg, b.Name) {
+				continue
+			}
+			commit, err := s.fetchCommitIfUnknown(ctx, f, ref, b.SHA)
+			if err != nil {
+				recordError(ref, "fetch_commit")
+				s.clearPendingSyncs(f, ref)
+				return fmt.Errorf("fetch commit %s for %s: %w", b.SHA, ref.String(), err)
+			}
+			if commit != nil {
+				newCommits = append(newCommits, commit)
+			}
+			events = append(events, consumer.BranchAdvancedEvent{
+				Repo:     ref,
+				Branch:   b.Name,
+				OldSHA:   b.SHA,
+				NewSHA:   b.SHA,
+				Commit:   commit,
+				CloneURL: cloneURL,
+			})
+		}
 	}
 
 	// 2. Process PR changes via single PullRequest fetch
@@ -856,6 +918,9 @@ func (s *Syncer) syncFillIn(
 			}
 		}
 	}
+	if reemit {
+		s.clearReemitBranches(ref)
+	}
 
 	// 4. Commit to store with validators traveling in the batch
 	updatedBranches := applyBranchDiff(storedBranches, diff)
@@ -888,11 +953,13 @@ func (s *Syncer) syncFullReconcile(
 	ctx context.Context,
 	f forge.Forge,
 	ref forge.RepoRef,
+	repoCfg RepoConfig,
 	cloneURL string,
 	remoteRefs []*plumbing.Reference,
 	storedBranches []forge.Branch,
 	storedCRs []forge.ChangeRequest,
 	pullRequestsEnabled bool,
+	reemit bool,
 ) error {
 	var repoMeta *forge.Repository
 	if r, rErr := f.Repository(ctx, ref); rErr == nil && r != nil {
@@ -1103,7 +1170,7 @@ func (s *Syncer) syncFullReconcile(
 		storedBranchMap[b.Name] = b.SHA
 	}
 	for _, b := range branches {
-		if prevSHA, exists := storedBranchMap[b.Name]; !exists || prevSHA != b.SHA {
+		if prevSHA, exists := storedBranchMap[b.Name]; !exists || prevSHA != b.SHA || (reemit && branchIsTracked(repoCfg, b.Name)) {
 			events = append(events, consumer.BranchAdvancedEvent{
 				Repo:     ref,
 				Branch:   b.Name,
@@ -1174,6 +1241,9 @@ func (s *Syncer) syncFullReconcile(
 				return fmt.Errorf("consumer failed on event for %s: %w", ref.String(), err)
 			}
 		}
+	}
+	if reemit {
+		s.clearReemitBranches(ref)
 	}
 
 	batch := &store.SyncBatch{
@@ -1247,6 +1317,33 @@ func candidateCloneURL(cr forge.ChangeRequest, defaultCloneURL string) string {
 
 func isCROpen(cr forge.ChangeRequest) bool {
 	return strings.EqualFold(cr.State, "open") && !cr.Merged
+}
+
+func (s *Syncer) clearReemitBranches(ref forge.RepoRef) {
+	rKey := strings.ToLower(ref.String())
+	s.mu.Lock()
+	delete(s.reemitBranches, rKey)
+	s.mu.Unlock()
+}
+
+func repoBranchConfigChanged(oldRepo, newRepo RepoConfig) bool {
+	if !slices.Equal(oldRepo.Models, newRepo.Models) {
+		return true
+	}
+	if oldRepo.CompareModelsEnabled() != newRepo.CompareModelsEnabled() {
+		return true
+	}
+	if !slices.Equal(oldRepo.Branches, newRepo.Branches) {
+		return true
+	}
+	return false
+}
+
+func branchIsTracked(repoCfg RepoConfig, branch string) bool {
+	if len(repoCfg.Branches) == 0 {
+		return branch == "main"
+	}
+	return slices.Contains(repoCfg.Branches, branch)
 }
 
 func applyBranchDiff(stored []forge.Branch, diff RefDiff) []forge.Branch {

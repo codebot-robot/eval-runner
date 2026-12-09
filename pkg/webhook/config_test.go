@@ -837,4 +837,31 @@ func TestResolve_Repositories(t *testing.T) {
 	if _, err := Resolve(badConfigMap, options.WithoutEnv()); err == nil {
 		t.Errorf("expected error for invalid repositories ConfigMap value, got nil")
 	}
+
+	modelsConfigMap := &corev1.ConfigMap{
+		Data: map[string]string{
+			configkeys.ConfigMapKeyRepositories: `
+- name: gke-labs/multi-model-repo
+  branches: [main]
+  models:
+    - google/gemini-3.8-flash
+    - google/gemini-3.7-flash
+  compareModels: true
+`,
+		},
+	}
+	resolvedModelsCfg, err := Resolve(modelsConfigMap, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve with models failed: %v", err)
+	}
+	if len(resolvedModelsCfg.Repositories) != 1 {
+		t.Fatalf("expected 1 repository, got %d", len(resolvedModelsCfg.Repositories))
+	}
+	gotModels := resolvedModelsCfg.Repositories[0].Models
+	if len(gotModels) != 2 || gotModels[0] != "google/gemini-3.8-flash" || gotModels[1] != "google/gemini-3.7-flash" {
+		t.Errorf("got models %v, want [google/gemini-3.8-flash google/gemini-3.7-flash]", gotModels)
+	}
+	if !resolvedModelsCfg.Repositories[0].CompareModelsEnabled() {
+		t.Errorf("expected CompareModelsEnabled()=true")
+	}
 }

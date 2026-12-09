@@ -229,6 +229,42 @@ func isTrackedBranchRun(run *v1alpha1.Run) bool {
 		run.Labels[consumer.LabelBranch] != ""
 }
 
+func repoConfigMatchesRef(repo consumer.RepoConfig, ref forge.RepoRef) bool {
+	if !repo.Ref.IsZero() {
+		if repo.Ref.Equal(ref) {
+			return true
+		}
+		if strings.EqualFold(repo.Ref.Owner, ref.Owner) && strings.EqualFold(repo.Ref.Name, ref.Name) {
+			return true
+		}
+	}
+	if repo.Name != "" {
+		ownerName := fmt.Sprintf("%s/%s", ref.Owner, ref.Name)
+		if strings.EqualFold(repo.Name, ownerName) || strings.EqualFold(repo.Name, ref.String()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RunReconciler) shouldReportBranchHeadModel(repoRef forge.RepoRef, model string) bool {
+	r.cfgMu.RLock()
+	repos := r.Config.Repositories
+	defaultModel := r.Config.Model.DefaultModel
+	r.cfgMu.RUnlock()
+
+	for _, repo := range repos {
+		if repoConfigMatchesRef(repo, repoRef) {
+			models := repo.ResolvedModels(defaultModel)
+			if len(models) > 1 && model != "" && model != models[0] {
+				return false
+			}
+			return true
+		}
+	}
+	return true
+}
+
 func hasPermanentCheckRunError(run *v1alpha1.Run) bool {
 	return run != nil && run.Status.GitHubCheckRun != nil && run.Status.GitHubCheckRun.PermanentError
 }
@@ -266,6 +302,9 @@ func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1a
 
 	repoRef := resolveRunRepoRef(run)
 	if repoRef.Owner == "" || repoRef.Name == "" {
+		return nil
+	}
+	if !r.shouldReportBranchHeadModel(repoRef, run.Spec.Model) {
 		return nil
 	}
 	branch := run.Labels[consumer.LabelBranch]
@@ -335,6 +374,9 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	if repoRef.Owner == "" || repoRef.Name == "" {
 		return nil
 	}
+	if !r.shouldReportBranchHeadModel(repoRef, run.Spec.Model) {
+		return nil
+	}
 	branch := run.Labels[consumer.LabelBranch]
 	if branch == "" {
 		return nil
@@ -359,6 +401,9 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 		item := &runList.Items[i]
 		itemRef := resolveRunRepoRef(item)
 		if itemRef.Owner != repoRef.Owner || itemRef.Name != repoRef.Name {
+			continue
+		}
+		if run.Spec.Model != "" && item.Spec.Model != run.Spec.Model {
 			continue
 		}
 		matchedRuns = append(matchedRuns, item)
@@ -554,6 +599,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		owner  string
 		repo   string
 		branch string
+		model  string
 	}
 	runsByTarget := make(map[repoBranchKey][]*v1alpha1.Run)
 	for i := range runList.Items {
@@ -563,6 +609,9 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 		repoRef := resolveRunRepoRef(run)
 		if repoRef.Owner == "" || repoRef.Name == "" {
+			continue
+		}
+		if !r.shouldReportBranchHeadModel(repoRef, run.Spec.Model) {
 			continue
 		}
 		host := repoRef.Host
@@ -575,6 +624,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 			owner:  repoRef.Owner,
 			repo:   repoRef.Name,
 			branch: branch,
+			model:  run.Spec.Model,
 		}
 		runsByTarget[key] = append(runsByTarget[key], run)
 	}
@@ -593,7 +643,10 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		if keys[i].repo != keys[j].repo {
 			return keys[i].repo < keys[j].repo
 		}
-		return keys[i].branch < keys[j].branch
+		if keys[i].branch != keys[j].branch {
+			return keys[i].branch < keys[j].branch
+		}
+		return keys[i].model < keys[j].model
 	})
 
 	count := 0

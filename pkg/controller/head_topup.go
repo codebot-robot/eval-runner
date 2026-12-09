@@ -164,9 +164,11 @@ func (r *HeadTopUpRunner) Start(ctx context.Context) error {
 }
 
 type repoBranchTarget struct {
-	repoConfig *syncer.RepoConfig
-	targetRepo string
-	branch     string
+	repoConfig    *syncer.RepoConfig
+	targetRepo    string
+	branch        string
+	model         string
+	filterByModel bool
 }
 
 // RunTopUpPass evaluates all tracked branch heads and spawns top-up runs where needed.
@@ -348,6 +350,9 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 
 		model := seedRun.Spec.Model
 		if model == "" {
+			model = target.model
+		}
+		if model == "" {
 			model = cfg.Model.DefaultModel
 		}
 		cohort := seedRun.Spec.Cohort
@@ -388,6 +393,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			"name", nextRunName,
 			"commit", headCommit,
 			"branch", target.branch,
+			"model", model,
 			"topUp", nextIndex,
 			"sampleRange", fmt.Sprintf("%d..%d", nextSampleRange.Start, nextSampleRange.End),
 			"selectedTasks", len(selectedTasks),
@@ -462,18 +468,54 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 			if len(branches) == 0 {
 				branches = []string{"main"}
 			}
+			configuredModels := repo.ResolvedModels(cfg.Model.DefaultModel)
 			for _, b := range branches {
-				targets = append(targets, repoBranchTarget{
-					repoConfig: repo,
-					branch:     b,
-				})
+				if len(configuredModels) > 0 {
+					for _, m := range configuredModels {
+						targets = append(targets, repoBranchTarget{
+							repoConfig:    repo,
+							branch:        b,
+							model:         m,
+							filterByModel: true,
+						})
+					}
+					continue
+				}
+				seenModels := make(map[string]bool)
+				var discoveredModels []string
+				for _, run := range runs {
+					if !strings.HasPrefix(run.Name, "base-") || run.Labels == nil {
+						continue
+					}
+					if !runMatchesBranch(run, b) || !runMatchesRepoConfig(run, *repo) {
+						continue
+					}
+					if !seenModels[run.Spec.Model] {
+						seenModels[run.Spec.Model] = true
+						discoveredModels = append(discoveredModels, run.Spec.Model)
+					}
+				}
+				sort.Strings(discoveredModels)
+				for _, m := range discoveredModels {
+					targets = append(targets, repoBranchTarget{
+						repoConfig:    repo,
+						branch:        b,
+						model:         m,
+						filterByModel: true,
+					})
+				}
 			}
 		}
 		return targets
 	}
 
 	// If no repositories are explicitly configured, discover targets from cluster base-* runs
-	seen := make(map[string]bool)
+	type targetKey struct {
+		targetRepo string
+		branch     string
+		model      string
+	}
+	seen := make(map[targetKey]bool)
 	for _, run := range runs {
 		if !strings.HasPrefix(run.Name, "base-") || run.Labels == nil {
 			continue
@@ -486,12 +528,14 @@ func (r *HeadTopUpRunner) determineTargets(cfg ClusterConfig, runs []*v1alpha1.R
 		if tRepo == "" || branch == "" {
 			continue
 		}
-		key := tRepo + "/" + branch
+		key := targetKey{targetRepo: tRepo, branch: branch, model: run.Spec.Model}
 		if !seen[key] {
 			seen[key] = true
 			targets = append(targets, repoBranchTarget{
-				targetRepo: tRepo,
-				branch:     branch,
+				targetRepo:    tRepo,
+				branch:        branch,
+				model:         run.Spec.Model,
+				filterByModel: true,
 			})
 		}
 	}
@@ -522,6 +566,10 @@ func (r *HeadTopUpRunner) filterRunsForTarget(runs []*v1alpha1.Run, target repoB
 			if tRepo != target.targetRepo {
 				continue
 			}
+		}
+
+		if target.filterByModel && run.Spec.Model != target.model {
+			continue
 		}
 
 		matched = append(matched, run)

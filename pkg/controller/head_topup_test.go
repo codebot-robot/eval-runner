@@ -946,3 +946,141 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		}
 	})
 }
+
+func TestHeadTopUp_MultiModelIndependentTopUps(t *testing.T) {
+	now := time.Now().UTC()
+	repo := "gke-labs/eval-runner"
+	branch := "main"
+	commit := "1111111111111111111111111111111111111111"
+	model1 := "google/gemini-3.8-flash"
+	model2 := "google/gemini-3.7-flash"
+
+	seed1Name := consumer.BaselineRunName(repo, commit, false)
+	seed2Name := consumer.BaselineRunNameForModel(repo, commit, model2, false)
+
+	seed1 := makeBaseRun(seed1Name, repo, branch, commit, now, "",
+		v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.EvalStatus{{ID: "docs/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 5}},
+		&v1alpha1.SampleRange{Start: 1, End: 8})
+	seed1.Spec.Model = model1
+
+	seed2 := makeBaseRun(seed2Name, repo, branch, commit, now, "",
+		v1alpha1.RunPhaseCompleted,
+		[]v1alpha1.EvalStatus{{ID: "docs/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 8, Successes: 4}},
+		&v1alpha1.SampleRange{Start: 1, End: 8})
+	seed2.Spec.Model = model2
+
+	t.Run("tops up each configured model independently without collisions", func(t *testing.T) {
+		scheme := setupScheme(t)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(seed1.DeepCopy(), seed2.DeepCopy()).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.DefaultBatchSize = 8
+		cfg.HeadTargetCIHalfWidth = 0.01
+		cfg.HeadMaxSamplesPerEval = 64
+		cfg.Repositories = []syncer.RepoConfig{
+			{
+				Name:     repo,
+				Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+				Branches: []string{branch},
+				Models:   []string{model1, model2},
+			},
+		}
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass failed: %v", err)
+		}
+		if len(created) != 2 {
+			t.Fatalf("expected 2 top-up runs (one per model), got %d", len(created))
+		}
+
+		byModel := make(map[string]*v1alpha1.Run)
+		for _, r := range created {
+			byModel[r.Spec.Model] = r
+		}
+		if byModel[model1] == nil || byModel[model1].Name != seed1Name+"-2" {
+			t.Errorf("expected top-up run %s-2 for %s, got %+v", seed1Name, model1, byModel[model1])
+		}
+		if byModel[model2] == nil || byModel[model2].Name != seed2Name+"-2" {
+			t.Errorf("expected top-up run %s-2 for %s, got %+v", seed2Name, model2, byModel[model2])
+		}
+	})
+
+	t.Run("in-flight run for one model does not block another model", func(t *testing.T) {
+		scheme := setupScheme(t)
+		inFlightModel1 := makeBaseRun(seed1Name+"-2", repo, branch, commit, now.Add(time.Minute), "2",
+			v1alpha1.RunPhaseRunning, nil, &v1alpha1.SampleRange{Start: 9, End: 16})
+		inFlightModel1.Spec.Model = model1
+
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(seed1.DeepCopy(), inFlightModel1, seed2.DeepCopy()).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.DefaultBatchSize = 8
+		cfg.HeadTargetCIHalfWidth = 0.01
+		cfg.HeadMaxSamplesPerEval = 64
+		cfg.Repositories = []syncer.RepoConfig{
+			{
+				Name:     repo,
+				Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+				Branches: []string{branch},
+				Models:   []string{model1, model2},
+			},
+		}
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass failed: %v", err)
+		}
+		if len(created) != 1 || created[0].Spec.Model != model2 || created[0].Name != seed2Name+"-2" {
+			t.Fatalf("expected only model2 top-up %s-2, got %+v", seed2Name, created)
+		}
+	})
+
+	t.Run("removing a model from config stops topping it up", func(t *testing.T) {
+		scheme := setupScheme(t)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(seed1.DeepCopy(), seed2.DeepCopy()).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.DefaultBatchSize = 8
+		cfg.HeadTargetCIHalfWidth = 0.01
+		cfg.HeadMaxSamplesPerEval = 64
+		cfg.Repositories = []syncer.RepoConfig{
+			{
+				Name:     repo,
+				Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"},
+				Branches: []string{branch},
+				Models:   []string{model1},
+			},
+		}
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass failed: %v", err)
+		}
+		if len(created) != 1 || created[0].Spec.Model != model1 {
+			t.Fatalf("expected only model1 top-up, got %+v", created)
+		}
+	})
+}
