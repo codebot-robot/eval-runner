@@ -15,6 +15,7 @@
 package artifacts
 
 import (
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -315,5 +316,44 @@ func TestHarborRewardToInspectLog_RoundTripsAllParsers(t *testing.T) {
 	}
 	if len(parsedSamples) != 1 || parsedSamples[0].ID != "terminal-bench/demo" || parsedSamples[0].ScoreStr != "0.75" {
 		t.Errorf("parsedSamples = %+v, want ID=terminal-bench/demo ScoreStr=0.75", parsedSamples)
+	}
+}
+
+func TestParseHarborRewardText_BoundsErrorPreview(t *testing.T) {
+	hugeGarbage := strings.Repeat("x", 1024)
+	_, err := ParseHarborRewardText([]byte(hugeGarbage))
+	if err == nil {
+		t.Fatal("expected error for invalid large reward.txt, got nil")
+	}
+	if len(err.Error()) > 128 {
+		t.Errorf("error length = %d, want bounded preview <= 128 chars: %q", len(err.Error()), err.Error())
+	}
+	if !strings.Contains(err.Error(), "...") {
+		t.Errorf("expected truncated ellipsis in error preview, got %q", err.Error())
+	}
+}
+
+func TestHarborRewardToInspectLog_DeduplicatesTrimmedScorerKeys(t *testing.T) {
+	reward := &HarborReward{
+		PrimaryScorer: "reward",
+		Score:         1.0,
+		Metrics: map[string]float64{
+			"reward":     1.0,
+			"accuracy":   0.5,
+			" accuracy ": 0.5,
+		},
+	}
+
+	inspectBytes, err := HarborRewardToInspectLog(reward, "terminal-bench/demo", "google/gemini-2.5-flash")
+	if err != nil {
+		t.Fatalf("HarborRewardToInspectLog failed: %v", err)
+	}
+
+	var parsed InspectLog
+	if err := json.Unmarshal(inspectBytes, &parsed); err != nil {
+		t.Fatalf("failed to unmarshal InspectLog: %v", err)
+	}
+	if len(parsed.Eval.Scorers) != 2 || parsed.Eval.Scorers[0].Name != "reward" || parsed.Eval.Scorers[1].Name != "accuracy" {
+		t.Errorf("Eval.Scorers = %+v, want [reward accuracy]", parsed.Eval.Scorers)
 	}
 }

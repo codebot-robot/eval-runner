@@ -52,7 +52,7 @@ func ParseHarborRewardText(data []byte) (*HarborReward, error) {
 
 	score, err := strconv.ParseFloat(trimmed, 64)
 	if err != nil || math.IsNaN(score) || math.IsInf(score, 0) {
-		return nil, fmt.Errorf("invalid numeric reward in reward.txt: %q", trimmed)
+		return nil, fmt.Errorf("invalid numeric reward in reward.txt: %q", FormatErrorSummary(trimmed, 64))
 	}
 	if err := validateHarborRewardRange(DefaultHarborScorer, score); err != nil {
 		return nil, err
@@ -69,8 +69,8 @@ func ParseHarborRewardText(data []byte) (*HarborReward, error) {
 
 // ParseHarborRewardJSON parses a Harbor verifier reward.json payload.
 // It supports a JSON object mapping metric names to numeric values (preferring
-// the "reward" key, then a single-key object, then "score", then the mean of
-// all metrics when all are in [0, 1]) as well as a bare JSON number in [0, 1].
+// the "reward" key, then "score", then a single numeric metric, then the mean
+// of all metrics when all are in [0, 1]) as well as a bare JSON number in [0, 1].
 func ParseHarborRewardJSON(data []byte) (*HarborReward, error) {
 	if len(strings.TrimSpace(string(data))) == 0 {
 		return nil, fmt.Errorf("empty reward.json")
@@ -102,6 +102,25 @@ func ParseHarborRewardJSON(data []byte) (*HarborReward, error) {
 	}
 }
 
+func extractNamedHarborMetric(object map[string]any, name string, metrics map[string]float64) (*HarborReward, bool, error) {
+	rawValue, exists := object[name]
+	if !exists {
+		return nil, false, nil
+	}
+	score, ok := harborJSONFloat(rawValue)
+	if !ok {
+		return nil, true, fmt.Errorf("reward.json %q field must be a finite number", name)
+	}
+	if err := validateHarborRewardRange(name, score); err != nil {
+		return nil, true, err
+	}
+	return &HarborReward{
+		PrimaryScorer: name,
+		Score:         score,
+		Metrics:       metrics,
+	}, true, nil
+}
+
 func parseHarborRewardObject(object map[string]any) (*HarborReward, error) {
 	if len(object) == 0 {
 		return nil, fmt.Errorf("empty reward.json object")
@@ -114,80 +133,14 @@ func parseHarborRewardObject(object map[string]any) (*HarborReward, error) {
 		}
 	}
 
-	if rawReward, exists := object[DefaultHarborScorer]; exists {
-		score, ok := harborJSONFloat(rawReward)
-		if !ok {
-			return nil, fmt.Errorf("reward.json %q field must be a finite number", DefaultHarborScorer)
+	for _, preferredKey := range []string{DefaultHarborScorer, "score"} {
+		if reward, found, err := extractNamedHarborMetric(object, preferredKey, metrics); found {
+			return reward, err
 		}
-		if err := validateHarborRewardRange(DefaultHarborScorer, score); err != nil {
-			return nil, err
-		}
-		return &HarborReward{
-			PrimaryScorer: DefaultHarborScorer,
-			Score:         score,
-			Metrics:       metrics,
-		}, nil
-	}
-
-	if len(object) == 1 {
-		for key, rawValue := range object {
-			score, ok := harborJSONFloat(rawValue)
-			if !ok {
-				return nil, fmt.Errorf("reward.json %q field must be a finite number", key)
-			}
-			if err := validateHarborRewardRange(key, score); err != nil {
-				return nil, err
-			}
-			scorer := strings.TrimSpace(key)
-			if scorer == "" {
-				scorer = DefaultHarborScorer
-			}
-			return &HarborReward{
-				PrimaryScorer: scorer,
-				Score:         score,
-				Metrics: map[string]float64{
-					scorer: score,
-				},
-			}, nil
-		}
-	}
-
-	if rawScore, exists := object["score"]; exists {
-		score, ok := harborJSONFloat(rawScore)
-		if !ok {
-			return nil, fmt.Errorf("reward.json %q field must be a finite number", "score")
-		}
-		if err := validateHarborRewardRange("score", score); err != nil {
-			return nil, err
-		}
-		return &HarborReward{
-			PrimaryScorer: "score",
-			Score:         score,
-			Metrics:       metrics,
-		}, nil
 	}
 
 	if len(metrics) == 0 {
 		return nil, fmt.Errorf("reward.json contains no numeric reward")
-	}
-
-	if len(metrics) == 1 {
-		for key, score := range metrics {
-			if err := validateHarborRewardRange(key, score); err != nil {
-				return nil, err
-			}
-			scorer := strings.TrimSpace(key)
-			if scorer == "" {
-				scorer = DefaultHarborScorer
-			}
-			return &HarborReward{
-				PrimaryScorer: scorer,
-				Score:         score,
-				Metrics: map[string]float64{
-					scorer: score,
-				},
-			}, nil
-		}
 	}
 
 	keys := make([]string, 0, len(metrics))
@@ -195,6 +148,23 @@ func parseHarborRewardObject(object map[string]any) (*HarborReward, error) {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
+
+	if len(keys) == 1 {
+		key := keys[0]
+		score := metrics[key]
+		if err := validateHarborRewardRange(key, score); err != nil {
+			return nil, err
+		}
+		scorer := strings.TrimSpace(key)
+		if scorer == "" {
+			scorer = DefaultHarborScorer
+		}
+		return &HarborReward{
+			PrimaryScorer: scorer,
+			Score:         score,
+			Metrics:       map[string]float64{scorer: score},
+		}, nil
+	}
 
 	var sum float64
 	for _, key := range keys {
@@ -253,19 +223,29 @@ func HarborRewardToInspectLog(reward *HarborReward, evalID string, model string)
 		sampleID = DefaultHarborScorer
 	}
 
+	rawMetricKeys := make([]string, 0, len(reward.Metrics))
+	for key := range reward.Metrics {
+		rawMetricKeys = append(rawMetricKeys, key)
+	}
+	sort.Strings(rawMetricKeys)
+
 	scores := make(map[string]InspectSampleScore, len(reward.Metrics)+1)
-	extraKeys := make([]string, 0, len(reward.Metrics))
-	for key, val := range reward.Metrics {
+	for _, key := range rawMetricKeys {
+		value := reward.Metrics[key]
 		trimmedKey := strings.TrimSpace(key)
-		if trimmedKey == "" || math.IsNaN(val) || math.IsInf(val, 0) {
+		if trimmedKey == "" || math.IsNaN(value) || math.IsInf(value, 0) {
 			continue
 		}
-		scores[trimmedKey] = InspectSampleScore{Value: val}
-		if trimmedKey != primaryScorer {
-			extraKeys = append(extraKeys, trimmedKey)
-		}
+		scores[trimmedKey] = InspectSampleScore{Value: value}
 	}
 	scores[primaryScorer] = InspectSampleScore{Value: reward.Score}
+
+	extraKeys := make([]string, 0, len(scores))
+	for key := range scores {
+		if key != primaryScorer {
+			extraKeys = append(extraKeys, key)
+		}
+	}
 	sort.Strings(extraKeys)
 
 	evalScorers := make([]InspectScorer, 0, len(extraKeys)+1)
