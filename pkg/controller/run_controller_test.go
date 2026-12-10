@@ -14362,6 +14362,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		kindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
+			nil,
 			v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
 			&manifest.Evals[0],
 			"task-run-kind-sandbox",
@@ -14402,6 +14403,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		customKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
+			nil,
 			v1alpha1.EvalStatus{ID: manifest.Evals[5].ID},
 			&manifest.Evals[5],
 			"task-run-kind-custom-sandbox",
@@ -14432,6 +14434,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		partialKindSandbox := reconciler.buildPendingTaskSandbox(
 			run,
+			nil,
 			v1alpha1.EvalStatus{ID: manifest.Evals[6].ID},
 			&manifest.Evals[6],
 			"task-run-kind-partial-sandbox",
@@ -14444,6 +14447,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 
 		regularSandbox := reconciler.buildPendingTaskSandbox(
 			run,
+			nil,
 			v1alpha1.EvalStatus{ID: manifest.Evals[8].ID},
 			&manifest.Evals[8],
 			"task-run-regular-sandbox",
@@ -14477,6 +14481,7 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		kindSandbox := registryReconciler.buildPendingTaskSandbox(
 			run,
+			nil,
 			v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
 			&manifest.Evals[0],
 			"task-run-kind-registry-sandbox",
@@ -15869,6 +15874,7 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 
 	sandbox := reconciler.buildPendingTaskSandbox(
 		run,
+		nil,
 		v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
 		&manifest.Evals[0],
 		"eval-run-docker-custom",

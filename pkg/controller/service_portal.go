@@ -957,15 +957,29 @@ func (r *RunReconciler) prepareServicePortalBinding(
 		bound.gkeClusterEndpoint = gkeClusterEndpoint
 	}
 
-	policy := buildServicePortalEgressPolicy(options, run, activeModelCredential, &bound)
+	r.cfgMu.RLock()
+	configuredImageRegistry := r.Config.ImageRegistry
+	r.cfgMu.RUnlock()
+	policy := buildServicePortalEgressPolicy(withConfiguredImageRegistryHost(options, configuredImageRegistry), run, activeModelCredential, &bound)
 	return policy, secrets, activeModelCredential, nil
 }
 
 func (r *RunReconciler) servicePortalPolicyForPrebuild(run *v1alpha1.Run) *portalsv1.EgressPolicy {
 	r.cfgMu.RLock()
 	servicePortal := r.Config.ServicePortal
+	configuredImageRegistry := r.Config.ImageRegistry
 	r.cfgMu.RUnlock()
-	return buildServicePortalEgressPolicy(servicePortal, run, nil, nil)
+	return buildServicePortalEgressPolicy(withConfiguredImageRegistryHost(servicePortal, configuredImageRegistry), run, nil, nil)
+}
+
+func withConfiguredImageRegistryHost(options ServicePortalOptions, imageRegistry string) ServicePortalOptions {
+	host := imageRegistryHostname(imageRegistry)
+	if host == "" {
+		return options
+	}
+	cloned := options
+	cloned.AllowedHosts = append(cloneStringSlice(options.AllowedHosts), host)
+	return cloned
 }
 
 func (r *RunReconciler) resolveServicePortalModelCredential(

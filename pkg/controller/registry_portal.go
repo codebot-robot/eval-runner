@@ -38,6 +38,13 @@ func taskNeedsRegistry(manifestTask *v1alpha1.ManifestEval) bool {
 		taskRequiresKindCluster(*manifestTask)
 }
 
+func evalNeedsInClusterRepoRegistry(manifestEval *v1alpha1.ManifestEval, hasManifestImages bool, isInClusterImageRegistry bool) bool {
+	if taskNeedsRegistry(manifestEval) {
+		return true
+	}
+	return isInClusterImageRegistry && hasManifestImages
+}
+
 func evalSetNeedsRegistry(plan *evalSetPlan, taskSet v1alpha1.ManifestEvalSet) bool {
 	if strings.TrimSpace(taskSet.Prebuild) != "" ||
 		resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker) ||
@@ -53,6 +60,16 @@ func evalSetNeedsRegistry(plan *evalSetPlan, taskSet v1alpha1.ManifestEvalSet) b
 		}
 	}
 	return false
+}
+
+func evalSetNeedsInClusterRepoRegistry(plan *evalSetPlan, evalSet v1alpha1.ManifestEvalSet, isInClusterImageRegistry bool) bool {
+	if evalSetNeedsRegistry(plan, evalSet) {
+		return true
+	}
+	if !isInClusterImageRegistry || plan == nil || plan.manifest == nil {
+		return false
+	}
+	return len(evalSetDeclaredImages(plan, evalSet, plan.manifest)) > 0
 }
 
 func (r *RunReconciler) resetReadyRepoRegistries() {
