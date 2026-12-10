@@ -212,6 +212,11 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 	if manifestTask.Image != taskSet.Image {
 		return false
 	}
+	evalDocker := resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
+	evalSetDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
+	if evalDocker != evalSetDocker {
+		return false
+	}
 	taskKindCluster := taskRequiresKindCluster(manifestTask)
 	taskSetKindCluster := evalSetRequiresKindCluster(taskSet)
 	if taskKindCluster != taskSetKindCluster {
@@ -226,7 +231,7 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestTask), discovery.EvalSetResourceLimits(taskSet)) {
 		return false
 	}
-	if taskKindCluster && !equality.Semantic.DeepEqual(discovery.KindClusterResourceLimits(manifestTask), discovery.EvalSetKindClusterResourceLimits(taskSet)) {
+	if (evalDocker || taskKindCluster) && !equality.Semantic.DeepEqual(discovery.DockerResourceLimits(manifestTask), discovery.EvalSetDockerResourceLimits(taskSet)) {
 		return false
 	}
 	return true
@@ -717,10 +722,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	authToken string,
 	gkeCluster *discovery.GKEClusterConfig,
 ) *sandboxv1beta1.Sandbox {
-	var kindClusterLimits corev1.ResourceList
+	var dockerLimits corev1.ResourceList
+	requiresDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := evalSetRequiresKindCluster(taskSet)
-	if requiresKindCluster {
-		kindClusterLimits = discovery.EvalSetKindClusterResourceLimits(taskSet)
+	if requiresDocker || requiresKindCluster {
+		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
 
 	r.cfgMu.RLock()
@@ -743,8 +749,9 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		CloneRepo:              run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
+		Docker:                 requiresDocker,
+		DockerLimits:           dockerLimits,
 		KindCluster:            requiresKindCluster,
-		KindClusterLimits:      kindClusterLimits,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,

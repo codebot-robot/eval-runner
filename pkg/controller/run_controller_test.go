@@ -3505,7 +3505,7 @@ func TestTaskEligibilityAndFiltering(t *testing.T) {
 			{ID: "task-eligible-2", Spec: "test.py@2"},
 			{ID: "task-with-resources", Spec: "test.py@3", Resources: []v1alpha1.ManifestResource{{Type: "docker"}}},
 			{ID: "task-sandbox", Spec: "test.py@4", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}}},
-			{ID: "task-mixed", Spec: "test.py@5", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}, {Type: "docker"}}},
+			{ID: "task-mixed", Spec: "test.py@5", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}, {Type: "kubernetes-namespace"}}},
 		},
 	}
 
@@ -14207,13 +14207,13 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 				},
 			},
 			{
-				ID:    "task-sandbox-kind-docker",
+				ID:    "task-sandbox-kind-unsupported",
 				Spec:  "eval.py@5",
 				Image: "kube-agents-eval:v1",
 				Resources: []v1alpha1.ManifestResource{
 					{Type: v1alpha1.ResourceTypeSandbox},
 					{Type: v1alpha1.ResourceTypeKindCluster},
-					{Type: "docker"},
+					{Type: "kubernetes-namespace"},
 				},
 			},
 			{
@@ -15816,5 +15816,80 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessValue, hasProcessEnv, testCase.wantValue, testCase.wantSet)
 			}
 		})
+	}
+}
+
+func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
+	manifest := &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:      "compose/custom-limits",
+				Spec:    "eval.py@1",
+				Image:   "compose-eval:v1",
+				Command: []string{"./run.sh"},
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox},
+					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6"), corev1.ResourceMemory: resource.MustParse("12Gi")}},
+				},
+			},
+			{
+				ID:        "compose/docker-only",
+				Spec:      "eval.py@2",
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeDocker}},
+			},
+		},
+	}
+
+	reconciler := &RunReconciler{
+		Config: ClusterConfig{
+			ServicePortal: ServicePortalOptions{
+				RegistryServicePortalEnabled: true,
+				ServicePortalsNamespace:      "custom-service-portals",
+			},
+		},
+	}
+
+	evals := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
+	if len(evals) != 2 {
+		t.Fatalf("len(evals) = %d, want 2", len(evals))
+	}
+	if evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("compose/custom-limits phase = %q (%q), want Pending", evals[0].Phase, evals[0].Message)
+	}
+	if evals[1].Phase != v1alpha1.EvalPhaseFailed || evals[1].Message != "resources not supported yet" {
+		t.Errorf("compose/docker-only = (%q, %q), want (Failed, \"resources not supported yet\")", evals[1].Phase, evals[1].Message)
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-docker", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/compose-bench.git", Commit: "abcdef1"},
+		},
+	}
+
+	sandbox := reconciler.buildPendingTaskSandbox(
+		run,
+		v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
+		&manifest.Evals[0],
+		"eval-run-docker-custom",
+		"token-docker",
+	)
+	podSpec := sandbox.Spec.PodTemplate.Spec
+	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
+		t.Fatalf("expected 2 containers with %q sidecar, got %d", discovery.DockerInDockerContainerName, len(podSpec.Containers))
+	}
+	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 ||
+		podSpec.Containers[1].Resources.Limits.Memory().Cmp(resource.MustParse("12Gi")) != 0 {
+		t.Errorf("dind limits = %v, want 6 CPU / 12Gi memory", podSpec.Containers[1].Resources.Limits)
+	}
+	wantRegistryHost := registryportal.ServiceHost("example_compose-bench", "custom-service-portals")
+	var gotRegistry string
+	for _, envVar := range podSpec.Containers[0].Env {
+		if envVar.Name == discovery.EvalImageRegistryEnvironmentVariable {
+			gotRegistry = envVar.Value
+		}
+	}
+	if gotRegistry != wantRegistryHost {
+		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, gotRegistry, wantRegistryHost)
 	}
 }

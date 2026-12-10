@@ -234,3 +234,16 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 		t.Errorf("repo A taskSet policy must not allow repo B registry %s, got %v", repoBHost, rule)
 	}
 }
+
+func TestNeedsRegistry_DockerResource(t *testing.T) {
+	dockerResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeDocker},
+	}
+	if !taskNeedsRegistry(&v1alpha1.ManifestEval{ID: "compose/multi", Resources: dockerResources}) {
+		t.Errorf("expected taskNeedsRegistry to return true for docker eval")
+	}
+	if !evalSetNeedsRegistry(nil, v1alpha1.ManifestEvalSet{Name: "compose-suite", Resources: dockerResources}) {
+		t.Errorf("expected evalSetNeedsRegistry to return true for docker evalSet")
+	}
+}

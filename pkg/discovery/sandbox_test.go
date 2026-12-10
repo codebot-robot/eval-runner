@@ -1738,13 +1738,13 @@ func TestBuildEvalSandbox_KindCluster(t *testing.T) {
 		for _, testCase := range testCases {
 			t.Run(testCase.name, func(t *testing.T) {
 				sandbox := BuildEvalSandbox(run, "kind-custom-limits-task", EvalSandboxConfig{
-					Namespace:         "eval-runner-sandbox",
-					Image:             "kube-agents-eval:v1",
-					AuthTokenDigest:   digest,
-					SandboxEval:       true,
-					KindCluster:       true,
-					KindClusterLimits: testCase.kindClusterLimits,
-					Limits:            taskLimits,
+					Namespace:       "eval-runner-sandbox",
+					Image:           "kube-agents-eval:v1",
+					AuthTokenDigest: digest,
+					SandboxEval:     true,
+					KindCluster:     true,
+					DockerLimits:    testCase.kindClusterLimits,
+					Limits:          taskLimits,
 				})
 
 				containers := sandbox.Spec.PodTemplate.Spec.Containers
@@ -1978,7 +1978,7 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 		AuthTokenDigest:        AuthTokenDigest("secret-token"),
 		CloneRepo:              true,
 		KindCluster:            true,
-		KindClusterLimits:      PrebuildKindClusterResourceLimits(prebuild),
+		DockerLimits:           PrebuildDockerResourceLimits(prebuild),
 		Limits:                 PrebuildResourceLimits(prebuild),
 		ServicePortalIntercept: true,
 	})
@@ -2084,7 +2084,7 @@ func TestBuildEvalSetSandbox(t *testing.T) {
 		AuthTokenDigest:        AuthTokenDigest("secret-token"),
 		CloneRepo:              true,
 		KindCluster:            true,
-		KindClusterLimits:      EvalSetKindClusterResourceLimits(evalSet),
+		DockerLimits:           EvalSetDockerResourceLimits(evalSet),
 		Limits:                 EvalSetResourceLimits(evalSet),
 		ServicePortalIntercept: true,
 		ImageRegistry:          "registry.service-portal.local",
@@ -2491,4 +2491,124 @@ func TestBuildWorkloadSandbox_EvalModelEnv(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBuildWorkloadSandbox_Docker(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "docker-eval-run",
+			Namespace: "eval-runner",
+			UID:       "uid-docker-1",
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/example/compose-bench.git",
+				Commit: "abcdef1234567890",
+			},
+		},
+	}
+
+	t.Run("standalone docker eval sets DOCKER_* env and /workspace mount without kind coupling", func(t *testing.T) {
+		sandbox := BuildEvalSandbox(run, "compose/multi-container", EvalSandboxConfig{
+			Namespace:              "eval-runner-sandbox",
+			Image:                  "compose-eval:v1",
+			AuthTokenDigest:        AuthTokenDigest("token-docker"),
+			SandboxEval:            true,
+			Docker:                 true,
+			ServicePortalIntercept: true,
+		})
+
+		podSpec := sandbox.Spec.PodTemplate.Spec
+		if len(podSpec.NodeSelector) != 0 {
+			t.Errorf("standalone docker sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+		}
+		if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != DockerInDockerContainerName {
+			t.Fatalf("expected 2 containers with %q sidecar, got %d", DockerInDockerContainerName, len(podSpec.Containers))
+		}
+
+		envByName := make(map[string]string, len(podSpec.Containers[0].Env))
+		for _, envVar := range podSpec.Containers[0].Env {
+			envByName[envVar.Name] = envVar.Value
+		}
+		if got, ok := envByName["DOCKER_HOST"]; !ok || got != DockerInDockerHost {
+			t.Errorf("DOCKER_HOST = (%q, %v), want (%q, true)", got, ok, DockerInDockerHost)
+		}
+		if got, ok := envByName["DOCKER_TLS_VERIFY"]; !ok || got != "" {
+			t.Errorf("DOCKER_TLS_VERIFY = (%q, %v), want (\"\", true)", got, ok)
+		}
+		if got, ok := envByName["DOCKER_CERT_PATH"]; !ok || got != "" {
+			t.Errorf("DOCKER_CERT_PATH = (%q, %v), want (\"\", true)", got, ok)
+		}
+		for _, kindEnv := range kindbootstrap.EnvironmentVariables() {
+			if _, exists := envByName[kindEnv.Name]; exists {
+				t.Errorf("standalone docker sandbox must not inject kind env var %s", kindEnv.Name)
+			}
+		}
+		for _, mount := range podSpec.Containers[0].VolumeMounts {
+			if mount.Name == kindbootstrap.VolumeName {
+				t.Errorf("standalone docker sandbox must not mount %s volume on eval container", kindbootstrap.VolumeName)
+			}
+		}
+		for _, volume := range podSpec.Volumes {
+			if volume.Name == kindbootstrap.VolumeName {
+				t.Errorf("standalone docker sandbox must not declare %s volume", kindbootstrap.VolumeName)
+			}
+		}
+
+		workspaceMounted := false
+		for _, mount := range podSpec.Containers[1].VolumeMounts {
+			if mount.Name == "workspace" && mount.MountPath == "/workspace" && !mount.ReadOnly {
+				workspaceMounted = true
+			}
+		}
+		if !workspaceMounted {
+			t.Errorf("expected dind sidecar to mount workspace at /workspace, got %+v", podSpec.Containers[1].VolumeMounts)
+		}
+	})
+
+	t.Run("docker prebuild with BuildKit cache mounts daemon.json only without kind coupling", func(t *testing.T) {
+		scope := buildkitcache.Scope{
+			Repository: "registry-example-compose-bench-12345678.eval-runner-service-portals.svc/buildkit-cache/example_compose-bench/images",
+			Mode:       buildkitcache.ModeReadWrite,
+		}
+		sandbox := BuildPrebuildSandbox(run, "images", EvalSandboxConfig{
+			Namespace:              "eval-runner-sandbox",
+			Image:                  "builder:v1",
+			AuthTokenDigest:        AuthTokenDigest("token-prebuild"),
+			Docker:                 true,
+			ServicePortalIntercept: true,
+			BuildKitCache:          &scope,
+		})
+
+		podSpec := sandbox.Spec.PodTemplate.Spec
+		if len(podSpec.NodeSelector) != 0 {
+			t.Errorf("docker prebuild must not set NodeSelector, got %v", podSpec.NodeSelector)
+		}
+		for _, envVar := range podSpec.Containers[0].Env {
+			for _, kindEnv := range kindbootstrap.EnvironmentVariables() {
+				if envVar.Name == kindEnv.Name {
+					t.Errorf("docker prebuild must not inject kind env var %s", kindEnv.Name)
+				}
+			}
+		}
+
+		var foundDaemonMount bool
+		for _, mount := range podSpec.Containers[1].VolumeMounts {
+			if mount.MountPath == kindbootstrap.DockerDaemonConfigMountPath && mount.SubPath == kindbootstrap.DockerDaemonConfigKey && mount.ReadOnly {
+				foundDaemonMount = true
+			}
+		}
+		if !foundDaemonMount {
+			t.Errorf("expected daemon.json mounted on docker prebuild dind sidecar, got %+v", podSpec.Containers[1].VolumeMounts)
+		}
+		var bootstrapVolume *corev1.Volume
+		for i := range podSpec.Volumes {
+			if podSpec.Volumes[i].Name == kindbootstrap.VolumeName {
+				bootstrapVolume = &podSpec.Volumes[i]
+			}
+		}
+		if bootstrapVolume == nil || len(bootstrapVolume.ConfigMap.Items) != 1 || bootstrapVolume.ConfigMap.Items[0].Key != kindbootstrap.DockerDaemonConfigKey {
+			t.Errorf("expected ConfigMap volume with only daemon.json item, got %+v", bootstrapVolume)
+		}
+	})
 }

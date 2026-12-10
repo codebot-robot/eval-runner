@@ -131,19 +131,19 @@ const (
 	// upstream provider promptly rejects the placeholder with an authentication error.
 	PlaceholderModelCredential = "placeholder-model-credential"
 
-	// KindNodeSelectorLabel is the node label selecting dedicated nodes for kind-cluster tasks.
+	// KindNodeSelectorLabel is the node label selecting dedicated nodes for kind-cluster evals.
 	KindNodeSelectorLabel = "eval-runner.gke-labs.dev/kind"
 
-	// DockerInDockerContainerName is the sidecar container name providing Docker for kind-cluster tasks.
+	// DockerInDockerContainerName is the sidecar container name providing Docker for docker and kind-cluster evals.
 	DockerInDockerContainerName = "dind"
 
-	// DockerInDockerImage is the pinned Docker-in-Docker sidecar image for kind-cluster tasks.
+	// DockerInDockerImage is the pinned Docker-in-Docker sidecar image for docker and kind-cluster evals.
 	DockerInDockerImage = "docker:27-dind"
 
 	// DockerInDockerPort is the plaintext Docker daemon TCP port exposed by the dind sidecar on loopback.
 	DockerInDockerPort int32 = 2375
 
-	// DockerInDockerHost is the DOCKER_HOST value injected into kind-cluster task containers.
+	// DockerInDockerHost is the DOCKER_HOST value injected into docker and kind-cluster eval containers.
 	DockerInDockerHost = "tcp://127.0.0.1:2375"
 
 	// EvalImageRegistryEnvironmentVariable is the environment variable injected into task
@@ -216,6 +216,18 @@ func ServicePortalCAEnvironmentVariables() []corev1.EnvVar {
 		{Name: "CURL_CA_BUNDLE", Value: ServicePortalCACertificatePath},
 		{Name: "REQUESTS_CA_BUNDLE", Value: ServicePortalCACertificatePath},
 		{Name: "NODE_EXTRA_CA_CERTS", Value: ServicePortalCACertificatePath},
+	}
+}
+
+// DockerInDockerEnvironmentVariables returns the DOCKER_* environment variables injected into
+// eval containers wired to the loopback plaintext Docker-in-Docker sidecar. Clearing
+// DOCKER_TLS_VERIFY and DOCKER_CERT_PATH ensures docker and docker compose talk plaintext to
+// 127.0.0.1:2375 even if the base image sets TLS defaults.
+func DockerInDockerEnvironmentVariables() []corev1.EnvVar {
+	return []corev1.EnvVar{
+		{Name: "DOCKER_HOST", Value: DockerInDockerHost},
+		{Name: "DOCKER_TLS_VERIFY", Value: ""},
+		{Name: "DOCKER_CERT_PATH", Value: ""},
 	}
 }
 
@@ -417,8 +429,9 @@ type EvalSandboxConfig struct {
 	CloneRepo              bool
 	StepTimeoutSeconds     int
 	SandboxEval            bool
+	Docker                 bool
+	DockerLimits           corev1.ResourceList
 	KindCluster            bool
-	KindClusterLimits      corev1.ResourceList
 	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
@@ -781,18 +794,16 @@ fi
 	if cfg.ServicePortalIntercept {
 		evalEnvironmentVariables = append(evalEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
 	}
-	buildKitCacheEnabled := cfg.KindCluster && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
-	if cfg.KindCluster {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-			Name:  "DOCKER_HOST",
-			Value: DockerInDockerHost,
-		})
-		if cfg.ServicePortalIntercept {
-			evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
-		}
+	hasDocker := cfg.Docker || cfg.KindCluster
+	buildKitCacheEnabled := hasDocker && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
+	if hasDocker {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, DockerInDockerEnvironmentVariables()...)
 		if buildKitCacheEnabled {
 			evalEnvironmentVariables = append(evalEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
 		}
+	}
+	if cfg.KindCluster && cfg.ServicePortalIntercept {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
 	}
 	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
 		evalEnvironmentVariables = append(evalEnvironmentVariables,
@@ -983,9 +994,12 @@ fi
 		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
 		}
-		dindSidecar := buildDockerInDockerSidecarContainer(cfg.KindClusterLimits)
+	}
+
+	if hasDocker {
+		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
 		var kindBootstrapItems []corev1.KeyToPath
-		if cfg.ServicePortalIntercept {
+		if cfg.KindCluster && cfg.ServicePortalIntercept {
 			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
 				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
 				corev1.VolumeMount{
@@ -1057,7 +1071,7 @@ fi
 }
 
 // buildDockerInDockerSidecarContainer returns the privileged Docker-in-Docker sidecar
-// container attached to task sandboxes declaring the kind-cluster resource.
+// container attached to sandboxes declaring the docker or kind-cluster resource.
 func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev1.Container {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(DefaultDockerInDockerCPULimit),
@@ -1117,6 +1131,12 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev
 				corev1.ResourceEphemeralStorage: resource.MustParse(DefaultDockerInDockerEphemeralStorageRequest),
 			},
 			Limits: limits,
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{
+				Name:      "workspace",
+				MountPath: "/workspace",
+			},
 		},
 	}
 }

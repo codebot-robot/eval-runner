@@ -143,7 +143,7 @@ func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.Manifest
 // - Each eval's Workdir (if set) must be relative and not contain '..'
 // - Each eval specifying command requires a non-blank image
 // - Each eval specifying sandbox resource requires a non-blank image
-// - Each eval specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox or kind-cluster)
+// - Each eval specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox, docker, or kind-cluster)
 // - Each eval's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
 func ValidateManifest(m *v1alpha1.Manifest) error {
 	if m == nil {
@@ -208,7 +208,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 				return fmt.Errorf("eval %q specifies sandbox resource without image: sandbox resource requires a non-blank image", id)
 			}
 			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster) && len(manifestResource.Limits) > 0 {
-				return fmt.Errorf("eval %q has invalid limits %v on %s resource: limits are only valid on sandbox or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
+				return fmt.Errorf("eval %q has invalid limits %v on %s resource: limits are only valid on sandbox, docker, or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
 			}
 		}
 
@@ -377,7 +377,7 @@ func validatePathPatterns(subject string, paths []string) error {
 
 // ValidateEvalResources validates declarative resource requirements for an eval:
 // - resource type must be non-empty.
-// - cpu and memory limits are only valid on resources of type sandbox or kind-cluster.
+// - cpu and memory limits are only valid on resources of type sandbox, docker, or kind-cluster.
 // - cpu and memory limits must be positive (> 0).
 // - cpu limit must not exceed MaxEvalCPULimit (16).
 // - memory limit must not exceed MaxEvalMemoryLimit (64Gi).
@@ -402,9 +402,11 @@ func validateManifestResources(subject string, resources []v1alpha1.ManifestReso
 		if strings.TrimSpace(manifestResource.Type) == "" {
 			return fmt.Errorf("%s has resource with empty type", subject)
 		}
-		if manifestResource.Type != v1alpha1.ResourceTypeSandbox && manifestResource.Type != v1alpha1.ResourceTypeKindCluster {
+		if manifestResource.Type != v1alpha1.ResourceTypeSandbox &&
+			manifestResource.Type != v1alpha1.ResourceTypeDocker &&
+			manifestResource.Type != v1alpha1.ResourceTypeKindCluster {
 			if len(manifestResource.Limits) > 0 {
-				return fmt.Errorf("%s has invalid limits %v: limits are only valid on sandbox or kind-cluster resources", subject, manifestResource.Limits)
+				return fmt.Errorf("%s has invalid limits %v: limits are only valid on sandbox, docker, or kind-cluster resources", subject, manifestResource.Limits)
 			}
 			continue
 		}
@@ -467,45 +469,59 @@ func sandboxResourceLimits(resources []v1alpha1.ManifestResource) corev1.Resourc
 	return limits
 }
 
-// KindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for an eval declaring a kind-cluster resource as a corev1.ResourceList.
-// If limits are specified on the kind-cluster resource, those values are used,
+// DockerResourceLimits returns the effective Docker-in-Docker sidecar limits
+// for an eval declaring a docker and/or kind-cluster resource as a corev1.ResourceList.
+// If limits are specified on docker or kind-cluster resources, those values are used,
 // with the defaults (DefaultDockerInDockerCPULimit / DefaultDockerInDockerMemoryLimit)
 // filled in for keys the manifest omits.
-func KindClusterResourceLimits(eval v1alpha1.ManifestEval) corev1.ResourceList {
-	return kindClusterResourceLimits(eval.Resources)
+func DockerResourceLimits(eval v1alpha1.ManifestEval) corev1.ResourceList {
+	return dockerSidecarResourceLimits(eval.Resources)
 }
 
-// PrebuildKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for a prebuild declaring a kind-cluster resource as a corev1.ResourceList.
-func PrebuildKindClusterResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceList {
-	return kindClusterResourceLimits(prebuild.Resources)
+// PrebuildDockerResourceLimits returns the effective Docker-in-Docker sidecar limits
+// for a prebuild declaring a docker and/or kind-cluster resource as a corev1.ResourceList.
+func PrebuildDockerResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceList {
+	return dockerSidecarResourceLimits(prebuild.Resources)
 }
 
-// EvalSetKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for an evalSet declaring a kind-cluster resource as a corev1.ResourceList.
-func EvalSetKindClusterResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.ResourceList {
-	return kindClusterResourceLimits(evalSet.Resources)
+// EvalSetDockerResourceLimits returns the effective Docker-in-Docker sidecar limits
+// for an evalSet declaring a docker and/or kind-cluster resource as a corev1.ResourceList.
+func EvalSetDockerResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.ResourceList {
+	return dockerSidecarResourceLimits(evalSet.Resources)
 }
 
-func kindClusterResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
+func dockerSidecarResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(DefaultDockerInDockerCPULimit),
 		corev1.ResourceMemory: resource.MustParse(DefaultDockerInDockerMemoryLimit),
 	}
 
+	var customCPU, customMemory *resource.Quantity
 	for _, manifestResource := range resources {
-		if manifestResource.Type == v1alpha1.ResourceTypeKindCluster {
-			if manifestResource.Limits != nil {
-				if quantity, ok := manifestResource.Limits[corev1.ResourceCPU]; ok && !quantity.IsZero() {
-					limits[corev1.ResourceCPU] = quantity
-				}
-				if quantity, ok := manifestResource.Limits[corev1.ResourceMemory]; ok && !quantity.IsZero() {
-					limits[corev1.ResourceMemory] = quantity
-				}
-			}
-			break
+		if manifestResource.Type != v1alpha1.ResourceTypeDocker && manifestResource.Type != v1alpha1.ResourceTypeKindCluster {
+			continue
 		}
+		if manifestResource.Limits == nil {
+			continue
+		}
+		if quantity, ok := manifestResource.Limits[corev1.ResourceCPU]; ok && !quantity.IsZero() {
+			if customCPU == nil || quantity.Cmp(*customCPU) > 0 {
+				copyQuantity := quantity.DeepCopy()
+				customCPU = &copyQuantity
+			}
+		}
+		if quantity, ok := manifestResource.Limits[corev1.ResourceMemory]; ok && !quantity.IsZero() {
+			if customMemory == nil || quantity.Cmp(*customMemory) > 0 {
+				copyQuantity := quantity.DeepCopy()
+				customMemory = &copyQuantity
+			}
+		}
+	}
+	if customCPU != nil {
+		limits[corev1.ResourceCPU] = *customCPU
+	}
+	if customMemory != nil {
+		limits[corev1.ResourceMemory] = *customMemory
 	}
 
 	return limits

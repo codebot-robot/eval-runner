@@ -1131,3 +1131,121 @@ func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
 		t.Errorf("expected controller log line for prebuild failure with stdout tail; got logs: %v", logLines)
 	}
 }
+
+func TestPrebuild_DockerResourceWithBuildKitCache(t *testing.T) {
+	ctx := t.Context()
+	scheme := setupScheme(t)
+	now := time.Date(2026, 4, 20, 12, 0, 0, 0, time.UTC)
+
+	manifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{
+			"compose-images": {
+				Image:   "builder:v1",
+				Command: []string{"./build.sh"},
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox},
+					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")}},
+				},
+			},
+		},
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:        "compose/check",
+				Spec:      "eval.py@check",
+				Image:     "compose-eval:v1",
+				Command:   []string{"./run.sh"},
+				Prebuild:  "compose-images",
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeDocker}},
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "run-docker-prebuild",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{consumer.LabelTargetRepo: "gke-labs_compose-bench"},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/compose-bench.git", Commit: "deadbeef12345678"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Prebuilds: []v1alpha1.PrebuildStatus{
+				{Name: "compose-images", Phase: v1alpha1.PrebuildPhasePending},
+			},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "compose/check", Phase: v1alpha1.EvalPhasePending},
+			},
+		},
+	}
+
+	registryDeployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      registryportal.ServiceName("gke-labs_compose-bench"),
+			Namespace: "custom-portals",
+		},
+		Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Run{}, &appsv1.Deployment{}).
+		WithObjects(run, registryDeployment).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		InstanceID:          "controller-1",
+		SandboxNamespace:    "eval-runner-sandbox",
+		ServicePortalClient: &fakeServicePortalClient{},
+		ArtifactSink:        artifacts.NewInMemorySink(),
+		Now:                 func() time.Time { return now },
+		Config: ClusterConfig{
+			ServicePortal: ServicePortalOptions{
+				RegistryServicePortalEnabled: true,
+				ServicePortalsNamespace:      "custom-portals",
+			},
+		},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 1 reconcile failed: %v", err)
+	}
+	// Mark registry Deployment ready (reconcile updated spec if needed) and reconcile again to launch prebuild sandbox.
+	var currentDeployment appsv1.Deployment
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "custom-portals", Name: registryDeployment.Name}, &currentDeployment); err != nil {
+		t.Fatalf("get registry deployment: %v", err)
+	}
+	currentDeployment.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(ctx, &currentDeployment); err != nil {
+		t.Fatalf("update registry deployment status: %v", err)
+	}
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("turn 2 reconcile failed: %v", err)
+	}
+
+	prebuildSandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "compose-images")
+	var prebuildSandbox sandboxv1beta1.Sandbox
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: prebuildSandboxName}, &prebuildSandbox); err != nil {
+		t.Fatalf("get prebuild sandbox: %v", err)
+	}
+
+	var bootstrapConfigMap corev1.ConfigMap
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: kindbootstrap.ConfigMapName}, &bootstrapConfigMap); err != nil {
+		t.Fatalf("expected %s ConfigMap to be created for docker prebuild BuildKit cache: %v", kindbootstrap.ConfigMapName, err)
+	}
+	if bootstrapConfigMap.Data[kindbootstrap.DockerDaemonConfigKey] == "" {
+		t.Errorf("expected %s key in %s ConfigMap", kindbootstrap.DockerDaemonConfigKey, kindbootstrap.ConfigMapName)
+	}
+
+	podSpec := prebuildSandbox.Spec.PodTemplate.Spec
+	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
+		t.Fatalf("expected dind sidecar on docker prebuild sandbox, got %d containers", len(podSpec.Containers))
+	}
+	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 {
+		t.Errorf("dind CPU limit = %v, want 6", podSpec.Containers[1].Resources.Limits.Cpu())
+	}
+}

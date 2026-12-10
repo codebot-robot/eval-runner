@@ -5476,3 +5476,53 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalSetPool_DockerResource(t *testing.T) {
+	dockerResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3"), corev1.ResourceMemory: resource.MustParse("6Gi")}},
+	}
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name:         "compose-suite",
+		Image:        "compose-eval:v1",
+		Resources:    dockerResources,
+		SetupCommand: []string{"./setup.sh"},
+		MaxSandboxes: ptr.To(1),
+	}
+
+	matchingEval := v1alpha1.ManifestEval{
+		ID:        "compose/matching",
+		Image:     "compose-eval:v1",
+		Command:   []string{"./eval.sh"},
+		Resources: dockerResources,
+		EvalSet:   "compose-suite",
+	}
+	if !isEvalEligibleForEvalSetPool(matchingEval, evalSet) {
+		t.Fatalf("expected matching docker eval to be eligible for docker evalSet pool")
+	}
+
+	mismatchedLimitsEval := v1alpha1.ManifestEval{
+		ID:      "compose/bigger-docker",
+		Image:   "compose-eval:v1",
+		Command: []string{"./eval.sh"},
+		Resources: []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")}},
+		},
+		EvalSet: "compose-suite",
+	}
+	if isEvalEligibleForEvalSetPool(mismatchedLimitsEval, evalSet) {
+		t.Errorf("expected eval with different docker limits to be ineligible for evalSet pool")
+	}
+
+	noDockerEval := v1alpha1.ManifestEval{
+		ID:        "compose/no-docker",
+		Image:     "compose-eval:v1",
+		Command:   []string{"./eval.sh"},
+		Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		EvalSet:   "compose-suite",
+	}
+	if isEvalEligibleForEvalSetPool(noDockerEval, evalSet) {
+		t.Errorf("expected eval without docker resource to be ineligible for docker evalSet pool")
+	}
+}

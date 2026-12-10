@@ -899,11 +899,26 @@ func TestValidateEvalResources_RejectionPaths(t *testing.T) {
 			task: v1alpha1.ManifestEval{
 				ID:        "task-non-sb",
 				Spec:      "eval.py@task",
-				Resources: []v1alpha1.ManifestResource{{Type: "docker", Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
+				Resources: []v1alpha1.ManifestResource{{Type: "kubernetes-namespace", Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}}},
 			},
 			expectedTask:  "task-non-sb",
 			expectedField: "limits",
 			expectedValue: "1",
+		},
+		{
+			name: "docker resource with cpu over cap 16",
+			task: v1alpha1.ManifestEval{
+				ID:    "task-docker-over-cpu",
+				Spec:  "eval.py@task",
+				Image: "image:v1",
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox},
+					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("17")}},
+				},
+			},
+			expectedTask:  "task-docker-over-cpu",
+			expectedField: "cpu",
+			expectedValue: "17",
 		},
 		{
 			name: "gcp-project resource with limits",
@@ -1234,7 +1249,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 			t.Fatalf("ValidateEvalResources failed: %v", err)
 		}
 
-		limits := KindClusterResourceLimits(manifest.Evals[0])
+		limits := DockerResourceLimits(manifest.Evals[0])
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
 		if cpuLimit.Cmp(resource.MustParse("6")) != 0 {
@@ -1265,7 +1280,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 				},
 			},
 		}
-		limits := KindClusterResourceLimits(task)
+		limits := DockerResourceLimits(task)
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
 		if cpuLimit.Cmp(resource.MustParse("8")) != 0 {
@@ -1281,7 +1296,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 			ID:        "task-kind-defaults",
 			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeKindCluster}},
 		}
-		limits := KindClusterResourceLimits(task)
+		limits := DockerResourceLimits(task)
 		cpuLimit := limits[corev1.ResourceCPU]
 		memoryLimit := limits[corev1.ResourceMemory]
 		if cpuLimit.Cmp(resource.MustParse("4")) != 0 {
@@ -1302,7 +1317,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 				},
 			}},
 		}
-		limitsCPUOnly := KindClusterResourceLimits(taskCPUOnly)
+		limitsCPUOnly := DockerResourceLimits(taskCPUOnly)
 		cpuLimitFromCPUOnly := limitsCPUOnly[corev1.ResourceCPU]
 		memoryLimitFromCPUOnly := limitsCPUOnly[corev1.ResourceMemory]
 		if cpuLimitFromCPUOnly.Cmp(resource.MustParse("6")) != 0 {
@@ -1321,7 +1336,7 @@ func TestKindClusterResourceLimits(t *testing.T) {
 				},
 			}},
 		}
-		limitsMemoryOnly := KindClusterResourceLimits(taskMemoryOnly)
+		limitsMemoryOnly := DockerResourceLimits(taskMemoryOnly)
 		cpuLimitFromMemoryOnly := limitsMemoryOnly[corev1.ResourceCPU]
 		memoryLimitFromMemoryOnly := limitsMemoryOnly[corev1.ResourceMemory]
 		if cpuLimitFromMemoryOnly.Cmp(resource.MustParse(DefaultDockerInDockerCPULimit)) != 0 {
@@ -3216,4 +3231,59 @@ func TestParseManifest_NoLegacyTasksOrTaskSetsFallback(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDockerResourceLimits(t *testing.T) {
+	t.Run("parsed and validated from manifest JSON", func(t *testing.T) {
+		manifestJSON := []byte(`{
+			"evals": [
+				{
+					"id": "docker/custom",
+					"spec": "eval.py@docker",
+					"image": "docker-eval:v1",
+					"command": ["./run.sh"],
+					"resources": [
+						{ "type": "sandbox" },
+						{ "type": "docker", "limits": { "cpu": "2", "memory": "4Gi" } }
+					]
+				}
+			]
+		}`)
+
+		manifest, err := ParseManifest(manifestJSON)
+		if err != nil {
+			t.Fatalf("ParseManifest failed: %v", err)
+		}
+		if err := ValidateManifest(manifest); err != nil {
+			t.Fatalf("ValidateManifest failed: %v", err)
+		}
+		if err := ValidateEvalResources(manifest.Evals[0]); err != nil {
+			t.Fatalf("ValidateEvalResources failed: %v", err)
+		}
+		limits := DockerResourceLimits(manifest.Evals[0])
+		if got := limits[corev1.ResourceCPU]; got.Cmp(resource.MustParse("2")) != 0 {
+			t.Errorf("docker cpu = %v, want 2", got)
+		}
+		if got := limits[corev1.ResourceMemory]; got.Cmp(resource.MustParse("4Gi")) != 0 {
+			t.Errorf("docker memory = %v, want 4Gi", got)
+		}
+	})
+
+	t.Run("merges limits across docker and kind-cluster without losing smaller-than-default override", func(t *testing.T) {
+		eval := v1alpha1.ManifestEval{
+			ID: "combined",
+			Resources: []v1alpha1.ManifestResource{
+				{Type: v1alpha1.ResourceTypeSandbox},
+				{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}},
+				{Type: v1alpha1.ResourceTypeKindCluster, Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("12Gi")}},
+			},
+		}
+		limits := DockerResourceLimits(eval)
+		if got := limits[corev1.ResourceCPU]; got.Cmp(resource.MustParse("2")) != 0 {
+			t.Errorf("combined cpu = %v, want 2", got)
+		}
+		if got := limits[corev1.ResourceMemory]; got.Cmp(resource.MustParse("12Gi")) != 0 {
+			t.Errorf("combined memory = %v, want 12Gi", got)
+		}
+	})
 }

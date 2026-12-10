@@ -618,8 +618,8 @@ type ManifestResource struct {
 	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gcp-project, gke-cluster).
 	Type string `json:"type"`
 
-	// Limits specifies the maximum resource limits for the eval sandbox container or kind-cluster DinD sidecar.
-	// Only valid when Type is "sandbox" or "kind-cluster". Supported keys are "cpu" and "memory".
+	// Limits specifies the maximum resource limits for the eval sandbox container or docker/kind-cluster DinD sidecar.
+	// Only valid when Type is "sandbox", "docker", or "kind-cluster". Supported keys are "cpu" and "memory".
 	// +optional
 	Limits corev1.ResourceList `json:"limits,omitempty"`
 }
@@ -627,6 +627,9 @@ type ManifestResource struct {
 const (
 	// ResourceTypeSandbox indicates the eval runs in its own sandbox from image, harness inside, no cluster credentials.
 	ResourceTypeSandbox = "sandbox"
+
+	// ResourceTypeDocker indicates the eval requires a Docker-in-Docker sidecar providing a Docker daemon.
+	ResourceTypeDocker = "docker"
 
 	// ResourceTypeGCPProject indicates the eval requires a leased GCP project from the controller pool.
 	ResourceTypeGCPProject = "gcp-project"

@@ -33,11 +33,15 @@ func taskNeedsRegistry(manifestTask *v1alpha1.ManifestEval) bool {
 	if manifestTask == nil {
 		return false
 	}
-	return strings.TrimSpace(manifestTask.Prebuild) != "" || taskRequiresKindCluster(*manifestTask)
+	return strings.TrimSpace(manifestTask.Prebuild) != "" ||
+		resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker) ||
+		taskRequiresKindCluster(*manifestTask)
 }
 
 func evalSetNeedsRegistry(plan *evalSetPlan, taskSet v1alpha1.ManifestEvalSet) bool {
-	if strings.TrimSpace(taskSet.Prebuild) != "" || evalSetRequiresKindCluster(taskSet) {
+	if strings.TrimSpace(taskSet.Prebuild) != "" ||
+		resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker) ||
+		evalSetRequiresKindCluster(taskSet) {
 		return true
 	}
 	if plan == nil {
