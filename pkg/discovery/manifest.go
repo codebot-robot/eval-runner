@@ -32,7 +32,8 @@ import (
 )
 
 var (
-	validCohortRegex = regexp.MustCompile(`^[a-zA-Z0-9]([-_a-zA-Z0-9.]*[a-zA-Z0-9])?$`)
+	validCohortRegex      = regexp.MustCompile(`^[a-zA-Z0-9]([-_a-zA-Z0-9.]*[a-zA-Z0-9])?$`)
+	validBuildArgKeyRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 	maxEvalResourceLimits = map[corev1.ResourceName]struct {
 		capQuantity resource.Quantity
@@ -150,11 +151,16 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		return fmt.Errorf("manifest cannot be nil")
 	}
 
+	declaredImages, err := validateManifestImages(m.Images)
+	if err != nil {
+		return err
+	}
+
 	if err := validateManifestPrebuilds(m.Prebuilds); err != nil {
 		return err
 	}
 
-	seenEvalSets, err := validateManifestEvalSets(m.EvalSets, m.Prebuilds)
+	seenEvalSets, err := validateManifestEvalSets(m.EvalSets, m.Prebuilds, declaredImages)
 	if err != nil {
 		return err
 	}
@@ -226,6 +232,10 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			}
 		}
 
+		if err := validateImageReferences(fmt.Sprintf("eval %q", id), eval.Images, declaredImages); err != nil {
+			return err
+		}
+
 		if eval.Cohort == "" {
 			m.Evals[i].Cohort = v1alpha1.DefaultCohort
 		} else if err := validateCohort(fmt.Sprintf("eval %q", id), eval.Cohort); err != nil {
@@ -242,7 +252,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 	return nil
 }
 
-func validateManifestEvalSets(evalSets []v1alpha1.ManifestEvalSet, prebuilds map[string]v1alpha1.ManifestPrebuild) (map[string]struct{}, error) {
+func validateManifestEvalSets(evalSets []v1alpha1.ManifestEvalSet, prebuilds map[string]v1alpha1.ManifestPrebuild, declaredImages map[string]v1alpha1.ManifestImage) (map[string]struct{}, error) {
 	seenEvalSets := make(map[string]struct{}, len(evalSets))
 	for i, evalSet := range evalSets {
 		if validationErrors := validation.IsDNS1123Label(evalSet.Name); len(validationErrors) > 0 {
@@ -269,6 +279,9 @@ func validateManifestEvalSets(evalSets []v1alpha1.ManifestEvalSet, prebuilds map
 			if _, exists := prebuilds[evalSet.Prebuild]; !exists {
 				return nil, fmt.Errorf("evalSet %q references undefined prebuild %q", evalSet.Name, evalSet.Prebuild)
 			}
+		}
+		if err := validateImageReferences(subject, evalSet.Images, declaredImages); err != nil {
+			return nil, err
 		}
 		if err := ValidateEvalSetResources(evalSet); err != nil {
 			return nil, err
@@ -318,6 +331,103 @@ func validateWorkdir(subject string, workdir string) error {
 	cleanWorkdir := filepath.Clean(workdir)
 	if filepath.IsAbs(workdir) || strings.HasPrefix(cleanWorkdir, "..") || cleanWorkdir == ".." || strings.Contains(workdir, "..") {
 		return fmt.Errorf("%s has invalid workdir %q: must be relative and not contain '..'", subject, workdir)
+	}
+	return nil
+}
+
+// ValidateManifestImage validates a single ManifestImage declaration.
+func ValidateManifestImage(image v1alpha1.ManifestImage) error {
+	name := strings.TrimSpace(image.Name)
+	if name == "" {
+		return fmt.Errorf("image has empty name")
+	}
+	if name != image.Name || strings.ContainsAny(name, " \t\r\n") {
+		return fmt.Errorf("image %q has invalid name: must not contain whitespace", image.Name)
+	}
+	if strings.HasPrefix(name, "-") || strings.Contains(name, "@") {
+		return fmt.Errorf("image %q has invalid name: must not start with '-' or contain '@'", image.Name)
+	}
+
+	contextPath := strings.TrimSpace(image.Context)
+	if contextPath == "" {
+		return fmt.Errorf("image %q has empty context", name)
+	}
+	if err := validateRelativeRepoPath(fmt.Sprintf("image %q context", name), contextPath, true); err != nil {
+		return err
+	}
+
+	if image.Dockerfile != "" {
+		if err := validateRelativeRepoPath(fmt.Sprintf("image %q dockerfile", name), image.Dockerfile, false); err != nil {
+			return err
+		}
+	}
+
+	if image.Target != "" {
+		if strings.TrimSpace(image.Target) != image.Target || strings.ContainsAny(image.Target, " \t\r\n") || strings.HasPrefix(image.Target, "-") {
+			return fmt.Errorf("image %q has invalid target %q", name, image.Target)
+		}
+	}
+
+	if image.TimeoutSeconds < 0 {
+		return fmt.Errorf("image %q has invalid timeoutSeconds %d: must be >= 0", name, image.TimeoutSeconds)
+	}
+
+	for key := range image.BuildArgs {
+		if !validBuildArgKeyRegex.MatchString(key) {
+			return fmt.Errorf("image %q has invalid buildArg key %q", name, key)
+		}
+	}
+
+	return nil
+}
+
+func validateRelativeRepoPath(subject string, relativePath string, allowDot bool) error {
+	if strings.TrimSpace(relativePath) == "" || strings.ContainsRune(relativePath, 0) {
+		return fmt.Errorf("%s %q must be a non-empty relative path", subject, relativePath)
+	}
+	if strings.HasPrefix(relativePath, "-") {
+		return fmt.Errorf("%s %q must not start with '-'", subject, relativePath)
+	}
+	if strings.HasPrefix(relativePath, "/") || strings.Contains(relativePath, "\\") || filepath.IsAbs(relativePath) {
+		return fmt.Errorf("%s %q must be a relative repository path", subject, relativePath)
+	}
+	for _, segment := range strings.Split(relativePath, "/") {
+		if segment == ".." {
+			return fmt.Errorf("%s %q must not contain '..' path segments", subject, relativePath)
+		}
+	}
+	cleanPath := path.Clean(relativePath)
+	if cleanPath == ".." || strings.HasPrefix(cleanPath, "../") {
+		return fmt.Errorf("%s %q must not contain '..' path segments", subject, relativePath)
+	}
+	if !allowDot && cleanPath == "." {
+		return fmt.Errorf("%s %q must point to a file", subject, relativePath)
+	}
+	return nil
+}
+
+func validateManifestImages(images []v1alpha1.ManifestImage) (map[string]v1alpha1.ManifestImage, error) {
+	declared := make(map[string]v1alpha1.ManifestImage, len(images))
+	for index, image := range images {
+		if err := ValidateManifestImage(image); err != nil {
+			return nil, fmt.Errorf("images[%d]: %w", index, err)
+		}
+		if _, exists := declared[image.Name]; exists {
+			return nil, fmt.Errorf("duplicate image name %q at index %d", image.Name, index)
+		}
+		declared[image.Name] = image
+	}
+	return declared, nil
+}
+
+func validateImageReferences(subject string, imageReferences []string, declared map[string]v1alpha1.ManifestImage) error {
+	for index, imageReference := range imageReferences {
+		if strings.TrimSpace(imageReference) == "" {
+			return fmt.Errorf("%s has empty image reference at index %d", subject, index)
+		}
+		if _, exists := declared[imageReference]; !exists {
+			return fmt.Errorf("%s references undefined image %q", subject, imageReference)
+		}
 	}
 	return nil
 }
