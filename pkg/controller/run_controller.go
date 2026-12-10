@@ -6057,12 +6057,46 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	return finishResult(completedResult)
 }
 
+type sandboxResultFormat int
+
+const (
+	sandboxResultFormatStandard sandboxResultFormat = iota
+	sandboxResultFormatHarborJSON
+	sandboxResultFormatHarborText
+)
+
+type sandboxResultCandidate struct {
+	path   string
+	format sandboxResultFormat
+}
+
+var sandboxResultCandidates = []sandboxResultCandidate{
+	{path: "/out/results.json", format: sandboxResultFormatStandard},
+	{path: "/logs/verifier/reward.json", format: sandboxResultFormatHarborJSON},
+	{path: "/logs/verifier/reward.txt", format: sandboxResultFormatHarborText},
+	{path: "/out/reward.json", format: sandboxResultFormatHarborJSON},
+	{path: "/out/reward.txt", format: sandboxResultFormatHarborText},
+}
+
+func readSandboxEvalResults(ctx context.Context, sbClient sandboxclient.Client) ([]byte, sandboxResultCandidate, error) {
+	for _, candidate := range sandboxResultCandidates {
+		data, err := readFileWithTimeout(ctx, sbClient, candidate.path)
+		if err == nil {
+			return data, candidate, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, sandboxResultCandidate{}, err
+		}
+	}
+	return nil, sandboxResultCandidate{}, fmt.Errorf("results file not found (checked /out/results.json, /logs/verifier/reward.json, /logs/verifier/reward.txt, /out/reward.json, /out/reward.txt): %w", os.ErrNotExist)
+}
+
 func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1alpha1.Run, taskID string, sbClient sandboxclient.Client, effRange *v1alpha1.SampleRange, startTime time.Time, effectiveTimeoutSeconds int, effectiveResources *v1alpha1.EvalResources, agentOutcome agentPhaseOutcome, tokensAndCost *taskTokensAndCost) taskExecutionResult {
 	logger := log.FromContext(ctx).WithValues("task", taskID, "run", run.Name)
 
-	// Step 2: Read /out/results.json via sandboxd ReadFile
+	// Step 2: Read /out/results.json (or Harbor reward fallback) via sandboxd ReadFile
 	readContext, readCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	resultsBytes, readErr := readFileWithTimeout(readContext, sbClient, "/out/results.json")
+	resultsBytes, resultSource, readErr := readSandboxEvalResults(readContext, sbClient)
 	readCancel()
 	if failedResult, failed := r.handleStepReadFailure(ctx, run.Name, "results file", readContext, readErr, taskID, effRange); failed {
 		failedResult.timeoutSeconds = effectiveTimeoutSeconds
@@ -6080,20 +6114,40 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		latency                *artifacts.EvalLatency
 		effectiveTokensAndCost = tokensAndCost
 		parseErr               error
+		artifactKind           artifacts.ArtifactKind
 	)
 
-	artifactKind := artifacts.ClassifyArtifact(resultsBytes)
-	switch artifactKind {
-	case artifacts.ArtifactKindInspectLog:
-		aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
-	case artifacts.ArtifactKindResultsFile:
-		aggregates, sampleSummaries, parseErr = artifacts.ParseSandboxResults(resultsBytes)
-		if parseErr == nil {
-			scorer = defaultSandboxScorer
-			possibleSamples = aggregates.Samples
+	switch resultSource.format {
+	case sandboxResultFormatHarborJSON, sandboxResultFormatHarborText:
+		var reward *artifacts.HarborReward
+		if resultSource.format == sandboxResultFormatHarborJSON {
+			reward, parseErr = artifacts.ParseHarborRewardJSON(resultsBytes)
+		} else {
+			reward, parseErr = artifacts.ParseHarborRewardText(resultsBytes)
+		}
+		if parseErr != nil {
+			parseErr = fmt.Errorf("parse %s: %w", resultSource.path, parseErr)
+		} else {
+			resultsBytes, parseErr = artifacts.HarborRewardToInspectLog(reward, taskID, run.Spec.Model)
+			if parseErr == nil {
+				artifactKind = artifacts.ArtifactKindInspectLog
+				aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
+			}
 		}
 	default:
-		parseErr = fmt.Errorf("unrecognized results format: expected Inspect AI JSON (version > 0) or results schemaVersion 1")
+		artifactKind = artifacts.ClassifyArtifact(resultsBytes)
+		switch artifactKind {
+		case artifacts.ArtifactKindInspectLog:
+			aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
+		case artifacts.ArtifactKindResultsFile:
+			aggregates, sampleSummaries, parseErr = artifacts.ParseSandboxResults(resultsBytes)
+			if parseErr == nil {
+				scorer = defaultSandboxScorer
+				possibleSamples = aggregates.Samples
+			}
+		default:
+			parseErr = fmt.Errorf("unrecognized results format: expected Inspect AI JSON (version > 0) or results schemaVersion 1")
+		}
 	}
 
 	if parseErr != nil {

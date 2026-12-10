@@ -2492,3 +2492,43 @@ func TestBuildWorkloadSandbox_EvalModelEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildWorkloadSandbox_MountsHarborVerifierDirectory(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "harbor-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "abc1234"},
+		},
+	}
+	cfg := EvalSandboxConfig{
+		Namespace:       "eval-runner-sandbox",
+		Image:           "custom-eval:v1",
+		SandboxdImage:   "sandboxd:v1",
+		AuthTokenDigest: "digest-123",
+		SandboxEval:     true,
+	}
+
+	volumeMountsByKind := map[string][]corev1.VolumeMount{
+		"eval":    BuildEvalSandbox(run, "terminal-bench/demo", cfg).Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+		"evalSet": BuildEvalSetSandbox(run, "harbor-suite", "1", cfg).Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+	}
+
+	for name, mounts := range volumeMountsByKind {
+		t.Run(name, func(t *testing.T) {
+			var foundMount *corev1.VolumeMount
+			for i := range mounts {
+				mount := &mounts[i]
+				if mount.MountPath == "/logs/verifier" {
+					foundMount = mount
+					break
+				}
+			}
+			if foundMount == nil {
+				t.Fatalf("expected /logs/verifier volume mount on %s sandbox container", name)
+			}
+			if foundMount.Name != "workspace" || foundMount.SubPath != "logs/verifier" {
+				t.Errorf("volume mount = %+v, want Name=\"workspace\" SubPath=\"logs/verifier\"", *foundMount)
+			}
+		})
+	}
+}

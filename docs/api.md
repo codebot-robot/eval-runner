@@ -342,7 +342,15 @@ done
 
 Evals declaring `resources: [{type: sandbox}]` execute their declared `command` inside their own sandbox container with the evaluated repository checked out at the Run's commit. Whenever `Run.spec.model` is set, the controller injects `EVAL_MODEL=<Run.spec.model>` into eval and warm `evalSet` sandboxes (both container environment and command execution environment across `setupCommand`, eval `command`, and `resetCommand`; prebuild sandboxes omit `EVAL_MODEL` because prebuilds are shared across models for a commit). Sandbox evals run as the user declared by the eval container image (root if the image does not specify a `USER`, matching standard container runtime behavior), without requiring any special user declaration in the manifest. Sandbox pods run under and are admitted by `pod-security.kubernetes.io/enforce: baseline` in the `eval-runner-sandbox` namespace, which serves as the trust boundary today. The command executes with the repository root as its working directory and reports sample outcomes by writing `/out/results.json` (currently public repository URLs are supported for checkout; private repository credentials are not injected). The command execution is bounded by the eval's `timeoutSeconds` (default 2 minutes, maximum 7200 seconds / 2 hours), capped by the Run's `ExecutionDeadline` (the shorter duration wins). Standard step bounds continue to apply to clone, checkout, reading results, and artifact storage. A timed-out eval command fails the eval with the standard step timeout message (`step task command failed: sandbox did not report completion`).
 
-The controller reads `/out/results.json` via sandboxd `ReadFile` and classifies it via `artifacts.ClassifyArtifact`. Two formats are supported; JSON lacking both `version` and `schemaVersion` fails the eval with a parse error.
+The controller reads `/out/results.json` via sandboxd `ReadFile` and classifies it via `artifacts.ClassifyArtifact`. Two formats are supported in `/out/results.json` (Inspect AI JSON `version > 0` and legacy `schemaVersion: 1`); JSON lacking both fails the eval with a parse error.
+
+When `/out/results.json` is absent, the controller also checks Harbor-style verifier reward outputs in precedence order:
+1. `/logs/verifier/reward.json`
+2. `/logs/verifier/reward.txt`
+3. `/out/reward.json`
+4. `/out/reward.txt`
+
+The sandbox container mounts `/logs/verifier` as a `SubPath` of the workspace volume alongside `/out`, so verifiers writing to `/logs/verifier/reward.json` or `/logs/verifier/reward.txt` require no wrapper shim. `reward.txt` must contain a single finite score in `[0, 1]`; `reward.json` must contain either a JSON object mapping metric names to numeric values (preferring `"reward"`, then a single-key object, then `"score"`, then the mean of unit-interval metrics) or a bare JSON number in `[0, 1]`. Harbor verifier outputs are normalized into canonical Inspect AI JSON (`version: 2`) at ingestion time and stored as `results.json` (with agent trajectory enrichment applied when `evals[].agent` is set). Existing `/out/results.json` behavior is unchanged and always takes precedence when present.
 
 #### Preferred Format: Inspect AI JSON (`version: 2`)
 

@@ -55,10 +55,10 @@ const (
 	// sandboxes beyond the first for a taskSet that declares setupCommand.
 	minPendingTasksPerScaleOutSandboxWithSetup = 2
 
-	// clearWorkspaceOutScript removes all contents inside /workspace/out without
-	// unlinking the /workspace/out directory inode itself so the /out SubPath
-	// volume mount stays bound to the same directory.
-	clearWorkspaceOutScript = `mkdir -p /workspace/out && for entry in /workspace/out/* /workspace/out/.[!.]* /workspace/out/..?*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; rm -rf -- "$entry"; done`
+	// clearWorkspaceOutScript removes all contents inside /workspace/out and
+	// /workspace/logs/verifier without unlinking either directory inode itself
+	// so the /out and /logs/verifier SubPath volume mounts stay bound.
+	clearWorkspaceOutScript = `for dir in /workspace/out /workspace/logs/verifier; do mkdir -p "$dir" && for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; rm -rf -- "$entry"; done; done`
 )
 
 type runEvalSetPools struct {

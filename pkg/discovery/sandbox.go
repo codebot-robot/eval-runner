@@ -902,6 +902,11 @@ fi
 										SubPath:   "out",
 									},
 									{
+										Name:      "workspace",
+										MountPath: "/logs/verifier",
+										SubPath:   "logs/verifier",
+									},
+									{
 										Name:      "sandbox-tls",
 										MountPath: "/sandbox-tls",
 										ReadOnly:  true,
