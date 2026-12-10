@@ -2225,20 +2225,29 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 	return errors.Join(deleteErrs...)
 }
 
-// isSandboxTask returns true if the task declares sandbox and optionally gcp-project,
-// gke-cluster, and/or kind-cluster (and no other resource types).
+// isSandboxTask returns true if the task declares sandbox and optionally docker,
+// gcp-project, gke-cluster, and/or kind-cluster (and no other resource types).
 func isSandboxTask(task v1alpha1.ManifestEval) bool {
 	hasSandbox := false
 	for _, resource := range task.Resources {
 		switch resource.Type {
 		case v1alpha1.ResourceTypeSandbox:
 			hasSandbox = true
-		case v1alpha1.ResourceTypeGCPProject, v1alpha1.ResourceTypeGKECluster, v1alpha1.ResourceTypeKindCluster:
+		case v1alpha1.ResourceTypeDocker, v1alpha1.ResourceTypeGCPProject, v1alpha1.ResourceTypeGKECluster, v1alpha1.ResourceTypeKindCluster:
 		default:
 			return false
 		}
 	}
 	return hasSandbox
+}
+
+func evalRequiresDocker(eval v1alpha1.ManifestEval) bool {
+	for _, manifestResource := range eval.Resources {
+		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
+			return true
+		}
+	}
+	return false
 }
 
 func taskRequiresGCPProject(task v1alpha1.ManifestEval) bool {
@@ -3889,17 +3898,19 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 ) *sandboxv1beta1.Sandbox {
 	taskImage := ""
 	sandboxTask := false
+	docker := false
 	kindCluster := false
 	var taskLimits corev1.ResourceList
-	var kindClusterLimits corev1.ResourceList
+	var dockerLimits corev1.ResourceList
 	if manifestTask != nil {
 		taskImage = manifestTask.Image
 		sandboxTask = isSandboxTask(*manifestTask)
 		if sandboxTask {
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)
+			docker = evalRequiresDocker(*manifestTask)
 			kindCluster = taskRequiresKindCluster(*manifestTask)
-			if kindCluster {
-				kindClusterLimits = discovery.KindClusterResourceLimits(*manifestTask)
+			if docker || kindCluster {
+				dockerLimits = discovery.DockerResourceLimits(*manifestTask)
 			}
 		}
 	}
@@ -3925,8 +3936,9 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		CloneRepo:              sandboxTask && run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            sandboxTask,
+		Docker:                 docker,
+		DockerLimits:           dockerLimits,
 		KindCluster:            kindCluster,
-		KindClusterLimits:      kindClusterLimits,
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,

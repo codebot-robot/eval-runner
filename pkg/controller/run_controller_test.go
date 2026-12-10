@@ -3505,7 +3505,7 @@ func TestTaskEligibilityAndFiltering(t *testing.T) {
 			{ID: "task-eligible-2", Spec: "test.py@2"},
 			{ID: "task-with-resources", Spec: "test.py@3", Resources: []v1alpha1.ManifestResource{{Type: "docker"}}},
 			{ID: "task-sandbox", Spec: "test.py@4", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}}},
-			{ID: "task-mixed", Spec: "test.py@5", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}, {Type: "docker"}}},
+			{ID: "task-mixed", Spec: "test.py@5", Image: "sandbox-image:v1", Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}, {Type: "kubernetes-namespace"}}},
 		},
 	}
 
@@ -14207,13 +14207,13 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 				},
 			},
 			{
-				ID:    "task-sandbox-kind-docker",
+				ID:    "task-sandbox-kind-unsupported",
 				Spec:  "eval.py@5",
 				Image: "kube-agents-eval:v1",
 				Resources: []v1alpha1.ManifestResource{
 					{Type: v1alpha1.ResourceTypeSandbox},
 					{Type: v1alpha1.ResourceTypeKindCluster},
-					{Type: "docker"},
+					{Type: "kubernetes-namespace"},
 				},
 			},
 			{
@@ -15816,5 +15816,113 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessValue, hasProcessEnv, testCase.wantValue, testCase.wantSet)
 			}
 		})
+	}
+}
+
+func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
+	manifest := &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:      "compose/default",
+				Spec:    "eval.py@1",
+				Image:   "compose-eval:v1",
+				Command: []string{"./run.sh"},
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
+					{Type: v1alpha1.ResourceTypeDocker},
+				},
+			},
+			{
+				ID:      "compose/custom-limits",
+				Spec:    "eval.py@2",
+				Image:   "compose-eval:v1",
+				Command: []string{"./run.sh"},
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox},
+					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6"), corev1.ResourceMemory: resource.MustParse("12Gi")}},
+				},
+			},
+			{
+				ID:        "compose/docker-only",
+				Spec:      "eval.py@3",
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeDocker}},
+			},
+			{
+				ID:    "compose/invalid-limits",
+				Spec:  "eval.py@4",
+				Image: "compose-eval:v1",
+				Resources: []v1alpha1.ManifestResource{
+					{Type: v1alpha1.ResourceTypeSandbox},
+					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")}},
+				},
+			},
+		},
+	}
+
+	reconciler := &RunReconciler{
+		ServicePortalClient: &fakeServicePortalClient{},
+		Config: ClusterConfig{
+			ServicePortal: ServicePortalOptions{
+				RegistryServicePortalEnabled: true,
+				ServicePortalsNamespace:      "custom-service-portals",
+			},
+		},
+	}
+
+	evals := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
+	if len(evals) != len(manifest.Evals) {
+		t.Fatalf("len(evals) = %d, want %d", len(evals), len(manifest.Evals))
+	}
+	if evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("compose/default phase = %q (%q), want Pending", evals[0].Phase, evals[0].Message)
+	}
+	if evals[1].Phase != v1alpha1.EvalPhasePending {
+		t.Errorf("compose/custom-limits phase = %q (%q), want Pending", evals[1].Phase, evals[1].Message)
+	}
+	if evals[2].Phase != v1alpha1.EvalPhaseFailed || evals[2].Message != "resources not supported yet" {
+		t.Errorf("compose/docker-only = (%q, %q), want (Failed, \"resources not supported yet\")", evals[2].Phase, evals[2].Message)
+	}
+	if evals[3].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(evals[3].Message, "exceeds maximum allowed") {
+		t.Errorf("compose/invalid-limits = (%q, %q), want Failed with exceeds maximum allowed", evals[3].Phase, evals[3].Message)
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-docker", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/compose-bench.git", Commit: "abcdef1"},
+		},
+	}
+
+	customSandbox := reconciler.buildPendingTaskSandbox(
+		run,
+		v1alpha1.EvalStatus{ID: manifest.Evals[1].ID},
+		&manifest.Evals[1],
+		"eval-run-docker-custom",
+		"token-docker",
+	)
+	podSpec := customSandbox.Spec.PodTemplate.Spec
+	if len(podSpec.NodeSelector) != 0 {
+		t.Errorf("docker eval sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+	}
+	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
+		t.Fatalf("expected 2 containers with %q sidecar, got %d", discovery.DockerInDockerContainerName, len(podSpec.Containers))
+	}
+	sidecar := podSpec.Containers[1]
+	if sidecar.Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 || sidecar.Resources.Limits.Memory().Cmp(resource.MustParse("12Gi")) != 0 {
+		t.Errorf("dind limits = %v, want 6 CPU / 12Gi memory", sidecar.Resources.Limits)
+	}
+	envByName := make(map[string]string)
+	for _, envVar := range podSpec.Containers[0].Env {
+		envByName[envVar.Name] = envVar.Value
+	}
+	if envByName["DOCKER_HOST"] != discovery.DockerInDockerHost {
+		t.Errorf("DOCKER_HOST = %q, want %q", envByName["DOCKER_HOST"], discovery.DockerInDockerHost)
+	}
+	wantRegistryHost := registryportal.ServiceHost("example_compose-bench", "custom-service-portals")
+	if envByName[discovery.EvalImageRegistryEnvironmentVariable] != wantRegistryHost {
+		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, envByName[discovery.EvalImageRegistryEnvironmentVariable], wantRegistryHost)
+	}
+	if _, hasKindConfig := envByName["EVAL_KIND_CONFIG"]; hasKindConfig {
+		t.Errorf("docker eval sandbox must not set EVAL_KIND_CONFIG")
 	}
 }

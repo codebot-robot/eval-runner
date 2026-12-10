@@ -5476,3 +5476,91 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestEvalSetPool_DockerResource(t *testing.T) {
+	dockerResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("3"), corev1.ResourceMemory: resource.MustParse("6Gi")}},
+	}
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name:         "compose-suite",
+		Image:        "compose-eval:v1",
+		Resources:    dockerResources,
+		SetupCommand: []string{"./setup.sh"},
+		MaxSandboxes: ptr.To(1),
+	}
+
+	matchingEval := v1alpha1.ManifestEval{
+		ID:        "compose/matching",
+		Image:     "compose-eval:v1",
+		Command:   []string{"./eval.sh"},
+		Resources: dockerResources,
+		EvalSet:   "compose-suite",
+	}
+	if !isEvalEligibleForEvalSetPool(matchingEval, evalSet) {
+		t.Fatalf("expected matching docker eval to be eligible for docker evalSet pool")
+	}
+
+	mismatchedLimitsEval := v1alpha1.ManifestEval{
+		ID:      "compose/bigger-docker",
+		Image:   "compose-eval:v1",
+		Command: []string{"./eval.sh"},
+		Resources: []v1alpha1.ManifestResource{
+			{Type: v1alpha1.ResourceTypeSandbox},
+			{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("6")}},
+		},
+		EvalSet: "compose-suite",
+	}
+	if isEvalEligibleForEvalSetPool(mismatchedLimitsEval, evalSet) {
+		t.Errorf("expected eval with different docker limits to be ineligible for evalSet pool")
+	}
+
+	noDockerEval := v1alpha1.ManifestEval{
+		ID:        "compose/no-docker",
+		Image:     "compose-eval:v1",
+		Command:   []string{"./eval.sh"},
+		Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		EvalSet:   "compose-suite",
+	}
+	if isEvalEligibleForEvalSetPool(noDockerEval, evalSet) {
+		t.Errorf("expected eval without docker resource to be ineligible for docker evalSet pool")
+	}
+
+	manifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{evalSet},
+		Evals:    []v1alpha1.ManifestEval{matchingEval},
+	}
+	run := newPendingTestRun("run-evalset-docker", "eval-runner", "compose/matching")
+	config := DefaultClusterConfig()
+	config.MaxParallelEvals = 2
+	harness := newPooledResourceTestHarness(t, config, manifest, run)
+	runKey := types.NamespacedName{Namespace: run.Namespace, Name: run.Name}
+
+	currentRun := harness.reconcileUntil(t, runKey, 1, func(*v1alpha1.Run) bool { return true })
+	if len(currentRun.Status.EvalSetPools) != 1 || len(currentRun.Status.EvalSetPools[0].Sandboxes) != 1 {
+		t.Fatalf("expected 1 warm sandbox created, got pools=%+v", currentRun.Status.EvalSetPools)
+	}
+	warmStatus := currentRun.Status.EvalSetPools[0].Sandboxes[0]
+	sandbox := harness.createReadyPod(t, warmStatus.SandboxName, "pod-evalset-docker-1", "10.0.0.42")
+
+	podSpec := sandbox.Spec.PodTemplate.Spec
+	if len(podSpec.NodeSelector) != 0 {
+		t.Errorf("docker evalSet warm sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+	}
+	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
+		t.Fatalf("expected dind sidecar on docker evalSet warm sandbox, got %d containers", len(podSpec.Containers))
+	}
+	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("3")) != 0 ||
+		podSpec.Containers[1].Resources.Limits.Memory().Cmp(resource.MustParse("6Gi")) != 0 {
+		t.Errorf("warm sandbox dind limits = %v, want 3 CPU / 6Gi memory", podSpec.Containers[1].Resources.Limits)
+	}
+	var gotDockerHost string
+	for _, envVar := range podSpec.Containers[0].Env {
+		if envVar.Name == "DOCKER_HOST" {
+			gotDockerHost = envVar.Value
+		}
+	}
+	if gotDockerHost != discovery.DockerInDockerHost {
+		t.Errorf("warm sandbox DOCKER_HOST = %q, want %q", gotDockerHost, discovery.DockerInDockerHost)
+	}
+}

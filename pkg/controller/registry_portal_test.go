@@ -234,3 +234,83 @@ func TestPrepareServicePortalBinding_IsolatesRepoRegistries(t *testing.T) {
 		t.Errorf("repo A taskSet policy must not allow repo B registry %s, got %v", repoBHost, rule)
 	}
 }
+
+func TestLazyRepoRegistryProvisioning_DockerEval(t *testing.T) {
+	scheme := setupScheme(t)
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Run{}, &appsv1.Deployment{}).
+		Build()
+
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		SandboxNamespace: "eval-runner-sandbox",
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Config: ClusterConfig{
+			MaxParallelEvals: 2,
+			ServicePortal: ServicePortalOptions{
+				RegistryServicePortalEnabled: true,
+				ServicePortalsNamespace:      "custom-portals",
+			},
+		},
+	}
+
+	dockerRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "docker-run",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{consumer.LabelTargetRepo: "gke-labs_compose-bench"},
+		},
+		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/compose-bench.git", Commit: "3333333"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Evals: []v1alpha1.EvalStatus{{ID: "compose/multi", Phase: v1alpha1.EvalPhasePending}},
+		},
+	}
+	if err := kubeClient.Create(t.Context(), dockerRun); err != nil {
+		t.Fatalf("create dockerRun: %v", err)
+	}
+	reconciler.SetCachedManifest(dockerRun.Namespace, dockerRun.Name, &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:        "compose/multi",
+				Image:     "compose-eval:v1",
+				Command:   []string{"./run.sh"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeDocker}},
+			},
+		},
+	})
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: dockerRun.Namespace, Name: dockerRun.Name}}
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("cold-start dockerRun reconcile: %v", err)
+	}
+	var updatedRun v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get dockerRun: %v", err)
+	}
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected docker eval to wait while registry Deployment is unready, got %s", updatedRun.Status.Evals[0].Phase)
+	}
+
+	registryKey := types.NamespacedName{Namespace: "custom-portals", Name: registryportal.ServiceName("gke-labs_compose-bench")}
+	var deployment appsv1.Deployment
+	if err := kubeClient.Get(t.Context(), registryKey, &deployment); err != nil {
+		t.Fatalf("get registry Deployment: %v", err)
+	}
+	deployment.Status.ReadyReplicas = 1
+	if err := kubeClient.Status().Update(t.Context(), &deployment); err != nil {
+		t.Fatalf("update registry Deployment status: %v", err)
+	}
+
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("ready dockerRun reconcile: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get dockerRun after ready: %v", err)
+	}
+	if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected docker eval Running after registry ready, got %s", updatedRun.Status.Evals[0].Phase)
+	}
+}

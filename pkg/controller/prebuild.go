@@ -149,12 +149,21 @@ func validatePrebuildExecutionSpec(prebuildName string, prebuild v1alpha1.Manife
 	}
 	for _, manifestResource := range prebuild.Resources {
 		switch manifestResource.Type {
-		case v1alpha1.ResourceTypeSandbox, v1alpha1.ResourceTypeKindCluster:
+		case v1alpha1.ResourceTypeSandbox, v1alpha1.ResourceTypeDocker, v1alpha1.ResourceTypeKindCluster:
 		default:
 			return fmt.Errorf("prebuild %q uses unsupported resource type %q", prebuildName, manifestResource.Type)
 		}
 	}
 	return discovery.ValidatePrebuildResources(prebuildName, prebuild)
+}
+
+func prebuildRequiresDocker(prebuild v1alpha1.ManifestPrebuild) bool {
+	for _, manifestResource := range prebuild.Resources {
+		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
+			return true
+		}
+	}
+	return false
 }
 
 func prebuildRequiresKindCluster(prebuild v1alpha1.ManifestPrebuild) bool {
@@ -289,13 +298,13 @@ func (r *RunReconciler) cleanupPrebuildAuthToken(ctx context.Context, runNamespa
 func (r *RunReconciler) resolvePrebuildRegistryAndCache(
 	run *v1alpha1.Run,
 	prebuildName string,
-	requiresKindCluster bool,
+	requiresDockerDaemon bool,
 ) (string, *buildkitcache.Scope) {
 	r.cfgMu.RLock()
 	registryHost := r.Config.ServicePortal.RegistryServicePortalHostForRun(run)
 	r.cfgMu.RUnlock()
 
-	if !requiresKindCluster {
+	if !requiresDockerDaemon {
 		return registryHost, nil
 	}
 	resolved := buildkitcache.ResolveScope(registryHost, run, prebuildName)
@@ -314,10 +323,11 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	registryHost string,
 	buildKitCacheScope *buildkitcache.Scope,
 ) *sandboxv1beta1.Sandbox {
-	var kindClusterLimits corev1.ResourceList
+	var dockerLimits corev1.ResourceList
+	requiresDocker := prebuildRequiresDocker(manifestPrebuild)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
-	if requiresKindCluster {
-		kindClusterLimits = discovery.PrebuildKindClusterResourceLimits(manifestPrebuild)
+	if requiresDocker || requiresKindCluster {
+		dockerLimits = discovery.PrebuildDockerResourceLimits(manifestPrebuild)
 	}
 
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.EvalSandboxConfig{
@@ -331,8 +341,9 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		CloneRepo:              run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
+		Docker:                 requiresDocker,
+		DockerLimits:           dockerLimits,
 		KindCluster:            requiresKindCluster,
-		KindClusterLimits:      kindClusterLimits,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          registryHost,
@@ -643,8 +654,10 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
+	requiresDocker := prebuildRequiresDocker(manifestPrebuild)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
-	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, requiresKindCluster)
+	hasDockerDaemon := requiresDocker || requiresKindCluster
+	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)
 	if registryHost != "" {
 		registryReady, err := r.ensureRepoRegistry(ctx, run)
 		if err != nil {
@@ -684,7 +697,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	if requiresKindCluster && (r.ServicePortalClient != nil || buildKitCacheScope != nil) {
+	if (requiresKindCluster && r.ServicePortalClient != nil) || (hasDockerDaemon && buildKitCacheScope != nil) {
 		if err := r.ensureKindBootstrapConfigMap(ctx); err != nil {
 			logger.Error(err, "Failed to ensure kind bootstrap configmap")
 			r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)

@@ -212,6 +212,11 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 	if manifestTask.Image != taskSet.Image {
 		return false
 	}
+	evalDocker := evalRequiresDocker(manifestTask)
+	evalSetDocker := evalSetRequiresDocker(taskSet)
+	if evalDocker != evalSetDocker {
+		return false
+	}
 	taskKindCluster := taskRequiresKindCluster(manifestTask)
 	taskSetKindCluster := evalSetRequiresKindCluster(taskSet)
 	if taskKindCluster != taskSetKindCluster {
@@ -226,10 +231,19 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestTask), discovery.EvalSetResourceLimits(taskSet)) {
 		return false
 	}
-	if taskKindCluster && !equality.Semantic.DeepEqual(discovery.KindClusterResourceLimits(manifestTask), discovery.EvalSetKindClusterResourceLimits(taskSet)) {
+	if (evalDocker || taskKindCluster) && !equality.Semantic.DeepEqual(discovery.DockerResourceLimits(manifestTask), discovery.EvalSetDockerResourceLimits(taskSet)) {
 		return false
 	}
 	return true
+}
+
+func evalSetRequiresDocker(evalSet v1alpha1.ManifestEvalSet) bool {
+	for _, manifestResource := range evalSet.Resources {
+		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
+			return true
+		}
+	}
+	return false
 }
 
 func evalSetRequiresKindCluster(taskSet v1alpha1.ManifestEvalSet) bool {
@@ -717,10 +731,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	authToken string,
 	gkeCluster *discovery.GKEClusterConfig,
 ) *sandboxv1beta1.Sandbox {
-	var kindClusterLimits corev1.ResourceList
+	var dockerLimits corev1.ResourceList
+	requiresDocker := evalSetRequiresDocker(taskSet)
 	requiresKindCluster := evalSetRequiresKindCluster(taskSet)
-	if requiresKindCluster {
-		kindClusterLimits = discovery.EvalSetKindClusterResourceLimits(taskSet)
+	if requiresDocker || requiresKindCluster {
+		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
 
 	r.cfgMu.RLock()
@@ -743,8 +758,9 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		CloneRepo:              run.Spec.Repo.URL != "",
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
+		Docker:                 requiresDocker,
+		DockerLimits:           dockerLimits,
 		KindCluster:            requiresKindCluster,
-		KindClusterLimits:      kindClusterLimits,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
