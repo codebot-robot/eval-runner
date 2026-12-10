@@ -643,11 +643,29 @@ const (
 
 // ManifestImage describes a container image needed by evals.
 type ManifestImage struct {
-	// Name is the image name / tag.
+	// Name is the image name / tag (e.g. "support-agent-env:v12").
 	Name string `json:"name"`
 
-	// Context is the build context directory path within the repository.
+	// Context is the build context directory path within the repository (e.g. "hack/env" or ".").
 	Context string `json:"context"`
+
+	// Dockerfile is the optional repository-relative path to the Dockerfile.
+	// Defaults to "Dockerfile" inside Context when empty.
+	// +optional
+	Dockerfile string `json:"dockerfile,omitempty"`
+
+	// Target is the optional multi-stage build target passed via --target.
+	// +optional
+	Target string `json:"target,omitempty"`
+
+	// BuildArgs specifies optional key-value build arguments passed via --build-arg.
+	// +optional
+	BuildArgs map[string]string `json:"buildArgs,omitempty"`
+
+	// TimeoutSeconds is the optional maximum duration in seconds the image build may run.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
 }
 
 // ManifestEval describes a single eval discovered from .evals/list.
