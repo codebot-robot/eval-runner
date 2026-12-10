@@ -432,7 +432,6 @@ type EvalSandboxConfig struct {
 	Docker                 bool
 	DockerLimits           corev1.ResourceList
 	KindCluster            bool
-	KindClusterLimits      corev1.ResourceList
 	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
@@ -993,7 +992,7 @@ fi
 	}
 
 	if hasDocker {
-		dindSidecar := buildDockerInDockerSidecarContainer(effectiveDockerSidecarLimits(cfg.DockerLimits, cfg.KindClusterLimits))
+		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
 		var kindBootstrapItems []corev1.KeyToPath
 		if cfg.KindCluster && cfg.ServicePortalIntercept {
 			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
@@ -1064,36 +1063,6 @@ fi
 	}
 
 	return sandbox
-}
-
-func effectiveDockerSidecarLimits(dockerLimits, kindClusterLimits corev1.ResourceList) corev1.ResourceList {
-	if len(dockerLimits) > 0 && len(kindClusterLimits) == 0 {
-		return dockerLimits
-	}
-	if len(kindClusterLimits) > 0 && len(dockerLimits) == 0 {
-		return kindClusterLimits
-	}
-	if len(dockerLimits) == 0 && len(kindClusterLimits) == 0 {
-		return nil
-	}
-	merged := make(corev1.ResourceList, 2)
-	for _, key := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		dockerQuantity, hasDockerQuantity := dockerLimits[key]
-		kindQuantity, hasKindQuantity := kindClusterLimits[key]
-		switch {
-		case hasDockerQuantity && !dockerQuantity.IsZero() && hasKindQuantity && !kindQuantity.IsZero():
-			if dockerQuantity.Cmp(kindQuantity) >= 0 {
-				merged[key] = dockerQuantity.DeepCopy()
-			} else {
-				merged[key] = kindQuantity.DeepCopy()
-			}
-		case hasDockerQuantity && !dockerQuantity.IsZero():
-			merged[key] = dockerQuantity.DeepCopy()
-		case hasKindQuantity && !kindQuantity.IsZero():
-			merged[key] = kindQuantity.DeepCopy()
-		}
-	}
-	return merged
 }
 
 // buildDockerInDockerSidecarContainer returns the privileged Docker-in-Docker sidecar

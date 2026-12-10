@@ -490,27 +490,6 @@ func EvalSetDockerResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.Resour
 	return dockerSidecarResourceLimits(evalSet.Resources)
 }
 
-// KindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for an eval declaring a kind-cluster resource as a corev1.ResourceList.
-// If limits are specified on the kind-cluster resource, those values are used,
-// with the defaults (DefaultDockerInDockerCPULimit / DefaultDockerInDockerMemoryLimit)
-// filled in for keys the manifest omits.
-func KindClusterResourceLimits(eval v1alpha1.ManifestEval) corev1.ResourceList {
-	return dockerSidecarResourceLimits(eval.Resources)
-}
-
-// PrebuildKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for a prebuild declaring a kind-cluster resource as a corev1.ResourceList.
-func PrebuildKindClusterResourceLimits(prebuild v1alpha1.ManifestPrebuild) corev1.ResourceList {
-	return dockerSidecarResourceLimits(prebuild.Resources)
-}
-
-// EvalSetKindClusterResourceLimits returns the effective Docker-in-Docker sidecar limits
-// for an evalSet declaring a kind-cluster resource as a corev1.ResourceList.
-func EvalSetKindClusterResourceLimits(evalSet v1alpha1.ManifestEvalSet) corev1.ResourceList {
-	return dockerSidecarResourceLimits(evalSet.Resources)
-}
-
 func dockerSidecarResourceLimits(resources []v1alpha1.ManifestResource) corev1.ResourceList {
 	limits := corev1.ResourceList{
 		corev1.ResourceCPU:    resource.MustParse(DefaultDockerInDockerCPULimit),
