@@ -995,3 +995,132 @@ func TestServerRepoSuiteDetail_BranchResolutionAndOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestServerRepoSuiteDetail_MultiModelFilterAndNoPooling(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	rateHigh := 0.90
+	rateLow := 0.30
+
+	flashRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-suite-flash",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-3.8-flash",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111aaaa2222bbbb"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/eval-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rateHigh},
+			},
+		},
+	}
+
+	neonRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-suite-neon",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "neon",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111aaaa2222bbbb"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/eval-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 3, SuccessRate: &rateLow},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(flashRun, neonRun).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("UnfilteredShowsPerModelHeadlinesWithoutPooling", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/evals/docs", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "ZgotmplZ") {
+			t.Fatalf("unexpected ZgotmplZ in multi-model suite detail HTML")
+		}
+		// Must NOT pool 0.90 and 0.30 into a pooled 0.60 suite or eval headline score.
+		if strings.Contains(body, `>0.60<`) {
+			t.Errorf("expected multi-model suite detail not to silently pool models into 0.60")
+		}
+		for _, expected := range []string{
+			"All models",
+			"gemini-3.8-flash",
+			"neon",
+			`<span class="headline-score">0.90</span>`,
+			`<span class="headline-score">0.30</span>`,
+			`href="/github.com/gke-labs/eval-runner/evals/docs?model=neon"`,
+			`href="/github.com/gke-labs/eval-runner/evals/docs?model=gemini-3.8-flash"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected multi-model suite detail to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("FilteredByModelScopesScoresAndOverviewLink", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/evals/docs?model=neon", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`href="/github.com/gke-labs/eval-runner?model=neon"`,
+			`model <span class="mono">neon</span>`,
+			`<span class="headline-score">0.30</span>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected model=neon suite detail to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, `<span class="headline-score">0.90</span>`) {
+			t.Errorf("did not expect gemini-3.8-flash headline score when filtered to model=neon")
+		}
+		if strings.Contains(body, `>0.60<`) {
+			t.Errorf("did not expect pooled 0.60 score when filtered to model=neon")
+		}
+	})
+
+	t.Run("UnknownModelRendersEmptyStateWithFilterPills", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/evals/docs?model=unknown-model", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`with model <code class="mono">unknown-model</code>`,
+			"All models",
+			"gemini-3.8-flash",
+			"neon",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected unknown-model suite detail empty state to contain %q", expected)
+			}
+		}
+	})
+}

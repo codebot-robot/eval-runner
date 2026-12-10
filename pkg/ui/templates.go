@@ -233,6 +233,7 @@ a:hover { text-decoration: underline; }
 
 table.ci { width: 100%; border-collapse: collapse; font-size: 15px; }
 table.ci th { text-align: left; color: var(--muted); font-weight: 500; font-size: 13px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.th-sub { display: block; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); margin-top: 2px; }
 table.ci td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.ci tbody tr:hover { background: #FAFBFD; }
 table.ci tbody tr:last-child td { border-bottom: none; }
@@ -762,9 +763,137 @@ const repoOverviewTemplate = `
 .sparkline-svg {
   display: block;
 }
+.model-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.model-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.model-option:hover {
+  border-color: var(--muted);
+  color: var(--ink);
+  text-decoration: none;
+}
+.model-option.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #fff;
+}
+.model-option.active .model-option-score {
+  color: rgba(255, 255, 255, 0.9);
+}
+.model-option-score {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.model-comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin-top: 4px;
+}
+.model-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--canvas);
+  text-decoration: none;
+  color: inherit;
+}
+.model-summary-card:hover {
+  border-color: var(--indigo);
+  text-decoration: none;
+}
+.model-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.model-summary-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  word-break: break-word;
+}
+.model-summary-score-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.model-summary-score {
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.model-summary-meta {
+  font-size: 12px;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.model-col-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.model-col-header:hover {
+  color: var(--indigo);
+  text-decoration: none;
+}
+.model-cell-link {
+  text-decoration: none;
+  color: inherit;
+}
+.model-cell-link:hover .score-value {
+  text-decoration: underline;
+}
 </style>
 </head>
 <body>
+  {{- define "repo_overview_model_bar" }}
+  {{- if .ModelOptions }}
+  <div class="model-bar" aria-label="Model filter">
+    <span class="filter-row-label">Model</span>
+    {{- range .ModelOptions }}
+    <a href="{{ .Link }}" class="model-option {{ if .Active }}active{{ end }}">
+      {{- if and (not .IsCompare) .Color }}<svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill="{{ .Color }}"/></svg>{{- end }}
+      <span class="{{ if not .IsCompare }}mono{{ end }}">{{ .Label }}</span>
+      {{- if .HasScore }}<span class="model-option-score">{{ .ScorePercent }}</span>{{- end }}
+    </a>
+    {{- end }}
+  </div>
+  {{- end }}
+  {{- end }}
   {{ template "repo_header" . }}
 
   <main class="container">
@@ -788,8 +917,13 @@ const repoOverviewTemplate = `
         </div>
       </div>
       <div class="card-body">
+        {{- template "repo_overview_model_bar" . }}
         <div class="empty-state">
+          {{- if .Model }}
+          <p>No observations recorded for model <code class="mono">{{ .Model }}</code> on <code class="mono">{{ .Branch }}</code>.</p>
+          {{- else }}
           <p>No observations recorded on <code class="mono">{{ .Branch }}</code>. Produce an observation by applying a baseline Run: <code class="mono">kubectl apply -f &lt;run.yaml&gt;</code></p>
+          {{- end }}
         </div>
       </div>
     </div>
@@ -798,7 +932,14 @@ const repoOverviewTemplate = `
     <section class="hero-card">
       <div class="hero-meta-row">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          {{- if .IsModelComparison }}
+          <span class="hero-eyebrow">Model Comparison</span>
+          {{- else }}
           <span class="hero-eyebrow">Estimated Overall Score</span>
+          {{- end }}
+          {{- if .Model }}
+          <span class="chip neutral mono" style="font-size:11px">model: {{ .Model }}</span>
+          {{- end }}
           {{- if .Cohort }}
           <span class="chip neutral mono" style="font-size:11px">cohort: {{ .Cohort }}</span>
           {{- end }}
@@ -829,7 +970,54 @@ const repoOverviewTemplate = `
           {{- end }}
         </div>
       </div>
+      {{- template "repo_overview_model_bar" . }}
 
+      {{- if .IsModelComparison }}
+      <div class="model-comparison-grid">
+        {{- range .ModelSummaries }}
+        {{- $cardColor := .Color }}
+        <a href="{{ .FilterLink }}" class="model-summary-card">
+          <div class="model-summary-header">
+            <span class="model-summary-name">
+              <svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="{{ $cardColor }}"/></svg>
+              <span>{{ .Model }}</span>
+            </span>
+            {{- if .Sparkline.HasPoints }}
+            <svg viewBox="{{ .Sparkline.ViewBox }}" width="88" height="22" class="sparkline-svg" aria-label="{{ .Model }} score trend">
+              {{- range .Sparkline.Polygons }}
+              <polygon points="{{ . }}" fill="{{ $cardColor }}" fill-opacity="0.15" stroke="none"/>
+              {{- end }}
+              {{- range .Sparkline.Polylines }}
+              <polyline points="{{ .Points }}" fill="none" stroke="{{ $cardColor }}" stroke-width="1.5"/>
+              {{- end }}
+              {{- range .Sparkline.Circles }}
+              <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ $cardColor }}"/>
+              {{- end }}
+            </svg>
+            {{- end }}
+          </div>
+          <div class="model-summary-score-row">
+            <span class="model-summary-score score-{{ .ScoreClass }}">{{ .ScorePercent }}</span>
+            {{- if .HasScore }}
+            <span class="score-ci">{{ .CIPercent }}</span>
+            {{- end }}
+          </div>
+          <div class="model-summary-meta">
+            <span><strong>{{ .TrackedEvalsCount }}</strong> {{ if eq .TrackedEvalsCount 1 }}eval{{ else }}evals{{ end }}</span>
+            {{- if gt .Samples 0 }}
+            <span>· n={{ .Samples }}</span>
+            {{- end }}
+            {{- if .HasCost }}
+            <span{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>· <span class="mono">{{ .CostStr }}</span></span>
+            {{- end }}
+            {{- if .CommitShort }}
+            <span>· <span class="mono">{{ .CommitShort }}</span>{{- if .TimeStr }} <span title="{{ .TimeUTC }}">{{ .TimeStr }}</span>{{- end }}</span>
+            {{- end }}
+          </div>
+        </a>
+        {{- end }}
+      </div>
+      {{- else }}
       <div class="hero-main">
         <div class="hero-score-block">
           <span class="hero-score score-{{ .OverallScoreClass }}">{{ .OverallScorePercent }}</span>
@@ -888,6 +1076,7 @@ const repoOverviewTemplate = `
         </a>
         {{- end }}
       </div>
+      {{- end }}
     </section>
 
     <!-- 2 & 3. Evals Controls and Table -->
@@ -918,6 +1107,7 @@ const repoOverviewTemplate = `
         {{- end }}
 
         <div class="controls-toolbar">
+          {{- if .StatusFilters }}
           <div class="filter-row" aria-label="Status filters">
             {{- range .StatusFilters }}
             <a href="{{ .Link }}" class="filter-chip {{ if .Active }}active{{ end }}">
@@ -926,15 +1116,19 @@ const repoOverviewTemplate = `
             </a>
             {{- end }}
           </div>
+          {{- else }}
+          <div></div>
+          {{- end }}
 
           <div class="toolbar-right">
             <form method="GET" action="{{ .SearchAction }}" class="search-form">
               {{- if .LinkNamespace }}<input type="hidden" name="namespace" value="{{ .LinkNamespace }}">{{- end }}
               {{- if .ExplicitBranch }}<input type="hidden" name="branch" value="{{ .ExplicitBranch }}">{{- end }}
+              {{- if .ExplicitModel }}<input type="hidden" name="model" value="{{ .ExplicitModel }}">{{- end }}
               {{- if .Cohort }}<input type="hidden" name="cohort" value="{{ .Cohort }}">{{- end }}
               {{- if .ActiveEvalSet }}<input type="hidden" name="evalSet" value="{{ .ActiveEvalSet }}">{{- end }}
               {{- if .ActiveSuite }}<input type="hidden" name="suite" value="{{ .ActiveSuite }}">{{- end }}
-              {{- if ne .ActiveStatus "all" }}<input type="hidden" name="status" value="{{ .ActiveStatus }}">{{- end }}
+              {{- if and (not .IsModelComparison) (ne .ActiveStatus "all") }}<input type="hidden" name="status" value="{{ .ActiveStatus }}">{{- end }}
               {{- if ne .ActiveSort "score_asc" }}<input type="hidden" name="sort" value="{{ .ActiveSort }}">{{- end }}
               <input type="search" name="q" value="{{ .SearchQuery }}" placeholder="Filter evals…" class="search-input" aria-label="Filter evals by ID">
               {{- if .SearchQuery }}
@@ -969,6 +1163,82 @@ const repoOverviewTemplate = `
         <div class="empty-state">
           <p>No evals match the current filters. <a href="{{ .ResetFiltersLink }}">Reset filters</a></p>
         </div>
+      </div>
+      {{- else if .IsModelComparison }}
+      <div style="overflow-x:auto">
+        <table class="ci">
+          <thead>
+            <tr>
+              <th>Eval</th>
+              {{- range .ComparisonModels }}
+              <th>
+                <a href="{{ .FilterLink }}" class="model-col-header mono">
+                  <svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill="{{ .Color }}"/></svg>
+                  <span>{{ .Name }}</span>
+                </a>
+              </th>
+              {{- end }}
+              {{- if .HasModelPairDelta }}
+              <th title="{{ .PairDeltaTooltip }}">Δ (95% CI)<span class="th-sub mono">{{ .PairDeltaLabel }}</span></th>
+              {{- end }}
+            </tr>
+          </thead>
+          <tbody>
+            {{- range .Evals }}
+            <tr class="eval-row">
+              <td>
+                <div class="eval-id-cell">
+                  {{- if .EvalLink }}
+                  <a href="{{ .EvalLink }}" class="mono eval-id-link">{{ .ID }}</a>
+                  {{- else if .SuiteLink }}
+                  <a href="{{ .SuiteLink }}" class="mono eval-id-link">{{ .ID }}</a>
+                  {{- else }}
+                  <span class="mono eval-id-link">{{ .ID }}</span>
+                  {{- end }}
+                  {{- if .EvalSet }}
+                  <a href="{{ .EvalSetFilterLink }}" class="evalset-badge">{{ .EvalSet }}</a>
+                  {{- end }}
+                </div>
+              </td>
+              {{- range .ModelCells }}
+              <td>
+                {{- if .HasScore }}
+                <a href="{{ .EvalLink }}" class="model-cell-link">
+                  <div class="score-cell">
+                    <div class="score-bar-track" aria-hidden="true">
+                      <div class="score-bar-fill score-bar-{{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScoreWidthPercent }}%"></div>
+                    </div>
+                    <span class="score-value score-{{ .ScoreClass }}">{{ .ScorePercent }}</span>
+                    <span class="score-ci">{{ .CIPercent }}</span>
+                    <span class="score-n">n={{ .Samples }}</span>
+                    {{- if .HasCost }}
+                    <span class="score-n"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>· {{ .CostStr }}</span>
+                    {{- end }}
+                  </div>
+                </a>
+                {{- else if .IsErrored }}
+                <span class="chip bad"{{ if .ErrorMessage }} title="{{ .ErrorMessage }}"{{ end }}>Errored</span>
+                {{- if .HasCost }}
+                <span class="score-n" style="margin-left:6px"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ .CostStr }}</span>
+                {{- end }}
+                {{- else }}
+                <span style="color:var(--muted)">—</span>
+                {{- end }}
+              </td>
+              {{- end }}
+              {{- if $.HasModelPairDelta }}
+              <td>
+                {{- if .HasDelta }}
+                <span class="chip {{ .DeltaClass }}">{{ .DeltaStr }}</span>
+                {{- else }}
+                <span style="color:var(--muted)">—</span>
+                {{- end }}
+              </td>
+              {{- end }}
+            </tr>
+            {{- end }}
+          </tbody>
+        </table>
       </div>
       {{- else }}
       <div style="overflow-x:auto">
@@ -1061,7 +1331,11 @@ const repoOverviewTemplate = `
       {{- end }}
 
       <div style="padding:14px 24px;border-top:1px solid var(--line);font-size:12px;color:var(--muted);line-height:1.5">
-        Estimated scores reflect each eval's latest completed baseline observations on <code class="mono">{{ .Branch }}</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.{{- if .HasEvalCost }} Per-eval cost shows the median recorded cost across baseline executions.{{- end }}
+        {{- if .IsModelComparison }}
+        Estimated scores reflect each model's latest completed baseline observations on <code class="mono">{{ .Branch }}</code> without pooling across models, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals.{{- if .HasEvalCost }} Per-eval cost shows the median recorded cost across baseline executions.{{- end }}
+        {{- else }}
+        Estimated scores reflect each eval's latest completed baseline observations{{ if .Model }} for <code class="mono">{{ .Model }}</code>{{ end }} on <code class="mono">{{ .Branch }}</code>, using <code class="mono">MeanScore</code> when recorded and falling back to pass rate (<code class="mono">Successes / Samples</code>), with 95% Wilson confidence intervals. Overall score pools samples across tracked evals.{{- if .HasEvalCost }} Per-eval cost shows the median recorded cost across baseline executions.{{- end }}
+        {{- end }}
       </div>
     </section>
     {{- end }}
@@ -1435,7 +1709,12 @@ const comparisonsListTemplate = `
           <tbody>
             {{- range .Groups }}
             <tr>
-              <td class="cell-top"><a href="{{ .CandidateLink }}" class="mono" style="font-weight:600">{{ .CandidateRun }}</a></td>
+              <td class="cell-top">
+                <a href="{{ .CandidateLink }}" class="mono" style="font-weight:600">{{ .CandidateRun }}</a>
+                {{- if .CandidateModel }}
+                <div class="cmp-meta mono" style="margin-top:2px">{{ .CandidateModel }}</div>
+                {{- end }}
+              </td>
               <td class="cell-top ts">{{ .Created }}</td>
               {{- if $.ShowBaselineColumn }}
               <td class="cmp-cell">{{ template "comparison_cell" .VsBaseline }}</td>
@@ -1475,13 +1754,28 @@ const comparisonsListTemplate = `
           <tbody>
             {{ range .Comparisons }}
             <tr>
-              <td><a href="{{ .Link }}" class="mono" style="font-weight:600">{{ .Name }}</a></td>
+              <td>
+                <a href="{{ .Link }}" class="mono" style="font-weight:600">{{ .Name }}</a>
+                {{- if .ModelsDiffer }}
+                <div class="cmp-meta mono" style="margin-top:2px;color:var(--ink-2)">{{ .BaselineModel }} → {{ .CandidateModel }}</div>
+                {{- end }}
+              </td>
               <td><span class="chip {{ .VerdictChip }}"><span class="dot"></span>{{ .Verdict }}</span>{{ if .Reason }}<div class="reason-line" title="{{ .ReasonFull }}">{{ .Reason }}</div>{{ end }}</td>
               <td class="num">{{ .PImprovement }}</td>
               <td class="delta-cell">{{ template "delta_strip" .Deltas }}</td>
               <td class="num">{{ .Evals }}</td>
-              <td><a href="{{ runLink $.Repo .BaselineRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .BaselineRun }}</a></td>
-              <td><a href="{{ runLink $.Repo .CandidateRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .CandidateRun }}</a></td>
+              <td>
+                <a href="{{ runLink $.Repo .BaselineRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .BaselineRun }}</a>
+                {{- if .BaselineModel }}
+                <div class="cmp-meta mono">{{ .BaselineModel }}</div>
+                {{- end }}
+              </td>
+              <td>
+                <a href="{{ runLink $.Repo .CandidateRun $.LinkNamespace .Namespace }}" class="mono" style="font-size:13px">{{ .CandidateRun }}</a>
+                {{- if .CandidateModel }}
+                <div class="cmp-meta mono">{{ .CandidateModel }}</div>
+                {{- end }}
+              </td>
               <td class="ts">{{ .Completed }}</td>
               <td style="color:var(--muted);font-size:13px">{{ .Age }}</td>
             </tr>
@@ -1540,6 +1834,11 @@ const comparisonCellTemplate = `{{ define "comparison_cell" }}
 {{- if . }}
 <div class="cmp-line"><span class="chip {{ .VerdictChip }}"><span class="dot"></span>{{ .Verdict }}</span> <span class="num cmp-meta">P(imp) {{ .PImprovement }}</span></div>
 <div class="cmp-line"><a href="{{ .Link }}" class="mono" style="font-size:13px">{{ .Name }}</a>{{ if .BaselineRun }} <span class="cmp-meta">against <a href="{{ .BaselineLink }}" class="mono">{{ .BaselineRun }}</a></span>{{ end }}</div>
+{{- if .ModelsDiffer }}
+<div class="cmp-line cmp-meta mono" style="color:var(--ink-2)">{{ .BaselineModel }} → {{ .CandidateModel }}</div>
+{{- else if .BaselineModel }}
+<div class="cmp-line cmp-meta mono">model: {{ .BaselineModel }}</div>
+{{- end }}
 <div class="cmp-line cmp-meta">Completed <span class="ts">{{ .Completed }}</span></div>
 {{ template "delta_strip" .Deltas }}
 {{- if .Reason }}
@@ -1554,6 +1853,8 @@ const comparisonCellTemplate = `{{ define "comparison_cell" }}
 {{ end }}`
 
 const ComparisonTableTemplate = `{{ define "comparison_table" }}
+{{- $baseLabel := .BaselineLabel }}{{ if not $baseLabel }}{{ $baseLabel = "baseline" }}{{ end }}
+{{- $candLabel := .CandidateLabel }}{{ if not $candLabel }}{{ $candLabel = "candidate" }}{{ end }}
 <div style="overflow-x:auto;margin-top:16px">
   <table class="ci">
     <thead>
@@ -1561,8 +1862,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       <tr>
         <th>eval</th>{{ if .HasAffinity }}
         <th>affinity</th>{{ end }}
-        <th>base</th>
-        <th>this PR</th>
+        <th>{{ $baseLabel }}{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .BaselineModel }}</span>{{ end }}</th>
+        <th>{{ $candLabel }}{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .CandidateModel }}</span>{{ end }}</th>
         <th colspan="2">Δ (95% CI)</th>
         <th>label</th>
         <th>samples</th>
@@ -1571,8 +1872,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       <tr>
         <th>eval</th>{{ if .HasAffinity }}
         <th>affinity</th>{{ end }}
-        <th>base latency (p50/p95)</th>
-        <th>latency (p50/p95)</th>
+        <th>{{ $baseLabel }} latency (p50/p95){{ if .ModelsDiffer }}<span class="th-sub mono">{{ .BaselineModel }}</span>{{ end }}</th>
+        <th>{{ $candLabel }} latency (p50/p95){{ if .ModelsDiffer }}<span class="th-sub mono">{{ .CandidateModel }}</span>{{ end }}</th>
         <th>Δ latency (p50)</th>
         <th>label</th>
         <th>samples</th>
@@ -1581,8 +1882,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       <tr>
         <th>eval</th>{{ if .HasAffinity }}
         <th>affinity</th>{{ end }}
-        <th>base tokens</th>
-        <th>tokens</th>
+        <th>{{ $baseLabel }} tokens{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .BaselineModel }}</span>{{ end }}</th>
+        <th>{{ $candLabel }} tokens{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .CandidateModel }}</span>{{ end }}</th>
         <th>Δ tokens</th>
         <th>reasoning (+R)</th>
         <th>samples</th>
@@ -1591,18 +1892,18 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
       <tr>
         <th>eval</th>{{ if .HasAffinity }}
         <th>affinity</th>{{ end }}
-        <th>base cost ($ USD)</th>
-        <th>cost</th>
+        <th>{{ $baseLabel }} cost ($ USD){{ if .ModelsDiffer }}<span class="th-sub mono">{{ .BaselineModel }}</span>{{ end }}</th>
+        <th>{{ $candLabel }} cost{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .CandidateModel }}</span>{{ end }}</th>
         <th>Δ cost ($ USD)</th>
-        <th>this PR tokens</th>
+        <th>{{ $candLabel }} tokens</th>
         <th>samples</th>
       </tr>
       {{ else }}
       <tr>
         <th>eval</th>{{ if .HasAffinity }}
         <th>affinity</th>{{ end }}
-        <th>base</th>
-        <th>this PR</th>
+        <th>{{ $baseLabel }}{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .BaselineModel }}</span>{{ end }}</th>
+        <th>{{ $candLabel }}{{ if .ModelsDiffer }}<span class="th-sub mono">{{ .CandidateModel }}</span>{{ end }}</th>
         <th colspan="2">Δ (95% CI)</th>
         <th>label</th>
         <th>samples</th>
@@ -1728,6 +2029,22 @@ const comparisonDetailTemplate = `
           <span class="verdict-headline">{{ .Headline }}</span>{{ if .HasAffinity }}
           <span class="chip neutral" style="font-size:13px;padding:2px 8px">{{ .AffinityMatched }} matched</span>{{ end }}
         </div>
+        {{- if .ModelsDiffer }}
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--muted)">
+          <span><b style="color:var(--ink)">Baseline model:</b> <code class="mono" style="color:var(--ink)">{{ .BaselineModel }}</code></span>
+          <span>→</span>
+          <span><b style="color:var(--ink)">Candidate model:</b> <code class="mono" style="color:var(--ink)">{{ .CandidateModel }}</code></span>
+        </div>
+        {{- else if or .BaselineModel .CandidateModel }}
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--muted)">
+          {{- if and .BaselineModel (eq .BaselineModel .CandidateModel) }}
+          <span><b style="color:var(--ink)">Model:</b> <code class="mono" style="color:var(--ink)">{{ .CandidateModel }}</code></span>
+          {{- else }}
+          {{- if .BaselineModel }}<span><b style="color:var(--ink)">Baseline model:</b> <code class="mono" style="color:var(--ink)">{{ .BaselineModel }}</code></span>{{- end }}
+          {{- if .CandidateModel }}<span><b style="color:var(--ink)">Candidate model:</b> <code class="mono" style="color:var(--ink)">{{ .CandidateModel }}</code></span>{{- end }}
+          {{- end }}
+        </div>
+        {{- end }}
 
         <div class="delta-strip-detail">{{ template "delta_strip" .Deltas }}</div>
 
@@ -1763,7 +2080,7 @@ const comparisonDetailTemplate = `
             <thead>
               <tr>
                 <th>eval</th>
-                <th>base → candidate</th>
+                <th>{{ if .BaselineLabel }}{{ .BaselineLabel }}{{ else }}baseline{{ end }} → {{ if .CandidateLabel }}{{ .CandidateLabel }}{{ else }}candidate{{ end }}</th>
                 <th>Δ</th>
                 <th>95% CI</th>
               </tr>
@@ -1920,8 +2237,8 @@ const comparisonDetailTemplate = `
       </div>
 
       <div class="card-footer">
-        <span><b>Base:</b> commit <span class="mono">{{ if .BaseCommitShort }}{{ .BaseCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .BaseRun .LinkNamespace .Namespace }}">{{ .BaseRun }}</a>)</span>
-        <span><b>Candidate:</b> commit <span class="mono">{{ if .CandCommitShort }}{{ .CandCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .CandRun .LinkNamespace .Namespace }}">{{ .CandRun }}</a>)</span>
+        <span><b>Baseline:</b> commit <span class="mono">{{ if .BaseCommitShort }}{{ .BaseCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .BaseRun .LinkNamespace .Namespace }}">{{ .BaseRun }}</a>){{ if .BaselineModel }} · model <span class="mono">{{ .BaselineModel }}</span>{{ end }}</span>
+        <span><b>Candidate:</b> commit <span class="mono">{{ if .CandCommitShort }}{{ .CandCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .CandRun .LinkNamespace .Namespace }}">{{ .CandRun }}</a>){{ if .CandidateModel }} · model <span class="mono">{{ .CandidateModel }}</span>{{ end }}</span>
         <span><b>Samples:</b> {{ if .SamplesSummary }}{{ .SamplesSummary }}{{ else }}{{ .TotalSamples }} run · {{ .TotalPairs }} paired{{ if or (gt .TotalDroppedCand 0) (gt .TotalDroppedBase 0) }} · dropped: {{ .TotalDroppedCand }} cand, {{ .TotalDroppedBase }} base{{ end }}{{ end }}</span>
         {{- if .Batches }}
         <span><b>Batches:</b> {{ len .Batches }}</span>
@@ -2585,6 +2902,12 @@ func RenderComparisonTable(w io.Writer, view ComparisonTableView) error {
 	if view.Metric == "" {
 		view.Metric = MetricFilterAll
 	}
+	if view.BaselineLabel == "" {
+		view.BaselineLabel = "baseline"
+	}
+	if view.CandidateLabel == "" {
+		view.CandidateLabel = "candidate"
+	}
 	if !view.HasTokens {
 		for _, t := range view.Evals {
 			if t.Tokens != nil {
@@ -2982,6 +3305,56 @@ const repoSuiteDetailTemplate = `
   display: block;
   max-width: 640px;
 }
+.suite-model-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.suite-model-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.suite-model-filter:hover {
+  border-color: var(--muted);
+  color: var(--ink);
+  text-decoration: none;
+}
+.suite-model-filter.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #fff;
+}
+.suite-model-headlines {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.suite-model-headline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+.suite-model-headline:hover {
+  color: var(--indigo);
+  text-decoration: none;
+}
+.suite-model-headline .headline-score {
+  font-size: 24px;
+}
 </style>
 </head>
 <body>
@@ -2992,8 +3365,44 @@ const repoSuiteDetailTemplate = `
       <a href="{{ .OverviewLink }}">← Back to Overview</a>
     </div>
 
+    {{- if .ModelFilters }}
+    <div class="suite-model-filters" aria-label="Model filter">
+      <span style="font-size:12px;color:var(--muted);font-weight:500">Model:</span>
+      {{- range .ModelFilters }}
+      <a href="{{ .Link }}" class="suite-model-filter {{ if .Active }}active{{ end }}">
+        {{- if and (not .IsAll) .Color }}<svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill="{{ .Color }}"/></svg>{{- end }}
+        <span class="{{ if not .IsAll }}mono{{ end }}">{{ .Label }}</span>
+      </a>
+      {{- end }}
+    </div>
+    {{- end }}
+
+    {{- if .IsFilteredEmpty }}
+    <div class="card">
+      <div class="card-body">
+        <div class="empty-state">
+          <p>No observations recorded for suite <code class="mono">{{ .SuiteName }}</code> with model <code class="mono">{{ .Model }}</code> on <code class="mono">{{ .Branch }}</code>.</p>
+        </div>
+      </div>
+    </div>
+    {{- else }}
     <!-- 1. Headline Header -->
     <div class="overview-headline">
+      {{- if .ModelSummaries }}
+      <div class="suite-model-headlines">
+        {{- range .ModelSummaries }}
+        <a href="{{ .FilterLink }}" class="suite-model-headline">
+          <svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="{{ .Color }}"/></svg>
+          <span class="mono" style="font-size:13px;font-weight:600">{{ .Model }}</span>
+          <span class="headline-score">{{ .ScoreStr }}</span>
+          <span class="headline-ci" style="font-size:13px;margin-left:2px">{{ .CIStr }}</span>
+          {{- if .HasDelta }}
+          <span class="chip {{ .DeltaClass }}" style="font-size:11px">{{ .DeltaStr }}</span>
+          {{- end }}
+        </a>
+        {{- end }}
+      </div>
+      {{- else }}
       <div>
         <span class="headline-score">{{ .SuiteScore }}</span>
         <span class="headline-ci">{{ .SuiteCI }}</span>
@@ -3001,8 +3410,13 @@ const repoSuiteDetailTemplate = `
         <span class="chip {{ .DeltaClass }}" style="margin-left:12px">{{ .DeltaStr }}</span>
         {{- end }}
       </div>
+      {{- end }}
       <div class="headline-meta">
         <span class="mono" style="font-weight:600;font-size:16px;color:var(--ink)">{{ .SuiteName }}</span>
+        {{- if .Model }}
+        <span style="color:var(--muted)">·</span>
+        <span>model <span class="mono">{{ .Model }}</span></span>
+        {{- end }}
         <span style="color:var(--muted)">·</span>
         <span>{{ .EvalsCount }} {{ if eq .EvalsCount 1 }}eval{{ else }}evals{{ end }}</span>
         {{- if and .Branch (ne .Branch "main") }}
@@ -3022,10 +3436,12 @@ const repoSuiteDetailTemplate = `
       <div class="card-header" style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px">
         <div style="display:flex;align-items:baseline;gap:12px;flex-wrap:wrap">
           <h2 class="card-title mono" style="margin:0">{{ .ID }}</h2>
+          {{- if .ScoreStr }}
           <div>
             <span class="mono" style="font-size:16px;font-weight:600">{{ .ScoreStr }}</span>
             <span style="font-size:12px;color:var(--muted);margin-left:4px">{{ .CIStr }}</span>
           </div>
+          {{- end }}
           {{- if .HasDelta }}
           <span class="chip {{ .DeltaClass }}">{{ .DeltaStr }}</span>
           {{- end }}
@@ -3138,9 +3554,10 @@ const repoSuiteDetailTemplate = `
     <!-- 4. Footer Note -->
     <div class="card" style="margin-top:24px">
       <div style="padding:14px 24px;font-size:12px;color:var(--muted);line-height:1.5">
-        Score at main is the pooled Wilson success rate over the newest completed baseline observations at the current commit. An observation is one completed eval result on one Run.
+        Score at {{ if .Branch }}{{ .Branch }}{{ else }}main{{ end }} is the pooled Wilson success rate over the newest completed baseline observations{{ if .Model }} for <code class="mono">{{ .Model }}</code>{{ end }} at the current commit. An observation is one completed eval result on one Run.
       </div>
     </div>
+    {{- end }}
   </main>
 </body>
 </html>
@@ -3182,6 +3599,20 @@ const repoEvalDetailTemplate = `
     .exec-action-link { font-size: 13px; font-weight: 500; color: var(--indigo); white-space: nowrap; }
     .exec-run-link { font-size: 12px; color: var(--muted); white-space: nowrap; }
     .exec-run-link:hover { color: var(--ink); }
+    .eval-model-filters { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+    .eval-model-filter { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 12px; font-weight: 500; text-decoration: none; }
+    .eval-model-filter:hover { border-color: var(--muted); color: var(--ink); text-decoration: none; }
+    .eval-model-filter.active { background: var(--indigo); border-color: var(--indigo); color: #fff; }
+    .eval-model-scores-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .eval-model-score-card { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--canvas); text-decoration: none; color: inherit; }
+    .eval-model-score-card:hover { border-color: var(--indigo); text-decoration: none; }
+    .eval-model-score-name { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--ink); word-break: break-word; }
+    .eval-model-score-num { font-size: 24px; font-weight: 700; line-height: 1.1; }
+    .eval-model-score-num.good { color: var(--good); }
+    .eval-model-score-num.warn { color: var(--warn); }
+    .eval-model-score-num.bad { color: var(--bad); }
+    .eval-model-score-num.neutral { color: var(--muted); }
+    .eval-model-score-meta { font-size: 12px; color: var(--muted); }
   </style>
 </head>
 <body>{{ template "repo_header" . }}
@@ -3202,6 +3633,9 @@ const repoEvalDetailTemplate = `
           <span class="eval-meta-chip"><span class="eval-meta-label">EvalSet</span> <span class="mono">{{ .EvalSet }}</span></span>
           {{- end }}
           <span class="eval-meta-chip"><span class="eval-meta-label">Branch</span> <span class="mono">{{ .Branch }}</span></span>
+          {{- if .Model }}
+          <span class="eval-meta-chip"><span class="eval-meta-label">Model</span> <span class="mono">{{ .Model }}</span></span>
+          {{- end }}
           <span class="eval-meta-chip"><strong>{{ .TotalExecutions }}</strong> {{ if eq .TotalExecutions 1 }}execution{{ else }}executions{{ end }} · <strong>{{ .TotalSamples }}</strong> {{ if eq .TotalSamples 1 }}sample{{ else }}samples{{ end }}</span>
           {{- if .MedianDurationStr }}
           <span class="eval-meta-chip"><span class="eval-meta-label">Median duration</span> <span class="mono">{{ .MedianDurationStr }}</span></span>
@@ -3216,8 +3650,51 @@ const repoEvalDetailTemplate = `
           <span class="eval-meta-chip"><span class="eval-meta-label">Latest commit</span> <a href="{{ .LatestRunLink }}" class="mono">{{ .LatestCommitShort }}</a>{{- if .LatestTimeStr }} · <span class="ts" title="{{ .LatestTimeUTC }}">{{ .LatestTimeStr }}</span>{{- end }}</span>
           {{- end }}
         </div>
+        {{- if .ModelFilters }}
+        <div class="eval-model-filters" aria-label="Model filter">
+          <span class="eval-meta-label" style="font-size:12px">Model:</span>
+          {{- range .ModelFilters }}
+          <a href="{{ .Link }}" class="eval-model-filter {{ if .Active }}active{{ end }}">
+            {{- if and (not .IsAll) .Color }}<svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill="{{ .Color }}"/></svg>{{- end }}
+            <span class="{{ if not .IsAll }}mono{{ end }}">{{ .Label }}</span>
+          </a>
+          {{- end }}
+        </div>
+        {{- end }}
       </div>
       <div class="eval-summary-body">
+        {{- if .IsFilteredEmpty }}
+        <div class="empty-state" style="padding:12px 0">
+          <p>No executions recorded for model <code class="mono">{{ .Model }}</code> on <code class="mono">{{ .Branch }}</code>.</p>
+        </div>
+        {{- else if .ModelScores }}
+        <div class="eval-model-scores-grid">
+          {{- range .ModelScores }}
+          <a href="{{ .FilterLink }}" class="eval-model-score-card">
+            <span class="eval-model-score-name mono">
+              <svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="{{ .Color }}"/></svg>
+              <span>{{ .Model }}</span>
+            </span>
+            <div class="eval-score-row" style="gap:8px">
+              <span class="eval-model-score-num mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
+              {{- if .HasScore }}
+              <span class="eval-score-ci mono" style="font-size:12px">95% CI {{ .CIStr }}</span>
+              {{- else }}
+              <span class="eval-score-ci" style="font-size:12px">No scored samples</span>
+              {{- end }}
+            </div>
+            {{- if .HasScore }}
+            <div class="eval-score-bar-track" style="max-width:none" aria-hidden="true">
+              <div class="eval-score-bar-fill {{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScorePercent }}%"></div>
+            </div>
+            {{- end }}
+            <div class="eval-model-score-meta">
+              {{ .Executions }} {{ if eq .Executions 1 }}execution{{ else }}executions{{ end }}{{- if gt .Samples 0 }} · latest n={{ .Samples }}{{- end }}{{- if .HasCost }} · <span class="mono"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ .MedianCostStr }}</span>{{- end }}{{- if .CommitShort }} · <span class="mono">{{ .CommitShort }}</span>{{- end }}
+            </div>
+          </a>
+          {{- end }}
+        </div>
+        {{- else }}
         <div class="eval-score-row">
           <span class="eval-score-value mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
           {{- if .HasScore }}
@@ -3230,6 +3707,7 @@ const repoEvalDetailTemplate = `
         <div class="eval-score-bar-track" aria-hidden="true">
           <div class="eval-score-bar-fill {{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScorePercent }}%"></div>
         </div>
+        {{- end }}
         {{- end }}
       </div>
     </div>
@@ -3288,11 +3766,12 @@ const repoEvalDetailTemplate = `
     </div>
     {{- end }}
 
+    {{- if not .IsFilteredEmpty }}
     <!-- Recent Executions Table -->
     <div class="card" style="margin-top:20px">
       <div class="card-header">
         <h2 class="card-title">Recent Executions</h2>
-        <span style="font-size:12px;color:var(--muted)">Newest first across baseline Runs on <span class="mono">{{ .Branch }}</span></span>
+        <span style="font-size:12px;color:var(--muted)">Newest first across baseline Runs{{ if .Model }} for <span class="mono">{{ .Model }}</span>{{ end }} on <span class="mono">{{ .Branch }}</span></span>
       </div>
       <div style="overflow-x:auto">
         <table class="ci">
@@ -3356,6 +3835,7 @@ const repoEvalDetailTemplate = `
         </table>
       </div>
     </div>
+    {{- end }}
   </main>
 </body>
 </html>

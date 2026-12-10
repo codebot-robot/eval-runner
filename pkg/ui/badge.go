@@ -331,10 +331,16 @@ func (s *Server) resolveRepoBadgeData(ctx context.Context, r *http.Request, ref 
 
 	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
 	cohortFilter := strings.TrimSpace(r.URL.Query().Get("cohort"))
+	requestedModel := strings.TrimSpace(r.URL.Query().Get("model"))
 
 	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch, cohortFilter)
 	if err != nil {
 		return nil, nil, nil, http.StatusInternalServerError, err
+	}
+	if requestedModel != "" {
+		obs = obs.forModel(requestedModel)
+	} else if len(obs.AvailableModels) > 1 {
+		obs = obs.forModel(obs.AvailableModels[0])
 	}
 
 	if obs.TotalRuns == 0 {

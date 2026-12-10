@@ -2089,3 +2089,222 @@ func TestRepoOverview_CostStatsAndGracefulDegradation(t *testing.T) {
 		}
 	})
 }
+
+func TestRepoOverview_MultiModelCompareAndFilter(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	rate90 := 0.90
+	rate50 := 0.50
+	rate30 := 0.30
+	rate80 := 0.80
+	flashEvalACost := 0.04
+	neonEvalACost := 0.02
+
+	flashRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-flash-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-5 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-3.8-flash",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "aaaa1111bbbb2222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/eval-a", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rate90, CostUSD: &flashEvalACost, CostSource: v1alpha1.CostSourceConfigMap},
+				{ID: "suite/eval-b", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 5, SuccessRate: &rate50},
+				{ID: "suite/only-flash", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 8, SuccessRate: &rate80},
+			},
+		},
+	}
+
+	neonRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "base-neon-1",
+			Namespace:         "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-10 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "neon",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "aaaa1111bbbb2222"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/eval-a", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 3, SuccessRate: &rate30, CostUSD: &neonEvalACost, CostSource: v1alpha1.CostSourceDefault},
+				{ID: "suite/eval-b", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 5, SuccessRate: &rate50},
+				{ID: "suite/errored-on-neon", EvalSet: "core", Phase: v1alpha1.EvalPhaseFailed, Samples: 2, ErrorSamples: 2, ErrorSummary: "quota exceeded"},
+			},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(flashRun, neonRun).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("DefaultCompareViewNeverPoolsAcrossModels", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "ZgotmplZ") {
+			t.Fatalf("unexpected ZgotmplZ in multi-model overview HTML")
+		}
+		// Must NOT pool eval-a (90% and 30%) into a 60.0% score cell (+60.0% appears only as the pairwise delta).
+		if strings.Contains(body, `>60.0%<`) {
+			t.Errorf("expected multi-model overview not to silently pool eval-a across models into 60.0%%")
+		}
+		for _, expected := range []string{
+			"Model Comparison",
+			"Compare models",
+			"gemini-3.8-flash",
+			"neon",
+			"73.3%", // gemini-3.8-flash overall: (9+5+8)/30
+			"40.0%", // neon overall: (3+5)/20
+			"90.0%", // eval-a on flash
+			"30.0%", // eval-a on neon
+			"$0.06", // combined hero spend ($0.04 + $0.015 = $0.055 -> $0.06)
+			"spent (2 runs)",
+			"$0.04", // flash spend & eval-a cost
+			"$0.02", // neon spend & eval-a cost ($0.015 -> $0.02)
+			"gemini-3.8-flash − neon",
+			"Largest gap",
+			"Errored",
+			`href="/github.com/gke-labs/eval-runner?model=gemini-3.8-flash"`,
+			`href="/github.com/gke-labs/eval-runner?model=neon"`,
+			`href="/github.com/gke-labs/eval-runner/eval/suite/eval-a?model=gemini-3.8-flash"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected compare overview to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("SortByLargestGapOrdersBiggestDifferenceFirst", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?sort=delta", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		indexEvalA := strings.Index(body, `>suite/eval-a<`)
+		indexEvalB := strings.Index(body, `>suite/eval-b<`)
+		if indexEvalA < 0 || indexEvalB < 0 || indexEvalA > indexEvalB {
+			t.Errorf("expected suite/eval-a (60pp gap) before suite/eval-b (0pp gap), indices: eval-a=%d eval-b=%d", indexEvalA, indexEvalB)
+		}
+	})
+
+	t.Run("SingleModelFilterScopesScoresAndLinks", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?model=neon", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"Estimated Overall Score",
+			"model: neon",
+			"40.0%",
+			"30.0%",
+			"$0.02",
+			"spent (1 run)",
+			"Cost</th>",
+			"Compare models",
+			`<input type="hidden" name="model" value="neon">`,
+			`href="/github.com/gke-labs/eval-runner/eval/suite/eval-a?model=neon"`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected model=neon overview to contain %q", expected)
+			}
+		}
+		// Should not include flash-only eval or flash's 90.0% score in the eval table.
+		if strings.Contains(body, "suite/only-flash") {
+			t.Errorf("did not expect flash-only eval when filtered to model=neon")
+		}
+	})
+
+	t.Run("UnknownModelFilterShowsEmptyStateWithModelSwitcher", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?model=missing-model", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			`No observations recorded for model <code class="mono">missing-model</code>`,
+			"Compare models",
+			"gemini-3.8-flash",
+			"neon",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected unknown-model empty state to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("ThreeModelsRendersAllColumnsWithoutPairDelta", func(t *testing.T) {
+		rate70 := 0.70
+		thirdRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "base-pro-1",
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Minute)),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-5 * time.Minute).Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Model: "gemini-3.8-pro",
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "aaaa1111bbbb2222"},
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "suite/eval-a", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 7, SuccessRate: &rate70},
+				},
+			},
+		}
+		threeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(flashRun, neonRun, thirdRun).Build()
+		threeServer := NewServer(Config{Client: threeClient, DefaultNamespace: "eval-runner"})
+
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?sort=delta", nil)
+		recorder := httptest.NewRecorder()
+		threeServer.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"gemini-3.8-pro",
+			"gemini-3.8-flash",
+			"neon",
+			"70.0%",
+			"90.0%",
+			"30.0%",
+			`class="sort-option active">Lowest score</a>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected 3-model compare view to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, "Largest gap") {
+			t.Errorf("did not expect pairwise Largest gap sort option when comparing 3 models")
+		}
+	})
+}

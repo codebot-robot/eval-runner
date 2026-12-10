@@ -188,6 +188,65 @@ type RepoOverviewEvalRow struct {
 	HasCost           bool
 	CostStr           string // e.g. "$0.04" or "$0.0042" or "—"
 	CostTooltip       string
+	ModelCells        []RepoOverviewModelCell
+}
+
+// RepoOverviewModelCell holds one model's latest eval result in the side-by-side model comparison table.
+type RepoOverviewModelCell struct {
+	Model             string
+	EvalLink          string
+	HasScore          bool
+	IsErrored         bool
+	ErrorMessage      string
+	Point             float64
+	ScorePercent      string
+	CIPercent         string
+	ScoreClass        string
+	ScoreWidthPercent float64
+	Samples           int
+	HasCost           bool
+	CostStr           string
+	CostTooltip       string
+}
+
+// RepoOverviewModelColumn describes a model score column in the side-by-side model comparison table.
+type RepoOverviewModelColumn struct {
+	Name       string
+	Color      string
+	FilterLink string
+}
+
+// RepoOverviewModelSummary summarizes headline performance for one model in multi-model comparison mode.
+type RepoOverviewModelSummary struct {
+	Model             string
+	Color             string
+	FilterLink        string
+	HasScore          bool
+	ScorePercent      string
+	CIPercent         string
+	ScoreClass        string
+	Samples           int
+	TrackedEvalsCount int
+	CommitShort       string
+	TimeStr           string
+	TimeUTC           string
+	HasCost           bool
+	CostStr           string
+	CostTooltip       string
+	Sparkline         SparklineSVG
+}
+
+// RepoModelOption represents a selectable model filter or side-by-side comparison toggle on the overview.
+type RepoModelOption struct {
+	Name         string
+	Label        string
+	Color        string
+	ScorePercent string
+	ScoreClass   string
+	HasScore     bool
+	Link         string
+	Active       bool
+	IsCompare    bool
 }
 
 // RepoBranchOption represents a selectable branch in the repository overview header.
@@ -199,15 +258,25 @@ type RepoBranchOption struct {
 
 // RepoOverviewView is the view model for the repository overview page (GET /{host}/{owner}/{repo}).
 type RepoOverviewView struct {
-	ActiveTab      NavTab
-	Repo           RepoRef
-	Namespace      string
-	LinkNamespace  string
-	Branch         string
-	ExplicitBranch string
-	Branches       []RepoBranchOption
-	Cohort         string
-	IsEmpty        bool
+	ActiveTab         NavTab
+	Repo              RepoRef
+	Namespace         string
+	LinkNamespace     string
+	Branch            string
+	ExplicitBranch    string
+	Branches          []RepoBranchOption
+	Model             string
+	ExplicitModel     string
+	HasMultipleModels bool
+	IsModelComparison bool
+	ModelOptions      []RepoModelOption
+	ModelSummaries    []RepoOverviewModelSummary
+	ComparisonModels  []RepoOverviewModelColumn
+	HasModelPairDelta bool
+	PairDeltaLabel    string
+	PairDeltaTooltip  string
+	Cohort            string
+	IsEmpty           bool
 
 	// Hero card
 	HasOverallScore      bool
@@ -593,17 +662,20 @@ type RunDetailView struct {
 
 // ComparisonListItem represents a single comparison row in the /comparisons list view.
 type ComparisonListItem struct {
-	Name         string
-	Namespace    string
-	Verdict      v1alpha1.ComparisonVerdict
-	VerdictChip  string
-	PImprovement string
-	Evals        string
-	BaselineRun  string
-	CandidateRun string
-	Completed    string // status.completionTime in UTC, e.g. "2026-10-20 10:35 UTC", or "—"
-	Age          string
-	Link         string
+	Name           string
+	Namespace      string
+	Verdict        v1alpha1.ComparisonVerdict
+	VerdictChip    string
+	PImprovement   string
+	Evals          string
+	BaselineRun    string
+	CandidateRun   string
+	BaselineModel  string
+	CandidateModel string
+	ModelsDiffer   bool
+	Completed      string // status.completionTime in UTC, e.g. "2026-10-20 10:35 UTC", or "—"
+	Age            string
+	Link           string
 
 	// Reason is status.message, or a regression summary derived from status.evals when the
 	// verdict is REGRESSED and the message is empty, truncated for display.
@@ -787,12 +859,17 @@ func FormatCompletionTime(t *metav1.Time) string {
 
 // ComparisonTableView is the view model for rendering the comparison table sub-template.
 type ComparisonTableView struct {
-	Evals       []ComparisonEvalRow
-	HasTokens   bool
-	HasLatency  bool
-	HasCost     bool
-	HasAffinity bool
-	Metric      MetricFilter
+	Evals          []ComparisonEvalRow
+	HasTokens      bool
+	HasLatency     bool
+	HasCost        bool
+	HasAffinity    bool
+	Metric         MetricFilter
+	BaselineLabel  string
+	CandidateLabel string
+	BaselineModel  string
+	CandidateModel string
+	ModelsDiffer   bool
 }
 
 // ComparisonEvalRow represents a single eval row in the PR-comment table.
@@ -1146,7 +1223,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 
 // ComparisonSummaryData holds aggregate summary, headline, and footer data for a Comparison.
 type ComparisonSummaryData struct {
-	Headline         string // e.g. "05ce4d8 vs a81d0c4 · P(improvement) = 0.98" or "cand vs base · P(improvement) = 0.26"
+	Headline         string // e.g. "05ce4d8 vs a81d0c4 · P(improvement) = 0.98" or "neon vs gemini-3.8-flash (a81d0c4) · P(improvement) = 0.98"
 	PImprovement     string // e.g. "0.98" or "—"
 	BaseRun          string // e.g. "docs-eval-base-05ce4d8"
 	BaseCommit       string // full commit SHA or empty
@@ -1154,6 +1231,12 @@ type ComparisonSummaryData struct {
 	CandRun          string // e.g. "docs-eval-cand-05ce4d8"
 	CandCommit       string // full commit SHA or empty
 	CandCommitShort  string // e.g. "05ce4d8" or ""
+	BaselineModel    string
+	CandidateModel   string
+	ModelsDiffer     bool
+	IsPRComparison   bool
+	BaselineLabel    string
+	CandidateLabel   string
 	TotalSamples     int
 	TotalPairs       int
 	TotalDroppedCand int
@@ -1172,6 +1255,33 @@ type ComparisonSummaryData struct {
 	FooterMetricsDelta string // e.g. "cost per sample −61% · p50 latency −38%"
 }
 
+func comparisonRunModels(baseRun, candRun *v1alpha1.Run) (baselineModel, candidateModel string, modelsDiffer bool) {
+	if baseRun != nil {
+		baselineModel = strings.TrimSpace(baseRun.Spec.Model)
+	}
+	if candRun != nil {
+		candidateModel = strings.TrimSpace(candRun.Spec.Model)
+	}
+	modelsDiffer = baselineModel != "" && candidateModel != "" && baselineModel != candidateModel
+	return baselineModel, candidateModel, modelsDiffer
+}
+
+func comparisonColumnLabels(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) (baselineLabel, candidateLabel, baselineModel, candidateModel string, modelsDiffer, isPR bool) {
+	baselineModel, candidateModel, modelsDiffer = comparisonRunModels(baseRun, candRun)
+	if comp != nil && (comp.Spec.PullRequest != nil || strings.TrimSpace(comp.Labels["evalrunner.gke-labs.dev/pr"]) != "") {
+		isPR = true
+	}
+	if !isPR && candRun != nil && strings.TrimSpace(candRun.Labels["evalrunner.gke-labs.dev/pr"]) != "" {
+		isPR = true
+	}
+	baselineLabel = "baseline"
+	candidateLabel = "candidate"
+	if isPR && !modelsDiffer {
+		candidateLabel = "this PR"
+	}
+	return baselineLabel, candidateLabel, baselineModel, candidateModel, modelsDiffer, isPR
+}
+
 // ComparisonSummary computes aggregate headline and footer strings for a Comparison.
 // Optional Run resources (baseRun, candRun) can be passed to provide commit hashes
 // and total sample counts. If omitted or nil, the summary falls back to the Run names
@@ -1179,7 +1289,9 @@ type ComparisonSummaryData struct {
 func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) ComparisonSummaryData {
 	if comp == nil {
 		return ComparisonSummaryData{
-			PImprovement: "—",
+			PImprovement:   "—",
+			BaselineLabel:  "baseline",
+			CandidateLabel: "candidate",
 		}
 	}
 
@@ -1191,6 +1303,8 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 			}
 		}
 	}
+
+	baselineLabel, candidateLabel, baselineModel, candidateModel, modelsDiffer, isPR := comparisonColumnLabels(comp, baseRun, candRun)
 
 	baseCommit := ""
 	candCommit := ""
@@ -1250,7 +1364,16 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	}
 
 	headlineParts := make([]string, 0, 2)
-	if candRef != "" || baseRef != "" {
+	if modelsDiffer {
+		switch {
+		case candCommitShort != "" && candCommitShort == baseCommitShort:
+			headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s (%s)", candidateModel, baselineModel, candCommitShort))
+		case candCommitShort != "" && baseCommitShort != "":
+			headlineParts = append(headlineParts, fmt.Sprintf("%s (%s) vs %s (%s)", candidateModel, candCommitShort, baselineModel, baseCommitShort))
+		default:
+			headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s", candidateModel, baselineModel))
+		}
+	} else if candRef != "" || baseRef != "" {
 		headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s", candRef, baseRef))
 	}
 	if comp.Status.PImprovement != nil {
@@ -1462,6 +1585,12 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		CandRun:            candRunName,
 		CandCommit:         candCommit,
 		CandCommitShort:    candCommitShort,
+		BaselineModel:      baselineModel,
+		CandidateModel:     candidateModel,
+		ModelsDiffer:       modelsDiffer,
+		IsPRComparison:     isPR,
+		BaselineLabel:      baselineLabel,
+		CandidateLabel:     candidateLabel,
 		TotalSamples:       totalSamples,
 		TotalPairs:         totalPairs,
 		TotalDroppedCand:   totalDroppedCand,
@@ -1610,6 +1739,12 @@ type ComparisonDetailView struct {
 	CandRun          string
 	CandCommit       string
 	CandCommitShort  string
+	BaselineModel    string
+	CandidateModel   string
+	ModelsDiffer     bool
+	IsPRComparison   bool
+	BaselineLabel    string
+	CandidateLabel   string
 	TotalSamples     int
 	TotalPairs       int
 	TotalDroppedCand int
@@ -1633,13 +1768,26 @@ type ComparisonDetailView struct {
 
 // TableView converts ComparisonDetailView to a ComparisonTableView for the comparison_table sub-template.
 func (v ComparisonDetailView) TableView() ComparisonTableView {
+	baselineLabel := v.BaselineLabel
+	if baselineLabel == "" {
+		baselineLabel = "baseline"
+	}
+	candidateLabel := v.CandidateLabel
+	if candidateLabel == "" {
+		candidateLabel = "candidate"
+	}
 	return ComparisonTableView{
-		Evals:       v.Evals,
-		HasTokens:   v.HasTokens,
-		HasLatency:  v.HasLatency,
-		HasCost:     v.HasCost,
-		HasAffinity: v.HasAffinity,
-		Metric:      v.Metric,
+		Evals:          v.Evals,
+		HasTokens:      v.HasTokens,
+		HasLatency:     v.HasLatency,
+		HasCost:        v.HasCost,
+		HasAffinity:    v.HasAffinity,
+		Metric:         v.Metric,
+		BaselineLabel:  baselineLabel,
+		CandidateLabel: candidateLabel,
+		BaselineModel:  v.BaselineModel,
+		CandidateModel: v.CandidateModel,
+		ModelsDiffer:   v.ModelsDiffer,
 	}
 }
 
@@ -2563,6 +2711,12 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		CandRun:          summary.CandRun,
 		CandCommit:       summary.CandCommit,
 		CandCommitShort:  summary.CandCommitShort,
+		BaselineModel:    summary.BaselineModel,
+		CandidateModel:   summary.CandidateModel,
+		ModelsDiffer:     summary.ModelsDiffer,
+		IsPRComparison:   summary.IsPRComparison,
+		BaselineLabel:    summary.BaselineLabel,
+		CandidateLabel:   summary.CandidateLabel,
 		TotalSamples:     summary.TotalSamples,
 		TotalPairs:       summary.TotalPairs,
 		TotalDroppedCand: summary.TotalDroppedCand,
@@ -3346,6 +3500,18 @@ type DimensionLine struct {
 	Observations []EvalObservation
 }
 
+// RepoSuiteModelSummary holds one model's latest suite score on a multi-model suite detail page.
+type RepoSuiteModelSummary struct {
+	Model      string
+	Color      string
+	FilterLink string
+	ScoreStr   string
+	CIStr      string
+	HasDelta   bool
+	DeltaStr   string
+	DeltaClass string
+}
+
 // RepoSuiteDetailView is the view model for GET /{host}/{owner}/{repo}/evals/{suite...}.
 type RepoSuiteDetailView struct {
 	ActiveTab          NavTab
@@ -3353,6 +3519,11 @@ type RepoSuiteDetailView struct {
 	Namespace          string
 	LinkNamespace      string
 	Branch             string
+	Model              string
+	HasMultipleModels  bool
+	ModelFilters       []RepoEvalModelFilter
+	ModelSummaries     []RepoSuiteModelSummary
+	IsFilteredEmpty    bool
 	SuiteName          string
 	SuiteScore         string
 	SuiteCI            string
@@ -3428,19 +3599,62 @@ func evalDimensionValue(o EvalObservation, dim TrendDimension) string {
 	return o.Model
 }
 
+var seriesColorPalette = []string{"var(--indigo)", "var(--teal)", "#d97706", "#7c3aed", "#dc2626"}
+
+func normalizeDimensionModelKey(model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return "unknown"
+	}
+	return trimmed
+}
+
+// buildModelColorMap assigns stable palette colors to distinct model names in alphabetical order
+// so swatches on model pills, summary cards, legends, and chart lines always agree.
+func buildModelColorMap(models []string) map[string]string {
+	seen := make(map[string]bool, len(models))
+	keys := make([]string, 0, len(models))
+	for _, model := range models {
+		key := normalizeDimensionModelKey(model)
+		if !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+
+	colorMap := make(map[string]string, len(keys))
+	for i, key := range keys {
+		if len(keys) <= 1 {
+			colorMap[key] = seriesColorPalette[0]
+		} else {
+			colorMap[key] = seriesColorPalette[i%len(seriesColorPalette)]
+		}
+	}
+	return colorMap
+}
+
+func colorForModel(colorMap map[string]string, model string) string {
+	if color, ok := colorMap[normalizeDimensionModelKey(model)]; ok && color != "" {
+		return color
+	}
+	return seriesColorPalette[0]
+}
+
 // LinesPerDimension groups observations by the given dimension.
 // If observations come from more than one distinct dimension value (e.g. spec.model),
 // it returns one line per dimension value with colors assigned from the palette.
 // Otherwise, it returns a single line.
 func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []CommitEntry) []DimensionLine {
-	palette := []string{"var(--indigo)", "var(--teal)", "#d97706", "#7c3aed", "#dc2626"}
+	return LinesPerDimensionWithColors(obs, dim, commits, nil)
+}
 
+// LinesPerDimensionWithColors groups observations by dim and uses colorMap (when provided)
+// so line colors match model swatches even when another model has only errored runs.
+func LinesPerDimensionWithColors(obs []EvalObservation, dim TrendDimension, commits []CommitEntry, colorMap map[string]string) []DimensionLine {
 	valueMap := make(map[string][]EvalObservation)
 	for _, o := range obs {
-		val := evalDimensionValue(o, dim)
-		if val == "" {
-			val = "unknown"
-		}
+		val := normalizeDimensionModelKey(evalDimensionValue(o, dim))
 		valueMap[val] = append(valueMap[val], o)
 	}
 
@@ -3450,13 +3664,21 @@ func LinesPerDimension(obs []EvalObservation, dim TrendDimension, commits []Comm
 	}
 	sort.Strings(keys)
 
+	resolvedColors := colorMap
+	if len(resolvedColors) == 0 {
+		resolvedColors = buildModelColorMap(keys)
+	}
 	isSingle := len(keys) <= 1
 
 	var lines []DimensionLine
-	for idx, key := range keys {
-		color := "var(--indigo)"
-		if !isSingle {
-			color = palette[idx%len(palette)]
+	for i, key := range keys {
+		color := seriesColorPalette[0]
+		if !isSingle || len(colorMap) > 1 {
+			if mapped, ok := resolvedColors[key]; ok && mapped != "" {
+				color = mapped
+			} else {
+				color = seriesColorPalette[i%len(seriesColorPalette)]
+			}
 		}
 		keyObs := valueMap[key]
 

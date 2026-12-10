@@ -819,6 +819,7 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 	params := repoOverviewQueryParams{
 		LinkNamespace:  linkNS,
 		ExplicitBranch: explicitBranch,
+		Model:          strings.TrimSpace(query.Get("model")),
 		Cohort:         cohortFilter,
 		EvalSet:        strings.TrimSpace(query.Get("evalSet")),
 		Suite:          strings.TrimSpace(query.Get("suite")),
@@ -853,10 +854,33 @@ func (s *Server) handleRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 	s.renderRepoEvalSuiteDetail(w, r, ns, ref, suiteParam)
 }
 
+func collectSuiteAvailableModels(obs *RepoObservations, suiteName string) []string {
+	if obs == nil {
+		return nil
+	}
+	evalIDs := obs.Suites[suiteName]
+	present := make(map[string]bool)
+	for _, evalID := range evalIDs {
+		for _, observation := range obs.ByEval[evalID] {
+			if model := strings.TrimSpace(observation.Model); model != "" {
+				present[model] = true
+			}
+		}
+	}
+	var models []string
+	for _, model := range obs.AvailableModels {
+		if present[model] {
+			models = append(models, model)
+		}
+	}
+	return models
+}
+
 func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, suiteName string) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	selectedModel := normalizeOverviewModelParam(r.URL.Query().Get("model"))
 
 	obs, err := s.collectRepoObservations(ctx, ns, ref, requestedBranch)
 	if err != nil {
@@ -873,14 +897,76 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	scores := suiteScores(obs)
-	suiteScore, ok := scores.Suites[suiteName]
-	if !ok || len(suiteScore.Evals) == 0 {
+	if len(obs.Suites[suiteName]) == 0 {
 		httpError(w, http.StatusNotFound, "suite not found", fmt.Sprintf("suite %s has no completed observations in repo %s", suiteName, ref.String()), nil)
 		return
 	}
 
-	chartCommits := obs.Commits
+	includeBranch := requestedBranch != "" || obs.Branch != defaultRepoBranch
+	availableModels := collectSuiteAvailableModels(obs, suiteName)
+	hasMultipleModels := len(availableModels) > 1
+	modelColors := buildModelColorMap(availableModels)
+	modelFilters := buildModelFilterPills(availableModels, modelColors, selectedModel, func(model string) string {
+		return repoSuiteLink(ref, suiteName, obs.Branch, includeBranch, model, linkNS)
+	})
+	overviewLink, _ := buildRepoOverviewLinks(ref, obs.Branch, includeBranch, selectedModel, linkNS)
+
+	targetObs := obs
+	if selectedModel != "" {
+		targetObs = obs.forModel(selectedModel)
+	}
+
+	scores := suiteScores(targetObs)
+	suiteScore, ok := scores.Suites[suiteName]
+	if !ok || len(suiteScore.Evals) == 0 {
+		if selectedModel != "" {
+			view := RepoSuiteDetailView{
+				ActiveTab:         NavTabEvals,
+				Repo:              ref,
+				Namespace:         ns,
+				LinkNamespace:     linkNS,
+				Branch:            obs.Branch,
+				Model:             selectedModel,
+				HasMultipleModels: hasMultipleModels,
+				ModelFilters:      modelFilters,
+				IsFilteredEmpty:   true,
+				SuiteName:         suiteName,
+				OverviewLink:      overviewLink,
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if err := RenderRepoSuiteDetail(w, view); err != nil {
+				httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
+			}
+			return
+		}
+		httpError(w, http.StatusNotFound, "suite not found", fmt.Sprintf("suite %s has no completed observations in repo %s", suiteName, ref.String()), nil)
+		return
+	}
+
+	var modelSummaries []RepoSuiteModelSummary
+	if selectedModel == "" && hasMultipleModels {
+		modelSummaries = make([]RepoSuiteModelSummary, 0, len(availableModels))
+		for _, model := range availableModels {
+			modelObs := obs.forModel(model)
+			modelScores := suiteScores(modelObs)
+			modelSuiteScore, hasSuite := modelScores.Suites[suiteName]
+			if !hasSuite || len(modelSuiteScore.Evals) == 0 {
+				continue
+			}
+			modelSummaries = append(modelSummaries, RepoSuiteModelSummary{
+				Model:      model,
+				Color:      colorForModel(modelColors, model),
+				FilterLink: repoSuiteLink(ref, suiteName, obs.Branch, includeBranch, model, linkNS),
+				ScoreStr:   modelSuiteScore.ScoreStr,
+				CIStr:      modelSuiteScore.CIStr,
+				HasDelta:   modelSuiteScore.HasDelta,
+				DeltaStr:   modelSuiteScore.DeltaStr,
+				DeltaClass: modelSuiteScore.DeltaClass,
+			})
+		}
+	}
+
+	chartCommits := targetObs.Commits
 	if len(chartCommits) > 20 {
 		chartCommits = chartCommits[len(chartCommits)-20:]
 	}
@@ -888,9 +974,9 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 	var evalSections []RepoSuiteEvalSection
 	for _, eScore := range suiteScore.Evals {
 		eID := eScore.ID
-		eObs := obs.ByEval[eID]
+		eObs := targetObs.ByEval[eID]
 
-		lines := LinesPerDimension(eObs, DimensionModel, chartCommits)
+		lines := LinesPerDimensionWithColors(eObs, DimensionModel, chartCommits, modelColors)
 		hasModelBreakdown := len(lines) > 1
 
 		var modelLegend []RepoSuiteModelLegendItem
@@ -914,7 +1000,7 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 			lastCommit = ShortCommit(chartCommits[len(chartCommits)-1].SHA)
 		}
 
-		newestChanged := newestChangedCommit(chartCommits, obs.ByCommit[eID])
+		newestChanged := newestChangedCommit(chartCommits, targetObs.ByCommit[eID])
 
 		var obsRows []RepoSuiteObservationRow
 		for i := len(eObs) - 1; i >= 0; i-- {
@@ -941,13 +1027,27 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 			})
 		}
 
+		evalScoreStr := eScore.ScoreStr
+		evalCIStr := eScore.CIStr
+		evalHasDelta := eScore.HasDelta
+		evalDeltaStr := eScore.DeltaStr
+		evalDeltaClass := eScore.DeltaClass
+		if hasModelBreakdown {
+			// Never display a pooled cross-model headline score alongside per-model lines.
+			evalScoreStr = ""
+			evalCIStr = ""
+			evalHasDelta = false
+			evalDeltaStr = ""
+			evalDeltaClass = ""
+		}
+
 		evalSections = append(evalSections, RepoSuiteEvalSection{
 			ID:                       eID,
-			ScoreStr:                 eScore.ScoreStr,
-			CIStr:                    eScore.CIStr,
-			HasDelta:                 eScore.HasDelta,
-			DeltaStr:                 eScore.DeltaStr,
-			DeltaClass:               eScore.DeltaClass,
+			ScoreStr:                 evalScoreStr,
+			CIStr:                    evalCIStr,
+			HasDelta:                 evalHasDelta,
+			DeltaStr:                 evalDeltaStr,
+			DeltaClass:               evalDeltaClass,
 			HasModelBreakdown:        hasModelBreakdown,
 			ModelLegend:              modelLegend,
 			SVG:                      chartSVG,
@@ -958,9 +1058,17 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 		})
 	}
 
-	overviewSuffix := ""
-	if requestedBranch != "" || obs.Branch != defaultRepoBranch {
-		overviewSuffix = "?branch=" + url.QueryEscape(obs.Branch)
+	suiteScoreStr := suiteScore.ScoreStr
+	suiteCIStr := suiteScore.CIStr
+	suiteHasDelta := suiteScore.HasDelta
+	suiteDeltaStr := suiteScore.DeltaStr
+	suiteDeltaClass := suiteScore.DeltaClass
+	if len(modelSummaries) > 1 {
+		suiteScoreStr = ""
+		suiteCIStr = ""
+		suiteHasDelta = false
+		suiteDeltaStr = ""
+		suiteDeltaClass = ""
 	}
 
 	view := RepoSuiteDetailView{
@@ -969,17 +1077,21 @@ func (s *Server) renderRepoEvalSuiteDetail(w http.ResponseWriter, r *http.Reques
 		Namespace:          ns,
 		LinkNamespace:      linkNS,
 		Branch:             obs.Branch,
+		Model:              selectedModel,
+		HasMultipleModels:  hasMultipleModels,
+		ModelFilters:       modelFilters,
+		ModelSummaries:     modelSummaries,
 		SuiteName:          suiteName,
-		SuiteScore:         suiteScore.ScoreStr,
-		SuiteCI:            suiteScore.CIStr,
+		SuiteScore:         suiteScoreStr,
+		SuiteCI:            suiteCIStr,
 		EvalsCount:         suiteScore.EvalsCount,
-		HasDelta:           suiteScore.HasDelta,
-		DeltaStr:           suiteScore.DeltaStr,
-		DeltaClass:         suiteScore.DeltaClass,
+		HasDelta:           suiteHasDelta,
+		DeltaStr:           suiteDeltaStr,
+		DeltaClass:         suiteDeltaClass,
 		CurrentCommitSHA:   suiteScore.CommitSHA,
 		CurrentCommitShort: suiteScore.CommitShort,
 		Evals:              evalSections,
-		OverviewLink:       repoLink(ref, overviewSuffix, linkNS),
+		OverviewLink:       overviewLink,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -997,11 +997,11 @@ func TestServerComparisonDetail(t *testing.T) {
 		t.Errorf("expected P(improvement) in headline")
 	}
 
-	// Check PR-comment table headers
-	expectedHeaders := []string{"eval", "base", "this PR", "Δ (95% CI)", "label", "samples"}
+	// Check canonical baseline/candidate table headers for non-PR comparison
+	expectedHeaders := []string{"eval", "baseline", "candidate", "Δ (95% CI)", "label", "samples"}
 	for _, h := range expectedHeaders {
 		if !strings.Contains(body, h) {
-			t.Errorf("expected PR-comment header %q in table", h)
+			t.Errorf("expected comparison header %q in table", h)
 		}
 	}
 
@@ -6164,11 +6164,11 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 		if !strings.Contains(body, `href="?metric=latency" class="filter-chip active"`) {
 			t.Errorf("expected active latency filter chip")
 		}
-		if !strings.Contains(body, "<th>base latency (p50/p95)</th>") {
-			t.Errorf("expected base latency header in table")
+		if !strings.Contains(body, "<th>baseline latency (p50/p95)</th>") {
+			t.Errorf("expected baseline latency header in table")
 		}
-		if !strings.Contains(body, "<th>latency (p50/p95)</th>") {
-			t.Errorf("expected latency header in table")
+		if !strings.Contains(body, "<th>candidate latency (p50/p95)</th>") {
+			t.Errorf("expected candidate latency header in table")
 		}
 		if !strings.Contains(body, "<th>Δ latency (p50)</th>") {
 			t.Errorf("expected delta latency header in table")
@@ -6199,11 +6199,11 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 		if !strings.Contains(body, `href="?metric=tokens" class="filter-chip active"`) {
 			t.Errorf("expected active tokens filter chip")
 		}
-		if !strings.Contains(body, "<th>base tokens</th>") {
-			t.Errorf("expected base tokens header in table")
+		if !strings.Contains(body, "<th>baseline tokens</th>") {
+			t.Errorf("expected baseline tokens header in table")
 		}
-		if !strings.Contains(body, "<th>tokens</th>") {
-			t.Errorf("expected tokens header in table")
+		if !strings.Contains(body, "<th>candidate tokens</th>") {
+			t.Errorf("expected candidate tokens header in table")
 		}
 		if !strings.Contains(body, "<th>Δ tokens</th>") {
 			t.Errorf("expected delta tokens header in table")
@@ -6240,14 +6240,17 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 		if !strings.Contains(body, `href="?metric=cost" class="filter-chip active"`) {
 			t.Errorf("expected active cost filter chip")
 		}
-		if !strings.Contains(body, "<th>base cost ($ USD)</th>") {
-			t.Errorf("expected base cost header in table")
+		if !strings.Contains(body, "<th>baseline cost ($ USD)</th>") {
+			t.Errorf("expected baseline cost header in table")
 		}
-		if !strings.Contains(body, "<th>cost</th>") {
-			t.Errorf("expected cost header in table")
+		if !strings.Contains(body, "<th>candidate cost</th>") {
+			t.Errorf("expected candidate cost header in table")
 		}
 		if !strings.Contains(body, "<th>Δ cost ($ USD)</th>") {
 			t.Errorf("expected delta cost header in table")
+		}
+		if !strings.Contains(body, "<th>candidate tokens</th>") {
+			t.Errorf("expected candidate tokens header in cost table")
 		}
 		if !strings.Contains(body, "$0.0015") {
 			t.Errorf("expected base cost $0.0015 in table")
@@ -6275,11 +6278,11 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 		if !strings.Contains(body, `href="?metric=rate" class="filter-chip active"`) {
 			t.Errorf("expected active rate filter chip")
 		}
-		if !strings.Contains(body, "<th>base</th>") {
-			t.Errorf("expected base header in table")
+		if !strings.Contains(body, "<th>baseline</th>") {
+			t.Errorf("expected baseline header in table")
 		}
-		if !strings.Contains(body, "<th>this PR</th>") {
-			t.Errorf("expected this PR header in table")
+		if !strings.Contains(body, "<th>candidate</th>") {
+			t.Errorf("expected candidate header in table")
 		}
 		if !strings.Contains(body, `<th colspan="2">Δ (95% CI)</th>`) {
 			t.Errorf("expected delta CI header in table")
@@ -6307,11 +6310,11 @@ func TestServerComparisonDetail_MetricFilter(t *testing.T) {
 		if !strings.Contains(body, `href="?metric=all" class="filter-chip active"`) {
 			t.Errorf("expected active all metrics filter chip")
 		}
-		if !strings.Contains(body, "<th>base</th>") {
-			t.Errorf("expected base header in all view")
+		if !strings.Contains(body, "<th>baseline</th>") {
+			t.Errorf("expected baseline header in all view")
 		}
-		if !strings.Contains(body, "<th>this PR</th>") {
-			t.Errorf("expected this PR header in all view")
+		if !strings.Contains(body, "<th>candidate</th>") {
+			t.Errorf("expected candidate header in all view")
 		}
 		if !strings.Contains(body, "<th>tokens</th>") {
 			t.Errorf("expected tokens header in all view")

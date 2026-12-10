@@ -32,15 +32,48 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// RepoEvalModelFilter represents a model filter pill on the eval detail page.
+type RepoEvalModelFilter struct {
+	Name   string
+	Label  string
+	Color  string
+	Link   string
+	Active bool
+	IsAll  bool
+}
+
+// RepoEvalModelScore holds one model's latest estimated score for an eval when multiple models exist.
+type RepoEvalModelScore struct {
+	Model         string
+	Color         string
+	FilterLink    string
+	HasScore      bool
+	ScoreStr      string
+	ScorePercent  float64
+	CIStr         string
+	ScoreClass    string
+	Samples       int
+	Executions    int
+	CommitShort   string
+	HasCost       bool
+	MedianCostStr string
+	CostTooltip   string
+}
+
 // RepoEvalDetailView is the view model for GET /{host}/{owner}/{repo}/eval/{evalID...}.
 type RepoEvalDetailView struct {
-	ActiveTab     NavTab
-	Repo          RepoRef
-	Namespace     string
-	LinkNamespace string
-	Branch        string
-	EvalID        string
-	EvalSet       string
+	ActiveTab         NavTab
+	Repo              RepoRef
+	Namespace         string
+	LinkNamespace     string
+	Branch            string
+	Model             string
+	HasMultipleModels bool
+	ModelFilters      []RepoEvalModelFilter
+	ModelScores       []RepoEvalModelScore
+	IsFilteredEmpty   bool
+	EvalID            string
+	EvalSet           string
 
 	OverviewLink string
 	EvalsLink    string
@@ -166,9 +199,20 @@ func escapeEvalPath(evalID string) string {
 }
 
 func evalDetailLink(repo RepoRef, evalID, branch string, includeBranch bool, linkNamespace string) string {
+	return evalDetailLinkForModel(repo, evalID, branch, includeBranch, "", linkNamespace)
+}
+
+func evalDetailLinkForModel(repo RepoRef, evalID, branch string, includeBranch bool, model string, linkNamespace string) string {
 	suffix := "/eval/" + escapeEvalPath(evalID)
+	query := url.Values{}
 	if includeBranch && branch != "" {
-		suffix += "?branch=" + url.QueryEscape(branch)
+		query.Set("branch", branch)
+	}
+	if trimmedModel := strings.TrimSpace(model); trimmedModel != "" {
+		query.Set("model", trimmedModel)
+	}
+	if encoded := query.Encode(); encoded != "" {
+		suffix += "?" + encoded
 	}
 	return repoLink(repo, suffix, linkNamespace)
 }
@@ -513,12 +557,12 @@ func computeEvalSummary(collection evalExecutionCollection) evalSummaryMetrics {
 	return summary
 }
 
-func buildEvalTrendChart(collection evalExecutionCollection) evalTrendChartData {
+func buildEvalTrendChart(collection evalExecutionCollection, modelColors map[string]string) evalTrendChartData {
 	if len(collection.scoredCommits) < 2 {
 		return evalTrendChartData{}
 	}
 
-	lines := LinesPerDimension(collection.scoredObservations, DimensionModel, collection.scoredCommits)
+	lines := LinesPerDimensionWithColors(collection.scoredObservations, DimensionModel, collection.scoredCommits, modelColors)
 	chartSVG := BuildRepoSuiteChartSVG(lines, collection.scoredObservations, collection.scoredCommits)
 	chart := evalTrendChartData{
 		hasTrendChart:    chartSVG.HasPoints,
@@ -628,6 +672,261 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 	return executionRows
 }
 
+func collectEvalAvailableModels(records []evalExecutionRecord) []string {
+	var models []string
+	seen := make(map[string]bool)
+	for _, record := range records {
+		if record.run == nil {
+			continue
+		}
+		model := strings.TrimSpace(record.run.Spec.Model)
+		if model == "" || seen[model] {
+			continue
+		}
+		seen[model] = true
+		models = append(models, model)
+	}
+	return models
+}
+
+func filterSeriesRunsByModel(seriesRuns []seriesRun, model string) []seriesRun {
+	trimmedModel := strings.TrimSpace(model)
+	filtered := make([]seriesRun, 0, len(seriesRuns))
+	for _, entry := range seriesRuns {
+		if entry.run != nil && strings.TrimSpace(entry.run.Spec.Model) == trimmedModel {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+func buildModelFilterPills(
+	availableModels []string,
+	modelColors map[string]string,
+	selectedModel string,
+	linkForModel func(model string) string,
+) []RepoEvalModelFilter {
+	hasMultipleModels := len(availableModels) > 1
+	if !hasMultipleModels && selectedModel == "" {
+		return nil
+	}
+
+	filters := make([]RepoEvalModelFilter, 0, len(availableModels)+2)
+	filters = append(filters, RepoEvalModelFilter{
+		Name:   "",
+		Label:  "All models",
+		Link:   linkForModel(""),
+		Active: selectedModel == "",
+		IsAll:  true,
+	})
+
+	foundSelected := false
+	for _, model := range availableModels {
+		if model == selectedModel {
+			foundSelected = true
+		}
+		filters = append(filters, RepoEvalModelFilter{
+			Name:   model,
+			Label:  model,
+			Color:  colorForModel(modelColors, model),
+			Link:   linkForModel(model),
+			Active: model == selectedModel,
+		})
+	}
+	if selectedModel != "" && !foundSelected {
+		filters = append(filters, RepoEvalModelFilter{
+			Name:   selectedModel,
+			Label:  selectedModel,
+			Link:   linkForModel(selectedModel),
+			Active: true,
+		})
+	}
+	return filters
+}
+
+func buildRepoOverviewLinks(repo RepoRef, branch string, includeBranch bool, selectedModel, linkNamespace string) (overviewLink, evalsLink string) {
+	overviewQuery := url.Values{}
+	if includeBranch && branch != "" {
+		overviewQuery.Set("branch", branch)
+	}
+	if selectedModel != "" {
+		overviewQuery.Set("model", selectedModel)
+	}
+	overviewSuffix := ""
+	evalsSuffix := "#evals"
+	if encoded := overviewQuery.Encode(); encoded != "" {
+		overviewSuffix = "?" + encoded
+		evalsSuffix = "?" + encoded + "#evals"
+	}
+	return repoLink(repo, overviewSuffix, linkNamespace), repoLink(repo, evalsSuffix, linkNamespace)
+}
+
+func buildEvalModelScores(
+	seriesRuns []seriesRun,
+	evalID string,
+	availableModels []string,
+	modelColors map[string]string,
+	repo RepoRef,
+	branch string,
+	includeBranch bool,
+	linkNamespace string,
+) []RepoEvalModelScore {
+	scores := make([]RepoEvalModelScore, 0, len(availableModels))
+	for _, model := range availableModels {
+		modelSeries := filterSeriesRunsByModel(seriesRuns, model)
+		modelCollection := collectEvalExecutions(modelSeries, evalID)
+		modelSummary := computeEvalSummary(modelCollection)
+
+		latestSamples := 0
+		latestCommitShort := ""
+		if len(modelCollection.scoredCommits) > 0 {
+			latestCommit := modelCollection.scoredCommits[len(modelCollection.scoredCommits)-1].SHA
+			latestCommitShort = ShortCommit(latestCommit)
+			for _, observation := range modelCollection.scoredObservationsByCommit[latestCommit] {
+				latestSamples += observation.Samples
+			}
+		} else if len(modelCollection.records) > 0 {
+			latestCommitShort = ShortCommit(modelCollection.records[0].commitSHA)
+		}
+
+		scores = append(scores, RepoEvalModelScore{
+			Model:         model,
+			Color:         colorForModel(modelColors, model),
+			FilterLink:    evalDetailLinkForModel(repo, evalID, branch, includeBranch, model, linkNamespace),
+			HasScore:      modelSummary.hasScore,
+			ScoreStr:      modelSummary.scoreStr,
+			ScorePercent:  modelSummary.scorePercent,
+			CIStr:         modelSummary.ciStr,
+			ScoreClass:    modelSummary.scoreClass,
+			Samples:       latestSamples,
+			Executions:    len(modelCollection.records),
+			CommitShort:   latestCommitShort,
+			HasCost:       modelSummary.hasCost,
+			MedianCostStr: modelSummary.medianCostStr,
+			CostTooltip:   modelSummary.costTooltip,
+		})
+	}
+	return scores
+}
+
+func buildRepoEvalDetailView(
+	repo RepoRef,
+	namespace string,
+	linkNamespace string,
+	branch string,
+	includeBranch bool,
+	selectedModel string,
+	evalID string,
+	seriesRuns []seriesRun,
+	allCollection evalExecutionCollection,
+	hasStorage bool,
+) RepoEvalDetailView {
+	availableModels := collectEvalAvailableModels(allCollection.records)
+	hasMultipleModels := len(availableModels) > 1
+	modelColors := buildModelColorMap(availableModels)
+	modelFilters := buildModelFilterPills(availableModels, modelColors, selectedModel, func(model string) string {
+		return evalDetailLinkForModel(repo, evalID, branch, includeBranch, model, linkNamespace)
+	})
+	overviewLink, evalsLink := buildRepoOverviewLinks(repo, branch, includeBranch, selectedModel, linkNamespace)
+
+	collection := allCollection
+	var modelScores []RepoEvalModelScore
+	if selectedModel != "" {
+		filteredSeriesRuns := filterSeriesRunsByModel(seriesRuns, selectedModel)
+		collection = collectEvalExecutions(filteredSeriesRuns, evalID)
+	} else if hasMultipleModels {
+		modelScores = buildEvalModelScores(seriesRuns, evalID, availableModels, modelColors, repo, branch, includeBranch, linkNamespace)
+	}
+
+	if len(collection.records) == 0 {
+		allSummary := computeEvalSummary(allCollection)
+		return RepoEvalDetailView{
+			ActiveTab:          NavTabEvals,
+			Repo:               repo,
+			Namespace:          namespace,
+			LinkNamespace:      linkNamespace,
+			Branch:             branch,
+			Model:              selectedModel,
+			HasMultipleModels:  hasMultipleModels,
+			ModelFilters:       modelFilters,
+			IsFilteredEmpty:    true,
+			EvalID:             evalID,
+			EvalSet:            allSummary.evalSet,
+			OverviewLink:       overviewLink,
+			EvalsLink:          evalsLink,
+			ScoreStr:           "—",
+			CIStr:              "—",
+			ScoreClass:         "neutral",
+			ArtifactStorageSet: hasStorage,
+		}
+	}
+
+	summary := computeEvalSummary(collection)
+	if selectedModel == "" && hasMultipleModels {
+		// Never pool observations across different models into a single headline score.
+		summary.hasScore = false
+		summary.scoreStr = "—"
+		summary.ciStr = "—"
+		summary.scorePercent = 0
+		summary.scoreClass = "neutral"
+	}
+
+	trendChart := buildEvalTrendChart(collection, modelColors)
+	executionRows := buildEvalExecutionRows(collection.records, repo, branch, includeBranch, linkNamespace, hasStorage)
+
+	latest := collection.records[0]
+	latestTimeStr := "—"
+	latestTimeUTC := ""
+	if !latest.executionTime.IsZero() {
+		latestTimeStr = FormatAge(metav1.NewTime(latest.executionTime))
+		latestTimeUTC = latest.executionTime.UTC().Format(time.RFC3339)
+	}
+
+	return RepoEvalDetailView{
+		ActiveTab:                  NavTabEvals,
+		Repo:                       repo,
+		Namespace:                  namespace,
+		LinkNamespace:              linkNamespace,
+		Branch:                     branch,
+		Model:                      selectedModel,
+		HasMultipleModels:          hasMultipleModels,
+		ModelFilters:               modelFilters,
+		ModelScores:                modelScores,
+		EvalID:                     evalID,
+		EvalSet:                    summary.evalSet,
+		OverviewLink:               overviewLink,
+		EvalsLink:                  evalsLink,
+		HasScore:                   summary.hasScore,
+		ScoreStr:                   summary.scoreStr,
+		ScorePercent:               summary.scorePercent,
+		CIStr:                      summary.ciStr,
+		ScoreClass:                 summary.scoreClass,
+		TotalExecutions:            len(executionRows),
+		TotalSamples:               collection.totalSamples,
+		MedianDurationStr:          summary.medianDurationStr,
+		HasCost:                    summary.hasCost,
+		MedianCostStr:              summary.medianCostStr,
+		TotalCostStr:               summary.totalCostStr,
+		CostExecutionsCount:        summary.costExecutionsCount,
+		CostTooltip:                summary.costTooltip,
+		HasInfrastructureErrorRate: summary.hasInfrastructureErrorRate,
+		InfrastructureErrorRateStr: summary.infrastructureErrorRateStr,
+		LatestCommitSHA:            latest.commitSHA,
+		LatestCommitShort:          ShortCommit(latest.commitSHA),
+		LatestTimeStr:              latestTimeStr,
+		LatestTimeUTC:              latestTimeUTC,
+		LatestRunLink:              runLink(repo, latest.run.Name, linkNamespace, latest.run.Namespace),
+		HasTrendChart:              trendChart.hasTrendChart,
+		HasModelBreakdown:          trendChart.hasModelBreakdown,
+		ModelLegend:                trendChart.modelLegend,
+		SVG:                        trendChart.chartSVG,
+		FirstCommitShort:           trendChart.firstCommitShort,
+		LastCommitShort:            trendChart.lastCommitShort,
+		Executions:                 executionRows,
+		ArtifactStorageSet:         hasStorage,
+	}
+}
+
 func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 	repo, ok := s.parseRouteRepo(r)
 	if !ok {
@@ -663,76 +962,20 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	selectedModel := normalizeOverviewModelParam(r.URL.Query().Get("model"))
 	branch, _ := resolveRepoBranch(runList.Items, repo, requestedBranch)
 	includeBranch := requestedBranch != "" || branch != defaultRepoBranch
 	linkNamespace := s.linkNamespace(namespace)
 	hasStorage := s.hasArtifactStorage()
 
 	seriesRuns := collectSeries(runList.Items, repo, branch, "")
-	collection := collectEvalExecutions(seriesRuns, evalID)
-	if len(collection.records) == 0 {
+	allCollection := collectEvalExecutions(seriesRuns, evalID)
+	if len(allCollection.records) == 0 {
 		httpError(w, http.StatusNotFound, "eval not found", "", nil)
 		return
 	}
 
-	summary := computeEvalSummary(collection)
-	trendChart := buildEvalTrendChart(collection)
-	executionRows := buildEvalExecutionRows(collection.records, repo, branch, includeBranch, linkNamespace, hasStorage)
-
-	latest := collection.records[0]
-	latestTimeStr := "—"
-	latestTimeUTC := ""
-	if !latest.executionTime.IsZero() {
-		latestTimeStr = FormatAge(metav1.NewTime(latest.executionTime))
-		latestTimeUTC = latest.executionTime.UTC().Format(time.RFC3339)
-	}
-
-	overviewSuffix := ""
-	evalsSuffix := "#evals"
-	if includeBranch {
-		overviewSuffix = "?branch=" + url.QueryEscape(branch)
-		evalsSuffix = "?branch=" + url.QueryEscape(branch) + "#evals"
-	}
-
-	view := RepoEvalDetailView{
-		ActiveTab:                  NavTabEvals,
-		Repo:                       repo,
-		Namespace:                  namespace,
-		LinkNamespace:              linkNamespace,
-		Branch:                     branch,
-		EvalID:                     evalID,
-		EvalSet:                    summary.evalSet,
-		OverviewLink:               repoLink(repo, overviewSuffix, linkNamespace),
-		EvalsLink:                  repoLink(repo, evalsSuffix, linkNamespace),
-		HasScore:                   summary.hasScore,
-		ScoreStr:                   summary.scoreStr,
-		ScorePercent:               summary.scorePercent,
-		CIStr:                      summary.ciStr,
-		ScoreClass:                 summary.scoreClass,
-		TotalExecutions:            len(executionRows),
-		TotalSamples:               collection.totalSamples,
-		MedianDurationStr:          summary.medianDurationStr,
-		HasCost:                    summary.hasCost,
-		MedianCostStr:              summary.medianCostStr,
-		TotalCostStr:               summary.totalCostStr,
-		CostExecutionsCount:        summary.costExecutionsCount,
-		CostTooltip:                summary.costTooltip,
-		HasInfrastructureErrorRate: summary.hasInfrastructureErrorRate,
-		InfrastructureErrorRateStr: summary.infrastructureErrorRateStr,
-		LatestCommitSHA:            latest.commitSHA,
-		LatestCommitShort:          ShortCommit(latest.commitSHA),
-		LatestTimeStr:              latestTimeStr,
-		LatestTimeUTC:              latestTimeUTC,
-		LatestRunLink:              runLink(repo, latest.run.Name, linkNamespace, latest.run.Namespace),
-		HasTrendChart:              trendChart.hasTrendChart,
-		HasModelBreakdown:          trendChart.hasModelBreakdown,
-		ModelLegend:                trendChart.modelLegend,
-		SVG:                        trendChart.chartSVG,
-		FirstCommitShort:           trendChart.firstCommitShort,
-		LastCommitShort:            trendChart.lastCommitShort,
-		Executions:                 executionRows,
-		ArtifactStorageSet:         hasStorage,
-	}
+	view := buildRepoEvalDetailView(repo, namespace, linkNamespace, branch, includeBranch, selectedModel, evalID, seriesRuns, allCollection, hasStorage)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplRepoEvalDetail.Execute(w, view); err != nil {

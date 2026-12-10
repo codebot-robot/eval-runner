@@ -15,6 +15,8 @@
 package ui
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func floatPtr(v float64) *float64 { return &v }
@@ -421,4 +424,224 @@ func TestNewComparisonListItem(t *testing.T) {
 	if got := NewComparisonListItem(comp, nil, nil); got.Completed != "—" || got.Deltas.Tokens.Class != deltaClassMissing {
 		t.Errorf("expected em dash completion and missing token delta, got Completed=%q Tokens=%+v", got.Completed, got.Deltas.Tokens)
 	}
+}
+
+func TestComparisonCrossModelAndPRLabels(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := metav1.NewTime(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC))
+	pImprovement := 0.94
+	baseRate := 0.60
+	candidateRate := 0.85
+	delta := 0.25
+	baseCost := 0.012
+	candidateCost := 0.015
+
+	baseFlashRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-flash-a81d0c4",
+			Namespace:         "eval-runner",
+			CreationTimestamp: now,
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-3.8-flash",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "a81d0c4111111111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 12, SuccessRate: &baseRate, CostUSD: &baseCost},
+			},
+		},
+	}
+
+	candidateNeonRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-neon-a81d0c4",
+			Namespace:         "eval-runner",
+			CreationTimestamp: now,
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "neon",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "a81d0c4111111111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 17, SuccessRate: &candidateRate, CostUSD: &candidateCost},
+			},
+		},
+	}
+
+	suiteDelta := 0.12
+	suiteBaseline := 0.72
+	crossModelComparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "flash-vs-neon",
+			Namespace:         "eval-runner",
+			CreationTimestamp: now,
+			Labels: map[string]string{
+				"evalrunner.gke-labs.dev/vs-baseline": "true",
+			},
+		},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:  v1alpha1.ComparisonRunRef{Run: baseFlashRun.Name},
+			Candidate: v1alpha1.ComparisonRunRef{Run: candidateNeonRun.Name},
+		},
+		Status: v1alpha1.ComparisonStatus{
+			Phase:        v1alpha1.ComparisonPhaseCompleted,
+			Verdict:      v1alpha1.ComparisonVerdictImproved,
+			PImprovement: &pImprovement,
+			SuiteEstimate: &v1alpha1.SuiteEstimateStatus{
+				IsSubset:              true,
+				EvaluatedEvals:        20,
+				TotalEvals:            100,
+				HasFullStrataCoverage: true,
+				Score:                 0.84,
+				ScoreCI:               v1alpha1.ConfidenceInterval{Lower: 0.76, Upper: 0.90, Confidence: 0.95, Method: "stratified-wilson"},
+				BaselineScore:         &suiteBaseline,
+				Delta:                 &suiteDelta,
+				DeltaCI:               &v1alpha1.DeltaConfidenceInterval{Lower: 0.04, Upper: 0.20},
+				DeltaMethod:           "stratified-paired",
+			},
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{
+					ID:            "docs/readme",
+					BaseRate:      &baseRate,
+					CandidateRate: &candidateRate,
+					Delta:         &delta,
+					Pairs:         20,
+					Label:         v1alpha1.ComparisonEvalLabelImproved,
+				},
+			},
+		},
+	}
+
+	flatCrossModelComparison := crossModelComparison.DeepCopy()
+	flatCrossModelComparison.Name = "flash-vs-neon-flat"
+	flatCrossModelComparison.Labels = nil
+
+	candidatePRRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run-pr-42",
+			Namespace:         "eval-runner",
+			CreationTimestamp: now,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/pr": "42"},
+		},
+		Spec: v1alpha1.RunSpec{
+			Model: "gemini-3.8-flash",
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "05ce4d8111111111"},
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "docs/readme", Phase: v1alpha1.EvalPhaseCompleted, Samples: 20, Successes: 17, SuccessRate: &candidateRate, CostUSD: &candidateCost},
+			},
+		},
+	}
+
+	prComparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "pr-42-same-model",
+			Namespace:         "eval-runner",
+			CreationTimestamp: now,
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/pr": "42"},
+		},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:  v1alpha1.ComparisonRunRef{Run: baseFlashRun.Name},
+			Candidate: v1alpha1.ComparisonRunRef{Run: candidatePRRun.Name},
+		},
+		Status: crossModelComparison.Status,
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		baseFlashRun, candidateNeonRun, candidatePRRun, crossModelComparison, flatCrossModelComparison, prComparison,
+	).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	t.Run("CrossModelDetailShowsModelNamesAndNonPRHeaders", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/comparisons/flash-vs-neon", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"neon vs gemini-3.8-flash (a81d0c4)",
+			"Baseline model:",
+			"Candidate model:",
+			"gemini-3.8-flash",
+			"neon",
+			"Estimated full-suite score",
+			"20 / 100 evals evaluated",
+			`<th>baseline<span class="th-sub mono">gemini-3.8-flash</span></th>`,
+			`<th>candidate<span class="th-sub mono">neon</span></th>`,
+			`· model <span class="mono">gemini-3.8-flash</span>`,
+			`· model <span class="mono">neon</span>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected cross-model comparison detail to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, "this PR") {
+			t.Errorf("did not expect PR-centric 'this PR' wording on cross-model comparison")
+		}
+		if strings.Contains(body, "a81d0c4 vs a81d0c4") {
+			t.Errorf("expected same-commit cross-model headline not to repeat commit hash 'a81d0c4 vs a81d0c4'")
+		}
+	})
+
+	t.Run("CrossModelCostViewUsesCandidateTokensNotThisPR", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/comparisons/flash-vs-neon?metric=cost", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if !strings.Contains(body, "<th>candidate tokens</th>") {
+			t.Errorf("expected 'candidate tokens' header in cost view")
+		}
+		if strings.Contains(body, "this PR tokens") {
+			t.Errorf("did not expect 'this PR tokens' header on non-PR comparison")
+		}
+	})
+
+	t.Run("SameModelPRComparisonRetainsThisPRLabelAndShowsModel", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/comparisons/pr-42-same-model?metric=cost", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			"<th>baseline cost ($ USD)</th>",
+			"<th>this PR cost</th>",
+			"<th>this PR tokens</th>",
+			"Model:",
+			"gemini-3.8-flash",
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected same-model PR comparison detail to contain %q", expected)
+			}
+		}
+	})
+
+	t.Run("ComparisonsListDisplaysBaselineAndCandidateModels", func(t *testing.T) {
+		request := httptest.NewRequest(http.MethodGet, "/comparisons", nil)
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, request)
+
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", recorder.Code)
+		}
+		body := recorder.Body.String()
+		if count := strings.Count(body, "gemini-3.8-flash → neon"); count < 2 {
+			t.Errorf("expected model diff indicator in both grouped and flat comparison list rows, got count=%d", count)
+		}
+	})
 }

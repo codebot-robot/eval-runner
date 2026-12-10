@@ -320,22 +320,27 @@ func NewComparisonListItem(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 	if comp.Status.Summary != nil && comp.Status.Summary.Evals != "" {
 		evals = comp.Status.Summary.Evals
 	}
+	baselineModel, candidateModel, modelsDiffer := comparisonRunModels(baseRun, candRun)
+
 	reason, reasonFull := ComparisonReason(comp)
 	return ComparisonListItem{
-		Name:         comp.Name,
-		Namespace:    comp.Namespace,
-		Verdict:      comp.Status.Verdict,
-		VerdictChip:  verdictChipClass(comp.Status.Verdict),
-		PImprovement: formatPImprovement(comp.Status.PImprovement),
-		Evals:        evals,
-		BaselineRun:  comp.Spec.Baseline.Run,
-		CandidateRun: comp.Spec.Candidate.Run,
-		Completed:    FormatUTCTimestamp(comp.Status.CompletionTime),
-		Age:          FormatAge(comp.CreationTimestamp),
-		Link:         comparisonLink(comp),
-		Reason:       reason,
-		ReasonFull:   reasonFull,
-		Deltas:       ComputeRunDeltas(comp, baseRun, candRun),
+		Name:           comp.Name,
+		Namespace:      comp.Namespace,
+		Verdict:        comp.Status.Verdict,
+		VerdictChip:    verdictChipClass(comp.Status.Verdict),
+		PImprovement:   formatPImprovement(comp.Status.PImprovement),
+		Evals:          evals,
+		BaselineRun:    comp.Spec.Baseline.Run,
+		CandidateRun:   comp.Spec.Candidate.Run,
+		BaselineModel:  baselineModel,
+		CandidateModel: candidateModel,
+		ModelsDiffer:   modelsDiffer,
+		Completed:      FormatUTCTimestamp(comp.Status.CompletionTime),
+		Age:            FormatAge(comp.CreationTimestamp),
+		Link:           comparisonLink(comp),
+		Reason:         reason,
+		ReasonFull:     reasonFull,
+		Deltas:         ComputeRunDeltas(comp, baseRun, candRun),
 	}
 }
 
@@ -348,17 +353,20 @@ type ComparisonRef struct {
 // ComparisonCell summarizes the newest Comparison of one kind for a candidate Run in the
 // grouped /comparisons view.
 type ComparisonCell struct {
-	Name         string
-	Link         string
-	Verdict      v1alpha1.ComparisonVerdict
-	VerdictChip  string
-	PImprovement string
-	Completed    string // e.g. "2026-10-20 10:35 UTC", or "—"
-	BaselineRun  string
-	BaselineLink string
-	Reason       string
-	ReasonFull   string
-	Deltas       RunDeltas
+	Name           string
+	Link           string
+	Verdict        v1alpha1.ComparisonVerdict
+	VerdictChip    string
+	PImprovement   string
+	Completed      string // e.g. "2026-10-20 10:35 UTC", or "—"
+	BaselineRun    string
+	BaselineLink   string
+	BaselineModel  string
+	CandidateModel string
+	ModelsDiffer   bool
+	Reason         string
+	ReasonFull     string
+	Deltas         RunDeltas
 
 	// Older lists earlier Comparisons of the same kind for the same candidate Run, newest first.
 	Older []ComparisonRef
@@ -366,8 +374,9 @@ type ComparisonCell struct {
 
 // ComparisonGroupRow is one candidate Run in the grouped /comparisons view.
 type ComparisonGroupRow struct {
-	CandidateRun  string
-	CandidateLink string
+	CandidateRun   string
+	CandidateLink  string
+	CandidateModel string
 
 	// Created is the creation time of the candidate Run, or "—" when the Run was not found.
 	Created string
@@ -484,18 +493,22 @@ func newComparisonCell(comps []*v1alpha1.Comparison, runs map[string]*v1alpha1.R
 	}
 	comp := comps[0]
 	baseRun, candRun := runsFor(comp, runs)
+	baselineModel, candidateModel, modelsDiffer := comparisonRunModels(baseRun, candRun)
 	reason, reasonFull := ComparisonReason(comp)
 	cell := &ComparisonCell{
-		Name:         comp.Name,
-		Link:         comparisonLink(comp),
-		Verdict:      comp.Status.Verdict,
-		VerdictChip:  verdictChipClass(comp.Status.Verdict),
-		PImprovement: formatPImprovement(comp.Status.PImprovement),
-		Completed:    FormatUTCTimestamp(comp.Status.CompletionTime),
-		BaselineRun:  comp.Spec.Baseline.Run,
-		Reason:       reason,
-		ReasonFull:   reasonFull,
-		Deltas:       ComputeRunDeltas(comp, baseRun, candRun),
+		Name:           comp.Name,
+		Link:           comparisonLink(comp),
+		Verdict:        comp.Status.Verdict,
+		VerdictChip:    verdictChipClass(comp.Status.Verdict),
+		PImprovement:   formatPImprovement(comp.Status.PImprovement),
+		Completed:      FormatUTCTimestamp(comp.Status.CompletionTime),
+		BaselineRun:    comp.Spec.Baseline.Run,
+		BaselineModel:  baselineModel,
+		CandidateModel: candidateModel,
+		ModelsDiffer:   modelsDiffer,
+		Reason:         reason,
+		ReasonFull:     reasonFull,
+		Deltas:         ComputeRunDeltas(comp, baseRun, candRun),
 	}
 	if comp.Spec.Baseline.Run != "" {
 		cell.BaselineLink = legacyRunLink(comp.Namespace, comp.Spec.Baseline.Run)
@@ -509,15 +522,20 @@ func newComparisonCell(comps []*v1alpha1.Comparison, runs map[string]*v1alpha1.R
 // groupRow builds the grouped view row for a group comparisonListRow.
 func (r comparisonListRow) groupRow(runs map[string]*v1alpha1.Run) ComparisonGroupRow {
 	created := "—"
-	if run, ok := runs[r.candidate]; ok && run != nil && !run.CreationTimestamp.IsZero() {
-		created = FormatUTCTimestamp(&run.CreationTimestamp)
+	candidateModel := ""
+	if run, ok := runs[r.candidate]; ok && run != nil {
+		if !run.CreationTimestamp.IsZero() {
+			created = FormatUTCTimestamp(&run.CreationTimestamp)
+		}
+		candidateModel = strings.TrimSpace(run.Spec.Model)
 	}
 	return ComparisonGroupRow{
-		CandidateRun:  r.candidate,
-		CandidateLink: legacyRunLink(r.namespace, r.candidate),
-		Created:       created,
-		VsBaseline:    newComparisonCell(r.baseline, runs),
-		VsPrevious:    newComparisonCell(r.previous, runs),
+		CandidateRun:   r.candidate,
+		CandidateLink:  legacyRunLink(r.namespace, r.candidate),
+		CandidateModel: candidateModel,
+		Created:        created,
+		VsBaseline:     newComparisonCell(r.baseline, runs),
+		VsPrevious:     newComparisonCell(r.previous, runs),
 	}
 }
 
