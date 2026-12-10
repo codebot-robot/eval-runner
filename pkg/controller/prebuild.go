@@ -157,15 +157,6 @@ func validatePrebuildExecutionSpec(prebuildName string, prebuild v1alpha1.Manife
 	return discovery.ValidatePrebuildResources(prebuildName, prebuild)
 }
 
-func prebuildRequiresDocker(prebuild v1alpha1.ManifestPrebuild) bool {
-	for _, manifestResource := range prebuild.Resources {
-		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
-			return true
-		}
-	}
-	return false
-}
-
 func prebuildRequiresKindCluster(prebuild v1alpha1.ManifestPrebuild) bool {
 	for _, manifestResource := range prebuild.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeKindCluster {
@@ -324,7 +315,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	buildKitCacheScope *buildkitcache.Scope,
 ) *sandboxv1beta1.Sandbox {
 	var dockerLimits corev1.ResourceList
-	requiresDocker := prebuildRequiresDocker(manifestPrebuild)
+	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
 	if requiresDocker || requiresKindCluster {
 		dockerLimits = discovery.PrebuildDockerResourceLimits(manifestPrebuild)
@@ -654,7 +645,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	requiresDocker := prebuildRequiresDocker(manifestPrebuild)
+	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
 	hasDockerDaemon := requiresDocker || requiresKindCluster
 	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)

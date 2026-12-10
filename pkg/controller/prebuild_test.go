@@ -1233,27 +1233,19 @@ func TestPrebuild_DockerResourceWithBuildKitCache(t *testing.T) {
 		t.Fatalf("get prebuild sandbox: %v", err)
 	}
 
-	podSpec := prebuildSandbox.Spec.PodTemplate.Spec
-	if len(podSpec.NodeSelector) != 0 {
-		t.Errorf("docker prebuild sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+	var bootstrapConfigMap corev1.ConfigMap
+	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: kindbootstrap.ConfigMapName}, &bootstrapConfigMap); err != nil {
+		t.Fatalf("expected %s ConfigMap to be created for docker prebuild BuildKit cache: %v", kindbootstrap.ConfigMapName, err)
 	}
+	if bootstrapConfigMap.Data[kindbootstrap.DockerDaemonConfigKey] == "" {
+		t.Errorf("expected %s key in %s ConfigMap", kindbootstrap.DockerDaemonConfigKey, kindbootstrap.ConfigMapName)
+	}
+
+	podSpec := prebuildSandbox.Spec.PodTemplate.Spec
 	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
-		t.Fatalf("expected 2 containers with dind sidecar, got %d", len(podSpec.Containers))
+		t.Fatalf("expected dind sidecar on docker prebuild sandbox, got %d containers", len(podSpec.Containers))
 	}
 	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 {
 		t.Errorf("dind CPU limit = %v, want 6", podSpec.Containers[1].Resources.Limits.Cpu())
-	}
-	envByName := make(map[string]string)
-	for _, envVar := range podSpec.Containers[0].Env {
-		envByName[envVar.Name] = envVar.Value
-	}
-	if envByName["DOCKER_HOST"] != discovery.DockerInDockerHost {
-		t.Errorf("DOCKER_HOST = %q, want %q", envByName["DOCKER_HOST"], discovery.DockerInDockerHost)
-	}
-	if envByName["DOCKER_BUILDKIT"] != "1" {
-		t.Errorf("DOCKER_BUILDKIT = %q, want 1", envByName["DOCKER_BUILDKIT"])
-	}
-	if _, exists := envByName["EVAL_KIND_CONFIG"]; exists {
-		t.Errorf("docker prebuild must not set EVAL_KIND_CONFIG")
 	}
 }

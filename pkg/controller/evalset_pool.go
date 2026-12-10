@@ -212,8 +212,8 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 	if manifestTask.Image != taskSet.Image {
 		return false
 	}
-	evalDocker := evalRequiresDocker(manifestTask)
-	evalSetDocker := evalSetRequiresDocker(taskSet)
+	evalDocker := resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
+	evalSetDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
 	if evalDocker != evalSetDocker {
 		return false
 	}
@@ -235,15 +235,6 @@ func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1
 		return false
 	}
 	return true
-}
-
-func evalSetRequiresDocker(evalSet v1alpha1.ManifestEvalSet) bool {
-	for _, manifestResource := range evalSet.Resources {
-		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
-			return true
-		}
-	}
-	return false
 }
 
 func evalSetRequiresKindCluster(taskSet v1alpha1.ManifestEvalSet) bool {
@@ -732,7 +723,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	gkeCluster *discovery.GKEClusterConfig,
 ) *sandboxv1beta1.Sandbox {
 	var dockerLimits corev1.ResourceList
-	requiresDocker := evalSetRequiresDocker(taskSet)
+	requiresDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := evalSetRequiresKindCluster(taskSet)
 	if requiresDocker || requiresKindCluster {
 		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)

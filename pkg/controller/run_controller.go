@@ -2241,15 +2241,6 @@ func isSandboxTask(task v1alpha1.ManifestEval) bool {
 	return hasSandbox
 }
 
-func evalRequiresDocker(eval v1alpha1.ManifestEval) bool {
-	for _, manifestResource := range eval.Resources {
-		if manifestResource.Type == v1alpha1.ResourceTypeDocker {
-			return true
-		}
-	}
-	return false
-}
-
 func taskRequiresGCPProject(task v1alpha1.ManifestEval) bool {
 	for _, resource := range task.Resources {
 		if resource.Type == v1alpha1.ResourceTypeGCPProject {
@@ -3907,7 +3898,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		sandboxTask = isSandboxTask(*manifestTask)
 		if sandboxTask {
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)
-			docker = evalRequiresDocker(*manifestTask)
+			docker = resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
 			kindCluster = taskRequiresKindCluster(*manifestTask)
 			if docker || kindCluster {
 				dockerLimits = discovery.DockerResourceLimits(*manifestTask)

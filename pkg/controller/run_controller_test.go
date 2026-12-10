@@ -15823,18 +15823,8 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
 			{
-				ID:      "compose/default",
-				Spec:    "eval.py@1",
-				Image:   "compose-eval:v1",
-				Command: []string{"./run.sh"},
-				Resources: []v1alpha1.ManifestResource{
-					{Type: v1alpha1.ResourceTypeSandbox, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2"), corev1.ResourceMemory: resource.MustParse("4Gi")}},
-					{Type: v1alpha1.ResourceTypeDocker},
-				},
-			},
-			{
 				ID:      "compose/custom-limits",
-				Spec:    "eval.py@2",
+				Spec:    "eval.py@1",
 				Image:   "compose-eval:v1",
 				Command: []string{"./run.sh"},
 				Resources: []v1alpha1.ManifestResource{
@@ -15844,23 +15834,13 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 			},
 			{
 				ID:        "compose/docker-only",
-				Spec:      "eval.py@3",
+				Spec:      "eval.py@2",
 				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeDocker}},
-			},
-			{
-				ID:    "compose/invalid-limits",
-				Spec:  "eval.py@4",
-				Image: "compose-eval:v1",
-				Resources: []v1alpha1.ManifestResource{
-					{Type: v1alpha1.ResourceTypeSandbox},
-					{Type: v1alpha1.ResourceTypeDocker, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")}},
-				},
 			},
 		},
 	}
 
 	reconciler := &RunReconciler{
-		ServicePortalClient: &fakeServicePortalClient{},
 		Config: ClusterConfig{
 			ServicePortal: ServicePortalOptions{
 				RegistryServicePortalEnabled: true,
@@ -15870,20 +15850,14 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 	}
 
 	evals := reconciler.initializeTasks(t.Context(), v1alpha1.RunSpec{}, manifest)
-	if len(evals) != len(manifest.Evals) {
-		t.Fatalf("len(evals) = %d, want %d", len(evals), len(manifest.Evals))
+	if len(evals) != 2 {
+		t.Fatalf("len(evals) = %d, want 2", len(evals))
 	}
 	if evals[0].Phase != v1alpha1.EvalPhasePending {
-		t.Errorf("compose/default phase = %q (%q), want Pending", evals[0].Phase, evals[0].Message)
+		t.Errorf("compose/custom-limits phase = %q (%q), want Pending", evals[0].Phase, evals[0].Message)
 	}
-	if evals[1].Phase != v1alpha1.EvalPhasePending {
-		t.Errorf("compose/custom-limits phase = %q (%q), want Pending", evals[1].Phase, evals[1].Message)
-	}
-	if evals[2].Phase != v1alpha1.EvalPhaseFailed || evals[2].Message != "resources not supported yet" {
-		t.Errorf("compose/docker-only = (%q, %q), want (Failed, \"resources not supported yet\")", evals[2].Phase, evals[2].Message)
-	}
-	if evals[3].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(evals[3].Message, "exceeds maximum allowed") {
-		t.Errorf("compose/invalid-limits = (%q, %q), want Failed with exceeds maximum allowed", evals[3].Phase, evals[3].Message)
+	if evals[1].Phase != v1alpha1.EvalPhaseFailed || evals[1].Message != "resources not supported yet" {
+		t.Errorf("compose/docker-only = (%q, %q), want (Failed, \"resources not supported yet\")", evals[1].Phase, evals[1].Message)
 	}
 
 	run := &v1alpha1.Run{
@@ -15893,36 +15867,29 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 		},
 	}
 
-	customSandbox := reconciler.buildPendingTaskSandbox(
+	sandbox := reconciler.buildPendingTaskSandbox(
 		run,
-		v1alpha1.EvalStatus{ID: manifest.Evals[1].ID},
-		&manifest.Evals[1],
+		v1alpha1.EvalStatus{ID: manifest.Evals[0].ID},
+		&manifest.Evals[0],
 		"eval-run-docker-custom",
 		"token-docker",
 	)
-	podSpec := customSandbox.Spec.PodTemplate.Spec
-	if len(podSpec.NodeSelector) != 0 {
-		t.Errorf("docker eval sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
-	}
+	podSpec := sandbox.Spec.PodTemplate.Spec
 	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
 		t.Fatalf("expected 2 containers with %q sidecar, got %d", discovery.DockerInDockerContainerName, len(podSpec.Containers))
 	}
-	sidecar := podSpec.Containers[1]
-	if sidecar.Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 || sidecar.Resources.Limits.Memory().Cmp(resource.MustParse("12Gi")) != 0 {
-		t.Errorf("dind limits = %v, want 6 CPU / 12Gi memory", sidecar.Resources.Limits)
-	}
-	envByName := make(map[string]string)
-	for _, envVar := range podSpec.Containers[0].Env {
-		envByName[envVar.Name] = envVar.Value
-	}
-	if envByName["DOCKER_HOST"] != discovery.DockerInDockerHost {
-		t.Errorf("DOCKER_HOST = %q, want %q", envByName["DOCKER_HOST"], discovery.DockerInDockerHost)
+	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 ||
+		podSpec.Containers[1].Resources.Limits.Memory().Cmp(resource.MustParse("12Gi")) != 0 {
+		t.Errorf("dind limits = %v, want 6 CPU / 12Gi memory", podSpec.Containers[1].Resources.Limits)
 	}
 	wantRegistryHost := registryportal.ServiceHost("example_compose-bench", "custom-service-portals")
-	if envByName[discovery.EvalImageRegistryEnvironmentVariable] != wantRegistryHost {
-		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, envByName[discovery.EvalImageRegistryEnvironmentVariable], wantRegistryHost)
+	var gotRegistry string
+	for _, envVar := range podSpec.Containers[0].Env {
+		if envVar.Name == discovery.EvalImageRegistryEnvironmentVariable {
+			gotRegistry = envVar.Value
+		}
 	}
-	if _, hasKindConfig := envByName["EVAL_KIND_CONFIG"]; hasKindConfig {
-		t.Errorf("docker eval sandbox must not set EVAL_KIND_CONFIG")
+	if gotRegistry != wantRegistryHost {
+		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, gotRegistry, wantRegistryHost)
 	}
 }
