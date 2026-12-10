@@ -6078,9 +6078,9 @@ var sandboxResultCandidates = []sandboxResultCandidate{
 	{path: "/out/reward.txt", format: sandboxResultFormatHarborText},
 }
 
-func readSandboxEvalResults(ctx context.Context, sbClient sandboxclient.Client) ([]byte, sandboxResultCandidate, error) {
+func readSandboxEvalResults(ctx context.Context, sandboxClient sandboxclient.Client) ([]byte, sandboxResultCandidate, error) {
 	for _, candidate := range sandboxResultCandidates {
-		data, err := readFileWithTimeout(ctx, sbClient, candidate.path)
+		data, err := readFileWithTimeout(ctx, sandboxClient, candidate.path)
 		if err == nil {
 			return data, candidate, nil
 		}
