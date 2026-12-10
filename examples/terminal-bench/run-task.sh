@@ -246,7 +246,7 @@ verify_task() {
 
   reward_json_file="${LOGS_DIRECTORY}/verifier/reward.json"
   reward_text_file="${LOGS_DIRECTORY}/verifier/reward.txt"
-  rm -f "${reward_json_file}" "${reward_text_file}"
+  rm -f "${reward_json_file}" "${reward_text_file}" "${OUT_DIRECTORY}/results.json"
 
   if [ -n "${task_workdir}" ]; then
     mkdir -p "${task_workdir}"
@@ -260,43 +260,8 @@ verify_task() {
     printf "test script not found at %s/test.sh\n" "${TESTS_DIRECTORY}" > "${verifier_log}"
   fi
 
-  raw_reward=""
-  if [ -f "${reward_json_file}" ]; then
-    raw_reward="$(awk '
-      /"reward"[[:space:]]*:[[:space:]]*/ {
-        match_index = match($0, /"reward"[[:space:]]*:[[:space:]]*[0-9.]+/)
-        if (match_index > 0) {
-          match_text = substr($0, match_index, RLENGTH)
-          split(match_text, fields, ":")
-          gsub(/[^0-9.]/, "", fields[2])
-          if (fields[2] != "") {
-            print fields[2]
-            exit
-          }
-        }
-      }
-      BEGIN { value = "" }
-      {
-        gsub(/[^0-9.]/, "", $0)
-        if ($0 != "") value = $0
-      }
-      END { if (value != "") print value }
-    ' "${reward_json_file}" | tr -d '[:space:]')"
-  elif [ -f "${reward_text_file}" ]; then
-    raw_reward="$(cat "${reward_text_file}" 2>/dev/null | tr -d '[:space:]')"
-  else
+  if [ ! -f "${reward_json_file}" ] && [ ! -f "${reward_text_file}" ]; then
     write_results_and_exit false 0.0 "verifier did not write reward file: $(tail -n 20 "${verifier_log}" 2>/dev/null)"
-  fi
-
-  if [ -z "${raw_reward}" ] || [[ ! "${raw_reward}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-    write_results_and_exit false 0.0 "non-numeric reward '${raw_reward}': $(tail -n 20 "${verifier_log}" 2>/dev/null)"
-  fi
-
-  if [ "$(awk -v r="${raw_reward}" 'BEGIN { if (r + 0 == 1) print 1; else print 0 }')" = "1" ]; then
-    write_results_and_exit true 1.0 ""
-  else
-    score="$(awk -v r="${raw_reward}" 'BEGIN { printf "%.2f", r + 0 }')"
-    write_results_and_exit false "${score}" "$(tail -n 20 "${verifier_log}" 2>/dev/null)"
   fi
 }
 
