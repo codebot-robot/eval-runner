@@ -218,6 +218,7 @@ a:hover { text-decoration: underline; }
 
 table.ci { width: 100%; border-collapse: collapse; font-size: 15px; }
 table.ci th { text-align: left; color: var(--muted); font-weight: 500; font-size: 13px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.th-sub { display: block; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); margin-top: 2px; }
 table.ci td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.ci tbody tr:hover { background: #FAFBFD; }
 table.ci tbody tr:last-child td { border-bottom: none; }
@@ -324,6 +325,56 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
   display: block;
   max-width: 640px;
 }
+.suite-model-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.suite-model-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.suite-model-filter:hover {
+  border-color: var(--muted);
+  color: var(--ink);
+  text-decoration: none;
+}
+.suite-model-filter.active {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #fff;
+}
+.suite-model-headlines {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  flex-wrap: wrap;
+}
+.suite-model-headline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  color: inherit;
+  text-decoration: none;
+}
+.suite-model-headline:hover {
+  color: var(--indigo);
+  text-decoration: none;
+}
+.suite-model-headline .headline-score {
+  font-size: 24px;
+}
 </style>
 </head>
 <body>
@@ -357,7 +408,6 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
     <div style="margin-bottom:12px;font-size:13px;color:var(--muted)">
       <a href="/github.com/gke-labs/eval-runner">← Back to Overview</a>
     </div>
-
     
     <div class="overview-headline">
       <div>

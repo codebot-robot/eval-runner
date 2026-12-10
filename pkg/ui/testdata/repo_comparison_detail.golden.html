@@ -218,6 +218,7 @@ a:hover { text-decoration: underline; }
 
 table.ci { width: 100%; border-collapse: collapse; font-size: 15px; }
 table.ci th { text-align: left; color: var(--muted); font-weight: 500; font-size: 13px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.th-sub { display: block; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); margin-top: 2px; }
 table.ci td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.ci tbody tr:hover { background: #FAFBFD; }
 table.ci tbody tr:last-child td { border-bottom: none; }
@@ -313,6 +314,9 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
           <span class="chip good" style="font-size:16px;padding:4px 14px"><span class="dot"></span>IMPROVED</span>
           <span class="verdict-headline">05ce4d8 vs a81d0c4 · P(improvement) = 0.98</span>
         </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--muted)">
+          <span><b style="color:var(--ink)">Model:</b> <code class="mono" style="color:var(--ink)">google/gemini-3.5-flash-lite</code></span>
+        </div>
 
         <div class="delta-strip-detail"><div class="delta-strip">
 <span class="delta-item"><span class="delta-k">Quality</span> <span class="delta-v delta-good" title="Mean success rate 61.0% → 84.0% over 1 shared eval (Run success rates)">&#43;23.0 pp</span></span>
@@ -343,8 +347,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       
       <tr>
         <th>eval</th>
-        <th>base</th>
-        <th>this PR</th>
+        <th>baseline</th>
+        <th>candidate</th>
         <th colspan="2">Δ (95% CI)</th>
         <th>label</th>
         <th>samples</th>
@@ -390,8 +394,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       </div>
 
       <div class="card-footer">
-        <span><b>Base:</b> commit <span class="mono">a81d0c4</span> (<a href="/github.com/gke-labs/eval-runner/runs/docs-eval-base-05ce4d8">docs-eval-base-05ce4d8</a>)</span>
-        <span><b>Candidate:</b> commit <span class="mono">05ce4d8</span> (<a href="/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8">docs-eval-cand-05ce4d8</a>)</span>
+        <span><b>Baseline:</b> commit <span class="mono">a81d0c4</span> (<a href="/github.com/gke-labs/eval-runner/runs/docs-eval-base-05ce4d8">docs-eval-base-05ce4d8</a>) · model <span class="mono">google/gemini-3.5-flash-lite</span></span>
+        <span><b>Candidate:</b> commit <span class="mono">05ce4d8</span> (<a href="/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8">docs-eval-cand-05ce4d8</a>) · model <span class="mono">google/gemini-3.5-flash-lite</span></span>
         <span><b>Samples:</b> 96 run · 48 paired</span>
         
         <span style="font-size:12px" class="mono" title="gs://eval-bucket/comparisons/docs-eval-same-commit.json">gs://eval-bucket/comparisons/docs-eval-same-commit.json</span>

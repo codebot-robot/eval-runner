@@ -218,6 +218,7 @@ a:hover { text-decoration: underline; }
 
 table.ci { width: 100%; border-collapse: collapse; font-size: 15px; }
 table.ci th { text-align: left; color: var(--muted); font-weight: 500; font-size: 13px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.th-sub { display: block; font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: 0; color: var(--muted); margin-top: 2px; }
 table.ci td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 table.ci tbody tr:hover { background: #FAFBFD; }
 table.ci tbody tr:last-child td { border-bottom: none; }
@@ -320,7 +321,7 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
             <thead>
               <tr>
                 <th>eval</th>
-                <th>base → candidate</th>
+                <th>baseline → candidate</th>
                 <th>Δ</th>
                 <th>95% CI</th>
               </tr>
@@ -378,8 +379,8 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       
       <tr>
         <th>eval</th>
-        <th>base</th>
-        <th>this PR</th>
+        <th>baseline</th>
+        <th>candidate</th>
         <th colspan="2">Δ (95% CI)</th>
         <th>label</th>
         <th>samples</th>
@@ -526,7 +527,7 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       </div>
 
       <div class="card-footer">
-        <span><b>Base:</b> commit <span class="mono">a81d0c4</span> (<a href="/runs/eval-runner/eval-run-v1">eval-run-v1</a>)</span>
+        <span><b>Baseline:</b> commit <span class="mono">a81d0c4</span> (<a href="/runs/eval-runner/eval-run-v1">eval-run-v1</a>)</span>
         <span><b>Candidate:</b> commit <span class="mono">05ce4d8</span> (<a href="/runs/eval-runner/eval-run-v3">eval-run-v3</a>)</span>
         <span><b>Samples:</b> 40 run · 20 paired</span>
         
