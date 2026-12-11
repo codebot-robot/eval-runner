@@ -79,31 +79,27 @@ type prebuildChildOutcome struct {
 	reconcileErr  error
 }
 
-func initializePrebuilds(tasks []v1alpha1.EvalStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
-	if manifest == nil || len(tasks) == 0 {
+func initializePrebuilds(evals []v1alpha1.EvalStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
+	if manifest == nil || len(evals) == 0 {
 		return nil
 	}
 
-	manifestTasksByID := make(map[string]v1alpha1.ManifestEval, len(manifest.Evals))
-	for _, manifestTask := range manifest.Evals {
-		manifestTasksByID[manifestTask.ID] = manifestTask
-	}
+	prebuildsByEval := evalPrebuildsByID(manifest)
+	imagesByPrebuild := manifestImageByPrebuildName(manifest)
 
 	seenPrebuilds := make(map[string]struct{})
 	var prebuildNames []string
-	for _, task := range tasks {
-		if task.Phase != v1alpha1.EvalPhasePending {
+	for _, evalStatus := range evals {
+		if evalStatus.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
-		manifestTask, exists := manifestTasksByID[task.ID]
-		if !exists || manifestTask.Prebuild == "" {
-			continue
+		for _, prebuildName := range prebuildsByEval[evalStatus.ID] {
+			if _, alreadySeen := seenPrebuilds[prebuildName]; alreadySeen {
+				continue
+			}
+			seenPrebuilds[prebuildName] = struct{}{}
+			prebuildNames = append(prebuildNames, prebuildName)
 		}
-		if _, alreadySeen := seenPrebuilds[manifestTask.Prebuild]; alreadySeen {
-			continue
-		}
-		seenPrebuilds[manifestTask.Prebuild] = struct{}{}
-		prebuildNames = append(prebuildNames, manifestTask.Prebuild)
 	}
 	if len(prebuildNames) == 0 {
 		return nil
@@ -112,26 +108,40 @@ func initializePrebuilds(tasks []v1alpha1.EvalStatus, manifest *v1alpha1.Manifes
 
 	statuses := make([]v1alpha1.PrebuildStatus, 0, len(prebuildNames))
 	for _, prebuildName := range prebuildNames {
-		manifestPrebuild, exists := manifest.Prebuilds[prebuildName]
-		if !exists {
+		if manifestPrebuild, exists := manifest.Prebuilds[prebuildName]; exists {
+			if err := validatePrebuildExecutionSpec(prebuildName, manifestPrebuild); err != nil {
+				statuses = append(statuses, v1alpha1.PrebuildStatus{
+					Name:    prebuildName,
+					Phase:   v1alpha1.PrebuildPhaseFailed,
+					Message: err.Error(),
+				})
+				continue
+			}
 			statuses = append(statuses, v1alpha1.PrebuildStatus{
-				Name:    prebuildName,
-				Phase:   v1alpha1.PrebuildPhaseFailed,
-				Message: fmt.Sprintf("prebuild %q not found in manifest", prebuildName),
+				Name:  prebuildName,
+				Phase: v1alpha1.PrebuildPhasePending,
 			})
 			continue
 		}
-		if err := validatePrebuildExecutionSpec(prebuildName, manifestPrebuild); err != nil {
+		if manifestImage, exists := imagesByPrebuild[prebuildName]; exists {
+			if err := discovery.ValidateManifestImage(manifestImage); err != nil {
+				statuses = append(statuses, v1alpha1.PrebuildStatus{
+					Name:    prebuildName,
+					Phase:   v1alpha1.PrebuildPhaseFailed,
+					Message: err.Error(),
+				})
+				continue
+			}
 			statuses = append(statuses, v1alpha1.PrebuildStatus{
-				Name:    prebuildName,
-				Phase:   v1alpha1.PrebuildPhaseFailed,
-				Message: err.Error(),
+				Name:  prebuildName,
+				Phase: v1alpha1.PrebuildPhasePending,
 			})
 			continue
 		}
 		statuses = append(statuses, v1alpha1.PrebuildStatus{
-			Name:  prebuildName,
-			Phase: v1alpha1.PrebuildPhasePending,
+			Name:    prebuildName,
+			Phase:   v1alpha1.PrebuildPhaseFailed,
+			Message: fmt.Sprintf("prebuild %q not found in manifest", prebuildName),
 		})
 	}
 	return statuses
@@ -172,19 +182,6 @@ func prebuildPhaseByName(prebuilds []v1alpha1.PrebuildStatus) map[string]v1alpha
 		phases[prebuild.Name] = prebuild.Phase
 	}
 	return phases
-}
-
-func taskPrebuildByID(manifest *v1alpha1.Manifest) map[string]string {
-	if manifest == nil {
-		return nil
-	}
-	prebuildsByTask := make(map[string]string)
-	for _, manifestTask := range manifest.Evals {
-		if manifestTask.Prebuild != "" {
-			prebuildsByTask[manifestTask.ID] = manifestTask.Prebuild
-		}
-	}
-	return prebuildsByTask
 }
 
 func prebuildExecutionID(runName, prebuildName string) string {
@@ -583,7 +580,48 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		return outcome
 	}
 
-	// 1. Check per-commit cache marker in the artifact store before launching a sandbox.
+	// 1. Resolve manifest prebuild (or synthetic Manifest.Images prebuild) and gate user prebuilds
+	// that depend on a declared manifest image.
+	manifestPrebuild, isSyntheticImage, specErr := r.resolvePrebuildSpec(run, manifest, prebuildStatus.Name)
+	if specErr != nil {
+		return setUpdate(prebuildUpdate{
+			phase:       v1alpha1.PrebuildPhaseFailed,
+			finishedAt:  &statusNow,
+			setFinished: true,
+			message:     truncateMessage(specErr.Error(), maxMessageBytes),
+		})
+	}
+	if !isSyntheticImage {
+		if requiredImagePrebuild := prebuildRequiredImagePrebuild(manifest.Prebuilds[prebuildStatus.Name], manifest); requiredImagePrebuild != "" {
+			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
+			switch prebuildPhases[requiredImagePrebuild] {
+			case v1alpha1.PrebuildPhaseCompleted:
+			case v1alpha1.PrebuildPhaseFailed:
+				reason := ""
+				for _, entry := range run.Status.Prebuilds {
+					if entry.Name == requiredImagePrebuild {
+						reason = entry.Message
+						break
+					}
+				}
+				message := fmt.Sprintf("prebuild %q failed", requiredImagePrebuild)
+				if reason != "" {
+					message = fmt.Sprintf("prebuild %q failed: %s", requiredImagePrebuild, reason)
+				}
+				return setUpdate(prebuildUpdate{
+					phase:       v1alpha1.PrebuildPhaseFailed,
+					finishedAt:  &statusNow,
+					setFinished: true,
+					message:     truncateMessage(message, maxMessageBytes),
+				})
+			default:
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+		}
+	}
+
+	// 2. Check per-commit cache marker in the artifact store before launching a sandbox.
 	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
 	if cacheErr != nil {
 		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
@@ -601,7 +639,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		})
 	}
 
-	// 2. Check for an existing sandbox or terminating pod with the same name.
+	// 3. Check for an existing sandbox or terminating pod with the same name.
 	sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, prebuildStatus.Name)
 	if existingSandbox, exists := sandboxesByPrebuild[prebuildStatus.Name]; exists {
 		if !existingSandbox.DeletionTimestamp.IsZero() || existingSandbox.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
@@ -626,30 +664,23 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	// 3. Look up manifest prebuild definition and launch prebuild sandbox.
-	manifestPrebuild, exists := manifest.Prebuilds[prebuildStatus.Name]
-	if !exists {
-		return setUpdate(prebuildUpdate{
-			phase:       v1alpha1.PrebuildPhaseFailed,
-			finishedAt:  &statusNow,
-			setFinished: true,
-			message:     truncateMessage(fmt.Sprintf("prebuild %q not found in manifest", prebuildStatus.Name), maxMessageBytes),
-		})
-	}
-	if err := validatePrebuildExecutionSpec(prebuildStatus.Name, manifestPrebuild); err != nil {
-		return setUpdate(prebuildUpdate{
-			phase:       v1alpha1.PrebuildPhaseFailed,
-			finishedAt:  &statusNow,
-			setFinished: true,
-			message:     truncateMessage(err.Error(), maxMessageBytes),
-		})
-	}
-
 	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
 	hasDockerDaemon := requiresDocker || requiresKindCluster
-	registryHost, buildKitCacheScope := r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)
-	if registryHost != "" {
+
+	var registryHost string
+	var buildKitCacheScope *buildkitcache.Scope
+	needsInClusterRegistry := false
+	if isSyntheticImage {
+		registryHost, needsInClusterRegistry = r.resolveImageRegistry(run)
+		if resolved := buildkitcache.ResolveScope(registryHost, run, prebuildStatus.Name); resolved.IsEnabled() {
+			buildKitCacheScope = &resolved
+		}
+	} else {
+		registryHost, buildKitCacheScope = r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)
+		needsInClusterRegistry = registryHost != ""
+	}
+	if needsInClusterRegistry {
 		registryReady, err := r.ensureRepoRegistry(ctx, run)
 		if err != nil {
 			logger.Error(err, "Failed to ensure per-repository registry service portal")
@@ -878,9 +909,9 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		return withBoundUpdate()
 	}
 
-	manifestPrebuild, exists := manifest.Prebuilds[prebuildStatus.Name]
-	if !exists {
-		return failPrebuild(fmt.Sprintf("prebuild %q not found in manifest", prebuildStatus.Name), sandboxPointer)
+	manifestPrebuild, _, specErr := r.resolvePrebuildSpec(run, manifest, prebuildStatus.Name)
+	if specErr != nil {
+		return failPrebuild(specErr.Error(), sandboxPointer)
 	}
 
 	// 6. Execute / poll async prebuild command.
@@ -1041,27 +1072,26 @@ func collectFailedDependentTasks(
 		return nil
 	}
 
-	prebuildsByTask := taskPrebuildByID(manifest)
-	failedTasks := make(map[string]string)
-	for _, task := range tasks {
-		if task.Phase != v1alpha1.EvalPhasePending {
+	prebuildsByEval := evalPrebuildsByID(manifest)
+	failedEvals := make(map[string]string)
+	for _, evalStatus := range tasks {
+		if evalStatus.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
-		prebuildName := prebuildsByTask[task.ID]
-		if prebuildName == "" {
-			continue
+		for _, prebuildName := range prebuildsByEval[evalStatus.ID] {
+			failedPrebuild, isFailed := failedPrebuilds[prebuildName]
+			if !isFailed {
+				continue
+			}
+			message := fmt.Sprintf("prebuild %q failed", prebuildName)
+			if failedPrebuild.Message != "" {
+				message = fmt.Sprintf("prebuild %q failed: %s", prebuildName, failedPrebuild.Message)
+			}
+			failedEvals[evalStatus.ID] = truncateMessage(message, maxMessageBytes)
+			break
 		}
-		failedPrebuild, isFailed := failedPrebuilds[prebuildName]
-		if !isFailed {
-			continue
-		}
-		message := fmt.Sprintf("prebuild %q failed", prebuildName)
-		if failedPrebuild.Message != "" {
-			message = fmt.Sprintf("prebuild %q failed: %s", prebuildName, failedPrebuild.Message)
-		}
-		failedTasks[task.ID] = truncateMessage(message, maxMessageBytes)
 	}
-	return failedTasks
+	return failedEvals
 }
 
 func applyPrebuildStatusUpdates(

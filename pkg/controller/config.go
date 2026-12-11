@@ -76,6 +76,7 @@ const (
 	ConfigMapKeyMaxParallelKindSandboxes          = configkeys.ConfigMapKeyMaxParallelKindSandboxes
 	ConfigMapKeyModelSecret                       = configkeys.ConfigMapKeyModelSecret
 	ConfigMapKeySandboxdImage                     = configkeys.ConfigMapKeySandboxdImage
+	ConfigMapKeyImageRegistry                     = configkeys.ConfigMapKeyImageRegistry
 	ConfigMapKeyEvalGracePeriod                   = configkeys.ConfigMapKeyEvalGracePeriod
 	ConfigMapKeyPollProgressInterval              = configkeys.ConfigMapKeyPollProgressInterval
 	ConfigMapKeyGitHubTokenSecret                 = configkeys.ConfigMapKeyGitHubTokenSecret
@@ -130,6 +131,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyMaxParallelKindSandboxes:          {},
 	ConfigMapKeyModelSecret:                       {},
 	ConfigMapKeySandboxdImage:                     {},
+	ConfigMapKeyImageRegistry:                     {},
 	ConfigMapKeyEvalGracePeriod:                   {},
 	ConfigMapKeyPollProgressInterval:              {},
 	ConfigMapKeyGitHubTokenSecret:                 {},
@@ -317,6 +319,7 @@ type ClusterConfig struct {
 	Model                      ModelConfig          `options:"-"`
 	PollProgressInterval       time.Duration        `desc:"Interval between eval progress polling attempts (minimum 1s)"`
 	SandboxdImage              string               `desc:"Container image used for sandboxd init container"`
+	ImageRegistry              string               `desc:"Container image registry host (or host/prefix) for pushing and pulling built manifest images"`
 	EvalGracePeriod            time.Duration        `desc:"Grace period before failing a Running eval whose sandbox is missing"`
 	ComparisonTTL              time.Duration        `options:"-"`
 	AffinityMode               string               `desc:"Changed-file eval affinity mode (order or prune)"`
@@ -424,6 +427,20 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.CachingServicePortalOptions.Normalize()
 
 	controllerOptions.SandboxdImage = strings.TrimSpace(controllerOptions.SandboxdImage)
+	controllerOptions.ImageRegistry = strings.TrimRight(normalizeDisableableString(controllerOptions.ImageRegistry), "/")
+	if controllerOptions.ImageRegistry != "" {
+		if strings.Contains(controllerOptions.ImageRegistry, "://") {
+			return fmt.Errorf("invalid %s %q: must not include a URL scheme", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+		}
+		if strings.ContainsAny(controllerOptions.ImageRegistry, " \t\r\n\"'\\") {
+			return fmt.Errorf("invalid %s %q: must not contain whitespace, quotes, or backslashes", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+		}
+		for _, char := range controllerOptions.ImageRegistry {
+			if char < 0x20 || char == 0x7f {
+				return fmt.Errorf("invalid %s %q: must not contain control characters", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+			}
+		}
+	}
 	controllerOptions.AffinityMode = strings.ToLower(strings.TrimSpace(controllerOptions.AffinityMode))
 	controllerOptions.SandboxEgressHosts = normalizeHostList(controllerOptions.SandboxEgressHosts)
 	controllerOptions.DefaultCohort = normalizeRequiredString(controllerOptions.DefaultCohort, DefaultCohort)

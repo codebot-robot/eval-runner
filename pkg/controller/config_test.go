@@ -2316,3 +2316,42 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 		t.Errorf("HTTPHandler mode = %q, want replay", httpHandler.Mode())
 	}
 }
+
+func TestResolve_ImageRegistry(t *testing.T) {
+	resolved, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeyImageRegistry: " us-central1-docker.pkg.dev/my-proj/eval-images/ "},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve failed: %v", err)
+	}
+	if resolved.ImageRegistry != "us-central1-docker.pkg.dev/my-proj/eval-images" {
+		t.Errorf("ImageRegistry = %q, want trimmed value", resolved.ImageRegistry)
+	}
+
+	disabled, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeyImageRegistry: "none"},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(none) failed: %v", err)
+	}
+	if disabled.ImageRegistry != "" {
+		t.Errorf("ImageRegistry = %q, want empty for sentinel", disabled.ImageRegistry)
+	}
+
+	for _, bad := range []string{
+		"https://registry.example.com",
+		"registry.example.com/bad path",
+		`registry.example.com/"quoted"`,
+		`registry.example.com/back\slash`,
+		"registry.example.com/ctrl\x00char",
+	} {
+		if _, err := Resolve(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data:       map[string]string{ConfigMapKeyImageRegistry: bad},
+		}, options.WithoutEnv()); err == nil {
+			t.Errorf("expected error for invalid imageRegistry %q", bad)
+		}
+	}
+}

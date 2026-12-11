@@ -66,6 +66,9 @@ const (
 	ConfigMapKeyModelSecret = "modelSecret"
 	// ConfigMapKeySandboxdImage is the ConfigMap key for sandboxd init container image.
 	ConfigMapKeySandboxdImage = "sandboxdImage"
+	// ConfigMapKeyImageRegistry is the ConfigMap key for the container image registry host (or host/prefix)
+	// used to push and pull container images declared in Manifest.Images.
+	ConfigMapKeyImageRegistry = "imageRegistry"
 	// ConfigMapKeyEvalGracePeriod is the ConfigMap key for eval sandbox cache grace period.
 	ConfigMapKeyEvalGracePeriod = "evalGracePeriod"
 	// ConfigMapKeyGitHubTokenSecret is the ConfigMap key for GitHub token Secret name.

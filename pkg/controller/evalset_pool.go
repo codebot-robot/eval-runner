@@ -97,9 +97,12 @@ type warmSandbox struct {
 }
 
 type evalSetPlan struct {
-	taskSetsByName        map[string]v1alpha1.ManifestEvalSet
-	manifestTasksByID     map[string]v1alpha1.ManifestEval
-	pooledTaskSetByTaskID map[string]string
+	manifest                  *v1alpha1.Manifest
+	taskSetsByName            map[string]v1alpha1.ManifestEvalSet
+	manifestTasksByID         map[string]v1alpha1.ManifestEval
+	pooledTaskSetByTaskID     map[string]string
+	requiredPrebuildsByEvalID map[string][]string
+	requiredImagesByEvalID    map[string][]string
 }
 
 type evalSetReconcileResult struct {
@@ -164,9 +167,12 @@ func clearWorkspaceOutCommand() []string {
 
 func buildEvalSetPlan(manifest *v1alpha1.Manifest) *evalSetPlan {
 	plan := &evalSetPlan{
-		taskSetsByName:        make(map[string]v1alpha1.ManifestEvalSet),
-		manifestTasksByID:     make(map[string]v1alpha1.ManifestEval),
-		pooledTaskSetByTaskID: make(map[string]string),
+		manifest:                  manifest,
+		taskSetsByName:            make(map[string]v1alpha1.ManifestEvalSet),
+		manifestTasksByID:         make(map[string]v1alpha1.ManifestEval),
+		pooledTaskSetByTaskID:     make(map[string]string),
+		requiredPrebuildsByEvalID: evalPrebuildsByID(manifest),
+		requiredImagesByEvalID:    evalRequiredImagesByID(manifest),
 	}
 	if manifest == nil {
 		return plan
@@ -729,19 +735,27 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
 
-	r.cfgMu.RLock()
-	servicePortalOptions := r.Config.ServicePortal
-	r.cfgMu.RUnlock()
+	var resolvedImages map[string]string
+	var evalSetResolvedImages map[string]string
+	if plan != nil && plan.manifest != nil {
+		resolvedImages = r.resolvedManifestImages(run, plan.manifest)
+		evalSetResolvedImages = resolvedImagesSubset(activeEvalSetRequiredImages(run.Status.Evals, plan, taskSet, plan.manifest), resolvedImages)
+	}
+	resolvedEvalSetImage := resolveDeclaredImage(taskSet.Image, resolvedImages)
 
 	var imageRegistry string
-	if evalSetNeedsRegistry(plan, taskSet) {
-		imageRegistry = servicePortalOptions.RegistryServicePortalHostForRun(run)
+	if len(evalSetResolvedImages) > 0 {
+		imageRegistry, _ = r.resolveImageRegistry(run)
+	} else if evalSetNeedsRegistry(plan, taskSet) {
+		r.cfgMu.RLock()
+		imageRegistry = r.Config.ServicePortal.RegistryServicePortalHostForRun(run)
+		r.cfgMu.RUnlock()
 	}
 
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
-		Image:                  taskSet.Image,
+		Image:                  resolvedEvalSetImage,
 		AuthTokenDigest:        discovery.AuthTokenDigest(authToken),
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
@@ -756,6 +770,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          imageRegistry,
+		ResolvedImages:         evalSetResolvedImages,
 	})
 }
 
@@ -934,12 +949,26 @@ func countReadyPendingTasksByTaskSet(
 ) (map[string]int, []string) {
 	counts := make(map[string]int)
 	var order []string
+	evalSetImagesReady := make(map[string]bool)
 	for _, task := range tasks {
 		if task.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		taskSetName, pooled := plan.pooledTaskSetByTaskID[task.ID]
 		if !pooled {
+			continue
+		}
+		readyForEvalSet, checked := evalSetImagesReady[taskSetName]
+		if !checked {
+			evalSet, exists := plan.taskSetsByName[taskSetName]
+			if exists && plan.manifest != nil {
+				readyForEvalSet = arePrebuildsReady(activeEvalSetImagePrebuilds(tasks, plan, evalSet, plan.manifest), prebuildPhases)
+			} else {
+				readyForEvalSet = true
+			}
+			evalSetImagesReady[taskSetName] = readyForEvalSet
+		}
+		if !readyForEvalSet {
 			continue
 		}
 		if !isTaskPrebuildReady(task.ID, taskSetName, plan, prebuildPhases) {
@@ -964,8 +993,8 @@ func isTaskPrebuildReady(
 			return false
 		}
 	}
-	if manifestTask, exists := plan.manifestTasksByID[taskID]; exists && manifestTask.Prebuild != "" {
-		if prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
+	if requiredPrebuilds := plan.requiredPrebuildsByEvalID[taskID]; len(requiredPrebuilds) > 0 {
+		if !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
 			return false
 		}
 	}
@@ -2685,8 +2714,8 @@ func (r *RunReconciler) planSlotAllocations(
 			continue
 		}
 		manifestTask, exists := plan.manifestTasksByID[task.ID]
-		if exists && manifestTask.Prebuild != "" {
-			if prebuildPhases[manifestTask.Prebuild] != v1alpha1.PrebuildPhaseCompleted {
+		if requiredPrebuilds := plan.requiredPrebuildsByEvalID[task.ID]; len(requiredPrebuilds) > 0 {
+			if !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
 				continue
 			}
 		}
@@ -2790,6 +2819,8 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 	stoppedTaskSets := make(map[string]bool)
 	registryReadyTaskSets := make(map[string]bool)
 
+	_, isInClusterImageRegistry := r.resolveImageRegistry(run)
+
 	for _, taskSetName := range bootOrder {
 		if stoppedTaskSets[taskSetName] {
 			continue
@@ -2812,7 +2843,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 			stoppedTaskSets[taskSetName] = true
 		}
 
-		if !registryReadyTaskSets[taskSetName] && evalSetNeedsRegistry(plan, taskSet) {
+		if !registryReadyTaskSets[taskSetName] && evalSetNeedsInClusterRepoRegistry(plan, taskSet, isInClusterImageRegistry) {
 			registryReady, registryErr := r.ensureRepoRegistry(ctx, run)
 			if registryErr != nil {
 				logger.Error(registryErr, "Failed to ensure per-repository registry service portal for taskSet", "taskSet", taskSetName)

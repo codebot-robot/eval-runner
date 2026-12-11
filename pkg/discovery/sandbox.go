@@ -17,6 +17,7 @@ package discovery
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -149,6 +150,10 @@ const (
 	// EvalImageRegistryEnvironmentVariable is the environment variable injected into task
 	// sandboxes pointing at the in-cluster OCI registry service portal hostname when enabled.
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
+
+	// EvalImagesEnvironmentVariable is the environment variable injected into eval and evalSet
+	// sandboxes carrying a JSON map of declared Manifest.Images names to their built registry references.
+	EvalImagesEnvironmentVariable = "EVAL_IMAGES"
 
 	// EvalModelEnvironmentVariable is the environment variable injected into eval and evalSet
 	// sandboxes carrying Run.spec.model when set.
@@ -436,6 +441,7 @@ type EvalSandboxConfig struct {
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
 	ImageRegistry          string
+	ResolvedImages         map[string]string
 	BuildKitCache          *buildkitcache.Scope
 }
 
@@ -819,6 +825,16 @@ fi
 		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
 			Name:  EvalImageRegistryEnvironmentVariable,
 			Value: imageRegistry,
+		})
+	}
+	if len(cfg.ResolvedImages) > 0 {
+		encodedImages, err := json.Marshal(cfg.ResolvedImages)
+		if err != nil {
+			panic(fmt.Sprintf("marshal resolved images: %v", err))
+		}
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalImagesEnvironmentVariable,
+			Value: string(encodedImages),
 		})
 	}
 	if role != RolePrebuild && run != nil {
