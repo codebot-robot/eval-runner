@@ -41,31 +41,29 @@ type plannedManifestImageBuild struct {
 	spec         v1alpha1.ManifestImageBuild
 }
 
+type scopedImageSelection struct {
+	primaryPrebuild   string
+	namedPrebuilds    map[string]string
+	requiredPrebuilds []string
+}
+
 // manifestImageCatalog resolves top-level Manifest.Images alongside per-eval and per-evalSet
 // imageBuild / imageBuilds declarations into deterministic synthetic Prebuild entries.
 // Every identifier depends solely on the manifest specification so subset selection and
 // pre-start eval failures never rename or invalidate builds.
 type manifestImageCatalog struct {
-	topLevelByName           map[string]string
-	buildsByPrebuildName     map[string]plannedManifestImageBuild
-	evalPrimaryPrebuild      map[string]string
-	evalNamedPrebuilds       map[string]map[string]string
-	evalRequiredPrebuilds    map[string][]string
-	evalSetPrimaryPrebuild   map[string]string
-	evalSetNamedPrebuilds    map[string]map[string]string
-	evalSetRequiredPrebuilds map[string][]string
+	topLevelByName       map[string]string
+	buildsByPrebuildName map[string]plannedManifestImageBuild
+	evals                map[string]scopedImageSelection
+	evalSets             map[string]scopedImageSelection
 }
 
 func newManifestImageCatalog() *manifestImageCatalog {
 	return &manifestImageCatalog{
-		topLevelByName:           make(map[string]string),
-		buildsByPrebuildName:     make(map[string]plannedManifestImageBuild),
-		evalPrimaryPrebuild:      make(map[string]string),
-		evalNamedPrebuilds:       make(map[string]map[string]string),
-		evalRequiredPrebuilds:    make(map[string][]string),
-		evalSetPrimaryPrebuild:   make(map[string]string),
-		evalSetNamedPrebuilds:    make(map[string]map[string]string),
-		evalSetRequiredPrebuilds: make(map[string][]string),
+		topLevelByName:       make(map[string]string),
+		buildsByPrebuildName: make(map[string]plannedManifestImageBuild),
+		evals:                make(map[string]scopedImageSelection),
+		evalSets:             make(map[string]scopedImageSelection),
 	}
 }
 
@@ -203,42 +201,34 @@ func (catalog *manifestImageCatalog) collectEvalSetImages(
 	evalSet v1alpha1.ManifestEvalSet,
 	evalSetScoped map[string]v1alpha1.ManifestImage,
 ) {
-	required := make(map[string]struct{})
 	named := make(map[string]string)
-
 	for _, scopedImage := range evalSet.ImageBuilds {
-		if scopedImage.Name == "" {
-			continue
+		if scopedImage.Name != "" {
+			named[scopedImage.Name] = catalog.registerScopedBuild(scopedImage.ManifestImageBuild)
 		}
-		prebuildName := catalog.registerScopedBuild(scopedImage.ManifestImageBuild)
-		required[prebuildName] = struct{}{}
-		named[scopedImage.Name] = prebuildName
 	}
-
 	for _, imageName := range evalSet.Images {
 		if prebuildName := catalog.resolveNamedImage(imageName, nil, evalSetScoped); prebuildName != "" {
-			required[prebuildName] = struct{}{}
 			named[strings.TrimSpace(imageName)] = prebuildName
 		}
 	}
 
+	var primaryPrebuild string
 	if evalSet.ImageBuild != nil {
-		prebuildName := catalog.registerScopedBuild(*evalSet.ImageBuild)
-		catalog.evalSetPrimaryPrebuild[evalSet.Name] = prebuildName
-		required[prebuildName] = struct{}{}
+		primaryPrebuild = catalog.registerScopedBuild(*evalSet.ImageBuild)
 	} else if trimmedImage := strings.TrimSpace(evalSet.Image); trimmedImage != "" {
-		if prebuildName := catalog.resolveNamedImage(trimmedImage, nil, evalSetScoped); prebuildName != "" {
-			catalog.evalSetPrimaryPrebuild[evalSet.Name] = prebuildName
-			required[prebuildName] = struct{}{}
-			named[trimmedImage] = prebuildName
-		}
+		// Keep evalSet.Image in primaryPrebuild/requiredPrebuilds only (not namedPrebuilds) so evals
+		// that override evalSet.Image do not inherit an unused build or EVAL_IMAGES entry.
+		primaryPrebuild = catalog.resolveNamedImage(trimmedImage, nil, evalSetScoped)
 	}
 
-	if len(named) > 0 {
-		catalog.evalSetNamedPrebuilds[evalSet.Name] = named
-	}
-	if len(required) > 0 {
-		catalog.evalSetRequiredPrebuilds[evalSet.Name] = slices.Sorted(maps.Keys(required))
+	required := collectRequiredPrebuilds(primaryPrebuild, named)
+	if primaryPrebuild != "" || len(named) > 0 || len(required) > 0 {
+		catalog.evalSets[evalSet.Name] = scopedImageSelection{
+			primaryPrebuild:   primaryPrebuild,
+			namedPrebuilds:    nonEmptyMap(named),
+			requiredPrebuilds: required,
+		}
 	}
 }
 
@@ -249,67 +239,89 @@ func (catalog *manifestImageCatalog) collectEvalImages(
 	evalSetScoped map[string]v1alpha1.ManifestImage,
 ) {
 	evalScoped := indexScopedImages(eval.ImageBuilds)
-	required := make(map[string]struct{})
 	named := make(map[string]string)
 
-	// Inherit evalSet-scoped named images first so eval-scoped entries can override by name.
+	// Build the final named map in lexical override order first (evalSet -> eval.imageBuilds -> eval.images -> eval.image)
+	// so shadowed evalSet.imageBuilds entries are excluded from requiredPrebuilds.
 	if evalSet != nil {
-		for imageName, prebuildName := range catalog.evalSetNamedPrebuilds[evalSet.Name] {
-			named[imageName] = prebuildName
-			required[prebuildName] = struct{}{}
-		}
+		maps.Copy(named, catalog.evalSets[evalSet.Name].namedPrebuilds)
 	}
-
 	for _, scopedImage := range eval.ImageBuilds {
-		if scopedImage.Name == "" {
-			continue
+		if scopedImage.Name != "" {
+			named[scopedImage.Name] = catalog.registerScopedBuild(scopedImage.ManifestImageBuild)
 		}
-		prebuildName := catalog.registerScopedBuild(scopedImage.ManifestImageBuild)
-		required[prebuildName] = struct{}{}
-		named[scopedImage.Name] = prebuildName
 	}
-
 	for _, imageName := range eval.Images {
 		if prebuildName := catalog.resolveNamedImage(imageName, evalScoped, evalSetScoped); prebuildName != "" {
-			required[prebuildName] = struct{}{}
 			named[strings.TrimSpace(imageName)] = prebuildName
 		}
 	}
 
+	var primaryPrebuild string
 	if eval.ImageBuild != nil {
-		prebuildName := catalog.registerScopedBuild(*eval.ImageBuild)
-		catalog.evalPrimaryPrebuild[eval.ID] = prebuildName
-		required[prebuildName] = struct{}{}
+		primaryPrebuild = catalog.registerScopedBuild(*eval.ImageBuild)
 	} else if trimmedImage := strings.TrimSpace(eval.Image); trimmedImage != "" {
 		if prebuildName := catalog.resolveNamedImage(trimmedImage, evalScoped, evalSetScoped); prebuildName != "" {
-			catalog.evalPrimaryPrebuild[eval.ID] = prebuildName
-			required[prebuildName] = struct{}{}
+			primaryPrebuild = prebuildName
 			named[trimmedImage] = prebuildName
 		}
 	}
 
-	// Include declared top-level images required by user prebuilds referenced by this eval or its evalSet.
-	addPrebuildImage := func(prebuildName string) {
+	extraRequired := make([]string, 0, 2)
+	for _, prebuildName := range []string{eval.Prebuild, evalSetPrebuildName(evalSet)} {
 		if prebuildName == "" {
-			return
+			continue
 		}
 		if prebuild, exists := manifest.Prebuilds[prebuildName]; exists {
 			if imagePrebuild := catalog.topLevelByName[strings.TrimSpace(prebuild.Image)]; imagePrebuild != "" {
-				required[imagePrebuild] = struct{}{}
+				extraRequired = append(extraRequired, imagePrebuild)
 			}
 		}
 	}
-	addPrebuildImage(eval.Prebuild)
-	if evalSet != nil && evalSet.Prebuild != eval.Prebuild {
-		addPrebuildImage(evalSet.Prebuild)
-	}
 
-	if len(named) > 0 {
-		catalog.evalNamedPrebuilds[eval.ID] = named
+	required := collectRequiredPrebuilds(primaryPrebuild, named, extraRequired...)
+	if primaryPrebuild != "" || len(named) > 0 || len(required) > 0 {
+		catalog.evals[eval.ID] = scopedImageSelection{
+			primaryPrebuild:   primaryPrebuild,
+			namedPrebuilds:    nonEmptyMap(named),
+			requiredPrebuilds: required,
+		}
 	}
-	if len(required) > 0 {
-		catalog.evalRequiredPrebuilds[eval.ID] = slices.Sorted(maps.Keys(required))
+}
+
+func evalSetPrebuildName(evalSet *v1alpha1.ManifestEvalSet) string {
+	if evalSet == nil {
+		return ""
 	}
+	return evalSet.Prebuild
+}
+
+func nonEmptyMap(entries map[string]string) map[string]string {
+	if len(entries) == 0 {
+		return nil
+	}
+	return entries
+}
+
+func collectRequiredPrebuilds(primaryPrebuild string, named map[string]string, extra ...string) []string {
+	required := make(map[string]struct{}, len(named)+len(extra)+1)
+	if primaryPrebuild != "" {
+		required[primaryPrebuild] = struct{}{}
+	}
+	for _, prebuildName := range named {
+		if prebuildName != "" {
+			required[prebuildName] = struct{}{}
+		}
+	}
+	for _, prebuildName := range extra {
+		if prebuildName != "" {
+			required[prebuildName] = struct{}{}
+		}
+	}
+	if len(required) == 0 {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(required))
 }
 
 // evalPrebuildsByID returns the deduplicated, sorted list of prebuild names (both explicit
@@ -342,7 +354,7 @@ func evalPrebuildsByIDFromCatalog(manifest *v1alpha1.Manifest, catalog *manifest
 				needed[evalSet.Prebuild] = struct{}{}
 			}
 		}
-		for _, imagePrebuild := range catalog.evalRequiredPrebuilds[eval.ID] {
+		for _, imagePrebuild := range catalog.evals[eval.ID].requiredPrebuilds {
 			needed[imagePrebuild] = struct{}{}
 		}
 		if len(needed) == 0 {
@@ -371,7 +383,7 @@ func activeEvalSetImagePrebuilds(
 		return nil
 	}
 	needed := make(map[string]struct{})
-	for _, prebuildName := range plan.imageCatalog.evalSetRequiredPrebuilds[evalSet.Name] {
+	for _, prebuildName := range plan.imageCatalog.evalSets[evalSet.Name].requiredPrebuilds {
 		needed[prebuildName] = struct{}{}
 	}
 	for _, evalStatus := range evals {
@@ -381,7 +393,7 @@ func activeEvalSetImagePrebuilds(
 		if plan.pooledTaskSetByTaskID[evalStatus.ID] != evalSet.Name {
 			continue
 		}
-		for _, prebuildName := range plan.imageCatalog.evalRequiredPrebuilds[evalStatus.ID] {
+		for _, prebuildName := range plan.imageCatalog.evals[evalStatus.ID].requiredPrebuilds {
 			needed[prebuildName] = struct{}{}
 		}
 	}
@@ -395,11 +407,11 @@ func evalSetHasDeclaredImages(plan *evalSetPlan, evalSet v1alpha1.ManifestEvalSe
 	if plan == nil || plan.imageCatalog == nil {
 		return false
 	}
-	if len(plan.imageCatalog.evalSetRequiredPrebuilds[evalSet.Name]) > 0 {
+	if len(plan.imageCatalog.evalSets[evalSet.Name].requiredPrebuilds) > 0 {
 		return true
 	}
 	for evalID, evalSetName := range plan.pooledTaskSetByTaskID {
-		if evalSetName == evalSet.Name && len(plan.imageCatalog.evalRequiredPrebuilds[evalID]) > 0 {
+		if evalSetName == evalSet.Name && len(plan.imageCatalog.evals[evalID].requiredPrebuilds) > 0 {
 			return true
 		}
 	}
@@ -562,14 +574,15 @@ func (r *RunReconciler) resolveEvalSandboxImages(
 	if catalog == nil {
 		return containerImage, nil
 	}
-	if primaryPrebuild := catalog.evalPrimaryPrebuild[manifestEval.ID]; primaryPrebuild != "" {
-		if resolved := r.resolvedBuildReference(run, catalog, primaryPrebuild); resolved != "" {
+	selection := catalog.evals[manifestEval.ID]
+	if selection.primaryPrebuild != "" {
+		if resolved := r.resolvedBuildReference(run, catalog, selection.primaryPrebuild); resolved != "" {
 			containerImage = resolved
 		}
 	}
-	if namedPrebuilds := catalog.evalNamedPrebuilds[manifestEval.ID]; len(namedPrebuilds) > 0 {
-		resolvedNamed = make(map[string]string, len(namedPrebuilds))
-		for imageName, prebuildName := range namedPrebuilds {
+	if len(selection.namedPrebuilds) > 0 {
+		resolvedNamed = make(map[string]string, len(selection.namedPrebuilds))
+		for imageName, prebuildName := range selection.namedPrebuilds {
 			if resolved := r.resolvedBuildReference(run, catalog, prebuildName); resolved != "" {
 				resolvedNamed[imageName] = resolved
 			}
@@ -592,15 +605,17 @@ func (r *RunReconciler) resolveEvalSetSandboxImages(
 		return containerImage, nil
 	}
 	catalog := plan.imageCatalog
-	if primaryPrebuild := catalog.evalSetPrimaryPrebuild[evalSet.Name]; primaryPrebuild != "" {
-		if resolved := r.resolvedBuildReference(run, catalog, primaryPrebuild); resolved != "" {
+	evalSetSelection := catalog.evalSets[evalSet.Name]
+	if evalSetSelection.primaryPrebuild != "" {
+		if resolved := r.resolvedBuildReference(run, catalog, evalSetSelection.primaryPrebuild); resolved != "" {
 			containerImage = resolved
 		}
 	}
 
 	namedPrebuilds := make(map[string]string)
-	for imageName, prebuildName := range catalog.evalSetNamedPrebuilds[evalSet.Name] {
-		namedPrebuilds[imageName] = prebuildName
+	maps.Copy(namedPrebuilds, evalSetSelection.namedPrebuilds)
+	if trimmedImage := strings.TrimSpace(evalSet.Image); trimmedImage != "" && evalSetSelection.primaryPrebuild != "" {
+		namedPrebuilds[trimmedImage] = evalSetSelection.primaryPrebuild
 	}
 	for _, evalStatus := range evals {
 		if evalStatus.Phase != v1alpha1.EvalPhasePending && evalStatus.Phase != v1alpha1.EvalPhaseRunning {
@@ -609,9 +624,7 @@ func (r *RunReconciler) resolveEvalSetSandboxImages(
 		if plan.pooledTaskSetByTaskID[evalStatus.ID] != evalSet.Name {
 			continue
 		}
-		for imageName, prebuildName := range catalog.evalNamedPrebuilds[evalStatus.ID] {
-			namedPrebuilds[imageName] = prebuildName
-		}
+		maps.Copy(namedPrebuilds, catalog.evals[evalStatus.ID].namedPrebuilds)
 	}
 	if len(namedPrebuilds) > 0 {
 		resolvedNamed = make(map[string]string, len(namedPrebuilds))

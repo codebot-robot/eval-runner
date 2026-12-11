@@ -228,7 +228,7 @@ func isEvalEligibleForEvalSetPool(manifestEval v1alpha1.ManifestEval, evalSet v1
 		}
 	}
 	if imageCatalog != nil {
-		if imageCatalog.evalPrimaryPrebuild[manifestEval.ID] != imageCatalog.evalSetPrimaryPrebuild[evalSet.Name] {
+		if imageCatalog.evals[manifestEval.ID].primaryPrebuild != imageCatalog.evalSets[evalSet.Name].primaryPrebuild {
 			return false
 		}
 	}

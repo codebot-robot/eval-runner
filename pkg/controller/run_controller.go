@@ -3674,7 +3674,7 @@ func (r *RunReconciler) executePendingTaskDecisions(
 		if decision.action != pendingTaskActionStart {
 			continue
 		}
-		hasManifestImages := imageCatalog != nil && len(imageCatalog.evalRequiredPrebuilds[decision.task.ID]) > 0
+		hasManifestImages := imageCatalog != nil && len(imageCatalog.evals[decision.task.ID].requiredPrebuilds) > 0
 		outcome := r.startPendingTask(ctx, run, manifest, imageCatalog, decision.task, hasManifestImages, isInClusterImageRegistry, sandboxesByTask)
 		if outcome.waiting {
 			continue
@@ -3907,7 +3907,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	hasManifestImages := false
 	if manifestTask != nil {
 		taskImage, evalResolvedImages = r.resolveEvalSandboxImages(run, imageCatalog, manifestTask)
-		hasManifestImages = imageCatalog != nil && len(imageCatalog.evalRequiredPrebuilds[manifestTask.ID]) > 0
+		hasManifestImages = imageCatalog != nil && len(imageCatalog.evals[manifestTask.ID].requiredPrebuilds) > 0
 		sandboxTask = isSandboxTask(*manifestTask)
 		if sandboxTask {
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)

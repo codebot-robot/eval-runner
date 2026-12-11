@@ -1069,3 +1069,81 @@ func TestManifestImages_PerEvalSetBuildsOnlySelectedEvalSetAndRespectsLexicalSha
 		t.Errorf("warm EVAL_IMAGES[db-mock] = %q, want scoped %q", warmResolvedImages["db-mock"], wantDjangoDBImageRef)
 	}
 }
+
+func TestManifestImages_EvalShadowingEvalSetImageBuildsAndOverridingNamedEvalSetImage(t *testing.T) {
+	manifest, err := discovery.ParseManifest([]byte(`{
+  "images": [
+    {"name": "shared-base", "context": "envs/shared-base"}
+  ],
+  "evalSets": [
+    {
+      "name": "app-suite",
+      "image": "shared-base",
+      "imageBuilds": [
+        {"name": "db-mock", "context": "envs/app/db"}
+      ],
+      "resources": [{"type": "sandbox"}],
+      "evals": [
+        {
+          "id": "app/default",
+          "spec": "app/default",
+          "command": ["pytest", "default.py"]
+        },
+        {
+          "id": "app/override",
+          "spec": "app/override",
+          "image": "python:3.12-slim",
+          "imageBuilds": [
+            {"name": "db-mock", "context": "envs/custom/db"}
+          ],
+          "command": ["pytest", "override.py"]
+        }
+      ]
+    }
+  ]
+}`))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if err := discovery.ValidateManifest(manifest); err != nil {
+		t.Fatalf("ValidateManifest: %v", err)
+	}
+
+	customDBBuild := v1alpha1.ManifestImageBuild{Context: "envs/custom/db"}
+	wantCustomDBPrebuild := syntheticScopedImagePrebuildName(customDBBuild)
+
+	prebuilds := initializePrebuilds([]v1alpha1.EvalStatus{
+		{ID: "app/override", Phase: v1alpha1.EvalPhasePending},
+	}, manifest)
+	if len(prebuilds) != 1 || prebuilds[0].Name != wantCustomDBPrebuild {
+		t.Fatalf("initializePrebuilds for app/override = %+v, want only [%q] (shadowed evalSet.imageBuilds and overridden evalSet.image must not be built)", prebuilds, wantCustomDBPrebuild)
+	}
+
+	registry := "registry.example.com/evals"
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-shadow-override", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/app.git", Commit: "commit-shadow-1"},
+		},
+	}
+	reconciler := &RunReconciler{
+		Config: ClusterConfig{ImageRegistry: registry},
+	}
+	catalog := buildManifestImageCatalog(manifest)
+
+	var overrideEval *v1alpha1.ManifestEval
+	for index := range manifest.Evals {
+		if manifest.Evals[index].ID == "app/override" {
+			overrideEval = &manifest.Evals[index]
+			break
+		}
+	}
+	containerImage, resolvedNamed := reconciler.resolveEvalSandboxImages(run, catalog, overrideEval)
+	if containerImage != "python:3.12-slim" {
+		t.Errorf("app/override containerImage = %q, want %q", containerImage, "python:3.12-slim")
+	}
+	wantCustomDBRef := resolvedScopedImageReference(registry, run, customDBBuild)
+	if len(resolvedNamed) != 1 || resolvedNamed["db-mock"] != wantCustomDBRef {
+		t.Errorf("app/override EVAL_IMAGES = %+v, want only {db-mock: %q}", resolvedNamed, wantCustomDBRef)
+	}
+}
