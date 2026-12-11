@@ -447,8 +447,8 @@ func validateBuildFlagValue(subject, fieldName, rawValue string) error {
 }
 
 func containsWhitespaceOrControl(value string) bool {
-	for _, char := range value {
-		if char <= 0x20 || char == 0x7f {
+	for _, character := range value {
+		if character <= 0x20 || character == 0x7f {
 			return true
 		}
 	}
@@ -460,8 +460,8 @@ func validateRelativeRepoPath(subject string, relativePath string, allowDot bool
 	if trimmed == "" || trimmed != relativePath {
 		return fmt.Errorf("%s %q must be a non-empty relative path without leading or trailing whitespace", subject, relativePath)
 	}
-	for _, char := range relativePath {
-		if char < 0x20 || char == 0x7f {
+	for _, character := range relativePath {
+		if character < 0x20 || character == 0x7f {
 			return fmt.Errorf("%s %q must not contain control characters", subject, relativePath)
 		}
 	}
