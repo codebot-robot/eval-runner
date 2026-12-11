@@ -70,12 +70,14 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	manifest := &v1alpha1.Manifest{
 		Images: []v1alpha1.ManifestImage{
 			{
-				Name:           "support-agent-env:v12",
-				Context:        "hack/env",
-				Dockerfile:     "hack/env/Dockerfile",
-				Target:         "runtime",
-				BuildArgs:      map[string]string{"PY_VERSION": "3.12"},
-				TimeoutSeconds: 600,
+				Name: "support-agent-env:v12",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{
+					Context:        "hack/env",
+					Dockerfile:     "hack/env/Dockerfile",
+					Target:         "runtime",
+					BuildArgs:      map[string]string{"PY_VERSION": "3.12"},
+					TimeoutSeconds: 600,
+				},
 			},
 		},
 		Evals: []v1alpha1.ManifestEval{
@@ -272,7 +274,7 @@ func TestManifestImages_ExternalRegistrySkipsInClusterRegistryAndReusesCommitMar
 
 	manifest := &v1alpha1.Manifest{
 		Images: []v1alpha1.ManifestImage{
-			{Name: "support-agent-env:v12", Context: "hack/env"},
+			{Name: "support-agent-env:v12", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/env"}},
 		},
 		Evals: []v1alpha1.ManifestEval{
 			{
@@ -373,7 +375,7 @@ func TestManifestImages_FailureIsolationAndMissingRegistry(t *testing.T) {
 		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			Images: []v1alpha1.ManifestImage{{Name: "broken-env:v1", Context: "hack/broken"}},
+			Images: []v1alpha1.ManifestImage{{Name: "broken-env:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/broken"}}},
 			Evals: []v1alpha1.ManifestEval{
 				{
 					ID:        "eval-dependent",
@@ -466,7 +468,7 @@ func TestManifestImages_FailureIsolationAndMissingRegistry(t *testing.T) {
 		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
 		manifest := &v1alpha1.Manifest{
-			Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: "hack/env"}},
+			Images: []v1alpha1.ManifestImage{{Name: "env:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/env"}}},
 			Evals: []v1alpha1.ManifestEval{{
 				ID:        "eval-a",
 				Spec:      "eval.py@a",
@@ -522,8 +524,8 @@ func TestManifestImages_GatesEvalSetOnAllActiveImagesRewritesPrebuildAndAvoidsSl
 
 	manifest := &v1alpha1.Manifest{
 		Images: []v1alpha1.ManifestImage{
-			{Name: "env:v1", Context: "hack/env"},
-			{Name: "sidecar:v1", Context: "hack/sidecar"},
+			{Name: "env:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/env"}},
+			{Name: "sidecar:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/sidecar"}},
 		},
 		Prebuilds: map[string]v1alpha1.ManifestPrebuild{
 			"prep": {
@@ -683,7 +685,7 @@ func TestManifestImages_GatesEvalSetOnAllActiveImagesRewritesPrebuildAndAvoidsSl
 
 	// Also verify blocked standalone eval waiting on a synthetic image prebuild does not starve a ready evalSet.
 	slotManifest := &v1alpha1.Manifest{
-		Images: []v1alpha1.ManifestImage{{Name: "slow-env:v1", Context: "hack/slow"}},
+		Images: []v1alpha1.ManifestImage{{Name: "slow-env:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "hack/slow"}}},
 		EvalSets: []v1alpha1.ManifestEvalSet{{
 			Name:      "ready-suite",
 			Image:     "prebuilt:v1",
@@ -717,5 +719,353 @@ func TestManifestImages_GatesEvalSetOnAllActiveImagesRewritesPrebuildAndAvoidsSl
 	allocations := reconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), 2, 2)
 	if allocations.standaloneSlots != 0 || len(allocations.taskSetBootOrder) != 2 {
 		t.Errorf("allocations = %+v, want standaloneSlots=0 and 2 ready-suite slots", allocations)
+	}
+}
+
+func resolvedScopedImageReference(registry string, run *v1alpha1.Run, spec v1alpha1.ManifestImageBuild) string {
+	return resolvedManifestImageReference(registry, run, scopedImageRepositoryPrefix+discovery.ImageBuildSpecFingerprint(spec))
+}
+
+func TestManifestImages_PerEvalSubsetDeduplicationCrossSubsetCacheAndPreStartFailure(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	sharedBuildSpec := v1alpha1.ManifestImageBuild{
+		Context:        "tasks/regex-log/environment",
+		Dockerfile:     "Dockerfile",
+		Target:         "runtime",
+		Platform:       "linux/amd64",
+		BuildArgs:      map[string]string{"PYTHON_VERSION": "3.12"},
+		TimeoutSeconds: 600,
+	}
+	sharedBuildSpecLongerTimeout := *sharedBuildSpec.DeepCopy()
+	sharedBuildSpecLongerTimeout.TimeoutSeconds = 1200
+
+	manifest := &v1alpha1.Manifest{
+		Images: []v1alpha1.ManifestImage{
+			{Name: "unused-top:v1", ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: "docker/unused"}},
+		},
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:         "tb/regex-log",
+				Spec:       "tb/regex-log",
+				ImageBuild: &sharedBuildSpec,
+				Command:    []string{"bash", "run-task.sh", "regex-log"},
+				Resources:  []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+			{
+				ID:         "tb/regex-log/oracle",
+				Spec:       "tb/regex-log/oracle",
+				ImageBuild: &sharedBuildSpecLongerTimeout,
+				Command:    []string{"bash", "run-task.sh", "regex-log", "oracle"},
+				Resources:  []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+			{
+				ID:         "tb/unselected",
+				Spec:       "tb/unselected",
+				ImageBuild: &v1alpha1.ManifestImageBuild{Context: "tasks/unselected/environment"},
+				Command:    []string{"bash", "run-task.sh", "unselected"},
+				Resources:  []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			},
+		},
+	}
+
+	registry := "registry.example.com/evals"
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-per-eval-subset", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/bench.git", Commit: "commit-per-eval"},
+			Model: "mockllm/model",
+			Evals: []string{"tb/regex-log", "tb/regex-log/oracle"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	wantPrebuildName := syntheticScopedImagePrebuildName(sharedBuildSpec)
+	wantImageRef := resolvedScopedImageReference(registry, run, sharedBuildSpec)
+
+	pollState := sandboxclient.AsyncTaskRunning
+	fakeSandboxClient := &sandboxclient.FakeClient{
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: pollState, ExitCode: 0}, nil
+		},
+	}
+
+	sink := artifacts.NewInMemorySink()
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    fakeSandboxClient,
+		ArtifactSink:     sink,
+		Now:              func() time.Time { return now },
+		Config: ClusterConfig{
+			MaxParallelEvals:     4,
+			PollProgressInterval: 5 * time.Second,
+			ImageRegistry:        registry,
+		},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Verify merged max timeout on the deduplicated synthetic prebuild spec.
+	resolvedSpec, isSynthetic, err := reconciler.resolvePrebuildSpec(run, manifest, wantPrebuildName)
+	if err != nil || !isSynthetic {
+		t.Fatalf("resolvePrebuildSpec = (%+v, %v, %v), want synthetic prebuild", resolvedSpec, isSynthetic, err)
+	}
+	if resolvedSpec.TimeoutSeconds != 1200 {
+		t.Errorf("deduplicated timeoutSeconds = %d, want 1200", resolvedSpec.TimeoutSeconds)
+	}
+
+	// Turn 1: initializes ONLY ONE deduplicated synthetic prebuild (not tb/unselected or unused-top).
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+
+	var updatedRun v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if len(updatedRun.Status.Prebuilds) != 1 || updatedRun.Status.Prebuilds[0].Name != wantPrebuildName {
+		t.Fatalf("Status.Prebuilds = %+v, want single %q", updatedRun.Status.Prebuilds, wantPrebuildName)
+	}
+
+	// Simulate pre-start failure on tb/regex-log (StartedAt == nil, non-prebuild failure message).
+	// The fingerprint-keyed synthetic prebuild must remain stable so tb/regex-log/oracle does not deadlock.
+	for index := range updatedRun.Status.Evals {
+		if updatedRun.Status.Evals[index].ID == "tb/regex-log" {
+			updatedRun.Status.Evals[index].Phase = v1alpha1.EvalPhaseFailed
+			updatedRun.Status.Evals[index].Message = "rejected before start: unsupported model"
+		}
+	}
+	if err := kubeClient.Status().Update(t.Context(), &updatedRun); err != nil {
+		t.Fatalf("update run with pre-start failure: %v", err)
+	}
+
+	prebuildSandboxName := discovery.PrebuildSandboxNameForRun(run.Name, wantPrebuildName)
+	createReadySandboxPodWithNode(t, kubeClient, prebuildSandboxName, "img-build-pod-1", "node-1", "10.244.0.60")
+
+	// Turn 2 starts build command; Turn 3 completes build and writes commit marker; Turn 4 launches oracle eval.
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+	if len(fakeSandboxClient.StartAsyncCalls) != 1 {
+		t.Fatalf("expected 1 StartAsync call, got %d", len(fakeSandboxClient.StartAsyncCalls))
+	}
+	buildCommand := fakeSandboxClient.StartAsyncCalls[0].Config.Command
+	for _, wantArg := range []string{wantImageRef, "tasks/regex-log/environment", "Dockerfile", "runtime", "linux/amd64", "PYTHON_VERSION=3.12"} {
+		if !slices.Contains(buildCommand, wantArg) {
+			t.Errorf("build command missing %q: %v", wantArg, buildCommand)
+		}
+	}
+
+	pollState = sandboxclient.AsyncTaskCompleted
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 3 error: %v", err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 4 error: %v", err)
+	}
+
+	var evalSandboxes sandboxv1beta1.SandboxList
+	if err := kubeClient.List(t.Context(), &evalSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+		discovery.LabelRunName: run.Name,
+		discovery.LabelRole:    discovery.RoleSample,
+	}); err != nil {
+		t.Fatalf("list eval sandboxes: %v", err)
+	}
+	if len(evalSandboxes.Items) != 1 {
+		t.Fatalf("expected 1 eval sandbox for tb/regex-log/oracle, got %d", len(evalSandboxes.Items))
+	}
+	if gotImage := evalSandboxes.Items[0].Spec.PodTemplate.Spec.Containers[0].Image; gotImage != wantImageRef {
+		t.Errorf("oracle sandbox image = %q, want %q", gotImage, wantImageRef)
+	}
+
+	// Cross-subset cache reuse: a second Run selecting ONLY tb/regex-log/oracle on the same commit
+	// must resolve the exact same synthetic prebuild name and hit the completion marker without building.
+	otherSubsetRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-other-subset", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  run.Spec.Repo,
+			Model: "mockllm/model",
+			Evals: []string{"tb/regex-log/oracle"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+	if err := kubeClient.Create(t.Context(), otherSubsetRun); err != nil {
+		t.Fatalf("create second subset run: %v", err)
+	}
+	reconciler.SetCachedManifest(otherSubsetRun.Namespace, otherSubsetRun.Name, manifest)
+	otherRequest := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: otherSubsetRun.Namespace, Name: otherSubsetRun.Name}}
+	if _, err := reconciler.Reconcile(t.Context(), otherRequest); err != nil {
+		t.Fatalf("second subset reconcile error: %v", err)
+	}
+
+	var updatedOtherRun v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), otherRequest.NamespacedName, &updatedOtherRun); err != nil {
+		t.Fatalf("get second subset run: %v", err)
+	}
+	if len(updatedOtherRun.Status.Prebuilds) != 1 || updatedOtherRun.Status.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseCompleted {
+		t.Fatalf("expected cached Completed synthetic prebuild on second subset run, got %+v", updatedOtherRun.Status.Prebuilds)
+	}
+	var secondRunPrebuildSandboxes sandboxv1beta1.SandboxList
+	if err := kubeClient.List(t.Context(), &secondRunPrebuildSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+		discovery.LabelRunName: otherSubsetRun.Name,
+		discovery.LabelRole:    discovery.RolePrebuild,
+	}); err != nil {
+		t.Fatalf("list second run prebuild sandboxes: %v", err)
+	}
+	if len(secondRunPrebuildSandboxes.Items) != 0 {
+		t.Fatalf("expected 0 prebuild sandboxes on cross-subset cache hit, got %d", len(secondRunPrebuildSandboxes.Items))
+	}
+}
+
+func TestManifestImages_PerEvalSetBuildsOnlySelectedEvalSetAndRespectsLexicalShadowing(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+
+	manifest, err := discovery.ParseManifest([]byte(`{
+  "images": [
+    {"name": "db-mock", "context": "top/db-mock"}
+  ],
+  "evalSets": [
+    {
+      "name": "django-suite",
+      "imageBuild": {"context": "envs/django", "dockerfile": "Dockerfile"},
+      "imageBuilds": [
+        {"name": "db-mock", "context": "envs/django/db"}
+      ],
+      "setupCommand": ["./setup.sh"],
+      "resources": [{"type": "sandbox"}],
+      "evals": [
+        {"id": "django/1", "spec": "django/1", "command": ["pytest", "t1.py"]},
+        {"id": "django/2", "spec": "django/2", "command": ["pytest", "t2.py"]}
+      ]
+    },
+    {
+      "name": "flask-suite",
+      "imageBuild": {"context": "envs/flask"},
+      "resources": [{"type": "sandbox"}],
+      "evals": [
+        {"id": "flask/1", "spec": "flask/1", "command": ["pytest", "f1.py"]}
+      ]
+    }
+  ]
+}`))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if err := discovery.ValidateManifest(manifest); err != nil {
+		t.Fatalf("ValidateManifest: %v", err)
+	}
+
+	registry := "registry.example.com/evals"
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-evalset-scoped-images", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/swebench.git", Commit: "commit-evalset-1"},
+			Model: "mockllm/model",
+			Evals: []string{"django/1", "django/2"},
+		},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+	}
+
+	djangoBuild := v1alpha1.ManifestImageBuild{Context: "envs/django", Dockerfile: "Dockerfile"}
+	djangoDBBuild := v1alpha1.ManifestImageBuild{Context: "envs/django/db"}
+	flaskBuild := v1alpha1.ManifestImageBuild{Context: "envs/flask"}
+
+	wantDjangoPrebuild := syntheticScopedImagePrebuildName(djangoBuild)
+	wantDjangoDBPrebuild := syntheticScopedImagePrebuildName(djangoDBBuild)
+	unwantedFlaskPrebuild := syntheticScopedImagePrebuildName(flaskBuild)
+	unwantedTopDBPrebuild := syntheticImagePrebuildName("db-mock")
+
+	wantDjangoImageRef := resolvedScopedImageReference(registry, run, djangoBuild)
+	wantDjangoDBImageRef := resolvedScopedImageReference(registry, run, djangoDBBuild)
+
+	fakeSandboxClient := &sandboxclient.FakeClient{
+		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
+	reconciler := &RunReconciler{
+		Client:           kubeClient,
+		Scheme:           scheme,
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient:    fakeSandboxClient,
+		ArtifactSink:     artifacts.NewInMemorySink(),
+		Now:              func() time.Time { return now },
+		Config: ClusterConfig{
+			MaxParallelEvals:     4,
+			PollProgressInterval: 5 * time.Second,
+			ImageRegistry:        registry,
+		},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Turn 1: initializes ONLY django-suite's two scoped image builds (not flask-suite or shadowed top-level db-mock).
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+
+	var updatedRun v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), request.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if len(updatedRun.Status.Prebuilds) != 2 {
+		t.Fatalf("expected 2 synthetic prebuilds for django-suite only, got %+v", updatedRun.Status.Prebuilds)
+	}
+	for _, prebuildStatus := range updatedRun.Status.Prebuilds {
+		if prebuildStatus.Name == unwantedFlaskPrebuild || prebuildStatus.Name == unwantedTopDBPrebuild {
+			t.Fatalf("unexpected prebuild initialized: %q", prebuildStatus.Name)
+		}
+		if prebuildStatus.Name != wantDjangoPrebuild && prebuildStatus.Name != wantDjangoDBPrebuild {
+			t.Fatalf("unexpected prebuild name %q", prebuildStatus.Name)
+		}
+	}
+
+	// Warm evalSet sandbox must stay gated until both builds complete.
+	var evalSetSandboxes sandboxv1beta1.SandboxList
+	if err := kubeClient.List(t.Context(), &evalSetSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+		discovery.LabelRole: discovery.RoleEvalSet,
+	}); err != nil {
+		t.Fatalf("list evalSet sandboxes: %v", err)
+	}
+	if len(evalSetSandboxes.Items) != 0 {
+		t.Fatalf("expected 0 warm evalSet sandboxes while image builds are running, got %d", len(evalSetSandboxes.Items))
+	}
+
+	createReadySandboxPodWithNode(t, kubeClient, discovery.PrebuildSandboxNameForRun(run.Name, wantDjangoPrebuild), "django-pod-1", "node-1", "10.244.0.70")
+	createReadySandboxPodWithNode(t, kubeClient, discovery.PrebuildSandboxNameForRun(run.Name, wantDjangoDBPrebuild), "django-db-pod-1", "node-1", "10.244.0.71")
+
+	for turn := 2; turn <= 4; turn++ {
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatalf("turn %d error: %v", turn, err)
+		}
+	}
+
+	if err := kubeClient.List(t.Context(), &evalSetSandboxes, client.InNamespace("eval-runner-sandbox"), client.MatchingLabels{
+		discovery.LabelRole: discovery.RoleEvalSet,
+	}); err != nil {
+		t.Fatalf("list warm evalSet sandboxes: %v", err)
+	}
+	if len(evalSetSandboxes.Items) == 0 {
+		t.Fatalf("expected warm evalSet sandbox to boot after image builds completed")
+	}
+	warmContainer := evalSetSandboxes.Items[0].Spec.PodTemplate.Spec.Containers[0]
+	if warmContainer.Image != wantDjangoImageRef {
+		t.Errorf("warm sandbox image = %q, want %q", warmContainer.Image, wantDjangoImageRef)
+	}
+	warmEnvironment := envMapForContainer(warmContainer)
+	var warmResolvedImages map[string]string
+	if err := json.Unmarshal([]byte(warmEnvironment[discovery.EvalImagesEnvironmentVariable]), &warmResolvedImages); err != nil {
+		t.Fatalf("unmarshal warm EVAL_IMAGES: %v", err)
+	}
+	if warmResolvedImages["db-mock"] != wantDjangoDBImageRef {
+		t.Errorf("warm EVAL_IMAGES[db-mock] = %q, want scoped %q", warmResolvedImages["db-mock"], wantDjangoDBImageRef)
 	}
 }

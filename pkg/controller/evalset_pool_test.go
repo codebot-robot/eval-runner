@@ -5497,7 +5497,7 @@ func TestEvalSetPool_DockerResource(t *testing.T) {
 		Resources: dockerResources,
 		EvalSet:   "compose-suite",
 	}
-	if !isEvalEligibleForEvalSetPool(matchingEval, evalSet) {
+	if !isEvalEligibleForEvalSetPool(matchingEval, evalSet, nil) {
 		t.Fatalf("expected matching docker eval to be eligible for docker evalSet pool")
 	}
 
@@ -5511,7 +5511,7 @@ func TestEvalSetPool_DockerResource(t *testing.T) {
 		},
 		EvalSet: "compose-suite",
 	}
-	if isEvalEligibleForEvalSetPool(mismatchedLimitsEval, evalSet) {
+	if isEvalEligibleForEvalSetPool(mismatchedLimitsEval, evalSet, nil) {
 		t.Errorf("expected eval with different docker limits to be ineligible for evalSet pool")
 	}
 
@@ -5522,7 +5522,7 @@ func TestEvalSetPool_DockerResource(t *testing.T) {
 		Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
 		EvalSet:   "compose-suite",
 	}
-	if isEvalEligibleForEvalSetPool(noDockerEval, evalSet) {
+	if isEvalEligibleForEvalSetPool(noDockerEval, evalSet, nil) {
 		t.Errorf("expected eval without docker resource to be ineligible for docker evalSet pool")
 	}
 }

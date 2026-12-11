@@ -98,11 +98,11 @@ type warmSandbox struct {
 
 type evalSetPlan struct {
 	manifest                  *v1alpha1.Manifest
+	imageCatalog              *manifestImageCatalog
 	taskSetsByName            map[string]v1alpha1.ManifestEvalSet
 	manifestTasksByID         map[string]v1alpha1.ManifestEval
 	pooledTaskSetByTaskID     map[string]string
 	requiredPrebuildsByEvalID map[string][]string
-	requiredImagesByEvalID    map[string][]string
 }
 
 type evalSetReconcileResult struct {
@@ -166,31 +166,32 @@ func clearWorkspaceOutCommand() []string {
 }
 
 func buildEvalSetPlan(manifest *v1alpha1.Manifest) *evalSetPlan {
+	imageCatalog := buildManifestImageCatalog(manifest)
 	plan := &evalSetPlan{
 		manifest:                  manifest,
+		imageCatalog:              imageCatalog,
 		taskSetsByName:            make(map[string]v1alpha1.ManifestEvalSet),
 		manifestTasksByID:         make(map[string]v1alpha1.ManifestEval),
 		pooledTaskSetByTaskID:     make(map[string]string),
-		requiredPrebuildsByEvalID: evalPrebuildsByID(manifest),
-		requiredImagesByEvalID:    evalRequiredImagesByID(manifest),
+		requiredPrebuildsByEvalID: evalPrebuildsByIDFromCatalog(manifest, imageCatalog),
 	}
 	if manifest == nil {
 		return plan
 	}
-	for _, taskSet := range manifest.EvalSets {
-		plan.taskSetsByName[taskSet.Name] = taskSet
+	for _, evalSet := range manifest.EvalSets {
+		plan.taskSetsByName[evalSet.Name] = evalSet
 	}
-	for _, manifestTask := range manifest.Evals {
-		plan.manifestTasksByID[manifestTask.ID] = manifestTask
-		if manifestTask.EvalSet == "" {
+	for _, manifestEval := range manifest.Evals {
+		plan.manifestTasksByID[manifestEval.ID] = manifestEval
+		if manifestEval.EvalSet == "" {
 			continue
 		}
-		taskSet, exists := plan.taskSetsByName[manifestTask.EvalSet]
+		evalSet, exists := plan.taskSetsByName[manifestEval.EvalSet]
 		if !exists {
 			continue
 		}
-		if isEvalEligibleForEvalSetPool(manifestTask, taskSet) {
-			plan.pooledTaskSetByTaskID[manifestTask.ID] = taskSet.Name
+		if isEvalEligibleForEvalSetPool(manifestEval, evalSet, imageCatalog) {
+			plan.pooledTaskSetByTaskID[manifestEval.ID] = evalSet.Name
 		}
 	}
 	return plan
@@ -208,36 +209,53 @@ func (plan *evalSetPlan) isPooledTask(taskID string) bool {
 	return pooled
 }
 
-func isEvalEligibleForEvalSetPool(manifestTask v1alpha1.ManifestEval, taskSet v1alpha1.ManifestEvalSet) bool {
-	if strings.TrimSpace(taskSet.Image) == "" {
+func isEvalEligibleForEvalSetPool(manifestEval v1alpha1.ManifestEval, evalSet v1alpha1.ManifestEvalSet, imageCatalog *manifestImageCatalog) bool {
+	if strings.TrimSpace(evalSet.Image) == "" && evalSet.ImageBuild == nil {
 		return false
 	}
-	if !isCommandOnlySandboxTask(&manifestTask) {
+	if !isCommandOnlySandboxTask(&manifestEval) {
 		return false
 	}
-	if manifestTask.Image != taskSet.Image {
+	if manifestEval.Image != evalSet.Image {
 		return false
 	}
-	evalDocker := resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
-	evalSetDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
+	if (manifestEval.ImageBuild == nil) != (evalSet.ImageBuild == nil) {
+		return false
+	}
+	if manifestEval.ImageBuild != nil && evalSet.ImageBuild != nil {
+		if discovery.ImageBuildSpecFingerprint(*manifestEval.ImageBuild) != discovery.ImageBuildSpecFingerprint(*evalSet.ImageBuild) {
+			return false
+		}
+	}
+	if imageCatalog != nil {
+		if imageCatalog.evalPrimaryPrebuild[manifestEval.ID] != imageCatalog.evalSetPrimaryPrebuild[evalSet.Name] {
+			return false
+		}
+	}
+	// Eval-scoped imageBuilds require per-eval EVAL_IMAGES injection, so keep those evals standalone.
+	if len(manifestEval.ImageBuilds) > 0 {
+		return false
+	}
+	evalDocker := resourcesRequire(manifestEval.Resources, v1alpha1.ResourceTypeDocker)
+	evalSetDocker := resourcesRequire(evalSet.Resources, v1alpha1.ResourceTypeDocker)
 	if evalDocker != evalSetDocker {
 		return false
 	}
-	taskKindCluster := taskRequiresKindCluster(manifestTask)
-	taskSetKindCluster := evalSetRequiresKindCluster(taskSet)
-	if taskKindCluster != taskSetKindCluster {
+	evalKindCluster := taskRequiresKindCluster(manifestEval)
+	evalSetKindCluster := evalSetRequiresKindCluster(evalSet)
+	if evalKindCluster != evalSetKindCluster {
 		return false
 	}
-	if taskRequiresGCPProject(manifestTask) != evalSetRequiresGCPProject(taskSet) {
+	if taskRequiresGCPProject(manifestEval) != evalSetRequiresGCPProject(evalSet) {
 		return false
 	}
-	if taskRequiresGKECluster(manifestTask) != evalSetRequiresGKECluster(taskSet) {
+	if taskRequiresGKECluster(manifestEval) != evalSetRequiresGKECluster(evalSet) {
 		return false
 	}
-	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestTask), discovery.EvalSetResourceLimits(taskSet)) {
+	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestEval), discovery.EvalSetResourceLimits(evalSet)) {
 		return false
 	}
-	if (evalDocker || taskKindCluster) && !equality.Semantic.DeepEqual(discovery.DockerResourceLimits(manifestTask), discovery.EvalSetDockerResourceLimits(taskSet)) {
+	if (evalDocker || evalKindCluster) && !equality.Semantic.DeepEqual(discovery.DockerResourceLimits(manifestEval), discovery.EvalSetDockerResourceLimits(evalSet)) {
 		return false
 	}
 	return true
@@ -735,16 +753,10 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
 
-	var resolvedImages map[string]string
-	var evalSetResolvedImages map[string]string
-	if plan != nil && plan.manifest != nil {
-		resolvedImages = r.resolvedManifestImages(run, plan.manifest)
-		evalSetResolvedImages = resolvedImagesSubset(activeEvalSetRequiredImages(run.Status.Evals, plan, taskSet, plan.manifest), resolvedImages)
-	}
-	resolvedEvalSetImage := resolveDeclaredImage(taskSet.Image, resolvedImages)
+	resolvedEvalSetImage, evalSetResolvedImages := r.resolveEvalSetSandboxImages(run, run.Status.Evals, plan, taskSet)
 
 	var imageRegistry string
-	if len(evalSetResolvedImages) > 0 {
+	if len(evalSetResolvedImages) > 0 || evalSetHasDeclaredImages(plan, taskSet) {
 		imageRegistry, _ = r.resolveImageRegistry(run)
 	} else if evalSetNeedsRegistry(plan, taskSet) {
 		r.cfgMu.RLock()
@@ -961,8 +973,8 @@ func countReadyPendingTasksByTaskSet(
 		readyForEvalSet, checked := evalSetImagesReady[taskSetName]
 		if !checked {
 			evalSet, exists := plan.taskSetsByName[taskSetName]
-			if exists && plan.manifest != nil {
-				readyForEvalSet = arePrebuildsReady(activeEvalSetImagePrebuilds(tasks, plan, evalSet, plan.manifest), prebuildPhases)
+			if exists && plan.imageCatalog != nil {
+				readyForEvalSet = arePrebuildsReady(activeEvalSetImagePrebuilds(tasks, plan, evalSet), prebuildPhases)
 			} else {
 				readyForEvalSet = true
 			}
