@@ -66,10 +66,10 @@ func evalSetNeedsInClusterRepoRegistry(plan *evalSetPlan, evalSet v1alpha1.Manif
 	if evalSetNeedsRegistry(plan, evalSet) {
 		return true
 	}
-	if !isInClusterImageRegistry || plan == nil || plan.manifest == nil {
+	if !isInClusterImageRegistry || plan == nil {
 		return false
 	}
-	return len(evalSetDeclaredImages(plan, evalSet, plan.manifest)) > 0
+	return evalSetHasDeclaredImages(plan, evalSet)
 }
 
 func (r *RunReconciler) resetReadyRepoRegistries() {

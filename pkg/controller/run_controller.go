@@ -3199,7 +3199,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 			var startOutcomes map[string]pendingTaskStartOutcome
 			waitingForOldTaskSandbox := false
-			waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, evalSetPlan.requiredImagesByEvalID, pendingDecisions, sandboxesByTask)
+			waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, evalSetPlan.imageCatalog, pendingDecisions, sandboxesByTask)
 			waitingForOldSandbox = waitingForOldSandbox || waitingForOldTaskSandbox
 			if len(startOutcomes) > 0 {
 				statusNow := metav1.NewTime(r.now())
@@ -3645,12 +3645,13 @@ func (r *RunReconciler) executePendingTaskDecisions(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
-	requiredImagesByEval map[string][]string,
+	imageCatalog *manifestImageCatalog,
 	decisions []pendingTaskDecision,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
 ) (bool, map[string]pendingTaskStartOutcome) {
 	logger := log.FromContext(ctx)
 	waitingForOldSandbox := false
+
 	for _, decision := range decisions {
 		switch decision.action {
 		case pendingTaskActionDeleteOldSandbox:
@@ -3673,8 +3674,8 @@ func (r *RunReconciler) executePendingTaskDecisions(
 		if decision.action != pendingTaskActionStart {
 			continue
 		}
-		hasManifestImages := len(requiredImagesByEval[decision.task.ID]) > 0
-		outcome := r.startPendingTask(ctx, run, manifest, decision.task, hasManifestImages, isInClusterImageRegistry, sandboxesByTask)
+		hasManifestImages := imageCatalog != nil && len(imageCatalog.evals[decision.task.ID].requiredPrebuilds) > 0
+		outcome := r.startPendingTask(ctx, run, manifest, imageCatalog, decision.task, hasManifestImages, isInClusterImageRegistry, sandboxesByTask)
 		if outcome.waiting {
 			continue
 		}
@@ -3699,6 +3700,7 @@ func (r *RunReconciler) startPendingTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
+	imageCatalog *manifestImageCatalog,
 	task v1alpha1.EvalStatus,
 	hasManifestImages bool,
 	isInClusterImageRegistry bool,
@@ -3849,7 +3851,7 @@ func (r *RunReconciler) startPendingTask(
 	sandboxTaskStatus := task
 	sandboxTaskStatus.GKECluster = gkeCluster
 	sandboxTaskStatus.GKEClusterEndpoint = gkeClusterEndpoint
-	desiredSandbox := r.buildPendingTaskSandbox(run, r.resolvedManifestImages(run, manifest), sandboxTaskStatus, manifestTask, sandboxName, token)
+	desiredSandbox := r.buildPendingTaskSandbox(run, imageCatalog, sandboxTaskStatus, manifestTask, sandboxName, token)
 	var createdSandbox *sandboxv1beta1.Sandbox
 	createErr := r.Create(ctx, desiredSandbox)
 	if createErr != nil && !apierrors.IsAlreadyExists(createErr) {
@@ -3889,7 +3891,7 @@ func (r *RunReconciler) ensureKindBootstrapConfigMap(ctx context.Context) error 
 
 func (r *RunReconciler) buildPendingTaskSandbox(
 	run *v1alpha1.Run,
-	resolvedImages map[string]string,
+	imageCatalog *manifestImageCatalog,
 	task v1alpha1.EvalStatus,
 	manifestTask *v1alpha1.ManifestEval,
 	sandboxName string,
@@ -3902,16 +3904,10 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	var taskLimits corev1.ResourceList
 	var dockerLimits corev1.ResourceList
 	var evalResolvedImages map[string]string
+	hasManifestImages := false
 	if manifestTask != nil {
-		taskImage = resolveDeclaredImage(manifestTask.Image, resolvedImages)
-		if len(resolvedImages) > 0 {
-			referenced := make([]string, 0, len(manifestTask.Images)+1)
-			if trimmed := strings.TrimSpace(manifestTask.Image); trimmed != "" {
-				referenced = append(referenced, trimmed)
-			}
-			referenced = append(referenced, manifestTask.Images...)
-			evalResolvedImages = resolvedImagesSubset(referenced, resolvedImages)
-		}
+		taskImage, evalResolvedImages = r.resolveEvalSandboxImages(run, imageCatalog, manifestTask)
+		hasManifestImages = imageCatalog != nil && len(imageCatalog.evals[manifestTask.ID].requiredPrebuilds) > 0
 		sandboxTask = isSandboxTask(*manifestTask)
 		if sandboxTask {
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)
@@ -3924,7 +3920,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	}
 
 	var imageRegistry string
-	if len(evalResolvedImages) > 0 {
+	if hasManifestImages || len(evalResolvedImages) > 0 {
 		imageRegistry, _ = r.resolveImageRegistry(run)
 	} else if taskNeedsRegistry(manifestTask) {
 		r.cfgMu.RLock()

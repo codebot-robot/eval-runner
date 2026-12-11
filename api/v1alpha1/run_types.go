@@ -641,22 +641,23 @@ const (
 	ResourceTypeKindCluster = "kind-cluster"
 )
 
-// ManifestImage describes a container image needed by evals.
-type ManifestImage struct {
-	// Name is the image name / tag (e.g. "support-agent-env:v12").
-	Name string `json:"name"`
-
+// ManifestImageBuild describes how to build a container image from the repository.
+type ManifestImageBuild struct {
 	// Context is the build context directory path within the repository (e.g. "hack/env" or ".").
 	Context string `json:"context"`
 
-	// Dockerfile is the optional repository-relative path to the Dockerfile.
-	// Defaults to "Dockerfile" inside Context when empty.
+	// Dockerfile is the optional path to the Dockerfile (resolved relative to Context first,
+	// then relative to the repository root). Defaults to "Dockerfile" inside Context when empty.
 	// +optional
 	Dockerfile string `json:"dockerfile,omitempty"`
 
 	// Target is the optional multi-stage build target passed via --target.
 	// +optional
 	Target string `json:"target,omitempty"`
+
+	// Platform is the optional target platform passed via --platform (e.g. "linux/amd64").
+	// +optional
+	Platform string `json:"platform,omitempty"`
 
 	// BuildArgs specifies optional key-value build arguments passed via --build-arg.
 	// +optional
@@ -666,6 +667,14 @@ type ManifestImage struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+}
+
+// ManifestImage describes a named container image built from the repository.
+type ManifestImage struct {
+	// Name is the image name / tag (e.g. "support-agent-env:v12").
+	Name string `json:"name"`
+
+	ManifestImageBuild `json:",inline"`
 }
 
 // ManifestEval describes a single eval discovered from .evals/list.
@@ -682,9 +691,16 @@ type ManifestEval struct {
 	// +kubebuilder:validation:Required
 	Spec string `json:"spec"`
 
-	// Image is the container image the eval runs in. If empty, uses the shared sample-runner image.
+	// Image is the container image the eval runs in (prebuilt image reference or declared image build name).
+	// If empty and ImageBuild is unset, uses the shared sample-runner image.
+	// Mutually exclusive with ImageBuild.
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// ImageBuild specifies an inline container image build spec for this eval's sandbox container.
+	// Mutually exclusive with Image.
+	// +optional
+	ImageBuild *ManifestImageBuild `json:"imageBuild,omitempty"`
 
 	// Command is the argv run inside the sandbox. If empty, uses the default invocation.
 	// +optional
@@ -694,9 +710,14 @@ type ManifestEval struct {
 	// +optional
 	Resources []ManifestResource `json:"resources,omitempty"`
 
-	// Images specifies which images built from the manifest this eval requires.
+	// Images specifies which named images declared in the manifest this eval requires.
 	// +optional
 	Images []string `json:"images,omitempty"`
+
+	// ImageBuilds declares named container image builds scoped to this eval.
+	// Built only when this eval is scheduled in a Run.
+	// +optional
+	ImageBuilds []ManifestImage `json:"imageBuilds,omitempty"`
 
 	// Paths specifies repository-relative path globs this eval is sensitive to.
 	// When evaluating pull requests, changed files are matched against these globs.
@@ -742,9 +763,15 @@ type ManifestEvalSet struct {
 	// +kubebuilder:validation:Required
 	Name string `json:"name"`
 
-	// Image is the default container image for evals in this set.
+	// Image is the default container image (prebuilt reference or declared image build name) for evals in this set.
+	// Mutually exclusive with ImageBuild.
 	// +optional
 	Image string `json:"image,omitempty"`
+
+	// ImageBuild specifies the default inline container image build spec for evals in this set.
+	// Mutually exclusive with Image.
+	// +optional
+	ImageBuild *ManifestImageBuild `json:"imageBuild,omitempty"`
 
 	// Workdir is the default working directory for evals in this set.
 	// +optional
@@ -754,9 +781,14 @@ type ManifestEvalSet struct {
 	// +optional
 	Resources []ManifestResource `json:"resources,omitempty"`
 
-	// Images specifies default manifest images required by evals in this set.
+	// Images specifies default manifest image names required by evals in this set.
 	// +optional
 	Images []string `json:"images,omitempty"`
+
+	// ImageBuilds declares named container image builds scoped to this eval set.
+	// Built only when at least one eval in this set is scheduled in a Run.
+	// +optional
+	ImageBuilds []ManifestImage `json:"imageBuilds,omitempty"`
 
 	// Paths specifies default repository-relative path globs for evals in this set.
 	// +optional

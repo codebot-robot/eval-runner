@@ -84,8 +84,8 @@ func initializePrebuilds(evals []v1alpha1.EvalStatus, manifest *v1alpha1.Manifes
 		return nil
 	}
 
-	prebuildsByEval := evalPrebuildsByID(manifest)
-	imagesByPrebuild := manifestImageByPrebuildName(manifest)
+	imageCatalog := buildManifestImageCatalog(manifest)
+	prebuildsByEval := evalPrebuildsByIDFromCatalog(manifest, imageCatalog)
 
 	seenPrebuilds := make(map[string]struct{})
 	var prebuildNames []string
@@ -123,8 +123,8 @@ func initializePrebuilds(evals []v1alpha1.EvalStatus, manifest *v1alpha1.Manifes
 			})
 			continue
 		}
-		if manifestImage, exists := imagesByPrebuild[prebuildName]; exists {
-			if err := discovery.ValidateManifestImage(manifestImage); err != nil {
+		if plannedBuild, exists := imageCatalog.buildsByPrebuildName[prebuildName]; exists {
+			if err := discovery.ValidateManifestImageBuild(fmt.Sprintf("image %q", plannedBuild.imageKey), plannedBuild.spec); err != nil {
 				statuses = append(statuses, v1alpha1.PrebuildStatus{
 					Name:    prebuildName,
 					Phase:   v1alpha1.PrebuildPhaseFailed,
