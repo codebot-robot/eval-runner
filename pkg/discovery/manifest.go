@@ -105,8 +105,12 @@ func NormalizeManifest(manifest *v1alpha1.Manifest) {
 }
 
 func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.ManifestEvalSet) {
-	if eval.Image == "" {
-		eval.Image = evalSet.Image
+	if strings.TrimSpace(eval.Image) == "" && eval.ImageBuild == nil {
+		if evalSet.Image != "" {
+			eval.Image = evalSet.Image
+		} else if evalSet.ImageBuild != nil {
+			eval.ImageBuild = evalSet.ImageBuild.DeepCopy()
+		}
 	}
 	if eval.Workdir == "" {
 		eval.Workdir = evalSet.Workdir
@@ -135,15 +139,16 @@ func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.Manifest
 
 // ValidateManifest validates the discovered manifest:
 // - Manifest must not be nil
+// - Images (if present) must have unique valid names and valid build specs
 // - Prebuilds (if present) must have valid DNS-1123 label names, non-blank image, non-empty command, timeoutSeconds >= 0, valid paths, and valid resources
-// - EvalSets (if present) must have unique valid DNS-1123 label names, at least one eval, valid prebuild/resources/workdir/paths/cohort, valid setup/reset commands and timeouts, and no conflicting nested evalSet names
+// - EvalSets (if present) must have unique valid DNS-1123 label names, at least one eval, valid image/imageBuild/imageBuilds/images/prebuild/resources/workdir/paths/cohort, valid setup/reset commands and timeouts, and no conflicting nested evalSet names
 // - evals (across top-level evals and evalSets) must not be empty and must not exceed MaxEvals
 // - Each eval must have a non-empty, unique ID
 // - Each eval must have a non-empty Spec that does not start with '-'
 // - Each eval's EvalSet (if set) must reference an existing evalSet in Manifest.EvalSets
 // - Each eval's Workdir (if set) must be relative and not contain '..'
-// - Each eval specifying command requires a non-blank image
-// - Each eval specifying sandbox resource requires a non-blank image
+// - Each eval specifying command requires a non-blank image or imageBuild
+// - Each eval specifying sandbox resource requires a non-blank image or imageBuild
 // - Each eval specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox, docker, or kind-cluster)
 // - Each eval's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
 func ValidateManifest(m *v1alpha1.Manifest) error {
@@ -151,7 +156,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		return fmt.Errorf("manifest cannot be nil")
 	}
 
-	declaredImages, err := validateManifestImages(m.Images)
+	declaredImages, err := validateManifestImages("images", m.Images)
 	if err != nil {
 		return err
 	}
@@ -160,7 +165,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		return err
 	}
 
-	seenEvalSets, err := validateManifestEvalSets(m.EvalSets, m.Prebuilds, declaredImages)
+	seenEvalSets, evalSetImagesByName, err := validateManifestEvalSets(m.EvalSets, m.Prebuilds, declaredImages)
 	if err != nil {
 		return err
 	}
@@ -205,13 +210,29 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			evalCountBySet[eval.EvalSet]++
 		}
 
-		if len(eval.Command) > 0 && strings.TrimSpace(eval.Image) == "" {
-			return fmt.Errorf("eval %q specifies command without image: command requires a non-blank image", id)
+		hasImage := strings.TrimSpace(eval.Image) != ""
+		hasImageBuild := eval.ImageBuild != nil
+		if hasImage && hasImageBuild {
+			return fmt.Errorf("eval %q specifies both image and imageBuild: only one may be set", id)
+		}
+		if hasImageBuild {
+			if err := ValidateManifestImageBuild(fmt.Sprintf("eval %q imageBuild", id), *eval.ImageBuild); err != nil {
+				return err
+			}
+		}
+
+		evalDeclaredImages, err := validateManifestImages(fmt.Sprintf("eval %q imageBuilds", id), eval.ImageBuilds)
+		if err != nil {
+			return err
+		}
+
+		if len(eval.Command) > 0 && !hasImage && !hasImageBuild {
+			return fmt.Errorf("eval %q specifies command without image: command requires a non-blank image or imageBuild", id)
 		}
 
 		for _, manifestResource := range eval.Resources {
-			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && strings.TrimSpace(eval.Image) == "" {
-				return fmt.Errorf("eval %q specifies sandbox resource without image: sandbox resource requires a non-blank image", id)
+			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && !hasImage && !hasImageBuild {
+				return fmt.Errorf("eval %q specifies sandbox resource without image: sandbox resource requires a non-blank image or imageBuild", id)
 			}
 			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster) && len(manifestResource.Limits) > 0 {
 				return fmt.Errorf("eval %q has invalid limits %v on %s resource: limits are only valid on sandbox, docker, or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
@@ -232,7 +253,13 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			}
 		}
 
-		if err := validateImageReferences(fmt.Sprintf("eval %q", id), eval.Images, declaredImages); err != nil {
+		if err := validateImageReferences(
+			fmt.Sprintf("eval %q", id),
+			eval.Images,
+			evalDeclaredImages,
+			evalSetImagesByName[eval.EvalSet],
+			declaredImages,
+		); err != nil {
 			return err
 		}
 
@@ -252,76 +279,97 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 	return nil
 }
 
-func validateManifestEvalSets(evalSets []v1alpha1.ManifestEvalSet, prebuilds map[string]v1alpha1.ManifestPrebuild, declaredImages map[string]v1alpha1.ManifestImage) (map[string]struct{}, error) {
+func validateManifestEvalSets(
+	evalSets []v1alpha1.ManifestEvalSet,
+	prebuilds map[string]v1alpha1.ManifestPrebuild,
+	declaredImages map[string]v1alpha1.ManifestImage,
+) (map[string]struct{}, map[string]map[string]v1alpha1.ManifestImage, error) {
 	seenEvalSets := make(map[string]struct{}, len(evalSets))
+	evalSetImagesByName := make(map[string]map[string]v1alpha1.ManifestImage, len(evalSets))
 	for i, evalSet := range evalSets {
 		if validationErrors := validation.IsDNS1123Label(evalSet.Name); len(validationErrors) > 0 {
-			return nil, fmt.Errorf("evalSet at index %d has invalid name %q: %s", i, evalSet.Name, strings.Join(validationErrors, "; "))
+			return nil, nil, fmt.Errorf("evalSet at index %d has invalid name %q: %s", i, evalSet.Name, strings.Join(validationErrors, "; "))
 		}
 		if _, exists := seenEvalSets[evalSet.Name]; exists {
-			return nil, fmt.Errorf("duplicate evalSet name %q at index %d", evalSet.Name, i)
+			return nil, nil, fmt.Errorf("duplicate evalSet name %q at index %d", evalSet.Name, i)
 		}
 		seenEvalSets[evalSet.Name] = struct{}{}
 
 		subject := fmt.Sprintf("evalSet %q", evalSet.Name)
+		hasImage := strings.TrimSpace(evalSet.Image) != ""
+		hasImageBuild := evalSet.ImageBuild != nil
+		if hasImage && hasImageBuild {
+			return nil, nil, fmt.Errorf("%s specifies both image and imageBuild: only one may be set", subject)
+		}
+		if hasImageBuild {
+			if err := ValidateManifestImageBuild(subject+" imageBuild", *evalSet.ImageBuild); err != nil {
+				return nil, nil, err
+			}
+		}
+		evalSetDeclaredImages, err := validateManifestImages(subject+" imageBuilds", evalSet.ImageBuilds)
+		if err != nil {
+			return nil, nil, err
+		}
+		evalSetImagesByName[evalSet.Name] = evalSetDeclaredImages
+
 		if err := validateWorkdir(subject, evalSet.Workdir); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := validatePathPatterns(subject, evalSet.Paths); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if evalSet.Cohort != "" {
 			if err := validateCohort(subject, evalSet.Cohort); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 		if evalSet.Prebuild != "" {
 			if _, exists := prebuilds[evalSet.Prebuild]; !exists {
-				return nil, fmt.Errorf("evalSet %q references undefined prebuild %q", evalSet.Name, evalSet.Prebuild)
+				return nil, nil, fmt.Errorf("evalSet %q references undefined prebuild %q", evalSet.Name, evalSet.Prebuild)
 			}
 		}
-		if err := validateImageReferences(subject, evalSet.Images, declaredImages); err != nil {
-			return nil, err
+		if err := validateImageReferences(subject, evalSet.Images, evalSetDeclaredImages, declaredImages); err != nil {
+			return nil, nil, err
 		}
 		if err := ValidateEvalSetResources(evalSet); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(evalSet.SetupCommand) > 0 {
 			if strings.TrimSpace(evalSet.SetupCommand[0]) == "" {
-				return nil, fmt.Errorf("evalSet %q has invalid setupCommand: executable must be non-blank", evalSet.Name)
+				return nil, nil, fmt.Errorf("evalSet %q has invalid setupCommand: executable must be non-blank", evalSet.Name)
 			}
-			if strings.TrimSpace(evalSet.Image) == "" {
-				return nil, fmt.Errorf("evalSet %q specifies setupCommand without image: setupCommand requires a non-blank image", evalSet.Name)
+			if !hasImage && !hasImageBuild {
+				return nil, nil, fmt.Errorf("evalSet %q specifies setupCommand without image: setupCommand requires a non-blank image or imageBuild", evalSet.Name)
 			}
 		}
 		if evalSet.SetupTimeoutSeconds != nil {
 			if *evalSet.SetupTimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *evalSet.SetupTimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
-				return nil, fmt.Errorf("evalSet %q has invalid setupTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.SetupTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
+				return nil, nil, fmt.Errorf("evalSet %q has invalid setupTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.SetupTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
 			}
 		}
 		if len(evalSet.ResetCommand) > 0 {
 			if strings.TrimSpace(evalSet.ResetCommand[0]) == "" {
-				return nil, fmt.Errorf("evalSet %q has invalid resetCommand: executable must be non-blank", evalSet.Name)
+				return nil, nil, fmt.Errorf("evalSet %q has invalid resetCommand: executable must be non-blank", evalSet.Name)
 			}
-			if strings.TrimSpace(evalSet.Image) == "" {
-				return nil, fmt.Errorf("evalSet %q specifies resetCommand without image: resetCommand requires a non-blank image", evalSet.Name)
+			if !hasImage && !hasImageBuild {
+				return nil, nil, fmt.Errorf("evalSet %q specifies resetCommand without image: resetCommand requires a non-blank image or imageBuild", evalSet.Name)
 			}
 		}
 		if evalSet.ResetTimeoutSeconds != nil {
 			if *evalSet.ResetTimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *evalSet.ResetTimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
-				return nil, fmt.Errorf("evalSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.ResetTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
+				return nil, nil, fmt.Errorf("evalSet %q has invalid resetTimeoutSeconds %d: must be between %d and %d", evalSet.Name, *evalSet.ResetTimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
 			}
 		}
 		if evalSet.MaxSandboxes != nil && *evalSet.MaxSandboxes < 1 {
-			return nil, fmt.Errorf("evalSet %q has invalid maxSandboxes %d: must be >= 1", evalSet.Name, *evalSet.MaxSandboxes)
+			return nil, nil, fmt.Errorf("evalSet %q has invalid maxSandboxes %d: must be >= 1", evalSet.Name, *evalSet.MaxSandboxes)
 		}
 		for _, nestedEval := range evalSet.Evals {
 			if nestedEval.EvalSet != "" && nestedEval.EvalSet != evalSet.Name {
-				return nil, fmt.Errorf("eval %q in evalSet %q has mismatched evalSet %q", nestedEval.ID, evalSet.Name, nestedEval.EvalSet)
+				return nil, nil, fmt.Errorf("eval %q in evalSet %q has mismatched evalSet %q", nestedEval.ID, evalSet.Name, nestedEval.EvalSet)
 			}
 		}
 	}
-	return seenEvalSets, nil
+	return seenEvalSets, evalSetImagesByName, nil
 }
 
 func validateWorkdir(subject string, workdir string) error {
@@ -335,55 +383,87 @@ func validateWorkdir(subject string, workdir string) error {
 	return nil
 }
 
-// ValidateManifestImage validates a single ManifestImage declaration.
-func ValidateManifestImage(image v1alpha1.ManifestImage) error {
-	name := strings.TrimSpace(image.Name)
-	if name == "" {
-		return fmt.Errorf("image has empty name")
-	}
-	if name != image.Name || strings.ContainsAny(name, " \t\r\n") {
-		return fmt.Errorf("image %q has invalid name: must not contain whitespace", image.Name)
-	}
-	if strings.HasPrefix(name, "-") || strings.Contains(name, "@") {
-		return fmt.Errorf("image %q has invalid name: must not start with '-' or contain '@'", image.Name)
-	}
-
-	contextPath := strings.TrimSpace(image.Context)
+// ValidateManifestImageBuild validates a single ManifestImageBuild specification.
+func ValidateManifestImageBuild(subject string, build v1alpha1.ManifestImageBuild) error {
+	contextPath := strings.TrimSpace(build.Context)
 	if contextPath == "" {
-		return fmt.Errorf("image %q has empty context", name)
+		return fmt.Errorf("%s has empty context", subject)
 	}
-	if err := validateRelativeRepoPath(fmt.Sprintf("image %q context", name), contextPath, true); err != nil {
+	if err := validateRelativeRepoPath(subject+" context", build.Context, true); err != nil {
 		return err
 	}
 
-	if image.Dockerfile != "" {
-		if err := validateRelativeRepoPath(fmt.Sprintf("image %q dockerfile", name), image.Dockerfile, false); err != nil {
+	if build.Dockerfile != "" {
+		if err := validateRelativeRepoPath(subject+" dockerfile", build.Dockerfile, false); err != nil {
 			return err
 		}
 	}
 
-	if image.Target != "" {
-		if strings.TrimSpace(image.Target) != image.Target || strings.ContainsAny(image.Target, " \t\r\n") || strings.HasPrefix(image.Target, "-") {
-			return fmt.Errorf("image %q has invalid target %q", name, image.Target)
+	if build.Target != "" {
+		if err := validateBuildFlagValue(subject, "target", build.Target); err != nil {
+			return err
 		}
 	}
 
-	if image.TimeoutSeconds < 0 {
-		return fmt.Errorf("image %q has invalid timeoutSeconds %d: must be >= 0", name, image.TimeoutSeconds)
+	if build.Platform != "" {
+		if err := validateBuildFlagValue(subject, "platform", build.Platform); err != nil {
+			return err
+		}
 	}
 
-	for key := range image.BuildArgs {
+	if build.TimeoutSeconds < 0 {
+		return fmt.Errorf("%s has invalid timeoutSeconds %d: must be >= 0", subject, build.TimeoutSeconds)
+	}
+
+	for key := range build.BuildArgs {
 		if !validBuildArgKeyRegex.MatchString(key) {
-			return fmt.Errorf("image %q has invalid buildArg key %q", name, key)
+			return fmt.Errorf("%s has invalid buildArg key %q", subject, key)
 		}
 	}
 
 	return nil
 }
 
+// ValidateManifestImage validates a single named ManifestImage declaration.
+func ValidateManifestImage(image v1alpha1.ManifestImage) error {
+	name := strings.TrimSpace(image.Name)
+	if name == "" {
+		return fmt.Errorf("image has empty name")
+	}
+	if name != image.Name || containsWhitespaceOrControl(name) {
+		return fmt.Errorf("image %q has invalid name: must not contain whitespace or control characters", image.Name)
+	}
+	if strings.HasPrefix(name, "-") || strings.Contains(name, "@") {
+		return fmt.Errorf("image %q has invalid name: must not start with '-' or contain '@'", image.Name)
+	}
+	return ValidateManifestImageBuild(fmt.Sprintf("image %q", name), image.ManifestImageBuild)
+}
+
+func validateBuildFlagValue(subject, fieldName, rawValue string) error {
+	if strings.TrimSpace(rawValue) != rawValue || containsWhitespaceOrControl(rawValue) || strings.HasPrefix(rawValue, "-") {
+		return fmt.Errorf("%s has invalid %s %q", subject, fieldName, rawValue)
+	}
+	return nil
+}
+
+func containsWhitespaceOrControl(value string) bool {
+	for _, char := range value {
+		if char <= 0x20 || char == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validateRelativeRepoPath(subject string, relativePath string, allowDot bool) error {
-	if strings.TrimSpace(relativePath) == "" || strings.ContainsRune(relativePath, 0) {
-		return fmt.Errorf("%s %q must be a non-empty relative path", subject, relativePath)
+	trimmed := strings.TrimSpace(relativePath)
+	if trimmed == "" || trimmed != relativePath {
+		return fmt.Errorf("%s %q must be a non-empty relative path without leading or trailing whitespace", subject, relativePath)
+	}
+	for _, char := range relativePath {
+		if char < 0x20 || char == 0x7f {
+			return fmt.Errorf("%s %q must not contain control characters", subject, relativePath)
+		}
 	}
 	if strings.HasPrefix(relativePath, "-") {
 		return fmt.Errorf("%s %q must not start with '-'", subject, relativePath)
@@ -406,11 +486,11 @@ func validateRelativeRepoPath(subject string, relativePath string, allowDot bool
 	return nil
 }
 
-func validateManifestImages(images []v1alpha1.ManifestImage) (map[string]v1alpha1.ManifestImage, error) {
+func validateManifestImages(subject string, images []v1alpha1.ManifestImage) (map[string]v1alpha1.ManifestImage, error) {
 	declared := make(map[string]v1alpha1.ManifestImage, len(images))
 	for index, image := range images {
 		if err := ValidateManifestImage(image); err != nil {
-			return nil, fmt.Errorf("images[%d]: %w", index, err)
+			return nil, fmt.Errorf("%s[%d]: %w", subject, index, err)
 		}
 		if _, exists := declared[image.Name]; exists {
 			return nil, fmt.Errorf("duplicate image name %q at index %d", image.Name, index)
@@ -420,12 +500,19 @@ func validateManifestImages(images []v1alpha1.ManifestImage) (map[string]v1alpha
 	return declared, nil
 }
 
-func validateImageReferences(subject string, imageReferences []string, declared map[string]v1alpha1.ManifestImage) error {
+func validateImageReferences(subject string, imageReferences []string, scopes ...map[string]v1alpha1.ManifestImage) error {
 	for index, imageReference := range imageReferences {
 		if strings.TrimSpace(imageReference) == "" {
 			return fmt.Errorf("%s has empty image reference at index %d", subject, index)
 		}
-		if _, exists := declared[imageReference]; !exists {
+		found := false
+		for _, scope := range scopes {
+			if _, exists := scope[imageReference]; exists {
+				found = true
+				break
+			}
+		}
+		if !found {
 			return fmt.Errorf("%s references undefined image %q", subject, imageReference)
 		}
 	}

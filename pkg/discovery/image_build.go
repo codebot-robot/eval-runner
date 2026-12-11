@@ -15,7 +15,12 @@
 package discovery
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"maps"
+	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -28,7 +33,8 @@ target_image="$1"
 image_context="$2"
 image_dockerfile="$3"
 image_target="$4"
-shift 4
+image_platform="$5"
+shift 5
 
 repo_root=$(pwd -P)
 
@@ -48,7 +54,13 @@ case "$context_real" in
     ;;
 esac
 
-dockerfile_path="${image_dockerfile:-${image_context}/Dockerfile}"
+if [ -z "$image_dockerfile" ]; then
+  dockerfile_path="${image_context}/Dockerfile"
+elif [ -f "${image_context}/${image_dockerfile}" ]; then
+  dockerfile_path="${image_context}/${image_dockerfile}"
+else
+  dockerfile_path="$image_dockerfile"
+fi
 if [ ! -f "$dockerfile_path" ]; then
   echo "Dockerfile not found: $dockerfile_path" >&2
   exit 1
@@ -96,6 +108,9 @@ set -- "$@" -f "$dockerfile_real"
 if [ -n "$image_target" ]; then
   set -- "$@" --target "$image_target"
 fi
+if [ -n "$image_platform" ]; then
+  set -- "$@" --platform "$image_platform"
+fi
 if [ -n "${EVAL_BUILDKIT_CACHE_REPO:-}" ]; then
   cache_ref="${EVAL_BUILDKIT_CACHE_REPO}:cache"
   set -- "$@" --cache-from "type=registry,ref=${cache_ref}"
@@ -107,29 +122,60 @@ fi
 docker buildx build "$@" -t "$target_image" --push -- "$context_real"
 `
 
+// ImageBuildSpecFingerprint computes a deterministic 12-hex-character SHA-256 fingerprint
+// over the normalized build inputs of spec (context, dockerfile, target, platform, and sorted buildArgs).
+// TimeoutSeconds is excluded because it does not affect the built image content.
+func ImageBuildSpecFingerprint(spec v1alpha1.ManifestImageBuild) string {
+	contextPath := strings.TrimSpace(spec.Context)
+	if contextPath != "" {
+		contextPath = path.Clean(contextPath)
+	}
+	dockerfilePath := strings.TrimSpace(spec.Dockerfile)
+	if dockerfilePath != "" {
+		dockerfilePath = path.Clean(dockerfilePath)
+	}
+	target := strings.TrimSpace(spec.Target)
+	platform := strings.TrimSpace(spec.Platform)
+
+	hasher := sha256.New()
+	writeField := func(label, value string) {
+		hasher.Write([]byte(label))
+		hasher.Write([]byte("="))
+		hasher.Write([]byte(strconv.Itoa(len(value))))
+		hasher.Write([]byte(":"))
+		hasher.Write([]byte(value))
+		hasher.Write([]byte(";"))
+	}
+	writeField("context", contextPath)
+	writeField("dockerfile", dockerfilePath)
+	writeField("target", target)
+	writeField("platform", platform)
+	for _, key := range slices.Sorted(maps.Keys(spec.BuildArgs)) {
+		writeField("argKey", key)
+		writeField("argVal", spec.BuildArgs[key])
+	}
+	return hex.EncodeToString(hasher.Sum(nil)[:6])
+}
+
 // BuildImageBuildCommand constructs the POSIX sh argv used by a synthetic image prebuild
 // to validate paths inside the repository root and run docker buildx build --push with
 // BuildKit registry caching. All user-controlled parameters are passed via positional
 // arguments to avoid shell interpolation.
-func BuildImageBuildCommand(image v1alpha1.ManifestImage, targetImage string) []string {
+func BuildImageBuildCommand(build v1alpha1.ManifestImageBuild, targetImage string) []string {
 	argv := []string{
 		"/bin/sh",
 		"-c",
 		imageBuildScript,
 		"image-build",
 		strings.TrimSpace(targetImage),
-		strings.TrimSpace(image.Context),
-		strings.TrimSpace(image.Dockerfile),
-		strings.TrimSpace(image.Target),
+		strings.TrimSpace(build.Context),
+		strings.TrimSpace(build.Dockerfile),
+		strings.TrimSpace(build.Target),
+		strings.TrimSpace(build.Platform),
 	}
-	if len(image.BuildArgs) > 0 {
-		keys := make([]string, 0, len(image.BuildArgs))
-		for key := range image.BuildArgs {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		for _, key := range keys {
-			argv = append(argv, key+"="+image.BuildArgs[key])
+	if len(build.BuildArgs) > 0 {
+		for _, key := range slices.Sorted(maps.Keys(build.BuildArgs)) {
+			argv = append(argv, key+"="+build.BuildArgs[key])
 		}
 	}
 	return argv

@@ -24,17 +24,29 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 )
 
+func manifestImage(name, contextPath string) v1alpha1.ManifestImage {
+	return v1alpha1.ManifestImage{
+		Name: name,
+		ManifestImageBuild: v1alpha1.ManifestImageBuild{
+			Context: contextPath,
+		},
+	}
+}
+
 func TestValidateManifest_Images(t *testing.T) {
 	t.Run("valid manifest with optional image fields and double-dot segment", func(t *testing.T) {
 		manifest := &v1alpha1.Manifest{
 			Images: []v1alpha1.ManifestImage{
 				{
-					Name:           "support-agent-env:v12",
-					Context:        ".",
-					Dockerfile:     "v1..v2/Dockerfile.eval",
-					Target:         "runtime",
-					BuildArgs:      map[string]string{"BASE_TAG": "3.12"},
-					TimeoutSeconds: 900,
+					Name: "support-agent-env:v12",
+					ManifestImageBuild: v1alpha1.ManifestImageBuild{
+						Context:        ".",
+						Dockerfile:     "v1..v2/Dockerfile.eval",
+						Target:         "runtime",
+						Platform:       "linux/amd64",
+						BuildArgs:      map[string]string{"BASE_TAG": "3.12"},
+						TimeoutSeconds: 900,
+					},
 				},
 			},
 			Evals: []v1alpha1.ManifestEval{
@@ -53,6 +65,72 @@ func TestValidateManifest_Images(t *testing.T) {
 		}
 	})
 
+	t.Run("valid per-eval and per-evalSet imageBuild inheritance and scoped imageBuilds", func(t *testing.T) {
+		rawManifest := `{
+  "images": [
+    {"name": "shared-base", "context": "docker/base"}
+  ],
+  "evals": [
+    {
+      "id": "tb/regex-log",
+      "spec": "tb/regex-log",
+      "imageBuild": {
+        "context": "tasks/regex-log/environment",
+        "dockerfile": "Dockerfile",
+        "platform": "linux/amd64",
+        "buildArgs": {"PYTHON_VERSION": "3.12"},
+        "timeoutSeconds": 900
+      },
+      "images": ["helper"],
+      "imageBuilds": [
+        {"name": "helper", "context": "tasks/regex-log/helper"}
+      ],
+      "command": ["bash", "run.sh"],
+      "resources": [{"type": "sandbox"}]
+    }
+  ],
+  "evalSets": [
+    {
+      "name": "django-suite",
+      "imageBuild": {"context": "envs/django", "dockerfile": "Dockerfile"},
+      "imageBuilds": [
+        {"name": "db-mock", "context": "envs/django/db"}
+      ],
+      "images": ["db-mock", "shared-base"],
+      "setupCommand": ["./setup.sh"],
+      "resetCommand": ["./reset.sh"],
+      "resources": [{"type": "sandbox"}],
+      "evals": [
+        {"id": "django/inherited", "spec": "django/inherited", "command": ["pytest", "test_1.py"]},
+        {"id": "django/prebuilt-override", "spec": "django/prebuilt-override", "image": "python:3.12-slim", "command": ["pytest", "test_2.py"]},
+        {"id": "django/custom-build-override", "spec": "django/custom-build-override", "imageBuild": {"context": "envs/django-custom"}, "command": ["pytest", "test_3.py"]}
+      ]
+    }
+  ]
+}`
+		manifest, err := ParseManifest([]byte(rawManifest))
+		if err != nil {
+			t.Fatalf("ParseManifest failed: %v", err)
+		}
+		if err := ValidateManifest(manifest); err != nil {
+			t.Fatalf("ValidateManifest failed: %v", err)
+		}
+
+		evalByID := make(map[string]v1alpha1.ManifestEval, len(manifest.Evals))
+		for _, eval := range manifest.Evals {
+			evalByID[eval.ID] = eval
+		}
+		if inherited := evalByID["django/inherited"]; inherited.Image != "" || inherited.ImageBuild == nil || inherited.ImageBuild.Context != "envs/django" {
+			t.Errorf("django/inherited = (image=%q, imageBuild=%+v), want inherited envs/django", inherited.Image, inherited.ImageBuild)
+		}
+		if prebuilt := evalByID["django/prebuilt-override"]; prebuilt.Image != "python:3.12-slim" || prebuilt.ImageBuild != nil {
+			t.Errorf("django/prebuilt-override = (image=%q, imageBuild=%+v), want prebuilt override", prebuilt.Image, prebuilt.ImageBuild)
+		}
+		if custom := evalByID["django/custom-build-override"]; custom.Image != "" || custom.ImageBuild == nil || custom.ImageBuild.Context != "envs/django-custom" {
+			t.Errorf("django/custom-build-override = (image=%q, imageBuild=%+v), want envs/django-custom override", custom.Image, custom.ImageBuild)
+		}
+	})
+
 	invalidCases := []struct {
 		name     string
 		manifest *v1alpha1.Manifest
@@ -60,51 +138,123 @@ func TestValidateManifest_Images(t *testing.T) {
 	}{
 		{
 			name:     "empty image name",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "", Context: "hack/env"}}},
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{manifestImage("", "hack/env")}},
 			wantErr:  "empty name",
 		},
 		{
 			name: "duplicate image name",
 			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{
-				{Name: "env:v1", Context: "a"},
-				{Name: "env:v1", Context: "b"},
+				manifestImage("env:v1", "a"),
+				manifestImage("env:v1", "b"),
 			}},
 			wantErr: "duplicate image name",
 		},
 		{
 			name:     "context traversal",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: "../outside"}}},
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{manifestImage("env:v1", "../outside")}},
 			wantErr:  "must not contain '..' path segments",
 		},
 		{
 			name:     "context leading dash",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: "-context"}}},
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{manifestImage("env:v1", "-context")}},
 			wantErr:  "must not start with '-'",
 		},
 		{
-			name:     "dockerfile traversal",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: ".", Dockerfile: "a/../Dockerfile"}}},
-			wantErr:  "must not contain '..' path segments",
+			name:     "context control character",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{manifestImage("env:v1", "hack"+string([]byte{0x0a})+"env")}},
+			wantErr:  "must not contain control characters",
 		},
 		{
-			name:     "dockerfile leading dash",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: ".", Dockerfile: "-Dockerfile"}}},
-			wantErr:  "must not start with '-'",
+			name: "dockerfile traversal",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", Dockerfile: "a/../Dockerfile"},
+			}}},
+			wantErr: "must not contain '..' path segments",
 		},
 		{
-			name:     "invalid target",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: ".", Target: "--privileged"}}},
-			wantErr:  "invalid target",
+			name: "dockerfile leading dash",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", Dockerfile: "-Dockerfile"},
+			}}},
+			wantErr: "must not start with '-'",
 		},
 		{
-			name:     "invalid buildArg key",
-			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: ".", BuildArgs: map[string]string{"BAD-KEY": "1"}}}},
-			wantErr:  "invalid buildArg key",
+			name: "dockerfile trailing whitespace",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", Dockerfile: "Dockerfile "},
+			}}},
+			wantErr: "without leading or trailing whitespace",
+		},
+		{
+			name: "invalid target",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", Target: "--privileged"},
+			}}},
+			wantErr: "invalid target",
+		},
+		{
+			name: "invalid platform",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", Platform: "--bad"},
+			}}},
+			wantErr: "invalid platform",
+		},
+		{
+			name: "invalid buildArg key",
+			manifest: &v1alpha1.Manifest{Images: []v1alpha1.ManifestImage{{
+				Name:               "env:v1",
+				ManifestImageBuild: v1alpha1.ManifestImageBuild{Context: ".", BuildArgs: map[string]string{"BAD-KEY": "1"}},
+			}}},
+			wantErr: "invalid buildArg key",
+		},
+		{
+			name: "eval sets both image and imageBuild",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{{
+					ID:         "eval-1",
+					Spec:       "eval.py@1",
+					Image:      "python:3.12",
+					ImageBuild: &v1alpha1.ManifestImageBuild{Context: "hack/env"},
+					Command:    []string{"pytest"},
+					Resources:  []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				}},
+			},
+			wantErr: "specifies both image and imageBuild",
+		},
+		{
+			name: "evalSet sets both image and imageBuild",
+			manifest: &v1alpha1.Manifest{
+				EvalSets: []v1alpha1.ManifestEvalSet{{
+					Name:       "set-a",
+					Image:      "python:3.12",
+					ImageBuild: &v1alpha1.ManifestImageBuild{Context: "hack/env"},
+					Evals:      []v1alpha1.ManifestEval{{ID: "eval-1", Spec: "eval.py@1", Command: []string{"pytest"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}}},
+				}},
+			},
+			wantErr: "specifies both image and imageBuild",
+		},
+		{
+			name: "eval imageBuild leading dash context",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{{
+					ID:         "eval-1",
+					Spec:       "eval.py@1",
+					ImageBuild: &v1alpha1.ManifestImageBuild{Context: "-bad"},
+					Command:    []string{"pytest"},
+					Resources:  []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				}},
+			},
+			wantErr: "must not start with '-'",
 		},
 		{
 			name: "eval references undefined image",
 			manifest: &v1alpha1.Manifest{
-				Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: "env"}},
+				Images: []v1alpha1.ManifestImage{manifestImage("env:v1", "env")},
 				Evals:  []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1", Images: []string{"missing:v1"}}},
 			},
 			wantErr: "undefined image",
@@ -112,7 +262,7 @@ func TestValidateManifest_Images(t *testing.T) {
 		{
 			name: "evalSet references undefined image",
 			manifest: &v1alpha1.Manifest{
-				Images: []v1alpha1.ManifestImage{{Name: "env:v1", Context: "env"}},
+				Images: []v1alpha1.ManifestImage{manifestImage("env:v1", "env")},
 				EvalSets: []v1alpha1.ManifestEvalSet{{
 					Name:   "set-a",
 					Images: []string{"missing:v1"},
@@ -136,6 +286,43 @@ func TestValidateManifest_Images(t *testing.T) {
 	}
 }
 
+func TestImageBuildSpecFingerprint(t *testing.T) {
+	specA := v1alpha1.ManifestImageBuild{
+		Context:        "./tasks/a/env",
+		Dockerfile:     "Dockerfile",
+		Target:         "runtime",
+		Platform:       "linux/amd64",
+		BuildArgs:      map[string]string{"B": "2", "A": "1"},
+		TimeoutSeconds: 300,
+	}
+	specSameDifferentTimeout := v1alpha1.ManifestImageBuild{
+		Context:        "tasks/a/env",
+		Dockerfile:     "./Dockerfile",
+		Target:         "runtime",
+		Platform:       "linux/amd64",
+		BuildArgs:      map[string]string{"A": "1", "B": "2"},
+		TimeoutSeconds: 1200,
+	}
+	specDifferentArg := v1alpha1.ManifestImageBuild{
+		Context:    "tasks/a/env",
+		Dockerfile: "Dockerfile",
+		Target:     "runtime",
+		Platform:   "linux/amd64",
+		BuildArgs:  map[string]string{"A": "1", "B": "3"},
+	}
+
+	fingerprintA := ImageBuildSpecFingerprint(specA)
+	if len(fingerprintA) != 12 {
+		t.Fatalf("len(fingerprintA) = %d, want 12", len(fingerprintA))
+	}
+	if fingerprintB := ImageBuildSpecFingerprint(specSameDifferentTimeout); fingerprintA != fingerprintB {
+		t.Errorf("equivalent specs produced different fingerprints: %q vs %q", fingerprintA, fingerprintB)
+	}
+	if fingerprintC := ImageBuildSpecFingerprint(specDifferentArg); fingerprintA == fingerprintC {
+		t.Errorf("different specs produced identical fingerprint %q", fingerprintA)
+	}
+}
+
 func TestBuildImageBuildCommand_BuildKitCachingAndSymlinkContainment(t *testing.T) {
 	rawRepoDir := t.TempDir()
 	repoDir, err := filepath.EvalSymlinks(rawRepoDir)
@@ -148,6 +335,9 @@ func TestBuildImageBuildCommand_BuildKitCachingAndSymlinkContainment(t *testing.
 	}
 	if err := os.WriteFile(filepath.Join(contextDir, "Dockerfile"), []byte("FROM alpine:3.20"), 0644); err != nil {
 		t.Fatalf("write Dockerfile: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(contextDir, "Dockerfile.dev"), []byte("FROM alpine:3.20"), 0644); err != nil {
+		t.Fatalf("write Dockerfile.dev: %v", err)
 	}
 
 	outsideDir := t.TempDir()
@@ -172,9 +362,9 @@ exit 0
 		t.Fatalf("write stub docker: %v", err)
 	}
 
-	runScript := func(imageSpec v1alpha1.ManifestImage, targetImage string, extraEnv map[string]string) (string, string, error) {
+	runScript := func(buildSpec v1alpha1.ManifestImageBuild, targetImage string, extraEnv map[string]string) (string, string, error) {
 		_ = os.Remove(dockerLogPath)
-		argv := BuildImageBuildCommand(imageSpec, targetImage)
+		argv := BuildImageBuildCommand(buildSpec, targetImage)
 		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Dir = repoDir
 		cmd.Env = append(os.Environ(),
@@ -189,24 +379,25 @@ exit 0
 		return string(output), string(logBytes), runErr
 	}
 
-	imageSpec := v1alpha1.ManifestImage{
-		Name:      "env:v1",
-		Context:   "hack/env",
-		Target:    "runtime",
-		BuildArgs: map[string]string{"Z_ARG": "two words", "A_ARG": "one"},
+	buildSpec := v1alpha1.ManifestImageBuild{
+		Context:    "hack/env",
+		Dockerfile: "Dockerfile.dev",
+		Target:     "runtime",
+		Platform:   "linux/amd64",
+		BuildArgs:  map[string]string{"Z_ARG": "two words", "A_ARG": "one"},
 	}
 	targetImage := "registry.local.svc/eval-images/repo/env:abc1234"
 
-	// 1. read-write BuildKit cache emits both --cache-from and mode=max --cache-to.
-	output, dockerLog, err := runScript(imageSpec, targetImage, map[string]string{
+	// 1. read-write BuildKit cache emits both --cache-from and mode=max --cache-to, and resolves context-relative Dockerfile.
+	output, dockerLog, err := runScript(buildSpec, targetImage, map[string]string{
 		"EVAL_BUILDKIT_CACHE_REPO": "registry.local.svc/buildkit-cache/repo/image-env",
 		"EVAL_BUILDKIT_CACHE_MODE": "read-write",
 	})
 	if err != nil {
 		t.Fatalf("build script failed: %v (output=%s)", err, output)
 	}
-	wantInvocation := "buildx build --build-arg A_ARG=one --build-arg Z_ARG=two words -f " + filepath.Join(contextDir, "Dockerfile") +
-		" --target runtime --cache-from type=registry,ref=registry.local.svc/buildkit-cache/repo/image-env:cache" +
+	wantInvocation := "buildx build --build-arg A_ARG=one --build-arg Z_ARG=two words -f " + filepath.Join(contextDir, "Dockerfile.dev") +
+		" --target runtime --platform linux/amd64 --cache-from type=registry,ref=registry.local.svc/buildkit-cache/repo/image-env:cache" +
 		" --cache-to type=registry,ref=registry.local.svc/buildkit-cache/repo/image-env:cache,mode=max,ignore-error=true" +
 		" -t " + targetImage + " --push -- " + contextDir
 	if !strings.Contains(dockerLog, wantInvocation) {
@@ -214,7 +405,7 @@ exit 0
 	}
 
 	// 2. read-only BuildKit cache (PR runs) emits --cache-from and omits --cache-to.
-	output, readOnlyLog, err := runScript(imageSpec, targetImage, map[string]string{
+	output, readOnlyLog, err := runScript(buildSpec, targetImage, map[string]string{
 		"EVAL_BUILDKIT_CACHE_REPO": "registry.local.svc/buildkit-cache/repo/image-env",
 		"EVAL_BUILDKIT_CACHE_MODE": "read-only",
 	})
@@ -228,28 +419,28 @@ exit 0
 	// 3. Symlink escapes and missing context fail cleanly without invoking docker buildx.
 	failureCases := []struct {
 		name      string
-		imageSpec v1alpha1.ManifestImage
+		buildSpec v1alpha1.ManifestImageBuild
 		wantErr   string
 	}{
 		{
 			name:      "missing context",
-			imageSpec: v1alpha1.ManifestImage{Name: "missing:v1", Context: "does-not-exist"},
+			buildSpec: v1alpha1.ManifestImageBuild{Context: "does-not-exist"},
 			wantErr:   "image build context directory not found: does-not-exist",
 		},
 		{
 			name:      "escaped context symlink",
-			imageSpec: v1alpha1.ManifestImage{Name: "escape-ctx:v1", Context: "escaped-context"},
+			buildSpec: v1alpha1.ManifestImageBuild{Context: "escaped-context"},
 			wantErr:   "image build context escapes repository root",
 		},
 		{
 			name:      "escaped dockerfile symlink",
-			imageSpec: v1alpha1.ManifestImage{Name: "escape-df:v1", Context: "hack/env", Dockerfile: "escaped-dockerfile"},
+			buildSpec: v1alpha1.ManifestImageBuild{Context: "hack/env", Dockerfile: "escaped-dockerfile"},
 			wantErr:   "Dockerfile escapes repository root",
 		},
 	}
 	for _, testCase := range failureCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			failureOutput, _, runErr := runScript(testCase.imageSpec, targetImage, nil)
+			failureOutput, _, runErr := runScript(testCase.buildSpec, targetImage, nil)
 			if runErr == nil {
 				t.Fatalf("expected error containing %q, got nil", testCase.wantErr)
 			}
