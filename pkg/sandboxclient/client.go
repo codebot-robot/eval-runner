@@ -357,9 +357,9 @@ func (c *sandboxdClient) Execute(ctx context.Context, cfg ProcessConfig) (*Execu
 	command := cfg.Command
 	cwd := cfg.Cwd
 	if len(command) > 0 && isAbsolutePathOutsideRoot(cwd, c.workspaceRoot) {
-		// sandboxd confines ProcessConfig.Cwd under its --root-dir (/workspace), turning
-		// "/app" into "/workspace/app". Change directory via POSIX sh so container paths
-		// outside /workspace execute in the requested working directory.
+		// sandboxd confines ProcessConfig.Cwd under its --root-dir (/var/lib/eval-runner),
+		// turning "/app" or "/workspace" into "<root-dir>/app". Change directory via POSIX sh
+		// so container paths outside workspaceRoot execute in the requested working directory.
 		wrapped := make([]string, 0, 5+len(command))
 		wrapped = append(wrapped, "/bin/sh", "-c", `cd -- "$1" && shift && exec "$@"`, "_", path.Clean(cwd))
 		wrapped = append(wrapped, command...)

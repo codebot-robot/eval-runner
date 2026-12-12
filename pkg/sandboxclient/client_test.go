@@ -775,31 +775,32 @@ func TestSandboxdClient_ExecuteAbsoluteCwdOutsideWorkspaceRoot(t *testing.T) {
 	client := &sandboxdClient{
 		grpcConn:      conn,
 		processClient: processv1.NewProcessServiceClient(conn),
-		workspaceRoot: "/workspace",
 	}
 
-	// 1. Path outside /workspace (/app) is translated via POSIX sh cd+exec with nil gRPC Cwd.
-	if _, err := client.Execute(t.Context(), ProcessConfig{
-		Command: []string{"bash", "-c", "pwd"},
-		Cwd:     "/app",
-	}); err != nil {
-		t.Fatalf("Execute(/app) failed: %v", err)
-	}
-	if mockServer.lastReq.GetConfig().Cwd != nil {
-		t.Errorf("expected nil gRPC Cwd for /app outside /workspace, got %q", mockServer.lastReq.GetConfig().GetCwd())
-	}
-	wantCmd := []string{"/bin/sh", "-c", `cd -- "$1" && shift && exec "$@"`, "_", "/app", "bash", "-c", "pwd"}
-	if len(mockServer.lastReq.GetConfig().GetCommand()) != len(wantCmd) {
-		t.Fatalf("unexpected wrapped command: got %v, want %v", mockServer.lastReq.GetConfig().GetCommand(), wantCmd)
-	}
-	for i := range wantCmd {
-		if mockServer.lastReq.GetConfig().GetCommand()[i] != wantCmd[i] {
-			t.Errorf("wrapped command[%d] = %q, want %q", i, mockServer.lastReq.GetConfig().GetCommand()[i], wantCmd[i])
+	// 1. Paths outside SandboxWorkspaceRoot (/app and container /workspace) are translated via POSIX sh cd+exec with nil gRPC Cwd.
+	for _, externalCwd := range []string{"/app", "/workspace"} {
+		if _, err := client.Execute(t.Context(), ProcessConfig{
+			Command: []string{"bash", "-c", "pwd"},
+			Cwd:     externalCwd,
+		}); err != nil {
+			t.Fatalf("Execute(%s) failed: %v", externalCwd, err)
+		}
+		if mockServer.lastReq.GetConfig().Cwd != nil {
+			t.Errorf("expected nil gRPC Cwd for %s outside %s, got %q", externalCwd, discovery.SandboxWorkspaceRoot, mockServer.lastReq.GetConfig().GetCwd())
+		}
+		wantCmd := []string{"/bin/sh", "-c", `cd -- "$1" && shift && exec "$@"`, "_", externalCwd, "bash", "-c", "pwd"}
+		if len(mockServer.lastReq.GetConfig().GetCommand()) != len(wantCmd) {
+			t.Fatalf("unexpected wrapped command for %s: got %v, want %v", externalCwd, mockServer.lastReq.GetConfig().GetCommand(), wantCmd)
+		}
+		for i := range wantCmd {
+			if mockServer.lastReq.GetConfig().GetCommand()[i] != wantCmd[i] {
+				t.Errorf("wrapped command[%d] for %s = %q, want %q", i, externalCwd, mockServer.lastReq.GetConfig().GetCommand()[i], wantCmd[i])
+			}
 		}
 	}
 
-	// 2. Relative path ("repo") and path inside /workspace ("/workspace/repo") pass Cwd directly.
-	for _, inRootCwd := range []string{"repo", "/workspace", "/workspace/repo"} {
+	// 2. Relative path ("repo") and paths inside SandboxWorkspaceRoot pass Cwd directly.
+	for _, inRootCwd := range []string{"repo", discovery.SandboxWorkspaceRoot, discovery.SandboxRepoDirectory} {
 		if _, err := client.Execute(t.Context(), ProcessConfig{
 			Command: []string{"pwd"},
 			Cwd:     inRootCwd,
