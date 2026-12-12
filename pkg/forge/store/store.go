@@ -118,7 +118,7 @@ func OpenWithOptions(opts StoreOptions) (*Store, error) {
 
 	if err := s.initSchemaAndIndexes(); err != nil {
 		if closeErr := db.Close(); closeErr != nil {
-			return nil, fmt.Errorf("init error: %w (db close error: %v)", err, closeErr)
+			return nil, fmt.Errorf("init error (db close error: %v): %w", closeErr, err)
 		}
 		return nil, err
 	}

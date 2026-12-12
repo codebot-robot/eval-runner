@@ -435,7 +435,7 @@ func (s *GCSSink) Load(ctx context.Context, path string) ([]byte, error) {
 	data, err := s.client.ReadObject(ctx, bucket, object, capLimit)
 	if err != nil {
 		if isObjectNotFound(err) {
-			return nil, fmt.Errorf("%w: failed to read artifact from gs://%s/%s: %v", artifacts.ErrNotFound, bucket, object, err)
+			return nil, fmt.Errorf("failed to read artifact from gs://%s/%s: %v: %w", bucket, object, err, artifacts.ErrNotFound)
 		}
 		return nil, fmt.Errorf("load artifact from gs://%s/%s: %w", bucket, object, err)
 	}
@@ -476,7 +476,7 @@ func (s *GCSSink) OpenStream(ctx context.Context, path string, hash string) (io.
 	rawReader, err := s.client.OpenReader(ctx, bucket, object)
 	if err != nil {
 		if isObjectNotFound(err) {
-			return nil, fmt.Errorf("%w: failed to read artifact from gs://%s/%s: %v", artifacts.ErrNotFound, bucket, object, err)
+			return nil, fmt.Errorf("failed to read artifact from gs://%s/%s: %v: %w", bucket, object, err, artifacts.ErrNotFound)
 		}
 		return nil, fmt.Errorf("open artifact stream from gs://%s/%s: %w", bucket, object, err)
 	}

@@ -320,7 +320,7 @@ func (s *LocalDirSink) Load(ctx context.Context, path string) ([]byte, error) {
 	f, err := os.Open(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
+			return nil, fmt.Errorf("%v: %w", err, ErrNotFound)
 		}
 		return nil, err
 	}
@@ -351,7 +351,7 @@ func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string)
 	file, err := os.Open(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %v", ErrNotFound, err)
+			return nil, fmt.Errorf("%v: %w", err, ErrNotFound)
 		}
 		return nil, err
 	}

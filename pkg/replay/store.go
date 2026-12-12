@@ -57,7 +57,7 @@ func StoreFromRecording(recording Recording) (*Store, error) {
 	baseVersion := extractBaseVersion(recording.NormalizerVersion)
 	normalizer, err := NewNormalizer(WithVersion(baseVersion), WithRules(recording.Rules...))
 	if err != nil {
-		return nil, fmt.Errorf("%w: construct normalizer from recording: %v", ErrInvalidRecording, err)
+		return nil, fmt.Errorf("construct normalizer from recording: %v: %w", err, ErrInvalidRecording)
 	}
 	store := NewStore(normalizer)
 	if err := store.Import(recording); err != nil {
@@ -329,14 +329,14 @@ func UnmarshalRecording(data []byte) (Recording, error) {
 
 	var recording Recording
 	if err := decoder.Decode(&recording); err != nil {
-		return Recording{}, fmt.Errorf("%w: decode JSON: %v", ErrInvalidRecording, err)
+		return Recording{}, fmt.Errorf("decode JSON: %v: %w", err, ErrInvalidRecording)
 	}
 	var trailing any
 	if err := decoder.Decode(&trailing); err != io.EOF {
 		if err == nil {
-			return Recording{}, fmt.Errorf("%w: unexpected trailing JSON data", ErrInvalidRecording)
+			return Recording{}, fmt.Errorf("unexpected trailing JSON data: %w", ErrInvalidRecording)
 		}
-		return Recording{}, fmt.Errorf("%w: invalid trailing JSON data: %v", ErrInvalidRecording, err)
+		return Recording{}, fmt.Errorf("invalid trailing JSON data: %v: %w", err, ErrInvalidRecording)
 	}
 	if err := validateRecording(recording); err != nil {
 		return Recording{}, err
@@ -368,7 +368,7 @@ func ReadRecording(reader io.Reader) (Recording, error) {
 // summed weights and counts for matching (key, responseHash) entries.
 func MergeRecordings(recordings ...Recording) (Recording, error) {
 	if len(recordings) == 0 {
-		return Recording{}, fmt.Errorf("%w: at least one recording is required to merge", ErrInvalidRecording)
+		return Recording{}, fmt.Errorf("at least one recording is required to merge: %w", ErrInvalidRecording)
 	}
 	if err := validateRecording(recordings[0]); err != nil {
 		return Recording{}, err
@@ -383,7 +383,7 @@ func MergeRecordings(recordings ...Recording) (Recording, error) {
 			return Recording{}, fmt.Errorf("recordings[%d]: %w", i, err)
 		}
 		if recordings[i].NormalizerVersion != baseVersion {
-			return Recording{}, fmt.Errorf("%w: recordings[%d] normalizerVersion %q does not match %q", ErrInvalidRecording, i, recordings[i].NormalizerVersion, baseVersion)
+			return Recording{}, fmt.Errorf("recordings[%d] normalizerVersion %q does not match %q: %w", i, recordings[i].NormalizerVersion, baseVersion, ErrInvalidRecording)
 		}
 		if err := mergedStore.Import(recordings[i]); err != nil {
 			return Recording{}, fmt.Errorf("recordings[%d]: %w", i, err)
@@ -394,27 +394,27 @@ func MergeRecordings(recordings ...Recording) (Recording, error) {
 
 func validateRecording(recording Recording) error {
 	if recording.SchemaVersion != CurrentRecordingSchemaVersion {
-		return fmt.Errorf("%w: unsupported schemaVersion %d (expected %d)", ErrInvalidRecording, recording.SchemaVersion, CurrentRecordingSchemaVersion)
+		return fmt.Errorf("unsupported schemaVersion %d (expected %d): %w", recording.SchemaVersion, CurrentRecordingSchemaVersion, ErrInvalidRecording)
 	}
 	if recording.NormalizerVersion == "" {
-		return fmt.Errorf("%w: normalizerVersion is required", ErrInvalidRecording)
+		return fmt.Errorf("normalizerVersion is required: %w", ErrInvalidRecording)
 	}
 	for i, entry := range recording.Entries {
 		if entry.Key == "" {
-			return fmt.Errorf("%w: entries[%d] key must not be empty", ErrInvalidRecording, i)
+			return fmt.Errorf("entries[%d] key must not be empty: %w", i, ErrInvalidRecording)
 		}
 		if len(entry.Answers) == 0 {
-			return fmt.Errorf("%w: entries[%d] (%s) must have at least one answer", ErrInvalidRecording, i, entry.Key)
+			return fmt.Errorf("entries[%d] (%s) must have at least one answer: %w", i, entry.Key, ErrInvalidRecording)
 		}
 		for j, answer := range entry.Answers {
 			if answer.ResponseHash == "" {
-				return fmt.Errorf("%w: entries[%d].answers[%d] responseHash must not be empty", ErrInvalidRecording, i, j)
+				return fmt.Errorf("entries[%d].answers[%d] responseHash must not be empty: %w", i, j, ErrInvalidRecording)
 			}
 			if answer.Weight <= 0 {
-				return fmt.Errorf("%w: entries[%d].answers[%d] weight must be positive, got %d", ErrInvalidRecording, i, j, answer.Weight)
+				return fmt.Errorf("entries[%d].answers[%d] weight must be positive, got %d: %w", i, j, answer.Weight, ErrInvalidRecording)
 			}
 			if err := ValidateResponse(answer.Response); err != nil {
-				return fmt.Errorf("%w: entries[%d].answers[%d]: %v", ErrInvalidRecording, i, j, err)
+				return fmt.Errorf("entries[%d].answers[%d]: %v: %w", i, j, err, ErrInvalidRecording)
 			}
 		}
 	}

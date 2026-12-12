@@ -1025,7 +1025,7 @@ func (r *RunReconciler) getOrLoadManifest(ctx context.Context, run *v1alpha1.Run
 	}
 
 	if run.Status.Discovery == nil || run.Status.Discovery.ManifestPath == "" {
-		return nil, fmt.Errorf("%w: discovery status or manifest path missing", ErrNeedsRediscovery)
+		return nil, fmt.Errorf("discovery status or manifest path missing: %w", ErrNeedsRediscovery)
 	}
 
 	manifestPath := run.Status.Discovery.ManifestPath
@@ -1046,25 +1046,25 @@ func (r *RunReconciler) getOrLoadManifest(ctx context.Context, run *v1alpha1.Run
 	loadCancel()
 	if err != nil {
 		if !sink.IsDurable() {
-			return nil, fmt.Errorf("%w: non-durable sink lost manifest (%v)", ErrNeedsRediscovery, err)
+			return nil, fmt.Errorf("non-durable sink lost manifest (%v): %w", err, ErrNeedsRediscovery)
 		}
 		if artifacts.IsNotFound(err) {
-			return nil, fmt.Errorf("%w: manifest not found at %s: %v", ErrNeedsRediscovery, manifestPath, err)
+			return nil, fmt.Errorf("manifest not found at %s: %v: %w", manifestPath, err, ErrNeedsRediscovery)
 		}
 		if isStepTimeout(loadCtx, err) {
-			return nil, fmt.Errorf("%w: load manifest from %s timed out: %v", ErrTransient, manifestPath, err)
+			return nil, fmt.Errorf("load manifest from %s timed out: %v: %w", manifestPath, err, ErrTransient)
 		}
 		if isTransientError(err) {
-			return nil, fmt.Errorf("%w: %v", ErrTransient, err)
+			return nil, fmt.Errorf("%v: %w", err, ErrTransient)
 		}
 		// Treat unclassified storage read failures on durable sink as transient to avoid deleting task sandboxes prematurely
-		return nil, fmt.Errorf("%w: %v", ErrTransient, err)
+		return nil, fmt.Errorf("%v: %w", err, ErrTransient)
 	}
 
 	h := sha256.Sum256(data)
 	actualHash := "sha256:" + hex.EncodeToString(h[:])
 	if run.Status.Discovery.ManifestHash != "" && actualHash != run.Status.Discovery.ManifestHash {
-		return nil, fmt.Errorf("%w: expected %s, got %s", ErrHashDrift, run.Status.Discovery.ManifestHash, actualHash)
+		return nil, fmt.Errorf("expected %s, got %s: %w", run.Status.Discovery.ManifestHash, actualHash, ErrHashDrift)
 	}
 
 	if int64(len(data)) > discovery.MaxManifestBytes {

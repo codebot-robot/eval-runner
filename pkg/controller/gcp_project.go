@@ -176,7 +176,7 @@ func (provisioner *RESTGCPProjectProvisioner) CreateProject(ctx context.Context,
 		cleanupErr := provisioner.DeleteProject(cleanupContext, projectID)
 		cleanupCancel()
 		if cleanupErr != nil {
-			return fmt.Errorf("%w (cleanup delete failed: %v)", stepErr, cleanupErr)
+			return fmt.Errorf("cleanup delete failed (%v): %w", cleanupErr, stepErr)
 		}
 		return stepErr
 	}
