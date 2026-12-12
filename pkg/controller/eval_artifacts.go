@@ -24,7 +24,6 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
-	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	corev1 "k8s.io/api/core/v1"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -32,7 +31,7 @@ import (
 )
 
 const (
-	taskLogsSandboxDirectory    = discovery.SandboxOutDirectory + "/logs"
+	taskLogsSandboxDirectory    = "/out/logs"
 	taskLogsReadPathPrefix      = "/out/logs"
 	taskArtifactStoragePrefix   = "logs-"
 	defaultMaxTaskArtifacts     = 20

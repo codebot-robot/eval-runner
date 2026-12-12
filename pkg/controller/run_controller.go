@@ -6478,6 +6478,9 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
+	if workspaceRoot := sandboxWorkspaceRootFromPod(pod); workspaceRoot != "" {
+		options = append(options, sandboxclient.WithWorkspaceRoot(workspaceRoot))
+	}
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()
