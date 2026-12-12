@@ -351,7 +351,12 @@ fi
 # Step 4: eval-runner-config ConfigMap
 step "ConfigMap eval-runner/eval-runner-config"
 SERVICE_PORTAL_DEFAULT_ADDR="service-portal-controller.service-portal-system.svc:8443"
-CONFIGURE_ARGS=(--no-restart --set "sandboxdImage=${DEFAULT_SANDBOXD_IMAGE}")
+SESSION_SERVER_DEFAULT_URL="http://eval-runner-sessionserver.eval-runner.svc"
+CONFIGURE_ARGS=(
+  --no-restart
+  --set "sandboxdImage=${DEFAULT_SANDBOXD_IMAGE}"
+  --set-default "sessionServerURL=${SESSION_SERVER_DEFAULT_URL}"
+)
 if [[ "${SKIP_SERVICE_PORTAL}" == "true" ]]; then
   CURRENT_SP_ADDR="$(kubectl -n eval-runner get configmap eval-runner-config -o jsonpath='{.data.servicePortalControllerAddress}' 2>/dev/null || echo "")"
   if [[ "${CURRENT_SP_ADDR}" == "${SERVICE_PORTAL_DEFAULT_ADDR}" ]]; then
@@ -575,7 +580,7 @@ else
   if [[ "${DRY_RUN}" == "true" ]]; then
     run_cmd "${REPO_ROOT}/dev/tasks/deploy" --dry-run "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
     if [[ "${RESTART}" == "true" ]]; then
-      for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
+      for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
         run_cmd kubectl -n eval-runner rollout restart "deployment/${d}"
       done
     else
@@ -586,14 +591,14 @@ else
         run_cmd kubectl -n eval-runner rollout restart deployment/eval-runner-webhook
       fi
     fi
-    for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
+    for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
       run_cmd kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
     run_cmd kubectl -n eval-runner logs deployment/eval-runner-controller --since-time="${STARTED_TIME}"
   else
     "${REPO_ROOT}/dev/tasks/deploy" "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
     if [[ "${RESTART}" == "true" ]]; then
-      for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
+      for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
         kubectl -n eval-runner rollout restart "deployment/${d}"
       done
     else
@@ -604,7 +609,7 @@ else
         kubectl -n eval-runner rollout restart deployment/eval-runner-webhook
       fi
     fi
-    for d in eval-runner-controller eval-runner-ui eval-runner-webhook; do
+    for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
       kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
 

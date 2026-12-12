@@ -191,7 +191,10 @@ func defaultSleep(ctx context.Context, d time.Duration) error {
 // RunReconciler reconciles a Run object
 type RunReconciler struct {
 	client.Client
-	APIReader     client.Reader
+	APIReader client.Reader
+	// SessionClient optionally directs Session and SessionMessage operations to a dedicated sessionserver.
+	// When nil, Session and SessionMessage operations fall back to Client / APIReader (kube-apiserver).
+	SessionClient client.Client
 	Scheme        *runtime.Scheme
 	ClientFactory sandboxclient.Factory
 
@@ -1271,6 +1274,11 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			}
 			if err := r.deleteAllGCPProjectsForRun(ctx, &run); err != nil {
 				return ctrl.Result{}, err
+			}
+			if r.SessionClient != nil {
+				if err := r.deleteAllSessionsForRun(ctx, run.Namespace, run.Name); err != nil {
+					return ctrl.Result{}, err
+				}
 			}
 			controllerutil.RemoveFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox)
 			if err := r.Update(ctx, &run); err != nil {
@@ -4167,6 +4175,20 @@ func (r *RunReconciler) uncachedReader() client.Reader {
 	return r.Client
 }
 
+func (r *RunReconciler) sessionClient() client.Client {
+	if r.SessionClient != nil {
+		return r.SessionClient
+	}
+	return r.Client
+}
+
+func (r *RunReconciler) sessionReader() client.Reader {
+	if r.SessionClient != nil {
+		return r.SessionClient
+	}
+	return r.uncachedReader()
+}
+
 func (r *RunReconciler) observeRunningTask(
 	ctx context.Context,
 	run *v1alpha1.Run,
@@ -4945,7 +4967,7 @@ func (r *RunReconciler) cleanupExecutionDeadlineExceeded(ctx context.Context, ru
 func (r *RunReconciler) cancelSessionsForRun(ctx context.Context, run *v1alpha1.Run) {
 	logger := log.FromContext(ctx)
 	var sessionList v1alpha1.SessionList
-	if err := r.uncachedReader().List(ctx, &sessionList,
+	if err := r.sessionReader().List(ctx, &sessionList,
 		client.InNamespace(run.Namespace),
 		client.MatchingLabels{v1alpha1.LabelSessionRun: run.Name},
 	); err != nil {
@@ -4966,10 +4988,27 @@ func (r *RunReconciler) cancelSessionsForRun(ctx context.Context, run *v1alpha1.
 		session.Status.Message = "cut off by Run execution deadline"
 		session.Status.FinishedAt = &now
 		session.Status.ObservedAt = &now
-		if err := r.Status().Update(ctx, session); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.sessionClient().Status().Update(ctx, session); err != nil && !apierrors.IsNotFound(err) {
 			logger.Error(err, "failed to cancel session on execution deadline", "run", run.Name, "session", session.Name)
 		}
 	}
+}
+
+func (r *RunReconciler) deleteAllSessionsForRun(ctx context.Context, runNamespace, runName string) error {
+	var sessionList v1alpha1.SessionList
+	if err := r.sessionReader().List(ctx, &sessionList,
+		client.InNamespace(runNamespace),
+		client.MatchingLabels{v1alpha1.LabelSessionRun: runName},
+	); err != nil {
+		return fmt.Errorf("list sessions for run %s/%s: %w", runNamespace, runName, err)
+	}
+	for i := range sessionList.Items {
+		session := &sessionList.Items[i]
+		if err := r.sessionClient().Delete(ctx, session); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete session %s/%s: %w", session.Namespace, session.Name, err)
+		}
+	}
+	return nil
 }
 
 func (r *RunReconciler) cleanupExecutedTaskSandboxes(
@@ -6083,7 +6122,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		sessionName = discovery.EvalSessionNameForRun(run.Name, task.ID, task.Restarts)
 	}
 	sessionKey := types.NamespacedName{Namespace: run.Namespace, Name: sessionName}
-	if err := r.uncachedReader().Get(ctx, sessionKey, &session); err == nil {
+	if err := r.sessionReader().Get(ctx, sessionKey, &session); err == nil {
 		sessionExists = true
 	} else if !apierrors.IsNotFound(err) {
 		logger.Error(err, "failed to get agent session", "session", sessionName)
@@ -6203,7 +6242,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 				return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("failed to set owner reference on agent session: %v", err)})
 			}
 		}
-		if createErr := r.Create(ctx, newSession); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+		if createErr := r.sessionClient().Create(ctx, newSession); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
 			logger.Error(createErr, "failed to create agent session", "session", sessionName)
 			return nil, nil
 		}
@@ -6222,7 +6261,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 
 	loadAgentOutcome := func() (agentPhaseOutcome, *taskTokensAndCost, bool) {
 		var messageList v1alpha1.SessionMessageList
-		if err := r.uncachedReader().List(ctx, &messageList,
+		if err := r.sessionReader().List(ctx, &messageList,
 			client.InNamespace(session.Namespace),
 			client.MatchingLabels{v1alpha1.LabelSession: session.Name},
 		); err != nil {

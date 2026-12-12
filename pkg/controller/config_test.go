@@ -2355,3 +2355,41 @@ func TestResolve_ImageRegistry(t *testing.T) {
 		}
 	}
 }
+
+func TestResolve_SessionServerURL(t *testing.T) {
+	resolved, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeySessionServerURL: " http://eval-runner-sessionserver.eval-runner.svc/ "},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(ConfigMap) failed: %v", err)
+	}
+	if resolved.SessionServerURL != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Errorf("SessionServerURL = %q, want trimmed URL", resolved.SessionServerURL)
+	}
+
+	disabled, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{ConfigMapKeySessionServerURL: "none"},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(none) failed: %v", err)
+	}
+	if disabled.SessionServerURL != "" {
+		t.Errorf("SessionServerURL = %q, want empty for none sentinel", disabled.SessionServerURL)
+	}
+
+	for _, invalidURL := range []string{
+		"eval-runner-sessionserver:80",
+		"http://",
+		"https://",
+		"ftp://eval-runner-sessionserver",
+	} {
+		if _, err := Resolve(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data:       map[string]string{ConfigMapKeySessionServerURL: invalidURL},
+		}, options.WithoutEnv()); err == nil {
+			t.Errorf("expected error for invalid sessionServerURL %q", invalidURL)
+		}
+	}
+}

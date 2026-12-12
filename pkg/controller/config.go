@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"math"
+	"net/url"
 	"reflect"
 	"sort"
 	"strings"
@@ -110,6 +111,7 @@ const (
 	ConfigMapKeyHTTPCacheServicePortalEnabled     = configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled
 	ConfigMapKeyOCICacheServicePortalEnabled      = configkeys.ConfigMapKeyOCICacheServicePortalEnabled
 	ConfigMapKeyServicePortalsNamespace           = configkeys.ConfigMapKeyServicePortalsNamespace
+	ConfigMapKeySessionServerURL                  = configkeys.ConfigMapKeySessionServerURL
 )
 
 // DefaultGCPProjectEvalRoles is the default set of project-level IAM roles granted
@@ -142,6 +144,7 @@ var KnownConfigMapKeys = map[string]struct{}{
 	ConfigMapKeyGCPWorkloadIdentityProvider:       {},
 	ConfigMapKeyModelPrices:                       {},
 	ConfigMapKeyModelCacheMode:                    {},
+	ConfigMapKeySessionServerURL:                  {},
 	ConfigMapKeyCommandUsers:                      {},
 	ConfigMapKeyAffinityMode:                      {},
 	ConfigMapKeySandboxEgressHosts:                {},
@@ -342,6 +345,7 @@ type ClusterConfig struct {
 	GCPProjectEvalRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project eval service accounts"`
 	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
+	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (empty = use kube-apiserver)"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
@@ -458,6 +462,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 		return fmt.Errorf("invalid %s: %w", ConfigMapKeyModelCacheMode, err)
 	}
 	controllerOptions.ModelCacheMode = parsedModelCacheMode
+
+	controllerOptions.SessionServerURL = strings.TrimRight(normalizeDisableableString(controllerOptions.SessionServerURL), "/")
+	if controllerOptions.SessionServerURL != "" {
+		parsedURL, parseErr := url.Parse(controllerOptions.SessionServerURL)
+		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			return fmt.Errorf("invalid %s %q: must be a valid http:// or https:// URL with a host", ConfigMapKeySessionServerURL, controllerOptions.SessionServerURL)
+		}
+	}
 
 	if controllerOptions.ArtifactBucket != "" {
 		if err := gcs.ValidateBucket(controllerOptions.ArtifactBucket); err != nil {
@@ -883,6 +895,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"gcpProjectEvalRoles", strings.Join(resolved.GCPProjectEvalRoles, ","),
 		"gkeClusterPool", strings.Join(resolved.GKEClusterPool, ","),
 		"modelCacheMode", resolved.ModelCacheMode,
+		"sessionServerURL", resolved.SessionServerURL,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,
@@ -1103,6 +1116,12 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 		if poolErr := r.pooledResourceSyncFunc(ctx); poolErr != nil {
 			r.logger.Error(poolErr, "error syncing PooledResources from cluster configuration")
 		}
+	}
+
+	if r.lastConfig != nil && r.lastConfig.SessionServerURL != resolved.SessionServerURL {
+		r.logger.Info("sessionServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
+			"previous", r.lastConfig.SessionServerURL,
+			"configured", resolved.SessionServerURL)
 	}
 
 	r.lastConfig = &resolved

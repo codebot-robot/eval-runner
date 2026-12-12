@@ -85,6 +85,8 @@ const (
 	ConfigMapKeyModelPrices = "modelPrices"
 	// ConfigMapKeyModelCacheMode is the ConfigMap key for the content-addressed LLM response cache mode ("off", "record", or "replay").
 	ConfigMapKeyModelCacheMode = "modelCacheMode"
+	// ConfigMapKeySessionServerURL is the ConfigMap key for the dedicated sessionserver base URL storing Session and SessionMessage objects.
+	ConfigMapKeySessionServerURL = "sessionServerURL"
 
 	// Service Portal keys (Service Portal Controller)
 
