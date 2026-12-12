@@ -712,11 +712,9 @@ type ManifestEval struct {
 	// +optional
 	RepoCheckout ManifestRepoCheckoutMode `json:"repoCheckout,omitempty"`
 
-	// VerifyPaths specifies repository-relative file or directory paths that are isolated from the
-	// agent container during the agent phase and restored into /workspace/repo before verification.
-	// With repoCheckout "verify-only", only these paths are restored for verification (instead of
-	// the entire repository); with repoCheckout "always", only these paths are removed before the
-	// agent phase and restored for verification. Valid only on agent evals when repoCheckout is not "none".
+	// VerifyPaths specifies repository-relative file or directory paths staged before removing
+	// /workspace/repo and restored into /workspace/repo before verification.
+	// Valid only on agent evals with repoCheckout "verify-only".
 	// +optional
 	VerifyPaths []string `json:"verifyPaths,omitempty"`
 
@@ -816,8 +814,8 @@ type ManifestEvalSet struct {
 	// +optional
 	RepoCheckout ManifestRepoCheckoutMode `json:"repoCheckout,omitempty"`
 
-	// VerifyPaths specifies default repository-relative file or directory paths isolated during
-	// the agent phase and restored into /workspace/repo before verification.
+	// VerifyPaths specifies default repository-relative file or directory paths staged and restored
+	// for verification on agent evals using repoCheckout "verify-only".
 	// +optional
 	VerifyPaths []string `json:"verifyPaths,omitempty"`
 
