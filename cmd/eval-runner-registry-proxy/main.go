@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -50,6 +51,7 @@ func main() {
 		os.Exit(0)
 	}
 
+	listenAddress = strings.TrimSpace(listenAddress)
 	if err := registryportal.ValidateLoopbackListenAddress(listenAddress); err != nil {
 		log.Fatalf("invalid --listen-addr: %v", err)
 	}
@@ -98,16 +100,16 @@ func main() {
 
 	log.Printf("starting eval-runner-registry-proxy %s on %s (registry namespace %s)", version.String(), listener.Addr().String(), effectiveNamespace)
 
-	serverErrCh := make(chan error, 1)
+	serverErrorChannel := make(chan error, 1)
 	go func() {
 		if serveErr := server.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			serverErrCh <- serveErr
+			serverErrorChannel <- serveErr
 		}
-		close(serverErrCh)
+		close(serverErrorChannel)
 	}()
 
 	select {
-	case serveErr := <-serverErrCh:
+	case serveErr := <-serverErrorChannel:
 		if serveErr != nil {
 			log.Fatalf("registry pull proxy server failed: %v", serveErr)
 		}

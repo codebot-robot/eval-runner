@@ -226,10 +226,9 @@ func (resolver *KubernetesServiceResolver) ResolveRegistryBackend(ctx context.Co
 }
 
 type parsedPullRequest struct {
-	namespace     string
-	serviceName   string
-	upstreamPath  string
-	upstreamQuery string
+	namespace    string
+	serviceName  string
+	upstreamPath string
 }
 
 // PullProxyOptions configures NewPullProxyHandler.
@@ -275,8 +274,8 @@ func NewPullProxyHandler(options PullProxyOptions) *PullProxyHandler {
 }
 
 // ServeHTTP enforces read-only HTTP methods (GET and HEAD only), handles health and /v2/ ping
-// endpoints locally, validates the requested registry target, and streams OCI pull responses
-// from the validated upstream per-repository registry.
+// endpoints locally, validates the requested registry target, and streams OCI manifest and
+// blob pulls from the validated upstream per-repository registry.
 func (handler *PullProxyHandler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodGet && request.Method != http.MethodHead {
 		writer.Header().Set("Allow", "GET, HEAD")
@@ -284,17 +283,41 @@ func (handler *PullProxyHandler) ServeHTTP(writer http.ResponseWriter, request *
 		return
 	}
 
+	if handler.handleLocalEndpoint(writer, request) {
+		return
+	}
+
+	parsed, err := parsePullProxyRequest(request)
+	if err != nil {
+		http.Error(writer, err.Error(), http.StatusNotFound)
+		return
+	}
+	if handler.resolver == nil {
+		http.Error(writer, "registry target resolver unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	upstreamURL, err := handler.resolver.ResolveRegistryBackend(request.Context(), parsed.namespace, parsed.serviceName)
+	if err != nil {
+		handler.writeResolutionError(writer, request.URL.Path, parsed, err)
+		return
+	}
+
+	handler.newReverseProxy(upstreamURL, parsed).ServeHTTP(writer, request)
+}
+
+func (handler *PullProxyHandler) handleLocalEndpoint(writer http.ResponseWriter, request *http.Request) bool {
 	switch request.URL.Path {
 	case "/healthz":
 		handler.writePlainResponse(writer, request.Method, http.StatusOK, "ok\n")
-		return
+		return true
 	case "/readyz":
 		if handler.readinessCheck != nil && !handler.readinessCheck() {
 			handler.writePlainResponse(writer, request.Method, http.StatusServiceUnavailable, "not ready\n")
-			return
+			return true
 		}
 		handler.writePlainResponse(writer, request.Method, http.StatusOK, "ok\n")
-		return
+		return true
 	case "/v2/":
 		writer.Header().Set("Docker-Distribution-Api-Version", "registry/2.0")
 		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -305,52 +328,47 @@ func (handler *PullProxyHandler) ServeHTTP(writer http.ResponseWriter, request *
 				handler.logger.V(1).Info("failed to write /v2/ ping response", "error", err)
 			}
 		}
-		return
+		return true
+	default:
+		return false
 	}
+}
 
-	parsed, err := parsePullProxyRequest(request)
-	if err != nil {
-		http.Error(writer, err.Error(), http.StatusNotFound)
-		return
+func (handler *PullProxyHandler) writeResolutionError(writer http.ResponseWriter, requestPath string, parsed parsedPullRequest, err error) {
+	switch {
+	case errors.Is(err, ErrForbiddenTarget):
+		handler.logger.Info("rejected pull request for unauthorized target",
+			"namespace", parsed.namespace,
+			"service", parsed.serviceName,
+			"path", requestPath,
+		)
+		http.Error(writer, "forbidden registry target", http.StatusForbidden)
+	case errors.Is(err, ErrTargetNotFound):
+		http.Error(writer, "registry service not found", http.StatusNotFound)
+	default:
+		handler.logger.Error(err, "failed to resolve registry target",
+			"namespace", parsed.namespace,
+			"service", parsed.serviceName,
+		)
+		http.Error(writer, "failed to resolve registry target", http.StatusBadGateway)
 	}
+}
 
-	if handler.resolver == nil {
-		http.Error(writer, "registry target resolver unavailable", http.StatusServiceUnavailable)
-		return
-	}
-
-	upstreamURL, err := handler.resolver.ResolveRegistryBackend(request.Context(), parsed.namespace, parsed.serviceName)
-	if err != nil {
-		switch {
-		case errors.Is(err, ErrForbiddenTarget):
-			handler.logger.Info("rejected pull request for unauthorized target",
-				"namespace", parsed.namespace,
-				"service", parsed.serviceName,
-				"path", request.URL.Path,
-			)
-			http.Error(writer, "forbidden registry target", http.StatusForbidden)
-		case errors.Is(err, ErrTargetNotFound):
-			http.Error(writer, "registry service not found", http.StatusNotFound)
-		default:
-			handler.logger.Error(err, "failed to resolve registry target",
-				"namespace", parsed.namespace,
-				"service", parsed.serviceName,
-			)
-			http.Error(writer, "failed to resolve registry target", http.StatusBadGateway)
-		}
-		return
-	}
-
+func (handler *PullProxyHandler) newReverseProxy(upstreamURL *url.URL, parsed parsedPullRequest) *httputil.ReverseProxy {
 	prefix := fmt.Sprintf("/v2/%s/%s/", parsed.namespace, parsed.serviceName)
-	reverseProxy := &httputil.ReverseProxy{
+	return &httputil.ReverseProxy{
 		Transport: handler.transport,
 		Rewrite: func(proxyRequest *httputil.ProxyRequest) {
 			proxyRequest.Out.URL.Scheme = upstreamURL.Scheme
 			proxyRequest.Out.URL.Host = upstreamURL.Host
 			proxyRequest.Out.Host = upstreamURL.Host
+			proxyRequest.Out.URL.User = nil
+			proxyRequest.Out.URL.Opaque = ""
 			proxyRequest.Out.URL.Path = parsed.upstreamPath
 			proxyRequest.Out.URL.RawPath = ""
-			proxyRequest.Out.URL.RawQuery = parsed.upstreamQuery
+			proxyRequest.Out.URL.RawQuery = ""
+			proxyRequest.Out.URL.Fragment = ""
+			proxyRequest.Out.URL.RawFragment = ""
 			proxyRequest.Out.Body = http.NoBody
 			proxyRequest.Out.ContentLength = 0
 			proxyRequest.Out.Header.Del("Authorization")
@@ -364,16 +382,9 @@ func (handler *PullProxyHandler) ServeHTTP(writer http.ResponseWriter, request *
 					response.Header.Del("Location")
 				}
 			}
-			if link := response.Header.Get("Link"); link != "" {
-				if strings.HasPrefix(link, "</v2/") {
-					response.Header.Set("Link", "<"+prefix+strings.TrimPrefix(link, "</v2/"))
-				} else {
-					response.Header.Del("Link")
-				}
-			}
 			return nil
 		},
-		ErrorHandler: func(responseWriter http.ResponseWriter, failedRequest *http.Request, proxyErr error) {
+		ErrorHandler: func(responseWriter http.ResponseWriter, _ *http.Request, proxyErr error) {
 			if errors.Is(proxyErr, context.Canceled) {
 				return
 			}
@@ -385,8 +396,6 @@ func (handler *PullProxyHandler) ServeHTTP(writer http.ResponseWriter, request *
 			http.Error(responseWriter, "upstream registry unavailable", http.StatusBadGateway)
 		},
 	}
-
-	reverseProxy.ServeHTTP(writer, request)
 }
 
 func parsePullProxyRequest(request *http.Request) (parsedPullRequest, error) {
@@ -396,14 +405,11 @@ func parsePullProxyRequest(request *http.Request) (parsedPullRequest, error) {
 	if hasUnsafeRawPath(request.URL.RawPath) || strings.ContainsAny(request.URL.Path, `\`+"\x00") {
 		return parsedPullRequest{}, errors.New("invalid request path")
 	}
-
-	path := request.URL.Path
-	if !strings.HasPrefix(path, "/v2/") {
+	if !strings.HasPrefix(request.URL.Path, "/v2/") {
 		return parsedPullRequest{}, errors.New("unsupported registry path")
 	}
 
-	trimmed := strings.TrimPrefix(path, "/v2/")
-	segments := strings.Split(trimmed, "/")
+	segments := strings.Split(strings.TrimPrefix(request.URL.Path, "/v2/"), "/")
 	if len(segments) < 5 {
 		return parsedPullRequest{}, errors.New("invalid OCI pull path")
 	}
@@ -413,22 +419,16 @@ func parsePullProxyRequest(request *http.Request) (parsedPullRequest, error) {
 		}
 	}
 
-	namespace := segments[0]
+	namespace, serviceName := segments[0], segments[1]
 	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
 		return parsedPullRequest{}, errors.New("invalid registry namespace")
 	}
-
-	serviceName := segments[1]
 	if !IsValidServiceName(serviceName) {
 		return parsedPullRequest{}, errors.New("invalid registry service name")
 	}
 
-	endpoint := segments[len(segments)-2]
-	tail := segments[len(segments)-1]
+	endpoint, tail := segments[len(segments)-2], segments[len(segments)-1]
 	repositorySegments := segments[2 : len(segments)-2]
-	if len(repositorySegments) == 0 {
-		return parsedPullRequest{}, errors.New("missing OCI repository name")
-	}
 	for _, segment := range repositorySegments {
 		if !ociRepositorySegmentPattern.MatchString(segment) {
 			return parsedPullRequest{}, errors.New("invalid OCI repository segment")
@@ -446,7 +446,6 @@ func parsePullProxyRequest(request *http.Request) (parsedPullRequest, error) {
 			serviceName:  serviceName,
 			upstreamPath: fmt.Sprintf("/v2/%s/manifests/%s", repositoryPath, tail),
 		}, nil
-
 	case "blobs":
 		if !ociDigestPattern.MatchString(tail) {
 			return parsedPullRequest{}, errors.New("invalid OCI blob digest")
@@ -456,29 +455,6 @@ func parsePullProxyRequest(request *http.Request) (parsedPullRequest, error) {
 			serviceName:  serviceName,
 			upstreamPath: fmt.Sprintf("/v2/%s/blobs/%s", repositoryPath, tail),
 		}, nil
-
-	case "tags":
-		if tail != "list" {
-			return parsedPullRequest{}, errors.New("invalid OCI tags endpoint")
-		}
-		return parsedPullRequest{
-			namespace:     namespace,
-			serviceName:   serviceName,
-			upstreamPath:  fmt.Sprintf("/v2/%s/tags/list", repositoryPath),
-			upstreamQuery: filterQueryParams(request.URL.Query(), "n", "last"),
-		}, nil
-
-	case "referrers":
-		if !ociDigestPattern.MatchString(tail) {
-			return parsedPullRequest{}, errors.New("invalid OCI referrers digest")
-		}
-		return parsedPullRequest{
-			namespace:     namespace,
-			serviceName:   serviceName,
-			upstreamPath:  fmt.Sprintf("/v2/%s/referrers/%s", repositoryPath, tail),
-			upstreamQuery: filterQueryParams(request.URL.Query(), "artifactType"),
-		}, nil
-
 	default:
 		return parsedPullRequest{}, errors.New("unsupported OCI registry endpoint")
 	}
@@ -494,19 +470,6 @@ func hasUnsafeRawPath(rawPath string) bool {
 		strings.Contains(lower, "%5c") ||
 		strings.Contains(lower, "%00") ||
 		strings.ContainsAny(rawPath, `\`+"\x00")
-}
-
-func filterQueryParams(values url.Values, allowedKeys ...string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	filtered := url.Values{}
-	for _, key := range allowedKeys {
-		if value := values.Get(key); value != "" {
-			filtered.Set(key, value)
-		}
-	}
-	return filtered.Encode()
 }
 
 func (handler *PullProxyHandler) writePlainResponse(writer http.ResponseWriter, method string, statusCode int, body string) {

@@ -252,13 +252,6 @@ func TestPullProxyHandler_ReadOnlyAndRoutingSecurity(t *testing.T) {
 			if request.Method == http.MethodGet {
 				_, _ = writer.Write([]byte("layer-bytes"))
 			}
-		case "/v2/eval-images/example_repo/app/tags/list":
-			writer.Header().Set("Link", `</v2/eval-images/example_repo/app/tags/list?last=v1&n=1>; rel="next"`)
-			writer.Header().Set("X-Observed-Query", request.URL.RawQuery)
-			writer.WriteHeader(http.StatusOK)
-			if request.Method == http.MethodGet {
-				_, _ = writer.Write([]byte(`{"name":"eval-images/example_repo/app","tags":["v1"]}`))
-			}
 		case "/v2/eval-images/example_repo/redirect-relative/blobs/" + validDigest:
 			writer.Header().Set("Location", "/v2/eval-images/example_repo/redirect-relative/blobs/"+validDigest)
 			writer.WriteHeader(http.StatusTemporaryRedirect)
@@ -396,44 +389,27 @@ func TestPullProxyHandler_ReadOnlyAndRoutingSecurity(t *testing.T) {
 		t.Errorf("Range header was not forwarded: %q", blobResponse.Header.Get("X-Observed-Range"))
 	}
 
-	// 5. Valid tags/list rewrites Link header and filters query parameters.
-	tagsResponse, err := client.Get(proxyServer.URL + "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/app/tags/list?n=1&last=v0&unexpected=drop")
-	if err != nil {
-		t.Fatalf("GET tags/list: %v", err)
-	}
-	_ = tagsResponse.Body.Close()
-	if tagsResponse.StatusCode != http.StatusOK {
-		t.Fatalf("tags/list status = %d, want 200", tagsResponse.StatusCode)
-	}
-	wantLink := `</v2/` + namespace + `/` + serviceName + `/eval-images/example_repo/app/tags/list?last=v1&n=1>; rel="next"`
-	if gotLink := tagsResponse.Header.Get("Link"); gotLink != wantLink {
-		t.Errorf("Link header = %q, want %q", gotLink, wantLink)
-	}
-	if gotQuery := tagsResponse.Header.Get("X-Observed-Query"); gotQuery != "last=v0&n=1" {
-		t.Errorf("upstream query = %q, want %q", gotQuery, "last=v0&n=1")
-	}
-
-	// 6. Upstream Location rewrite vs external redirect stripping.
-	relRedirectResp, err := client.Get(proxyServer.URL + "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/redirect-relative/blobs/" + validDigest)
+	// 5. Upstream Location rewrite vs external redirect stripping.
+	relativeRedirectResponse, err := client.Get(proxyServer.URL + "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/redirect-relative/blobs/" + validDigest)
 	if err != nil {
 		t.Fatalf("GET relative redirect: %v", err)
 	}
-	_ = relRedirectResp.Body.Close()
+	_ = relativeRedirectResponse.Body.Close()
 	wantLocation := "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/redirect-relative/blobs/" + validDigest
-	if got := relRedirectResp.Header.Get("Location"); got != wantLocation {
+	if got := relativeRedirectResponse.Header.Get("Location"); got != wantLocation {
 		t.Errorf("relative Location = %q, want %q", got, wantLocation)
 	}
 
-	extRedirectResp, err := client.Get(proxyServer.URL + "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/redirect-external/blobs/" + validDigest)
+	externalRedirectResponse, err := client.Get(proxyServer.URL + "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/redirect-external/blobs/" + validDigest)
 	if err != nil {
 		t.Fatalf("GET external redirect: %v", err)
 	}
-	_ = extRedirectResp.Body.Close()
-	if got := extRedirectResp.Header.Get("Location"); got != "" {
+	_ = externalRedirectResponse.Body.Close()
+	if got := externalRedirectResponse.Header.Get("Location"); got != "" {
 		t.Errorf("external Location was not stripped: %q", got)
 	}
 
-	// 7. Reject path traversal, upload endpoints, catalog, and unauthorized targets.
+	// 6. Reject path traversal, enumeration/upload endpoints, and unauthorized targets.
 	hitsBeforeBlocked := upstreamHits.Load()
 	blockedCases := []struct {
 		name       string
@@ -441,6 +417,8 @@ func TestPullProxyHandler_ReadOnlyAndRoutingSecurity(t *testing.T) {
 		wantStatus int
 	}{
 		{name: "catalog blocked", rawPath: "/v2/_catalog", wantStatus: http.StatusNotFound},
+		{name: "tags list blocked", rawPath: "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/app/tags/list", wantStatus: http.StatusNotFound},
+		{name: "referrers blocked", rawPath: "/v2/" + namespace + "/" + serviceName + "/eval-images/example_repo/app/referrers/" + validDigest, wantStatus: http.StatusNotFound},
 		{name: "blob uploads GET blocked", rawPath: "/v2/" + namespace + "/" + serviceName + "/app/blobs/uploads", wantStatus: http.StatusNotFound},
 		{name: "blob upload uuid GET blocked", rawPath: "/v2/" + namespace + "/" + serviceName + "/app/blobs/uploads/1234", wantStatus: http.StatusNotFound},
 		{name: "non-registry service rejected", rawPath: "/v2/" + namespace + "/kubernetes/app/manifests/latest", wantStatus: http.StatusNotFound},
