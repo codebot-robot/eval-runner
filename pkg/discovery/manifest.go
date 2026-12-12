@@ -49,21 +49,21 @@ const (
 	MaxManifestBytes int64 = 1 * 1024 * 1024
 
 	// DiscoveryManifestWorkspaceDir is the directory in the sandbox pod where discovery writes the manifest.
-	DiscoveryManifestWorkspaceDir = "/workspace/out"
+	DiscoveryManifestWorkspaceDir = SandboxOutDirectory
 
 	// DiscoveryManifestFilename is the filename of the discovered manifest JSON.
 	DiscoveryManifestFilename = "manifest.json"
 
 	// DiscoveryManifestWritePath is the absolute path inside the sandbox where discovery writes manifest.json.
-	// The discovery step executes: mkdir -p /workspace/out && ./.evals/list > /workspace/out/manifest.json
-	DiscoveryManifestWritePath = "/workspace/out/manifest.json"
+	// The discovery step executes: mkdir -p /var/lib/eval-runner/out && ./.evals/list > /var/lib/eval-runner/out/manifest.json
+	DiscoveryManifestWritePath = SandboxOutDirectory + "/" + DiscoveryManifestFilename
 
-	// DiscoveryManifestReadPath is the relative path from sandboxd's root-dir (/workspace) used by REST ReadFile.
-	// Since sandboxd runs with --root-dir=/workspace, requesting /out/manifest.json resolves to /workspace/out/manifest.json.
+	// DiscoveryManifestReadPath is the relative path from sandboxd's root-dir (/var/lib/eval-runner) used by REST ReadFile.
+	// Since sandboxd runs with --root-dir=/var/lib/eval-runner, requesting /out/manifest.json resolves to /var/lib/eval-runner/out/manifest.json.
 	DiscoveryManifestReadPath = "/out/manifest.json"
 
 	// DiscoveryCommand is the shell command used to discover evals and write the manifest file.
-	DiscoveryCommand = "mkdir -p /workspace/out && ./.evals/list > /workspace/out/manifest.json"
+	DiscoveryCommand = "mkdir -p " + SandboxOutDirectory + " && ./.evals/list > " + DiscoveryManifestWritePath
 )
 
 // ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any evalSets.
@@ -481,8 +481,8 @@ func validateWorkdir(subject string, workdir string, allowAbsolute bool, repoChe
 		}
 		if repoCheckout == v1alpha1.RepoCheckoutNone || repoCheckout == v1alpha1.RepoCheckoutVerifyOnly {
 			cleanedPosix := path.Clean(workdir)
-			if cleanedPosix == "/workspace/repo" || strings.HasPrefix(cleanedPosix, "/workspace/repo/") {
-				return fmt.Errorf("%s has invalid workdir %q: must not target /workspace/repo when repoCheckout is %q", subject, workdir, repoCheckout)
+			if cleanedPosix == SandboxRepoDirectory || strings.HasPrefix(cleanedPosix, SandboxRepoDirectory+"/") {
+				return fmt.Errorf("%s has invalid workdir %q: must not target %s when repoCheckout is %q", subject, workdir, SandboxRepoDirectory, repoCheckout)
 			}
 		}
 		return nil

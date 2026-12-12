@@ -660,13 +660,13 @@ func TestValidateManifest(t *testing.T) {
 }
 
 func TestDiscoveryPathsAgreement(t *testing.T) {
-	// Sandboxd starts with --root-dir=/workspace.
-	// REST ReadFile paths are interpreted relative to /workspace.
-	// Therefore, joining /workspace with DiscoveryManifestReadPath must exactly yield DiscoveryManifestWritePath.
-	resolvedPath := filepath.Clean(filepath.Join("/workspace", DiscoveryManifestReadPath))
+	// Sandboxd starts with --root-dir=SandboxWorkspaceRoot.
+	// REST ReadFile paths are interpreted relative to SandboxWorkspaceRoot.
+	// Therefore, joining SandboxWorkspaceRoot with DiscoveryManifestReadPath must exactly yield DiscoveryManifestWritePath.
+	resolvedPath := filepath.Clean(filepath.Join(SandboxWorkspaceRoot, DiscoveryManifestReadPath))
 	if resolvedPath != DiscoveryManifestWritePath {
-		t.Errorf("Read path %q under /workspace resolved to %q, but write path is %q",
-			DiscoveryManifestReadPath, resolvedPath, DiscoveryManifestWritePath)
+		t.Errorf("Read path %q under %s resolved to %q, but write path is %q",
+			DiscoveryManifestReadPath, SandboxWorkspaceRoot, resolvedPath, DiscoveryManifestWritePath)
 	}
 
 	// Verify that DiscoveryCommand creates the parent directory and writes to DiscoveryManifestWritePath
@@ -725,7 +725,7 @@ func assertTerminalBenchAgentTask(t *testing.T, eval *v1alpha1.ManifestEval, eva
 	assertTerminalBenchCommonFields(t, eval, evalName)
 	expectedScript := "examples/terminal-bench/run-task.sh"
 	if expectIsolated {
-		expectedScript = "/workspace/repo/examples/terminal-bench/run-task.sh"
+		expectedScript = SandboxRepoDirectory + "/examples/terminal-bench/run-task.sh"
 		if eval.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly {
 			t.Errorf("eval %s RepoCheckout = %q, want %q", eval.ID, eval.RepoCheckout, v1alpha1.RepoCheckoutVerifyOnly)
 		}
@@ -3300,7 +3300,7 @@ func TestDockerResourceLimits(t *testing.T) {
 
 func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T) {
 	sandboxResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
-	validAgent := &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/out/instruction.md"}
+	validAgent := &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/instruction.md"}
 
 	testCases := []struct {
 		name        string
@@ -3318,7 +3318,26 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 						Workdir:      "/app",
 						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
 						VerifyPaths:  []string{"task1/tests", "scripts/verify.sh"},
-						Command:      []string{"bash", "/workspace/repo/task1/tests/test.sh"},
+						Command:      []string{"bash", SandboxRepoDirectory + "/task1/tests/test.sh"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "sandbox agent eval with verify-only and container /workspace workdir allowed",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "tb/prove-plus-comm",
+						Spec:         "tb/prove-plus-comm",
+						Image:        "tb:v1",
+						Workdir:      "/workspace",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"examples/terminal-bench"},
+						Command:      []string{"bash", SandboxRepoDirectory + "/examples/terminal-bench/run-task.sh"},
 						Resources:    sandboxResources,
 						Agent:        validAgent,
 					},
@@ -3380,14 +3399,14 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 			expectError: true,
 		},
 		{
-			name: "workdir targeting /workspace/repo rejected with repoCheckout verify-only",
+			name: "workdir targeting SandboxRepoDirectory rejected with repoCheckout verify-only",
 			manifest: &v1alpha1.Manifest{
 				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:           "repo-workdir-verify-only",
 						Spec:         "repo-workdir-verify-only",
 						Image:        "tb:v1",
-						Workdir:      "/workspace/repo",
+						Workdir:      SandboxRepoDirectory,
 						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
 						Command:      []string{"pytest"},
 						Resources:    sandboxResources,
@@ -3398,14 +3417,14 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 			expectError: true,
 		},
 		{
-			name: "workdir subpath under /workspace/repo rejected with repoCheckout none",
+			name: "workdir subpath under SandboxRepoDirectory rejected with repoCheckout none",
 			manifest: &v1alpha1.Manifest{
 				Evals: []v1alpha1.ManifestEval{
 					{
 						ID:           "repo-subpath-none",
 						Spec:         "repo-subpath-none",
 						Image:        "tb:v1",
-						Workdir:      "/workspace/repo/subdir",
+						Workdir:      SandboxRepoDirectory + "/subdir",
 						RepoCheckout: v1alpha1.RepoCheckoutNone,
 						Command:      []string{"pytest"},
 						Resources:    sandboxResources,
@@ -3630,7 +3649,7 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 							{
 								ID:      "tb-set/task1",
 								Spec:    "tb/task1",
-								Command: []string{"bash", "/workspace/repo/shared/tests/test.sh"},
+								Command: []string{"bash", SandboxRepoDirectory + "/shared/tests/test.sh"},
 								Agent:   validAgent,
 							},
 							{
