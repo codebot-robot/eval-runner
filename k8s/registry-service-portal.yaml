@@ -28,3 +28,73 @@ preemptionPolicy: PreemptLowerPriority
 description: >-
   Protects eval-runner service-portal registries and caches from kubelet
   eviction ahead of default-priority eval sandbox pods.
+---
+# Node-local read-only OCI pull proxy DaemonSet allowing host kubelet/containerd
+# to pull images built in per-repository in-cluster registries via plain HTTP on
+# 127.0.0.1:25000 while remaining unreachable from non-hostNetwork pods.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: eval-runner-registry-proxy
+  namespace: eval-runner-registry-proxy
+  labels:
+    app: eval-runner-registry-proxy
+spec:
+  selector:
+    matchLabels:
+      app: eval-runner-registry-proxy
+  template:
+    metadata:
+      labels:
+        app: eval-runner-registry-proxy
+    spec:
+      serviceAccountName: eval-runner-registry-proxy
+      priorityClassName: eval-runner-service-portal
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      tolerations:
+      - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: registry-proxy
+        image: eval-runner
+        command:
+        - /eval-runner-registry-proxy
+        args:
+        - --listen-addr=127.0.0.1:25000
+        - --registry-namespace=eval-runner-service-portals
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          runAsNonRoot: true
+          capabilities:
+            drop:
+            - ALL
+          seccompProfile:
+            type: RuntimeDefault
+        livenessProbe:
+          httpGet:
+            host: 127.0.0.1
+            path: /healthz
+            port: 25000
+          initialDelaySeconds: 5
+          periodSeconds: 15
+        readinessProbe:
+          httpGet:
+            host: 127.0.0.1
+            path: /readyz
+            port: 25000
+          initialDelaySeconds: 2
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 25m
+            memory: 32Mi
+          limits:
+            cpu: 250m
+            memory: 128Mi

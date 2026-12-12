@@ -351,4 +351,43 @@ subjects:
 - kind: ServiceAccount
   name: eval-runner-webhook
   namespace: eval-runner
+---
+# ServiceAccount and read-only Service discovery Role for the node-local
+# loopback registry pull proxy DaemonSet. Scoped strictly to Services in
+# eval-runner-service-portals so the proxy can validate controller-managed
+# per-repository registries without requiring a ClusterRole.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eval-runner-registry-proxy
+  namespace: eval-runner-registry-proxy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eval-runner-registry-proxy
+  namespace: eval-runner-service-portals
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - services
+  verbs:
+  - get
+  - list
+  - watch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eval-runner-registry-proxy
+  namespace: eval-runner-service-portals
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eval-runner-registry-proxy
+subjects:
+- kind: ServiceAccount
+  name: eval-runner-registry-proxy
+  namespace: eval-runner-registry-proxy
 

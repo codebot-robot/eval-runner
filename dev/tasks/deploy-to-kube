@@ -294,7 +294,7 @@ if [[ "${DRY_RUN}" == "true" ]]; then
 fi
 
 # Step 1: Ensure namespaces
-step "Ensuring namespaces eval-runner, eval-runner-sandbox, and eval-runner-service-portals"
+step "Ensuring namespaces eval-runner, eval-runner-sandbox, eval-runner-service-portals, and eval-runner-registry-proxy"
 run_cmd kubectl apply -f "${REPO_ROOT}/k8s/00-namespaces.yaml"
 
 # Step 2: Install agent-sandbox at pinned release
@@ -583,6 +583,7 @@ else
       for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
         run_cmd kubectl -n eval-runner rollout restart "deployment/${d}"
       done
+      run_cmd kubectl -n eval-runner-registry-proxy rollout restart daemonset/eval-runner-registry-proxy
     else
       if [[ "${CONTROLLER_NEEDS_RESTART}" == "true" ]]; then
         run_cmd kubectl -n eval-runner rollout restart deployment/eval-runner-controller
@@ -594,6 +595,7 @@ else
     for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
       run_cmd kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    run_cmd kubectl -n eval-runner-registry-proxy rollout status daemonset/eval-runner-registry-proxy --timeout=300s
     run_cmd kubectl -n eval-runner logs deployment/eval-runner-controller --since-time="${STARTED_TIME}"
   else
     "${REPO_ROOT}/dev/tasks/deploy" "${DEPLOY_ARGS[@]+"${DEPLOY_ARGS[@]}"}"
@@ -601,6 +603,7 @@ else
       for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
         kubectl -n eval-runner rollout restart "deployment/${d}"
       done
+      kubectl -n eval-runner-registry-proxy rollout restart daemonset/eval-runner-registry-proxy
     else
       if [[ "${CONTROLLER_NEEDS_RESTART}" == "true" ]]; then
         kubectl -n eval-runner rollout restart deployment/eval-runner-controller
@@ -612,6 +615,7 @@ else
     for d in eval-runner-sessionserver eval-runner-controller eval-runner-ui eval-runner-webhook; do
       kubectl -n eval-runner rollout status "deployment/${d}" --timeout=300s
     done
+    kubectl -n eval-runner-registry-proxy rollout status daemonset/eval-runner-registry-proxy --timeout=300s
 
     SINCE_ARG=""
     if [[ "${RESTART}" == "true" || "${CONTROLLER_NEEDS_RESTART}" == "true" ]]; then
