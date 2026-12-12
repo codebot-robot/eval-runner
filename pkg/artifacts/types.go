@@ -33,6 +33,9 @@ const MaxSummarySamples = 10000
 // ErrNotFound indicates that an artifact was not found in the sink.
 var ErrNotFound = errors.New("artifact not found")
 
+// ErrHashMismatch indicates that a loaded artifact's SHA-256 hash does not match the expected hash.
+var ErrHashMismatch = errors.New("artifact hash mismatch")
+
 // IsNotFound checks if the error indicates a missing artifact.
 func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)
