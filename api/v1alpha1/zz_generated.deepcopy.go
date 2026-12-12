@@ -693,6 +693,10 @@ func (in *EvalStatus) DeepCopyInto(out *EvalStatus) {
 		*out = new(EvalResources)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.StepStartedAt != nil {
+		in, out := &in.StepStartedAt, &out.StepStartedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Artifacts != nil {
 		in, out := &in.Artifacts, &out.Artifacts
 		*out = make([]EvalArtifact, len(*in))

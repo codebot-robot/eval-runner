@@ -5073,14 +5073,26 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("failed to create pod: %v", err)
 		}
 
-		// Turn 2: RunReconciler runs prepareCommand, reads instruction, and creates Session
+		// Turn 2: RunReconciler starts async prepareCommand and records ExecutionID
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
+		}
+		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
+		if updatedRun.Status.Evals[1].ExecutionID == "" {
+			t.Fatalf("expected task-valid-agent prepare ExecutionID to be recorded")
+		}
+
+		// Turn 3: RunReconciler polls completed prepareCommand, reads instruction, creates Session, and clears ExecutionID
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 3 error: %v", err)
 		}
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
 		sessionName := updatedRun.Status.Evals[1].SessionName
 		if sessionName == "" {
 			t.Fatalf("expected task-valid-agent SessionName to be recorded")
+		}
+		if updatedRun.Status.Evals[1].ExecutionID != "" {
+			t.Errorf("expected task-valid-agent ExecutionID to be cleared once Session is recorded, got %q", updatedRun.Status.Evals[1].ExecutionID)
 		}
 
 		// Drive SessionReconciler and SessionMessageReconciler to completion
@@ -5089,9 +5101,14 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("expected session Succeeded/Completed, got %s/%s (%s)", session.Status.Phase, session.Status.Outcome, session.Status.Message)
 		}
 
-		// Turn 3: RunReconciler observes terminal Session, runs verify command, and completes task
+		// Turn 4: RunReconciler observes terminal Session and starts async verify command
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 3 error: %v", err)
+			t.Fatalf("turn 4 error: %v", err)
+		}
+
+		// Turn 5: RunReconciler polls completed verify command and completes task
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 5 error: %v", err)
 		}
 
 		if len(executedCommands) != 3 ||
@@ -5222,9 +5239,14 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Fatalf("failed to create pod: %v", err)
 		}
 
-		// Turn 2: create Session for agent task
+		// Turn 2: start async prepareCommand
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 2 error: %v", err)
+		}
+
+		// Turn 3: poll completed prepareCommand and create Session for agent task
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 3 error: %v", err)
 		}
 		var updatedRun v1alpha1.Run
 		_ = cl.Get(t.Context(), req.NamespacedName, &updatedRun)
@@ -5242,9 +5264,14 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			t.Errorf("expected session tokens total 300, got %+v", session.Status.Tokens)
 		}
 
-		// Turn 3: RunReconciler observes completed Session and runs verify command
+		// Turn 4: RunReconciler observes completed Session and starts async verify command
 		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("turn 3 error: %v", err)
+			t.Fatalf("turn 4 error: %v", err)
+		}
+
+		// Turn 5: RunReconciler polls completed verify command and completes task
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 5 error: %v", err)
 		}
 
 		if geminiCalls != 2 {
@@ -5444,7 +5471,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
 		badTask := task
 		badTask.Agent = &v1alpha1.ManifestEvalAgent{InstructionPath: "/etc/passwd"}
-		_, failed := reconciler.prepareAgentSessionInstruction(ctx, run, "task", nil, badTask, "repo", nil, 60, nil, nil)
+		_, failed := reconciler.readAgentSessionInstruction(ctx, run, "task", nil, badTask, 60, nil, nil)
 		if failed == nil || !strings.Contains(failed.message, "must be an absolute path inside /workspace") {
 			t.Errorf("expected failure for instruction outside workspace, got %v", failed)
 		}
@@ -5546,34 +5573,80 @@ func TestExecuteAgentPhase(t *testing.T) {
 		taskTimeout := 500
 		prepareTask := task
 		prepareTask.TimeoutSeconds = &taskTimeout
+		prepareTask.Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
 		prepareTask.Agent = &v1alpha1.ManifestEvalAgent{
 			PrepareCommand:  []string{"prepare.sh"},
 			InstructionPath: "/workspace/inst.md",
 		}
 
-		var observedTimeout time.Duration
+		baseTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+		// Simulate a 10-minute image pull between Sandbox creation (StartedAt) and prepare start (StepStartedAt).
+		sandboxStartedAt := metav1.NewTime(baseTime)
+		prepareStartedAt := metav1.NewTime(baseTime.Add(10 * time.Minute))
+		currentTime := prepareStartedAt.Time
+
 		fakeClient := &sandboxclient.FakeClient{
 			ExecFn: func(call int, execContext context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-				if deadline, ok := execContext.Deadline(); ok {
-					observedTimeout = time.Until(deadline)
-				}
-				return nil, context.DeadlineExceeded
+				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			},
+			StartAsyncFn: func(execContext context.Context, executionID string, config sandboxclient.ProcessConfig) error {
+				return nil
+			},
+			PollAsyncFn: func(execContext context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning}, nil
 			},
 		}
 
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-prepare-timeout", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
+		}
+		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 		reconciler := &RunReconciler{
-			AgentModel: agent.NewScriptedModel(),
+			Client:           kubeClient,
+			Scheme:           scheme,
+			SandboxNamespace: "eval-runner-sandbox",
+			SandboxClient:    fakeClient,
+			AgentModel:       agent.NewScriptedModel(),
+			Now:              func() time.Time { return currentTime },
 		}
-		run := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Model: "mockllm/model"}}
-		_, failed := reconciler.prepareAgentSessionInstruction(ctx, run, "task", fakeClient, prepareTask, "repo", nil, 500, nil, nil)
-		if failed == nil {
-			t.Fatalf("expected prepare timeout to fail the task, got nil")
+
+		evalStatus := v1alpha1.EvalStatus{
+			ID:        prepareTask.ID,
+			Phase:     v1alpha1.EvalPhaseRunning,
+			StartedAt: &sandboxStartedAt,
 		}
-		if !strings.Contains(failed.message, "step agent prepare command failed") {
-			t.Errorf("expected message to report prepare failure, got %q", failed.message)
+		sandbox := &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "sb-prepare-timeout", Namespace: "eval-runner-sandbox"},
 		}
-		if observedTimeout < 490*time.Second || observedTimeout > 510*time.Second {
-			t.Errorf("expected prepare timeout around 500s, got %v", observedTimeout)
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "sb-prepare-timeout", Namespace: "eval-runner-sandbox"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.5"},
+		}
+
+		// Turn 1: starts async prepare command and records ExecutionID + StepStartedAt.
+		decision, result := reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
+		if result != nil || decision == nil || decision.action != runningTaskActionRecordExecution {
+			t.Fatalf("expected record-execution decision for async prepare, got decision=%+v result=%+v", decision, result)
+		}
+		evalStatus.ExecutionID = decision.executionID
+		evalStatus.StepStartedAt = &prepareStartedAt
+
+		// Turn 2: before StepStartedAt + 500s (even though StartedAt was >500s ago), prepare keeps polling.
+		currentTime = prepareStartedAt.Time.Add(499 * time.Second)
+		decision, result = reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
+		if decision != nil || result != nil {
+			t.Fatalf("expected prepare to remain running at StepStartedAt+499s, got decision=%+v result=%+v", decision, result)
+		}
+
+		// Turn 3: at StepStartedAt + 500s, prepare fails with prepare failure message.
+		currentTime = prepareStartedAt.Time.Add(500 * time.Second)
+		decision, result = reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
+		if decision != nil || result == nil {
+			t.Fatalf("expected prepare timeout to fail the task at 500s, got decision=%+v result=%+v", decision, result)
+		}
+		if !strings.Contains(result.message, "step agent prepare command failed") {
+			t.Errorf("expected message to report prepare failure, got %q", result.message)
 		}
 	})
 }
@@ -10448,18 +10521,27 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	// Drive SessionReconciler and SessionMessageReconciler to completion
 	reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, run.Namespace, sessionName, 40)
 
-	// Turn 3: RunReconciler stores agent.json (oversized, refused), runs verify command, writes results.json
+	// Turn 3: RunReconciler observes terminal Session and starts async verify command
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("turn 3 error: %v", err)
 	}
 	if !res.Requeue {
+		t.Errorf("Expected Requeue after recording async verify ExecutionID")
+	}
+
+	// Turn 4: RunReconciler polls completed verify command, stores agent.json (oversized, refused), writes results.json
+	res, err = reconciler.Reconcile(t.Context(), req)
+	if err != nil {
+		t.Fatalf("turn 4 error: %v", err)
+	}
+	if !res.Requeue {
 		t.Errorf("Expected Requeue to check completion")
 	}
 
-	// Turn 4: Run marked Completed
+	// Turn 5: Run marked Completed
 	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 4 error: %v", err)
+		t.Fatalf("turn 5 error: %v", err)
 	}
 
 	if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
@@ -13765,7 +13847,7 @@ func TestDecideRunningTask(t *testing.T) {
 			wantAction: runningTaskActionWait,
 		},
 		{
-			name: "scheduled unbound pod without pod IP waits before service portal bind",
+			name: "scheduled unbound pod without pod IP requests service portal bind",
 			task: v1alpha1.EvalStatus{ID: "task-1"},
 			observation: runningTaskObservation{
 				sandbox: cleanSandbox,
@@ -13777,7 +13859,7 @@ func TestDecideRunningTask(t *testing.T) {
 				podUsable:            true,
 				servicePortalEnabled: true,
 			},
-			wantAction: runningTaskActionWait,
+			wantAction: runningTaskActionBindServicePortal,
 		},
 		{
 			name: "scheduled unbound pod with pod IP requests service portal bind",

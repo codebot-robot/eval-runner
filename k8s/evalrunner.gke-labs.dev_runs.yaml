@@ -687,6 +687,11 @@ spec:
                         to Running.
                       format: date-time
                       type: string
+                    stepStartedAt:
+                      description: StepStartedAt is the timestamp when the current
+                        in-flight asynchronous command (ExecutionID) began.
+                      format: date-time
+                      type: string
                     successRate:
                       description: SuccessRate is the point estimate of the success
                         rate in [0, 1].

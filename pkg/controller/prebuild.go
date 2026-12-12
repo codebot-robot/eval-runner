@@ -886,21 +886,33 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		return failPrebuild(fmt.Sprintf("prebuild sandbox finished unexpectedly: %s", finishedCondition.Message), sandboxPointer)
 	}
 
-	// 4. Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
-	if r.ServicePortalClient != nil && !isServicePortalPodBound(prebuildStatus.ServicePortalBoundPodUID, &pod) {
-		if !isPodReadyForServicePortalBind(&pod) {
-			outcome.result.waitingForPod = true
-			return outcome
+	// 4. Bind service portal egress policy once the pod has been scheduled to a node,
+	// and verify pre-bound policies remain present while the pod is still starting up.
+	if r.ServicePortalClient != nil {
+		needsBind := !isServicePortalPodBound(prebuildStatus.ServicePortalBoundPodUID, &pod)
+		if !needsBind && !isPodReady(&pod) {
+			bound, inspectErr := r.isServicePortalPolicyPresent(ctx, run, string(pod.UID))
+			if inspectErr != nil {
+				outcome.reconcileErr = fmt.Errorf("prebuild %q: %w", prebuildStatus.Name, inspectErr)
+				return outcome
+			}
+			needsBind = !bound
 		}
-		bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
-		bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicyForPrebuild(run), nil, nil)
-		bindCancel()
-		if bindErr != nil {
-			logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod; will retry", "podUID", pod.UID)
-			outcome.reconcileErr = fmt.Errorf("prebuild %q: %w", prebuildStatus.Name, bindErr)
-			return outcome
+		if needsBind {
+			if !isPodReadyForServicePortalBind(&pod) {
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+			bindContext, bindCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
+			bindErr := r.bindServicePortalPolicy(bindContext, string(pod.UID), r.servicePortalPolicyForPrebuild(run), nil, nil)
+			bindCancel()
+			if bindErr != nil {
+				logger.Error(bindErr, "Failed to bind service portal policy for prebuild pod; will retry", "podUID", pod.UID)
+				outcome.reconcileErr = fmt.Errorf("prebuild %q: %w", prebuildStatus.Name, bindErr)
+				return outcome
+			}
+			newlyBoundPodUID = string(pod.UID)
 		}
-		newlyBoundPodUID = string(pod.UID)
 	}
 
 	// 5. Wait until pod or sandbox is ready with a PodIP.

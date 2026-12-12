@@ -1200,13 +1200,29 @@ func (r *RunReconciler) inspectServicePortalOAuthTokenExpiry(
 	return earliestExpiresAt, false, nil
 }
 
+func (r *RunReconciler) isServicePortalPolicyPresent(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	podUID string,
+) (bool, error) {
+	getContext, getCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
+	defer getCancel()
+	response, err := r.ServicePortalClient.Get(getContext, podUID)
+	if err != nil {
+		return false, fmt.Errorf("service portal get failed: %w", err)
+	}
+	return response != nil && response.GetBound(), nil
+}
+
 // isServicePortalPodBound reports whether the given pod UID matches the CRD-persisted bound pod UID.
 func isServicePortalPodBound(boundPodUID string, pod *corev1.Pod) bool {
 	return pod != nil && pod.UID != "" && boundPodUID == string(pod.UID)
 }
 
-// isPodReadyForServicePortalBind reports whether the pod has been scheduled to a node and
-// assigned a PodIP (indicating RunPodSandbox has completed on the node).
+// isPodReadyForServicePortalBind reports whether the pod has a UID and has been scheduled
+// to a node. service-portal-controller resolves pods by Spec.NodeName and portal-node-agent
+// supports pre-binding by pod UID before RunPodSandbox / PodIP assignment, allowing policies
+// to be synced before init containers (such as checkout-repo) execute.
 func isPodReadyForServicePortalBind(pod *corev1.Pod) bool {
-	return pod != nil && pod.Spec.NodeName != "" && pod.Status.PodIP != ""
+	return pod != nil && pod.UID != "" && pod.Spec.NodeName != ""
 }
