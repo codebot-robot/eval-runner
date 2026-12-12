@@ -723,8 +723,14 @@ func assertTerminalBenchAgentTask(t *testing.T, task *v1alpha1.ManifestEval, tas
 		t.Errorf("task ID = %q, want %q", task.ID, expectedID)
 	}
 	assertTerminalBenchCommonFields(t, task, taskName)
-	if len(task.Command) != 5 || task.Command[0] != "bash" || task.Command[1] != "examples/terminal-bench/run-task.sh" || task.Command[2] != taskName || task.Command[3] != "verify" || task.Command[4] == "" {
-		t.Errorf("task %s Command = %v, want [bash examples/terminal-bench/run-task.sh %s verify <workdir>]", task.ID, task.Command, taskName)
+	if task.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly {
+		t.Errorf("task %s RepoCheckout = %q, want %q", task.ID, task.RepoCheckout, v1alpha1.RepoCheckoutVerifyOnly)
+	}
+	if len(task.VerifyPaths) == 0 || task.VerifyPaths[0] != "examples/terminal-bench" {
+		t.Errorf("task %s VerifyPaths = %v, want first entry examples/terminal-bench", task.ID, task.VerifyPaths)
+	}
+	if len(task.Command) != 5 || task.Command[0] != "bash" || task.Command[1] != "/workspace/repo/examples/terminal-bench/run-task.sh" || task.Command[2] != taskName || task.Command[3] != "verify" || task.Command[4] == "" {
+		t.Errorf("task %s Command = %v, want [bash /workspace/repo/examples/terminal-bench/run-task.sh %s verify <workdir>]", task.ID, task.Command, taskName)
 	}
 	if task.Agent == nil {
 		t.Errorf("task %s expected non-nil Agent block", task.ID)
@@ -3286,4 +3292,310 @@ func TestDockerResourceLimits(t *testing.T) {
 			t.Errorf("combined memory = %v, want 12Gi", got)
 		}
 	})
+}
+
+func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T) {
+	sandboxResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	validAgent := &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/out/instruction.md"}
+
+	testCases := []struct {
+		name        string
+		manifest    *v1alpha1.Manifest
+		expectError bool
+	}{
+		{
+			name: "sandbox agent eval with verify-only, verifyPaths, and absolute workdir",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "tb/task1",
+						Spec:         "tb/task1",
+						Image:        "tb:v1",
+						Workdir:      "/app",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"task1/tests", "scripts/verify.sh"},
+						Command:      []string{"bash", "/workspace/repo/task1/tests/test.sh"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "sandbox eval with repoCheckout none and absolute workdir",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "img/task1",
+						Spec:         "img/task1",
+						Image:        "tb:v1",
+						Workdir:      "/app",
+						RepoCheckout: v1alpha1.RepoCheckoutNone,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "sandbox agent eval with repoCheckout always and verifyPaths",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "code/task1",
+						Spec:         "code/task1",
+						Image:        "dev:v1",
+						Workdir:      "sub/dir",
+						RepoCheckout: v1alpha1.RepoCheckoutAlways,
+						VerifyPaths:  []string{"grading/tests"},
+						Command:      []string{"pytest", "grading/tests"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "invalid repoCheckout enum rejected",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "task1",
+						Spec:         "task1",
+						Image:        "tb:v1",
+						RepoCheckout: "lazy",
+						Resources:    sandboxResources,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "repoCheckout none rejected on non-sandbox eval",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "inspect1",
+						Spec:         "eval.py@t1",
+						RepoCheckout: v1alpha1.RepoCheckoutNone,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "repoCheckout verify-only rejected without agent",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "cmd-only",
+						Spec:         "cmd-only",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "verifyPaths rejected without agent",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:          "cmd-only",
+						Spec:        "cmd-only",
+						Image:       "tb:v1",
+						VerifyPaths: []string{"tests"},
+						Command:     []string{"pytest"},
+						Resources:   sandboxResources,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "verifyPaths rejected with repoCheckout none",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "agent-none",
+						Spec:         "agent-none",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutNone,
+						VerifyPaths:  []string{"tests"},
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "verifyPaths traversal rejected",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "agent-traversal",
+						Spec:         "agent-traversal",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"../secret"},
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "verifyPaths .git rejected",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "agent-git",
+						Spec:         "agent-git",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{".git/config"},
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "verifyPaths duplicate rejected",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "agent-dup",
+						Spec:         "agent-dup",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"tests/unit", "tests/./unit"},
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "relative workdir rejected with repoCheckout none",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "rel-none",
+						Spec:         "rel-none",
+						Image:        "tb:v1",
+						Workdir:      "subdir",
+						RepoCheckout: v1alpha1.RepoCheckoutNone,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "relative workdir rejected with repoCheckout verify-only",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "rel-verify-only",
+						Spec:         "rel-verify-only",
+						Image:        "tb:v1",
+						Workdir:      "subdir",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "absolute workdir with traversal rejected on sandbox eval",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:        "abs-traversal",
+						Spec:      "abs-traversal",
+						Image:     "tb:v1",
+						Workdir:   "/app/../etc",
+						Command:   []string{"pytest"},
+						Resources: sandboxResources,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "evalSet inherits repoCheckout, verifyPaths, and absolute workdir",
+			manifest: &v1alpha1.Manifest{
+				EvalSets: []v1alpha1.ManifestEvalSet{
+					{
+						Name:         "tb-set",
+						Image:        "tb:v1",
+						Workdir:      "/app",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"shared/tests"},
+						Resources:    sandboxResources,
+						Evals: []v1alpha1.ManifestEval{
+							{
+								ID:      "tb-set/task1",
+								Spec:    "tb/task1",
+								Command: []string{"bash", "/workspace/repo/shared/tests/test.sh"},
+								Agent:   validAgent,
+							},
+							{
+								ID:           "tb-set/task2",
+								Spec:         "tb/task2",
+								Workdir:      "/srv",
+								RepoCheckout: v1alpha1.RepoCheckoutNone,
+								Command:      []string{"pytest"},
+							},
+						},
+					},
+				},
+			},
+			expectError: false,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := ValidateManifest(testCase.manifest)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatalf("expected validation error, got nil")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+			if testCase.name == "evalSet inherits repoCheckout, verifyPaths, and absolute workdir" {
+				first := testCase.manifest.Evals[0]
+				if first.Workdir != "/app" || first.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly || len(first.VerifyPaths) != 1 || first.VerifyPaths[0] != "shared/tests" {
+					t.Errorf("unexpected inherited fields on first eval: %+v", first)
+				}
+				second := testCase.manifest.Evals[1]
+				if second.Workdir != "/srv" || second.RepoCheckout != v1alpha1.RepoCheckoutNone {
+					t.Errorf("unexpected overridden fields on second eval: %+v", second)
+				}
+			}
+		})
+	}
 }
