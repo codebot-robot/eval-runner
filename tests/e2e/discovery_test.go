@@ -17,7 +17,6 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -816,41 +815,8 @@ spec:
 }
 
 func runGitRemoteSmoke(t *testing.T, harness *Harness, sandboxNamespace string) {
-	// Pick an available local port for port-forwarding
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to find available port: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	if err := listener.Close(); err != nil {
-		t.Fatalf("failed to close listener: %v", err)
-	}
-
-	cmd := exec.Command("kubectl", "port-forward", "-n", sandboxNamespace, "svc/git-server", fmt.Sprintf("%d:80", port))
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("failed to start git-server port-forward: %v", err)
-	}
-	defer func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
-		}
-	}()
-
-	// Wait for port-forward to be ready
-	ready := false
-	for i := 0; i < 30; i++ {
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 500*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			ready = true
-			break
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if !ready {
-		t.Fatalf("port-forward to git-server failed to become ready on port %d", port)
-	}
+	baseURL, cleanup := harness.PortForwardGitServer(sandboxNamespace, 0)
+	defer cleanup()
 
 	ref := forge.RepoRef{
 		Host:  "git-server.eval-runner-sandbox.svc",
@@ -859,7 +825,7 @@ func runGitRemoteSmoke(t *testing.T, harness *Harness, sandboxNamespace string) 
 	}
 
 	f := gitremote.New(gitremote.WithURLResolver(func(r forge.RepoRef) string {
-		return fmt.Sprintf("http://127.0.0.1:%d/%s.git", port, r.Name)
+		return fmt.Sprintf("%s/%s.git", baseURL, r.Name)
 	}))
 
 	branches, err := f.Branches(t.Context(), ref)

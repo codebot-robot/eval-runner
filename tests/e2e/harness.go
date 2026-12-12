@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -543,59 +544,70 @@ func (h *Harness) GetGCSObject(namespace, bucket, objectPath string) []byte {
 	return []byte(out)
 }
 
-func (h *Harness) portForwardService(serviceName, readyPath string, port int) (baseURL string, cleanup func()) {
+func (h *Harness) portForwardService(namespace, serviceName, readyPath string, port int) (baseURL string, cleanup func()) {
 	if port <= 0 {
 		port = h.pickFreePort()
 	}
-	cmd := exec.Command("kubectl", "port-forward", "-n", "eval-runner", "svc/"+serviceName, fmt.Sprintf("%d:80", port))
+	cmd := exec.Command("kubectl", "port-forward", "-n", namespace, "svc/"+serviceName, fmt.Sprintf("%d:80", port))
 	if err := cmd.Start(); err != nil {
-		h.t.Fatalf("failed to start %s port-forward: %v", serviceName, err)
+		h.t.Fatalf("failed to start %s/%s port-forward: %v", namespace, serviceName, err)
 	}
 	cleanup = func() {
 		if cmd.Process != nil {
 			if err := cmd.Process.Kill(); err != nil {
-				h.t.Logf("warning: failed to kill %s port-forward process: %v", serviceName, err)
+				h.t.Logf("warning: failed to kill %s/%s port-forward process: %v", namespace, serviceName, err)
 			}
 			if err := cmd.Wait(); err != nil {
 				// The process was killed, so an exit error is expected.
-				h.t.Logf("%s port-forward process terminated: %v", serviceName, err)
+				h.t.Logf("%s/%s port-forward process terminated: %v", namespace, serviceName, err)
 			}
 		}
 	}
 
 	baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
+	httpClient := &http.Client{Timeout: 2 * time.Second}
 	ready := false
+	var lastErr error
+	var lastStatus int
 	for i := 0; i < 30; i++ {
-		resp, err := http.Get(baseURL + readyPath)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			ready = true
-			if err := resp.Body.Close(); err != nil {
-				h.t.Logf("warning: failed to close response body: %v", err)
-			}
-			break
+		resp, err := httpClient.Get(baseURL + readyPath)
+		if err != nil {
+			lastErr = err
+			time.Sleep(500 * time.Millisecond)
+			continue
 		}
-		if resp != nil {
-			if err := resp.Body.Close(); err != nil {
-				h.t.Logf("warning: failed to close response body: %v", err)
-			}
+		_, drainErr := io.Copy(io.Discard, resp.Body)
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			h.t.Logf("warning: failed to close response body: %v", closeErr)
+		}
+		lastStatus = resp.StatusCode
+		if drainErr != nil {
+			lastErr = drainErr
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		lastErr = nil
+		if resp.StatusCode == http.StatusOK {
+			ready = true
+			break
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
 	if !ready {
 		cleanup()
-		h.t.Fatalf("%s port-forward failed to become ready on port %d", serviceName, port)
+		h.t.Fatalf("%s/%s port-forward failed to become ready on port %d (lastStatus=%d, lastErr=%v)", namespace, serviceName, port, lastStatus, lastErr)
 	}
 	return baseURL, cleanup
 }
 
 func (h *Harness) PortForwardUI(port int) (baseURL string, cleanup func()) {
-	return h.portForwardService("eval-runner-ui", "/healthz", port)
+	return h.portForwardService("eval-runner", "eval-runner-ui", "/healthz", port)
 }
 
 // PortForwardSessionServer forwards the in-cluster eval-runner-sessionserver Service to a local port
 // and waits until /readyz returns 200 OK.
 func (h *Harness) PortForwardSessionServer(port int) (baseURL string, cleanup func()) {
-	return h.portForwardService("eval-runner-sessionserver", "/readyz", port)
+	return h.portForwardService("eval-runner", "eval-runner-sessionserver", "/readyz", port)
 }
 
 // SessionServerClient opens a port-forward to eval-runner-sessionserver and returns a controller-runtime
@@ -620,7 +632,13 @@ func (h *Harness) SessionServerClient() (client.Client, func()) {
 }
 
 func (h *Harness) PortForwardWebhook(port int) (baseURL string, cleanup func()) {
-	return h.portForwardService("eval-runner-webhook", "/healthz", port)
+	return h.portForwardService("eval-runner", "eval-runner-webhook", "/healthz", port)
+}
+
+// PortForwardGitServer forwards the in-cluster git-server Service in namespace to a local port
+// and waits until a git smart-HTTP ref advertisement request returns 200 OK.
+func (h *Harness) PortForwardGitServer(namespace string, port int) (baseURL string, cleanup func()) {
+	return h.portForwardService(namespace, "git-server", "/docs-eval.git/info/refs?service=git-upload-pack", port)
 }
 
 func (h *Harness) WaitForSandboxExists(namespace, sandboxName string, timeout time.Duration) {
