@@ -47,11 +47,9 @@ REPOSITORY_URL="${REPOSITORY_URL:-https://github.com/laude-institute/terminal-be
 fetch_checkout_directory=""
 task_source_directory=""
 
-write_results_and_exit() {
-  local passed="$1"
-  local score="$2"
-  local raw_message="${3:-}"
-  local exit_code="${4:-}"
+write_failure_results_and_exit() {
+  local raw_message="${1:-}"
+  local exit_code="${2:-}"
 
   if [ -z "${exit_code}" ]; then
     if [ "${mode}" = "prepare" ]; then
@@ -81,8 +79,8 @@ write_results_and_exit() {
   "samples": [
     {
       "id": "${task_name}",
-      "passed": ${passed},
-      "score": ${score},
+      "passed": false,
+      "score": 0.0,
       "message": "${escaped_message}"
     }
   ]
@@ -106,7 +104,7 @@ fetch_task() {
   fi
 
   if [ -z "${pinned_commit}" ]; then
-    write_results_and_exit false 0.0 "PINNED_COMMIT not set: version.sh not found"
+    write_failure_results_and_exit "PINNED_COMMIT not set: version.sh not found"
   fi
 
   task_source_directory=""
@@ -153,7 +151,7 @@ fetch_task() {
       if [ "${mode}" != "oracle" ]; then
         rm -rf "${fetch_checkout_directory}"
       fi
-      write_results_and_exit false 0.0 "failed to fetch repository: $(tail -n 20 "${fetch_log}" 2>/dev/null)"
+      write_failure_results_and_exit "failed to fetch repository: $(tail -n 20 "${fetch_log}" 2>/dev/null)"
     fi
 
     task_source_directory="${fetch_checkout_directory}/${task_name}"
@@ -163,7 +161,7 @@ fetch_task() {
     if [ "${mode}" != "oracle" ] && [ -n "${fetch_checkout_directory}" ]; then
       rm -rf "${fetch_checkout_directory}"
     fi
-    write_results_and_exit false 0.0 "task directory not found: ${task_name}"
+    write_failure_results_and_exit "task directory not found: ${task_name}"
   fi
 }
 
@@ -193,7 +191,7 @@ prepare_task() {
   fi
 
   if [ -n "${prepare_error}" ]; then
-    write_results_and_exit false 0.0 "${prepare_error}"
+    write_failure_results_and_exit "${prepare_error}"
   fi
 
   if [ -n "${task_workdir}" ]; then
@@ -223,7 +221,7 @@ solve_task() {
 verify_task() {
   if [ "${mode}" = "verify" ] && [ ! -f "${OUT_DIRECTORY}/instruction.md" ]; then
     echo "prepare has not been run: ${OUT_DIRECTORY}/instruction.md not found" >&2
-    write_results_and_exit false 0.0 "prepare has not been run: ${OUT_DIRECTORY}/instruction.md not found" 1
+    write_failure_results_and_exit "prepare has not been run: ${OUT_DIRECTORY}/instruction.md not found" 1
   fi
 
   rm -rf "${TESTS_DIRECTORY}" 2>/dev/null || { chmod -R u+w "${TESTS_DIRECTORY}" 2>/dev/null || true; rm -rf "${TESTS_DIRECTORY}"; }
@@ -246,7 +244,10 @@ verify_task() {
 
   reward_json_file="${LOGS_DIRECTORY}/verifier/reward.json"
   reward_text_file="${LOGS_DIRECTORY}/verifier/reward.txt"
-  rm -f "${reward_json_file}" "${reward_text_file}"
+  output_reward_json_file="${OUT_DIRECTORY}/reward.json"
+  output_reward_text_file="${OUT_DIRECTORY}/reward.txt"
+  results_file="${OUT_DIRECTORY}/results.json"
+  rm -rf "${reward_json_file}" "${reward_text_file}" "${output_reward_json_file}" "${output_reward_text_file}" "${results_file}"
 
   if [ -n "${task_workdir}" ]; then
     mkdir -p "${task_workdir}"
@@ -260,43 +261,8 @@ verify_task() {
     printf "test script not found at %s/test.sh\n" "${TESTS_DIRECTORY}" > "${verifier_log}"
   fi
 
-  raw_reward=""
-  if [ -f "${reward_json_file}" ]; then
-    raw_reward="$(awk '
-      /"reward"[[:space:]]*:[[:space:]]*/ {
-        match_index = match($0, /"reward"[[:space:]]*:[[:space:]]*[0-9.]+/)
-        if (match_index > 0) {
-          match_text = substr($0, match_index, RLENGTH)
-          split(match_text, fields, ":")
-          gsub(/[^0-9.]/, "", fields[2])
-          if (fields[2] != "") {
-            print fields[2]
-            exit
-          }
-        }
-      }
-      BEGIN { value = "" }
-      {
-        gsub(/[^0-9.]/, "", $0)
-        if ($0 != "") value = $0
-      }
-      END { if (value != "") print value }
-    ' "${reward_json_file}" | tr -d '[:space:]')"
-  elif [ -f "${reward_text_file}" ]; then
-    raw_reward="$(cat "${reward_text_file}" 2>/dev/null | tr -d '[:space:]')"
-  else
-    write_results_and_exit false 0.0 "verifier did not write reward file: $(tail -n 20 "${verifier_log}" 2>/dev/null)"
-  fi
-
-  if [ -z "${raw_reward}" ] || [[ ! "${raw_reward}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-    write_results_and_exit false 0.0 "non-numeric reward '${raw_reward}': $(tail -n 20 "${verifier_log}" 2>/dev/null)"
-  fi
-
-  if [ "$(awk -v r="${raw_reward}" 'BEGIN { if (r + 0 == 1) print 1; else print 0 }')" = "1" ]; then
-    write_results_and_exit true 1.0 ""
-  else
-    score="$(awk -v r="${raw_reward}" 'BEGIN { printf "%.2f", r + 0 }')"
-    write_results_and_exit false "${score}" "$(tail -n 20 "${verifier_log}" 2>/dev/null)"
+  if [ ! -f "${reward_json_file}" ] && [ ! -f "${reward_text_file}" ] && [ ! -f "${output_reward_json_file}" ] && [ ! -f "${output_reward_text_file}" ]; then
+    write_failure_results_and_exit "verifier did not write reward file: $(tail -n 20 "${verifier_log}" 2>/dev/null)"
   fi
 }
 
