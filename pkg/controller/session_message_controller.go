@@ -217,7 +217,7 @@ func (r *SessionMessageReconciler) commandTimeout(session *v1alpha1.Session) tim
 
 func (r *SessionMessageReconciler) maxOutputBytes(session *v1alpha1.Session) int {
 	if session.Spec.MaxOutputBytes > 0 {
-		return session.Spec.MaxOutputBytes
+		return int(session.Spec.MaxOutputBytes)
 	}
 	return agent.DefaultMaxOutputBytes
 }
@@ -544,7 +544,7 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 	}()
 
 	active := toolMessage.Status.ActiveToolExecution
-	if active == nil || active.CallIndex < completedCount {
+	if active == nil || int(active.CallIndex) < completedCount {
 		return r.startNextAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient)
 	}
 	return r.pollActiveAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient)
@@ -559,7 +559,7 @@ func (r *SessionMessageReconciler) startNextAsyncToolCall(
 	sandboxClient sandboxclient.Client,
 ) (ctrl.Result, error) {
 	call := assistantMessage.Status.ToolCalls[callIndex]
-	executionID := sessionToolExecutionID(session.Name, toolMessage.Spec.Sequence, callIndex)
+	executionID := sessionToolExecutionID(session.Name, int(toolMessage.Spec.Sequence), callIndex)
 
 	rpcCtx, rpcCancel := r.rpcContext(ctx, session)
 	startErr := sandboxClient.StartAsync(rpcCtx, executionID, sandboxclient.ProcessConfig{
@@ -591,7 +591,7 @@ func (r *SessionMessageReconciler) startNextAsyncToolCall(
 			latest.Status.StartedAt = &startedAt
 		}
 		latest.Status.ActiveToolExecution = &v1alpha1.SessionToolExecution{
-			CallIndex:   callIndex,
+			CallIndex:   int32(callIndex),
 			ExecutionID: executionID,
 			StartedAt:   &startedAtMicro,
 		}
@@ -684,7 +684,7 @@ func (r *SessionMessageReconciler) recordToolResultAndAdvance(
 		ID:                   formatted.ID,
 		Command:              formatted.Command,
 		Output:               formatted.Output,
-		ExitCode:             formatted.ExitCode,
+		ExitCode:             int32(formatted.ExitCode),
 		DurationMilliseconds: formatted.DurationMilliseconds,
 	}
 	expectedTotal := len(assistantMessage.Status.ToolCalls)
