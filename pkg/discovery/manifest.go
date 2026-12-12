@@ -587,6 +587,9 @@ func validateRelativeRepoPath(subject string, relativePath string, allowDot bool
 		}
 	}
 	cleanPath := path.Clean(relativePath)
+	if strings.HasPrefix(cleanPath, "-") {
+		return fmt.Errorf("%s %q must not start with '-'", subject, relativePath)
+	}
 	if cleanPath == ".." || strings.HasPrefix(cleanPath, "../") {
 		return fmt.Errorf("%s %q must not contain '..' path segments", subject, relativePath)
 	}

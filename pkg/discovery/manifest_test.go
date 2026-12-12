@@ -3493,6 +3493,24 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 			expectError: true,
 		},
 		{
+			name: "verifyPaths leading dash after clean rejected",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "agent-dash-flag",
+						Spec:         "agent-dash-flag",
+						Image:        "tb:v1",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						VerifyPaths:  []string{"./--checkpoint=1"},
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
 			name: "verifyPaths traversal rejected",
 			manifest: &v1alpha1.Manifest{
 				Evals: []v1alpha1.ManifestEval{
