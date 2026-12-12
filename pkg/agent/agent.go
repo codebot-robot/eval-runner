@@ -70,7 +70,7 @@ type ToolResult struct {
 	ID                   string `json:"id,omitempty"`
 	Command              string `json:"command,omitempty"`
 	Output               string `json:"output"`
-	ExitCode             int    `json:"exitCode"`
+	ExitCode             int32  `json:"exitCode"`
 	DurationMilliseconds int64  `json:"durationMilliseconds"`
 }
 
@@ -98,7 +98,7 @@ type Response struct {
 
 // ExecuteResult holds the outcome of running a shell command.
 type ExecuteResult struct {
-	ExitCode int    `json:"exitCode"`
+	ExitCode int32  `json:"exitCode"`
 	Stdout   string `json:"stdout,omitempty"`
 	Stderr   string `json:"stderr,omitempty"`
 }

@@ -189,7 +189,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 
 	testCases := []struct {
 		name            string
-		exitCode        int
+		exitCode        int32
 		stderr          string
 		useLocalDirSink bool
 		wantPhase       v1alpha1.EvalPhase

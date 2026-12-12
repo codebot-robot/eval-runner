@@ -2453,7 +2453,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				})
 				cleanCancel()
 				if cleanErr != nil || cleanResult == nil || cleanResult.ExitCode != 0 {
-					exitCode := 0
+					var exitCode int32
 					if cleanResult != nil {
 						exitCode = cleanResult.ExitCode
 					}

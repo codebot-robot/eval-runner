@@ -111,7 +111,7 @@ func newAgentModelForName(modelName, geminiAPIKey string) (agent.Model, error) {
 }
 
 // SessionMessageName deterministically names a SessionMessage for a parent Session and zero-based sequence index.
-func SessionMessageName(sessionName string, sequence int) string {
+func SessionMessageName(sessionName string, sequence int32) string {
 	return fmt.Sprintf("%s-%04d", sessionName, sequence)
 }
 
@@ -317,7 +317,7 @@ func (r *SessionReconciler) ensureSessionMessage(
 	session *v1alpha1.Session,
 	spec v1alpha1.SessionMessageSpec,
 ) (*v1alpha1.SessionMessage, error) {
-	messageName := SessionMessageName(session.Name, int(spec.Sequence))
+	messageName := SessionMessageName(session.Name, spec.Sequence)
 	message := &v1alpha1.SessionMessage{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      messageName,
@@ -584,7 +584,7 @@ func buildAgentMessagesFromSessionMessages(messages []v1alpha1.SessionMessage) [
 						ID:                   result.ID,
 						Command:              result.Command,
 						Output:               result.Output,
-						ExitCode:             int(result.ExitCode),
+						ExitCode:             result.ExitCode,
 						DurationMilliseconds: result.DurationMilliseconds,
 					}
 				}
@@ -650,7 +650,7 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 						ID:                   toolResult.ID,
 						Command:              toolResult.Command,
 						Output:               toolResult.Output,
-						ExitCode:             int(toolResult.ExitCode),
+						ExitCode:             toolResult.ExitCode,
 						DurationMilliseconds: toolResult.DurationMilliseconds,
 					}
 				}

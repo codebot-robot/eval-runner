@@ -142,7 +142,7 @@ func (r *RunReconciler) captureTaskExtraArtifacts(
 		return nil
 	}
 	if listResult == nil || listResult.ExitCode != 0 {
-		exitCode := 0
+		var exitCode int32
 		if listResult != nil {
 			exitCode = listResult.ExitCode
 		}

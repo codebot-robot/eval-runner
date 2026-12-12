@@ -684,7 +684,7 @@ func (r *SessionMessageReconciler) recordToolResultAndAdvance(
 		ID:                   formatted.ID,
 		Command:              formatted.Command,
 		Output:               formatted.Output,
-		ExitCode:             int32(formatted.ExitCode),
+		ExitCode:             formatted.ExitCode,
 		DurationMilliseconds: formatted.DurationMilliseconds,
 	}
 	expectedTotal := len(assistantMessage.Status.ToolCalls)

@@ -42,7 +42,7 @@ const (
 // AsyncTaskStatus holds the observed state and captured output of an async task.
 type AsyncTaskStatus struct {
 	State    AsyncTaskState
-	ExitCode int
+	ExitCode int32
 	Stdout   string
 	Stderr   string
 }
@@ -202,7 +202,7 @@ func (c *sandboxdClient) PollAsync(ctx context.Context, executionID string) (*As
 	return c.readCompletedTaskStatus(ctx, executionID, killedProcessExitCode)
 }
 
-func (c *sandboxdClient) readExitCode(ctx context.Context, executionID string) (int, bool, error) {
+func (c *sandboxdClient) readExitCode(ctx context.Context, executionID string) (int32, bool, error) {
 	exitCodeBytes, err := c.ReadFile(ctx, asyncTaskReadPath(executionID, "exit_code"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -212,11 +212,11 @@ func (c *sandboxdClient) readExitCode(ctx context.Context, executionID string) (
 	}
 
 	rawExitCode := strings.TrimSpace(string(exitCodeBytes))
-	exitCode, err := strconv.Atoi(rawExitCode)
+	exitCode, err := strconv.ParseInt(rawExitCode, 10, 32)
 	if err != nil {
 		return 0, false, fmt.Errorf("invalid exit_code %q for async task %q: %w", rawExitCode, executionID, err)
 	}
-	return exitCode, true, nil
+	return int32(exitCode), true, nil
 }
 
 const asyncProcessAliveScript = `kill -0 "$1" 2>/dev/null || exit 1
@@ -244,7 +244,7 @@ func (c *sandboxdClient) isProcessAlive(ctx context.Context, processID int) (boo
 	return result.ExitCode == 0, nil
 }
 
-func (c *sandboxdClient) readCompletedTaskStatus(ctx context.Context, executionID string, exitCode int) (*AsyncTaskStatus, error) {
+func (c *sandboxdClient) readCompletedTaskStatus(ctx context.Context, executionID string, exitCode int32) (*AsyncTaskStatus, error) {
 	stdout, err := c.readOutputTail(ctx, asyncTaskReadPath(executionID, "stdout"), c.effectiveStdoutLimit())
 	if err != nil {
 		return nil, fmt.Errorf("failed to read stdout for async task %q: %w", executionID, err)
