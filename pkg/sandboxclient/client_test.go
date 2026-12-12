@@ -18,9 +18,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +33,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -716,5 +719,146 @@ func TestSandboxClient_KeepaliveParams(t *testing.T) {
 	}
 	if *fakeClient.KeepaliveParams != customKP {
 		t.Errorf("expected KeepaliveParams %+v, got %+v", customKP, *fakeClient.KeepaliveParams)
+	}
+}
+
+func TestSandboxdClient_WriteDeleteListDir(t *testing.T) {
+	var putMode, putPath, putBody, putAuth string
+	var deletePath, deleteRecursive string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			putPath = r.URL.Path
+			putMode = r.URL.Query().Get("mode")
+			putAuth = r.Header.Get("Authorization")
+			bodyBytes, _ := io.ReadAll(r.Body)
+			putBody = string(bodyBytes)
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodDelete:
+			deletePath = r.URL.Path
+			deleteRecursive = r.URL.Query().Get("recursive")
+			if strings.HasSuffix(r.URL.Path, "missing") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodGet:
+			if strings.HasSuffix(r.URL.Path, "regular-file") {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				_, _ = w.Write([]byte("raw"))
+				return
+			}
+			if strings.HasSuffix(r.URL.Path, "missing-dir") {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"path":"/repo/tests","entries":[{"name":"test.sh","size":12,"type":"file","mode":"0755"},{"name":"sub","size":0,"type":"directory","mode":"0755"}]}`))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	client := &sandboxdClient{
+		httpClient:  server.Client(),
+		restBaseURL: server.URL,
+		authToken:   "secret-token",
+	}
+
+	if err := client.WriteFile(t.Context(), "repo/tests/test.sh", []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+	if putPath != "/v1/files/repo/tests/test.sh" || putMode != "0755" || putBody != "#!/bin/sh\n" || putAuth != "Bearer secret-token" {
+		t.Errorf("unexpected PUT request: path=%q mode=%q body=%q auth=%q", putPath, putMode, putBody, putAuth)
+	}
+
+	entries, err := client.ListDir(t.Context(), "repo/tests")
+	if err != nil {
+		t.Fatalf("ListDir failed: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Name != "test.sh" || entries[0].Mode != "0755" || entries[1].Type != "directory" {
+		t.Errorf("unexpected ListDir entries: %+v", entries)
+	}
+
+	if _, err := client.ListDir(t.Context(), "repo/regular-file"); !errors.Is(err, ErrNotDirectory) {
+		t.Errorf("expected ErrNotDirectory for regular file, got %v", err)
+	}
+	if _, err := client.ListDir(t.Context(), "repo/missing-dir"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected os.ErrNotExist for missing dir, got %v", err)
+	}
+
+	if err := client.DeleteFile(t.Context(), "repo", true); err != nil {
+		t.Fatalf("DeleteFile failed: %v", err)
+	}
+	if deletePath != "/v1/files/repo" || deleteRecursive != "true" {
+		t.Errorf("unexpected DELETE request: path=%q recursive=%q", deletePath, deleteRecursive)
+	}
+	if err := client.DeleteFile(t.Context(), "repo/missing", true); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected os.ErrNotExist for missing delete target, got %v", err)
+	}
+}
+
+func TestSandboxdClient_ExecuteAbsoluteCwdOutsideWorkspaceRoot(t *testing.T) {
+	mockServer := &mockProcessServer{
+		execResp: &processv1.ExecuteResponse{ExitCode: 0},
+	}
+
+	grpcServer := grpc.NewServer()
+	processv1.RegisterProcessServiceServer(grpcServer, mockServer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+	go func() { _ = grpcServer.Serve(listener) }()
+	defer grpcServer.Stop()
+
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc dial failed: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	client := &sandboxdClient{
+		grpcConn:      conn,
+		processClient: processv1.NewProcessServiceClient(conn),
+		workspaceRoot: "/workspace",
+	}
+
+	// 1. Path outside /workspace (/app) is translated via POSIX sh cd+exec with nil gRPC Cwd.
+	if _, err := client.Execute(t.Context(), ProcessConfig{
+		Command: []string{"bash", "-c", "pwd"},
+		Cwd:     "/app",
+	}); err != nil {
+		t.Fatalf("Execute(/app) failed: %v", err)
+	}
+	if mockServer.lastReq.GetConfig().Cwd != nil {
+		t.Errorf("expected nil gRPC Cwd for /app outside /workspace, got %q", mockServer.lastReq.GetConfig().GetCwd())
+	}
+	wantCmd := []string{"/bin/sh", "-c", `cd -- "$1" && shift && exec "$@"`, "_", "/app", "bash", "-c", "pwd"}
+	if len(mockServer.lastReq.GetConfig().GetCommand()) != len(wantCmd) {
+		t.Fatalf("unexpected wrapped command: got %v, want %v", mockServer.lastReq.GetConfig().GetCommand(), wantCmd)
+	}
+	for i := range wantCmd {
+		if mockServer.lastReq.GetConfig().GetCommand()[i] != wantCmd[i] {
+			t.Errorf("wrapped command[%d] = %q, want %q", i, mockServer.lastReq.GetConfig().GetCommand()[i], wantCmd[i])
+		}
+	}
+
+	// 2. Relative path ("repo") and path inside /workspace ("/workspace/repo") pass Cwd directly.
+	for _, inRootCwd := range []string{"repo", "/workspace", "/workspace/repo"} {
+		if _, err := client.Execute(t.Context(), ProcessConfig{
+			Command: []string{"pwd"},
+			Cwd:     inRootCwd,
+		}); err != nil {
+			t.Fatalf("Execute(%s) failed: %v", inRootCwd, err)
+		}
+		if mockServer.lastReq.GetConfig().GetCwd() != inRootCwd {
+			t.Errorf("expected direct gRPC Cwd %q, got %q", inRootCwd, mockServer.lastReq.GetConfig().GetCwd())
+		}
+		if len(mockServer.lastReq.GetConfig().GetCommand()) != 1 || mockServer.lastReq.GetConfig().GetCommand()[0] != "pwd" {
+			t.Errorf("expected unwrapped command [pwd] for %q, got %v", inRootCwd, mockServer.lastReq.GetConfig().GetCommand())
+		}
 	}
 }
