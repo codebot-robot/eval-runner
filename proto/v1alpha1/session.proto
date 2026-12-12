@@ -230,7 +230,6 @@ enum WatchEventType {
   WATCH_EVENT_TYPE_MODIFIED = 2;
   WATCH_EVENT_TYPE_DELETED = 3;
   WATCH_EVENT_TYPE_BOOKMARK = 4;
-  WATCH_EVENT_TYPE_ERROR = 5;
 }
 
 // WatchEvent wraps a streamed Session or SessionMessage change event.
