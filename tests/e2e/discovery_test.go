@@ -524,8 +524,8 @@ spec:
 			if run.Status.Discovery == nil {
 				t.Fatalf("Expected status.discovery to be populated")
 			}
-			if run.Status.Discovery.EvalCount != 180 {
-				t.Fatalf("Expected 180 tasks in discovery, got %d", run.Status.Discovery.EvalCount)
+			if run.Status.Discovery.EvalCount != 181 {
+				t.Fatalf("Expected 181 tasks in discovery, got %d", run.Status.Discovery.EvalCount)
 			}
 
 			if len(run.Status.Evals) != 1 {
