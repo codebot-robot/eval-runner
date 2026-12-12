@@ -38,8 +38,24 @@ fi
 
 REPOSITORY_URL="${REPOSITORY_URL:-https://github.com/laude-institute/terminal-bench-2.git}"
 
+context_prefix=""
 if [ -n "${CHECKOUT_DIRECTORY:-}" ]; then
   checkout_directory="${CHECKOUT_DIRECTORY}"
+  normalized_checkout="${checkout_directory}"
+  while [ "${normalized_checkout#./}" != "${normalized_checkout}" ]; do
+    normalized_checkout="${normalized_checkout#./}"
+  done
+  while [ "${normalized_checkout%/}" != "${normalized_checkout}" ]; do
+    normalized_checkout="${normalized_checkout%/}"
+  done
+  case "${normalized_checkout}" in
+    ""|"."|/*|-*|..|../*|*/..|*/../*|*[[:space:]]*)
+      context_prefix=""
+      ;;
+    *)
+      context_prefix="${normalized_checkout}/"
+      ;;
+  esac
 else
   temporary_directory="$(mktemp -d)"
   trap 'rm -rf "${temporary_directory}"' EXIT
@@ -55,13 +71,75 @@ else
   )
 fi
 
-find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exec basename {} \; | sort | awk -v commit="${PINNED_COMMIT}" -v checkout="${checkout_directory}" '
+find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.*' -exec basename {} \; | sort | while IFS= read -r task_name; do
+  task_path="${checkout_directory}/${task_name}"
+  has_dockerfile=0
+  if [ -f "${task_path}/environment/Dockerfile" ]; then
+    has_dockerfile=1
+  fi
+  needs_docker=0
+  if [ -f "${task_path}/environment/docker-compose.yaml" ] || \
+     [ -f "${task_path}/environment/docker-compose.yml" ] || \
+     [ -f "${task_path}/environment/compose.yaml" ] || \
+     [ -f "${task_path}/environment/compose.yml" ] || \
+     [ -f "${task_path}/docker-compose.yaml" ] || \
+     [ -f "${task_path}/docker-compose.yml" ] || \
+     [ -f "${task_path}/compose.yaml" ] || \
+     [ -f "${task_path}/compose.yml" ]; then
+    needs_docker=1
+  fi
+  printf '%s\t%s\t%s\n' "${task_name}" "${has_dockerfile}" "${needs_docker}"
+done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${context_prefix}" '
+  function parse_string(raw_line,    value, quote_char, quote_index) {
+    value = raw_line
+    sub(/^[^=]*=[[:space:]]*/, "", value)
+    if (substr(value, 1, 1) == "\"" || substr(value, 1, 1) == single_quote) {
+      quote_char = substr(value, 1, 1)
+      value = substr(value, 2)
+      quote_index = index(value, quote_char)
+      if (quote_index > 0) {
+        return substr(value, 1, quote_index - 1)
+      }
+      return ""
+    }
+    sub(/[[:space:]]*(#.*)?$/, "", value)
+    return value
+  }
+  function parse_number(raw_line,    value) {
+    value = raw_line
+    sub(/^[^=]*=[[:space:]]*/, "", value)
+    sub(/#.*/, "", value)
+    gsub(/[[:space:]_]/, "", value)
+    if (value ~ /^[0-9]+(\.[0-9]+)?$/) {
+      return value + 0
+    }
+    return -1
+  }
+  function format_resources(cpu_limit, memory_limit, requires_docker,    resources) {
+    resources = sprintf("[{\"type\": \"sandbox\", \"limits\": {\"cpu\": \"%s\", \"memory\": \"%s\"}}", cpu_limit, memory_limit)
+    if (requires_docker) {
+      resources = resources ", {\"type\": \"docker\"}"
+    }
+    return resources "]"
+  }
+  function format_image_field(image_ref, build_context, has_build_timeout, build_timeout) {
+    if (image_ref != "") {
+      return sprintf("\"image\": \"%s\"", image_ref)
+    }
+    if (has_build_timeout) {
+      return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\", \"timeoutSeconds\": %d}", build_context, build_timeout)
+    }
+    return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\"}", build_context)
+  }
   BEGIN {
+    single_quote = sprintf("%c", 39)
     count = 0
     has_error = 0
   }
   {
     task_name = $1
+    has_dockerfile = $2 + 0
+    needs_docker = $3 + 0
     task_path = checkout "/" task_name
     toml_file = task_path "/task.toml"
     dockerfile = task_path "/environment/Dockerfile"
@@ -70,58 +148,101 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exe
     has_agent_timeout = 0
     agent_timeout = 0
     verifier_timeout = 900
+    has_build_timeout = 0
+    build_timeout = 0
     docker_image = ""
-    cpus = 1
+    cpus = "1"
     memory = "2G"
+    has_memory_mb = 0
+    memory_mb = 0
 
     while ((getline line < toml_file) > 0) {
-      if (line ~ /^\[.*\]/) {
-        sub(/^\[/, "", line)
-        sub(/\].*/, "", line)
-        section = line
+      sub(/\r$/, "", line)
+      if (line ~ /^[[:space:]]*#/) {
         continue
       }
-      if (section == "agent" && line ~ /timeout_sec/) {
-        split(line, parts, "=")
-        gsub(/[^0-9.]/, "", parts[2])
-        agent_timeout = parts[2] + 0
-        has_agent_timeout = 1
+      if (line ~ /^[[:space:]]*\[/) {
+        section_name = line
+        sub(/^[[:space:]]*\[/, "", section_name)
+        sub(/\].*/, "", section_name)
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", section_name)
+        section = section_name
+        continue
       }
-      if (section == "verifier" && line ~ /timeout_sec/) {
-        split(line, parts, "=")
-        gsub(/[^0-9.]/, "", parts[2])
-        verifier_timeout = parts[2] + 0
+      if (section == "agent" && line ~ /^[[:space:]]*timeout_sec[[:space:]]*=/) {
+        parsed_number = parse_number(line)
+        if (parsed_number >= 0) {
+          agent_timeout = parsed_number
+          has_agent_timeout = 1
+        }
       }
-      if (section == "environment" && line ~ /docker_image/) {
-        split(line, parts, "\"")
-        docker_image = parts[2]
+      if (section == "verifier" && line ~ /^[[:space:]]*timeout_sec[[:space:]]*=/) {
+        parsed_number = parse_number(line)
+        if (parsed_number >= 0) {
+          verifier_timeout = parsed_number
+        }
+      }
+      if (section == "environment" && line ~ /^[[:space:]]*docker_image[[:space:]]*=/) {
+        docker_image = parse_string(line)
+      }
+      if (section == "environment" && line ~ /^[[:space:]]*build_timeout_sec[[:space:]]*=/) {
+        parsed_number = parse_number(line)
+        if (parsed_number > 0) {
+          build_timeout = int(parsed_number)
+          if (build_timeout > 7200) build_timeout = 7200
+          if (build_timeout > 0) has_build_timeout = 1
+        }
       }
       if (section == "environment" && line ~ /^[[:space:]]*cpus[[:space:]]*=/) {
-        split(line, parts, "=")
-        gsub(/[^0-9]/, "", parts[2])
-        cpus = parts[2] + 0
+        parsed_number = parse_number(line)
+        if (parsed_number > 0) {
+          if (parsed_number == int(parsed_number)) {
+            cpus = sprintf("%d", parsed_number)
+          } else {
+            cpus = sprintf("%g", parsed_number)
+          }
+        }
       }
       if (section == "environment" && line ~ /^[[:space:]]*memory[[:space:]]*=/) {
-        split(line, parts, "\"")
-        memory = parts[2]
+        parsed_string = parse_string(line)
+        if (parsed_string != "") {
+          memory = parsed_string
+        }
+      }
+      if (section == "environment" && line ~ /^[[:space:]]*memory_mb[[:space:]]*=/) {
+        parsed_number = parse_number(line)
+        if (parsed_number > 0) {
+          memory_mb = int(parsed_number)
+          if (memory_mb > 0) has_memory_mb = 1
+        }
       }
     }
     close(toml_file)
 
-    if (docker_image == "") {
-      printf "task %s has no docker_image in task.toml\n", task_name > "/dev/stderr"
+    if (has_memory_mb) {
+      memory = sprintf("%dMi", memory_mb)
+    }
+
+    if (docker_image == "" && !has_dockerfile) {
+      printf "task %s has no docker_image in task.toml and no environment/Dockerfile\n", task_name > "/dev/stderr"
       has_error = 1
       exit 1
     }
 
     workdir = "/app"
-    while ((getline line < dockerfile) > 0) {
-      if (line ~ /^WORKDIR/) {
-        split(line, parts)
-        workdir = parts[2]
+    if (has_dockerfile) {
+      while ((getline line < dockerfile) > 0) {
+        sub(/\r$/, "", line)
+        if (line ~ /^WORKDIR[[:space:]]+/) {
+          split(line, parts, " ")
+          if (parts[2] != "") {
+            workdir = parts[2]
+            gsub(/^["'\'']|["'\'']$/, "", workdir)
+          }
+        }
       }
+      close(dockerfile)
     }
-    close(dockerfile)
 
     raw_agent_timeout = has_agent_timeout ? agent_timeout : 900
     timeout = int(raw_agent_timeout + verifier_timeout)
@@ -137,10 +258,14 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exe
 
     names[count] = task_name
     images[count] = docker_image
+    build_contexts[count] = context_prefix task_name "/environment"
+    has_build_timeouts[count] = has_build_timeout
+    build_timeouts[count] = build_timeout
     workdirs[count] = workdir
     timeouts[count] = timeout
     cpus_list[count] = cpus
     memory_list[count] = memory
+    docker_list[count] = needs_docker
     has_agent_timeouts[count] = has_agent_timeout
     agent_timeouts[count] = effective_agent_timeout
     count++
@@ -153,13 +278,15 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exe
     print "  \"evals\": ["
     for (i = 0; i < count; i++) {
       comma = (i < count - 1) ? "," : ""
+      image_field = format_image_field(images[i], build_contexts[i], has_build_timeouts[i], build_timeouts[i])
+      resources_field = format_resources(cpus_list[i], memory_list[i], docker_list[i])
       print "    {"
       printf "      \"id\": \"terminal-bench/%s\",\n", names[i]
       printf "      \"spec\": \"terminal-bench/%s\",\n", names[i]
-      printf "      \"image\": \"%s\",\n", images[i]
+      printf "      %s,\n", image_field
       printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", names[i], workdirs[i]
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
-      printf "      \"resources\": [{\"type\": \"sandbox\", \"limits\": {\"cpu\": \"%d\", \"memory\": \"%s\"}}],\n", cpus_list[i], memory_list[i]
+      printf "      \"resources\": %s,\n", resources_field
       print "      \"agent\": {"
       printf "        \"prepareCommand\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", names[i], workdirs[i]
       if (has_agent_timeouts[i]) {
@@ -173,10 +300,10 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.git' -exe
       print "    {"
       printf "      \"id\": \"terminal-bench/%s/oracle\",\n", names[i]
       printf "      \"spec\": \"terminal-bench/%s\",\n", names[i]
-      printf "      \"image\": \"%s\",\n", images[i]
+      printf "      %s,\n", image_field
       printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"oracle\", \"%s\"],\n", names[i], workdirs[i]
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
-      printf "      \"resources\": [{\"type\": \"sandbox\", \"limits\": {\"cpu\": \"%d\", \"memory\": \"%s\"}}]\n", cpus_list[i], memory_list[i]
+      printf "      \"resources\": %s\n", resources_field
       print "    }" comma
     }
     print "  ]"
