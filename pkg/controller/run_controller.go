@@ -348,6 +348,9 @@ type RunReconciler struct {
 	branchReportMu    sync.Mutex
 	branchReportLocks map[string]*sync.Mutex
 
+	stagedVerifyMu sync.Mutex
+	stagedVerify   map[string]stagedVerifyState
+
 	mu     sync.RWMutex
 	tokens map[string]string // key: namespace/sandboxName -> bearer token
 
@@ -3928,6 +3931,11 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		r.cfgMu.RUnlock()
 	}
 
+	var repoCheckout v1alpha1.ManifestRepoCheckoutMode
+	if manifestTask != nil {
+		repoCheckout = manifestTask.RepoCheckout
+	}
+
 	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -3938,7 +3946,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
-		CloneRepo:              sandboxTask && run.Spec.Repo.URL != "",
+		CloneRepo:              sandboxTask && shouldCloneRepo(run, repoCheckout),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            sandboxTask,
 		Docker:                 docker,
@@ -5776,11 +5784,10 @@ func (r *RunReconciler) executeSandboxTask(
 	}
 	mkdirCancel()
 
-	// Step 1: Execute task command in sandbox with working directory repo
-	cwd := "repo"
-	if run.Spec.Repo.URL == "" {
-		cwd = "/workspace"
-	}
+	// Step 1: Execute task command in sandbox with resolved working directory
+	cwdContext, cwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	cwd := resolveEvalWorkingDir(cwdContext, run, targetTask, evalPhaseCommand, sbClient)
+	cwdCancel()
 
 	taskCommandTimeout := r.executionStepTimeout()
 	if targetTask.TimeoutSeconds != nil {
@@ -5879,12 +5886,9 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, cutOff: true})
 	}
 
-	cwd := "repo"
-	if run.Spec.Repo.URL == "" {
-		cwd = "/workspace"
-	}
 	gkeClusterResourceName, gkeClusterEndpoint := taskGKECluster(run, task.ID)
 	taskEnv := evalProcessEnv(run.Spec.Model, taskGCPProject(run, task.ID), gkeClusterResourceName, gkeClusterEndpoint)
+	isolateRepo := needsAgentRepoIsolation(run, targetTask)
 
 	sessionName := task.SessionName
 	var session v1alpha1.Session
@@ -5927,10 +5931,46 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		}
 		mkdirCancel()
 
-		instruction, failedResult := r.prepareAgentSessionInstruction(ctx, run, task.ID, sandboxClient, targetTask, cwd, taskEnv, effectiveTimeoutSeconds, effectiveResources, effectiveRange)
-		if failedResult != nil {
-			return finishResult(*failedResult)
+		var instruction string
+		alreadyStaged := false
+		if isolateRepo {
+			stagedInstruction, found, loadErr := r.loadStagedInstruction(ctx, run, task.ID, task.Restarts)
+			if loadErr != nil {
+				return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: loadErr.Error()})
+			}
+			if found {
+				instruction = stagedInstruction
+				alreadyStaged = true
+				deleteContext, deleteCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+				deleteErr := ensureIsolatedPathsDeleted(deleteContext, targetTask, sandboxClient)
+				deleteCancel()
+				if deleteErr != nil {
+					return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("isolate repository files before agent session: %v", deleteErr)})
+				}
+			}
 		}
+
+		if !alreadyStaged {
+			prepareCwdContext, prepareCwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+			prepareCwd := resolveEvalWorkingDir(prepareCwdContext, run, targetTask, evalPhasePrepare, sandboxClient)
+			prepareCwdCancel()
+
+			var failedResult *taskExecutionResult
+			instruction, failedResult = r.prepareAgentSessionInstruction(ctx, run, task.ID, sandboxClient, targetTask, prepareCwd, taskEnv, effectiveTimeoutSeconds, effectiveResources, effectiveRange)
+			if failedResult != nil {
+				return finishResult(*failedResult)
+			}
+
+			if isolateRepo {
+				if stageErr := r.stageAndIsolateRepoForAgent(ctx, run, task, targetTask, sandboxClient, instruction); stageErr != nil {
+					return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: stageErr.Error()})
+				}
+			}
+		}
+
+		agentCwdContext, agentCwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		agentWorkingDir := resolveEvalWorkingDir(agentCwdContext, run, targetTask, evalPhaseAgent, sandboxClient)
+		agentCwdCancel()
 
 		agentTimeout := r.executionStepTimeout()
 		if targetTask.Agent.TimeoutSeconds != nil && *targetTask.Agent.TimeoutSeconds > 0 {
@@ -5953,7 +5993,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 				Namespace:      sandbox.Namespace,
 				AuthSecretName: discovery.EvalAuthSecretNameForRun(run.Name, task.ID),
 			},
-			WorkingDir: cwd,
+			WorkingDir: agentWorkingDir,
 			Env:        taskEnv,
 			Deadline:   &sessionDeadline,
 		}
@@ -6017,6 +6057,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		if session.Status.Outcome == v1alpha1.SessionOutcomeModelError || session.Status.Outcome == "" {
 			failureText = fmt.Sprintf("agent model error: %s", truncateMessage(errorMessage, r.maxMessageBytes()))
 		}
+		r.evictStagedVerifyState(run, task.ID, task.Restarts)
 		failedResult := taskExecutionResult{
 			phase:   v1alpha1.EvalPhaseFailed,
 			message: failureText,
@@ -6048,16 +6089,34 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		}
 	}
 
+	if isolateRepo {
+		if restoreErr := r.restoreStagedRepoForVerify(ctx, run, task, targetTask, sandboxClient); restoreErr != nil {
+			failedResult := taskExecutionResult{
+				phase:          v1alpha1.EvalPhaseFailed,
+				message:        restoreErr.Error(),
+				timeoutSeconds: effectiveTimeoutSeconds,
+				resources:      effectiveResources,
+			}
+			applyTokensAndCost(&failedResult, tokensAndCost)
+			appendLoopMessage(&failedResult)
+			return finishResult(failedResult)
+		}
+	}
+
+	verifyCwdContext, verifyCwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	verifyCwd := resolveEvalWorkingDir(verifyCwdContext, run, targetTask, evalPhaseVerify, sandboxClient)
+	verifyCwdCancel()
+
 	taskCommandTimeout := r.executionStepTimeout()
 	if targetTask.TimeoutSeconds != nil {
 		taskCommandTimeout = time.Duration(*targetTask.TimeoutSeconds) * time.Second
 	}
-	logger.Info("Starting agent task verify command", "command", targetTask.Command, "cwd", cwd, "timeoutSeconds", effectiveTimeoutSeconds)
+	logger.Info("Starting agent task verify command", "command", targetTask.Command, "cwd", verifyCwd, "timeoutSeconds", effectiveTimeoutSeconds)
 
 	commandContext, commandCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, taskCommandTimeout)
 	commandResult, commandErr := executeSandboxWithTimeout(commandContext, sandboxClient, sandboxclient.ProcessConfig{
 		Command: targetTask.Command,
-		Cwd:     cwd,
+		Cwd:     verifyCwd,
 		Env:     taskEnv,
 	})
 	commandCancel()
@@ -6490,10 +6549,9 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		}
 		mkdirCancel()
 
-		cwd := "repo"
-		if run.Spec.Repo.URL == "" {
-			cwd = "/workspace"
-		}
+		cwdContext, cwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		cwd := resolveEvalWorkingDir(cwdContext, run, targetTask, evalPhaseCommand, sandboxClient)
+		cwdCancel()
 		executionID := asyncTaskExecutionID(run.Name, task)
 		startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
