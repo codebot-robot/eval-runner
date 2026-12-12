@@ -5580,8 +5580,10 @@ func TestExecuteAgentPhase(t *testing.T) {
 		}
 
 		baseTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-		currentTime := baseTime
-		startedAt := metav1.NewTime(baseTime)
+		// Simulate a 10-minute image pull between Sandbox creation (StartedAt) and prepare start (StepStartedAt).
+		sandboxStartedAt := metav1.NewTime(baseTime)
+		prepareStartedAt := metav1.NewTime(baseTime.Add(10 * time.Minute))
+		currentTime := prepareStartedAt.Time
 
 		fakeClient := &sandboxclient.FakeClient{
 			ExecFn: func(call int, execContext context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
@@ -5612,7 +5614,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		evalStatus := v1alpha1.EvalStatus{
 			ID:        prepareTask.ID,
 			Phase:     v1alpha1.EvalPhaseRunning,
-			StartedAt: &startedAt,
+			StartedAt: &sandboxStartedAt,
 		}
 		sandbox := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sb-prepare-timeout", Namespace: "eval-runner-sandbox"},
@@ -5622,22 +5624,23 @@ func TestExecuteAgentPhase(t *testing.T) {
 			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.0.5"},
 		}
 
-		// Turn 1: starts async prepare command and records ExecutionID.
+		// Turn 1: starts async prepare command and records ExecutionID + StepStartedAt.
 		decision, result := reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
 		if result != nil || decision == nil || decision.action != runningTaskActionRecordExecution {
 			t.Fatalf("expected record-execution decision for async prepare, got decision=%+v result=%+v", decision, result)
 		}
 		evalStatus.ExecutionID = decision.executionID
+		evalStatus.StepStartedAt = &prepareStartedAt
 
-		// Turn 2: before 500s timeout, prepare keeps polling without failing.
-		currentTime = baseTime.Add(499 * time.Second)
+		// Turn 2: before StepStartedAt + 500s (even though StartedAt was >500s ago), prepare keeps polling.
+		currentTime = prepareStartedAt.Time.Add(499 * time.Second)
 		decision, result = reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
 		if decision != nil || result != nil {
-			t.Fatalf("expected prepare to remain running at 499s, got decision=%+v result=%+v", decision, result)
+			t.Fatalf("expected prepare to remain running at StepStartedAt+499s, got decision=%+v result=%+v", decision, result)
 		}
 
-		// Turn 3: at 500s timeout, prepare fails with prepare failure message.
-		currentTime = baseTime.Add(500 * time.Second)
+		// Turn 3: at StepStartedAt + 500s, prepare fails with prepare failure message.
+		currentTime = prepareStartedAt.Time.Add(500 * time.Second)
 		decision, result = reconciler.reconcileAgentSessionTask(ctx, run, evalStatus, prepareTask, sandbox, pod, 4096)
 		if decision != nil || result == nil {
 			t.Fatalf("expected prepare timeout to fail the task at 500s, got decision=%+v result=%+v", decision, result)

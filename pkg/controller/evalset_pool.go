@@ -899,16 +899,25 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	alreadyBound := isServicePortalPodBound(warm.servicePortalBoundPodUID, pod)
 	requiredOAuthSecretNames := requiredServicePortalOAuthSecretNames(taskSet.Resources)
 	if alreadyBound {
-		if len(requiredOAuthSecretNames) == 0 {
+		if len(requiredOAuthSecretNames) > 0 {
+			expiresAt, needsRefresh, err := r.inspectServicePortalOAuthTokenExpiry(ctx, run, string(pod.UID), requiredOAuthSecretNames)
+			if err != nil {
+				return false, err
+			}
+			if !needsRefresh {
+				warm.servicePortalTokenExpiresAt = expiresAt
+				return false, nil
+			}
+		} else if isPodReady(pod) {
 			return false, nil
-		}
-		expiresAt, needsRefresh, err := r.inspectServicePortalOAuthTokenExpiry(ctx, run, string(pod.UID), requiredOAuthSecretNames)
-		if err != nil {
-			return false, err
-		}
-		if !needsRefresh {
-			warm.servicePortalTokenExpiresAt = expiresAt
-			return false, nil
+		} else {
+			bound, err := r.isServicePortalPolicyPresent(ctx, run, string(pod.UID))
+			if err != nil {
+				return false, err
+			}
+			if bound {
+				return false, nil
+			}
 		}
 	}
 	if !isPodReadyForServicePortalBind(pod) {

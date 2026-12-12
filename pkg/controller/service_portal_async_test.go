@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -38,10 +37,11 @@ import (
 )
 
 type funcServicePortalClient struct {
-	mu     sync.Mutex
-	binds  []string
-	bindFn func(ctx context.Context, request *portalsv1.BindRequest) error
-	getFn  func(ctx context.Context, podUID string) (*portalsv1.GetResponse, error)
+	mu        sync.Mutex
+	binds     []string
+	boundPods map[string]bool
+	bindFn    func(ctx context.Context, request *portalsv1.BindRequest) error
+	getFn     func(ctx context.Context, podUID string) (*portalsv1.GetResponse, error)
 }
 
 func (portal *funcServicePortalClient) Bind(
@@ -53,8 +53,16 @@ func (portal *funcServicePortalClient) Bind(
 	fn := portal.bindFn
 	portal.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, request)
+		if err := fn(ctx, request); err != nil {
+			return err
+		}
 	}
+	portal.mu.Lock()
+	if portal.boundPods == nil {
+		portal.boundPods = make(map[string]bool)
+	}
+	portal.boundPods[request.GetPodUid()] = true
+	portal.mu.Unlock()
 	return nil
 }
 
@@ -64,11 +72,18 @@ func (portal *funcServicePortalClient) Get(
 ) (*portalsv1.GetResponse, error) {
 	portal.mu.Lock()
 	fn := portal.getFn
+	bound := portal.boundPods[podUID]
 	portal.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, podUID)
 	}
-	return &portalsv1.GetResponse{PodUid: podUID, Bound: false}, nil
+	return &portalsv1.GetResponse{PodUid: podUID, Bound: bound}, nil
+}
+
+func (portal *funcServicePortalClient) dropBinding(podUID string) {
+	portal.mu.Lock()
+	defer portal.mu.Unlock()
+	delete(portal.boundPods, podUID)
 }
 
 func (portal *funcServicePortalClient) bindCount() int {
@@ -262,12 +277,22 @@ func TestServicePortal_StandaloneTask_SchedulingGateAndCRDStateSurvivesRestart(t
 		t.Fatalf("expected task command not to start before pod is Ready with PodIP, got ExecutionID=%q", updatedRun.Status.Evals[0].ExecutionID)
 	}
 
+	// Simulate portal-node-agent GC'ing the pre-bound entry after defaultPreboundTTL while the
+	// pod is still not Ready -> controller verifies via Get and immediately re-binds.
+	portalClient.dropBinding("pod-standalone-uid")
+	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 3b (prebound GC recovery) error: %v", err)
+	}
+	if portalClient.bindCount() != 2 {
+		t.Fatalf("expected Bind re-invoked after pre-bound entry disappeared while pod not Ready, got %d", portalClient.bindCount())
+	}
+
 	// Mark pod Ready with PodIP and start async execution on reconciler1.
 	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.1.10", true)
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 4 error: %v", err)
 	}
-	if portalClient.bindCount() != 1 {
+	if portalClient.bindCount() != 2 {
 		t.Fatalf("expected Bind not called again on same reconciler, got %d", portalClient.bindCount())
 	}
 
@@ -276,7 +301,7 @@ func TestServicePortal_StandaloneTask_SchedulingGateAndCRDStateSurvivesRestart(t
 	if _, err := reconciler2.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 5 (after restart) error: %v", err)
 	}
-	if portalClient.bindCount() != 1 {
+	if portalClient.bindCount() != 2 {
 		t.Fatalf("expected Bind NOT called again after controller restart, got %d", portalClient.bindCount())
 	}
 }
@@ -1175,253 +1200,71 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 	}
 }
 
-func TestServicePortal_AgentSession_AsyncPrepareAndVerifyDoNotBlockSiblingBind(t *testing.T) {
-	scheme := setupScheme(t)
+func TestReconcileAsyncAgentStep_PollBeforeTimeoutAndVerifyNonce(t *testing.T) {
 	baseTime := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 	currentTime := baseTime
-	verifyTimeout := 120
-	agentTimeout := 600
-
-	manifest := &v1alpha1.Manifest{
-		Evals: []v1alpha1.ManifestEval{
-			{
-				ID:             "task-1",
-				Spec:           "tb@task1",
-				Image:          "tb-image:v1",
-				Command:        []string{"verify.sh"},
-				TimeoutSeconds: &verifyTimeout,
-				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Agent: &v1alpha1.ManifestEvalAgent{
-					PrepareCommand:  []string{"prepare.sh"},
-					InstructionPath: "/workspace/out/inst.md",
-					TimeoutSeconds:  &agentTimeout,
-				},
-			},
-			{
-				ID:             "task-2",
-				Spec:           "tb@task2",
-				Image:          "tb-image:v1",
-				Command:        []string{"verify.sh"},
-				TimeoutSeconds: &verifyTimeout,
-				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Agent: &v1alpha1.ManifestEvalAgent{
-					PrepareCommand:  []string{"prepare.sh"},
-					InstructionPath: "/workspace/out/inst.md",
-					TimeoutSeconds:  &agentTimeout,
-				},
-			},
-			{
-				ID:             "task-3",
-				Spec:           "tb@task3",
-				Image:          "tb-image:v1",
-				Command:        []string{"verify.sh"},
-				TimeoutSeconds: &verifyTimeout,
-				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Agent: &v1alpha1.ManifestEvalAgent{
-					PrepareCommand:  []string{"prepare.sh"},
-					InstructionPath: "/workspace/out/inst.md",
-					TimeoutSeconds:  &agentTimeout,
-				},
-			},
-		},
-	}
-
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:       "run-agent-portal-concurrency",
-			Namespace:  "eval-runner",
-			UID:        types.UID("run-uid-agent-portal"),
-			Generation: 1,
-		},
-		Spec: v1alpha1.RunSpec{
-			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"},
-			Model: "mockllm/model",
-		},
-		Status: v1alpha1.RunStatus{
-			Phase: v1alpha1.RunPhaseRunning,
-			Evals: []v1alpha1.EvalStatus{
-				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
-				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
-				{ID: "task-3", Phase: v1alpha1.EvalPhasePending},
-			},
-		},
-	}
-
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithStatusSubresource(&v1alpha1.Run{}, &corev1.Pod{}, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).
-		WithObjects(run).
-		Build()
-
-	portalClient := &funcServicePortalClient{}
-
-	var mu sync.Mutex
-	pollStateByExecID := map[string]sandboxclient.AsyncTaskState{}
-	fakeSandbox := &sandboxclient.FakeClient{
-		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-			if (len(cfg.Command) > 0 && cfg.Command[0] == "mkdir") || isListTaskLogFilesCommand(cfg.Command) {
-				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
-			}
-			t.Errorf("unexpected synchronous Execute call during agent prepare/verify: %v", cfg.Command)
-			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
-		},
-		StartAsyncFn: func(_ context.Context, executionID string, _ sandboxclient.ProcessConfig) error {
-			mu.Lock()
-			if _, exists := pollStateByExecID[executionID]; !exists {
-				pollStateByExecID[executionID] = sandboxclient.AsyncTaskRunning
-			}
-			mu.Unlock()
-			return nil
-		},
-		PollAsyncFn: func(_ context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
-			mu.Lock()
-			state := pollStateByExecID[executionID]
-			mu.Unlock()
-			if state == "" {
-				state = sandboxclient.AsyncTaskRunning
-			}
-			return &sandboxclient.AsyncTaskStatus{State: state, ExitCode: 0}, nil
-		},
-		ReadFileFn: func(_ context.Context, path string) ([]byte, error) {
-			if path == "/out/inst.md" || path == "out/inst.md" {
-				return []byte("```scripted-bash\ntrue\n```"), nil
-			}
-			return nil, errors.New("not found: " + path)
-		},
-	}
-
 	reconciler := &RunReconciler{
-		Client:              kubeClient,
-		Scheme:              scheme,
-		InstanceID:          "controller-1",
-		ControllerNamespace: "eval-runner",
-		SandboxNamespace:    "eval-runner-sandbox",
-		ArtifactSink:        artifacts.NewInMemorySink(),
-		SandboxClient:       fakeSandbox,
-		ServicePortalClient: portalClient,
-		AgentModel:          agent.NewScriptedModel(),
-		Now:                 func() time.Time { return currentTime },
-		Config: ClusterConfig{
-			MaxParallelEvals: 3,
-			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
+		Now: func() time.Time { return currentTime },
+	}
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-async-step", Namespace: "eval-runner"}}
+	evalStatus := v1alpha1.EvalStatus{ID: "task-1", ExecutionID: "eval-step-id"}
+	sandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-1", Namespace: "eval-runner-sandbox"}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sandbox-1", Namespace: "eval-runner-sandbox"}}
+
+	// PollAsync runs before timeout check: a command that completed right at/past the deadline succeeds.
+	currentTime = baseTime.Add(150 * time.Second)
+	completedClient := &sandboxclient.FakeClient{
+		PollAsyncFn: func(_ context.Context, _ string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
 		},
 	}
-	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
-	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-	// Turn 1: starts sandboxes for task-1, task-2, task-3.
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 1 error: %v", err)
+	outcome := reconciler.reconcileAsyncAgentStep(t.Context(), ctrl.Log, run, evalStatus, sandbox, pod, completedClient, asyncAgentStepRequest{
+		stepLabel:      "agent verify command",
+		alreadyStarted: true,
+		timeout:        120 * time.Second,
+		stepStartedAt:  baseTime,
+	})
+	if outcome.timedOut || outcome.completed == nil || outcome.completed.ExitCode != 0 {
+		t.Fatalf("expected completed command not to be falsely timed out, got %+v", outcome)
 	}
 
-	sb1 := discovery.EvalSandboxNameForRun(run.Name, "task-1")
-	sb2 := discovery.EvalSandboxNameForRun(run.Name, "task-2")
-	sb3 := discovery.EvalSandboxNameForRun(run.Name, "task-3")
-
-	// task-1 pod is scheduled, bound, and Ready; starts async prepareCommand which stays Running.
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sb1, "pod-agent-1", "node-1")
-	setSandboxPodIP(t, kubeClient, sb1, "10.0.5.1", true)
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 2 error: %v", err)
+	// While still running past stepStartedAt + timeout, the step reports timedOut.
+	runningClient := newRunningAsyncFakeSandboxClient()
+	outcome = reconciler.reconcileAsyncAgentStep(t.Context(), ctrl.Log, run, evalStatus, sandbox, pod, runningClient, asyncAgentStepRequest{
+		stepLabel:      "agent verify command",
+		alreadyStarted: true,
+		timeout:        120 * time.Second,
+		stepStartedAt:  baseTime,
+	})
+	if !outcome.timedOut {
+		t.Fatalf("expected running command past timeout to report timedOut, got %+v", outcome)
 	}
 
-	var updated v1alpha1.Run
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
+	// Verify execution IDs include a random nonce and reject ErrAsyncTaskAlreadyExists on start.
+	firstVerifyID, err := newAsyncAgentVerifyExecutionID(run.Name, evalStatus)
+	if err != nil {
+		t.Fatalf("newAsyncAgentVerifyExecutionID failed: %v", err)
 	}
-	prepareExecID := updated.Status.Evals[0].ExecutionID
-	if !strings.HasSuffix(prepareExecID, "-prepare") {
-		t.Fatalf("expected task-1 prepare ExecutionID to be recorded, got %q", prepareExecID)
+	secondVerifyID, err := newAsyncAgentVerifyExecutionID(run.Name, evalStatus)
+	if err != nil {
+		t.Fatalf("second newAsyncAgentVerifyExecutionID failed: %v", err)
 	}
-
-	// While task-1's prepareCommand is still Running, task-2 pod gets scheduled (empty PodIP, before checkout-repo).
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sb2, "pod-agent-2", "node-2")
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 3 error: %v", err)
+	if firstVerifyID == secondVerifyID {
+		t.Fatalf("expected unique random verify execution IDs, got identical %q", firstVerifyID)
 	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
+	alreadyExistsClient := &sandboxclient.FakeClient{
+		StartAsyncFn: func(_ context.Context, _ string, _ sandboxclient.ProcessConfig) error {
+			return sandboxclient.ErrAsyncTaskAlreadyExists
+		},
 	}
-	if updated.Status.Evals[1].ServicePortalBoundPodUID != "pod-agent-2" {
-		t.Fatalf("expected task-2 pre-bound while task-1 prepare is in flight, got %q", updated.Status.Evals[1].ServicePortalBoundPodUID)
-	}
-
-	// Complete task-1 prepareCommand -> Session created; advance Session to terminal Succeeded.
-	mu.Lock()
-	pollStateByExecID[prepareExecID] = sandboxclient.AsyncTaskCompleted
-	mu.Unlock()
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 4 error: %v", err)
-	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
-	}
-	sessionName := updated.Status.Evals[0].SessionName
-	if sessionName == "" {
-		t.Fatalf("expected task-1 SessionName to be recorded after prepare completed")
-	}
-
-	var session v1alpha1.Session
-	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: run.Namespace, Name: sessionName}, &session); err != nil {
-		t.Fatalf("get session: %v", err)
-	}
-	sessionFinishedAt := metav1.NewTime(baseTime.Add(10 * time.Minute))
-	currentTime = sessionFinishedAt.Time
-	session.Status.Phase = v1alpha1.SessionPhaseSucceeded
-	session.Status.Outcome = v1alpha1.SessionOutcomeCompleted
-	session.Status.FinishedAt = &sessionFinishedAt
-	if err := kubeClient.Status().Update(t.Context(), &session); err != nil {
-		t.Fatalf("update session status: %v", err)
-	}
-
-	// Turn 5: task-1 starts async verify command (stays Running).
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 5 error: %v", err)
-	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
-	}
-	verifyExecID := updated.Status.Evals[0].ExecutionID
-	if !strings.HasSuffix(verifyExecID, "-verify") {
-		t.Fatalf("expected task-1 verify ExecutionID to be recorded, got %q", verifyExecID)
-	}
-
-	// While task-1's verify command is still Running, task-3 pod gets scheduled (empty PodIP, before checkout-repo).
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sb3, "pod-agent-3", "node-3")
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 6 error: %v", err)
-	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
-	}
-	if updated.Status.Evals[2].ServicePortalBoundPodUID != "pod-agent-3" {
-		t.Fatalf("expected task-3 pre-bound while task-1 verify is in flight, got %q", updated.Status.Evals[2].ServicePortalBoundPodUID)
-	}
-
-	// Verify timeout is measured from Session.Status.FinishedAt (not task.StartedAt, which was 10m ago).
-	currentTime = sessionFinishedAt.Time.Add(time.Duration(verifyTimeout-1) * time.Second)
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 7 error: %v", err)
-	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
-	}
-	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
-		t.Fatalf("expected task-1 verify still Running at FinishedAt+119s, got %s (%s)", updated.Status.Evals[0].Phase, updated.Status.Evals[0].Message)
-	}
-
-	// At FinishedAt + verifyTimeout, task-1 fails with timeout message.
-	currentTime = sessionFinishedAt.Time.Add(time.Duration(verifyTimeout) * time.Second)
-	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-		t.Fatalf("turn 8 error: %v", err)
-	}
-	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-		t.Fatalf("get run: %v", err)
-	}
-	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
-		t.Fatalf("expected task-1 Failed at verify timeout, got %s", updated.Status.Evals[0].Phase)
-	}
-	if !strings.Contains(updated.Status.Evals[0].Message, "step task command failed: sandbox did not report completion") {
-		t.Errorf("expected verify timeout message, got %q", updated.Status.Evals[0].Message)
+	outcome = reconciler.reconcileAsyncAgentStep(t.Context(), ctrl.Log, run, evalStatus, sandbox, pod, alreadyExistsClient, asyncAgentStepRequest{
+		stepLabel:          "agent verify command",
+		alreadyStarted:     false,
+		executionID:        firstVerifyID,
+		allowAlreadyExists: false,
+		processConfig:      sandboxclient.ProcessConfig{Command: []string{"verify.sh"}},
+	})
+	if outcome.rpcError == nil || outcome.decision != nil {
+		t.Fatalf("expected verify start to reject ErrAsyncTaskAlreadyExists, got %+v", outcome)
 	}
 }
