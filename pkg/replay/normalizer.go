@@ -173,21 +173,21 @@ func NewNormalizer(options ...NormalizerOption) (*Normalizer, error) {
 	seenNames := make(map[string]struct{}, len(config.rules))
 	for index, rule := range config.rules {
 		if !ruleNamePattern.MatchString(rule.Name) {
-			return nil, fmt.Errorf("%w: rule[%d] name %q must match %s", ErrInvalidRule, index, rule.Name, ruleNamePattern.String())
+			return nil, fmt.Errorf("rule[%d] name %q must match %s: %w", index, rule.Name, ruleNamePattern.String(), ErrInvalidRule)
 		}
 		if _, duplicate := seenNames[rule.Name]; duplicate {
-			return nil, fmt.Errorf("%w: duplicate rule name %q", ErrInvalidRule, rule.Name)
+			return nil, fmt.Errorf("duplicate rule name %q: %w", rule.Name, ErrInvalidRule)
 		}
 		seenNames[rule.Name] = struct{}{}
 		if rule.Pattern == "" {
-			return nil, fmt.Errorf("%w: rule %q pattern must not be empty", ErrInvalidRule, rule.Name)
+			return nil, fmt.Errorf("rule %q pattern must not be empty: %w", rule.Name, ErrInvalidRule)
 		}
 		compiled, err := regexp.Compile(rule.Pattern)
 		if err != nil {
-			return nil, fmt.Errorf("%w: rule %q invalid regex: %v", ErrInvalidRule, rule.Name, err)
+			return nil, fmt.Errorf("rule %q invalid regex: %v: %w", rule.Name, err, ErrInvalidRule)
 		}
 		if rule.CaptureGroup < 0 || rule.CaptureGroup > compiled.NumSubexp() {
-			return nil, fmt.Errorf("%w: rule %q captureGroup %d out of range [0, %d]", ErrInvalidRule, rule.Name, rule.CaptureGroup, compiled.NumSubexp())
+			return nil, fmt.Errorf("rule %q captureGroup %d out of range [0, %d]: %w", rule.Name, rule.CaptureGroup, compiled.NumSubexp(), ErrInvalidRule)
 		}
 		compiledRules = append(compiledRules, compiledRule{
 			rule:    rule,
@@ -917,7 +917,7 @@ func RestoreResponse(recorded Response, bindings *Bindings) (Response, []string,
 			unbound = append(unbound, placeholder)
 		}
 		slices.Sort(unbound)
-		return Response{}, unbound, fmt.Errorf("%w: %s", ErrUnboundPlaceholder, strings.Join(unbound, ", "))
+		return Response{}, unbound, fmt.Errorf("%s: %w", strings.Join(unbound, ", "), ErrUnboundPlaceholder)
 	}
 
 	return restored, nil, nil

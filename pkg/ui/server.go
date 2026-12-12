@@ -3643,12 +3643,12 @@ func verifySummaryMatchesRun(summaryRunName, summaryLogHash, expectedRunName, ex
 	cleanSummaryRunName := strings.TrimSpace(summaryRunName)
 	cleanExpectedRunName := strings.TrimSpace(expectedRunName)
 	if cleanSummaryRunName != "" && cleanExpectedRunName != "" && cleanSummaryRunName != cleanExpectedRunName {
-		return fmt.Errorf("%w: summary runName %q does not match run %q", errSummaryMismatch, cleanSummaryRunName, cleanExpectedRunName)
+		return fmt.Errorf("summary runName %q does not match run %q: %w", cleanSummaryRunName, cleanExpectedRunName, errSummaryMismatch)
 	}
 	cleanSummaryLogHash := strings.TrimSpace(summaryLogHash)
 	cleanExpectedLogHash := strings.TrimSpace(expectedLogHash)
 	if cleanSummaryLogHash != "" && cleanExpectedLogHash != "" && cleanSummaryLogHash != cleanExpectedLogHash {
-		return fmt.Errorf("%w: summary logHash %q does not match eval logHash %q", errSummaryMismatch, cleanSummaryLogHash, cleanExpectedLogHash)
+		return fmt.Errorf("summary logHash %q does not match eval logHash %q: %w", cleanSummaryLogHash, cleanExpectedLogHash, errSummaryMismatch)
 	}
 	return nil
 }

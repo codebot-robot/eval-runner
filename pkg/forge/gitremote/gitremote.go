@@ -173,7 +173,7 @@ func (f *Forge) listRefs(ctx context.Context, ref forge.RepoRef) ([]*plumbing.Re
 	refs, err := f.lister(ctx, cloneURL)
 	if err != nil {
 		if errors.Is(err, transport.ErrRepositoryNotFound) || strings.Contains(strings.ToLower(err.Error()), "repository not found") {
-			return nil, "", fmt.Errorf("%w: %v", forge.ErrNotFound, err)
+			return nil, "", fmt.Errorf("%v: %w", err, forge.ErrNotFound)
 		}
 		return nil, "", err
 	}

@@ -281,7 +281,7 @@ func (s *InMemorySink) Load(ctx context.Context, path string) ([]byte, error) {
 	s.mu.RUnlock()
 
 	if !ok {
-		return nil, fmt.Errorf("%w: object %q not found", ErrNotFound, path)
+		return nil, fmt.Errorf("object %q not found: %w", path, ErrNotFound)
 	}
 
 	limit := s.maxBytes
@@ -309,7 +309,7 @@ func (s *InMemorySink) OpenStream(ctx context.Context, path string, hash string)
 	s.mu.RUnlock()
 
 	if !ok {
-		return nil, fmt.Errorf("%w: object %q not found", ErrNotFound, path)
+		return nil, fmt.Errorf("object %q not found: %w", path, ErrNotFound)
 	}
 
 	return io.NopCloser(bytes.NewReader(data)), nil

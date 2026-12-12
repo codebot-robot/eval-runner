@@ -3979,7 +3979,7 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 		ArtifactSink: baseSink,
 		overrideStream: func(path string, hash string) (io.ReadCloser, error) {
 			if path != sharedLogPath {
-				return nil, fmt.Errorf("%w: %s", artifacts.ErrNotFound, path)
+				return nil, fmt.Errorf("%s: %w", path, artifacts.ErrNotFound)
 			}
 			switch hash {
 			case firstHash:
@@ -3987,7 +3987,7 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 			case secondHash:
 				return io.NopCloser(bytes.NewReader(secondLog)), nil
 			default:
-				return nil, fmt.Errorf("%w: expected %s, got %s", artifacts.ErrHashMismatch, hash, firstHash)
+				return nil, fmt.Errorf("expected %s, got %s: %w", hash, firstHash, artifacts.ErrHashMismatch)
 			}
 		},
 	}
@@ -4091,7 +4091,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 			ArtifactSink: baseSink,
 			overrideStream: func(path string, hash string) (io.ReadCloser, error) {
 				if hash != "" && hash != storedPassing.Hash {
-					return nil, fmt.Errorf("%w: expected %s, got %s", artifacts.ErrHashMismatch, hash, storedPassing.Hash)
+					return nil, fmt.Errorf("expected %s, got %s: %w", hash, storedPassing.Hash, artifacts.ErrHashMismatch)
 				}
 				return baseSink.OpenStream(t.Context(), path, hash)
 			},
