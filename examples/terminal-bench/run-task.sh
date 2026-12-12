@@ -247,7 +247,7 @@ verify_task() {
   output_reward_json_file="${OUT_DIRECTORY}/reward.json"
   output_reward_text_file="${OUT_DIRECTORY}/reward.txt"
   results_file="${OUT_DIRECTORY}/results.json"
-  rm -f "${reward_json_file}" "${reward_text_file}" "${output_reward_json_file}" "${output_reward_text_file}" "${results_file}"
+  rm -rf "${reward_json_file}" "${reward_text_file}" "${output_reward_json_file}" "${output_reward_text_file}" "${results_file}"
 
   if [ -n "${task_workdir}" ]; then
     mkdir -p "${task_workdir}"
