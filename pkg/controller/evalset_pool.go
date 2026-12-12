@@ -1600,7 +1600,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 		return failSetup(kubernetesSandbox, failureReason)
 	}
 
-	// Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
+	// Bind service portal egress policy once the pod has been scheduled to a node.
 	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
 		outcome.result.waitingForPod = true

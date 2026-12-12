@@ -1205,8 +1205,10 @@ func isServicePortalPodBound(boundPodUID string, pod *corev1.Pod) bool {
 	return pod != nil && pod.UID != "" && boundPodUID == string(pod.UID)
 }
 
-// isPodReadyForServicePortalBind reports whether the pod has been scheduled to a node and
-// assigned a PodIP (indicating RunPodSandbox has completed on the node).
+// isPodReadyForServicePortalBind reports whether the pod has a UID and has been scheduled
+// to a node. service-portal-controller resolves pods by Spec.NodeName and portal-node-agent
+// supports pre-binding by pod UID before RunPodSandbox / PodIP assignment, allowing policies
+// to be synced before init containers (such as checkout-repo) execute.
 func isPodReadyForServicePortalBind(pod *corev1.Pod) bool {
-	return pod != nil && pod.Spec.NodeName != "" && pod.Status.PodIP != ""
+	return pod != nil && pod.UID != "" && pod.Spec.NodeName != ""
 }

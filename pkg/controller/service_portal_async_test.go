@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -108,6 +109,19 @@ func createScheduledSandboxPodWithoutIP(t *testing.T, kubeClient client.Client, 
 	return pod
 }
 
+func setSandboxPodNodeName(t *testing.T, kubeClient client.Client, sandboxName, nodeName string) {
+	t.Helper()
+	var pod corev1.Pod
+	key := types.NamespacedName{Namespace: "eval-runner-sandbox", Name: sandboxName}
+	if err := kubeClient.Get(t.Context(), key, &pod); err != nil {
+		t.Fatalf("get pod %s: %v", sandboxName, err)
+	}
+	pod.Spec.NodeName = nodeName
+	if err := kubeClient.Update(t.Context(), &pod); err != nil {
+		t.Fatalf("update pod nodeName %s: %v", sandboxName, err)
+	}
+}
+
 func setSandboxPodIP(t *testing.T, kubeClient client.Client, sandboxName, podIP string, ready bool) {
 	t.Helper()
 	var pod corev1.Pod
@@ -127,7 +141,7 @@ func setSandboxPodIP(t *testing.T, kubeClient client.Client, sandboxName, podIP 
 	}
 }
 
-func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *testing.T) {
+func TestServicePortal_StandaloneTask_SchedulingGateAndCRDStateSurvivesRestart(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
@@ -207,27 +221,28 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 		t.Fatalf("turn 1 error: %v", err)
 	}
 	sandboxName := discovery.EvalSandboxNameForRun(run.Name, "task-1")
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-standalone-uid", "node-1")
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-standalone-uid", "")
 
-	// Turn 2: Pod has NodeName != "" but empty PodIP -> waits without calling Bind.
+	// Turn 2: Unscheduled pod (NodeName == "") -> waits without calling Bind.
 	res, err := reconciler1.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
 	if res.RequeueAfter == 0 {
-		t.Errorf("expected RequeueAfter > 0 while waiting for PodIP, got %+v", res)
+		t.Errorf("expected RequeueAfter > 0 while waiting for pod scheduling, got %+v", res)
 	}
 	if portalClient.bindCount() != 0 {
-		t.Fatalf("expected 0 Bind calls while PodIP is empty, got %d", portalClient.bindCount())
+		t.Fatalf("expected 0 Bind calls while NodeName is empty, got %d", portalClient.bindCount())
 	}
 
-	// Assign PodIP (not yet Ready) -> Bind should run with bounded timeout and persist ServicePortalBoundPodUID.
-	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.1.10", false)
+	// Schedule pod to a node (still empty PodIP, before RunPodSandbox / checkout-repo starts) ->
+	// Bind must run immediately with bounded timeout and persist ServicePortalBoundPodUID.
+	setSandboxPodNodeName(t, kubeClient, sandboxName, "node-1")
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 3 error: %v", err)
 	}
 	if portalClient.bindCount() != 1 {
-		t.Fatalf("expected 1 Bind call after PodIP assigned, got %d", portalClient.bindCount())
+		t.Fatalf("expected 1 Bind call after NodeName assigned (before PodIP), got %d", portalClient.bindCount())
 	}
 	if observedDeadline.IsZero() {
 		t.Fatalf("expected Bind context to have a deadline")
@@ -243,8 +258,11 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 	if updatedRun.Status.Evals[0].ServicePortalBoundPodUID != "pod-standalone-uid" {
 		t.Fatalf("expected persisted ServicePortalBoundPodUID=pod-standalone-uid, got %q", updatedRun.Status.Evals[0].ServicePortalBoundPodUID)
 	}
+	if updatedRun.Status.Evals[0].ExecutionID != "" {
+		t.Fatalf("expected task command not to start before pod is Ready with PodIP, got ExecutionID=%q", updatedRun.Status.Evals[0].ExecutionID)
+	}
 
-	// Mark pod Ready and start async execution on reconciler1.
+	// Mark pod Ready with PodIP and start async execution on reconciler1.
 	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.1.10", true)
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 4 error: %v", err)
@@ -263,7 +281,7 @@ func TestServicePortal_StandaloneTask_PodIPGateAndCRDStateSurvivesRestart(t *tes
 	}
 }
 
-func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersistence(t *testing.T) {
+func TestServicePortal_TaskSetPool_SchedulingGateTransientBindRetryAndRestartPersistence(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
@@ -359,18 +377,18 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		t.Fatalf("expected 1 warm sandbox, got %d", len(sandboxes.Items))
 	}
 	sandboxName := sandboxes.Items[0].Name
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-ts-uid", "node-1")
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-ts-uid", "")
 
-	// Turn 2: Pod has NodeName != "" and empty PodIP -> waits without calling Bind.
+	// Turn 2: Unscheduled pod (NodeName == "") -> waits without calling Bind.
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
 	if portalClient.bindCount() != 0 {
-		t.Fatalf("expected 0 Bind calls while PodIP is empty, got %d", portalClient.bindCount())
+		t.Fatalf("expected 0 Bind calls while NodeName is empty, got %d", portalClient.bindCount())
 	}
 
-	// Assign PodIP and Ready, but fail Bind 5 times in a row (> DefaultMaxEvalSetSetupFailures).
-	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.2.10", true)
+	// Schedule pod (still empty PodIP), and fail Bind 5 times in a row (> DefaultMaxEvalSetSetupFailures).
+	setSandboxPodNodeName(t, kubeClient, sandboxName, "node-1")
 	failBind = true
 	for attempt := 1; attempt <= DefaultMaxEvalSetSetupFailures+2; attempt++ {
 		_, err := reconciler1.Reconcile(t.Context(), req)
@@ -401,7 +419,8 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		}
 	}
 
-	// Clear transient failure -> Bind succeeds, setupCommand starts, ServicePortalBoundPodUID persisted.
+	// Clear transient failure while PodIP is still empty -> Bind succeeds and persists ServicePortalBoundPodUID,
+	// while warm sandbox remains Booting until Ready with PodIP.
 	failBind = false
 	bindsBeforeRecovery := portalClient.bindCount()
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
@@ -415,11 +434,23 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 		t.Fatalf("get run: %v", err)
 	}
 	warmStatus := afterBindRun.Status.EvalSetPools[0].Sandboxes[0]
-	if warmStatus.State != v1alpha1.EvalSetSandboxStateSettingUp {
-		t.Fatalf("expected SettingUp after recovery, got %s", warmStatus.State)
+	if warmStatus.State != v1alpha1.EvalSetSandboxStateBooting {
+		t.Fatalf("expected Booting while PodIP is still empty, got %s", warmStatus.State)
 	}
 	if warmStatus.ServicePortalBoundPodUID != "pod-ts-uid" {
 		t.Fatalf("expected ServicePortalBoundPodUID=pod-ts-uid, got %q", warmStatus.ServicePortalBoundPodUID)
+	}
+
+	// Assign PodIP and Ready -> setupCommand starts without re-binding.
+	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.2.10", true)
+	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("setup start reconcile error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &afterBindRun); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if afterBindRun.Status.EvalSetPools[0].Sandboxes[0].State != v1alpha1.EvalSetSandboxStateSettingUp {
+		t.Fatalf("expected SettingUp after pod Ready, got %s", afterBindRun.Status.EvalSetPools[0].Sandboxes[0].State)
 	}
 
 	// Fresh RunReconciler instance (controller restart) must NOT re-bind the already-bound warm sandbox.
@@ -433,7 +464,7 @@ func TestServicePortal_TaskSetPool_PodIPGateTransientBindRetryAndRestartPersiste
 	}
 }
 
-func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence(t *testing.T) {
+func TestServicePortal_Prebuild_SchedulingGateTransientBindRetryAndRestartPersistence(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 
@@ -520,18 +551,18 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 		t.Fatalf("turn 1 error: %v", err)
 	}
 	sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "build-stack")
-	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-prebuild-uid", "node-1")
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sandboxName, "pod-prebuild-uid", "")
 
-	// Turn 2: Pod has NodeName != "" and empty PodIP -> waits without calling Bind.
+	// Turn 2: Unscheduled pod (NodeName == "") -> waits without calling Bind.
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 2 error: %v", err)
 	}
 	if portalClient.bindCount() != 0 {
-		t.Fatalf("expected 0 Bind calls while prebuild PodIP is empty, got %d", portalClient.bindCount())
+		t.Fatalf("expected 0 Bind calls while prebuild NodeName is empty, got %d", portalClient.bindCount())
 	}
 
-	// Turn 3: Pod gets PodIP and Ready, transient Bind error -> returns reconcile error without failing or deleting prebuild.
-	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.3.10", true)
+	// Turn 3: Pod is scheduled (still empty PodIP), transient Bind error -> returns reconcile error without failing or deleting prebuild.
+	setSandboxPodNodeName(t, kubeClient, sandboxName, "node-1")
 	_, err := reconciler1.Reconcile(t.Context(), req)
 	if err == nil {
 		t.Fatalf("expected reconcile error on transient prebuild Bind error")
@@ -548,7 +579,7 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 		t.Fatalf("expected prebuild sandbox NOT deleted on transient Bind error: %v", err)
 	}
 
-	// Turn 4: Bind succeeds -> persists ServicePortalBoundPodUID and starts prebuild async command.
+	// Turn 4: Bind succeeds before PodIP -> persists ServicePortalBoundPodUID without starting prebuild command yet.
 	failBind = false
 	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
 		t.Fatalf("turn 4 error: %v", err)
@@ -559,11 +590,23 @@ func TestServicePortal_Prebuild_PodIPGateTransientBindRetryAndRestartPersistence
 	if updated.Status.Prebuilds[0].ServicePortalBoundPodUID != "pod-prebuild-uid" {
 		t.Fatalf("expected persisted ServicePortalBoundPodUID=pod-prebuild-uid, got %q", updated.Status.Prebuilds[0].ServicePortalBoundPodUID)
 	}
-	if updated.Status.Prebuilds[0].ExecutionID == "" {
-		t.Fatalf("expected prebuild ExecutionID recorded after Bind succeeded")
+	if updated.Status.Prebuilds[0].ExecutionID != "" {
+		t.Fatalf("expected prebuild command not started before PodIP/Ready, got ExecutionID=%q", updated.Status.Prebuilds[0].ExecutionID)
 	}
 
-	// Turn 5: fresh RunReconciler instance must NOT re-bind.
+	// Turn 5: Pod gets PodIP and Ready -> starts prebuild async command without re-binding.
+	setSandboxPodIP(t, kubeClient, sandboxName, "10.0.3.10", true)
+	if _, err := reconciler1.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 5 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if updated.Status.Prebuilds[0].ExecutionID == "" {
+		t.Fatalf("expected prebuild ExecutionID to be recorded after pod Ready")
+	}
+
+	// Turn 6: fresh RunReconciler instance must NOT re-bind.
 	reconciler2 := newReconciler("controller-2")
 	bindsBeforeRestart := portalClient.bindCount()
 	if _, err := reconciler2.Reconcile(t.Context(), req); err != nil {
@@ -1129,5 +1172,256 @@ func TestServicePortal_IdleWarmSandbox_SkipsLeasingUntilBound(t *testing.T) {
 	}
 	if updated.Status.EvalSetPools[0].Sandboxes[0].ServicePortalBoundPodUID != "pod-idle-uid" {
 		t.Fatalf("expected ServicePortalBoundPodUID=pod-idle-uid persisted, got %q", updated.Status.EvalSetPools[0].Sandboxes[0].ServicePortalBoundPodUID)
+	}
+}
+
+func TestServicePortal_AgentSession_AsyncPrepareAndVerifyDoNotBlockSiblingBind(t *testing.T) {
+	scheme := setupScheme(t)
+	baseTime := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	currentTime := baseTime
+	verifyTimeout := 120
+	agentTimeout := 600
+
+	manifest := &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{
+				ID:             "task-1",
+				Spec:           "tb@task1",
+				Image:          "tb-image:v1",
+				Command:        []string{"verify.sh"},
+				TimeoutSeconds: &verifyTimeout,
+				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				Agent: &v1alpha1.ManifestEvalAgent{
+					PrepareCommand:  []string{"prepare.sh"},
+					InstructionPath: "/workspace/out/inst.md",
+					TimeoutSeconds:  &agentTimeout,
+				},
+			},
+			{
+				ID:             "task-2",
+				Spec:           "tb@task2",
+				Image:          "tb-image:v1",
+				Command:        []string{"verify.sh"},
+				TimeoutSeconds: &verifyTimeout,
+				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				Agent: &v1alpha1.ManifestEvalAgent{
+					PrepareCommand:  []string{"prepare.sh"},
+					InstructionPath: "/workspace/out/inst.md",
+					TimeoutSeconds:  &agentTimeout,
+				},
+			},
+			{
+				ID:             "task-3",
+				Spec:           "tb@task3",
+				Image:          "tb-image:v1",
+				Command:        []string{"verify.sh"},
+				TimeoutSeconds: &verifyTimeout,
+				Resources:      []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				Agent: &v1alpha1.ManifestEvalAgent{
+					PrepareCommand:  []string{"prepare.sh"},
+					InstructionPath: "/workspace/out/inst.md",
+					TimeoutSeconds:  &agentTimeout,
+				},
+			},
+		},
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "run-agent-portal-concurrency",
+			Namespace:  "eval-runner",
+			UID:        types.UID("run-uid-agent-portal"),
+			Generation: 1,
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "abc1234"},
+			Model: "mockllm/model",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseRunning,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "task-1", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-2", Phase: v1alpha1.EvalPhasePending},
+				{ID: "task-3", Phase: v1alpha1.EvalPhasePending},
+			},
+		},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&v1alpha1.Run{}, &corev1.Pod{}, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).
+		WithObjects(run).
+		Build()
+
+	portalClient := &funcServicePortalClient{}
+
+	var mu sync.Mutex
+	pollStateByExecID := map[string]sandboxclient.AsyncTaskState{}
+	fakeSandbox := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			if (len(cfg.Command) > 0 && cfg.Command[0] == "mkdir") || isListTaskLogFilesCommand(cfg.Command) {
+				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			}
+			t.Errorf("unexpected synchronous Execute call during agent prepare/verify: %v", cfg.Command)
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		StartAsyncFn: func(_ context.Context, executionID string, _ sandboxclient.ProcessConfig) error {
+			mu.Lock()
+			if _, exists := pollStateByExecID[executionID]; !exists {
+				pollStateByExecID[executionID] = sandboxclient.AsyncTaskRunning
+			}
+			mu.Unlock()
+			return nil
+		},
+		PollAsyncFn: func(_ context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+			mu.Lock()
+			state := pollStateByExecID[executionID]
+			mu.Unlock()
+			if state == "" {
+				state = sandboxclient.AsyncTaskRunning
+			}
+			return &sandboxclient.AsyncTaskStatus{State: state, ExitCode: 0}, nil
+		},
+		ReadFileFn: func(_ context.Context, path string) ([]byte, error) {
+			if path == "/out/inst.md" || path == "out/inst.md" {
+				return []byte("```scripted-bash\ntrue\n```"), nil
+			}
+			return nil, errors.New("not found: " + path)
+		},
+	}
+
+	reconciler := &RunReconciler{
+		Client:              kubeClient,
+		Scheme:              scheme,
+		InstanceID:          "controller-1",
+		ControllerNamespace: "eval-runner",
+		SandboxNamespace:    "eval-runner-sandbox",
+		ArtifactSink:        artifacts.NewInMemorySink(),
+		SandboxClient:       fakeSandbox,
+		ServicePortalClient: portalClient,
+		AgentModel:          agent.NewScriptedModel(),
+		Now:                 func() time.Time { return currentTime },
+		Config: ClusterConfig{
+			MaxParallelEvals: 3,
+			ServicePortal:    ServicePortalOptions{AllowedHosts: DefaultServicePortalAllowedHosts},
+		},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+
+	// Turn 1: starts sandboxes for task-1, task-2, task-3.
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 1 error: %v", err)
+	}
+
+	sb1 := discovery.EvalSandboxNameForRun(run.Name, "task-1")
+	sb2 := discovery.EvalSandboxNameForRun(run.Name, "task-2")
+	sb3 := discovery.EvalSandboxNameForRun(run.Name, "task-3")
+
+	// task-1 pod is scheduled, bound, and Ready; starts async prepareCommand which stays Running.
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sb1, "pod-agent-1", "node-1")
+	setSandboxPodIP(t, kubeClient, sb1, "10.0.5.1", true)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 2 error: %v", err)
+	}
+
+	var updated v1alpha1.Run
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	prepareExecID := updated.Status.Evals[0].ExecutionID
+	if !strings.HasSuffix(prepareExecID, "-prepare") {
+		t.Fatalf("expected task-1 prepare ExecutionID to be recorded, got %q", prepareExecID)
+	}
+
+	// While task-1's prepareCommand is still Running, task-2 pod gets scheduled (empty PodIP, before checkout-repo).
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sb2, "pod-agent-2", "node-2")
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 3 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if updated.Status.Evals[1].ServicePortalBoundPodUID != "pod-agent-2" {
+		t.Fatalf("expected task-2 pre-bound while task-1 prepare is in flight, got %q", updated.Status.Evals[1].ServicePortalBoundPodUID)
+	}
+
+	// Complete task-1 prepareCommand -> Session created; advance Session to terminal Succeeded.
+	mu.Lock()
+	pollStateByExecID[prepareExecID] = sandboxclient.AsyncTaskCompleted
+	mu.Unlock()
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 4 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	sessionName := updated.Status.Evals[0].SessionName
+	if sessionName == "" {
+		t.Fatalf("expected task-1 SessionName to be recorded after prepare completed")
+	}
+
+	var session v1alpha1.Session
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: run.Namespace, Name: sessionName}, &session); err != nil {
+		t.Fatalf("get session: %v", err)
+	}
+	sessionFinishedAt := metav1.NewTime(baseTime.Add(10 * time.Minute))
+	currentTime = sessionFinishedAt.Time
+	session.Status.Phase = v1alpha1.SessionPhaseSucceeded
+	session.Status.Outcome = v1alpha1.SessionOutcomeCompleted
+	session.Status.FinishedAt = &sessionFinishedAt
+	if err := kubeClient.Status().Update(t.Context(), &session); err != nil {
+		t.Fatalf("update session status: %v", err)
+	}
+
+	// Turn 5: task-1 starts async verify command (stays Running).
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 5 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	verifyExecID := updated.Status.Evals[0].ExecutionID
+	if !strings.HasSuffix(verifyExecID, "-verify") {
+		t.Fatalf("expected task-1 verify ExecutionID to be recorded, got %q", verifyExecID)
+	}
+
+	// While task-1's verify command is still Running, task-3 pod gets scheduled (empty PodIP, before checkout-repo).
+	createScheduledSandboxPodWithoutIP(t, kubeClient, sb3, "pod-agent-3", "node-3")
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 6 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if updated.Status.Evals[2].ServicePortalBoundPodUID != "pod-agent-3" {
+		t.Fatalf("expected task-3 pre-bound while task-1 verify is in flight, got %q", updated.Status.Evals[2].ServicePortalBoundPodUID)
+	}
+
+	// Verify timeout is measured from Session.Status.FinishedAt (not task.StartedAt, which was 10m ago).
+	currentTime = sessionFinishedAt.Time.Add(time.Duration(verifyTimeout-1) * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 7 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning {
+		t.Fatalf("expected task-1 verify still Running at FinishedAt+119s, got %s (%s)", updated.Status.Evals[0].Phase, updated.Status.Evals[0].Message)
+	}
+
+	// At FinishedAt + verifyTimeout, task-1 fails with timeout message.
+	currentTime = sessionFinishedAt.Time.Add(time.Duration(verifyTimeout) * time.Second)
+	if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+		t.Fatalf("turn 8 error: %v", err)
+	}
+	if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed {
+		t.Fatalf("expected task-1 Failed at verify timeout, got %s", updated.Status.Evals[0].Phase)
+	}
+	if !strings.Contains(updated.Status.Evals[0].Message, "step task command failed: sandbox did not report completion") {
+		t.Errorf("expected verify timeout message, got %q", updated.Status.Evals[0].Message)
 	}
 }

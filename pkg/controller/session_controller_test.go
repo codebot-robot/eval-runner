@@ -888,12 +888,12 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		verifyRan := false
 		fakeClient := &sandboxclient.FakeClient{
 			ExecFn: func(call int, ctx context.Context, config sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
-				if len(config.Command) > 0 && config.Command[0] == "verify.sh" {
-					verifyRan = true
-				}
 				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 			},
 			StartAsyncFn: func(ctx context.Context, executionID string, config sandboxclient.ProcessConfig) error {
+				if len(config.Command) > 0 && config.Command[0] == "verify.sh" {
+					verifyRan = true
+				}
 				return nil
 			},
 			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
@@ -954,6 +954,9 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 
 		if _, err := runReconciler.Reconcile(t.Context(), req); err != nil {
 			t.Fatalf("turn 3 error: %v", err)
+		}
+		if _, err := runReconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("turn 4 error: %v", err)
 		}
 		if !verifyRan {
 			t.Errorf("expected verify.sh to run after SessionOutcomeMaxSteps")

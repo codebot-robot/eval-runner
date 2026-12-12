@@ -885,7 +885,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		return failPrebuild(fmt.Sprintf("prebuild sandbox finished unexpectedly: %s", finishedCondition.Message), sandboxPointer)
 	}
 
-	// 4. Bind service portal egress policy once the pod has been scheduled and assigned a PodIP.
+	// 4. Bind service portal egress policy once the pod has been scheduled to a node.
 	if r.ServicePortalClient != nil && !isServicePortalPodBound(prebuildStatus.ServicePortalBoundPodUID, &pod) {
 		if !isPodReadyForServicePortalBind(&pod) {
 			outcome.result.waitingForPod = true
