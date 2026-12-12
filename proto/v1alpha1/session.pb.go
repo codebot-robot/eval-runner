@@ -275,7 +275,6 @@ const (
 	WatchEventType_WATCH_EVENT_TYPE_MODIFIED    WatchEventType = 2
 	WatchEventType_WATCH_EVENT_TYPE_DELETED     WatchEventType = 3
 	WatchEventType_WATCH_EVENT_TYPE_BOOKMARK    WatchEventType = 4
-	WatchEventType_WATCH_EVENT_TYPE_ERROR       WatchEventType = 5
 )
 
 // Enum value maps for WatchEventType.
@@ -286,7 +285,6 @@ var (
 		2: "WATCH_EVENT_TYPE_MODIFIED",
 		3: "WATCH_EVENT_TYPE_DELETED",
 		4: "WATCH_EVENT_TYPE_BOOKMARK",
-		5: "WATCH_EVENT_TYPE_ERROR",
 	}
 	WatchEventType_value = map[string]int32{
 		"WATCH_EVENT_TYPE_UNSPECIFIED": 0,
@@ -294,7 +292,6 @@ var (
 		"WATCH_EVENT_TYPE_MODIFIED":    2,
 		"WATCH_EVENT_TYPE_DELETED":     3,
 		"WATCH_EVENT_TYPE_BOOKMARK":    4,
-		"WATCH_EVENT_TYPE_ERROR":       5,
 	}
 )
 
@@ -2008,14 +2005,13 @@ const file_proto_v1alpha1_session_proto_rawDesc = "" +
 	"\x1dSESSION_MESSAGE_PHASE_PENDING\x10\x01\x12!\n" +
 	"\x1dSESSION_MESSAGE_PHASE_RUNNING\x10\x02\x12#\n" +
 	"\x1fSESSION_MESSAGE_PHASE_COMPLETED\x10\x03\x12 \n" +
-	"\x1cSESSION_MESSAGE_PHASE_FAILED\x10\x04*\xc6\x01\n" +
+	"\x1cSESSION_MESSAGE_PHASE_FAILED\x10\x04*\xaa\x01\n" +
 	"\x0eWatchEventType\x12 \n" +
 	"\x1cWATCH_EVENT_TYPE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16WATCH_EVENT_TYPE_ADDED\x10\x01\x12\x1d\n" +
 	"\x19WATCH_EVENT_TYPE_MODIFIED\x10\x02\x12\x1c\n" +
 	"\x18WATCH_EVENT_TYPE_DELETED\x10\x03\x12\x1d\n" +
-	"\x19WATCH_EVENT_TYPE_BOOKMARK\x10\x04\x12\x1a\n" +
-	"\x16WATCH_EVENT_TYPE_ERROR\x10\x05B0Z.github.com/gke-labs/eval-runner/proto/v1alpha1b\x06proto3"
+	"\x19WATCH_EVENT_TYPE_BOOKMARK\x10\x04B0Z.github.com/gke-labs/eval-runner/proto/v1alpha1b\x06proto3"
 
 var (
 	file_proto_v1alpha1_session_proto_rawDescOnce sync.Once
