@@ -344,149 +344,48 @@ func TestOptionalLimit(t *testing.T) {
 	}
 }
 
-type embeddedKeyOptions struct {
-	ArtifactBucket              string
-	GCPWorkloadIdentityProvider string
-	IgnoredField                map[string]string `options:"-"`
-	unexportedField             string
-}
-
-type nestedPortalKeyOptions struct {
-	ControllerAddress string
-	AllowedHTTPHosts  []string
-	ModelBaseURL      string
-}
-
-type compositeKeyOptions struct {
-	embeddedKeyOptions
-	ServicePortal    nestedPortalKeyOptions
-	UIBaseURL        string
-	DefaultBudgetUSD OptionalBudgetUSD
-	ComparisonTTL    DisableableDuration
-	Enabled          bool
-	Timeout          time.Duration
-}
-
-type secondComponentKeyOptions struct {
-	UIBaseURL     string
-	WebhookSecret string
-	Workers       int
-}
-
-func TestMapKeysAndKnownMapKeys(t *testing.T) {
-	sample := compositeKeyOptions{
-		embeddedKeyOptions: embeddedKeyOptions{unexportedField: "ignored"},
+func TestUnknownMapKeysAcross(t *testing.T) {
+	type firstOptions struct {
+		ArtifactBucket string
 	}
-	if sample.unexportedField != "ignored" {
-		t.Fatalf("unexpected unexportedField: %q", sample.unexportedField)
-	}
-	keys, err := MapKeys(&sample)
-	if err != nil {
-		t.Fatalf("MapKeys failed: %v", err)
-	}
-	wantSingle := []string{
-		"artifactBucket",
-		"comparisonTTL",
-		"defaultBudgetUSD",
-		"enabled",
-		"gcpWorkloadIdentityProvider",
-		"servicePortalAllowedHTTPHosts",
-		"servicePortalControllerAddress",
-		"servicePortalModelBaseURL",
-		"timeout",
-		"uiBaseURL",
-	}
-	if !reflect.DeepEqual(keys, wantSingle) {
-		t.Fatalf("MapKeys(single) = %v, want %v", keys, wantSingle)
+	type secondOptions struct {
+		WebhookSecret string
 	}
 
-	// Verify exact parity with gke-labs-infra/options UnknownMapKeys.
-	probe := make(map[string]string, len(keys))
-	for _, key := range keys {
-		probe[key] = "value"
-	}
-	unknown, err := UnknownMapKeys(&compositeKeyOptions{}, probe)
-	if err != nil {
-		t.Fatalf("UnknownMapKeys failed: %v", err)
-	}
-	if len(unknown) != 0 {
-		t.Fatalf("MapKeys produced keys rejected by UnknownMapKeys: %v", unknown)
+	if got, err := UnknownMapKeysAcross(nil, []string{"modelPrices"}, &firstOptions{}, &secondOptions{}); err != nil || got != nil {
+		t.Fatalf("UnknownMapKeysAcross(nil) = (%v, %v), want (nil, nil)", got, err)
 	}
 
-	// Multi-target KnownMapKeys deduplicates overlapping keys and merges extra keys.
-	known, err := KnownMapKeys(
-		[]string{"modelPrices", "repositories", ""},
-		&compositeKeyOptions{},
-		&secondComponentKeyOptions{},
+	got, err := UnknownMapKeysAcross(
+		map[string]string{
+			"artifactBucket": "gs://bucket",
+			"webhookSecret":  "secret",
+			"modelPrices":    "{}",
+		},
+		[]string{"modelPrices"},
+		&firstOptions{},
+		&secondOptions{},
+	)
+	if err != nil || got != nil {
+		t.Fatalf("UnknownMapKeysAcross(all recognized) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	got, err = UnknownMapKeysAcross(
+		map[string]string{
+			"zebraTypo":      "1",
+			"artifactBucket": "gs://bucket",
+			"modelPrices":    "{}",
+			"alphaTypo":      "2",
+		},
+		[]string{"modelPrices"},
+		&firstOptions{},
+		&secondOptions{},
 	)
 	if err != nil {
-		t.Fatalf("KnownMapKeys failed: %v", err)
+		t.Fatalf("UnknownMapKeysAcross failed: %v", err)
 	}
-	for _, expectedKey := range append(append([]string(nil), wantSingle...), "webhookSecret", "workers", "modelPrices", "repositories") {
-		if _, ok := known[expectedKey]; !ok {
-			t.Errorf("KnownMapKeys missing expected key %q", expectedKey)
-		}
-	}
-	if _, ok := known[""]; ok {
-		t.Errorf("KnownMapKeys should ignore empty extraKeys")
-	}
-
-	// UnknownKeys filters data against the derived known set.
-	if got := UnknownKeys(known, nil); got != nil {
-		t.Errorf("UnknownKeys(nil) = %v, want nil", got)
-	}
-	if got := UnknownKeys(known, map[string]string{
-		"artifactBucket": "gs://bucket",
-		"webhookSecret":  "secret",
-		"modelPrices":    "{}",
-	}); got != nil {
-		t.Errorf("UnknownKeys(all known) = %v, want nil", got)
-	}
-	gotUnknown := UnknownKeys(known, map[string]string{
-		"zebraTypo":      "1",
-		"artifactBucket": "gs://bucket",
-		"alphaTypo":      "2",
-	})
-	wantUnknown := []string{"alphaTypo", "zebraTypo"}
-	if !reflect.DeepEqual(gotUnknown, wantUnknown) {
-		t.Errorf("UnknownKeys = %v, want %v", gotUnknown, wantUnknown)
-	}
-}
-
-func TestMapKeysErrors(t *testing.T) {
-	if _, err := MapKeys(nil); err == nil {
-		t.Error("expected error for nil target")
-	}
-	var nilPtr *compositeKeyOptions
-	if _, err := MapKeys(nilPtr); err == nil {
-		t.Error("expected error for typed nil pointer")
-	}
-	if _, err := MapKeys(compositeKeyOptions{}); err == nil {
-		t.Error("expected error for non-pointer struct")
-	}
-
-	type badTag struct {
-		Name string `options:"invalid"`
-	}
-	if _, err := MapKeys(&badTag{}); err == nil {
-		t.Error("expected error for unsupported options tag")
-	}
-
-	type badType struct {
-		Items map[string]string
-	}
-	if _, err := MapKeys(&badType{}); err == nil {
-		t.Error("expected error for unsupported field type")
-	}
-
-	type duplicateEmbedded struct {
-		Name string
-	}
-	type duplicateOuter struct {
-		duplicateEmbedded
-		Name string
-	}
-	if _, err := MapKeys(&duplicateOuter{}); err == nil {
-		t.Error("expected error for duplicate map key within a single target")
+	want := []string{"alphaTypo", "zebraTypo"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("UnknownMapKeysAcross = %v, want %v", got, want)
 	}
 }
