@@ -40,6 +40,8 @@ const (
 
 type pluginConfig struct {
 	packageName   string
+	mode          string
+	apiVersion    string
 	externalTypes map[string]string
 }
 
@@ -76,6 +78,12 @@ func newProtogenOptions() (protogen.Options, *pluginConfig) {
 			switch name {
 			case "package":
 				config.packageName = value
+				return nil
+			case "mode":
+				config.mode = value
+				return nil
+			case "api_version":
+				config.apiVersion = value
 				return nil
 			case "external_type":
 				parts := strings.SplitN(value, "=", 2)
@@ -131,8 +139,17 @@ func runFromDescriptorSet(descriptorSetPath, targetFile, outputDirectory, plugin
 		if !file.Generate {
 			continue
 		}
-		if err := generateFile(plugin, file, config); err != nil {
-			return err
+		var generateErr error
+		switch config.mode {
+		case "", "crd":
+			generateErr = generateFile(plugin, file, config)
+		case "proto-json":
+			generateErr = generateProtoJSONFile(plugin, file, config)
+		default:
+			generateErr = fmt.Errorf("unsupported mode %q", config.mode)
+		}
+		if generateErr != nil {
+			return generateErr
 		}
 	}
 
