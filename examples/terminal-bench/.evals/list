@@ -38,24 +38,34 @@ fi
 
 REPOSITORY_URL="${REPOSITORY_URL:-https://github.com/laude-institute/terminal-bench-2.git}"
 
+repo_root="$(pwd -P)"
+can_emit_image_build=0
 context_prefix=""
 if [ -n "${CHECKOUT_DIRECTORY:-}" ]; then
   checkout_directory="${CHECKOUT_DIRECTORY}"
-  normalized_checkout="${checkout_directory}"
-  while [ "${normalized_checkout#./}" != "${normalized_checkout}" ]; do
-    normalized_checkout="${normalized_checkout#./}"
-  done
-  while [ "${normalized_checkout%/}" != "${normalized_checkout}" ]; do
-    normalized_checkout="${normalized_checkout%/}"
-  done
-  case "${normalized_checkout}" in
-    ""|"."|/*|-*|..|../*|*/..|*/../*|*[[:space:]]*)
+  if [ -d "${checkout_directory}" ]; then
+    resolved_checkout="$(cd -P -- "${checkout_directory}" && pwd -P)"
+    if [ "${resolved_checkout}" = "${repo_root}" ]; then
+      can_emit_image_build=1
       context_prefix=""
-      ;;
-    *)
-      context_prefix="${normalized_checkout}/"
-      ;;
-  esac
+    else
+      case "${resolved_checkout}" in
+        "${repo_root}"/*)
+          relative_checkout="${resolved_checkout#"${repo_root}"/}"
+          case "${relative_checkout}" in
+            -*|*[[:space:]]*)
+              can_emit_image_build=0
+              context_prefix=""
+              ;;
+            *)
+              can_emit_image_build=1
+              context_prefix="${relative_checkout}/"
+              ;;
+          esac
+          ;;
+      esac
+    fi
+  fi
 else
   temporary_directory="$(mktemp -d)"
   trap 'rm -rf "${temporary_directory}"' EXIT
@@ -89,7 +99,27 @@ find "${checkout_directory}" -maxdepth 1 -mindepth 1 -type d ! -name '.*' -exec 
     needs_docker=1
   fi
   printf '%s\t%s\t%s\n' "${task_name}" "${has_dockerfile}" "${needs_docker}"
-done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${context_prefix}" '
+done | awk -F '\t' -v checkout="${checkout_directory}" -v can_emit_image_build="${can_emit_image_build}" -v context_prefix="${context_prefix}" '
+  function json_escape(raw_value,    escaped, index_position, character) {
+    escaped = ""
+    for (index_position = 1; index_position <= length(raw_value); index_position++) {
+      character = substr(raw_value, index_position, 1)
+      if (character == "\\") {
+        escaped = escaped "\\\\"
+      } else if (character == "\"") {
+        escaped = escaped "\\\""
+      } else if (character == "\t") {
+        escaped = escaped "\\t"
+      } else if (character == "\r") {
+        escaped = escaped "\\r"
+      } else if (character == "\n") {
+        escaped = escaped "\\n"
+      } else {
+        escaped = escaped character
+      }
+    }
+    return escaped
+  }
   function parse_string(raw_line,    value, quote_char, quote_index) {
     value = raw_line
     sub(/^[^=]*=[[:space:]]*/, "", value)
@@ -98,11 +128,14 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
       value = substr(value, 2)
       quote_index = index(value, quote_char)
       if (quote_index > 0) {
-        return substr(value, 1, quote_index - 1)
+        value = substr(value, 1, quote_index - 1)
+      } else {
+        return ""
       }
-      return ""
+    } else {
+      sub(/[[:space:]]*(#.*)?$/, "", value)
     }
-    sub(/[[:space:]]*(#.*)?$/, "", value)
+    gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
     return value
   }
   function parse_number(raw_line,    value) {
@@ -116,7 +149,7 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
     return -1
   }
   function format_resources(cpu_limit, memory_limit, requires_docker,    resources) {
-    resources = sprintf("[{\"type\": \"sandbox\", \"limits\": {\"cpu\": \"%s\", \"memory\": \"%s\"}}", cpu_limit, memory_limit)
+    resources = sprintf("[{\"type\": \"sandbox\", \"limits\": {\"cpu\": \"%s\", \"memory\": \"%s\"}}", json_escape(cpu_limit), json_escape(memory_limit))
     if (requires_docker) {
       resources = resources ", {\"type\": \"docker\"}"
     }
@@ -124,12 +157,12 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
   }
   function format_image_field(image_ref, build_context, has_build_timeout, build_timeout) {
     if (image_ref != "") {
-      return sprintf("\"image\": \"%s\"", image_ref)
+      return sprintf("\"image\": \"%s\"", json_escape(image_ref))
     }
     if (has_build_timeout) {
-      return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\", \"timeoutSeconds\": %d}", build_context, build_timeout)
+      return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\", \"timeoutSeconds\": %d}", json_escape(build_context), build_timeout)
     }
-    return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\"}", build_context)
+    return sprintf("\"imageBuild\": {\"context\": \"%s\", \"dockerfile\": \"Dockerfile\"}", json_escape(build_context))
   }
   BEGIN {
     single_quote = sprintf("%c", 39)
@@ -196,10 +229,14 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
       if (section == "environment" && line ~ /^[[:space:]]*cpus[[:space:]]*=/) {
         parsed_number = parse_number(line)
         if (parsed_number > 0) {
-          if (parsed_number == int(parsed_number)) {
-            cpus = sprintf("%d", parsed_number)
+          if (parsed_number > 16) parsed_number = 16
+          millicpus = int(parsed_number * 1000 + 0.5)
+          if (millicpus < 1) millicpus = 1
+          if (millicpus > 16000) millicpus = 16000
+          if (millicpus % 1000 == 0) {
+            cpus = sprintf("%d", millicpus / 1000)
           } else {
-            cpus = sprintf("%g", parsed_number)
+            cpus = sprintf("%dm", millicpus)
           }
         }
       }
@@ -213,6 +250,7 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
         parsed_number = parse_number(line)
         if (parsed_number > 0) {
           memory_mb = int(parsed_number)
+          if (memory_mb > 65536) memory_mb = 65536
           if (memory_mb > 0) has_memory_mb = 1
         }
       }
@@ -223,10 +261,17 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
       memory = sprintf("%dMi", memory_mb)
     }
 
-    if (docker_image == "" && !has_dockerfile) {
-      printf "task %s has no docker_image in task.toml and no environment/Dockerfile\n", task_name > "/dev/stderr"
-      has_error = 1
-      exit 1
+    if (docker_image == "") {
+      if (!has_dockerfile) {
+        printf "task %s has no docker_image in task.toml and no environment/Dockerfile\n", task_name > "/dev/stderr"
+        has_error = 1
+        exit 1
+      }
+      if (!(can_emit_image_build + 0)) {
+        printf "task %s has no docker_image in task.toml and cannot emit imageBuild because checkout directory is outside the repository root (imageBuild requires task files inside the Run repository checkout)\n", task_name > "/dev/stderr"
+        has_error = 1
+        exit 1
+      }
     }
 
     workdir = "/app"
@@ -278,17 +323,19 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
     print "  \"evals\": ["
     for (i = 0; i < count; i++) {
       comma = (i < count - 1) ? "," : ""
+      escaped_name = json_escape(names[i])
+      escaped_workdir = json_escape(workdirs[i])
       image_field = format_image_field(images[i], build_contexts[i], has_build_timeouts[i], build_timeouts[i])
       resources_field = format_resources(cpus_list[i], memory_list[i], docker_list[i])
       print "    {"
-      printf "      \"id\": \"terminal-bench/%s\",\n", names[i]
-      printf "      \"spec\": \"terminal-bench/%s\",\n", names[i]
+      printf "      \"id\": \"terminal-bench/%s\",\n", escaped_name
+      printf "      \"spec\": \"terminal-bench/%s\",\n", escaped_name
       printf "      %s,\n", image_field
-      printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", names[i], workdirs[i]
+      printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", escaped_name, escaped_workdir
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
       printf "      \"resources\": %s,\n", resources_field
       print "      \"agent\": {"
-      printf "        \"prepareCommand\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", names[i], workdirs[i]
+      printf "        \"prepareCommand\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
       if (has_agent_timeouts[i]) {
         printf "        \"instructionPath\": \"/workspace/out/instruction.md\",\n"
         printf "        \"timeoutSeconds\": %d\n", agent_timeouts[i]
@@ -298,10 +345,10 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v context_prefix="${cont
       print "      }"
       print "    },"
       print "    {"
-      printf "      \"id\": \"terminal-bench/%s/oracle\",\n", names[i]
-      printf "      \"spec\": \"terminal-bench/%s\",\n", names[i]
+      printf "      \"id\": \"terminal-bench/%s/oracle\",\n", escaped_name
+      printf "      \"spec\": \"terminal-bench/%s\",\n", escaped_name
       printf "      %s,\n", image_field
-      printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"oracle\", \"%s\"],\n", names[i], workdirs[i]
+      printf "      \"command\": [\"bash\", \"examples/terminal-bench/run-task.sh\", \"%s\", \"oracle\", \"%s\"],\n", escaped_name, escaped_workdir
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
       printf "      \"resources\": %s\n", resources_field
       print "    }" comma
