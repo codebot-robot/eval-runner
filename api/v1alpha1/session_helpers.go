@@ -19,7 +19,7 @@ const (
 	LabelSession = "evalrunner.gke-labs.dev/session"
 
 	// LabelSessionRun records the owning Run name associated with a Session or SessionMessage.
-	LabelSessionRun = "evalrunner.gke-labs.dev/run"
+	LabelSessionRun = "evalrunner.gke-labs.dev/run-name"
 )
 
 // IsTerminal reports whether the session phase is terminal.

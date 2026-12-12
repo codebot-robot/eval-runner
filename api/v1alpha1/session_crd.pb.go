@@ -389,8 +389,8 @@ func (in *SessionSpec) DeepCopyInto(out *SessionSpec) {
 	if in.Env != nil {
 		in, out := &in.Env, &out.Env
 		*out = make(map[string]string, len(*in))
-		for key, val := range *in {
-			(*out)[key] = val
+		for key, value := range *in {
+			(*out)[key] = value
 		}
 	}
 	if in.Deadline != nil {

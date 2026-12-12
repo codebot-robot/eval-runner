@@ -20,7 +20,6 @@ import (
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -74,7 +73,7 @@ func TestSessionMessagePhaseIsTerminal(t *testing.T) {
 
 func TestSessionSpecLabels(t *testing.T) {
 	spec := SessionSpec{RunName: "run-123"}
-	want := map[string]string{LabelSessionRun: "run-123"}
+	want := map[string]string{"evalrunner.gke-labs.dev/run-name": "run-123"}
 	if got := spec.Labels(); !reflect.DeepEqual(got, want) {
 		t.Errorf("SessionSpec.Labels() = %v, want %v", got, want)
 	}
@@ -91,8 +90,8 @@ func TestSessionMessageSpecLabels(t *testing.T) {
 		RunName:     "run-123",
 	}
 	want := map[string]string{
-		LabelSession:    "session-1",
-		LabelSessionRun: "run-123",
+		"evalrunner.gke-labs.dev/session":  "session-1",
+		"evalrunner.gke-labs.dev/run-name": "run-123",
 	}
 	if got := spec.Labels(); !reflect.DeepEqual(got, want) {
 		t.Errorf("SessionMessageSpec.Labels() = %v, want %v", got, want)
@@ -173,7 +172,6 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 	if !message.Status.ActiveToolExecution.StartedAt.Equal(&nowMicro) {
 		t.Errorf("DeepCopy mutated original ActiveToolExecution.StartedAt")
 	}
-
 	if _, ok := session.DeepCopyObject().(*Session); !ok {
 		t.Errorf("Session.DeepCopyObject() did not return *Session")
 	}
@@ -183,146 +181,97 @@ func TestSessionAndMessageDeepCopy(t *testing.T) {
 }
 
 func TestSessionAndMessageJSONWireCompatibility(t *testing.T) {
-	started := metav1.NewTime(time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC))
-	deadline := metav1.NewTime(time.Date(2026, 12, 2, 12, 30, 0, 0, time.UTC))
-	startedMicro := metav1.NewMicroTime(time.Date(2026, 12, 2, 12, 0, 1, 250000000, time.UTC))
-
-	session := &Session{
-		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "Session"},
-		ObjectMeta: metav1.ObjectMeta{Name: "session-1", Namespace: "eval-runner"},
-		Spec: SessionSpec{
-			RunName:               "run-1",
-			EvalID:                "eval/one",
-			EvalAttempt:           2,
-			Model:                 "google/gemini-2.5-flash",
-			SystemPrompt:          "Be concise.",
-			Instruction:           "Solve task.",
-			Sandbox:               SessionSandboxReference{Name: "sb-1", Namespace: "eval-runner-sandbox", AuthSecretName: "auth-1"},
-			WorkingDir:            "/workspace",
-			Env:                   map[string]string{"FOO": "BAR"},
-			MaxSteps:              10,
-			MaxOutputBytes:        4096,
-			CommandTimeoutSeconds: 60,
-			Deadline:              &deadline,
+	testCases := []struct {
+		name   string
+		golden string
+		target func() any
+	}{
+		{
+			name: "Session",
+			golden: `{
+				"apiVersion": "evalrunner.gke-labs.dev/v1alpha1",
+				"kind": "Session",
+				"metadata": {"name": "session-1", "namespace": "eval-runner"},
+				"spec": {
+					"runName": "run-1",
+					"evalID": "eval/one",
+					"evalAttempt": 2,
+					"model": "google/gemini-2.5-flash",
+					"systemPrompt": "Be concise.",
+					"instruction": "Solve task.",
+					"sandbox": {"name": "sb-1", "namespace": "eval-runner-sandbox", "authSecretName": "auth-1"},
+					"workingDir": "/workspace",
+					"env": {"FOO": "BAR"},
+					"maxSteps": 10,
+					"maxOutputBytes": 4096,
+					"commandTimeoutSeconds": 60,
+					"deadline": "2026-12-02T12:30:00Z"
+				},
+				"status": {
+					"phase": "Running",
+					"outcome": "Completed",
+					"message": "active",
+					"turns": 2,
+					"messageCount": 4,
+					"tokens": {"input": 100, "output": 50, "total": 150, "cacheRead": 20},
+					"modelDurationMilliseconds": 1200,
+					"toolDurationMilliseconds": 300,
+					"durationMilliseconds": 1500,
+					"startedAt": "2026-12-02T12:00:00Z"
+				}
+			}`,
+			target: func() any { return &Session{} },
 		},
-		Status: SessionStatus{
-			Phase:                     SessionPhaseRunning,
-			Outcome:                   SessionOutcomeCompleted,
-			Message:                   "active",
-			Turns:                     2,
-			MessageCount:              4,
-			Tokens:                    &EvalTokens{Input: 100, Output: 50, Total: 150, CacheRead: 20},
-			ModelDurationMilliseconds: 1200,
-			ToolDurationMilliseconds:  300,
-			DurationMilliseconds:      1500,
-			StartedAt:                 &started,
-		},
-	}
-
-	sessionJSON, err := json.Marshal(session)
-	if err != nil {
-		t.Fatalf("json.Marshal(session): %v", err)
-	}
-
-	var sessionRaw map[string]any
-	if err := json.Unmarshal(sessionJSON, &sessionRaw); err != nil {
-		t.Fatalf("json.Unmarshal(sessionJSON): %v", err)
-	}
-	specRaw := sessionRaw["spec"].(map[string]any)
-	if got := specRaw["evalID"]; got != "eval/one" {
-		t.Errorf("spec.evalID = %v, want %q", got, "eval/one")
-	}
-	if got := specRaw["deadline"]; got != "2026-12-02T12:30:00Z" {
-		t.Errorf("spec.deadline = %v, want RFC3339 timestamp", got)
-	}
-	sandboxRaw := specRaw["sandbox"].(map[string]any)
-	if got := sandboxRaw["authSecretName"]; got != "auth-1" {
-		t.Errorf("spec.sandbox.authSecretName = %v, want %q", got, "auth-1")
-	}
-	statusRaw := sessionRaw["status"].(map[string]any)
-	if got := statusRaw["phase"]; got != "Running" {
-		t.Errorf("status.phase = %v, want %q", got, "Running")
-	}
-	if got := statusRaw["outcome"]; got != "Completed" {
-		t.Errorf("status.outcome = %v, want %q", got, "Completed")
-	}
-	if got := statusRaw["startedAt"]; got != "2026-12-02T12:00:00Z" {
-		t.Errorf("status.startedAt = %v, want RFC3339 timestamp", got)
-	}
-
-	var roundTrippedSession Session
-	if err := json.Unmarshal(sessionJSON, &roundTrippedSession); err != nil {
-		t.Fatalf("json.Unmarshal(sessionJSON, &roundTrippedSession): %v", err)
-	}
-	if !equality.Semantic.DeepEqual(&roundTrippedSession, session) {
-		t.Errorf("Session JSON round-trip mismatch:\ngot:  %+v\nwant: %+v", &roundTrippedSession, session)
-	}
-
-	message := &SessionMessage{
-		TypeMeta:   metav1.TypeMeta{APIVersion: GroupVersion.String(), Kind: "SessionMessage"},
-		ObjectMeta: metav1.ObjectMeta{Name: "session-1-0000", Namespace: "eval-runner"},
-		Spec: SessionMessageSpec{
-			SessionName: "session-1",
-			RunName:     "run-1",
-			Sequence:    0,
-			Turn:        0,
-			Role:        SessionMessageRoleUser,
-			Text:        "Solve task.",
-		},
-		Status: SessionMessageStatus{
-			Phase:       SessionMessagePhasePending,
-			ToolCalls:   []SessionToolCall{{ID: "call-1", Command: "ls"}},
-			ToolResults: []SessionToolResult{{ID: "call-1", Command: "ls", Output: "ok", ExitCode: 0}},
-			ActiveToolExecution: &SessionToolExecution{
-				CallIndex:   0,
-				ExecutionID: "session-1-0002-t00",
-				StartedAt:   &startedMicro,
-			},
-			StartedAt: &started,
+		{
+			name: "SessionMessage",
+			golden: `{
+				"apiVersion": "evalrunner.gke-labs.dev/v1alpha1",
+				"kind": "SessionMessage",
+				"metadata": {"name": "session-1-0000", "namespace": "eval-runner"},
+				"spec": {
+					"sessionName": "session-1",
+					"runName": "run-1",
+					"sequence": 0,
+					"role": "user",
+					"text": "Solve task."
+				},
+				"status": {
+					"phase": "Pending",
+					"toolCalls": [{"id": "call-1", "command": "ls"}],
+					"toolResults": [{"id": "call-1", "command": "ls", "output": "ok", "exitCode": 0}],
+					"activeToolExecution": {
+						"callIndex": 0,
+						"executionID": "session-1-0002-t00",
+						"startedAt": "2026-12-02T12:00:01.250000Z"
+					},
+					"startedAt": "2026-12-02T12:00:00Z"
+				}
+			}`,
+			target: func() any { return &SessionMessage{} },
 		},
 	}
 
-	messageJSON, err := json.Marshal(message)
-	if err != nil {
-		t.Fatalf("json.Marshal(message): %v", err)
-	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			object := testCase.target()
+			if err := json.Unmarshal([]byte(testCase.golden), object); err != nil {
+				t.Fatalf("json.Unmarshal golden %s: %v", testCase.name, err)
+			}
+			encoded, err := json.Marshal(object)
+			if err != nil {
+				t.Fatalf("json.Marshal %s: %v", testCase.name, err)
+			}
 
-	var messageRaw map[string]any
-	if err := json.Unmarshal(messageJSON, &messageRaw); err != nil {
-		t.Fatalf("json.Unmarshal(messageJSON): %v", err)
-	}
-	msgSpecRaw := messageRaw["spec"].(map[string]any)
-	if got, exists := msgSpecRaw["sequence"]; !exists || got != float64(0) {
-		t.Errorf("spec.sequence = %v (exists=%v), want 0", got, exists)
-	}
-	if got := msgSpecRaw["role"]; got != "user" {
-		t.Errorf("spec.role = %v, want %q", got, "user")
-	}
-	msgStatusRaw := messageRaw["status"].(map[string]any)
-	if got := msgStatusRaw["phase"]; got != "Pending" {
-		t.Errorf("status.phase = %v, want %q", got, "Pending")
-	}
-	toolResultsRaw := msgStatusRaw["toolResults"].([]any)
-	firstResult := toolResultsRaw[0].(map[string]any)
-	if got, exists := firstResult["exitCode"]; !exists || got != float64(0) {
-		t.Errorf("status.toolResults[0].exitCode = %v (exists=%v), want 0", got, exists)
-	}
-	activeExecRaw := msgStatusRaw["activeToolExecution"].(map[string]any)
-	if got, exists := activeExecRaw["callIndex"]; !exists || got != float64(0) {
-		t.Errorf("status.activeToolExecution.callIndex = %v (exists=%v), want 0", got, exists)
-	}
-	if got := activeExecRaw["executionID"]; got != "session-1-0002-t00" {
-		t.Errorf("status.activeToolExecution.executionID = %v, want %q", got, "session-1-0002-t00")
-	}
-	if got := activeExecRaw["startedAt"]; got != "2026-12-02T12:00:01.250000Z" {
-		t.Errorf("status.activeToolExecution.startedAt = %v, want RFC3339 microsecond timestamp", got)
-	}
-
-	var roundTrippedMessage SessionMessage
-	if err := json.Unmarshal(messageJSON, &roundTrippedMessage); err != nil {
-		t.Fatalf("json.Unmarshal(messageJSON, &roundTrippedMessage): %v", err)
-	}
-	if !equality.Semantic.DeepEqual(&roundTrippedMessage, message) {
-		t.Errorf("SessionMessage JSON round-trip mismatch:\ngot:  %+v\nwant: %+v", &roundTrippedMessage, message)
+			var wantMap, gotMap map[string]any
+			if err := json.Unmarshal([]byte(testCase.golden), &wantMap); err != nil {
+				t.Fatalf("json.Unmarshal golden map: %v", err)
+			}
+			if err := json.Unmarshal(encoded, &gotMap); err != nil {
+				t.Fatalf("json.Unmarshal encoded map: %v", err)
+			}
+			if !reflect.DeepEqual(gotMap, wantMap) {
+				t.Errorf("%s JSON round-trip mismatch: got %s, want %s", testCase.name, encoded, testCase.golden)
+			}
+		})
 	}
 }
