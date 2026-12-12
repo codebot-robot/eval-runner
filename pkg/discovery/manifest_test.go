@@ -716,18 +716,22 @@ func assertTerminalBenchOracleTask(t *testing.T, task *v1alpha1.ManifestEval, ta
 	}
 }
 
-func assertTerminalBenchAgentTask(t *testing.T, task *v1alpha1.ManifestEval, taskName string) {
+func assertTerminalBenchAgentTask(t *testing.T, eval *v1alpha1.ManifestEval, evalName string, expectAbsoluteScript bool) {
 	t.Helper()
-	expectedID := "terminal-bench/" + taskName
-	if task.ID != expectedID {
-		t.Errorf("task ID = %q, want %q", task.ID, expectedID)
+	expectedID := "terminal-bench/" + evalName
+	if eval.ID != expectedID {
+		t.Errorf("eval ID = %q, want %q", eval.ID, expectedID)
 	}
-	assertTerminalBenchCommonFields(t, task, taskName)
-	if len(task.Command) != 5 || task.Command[0] != "bash" || task.Command[1] != "examples/terminal-bench/run-task.sh" || task.Command[2] != taskName || task.Command[3] != "verify" || task.Command[4] == "" {
-		t.Errorf("task %s Command = %v, want [bash examples/terminal-bench/run-task.sh %s verify <workdir>]", task.ID, task.Command, taskName)
+	assertTerminalBenchCommonFields(t, eval, evalName)
+	expectedScript := "examples/terminal-bench/run-task.sh"
+	if expectAbsoluteScript {
+		expectedScript = "/workspace/repo/examples/terminal-bench/run-task.sh"
 	}
-	if task.Agent == nil {
-		t.Errorf("task %s expected non-nil Agent block", task.ID)
+	if len(eval.Command) != 5 || eval.Command[0] != "bash" || eval.Command[1] != expectedScript || eval.Command[2] != evalName || eval.Command[3] != "verify" || eval.Command[4] == "" {
+		t.Errorf("eval %s Command = %v, want [bash %s %s verify <workdir>]", eval.ID, eval.Command, expectedScript, evalName)
+	}
+	if eval.Agent == nil {
+		t.Errorf("eval %s expected non-nil Agent block", eval.ID)
 	}
 }
 
@@ -772,7 +776,7 @@ func TestTerminalBenchManifest(t *testing.T) {
 		} else {
 			countAgent++
 			taskName := strings.TrimPrefix(task.ID, "terminal-bench/")
-			assertTerminalBenchAgentTask(t, &task, taskName)
+			assertTerminalBenchAgentTask(t, &task, taskName, true)
 		}
 		if task.Spec == "terminal-bench/regex-log" {
 			cpuLimit := task.Resources[0].Limits[corev1.ResourceCPU]
@@ -814,7 +818,7 @@ func TestTerminalBenchManifest(t *testing.T) {
 				assertTerminalBenchOracleTask(t, task, taskName)
 			} else {
 				taskName = strings.TrimPrefix(task.ID, "terminal-bench/")
-				assertTerminalBenchAgentTask(t, task, taskName)
+				assertTerminalBenchAgentTask(t, task, taskName, false)
 			}
 			if taskName == "regex-log" {
 				cpuLimit := task.Resources[0].Limits[corev1.ResourceCPU]
@@ -3402,4 +3406,74 @@ func TestValidateManifest_RejectsLoopbackAndUnspecifiedImageRegistries(t *testin
 			}
 		})
 	}
+}
+
+func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T) {
+	sandboxEval := func(workdir string, mode v1alpha1.ManifestRepoCheckoutMode, verifyPaths []string, withAgent bool) *v1alpha1.Manifest {
+		eval := v1alpha1.ManifestEval{
+			ID: "tb/eval1", Spec: "tb/eval1", Image: "tb:v1",
+			Workdir: workdir, RepoCheckout: mode, VerifyPaths: verifyPaths,
+			Command:   []string{"pytest"},
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		}
+		if withAgent {
+			eval.Agent = &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/out/instruction.md"}
+		}
+		return &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{eval}}
+	}
+
+	testCases := []struct {
+		name        string
+		manifest    *v1alpha1.Manifest
+		expectError bool
+	}{
+		{name: "verify-only with verifyPaths and absolute workdir", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, []string{"task1/tests"}, true)},
+		{name: "none with absolute workdir", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutNone, nil, false)},
+		{name: "verifyPaths rejected on always", manifest: sandboxEval("sub", v1alpha1.RepoCheckoutAlways, []string{"tests"}, true), expectError: true},
+		{name: "verify-only rejected without agent", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, nil, false), expectError: true},
+		{name: "verifyPaths leading dash after clean rejected", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, []string{"./--checkpoint=1"}, true), expectError: true},
+		{name: "verifyPaths traversal rejected", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, []string{"../secret"}, true), expectError: true},
+		{name: "verifyPaths .git rejected", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, []string{".git/config"}, true), expectError: true},
+		{name: "verifyPaths duplicate after clean rejected", manifest: sandboxEval("/app", v1alpha1.RepoCheckoutVerifyOnly, []string{"tests/unit", "tests/./unit"}, true), expectError: true},
+		{name: "workdir /workspace/repo rejected on verify-only", manifest: sandboxEval("/workspace/repo", v1alpha1.RepoCheckoutVerifyOnly, nil, true), expectError: true},
+		{name: "workdir /workspace/repo subpath rejected on none", manifest: sandboxEval("/workspace/repo/sub", v1alpha1.RepoCheckoutNone, nil, false), expectError: true},
+		{name: "relative workdir rejected on verify-only", manifest: sandboxEval("sub", v1alpha1.RepoCheckoutVerifyOnly, nil, true), expectError: true},
+		{name: "absolute workdir traversal rejected", manifest: sandboxEval("/app/../etc", v1alpha1.RepoCheckoutAlways, nil, false), expectError: true},
+		{name: "non-sandbox eval rejects repoCheckout none", manifest: &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "i1", Spec: "e.py@t", RepoCheckout: v1alpha1.RepoCheckoutNone}}}, expectError: true},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := ValidateManifest(testCase.manifest)
+			if testCase.expectError && err == nil {
+				t.Fatalf("expected validation error, got nil")
+			}
+			if !testCase.expectError && err != nil {
+				t.Fatalf("unexpected validation error: %v", err)
+			}
+		})
+	}
+
+	t.Run("evalSet inherits repoCheckout, verifyPaths, and absolute workdir", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			EvalSets: []v1alpha1.ManifestEvalSet{{
+				Name: "tb-set", Image: "tb:v1", Workdir: "/app",
+				RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly, VerifyPaths: []string{"shared/tests"},
+				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				Evals: []v1alpha1.ManifestEval{
+					{ID: "tb-set/agent", Spec: "tb/agent", Command: []string{"pytest"}, Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/repo/p.md"}},
+					{ID: "tb-set/oracle", Spec: "tb/oracle", Workdir: "/srv", RepoCheckout: v1alpha1.RepoCheckoutNone, Command: []string{"pytest"}},
+				},
+			}},
+		}
+		if err := ValidateManifest(manifest); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if first := manifest.Evals[0]; first.Workdir != "/app" || first.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly || len(first.VerifyPaths) != 1 {
+			t.Errorf("unexpected inherited eval: %+v", first)
+		}
+		if second := manifest.Evals[1]; second.Workdir != "/srv" || second.RepoCheckout != v1alpha1.RepoCheckoutNone || len(second.VerifyPaths) != 0 {
+			t.Errorf("unexpected overridden eval: %+v", second)
+		}
+	})
 }
