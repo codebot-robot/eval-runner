@@ -63,4 +63,18 @@ func TestServiceNameAndBackendURL(t *testing.T) {
 	if got := BackendURL("gke-labs_kube-agents", "custom-portals"); got != "http://"+serviceHost+":5000" {
 		t.Errorf("BackendURL = %q, want http://%s:5000", got, serviceHost)
 	}
+
+	serviceName := ServiceName("gke-labs_kube-agents")
+	if !IsValidServiceName(serviceName) {
+		t.Errorf("IsValidServiceName(%q) = false, want true", serviceName)
+	}
+	if got := PullRegistryPrefix("gke-labs_kube-agents", "", 0); got != "127.0.0.1:25000/eval-runner-service-portals/"+serviceName {
+		t.Errorf("PullRegistryPrefix default = %q, want 127.0.0.1:25000/eval-runner-service-portals/%s", got, serviceName)
+	}
+	if got := PullRegistryPrefix("gke-labs_kube-agents", "custom-portals", 18500); got != "127.0.0.1:18500/custom-portals/"+serviceName {
+		t.Errorf("PullRegistryPrefix custom = %q, want 127.0.0.1:18500/custom-portals/%s", got, serviceName)
+	}
+	if got := PullRegistryPrefix("", "custom-portals", 25000); got != "" {
+		t.Errorf("PullRegistryPrefix empty = %q, want empty", got)
+	}
 }
