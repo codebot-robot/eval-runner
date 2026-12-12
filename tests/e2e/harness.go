@@ -1085,6 +1085,84 @@ func (h *Harness) runCmd(name string, args ...string) string {
 	return stdout.String()
 }
 
+// ReadControllerArtifact locates an artifact file stored by eval-runner-controller on its
+// kind node by scoping the lookup to the running controller pod's kubelet UID directory,
+// avoiding races with sibling sandbox pod directories disappearing during parallel teardown.
+func (h *Harness) ReadControllerArtifact(artifactPathSuffix string) string {
+	h.t.Helper()
+
+	cleanSuffix := strings.TrimPrefix(strings.TrimSpace(artifactPathSuffix), "/")
+	if cleanSuffix == "" {
+		h.t.Fatalf("artifact path suffix must not be empty")
+	}
+
+	controllerPod := h.runningControllerPod()
+	nodeContainer := controllerPod.Spec.NodeName
+	if nodeContainer == "" {
+		nodeContainer = fmt.Sprintf("%s-control-plane", h.clusterName)
+	}
+
+	podDirectory := fmt.Sprintf("/var/lib/kubelet/pods/%s", controllerPod.UID)
+	foundFiles := strings.TrimSpace(h.runCmd(
+		"docker", "exec", nodeContainer,
+		"find", podDirectory, "-ignore_readdir_race", "-path", "*/"+cleanSuffix, "-type", "f",
+	))
+	if foundFiles == "" {
+		h.t.Fatalf("expected artifact %s under controller pod directory %s on node %s, but find returned empty", cleanSuffix, podDirectory, nodeContainer)
+	}
+	firstFile := strings.Split(foundFiles, "\n")[0]
+	return h.runCmd("docker", "exec", nodeContainer, "cat", firstFile)
+}
+
+func (h *Harness) runningControllerPod() corev1.Pod {
+	h.t.Helper()
+
+	output := h.runCmd("kubectl", "get", "pods", "-n", "eval-runner", "-l", "app=eval-runner-controller", "-o", "json")
+	var podList corev1.PodList
+	if err := json.Unmarshal([]byte(output), &podList); err != nil {
+		h.t.Fatalf("failed to parse eval-runner-controller pod list: %v", err)
+	}
+
+	var selected corev1.Pod
+	var found bool
+	for _, pod := range podList.Items {
+		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || pod.UID == "" {
+			continue
+		}
+		if !found {
+			selected = pod
+			found = true
+			continue
+		}
+		selectedReady := isPodReady(selected)
+		podReady := isPodReady(pod)
+		if podReady != selectedReady {
+			if podReady {
+				selected = pod
+			}
+			continue
+		}
+		if pod.CreationTimestamp.After(selected.CreationTimestamp.Time) ||
+			(pod.CreationTimestamp.Equal(&selected.CreationTimestamp) && pod.Name > selected.Name) {
+			selected = pod
+		}
+	}
+
+	if !found {
+		h.t.Fatalf("failed to locate running eval-runner-controller pod: no running non-terminating pod found among %d pods", len(podList.Items))
+	}
+	return selected
+}
+
+func isPodReady(pod corev1.Pod) bool {
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
+}
+
 // AssertPodHasNoModelSecret asserts that the given pod does not reference model-credentials
 // in containers, initContainers, or volumes.
 func (h *Harness) AssertPodHasNoModelSecret(pod corev1.Pod, podDescription string) {

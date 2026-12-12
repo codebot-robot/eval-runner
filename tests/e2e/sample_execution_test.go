@@ -442,16 +442,9 @@ spec:
 			}
 
 			// Read stored Inspect logs for run1 and run2 to assert disjoint sample IDs
-			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
 			loadInspectSampleIDs := func(task v1alpha1.EvalStatus) map[string]bool {
 				logSuffix := strings.TrimPrefix(task.LogPath, "/tmp/")
-				findCmd := fmt.Sprintf("find /var/lib/kubelet/pods -ignore_readdir_race -path '*/%s' -type f", logSuffix)
-				foundFile := strings.TrimSpace(harness.runCmd("docker", "exec", nodeContainer, "sh", "-c", findCmd))
-				if foundFile == "" {
-					t.Fatalf("Log file not found on node for %s", task.LogPath)
-				}
-				firstFile := strings.Split(foundFile, "\n")[0]
-				logContent := harness.runCmd("docker", "exec", nodeContainer, "cat", firstFile)
+				logContent := harness.ReadControllerArtifact(logSuffix)
 				scores, err := artifacts.ParseInspectSampleScores([]byte(logContent))
 				if err != nil {
 					t.Fatalf("Failed to parse sample scores for %s: %v", task.ID, err)

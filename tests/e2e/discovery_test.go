@@ -118,16 +118,9 @@ spec:
 
 			// Assert /tmp/artifacts/runs/<commit>/manifest.json exists in kind
 			manifestPathSuffix := fmt.Sprintf("artifacts/runs/%s/manifest.json", commit)
-			findCmd := fmt.Sprintf("find /var/lib/kubelet/pods -ignore_readdir_race -path '*/%s' -type f", manifestPathSuffix)
-			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
-			foundFiles := harness.runCmd("docker", "exec", nodeContainer, "sh", "-c", findCmd)
-			if strings.TrimSpace(foundFiles) == "" {
-				t.Fatalf("Expected %s to exist in kind node, but find returned empty", manifestPathSuffix)
-			}
-			firstFile := strings.Split(strings.TrimSpace(foundFiles), "\n")[0]
-			manifestContent := harness.runCmd("docker", "exec", nodeContainer, "cat", firstFile)
+			manifestContent := harness.ReadControllerArtifact(manifestPathSuffix)
 			if strings.TrimSpace(manifestContent) == "" {
-				t.Fatalf("Expected %s to have content in kind node, got empty", firstFile)
+				t.Fatalf("Expected %s to have content in kind node, got empty", manifestPathSuffix)
 			}
 			var storedManifest v1alpha1.Manifest
 			if err := json.Unmarshal([]byte(manifestContent), &storedManifest); err != nil {
@@ -675,19 +668,12 @@ spec:
 				t.Errorf("Expected 0 restarts for slow-prepare task, got %d", slowPrepareTask.Restarts)
 			}
 
-			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
 			loadAgentRecord := func(task v1alpha1.EvalStatus) agent.Result {
 				if task.LogPath == "" {
 					t.Fatalf("task %s has empty logPath", task.ID)
 				}
 				agentPathSuffix := strings.TrimPrefix(strings.Replace(task.LogPath, "results.json", "agent.json", 1), "/tmp/")
-				findCmd := fmt.Sprintf("find /var/lib/kubelet/pods -ignore_readdir_race -path '*/%s' -type f", agentPathSuffix)
-				foundFile := strings.TrimSpace(harness.runCmd("docker", "exec", nodeContainer, "sh", "-c", findCmd))
-				if foundFile == "" {
-					t.Fatalf("agent.json not found on node for task %s at %s", task.ID, agentPathSuffix)
-				}
-				firstFile := strings.Split(foundFile, "\n")[0]
-				content := harness.runCmd("docker", "exec", nodeContainer, "cat", firstFile)
+				content := harness.ReadControllerArtifact(agentPathSuffix)
 				var record agent.Result
 				if err := json.Unmarshal([]byte(content), &record); err != nil {
 					t.Fatalf("failed to unmarshal agent.json for task %s: %v", task.ID, err)
