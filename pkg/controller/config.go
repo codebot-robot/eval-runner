@@ -22,7 +22,6 @@ import (
 	"math"
 	"net/url"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/webhook"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -67,51 +67,14 @@ const (
 	// and CLI flags to explicitly disable an optional feature or clear a built-in default.
 	ConfigSentinelDisabled = configkeys.ConfigSentinelDisabled
 
-	// ConfigMap keys for eval-runner-config (re-exported from pkg/configkeys).
-	ConfigMapKeyArtifactBucket                    = configkeys.ConfigMapKeyArtifactBucket
-	ConfigMapKeyArtifactDir                       = configkeys.ConfigMapKeyArtifactDir
-	ConfigMapKeyArtifactMaxUploadBytes            = configkeys.ConfigMapKeyArtifactMaxUploadBytes
-	ConfigMapKeyDiscoveryDeadline                 = configkeys.ConfigMapKeyDiscoveryDeadline
-	ConfigMapKeyExecutionDeadline                 = configkeys.ConfigMapKeyExecutionDeadline
-	ConfigMapKeyMaxParallelEvals                  = configkeys.ConfigMapKeyMaxParallelEvals
-	ConfigMapKeyMaxParallelKindSandboxes          = configkeys.ConfigMapKeyMaxParallelKindSandboxes
-	ConfigMapKeyModelSecret                       = configkeys.ConfigMapKeyModelSecret
-	ConfigMapKeySandboxdImage                     = configkeys.ConfigMapKeySandboxdImage
-	ConfigMapKeyImageRegistry                     = configkeys.ConfigMapKeyImageRegistry
-	ConfigMapKeyEvalGracePeriod                   = configkeys.ConfigMapKeyEvalGracePeriod
-	ConfigMapKeyPollProgressInterval              = configkeys.ConfigMapKeyPollProgressInterval
-	ConfigMapKeyGitHubTokenSecret                 = configkeys.ConfigMapKeyGitHubTokenSecret
-	ConfigMapKeyGitHubAppSecret                   = configkeys.ConfigMapKeyGitHubAppSecret
-	ConfigMapKeyUIBaseURL                         = configkeys.ConfigMapKeyUIBaseURL
-	ConfigMapKeyInconclusivePolicy                = configkeys.ConfigMapKeyInconclusivePolicy
-	ConfigMapKeyComparisonTTL                     = configkeys.ConfigMapKeyComparisonTTL
-	ConfigMapKeyGCPWorkloadIdentityProvider       = configkeys.ConfigMapKeyGCPWorkloadIdentityProvider
-	ConfigMapKeyModelPrices                       = configkeys.ConfigMapKeyModelPrices
-	ConfigMapKeyModelCacheMode                    = configkeys.ConfigMapKeyModelCacheMode
-	ConfigMapKeyCommandUsers                      = configkeys.ConfigMapKeyCommandUsers
-	ConfigMapKeyAffinityMode                      = configkeys.ConfigMapKeyAffinityMode
-	ConfigMapKeySandboxEgressHosts                = configkeys.ConfigMapKeySandboxEgressHosts
-	ConfigMapKeyRepositories                      = configkeys.ConfigMapKeyRepositories
-	ConfigMapKeyDefaultBatchSize                  = configkeys.ConfigMapKeyDefaultBatchSize
-	ConfigMapKeyDefaultMaxSamplesPerEval          = configkeys.ConfigMapKeyDefaultMaxSamplesPerEval
-	ConfigMapKeyGCPProjectParentFolderID          = configkeys.ConfigMapKeyGCPProjectParentFolderID
-	ConfigMapKeyGCPProjectBillingAccountID        = configkeys.ConfigMapKeyGCPProjectBillingAccountID
-	ConfigMapKeyGCPProjectPool                    = configkeys.ConfigMapKeyGCPProjectPool
-	ConfigMapKeyGCPProjectEvalRoles               = configkeys.ConfigMapKeyGCPProjectEvalRoles
-	ConfigMapKeyGKEClusterPool                    = configkeys.ConfigMapKeyGKEClusterPool
-	ConfigMapKeyServicePortalControllerAddress    = configkeys.ConfigMapKeyServicePortalControllerAddress
-	ConfigMapKeyServicePortalControllerCAFile     = configkeys.ConfigMapKeyServicePortalControllerCAFile
-	ConfigMapKeyServicePortalTokenFile            = configkeys.ConfigMapKeyServicePortalTokenFile
-	ConfigMapKeyServicePortalAllowedHosts         = configkeys.ConfigMapKeyServicePortalAllowedHosts
-	ConfigMapKeyServicePortalAllowedHTTPHosts     = configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts
-	ConfigMapKeyServicePortalModelBaseURL         = configkeys.ConfigMapKeyServicePortalModelBaseURL
-	ConfigMapKeyServicePortalModelCacheBackendURL = configkeys.ConfigMapKeyServicePortalModelCacheBackendURL
-	ConfigMapKeyGoProxyServicePortalEnabled       = configkeys.ConfigMapKeyGoProxyServicePortalEnabled
-	ConfigMapKeyRegistryServicePortalEnabled      = configkeys.ConfigMapKeyRegistryServicePortalEnabled
-	ConfigMapKeyHTTPCacheServicePortalEnabled     = configkeys.ConfigMapKeyHTTPCacheServicePortalEnabled
-	ConfigMapKeyOCICacheServicePortalEnabled      = configkeys.ConfigMapKeyOCICacheServicePortalEnabled
-	ConfigMapKeyServicePortalsNamespace           = configkeys.ConfigMapKeyServicePortalsNamespace
-	ConfigMapKeySessionServerURL                  = configkeys.ConfigMapKeySessionServerURL
+	// Non-option ConfigMap keys parsed directly or tolerated as deprecated legacy keys.
+
+	// ConfigMapKeyModelPrices is the structured ConfigMap key for model pricing overrides (JSON map or "none").
+	ConfigMapKeyModelPrices = "modelPrices"
+	// ConfigMapKeyRepositories is the structured ConfigMap key for tracked repositories.
+	ConfigMapKeyRepositories = configkeys.ConfigMapKeyRepositories
+	// ConfigMapKeyModelSecret is the deprecated legacy ConfigMap key tolerated on startup with a warning.
+	ConfigMapKeyModelSecret = "modelSecret"
 )
 
 // DefaultGCPProjectEvalRoles is the default set of project-level IAM roles granted
@@ -122,88 +85,35 @@ var DefaultGCPProjectEvalRoles = []string{
 
 // KnownConfigMapKeys is the set of all recognised keys in the eval-runner-config ConfigMap
 // across all eval-runner components (controller, webhook, UI).
-var KnownConfigMapKeys = map[string]struct{}{
-	// Controller keys
-	ConfigMapKeyArtifactBucket:                    {},
-	ConfigMapKeyArtifactDir:                       {},
-	ConfigMapKeyArtifactMaxUploadBytes:            {},
-	ConfigMapKeyDiscoveryDeadline:                 {},
-	ConfigMapKeyExecutionDeadline:                 {},
-	ConfigMapKeyMaxParallelEvals:                  {},
-	ConfigMapKeyMaxParallelKindSandboxes:          {},
-	ConfigMapKeyModelSecret:                       {},
-	ConfigMapKeySandboxdImage:                     {},
-	ConfigMapKeyImageRegistry:                     {},
-	ConfigMapKeyEvalGracePeriod:                   {},
-	ConfigMapKeyPollProgressInterval:              {},
-	ConfigMapKeyGitHubTokenSecret:                 {},
-	ConfigMapKeyGitHubAppSecret:                   {},
-	ConfigMapKeyUIBaseURL:                         {},
-	ConfigMapKeyInconclusivePolicy:                {},
-	ConfigMapKeyComparisonTTL:                     {},
-	ConfigMapKeyGCPWorkloadIdentityProvider:       {},
-	ConfigMapKeyModelPrices:                       {},
-	ConfigMapKeyModelCacheMode:                    {},
-	ConfigMapKeySessionServerURL:                  {},
-	ConfigMapKeyCommandUsers:                      {},
-	ConfigMapKeyAffinityMode:                      {},
-	ConfigMapKeySandboxEgressHosts:                {},
-	ConfigMapKeyRepositories:                      {},
-	ConfigMapKeyGCPProjectParentFolderID:          {},
-	ConfigMapKeyGCPProjectBillingAccountID:        {},
-	ConfigMapKeyGCPProjectPool:                    {},
-	ConfigMapKeyGCPProjectEvalRoles:               {},
-	ConfigMapKeyGKEClusterPool:                    {},
-	ConfigMapKeyServicePortalControllerAddress:    {},
-	ConfigMapKeyServicePortalControllerCAFile:     {},
-	ConfigMapKeyServicePortalTokenFile:            {},
-	ConfigMapKeyServicePortalAllowedHosts:         {},
-	ConfigMapKeyServicePortalAllowedHTTPHosts:     {},
-	ConfigMapKeyServicePortalModelBaseURL:         {},
-	ConfigMapKeyServicePortalModelCacheBackendURL: {},
-	ConfigMapKeyGoProxyServicePortalEnabled:       {},
-	ConfigMapKeyRegistryServicePortalEnabled:      {},
-	ConfigMapKeyHTTPCacheServicePortalEnabled:     {},
-	ConfigMapKeyOCICacheServicePortalEnabled:      {},
-	ConfigMapKeyServicePortalsNamespace:           {},
+// Keys for scalar options are derived automatically from the pkg/options structs
+// used by controller, webhook, and UI (sinkconfig); structured and deprecated
+// ConfigMap keys are listed explicitly alongside them.
+var KnownConfigMapKeys = mustKnownConfigMapKeys()
 
-	// Webhook keys (shared ConfigMap)
-	configkeys.ConfigMapKeyGitHubWebhookSecret:      {},
-	configkeys.ConfigMapKeyWebhookRepositories:      {},
-	configkeys.ConfigMapKeyAllowedCloneHosts:        {},
-	configkeys.ConfigMapKeyDefaultModel:             {},
-	configkeys.ConfigMapKeyDefaultCohort:            {},
-	configkeys.ConfigMapKeyDefaultLimit:             {},
-	configkeys.ConfigMapKeyDefaultBatchSize:         {},
-	configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: {},
-	configkeys.ConfigMapKeyDefaultBudgetUSD:         {},
-	configkeys.ConfigMapKeyLsRemoteInterval:         {},
-	configkeys.ConfigMapKeyFullReconcileInterval:    {},
-	configkeys.ConfigMapKeyRateLimitFloorPercent:    {},
-	configkeys.ConfigMapKeyHeadTopUpInterval:        {},
-	configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    {},
-	configkeys.ConfigMapKeyHeadMaxSamplesPerEval:    {},
-	configkeys.ConfigMapKeyHeadTopUpTimeBudget:      {},
-	configkeys.ConfigMapKeyHeadTopUpMaxEvals:        {},
+func mustKnownConfigMapKeys() map[string]struct{} {
+	keys, err := options.KnownMapKeys(
+		[]string{
+			ConfigMapKeyModelPrices,
+			ConfigMapKeyRepositories,
+			ConfigMapKeyModelSecret,
+		},
+		&Options{},
+		&webhook.Options{},
+		&sinkconfig.Config{},
+	)
+	if err != nil {
+		panic(fmt.Sprintf("deriving known ConfigMap keys: %v", err))
+	}
+	return keys
 }
 
 // UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data
 // that are not in KnownConfigMapKeys. Returns nil if cm is nil or all keys are recognised.
 func UnknownConfigMapKeys(cm *corev1.ConfigMap) []string {
-	if cm == nil || len(cm.Data) == 0 {
+	if cm == nil {
 		return nil
 	}
-	var unknown []string
-	for key := range cm.Data {
-		if _, ok := KnownConfigMapKeys[key]; !ok {
-			unknown = append(unknown, key)
-		}
-	}
-	if len(unknown) == 0 {
-		return nil
-	}
-	sort.Strings(unknown)
-	return unknown
+	return options.UnknownKeys(KnownConfigMapKeys, cm.Data)
 }
 
 // ModelPrice specifies token pricing in USD per 1M tokens.
@@ -268,25 +178,25 @@ func (gitHubOptions *GitHubOptions) NormalizeAndValidate() error {
 
 	if gitHubOptions.GithubTokenSecret != "" {
 		if errs := validation.IsDNS1123Subdomain(gitHubOptions.GithubTokenSecret); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubTokenSecret, gitHubOptions.GithubTokenSecret, strings.Join(errs, ", "))
+			return fmt.Errorf("invalid githubTokenSecret %q: %s", gitHubOptions.GithubTokenSecret, strings.Join(errs, ", "))
 		}
 	}
 	if gitHubOptions.GithubAppSecret != "" {
 		if errs := validation.IsDNS1123Subdomain(gitHubOptions.GithubAppSecret); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", ConfigMapKeyGitHubAppSecret, gitHubOptions.GithubAppSecret, strings.Join(errs, ", "))
+			return fmt.Errorf("invalid githubAppSecret %q: %s", gitHubOptions.GithubAppSecret, strings.Join(errs, ", "))
 		}
 	}
 	if gitHubOptions.UIBaseURL != "" {
 		if !strings.HasPrefix(gitHubOptions.UIBaseURL, "http://") && !strings.HasPrefix(gitHubOptions.UIBaseURL, "https://") {
-			return fmt.Errorf("invalid %s %q: must begin with http:// or https://", ConfigMapKeyUIBaseURL, gitHubOptions.UIBaseURL)
+			return fmt.Errorf("invalid uiBaseURL %q: must begin with http:// or https://", gitHubOptions.UIBaseURL)
 		}
 	}
 	if gitHubOptions.InconclusivePolicy != configkeys.InconclusivePolicyNeutral && gitHubOptions.InconclusivePolicy != configkeys.InconclusivePolicyFailure {
-		return fmt.Errorf("invalid %s %q: must be %q or %q",
-			ConfigMapKeyInconclusivePolicy, gitHubOptions.InconclusivePolicy, configkeys.InconclusivePolicyNeutral, configkeys.InconclusivePolicyFailure)
+		return fmt.Errorf("invalid inconclusivePolicy %q: must be %q or %q",
+			gitHubOptions.InconclusivePolicy, configkeys.InconclusivePolicyNeutral, configkeys.InconclusivePolicyFailure)
 	}
 	if gitHubOptions.RateLimitFloorPercent <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyRateLimitFloorPercent, gitHubOptions.RateLimitFloorPercent)
+		return fmt.Errorf("invalid rateLimitFloorPercent %d: must be a positive integer", gitHubOptions.RateLimitFloorPercent)
 	}
 	return nil
 }
@@ -309,8 +219,8 @@ func DefaultGitHubConfig() GitHubConfig {
 //
 // Standard option fields on ClusterConfig are bound directly by pkg/options via
 // embedding in Options; adding a new standard option only requires adding the field
-// here (with a desc tag), setting its default in InitDefaults, and registering its
-// ConfigMap key.
+// here (with a desc tag) and setting any non-zero default in InitDefaults — its
+// CLI flag, environment variable, and KnownConfigMapKeys entry are derived automatically.
 type ClusterConfig struct {
 	sinkconfig.Config
 
@@ -434,14 +344,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.ImageRegistry = strings.TrimRight(normalizeDisableableString(controllerOptions.ImageRegistry), "/")
 	if controllerOptions.ImageRegistry != "" {
 		if strings.Contains(controllerOptions.ImageRegistry, "://") {
-			return fmt.Errorf("invalid %s %q: must not include a URL scheme", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+			return fmt.Errorf("invalid imageRegistry %q: must not include a URL scheme", controllerOptions.ImageRegistry)
 		}
 		if strings.ContainsAny(controllerOptions.ImageRegistry, " \t\r\n\"'\\") {
-			return fmt.Errorf("invalid %s %q: must not contain whitespace, quotes, or backslashes", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+			return fmt.Errorf("invalid imageRegistry %q: must not contain whitespace, quotes, or backslashes", controllerOptions.ImageRegistry)
 		}
 		for _, char := range controllerOptions.ImageRegistry {
 			if char < 0x20 || char == 0x7f {
-				return fmt.Errorf("invalid %s %q: must not contain control characters", ConfigMapKeyImageRegistry, controllerOptions.ImageRegistry)
+				return fmt.Errorf("invalid imageRegistry %q: must not contain control characters", controllerOptions.ImageRegistry)
 			}
 		}
 	}
@@ -454,12 +364,12 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.GCPProjectEvalRoles = normalizeDeduplicatedList(controllerOptions.GCPProjectEvalRoles)
 	controllerOptions.GKEClusterPool = normalizeDeduplicatedList(controllerOptions.GKEClusterPool)
 	if _, err := ParseGKEClusterPool(controllerOptions.GKEClusterPool); err != nil {
-		return fmt.Errorf("invalid %s: %w", ConfigMapKeyGKEClusterPool, err)
+		return fmt.Errorf("invalid gkeClusterPool: %w", err)
 	}
 
 	parsedModelCacheMode, err := modelcache.ParseMode(string(controllerOptions.ModelCacheMode))
 	if err != nil {
-		return fmt.Errorf("invalid %s: %w", ConfigMapKeyModelCacheMode, err)
+		return fmt.Errorf("invalid modelCacheMode: %w", err)
 	}
 	controllerOptions.ModelCacheMode = parsedModelCacheMode
 
@@ -467,66 +377,66 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.SessionServerURL != "" {
 		parsedURL, parseErr := url.Parse(controllerOptions.SessionServerURL)
 		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-			return fmt.Errorf("invalid %s %q: must be a valid http:// or https:// URL with a host", ConfigMapKeySessionServerURL, controllerOptions.SessionServerURL)
+			return fmt.Errorf("invalid sessionServerURL %q: must be a valid http:// or https:// URL with a host", controllerOptions.SessionServerURL)
 		}
 	}
 
 	if controllerOptions.ArtifactBucket != "" {
 		if err := gcs.ValidateBucket(controllerOptions.ArtifactBucket); err != nil {
-			return fmt.Errorf("invalid %s %q: %w", ConfigMapKeyArtifactBucket, controllerOptions.ArtifactBucket, err)
+			return fmt.Errorf("invalid artifactBucket %q: %w", controllerOptions.ArtifactBucket, err)
 		}
 	}
 	if controllerOptions.DiscoveryDeadline <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyDiscoveryDeadline, controllerOptions.DiscoveryDeadline)
+		return fmt.Errorf("invalid discoveryDeadline %v: duration must be positive", controllerOptions.DiscoveryDeadline)
 	}
 	if controllerOptions.ExecutionDeadline <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyExecutionDeadline, controllerOptions.ExecutionDeadline)
+		return fmt.Errorf("invalid executionDeadline %v: duration must be positive", controllerOptions.ExecutionDeadline)
 	}
 	if controllerOptions.EvalGracePeriod <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", ConfigMapKeyEvalGracePeriod, controllerOptions.EvalGracePeriod)
+		return fmt.Errorf("invalid evalGracePeriod %v: duration must be positive", controllerOptions.EvalGracePeriod)
 	}
 	if controllerOptions.PollProgressInterval < time.Second {
-		return fmt.Errorf("invalid %s %v: must be at least 1s", ConfigMapKeyPollProgressInterval, controllerOptions.PollProgressInterval)
+		return fmt.Errorf("invalid pollProgressInterval %v: must be at least 1s", controllerOptions.PollProgressInterval)
 	}
 	if controllerOptions.MaxParallelEvals <= 0 {
-		return fmt.Errorf("invalid %s %d: must be positive", ConfigMapKeyMaxParallelEvals, controllerOptions.MaxParallelEvals)
+		return fmt.Errorf("invalid maxParallelEvals %d: must be positive", controllerOptions.MaxParallelEvals)
 	}
 	if strings.EqualFold(controllerOptions.SandboxdImage, ConfigSentinelDisabled) {
-		return fmt.Errorf("invalid %s %q: %s cannot be disabled", ConfigMapKeySandboxdImage, controllerOptions.SandboxdImage, ConfigMapKeySandboxdImage)
+		return fmt.Errorf("invalid sandboxdImage %q: sandboxdImage cannot be disabled", controllerOptions.SandboxdImage)
 	}
 	if controllerOptions.AffinityMode != configkeys.AffinityModeOrder && controllerOptions.AffinityMode != configkeys.AffinityModePrune {
-		return fmt.Errorf("invalid %s %q: must be %q or %q",
-			ConfigMapKeyAffinityMode, controllerOptions.AffinityMode, configkeys.AffinityModeOrder, configkeys.AffinityModePrune)
+		return fmt.Errorf("invalid affinityMode %q: must be %q or %q",
+			controllerOptions.AffinityMode, configkeys.AffinityModeOrder, configkeys.AffinityModePrune)
 	}
 	if controllerOptions.ComparisonTTL.Value < 0 {
-		return fmt.Errorf("invalid %s %v: duration cannot be negative", ConfigMapKeyComparisonTTL, controllerOptions.ComparisonTTL.Value)
+		return fmt.Errorf("invalid comparisonTTL %v: duration cannot be negative", controllerOptions.ComparisonTTL.Value)
 	}
 	if controllerOptions.DefaultBatchSize <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyDefaultBatchSize, controllerOptions.DefaultBatchSize)
+		return fmt.Errorf("invalid defaultBatchSize %d: must be a positive integer", controllerOptions.DefaultBatchSize)
 	}
 	if controllerOptions.DefaultMaxSamplesPerEval <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", ConfigMapKeyDefaultMaxSamplesPerEval, controllerOptions.DefaultMaxSamplesPerEval)
+		return fmt.Errorf("invalid defaultMaxSamplesPerEval %d: must be a positive integer", controllerOptions.DefaultMaxSamplesPerEval)
 	}
 	if controllerOptions.LsRemoteInterval <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", configkeys.ConfigMapKeyLsRemoteInterval, controllerOptions.LsRemoteInterval)
+		return fmt.Errorf("invalid lsRemoteInterval %v: duration must be positive", controllerOptions.LsRemoteInterval)
 	}
 	if controllerOptions.FullReconcileInterval <= 0 {
-		return fmt.Errorf("invalid %s %v: duration must be positive", configkeys.ConfigMapKeyFullReconcileInterval, controllerOptions.FullReconcileInterval)
+		return fmt.Errorf("invalid fullReconcileInterval %v: duration must be positive", controllerOptions.FullReconcileInterval)
 	}
 	if controllerOptions.HeadTopUpInterval.Value < 0 {
-		return fmt.Errorf("invalid %s %v: duration cannot be negative", configkeys.ConfigMapKeyHeadTopUpInterval, controllerOptions.HeadTopUpInterval.Value)
+		return fmt.Errorf("invalid headTopUpInterval %v: duration cannot be negative", controllerOptions.HeadTopUpInterval.Value)
 	}
 	if math.IsNaN(controllerOptions.HeadTargetCIHalfWidth) || controllerOptions.HeadTargetCIHalfWidth <= 0 || controllerOptions.HeadTargetCIHalfWidth >= 1 {
-		return fmt.Errorf("invalid %s %v: must be a float between 0 and 1", configkeys.ConfigMapKeyHeadTargetCIHalfWidth, controllerOptions.HeadTargetCIHalfWidth)
+		return fmt.Errorf("invalid headTargetCIHalfWidth %v: must be a float between 0 and 1", controllerOptions.HeadTargetCIHalfWidth)
 	}
 	if controllerOptions.HeadMaxSamplesPerEval.Value != nil && *controllerOptions.HeadMaxSamplesPerEval.Value <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadMaxSamplesPerEval, *controllerOptions.HeadMaxSamplesPerEval.Value)
+		return fmt.Errorf("invalid headMaxSamplesPerEval %d: must be a positive integer", *controllerOptions.HeadMaxSamplesPerEval.Value)
 	}
 	if controllerOptions.HeadTopUpTimeBudget.Value < 0 {
-		return fmt.Errorf("invalid %s %v: duration cannot be negative", configkeys.ConfigMapKeyHeadTopUpTimeBudget, controllerOptions.HeadTopUpTimeBudget.Value)
+		return fmt.Errorf("invalid headTopUpTimeBudget %v: duration cannot be negative", controllerOptions.HeadTopUpTimeBudget.Value)
 	}
 	if controllerOptions.HeadTopUpMaxEvals.Value != nil && *controllerOptions.HeadTopUpMaxEvals.Value <= 0 {
-		return fmt.Errorf("invalid %s %d: must be a positive integer", configkeys.ConfigMapKeyHeadTopUpMaxEvals, *controllerOptions.HeadTopUpMaxEvals.Value)
+		return fmt.Errorf("invalid headTopUpMaxEvals %d: must be a positive integer", *controllerOptions.HeadTopUpMaxEvals.Value)
 	}
 	if err := controllerOptions.ServicePortal.Validate(); err != nil {
 		return err

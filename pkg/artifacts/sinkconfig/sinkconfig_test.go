@@ -231,7 +231,7 @@ func TestLoadConfigMap(t *testing.T) {
 				Name:      DefaultConfigMapName,
 			},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyArtifactBucket: "gs://my-bucket",
+				"artifactBucket": "gs://my-bucket",
 			},
 		}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existingCM).Build()
@@ -242,8 +242,8 @@ func TestLoadConfigMap(t *testing.T) {
 		if cm == nil {
 			t.Fatal("expected configmap, got nil")
 		}
-		if cm.Data[configkeys.ConfigMapKeyArtifactBucket] != "gs://my-bucket" {
-			t.Errorf("expected bucket gs://my-bucket, got %q", cm.Data[configkeys.ConfigMapKeyArtifactBucket])
+		if cm.Data["artifactBucket"] != "gs://my-bucket" {
+			t.Errorf("expected bucket gs://my-bucket, got %q", cm.Data["artifactBucket"])
 		}
 	})
 }
@@ -313,7 +313,7 @@ func TestWatchConfigMap(t *testing.T) {
 			ResourceVersion: "1",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "gs://initial-bucket",
+			"artifactBucket": "gs://initial-bucket",
 		},
 	}
 
@@ -350,7 +350,7 @@ func TestWatchConfigMap(t *testing.T) {
 	}
 
 	mu.Lock()
-	if len(events) != 1 || events[0] == nil || events[0].Data[configkeys.ConfigMapKeyArtifactBucket] != "gs://initial-bucket" {
+	if len(events) != 1 || events[0] == nil || events[0].Data["artifactBucket"] != "gs://initial-bucket" {
 		t.Fatalf("expected initial event with gs://initial-bucket, got %+v", events)
 	}
 	mu.Unlock()
@@ -369,7 +369,7 @@ func TestWatchConfigMap(t *testing.T) {
 			ResourceVersion: "2",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "gs://updated-bucket",
+			"artifactBucket": "gs://updated-bucket",
 		},
 	}
 	_, err := clientset.CoreV1().ConfigMaps(DefaultNamespace).Update(ctx, updatedCM, metav1.UpdateOptions{})
@@ -389,7 +389,7 @@ func TestWatchConfigMap(t *testing.T) {
 		t.Fatalf("expected at least 2 events, got %d", len(events))
 	}
 	lastEvent := events[len(events)-1]
-	if lastEvent == nil || lastEvent.Data[configkeys.ConfigMapKeyArtifactBucket] != "gs://updated-bucket" {
+	if lastEvent == nil || lastEvent.Data["artifactBucket"] != "gs://updated-bucket" {
 		t.Fatalf("expected last event with gs://updated-bucket, got %+v", lastEvent)
 	}
 	mu.Unlock()

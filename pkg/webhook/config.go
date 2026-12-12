@@ -65,36 +65,8 @@ const (
 	// DefaultAllowedCloneHosts is the default comma-separated allow-list of clone URL hosts.
 	DefaultAllowedCloneHosts = "github.com"
 
-	// ConfigMapKeyDefaultModel is the ConfigMap key for the default model.
-	ConfigMapKeyDefaultModel = configkeys.ConfigMapKeyDefaultModel
-
-	// ConfigMapKeyDefaultLimit is the ConfigMap key for the default sample limit.
-	ConfigMapKeyDefaultLimit = configkeys.ConfigMapKeyDefaultLimit
-
-	// ConfigMapKeyDefaultBatchSize is the ConfigMap key for the default batch size.
-	ConfigMapKeyDefaultBatchSize = configkeys.ConfigMapKeyDefaultBatchSize
-
-	// ConfigMapKeyDefaultMaxSamplesPerEval is the ConfigMap key for the default maximum samples per eval.
-	ConfigMapKeyDefaultMaxSamplesPerEval = configkeys.ConfigMapKeyDefaultMaxSamplesPerEval
-
-	// ConfigMapKeyDefaultBudgetUSD is the ConfigMap key for the default budget in USD.
-	ConfigMapKeyDefaultBudgetUSD = configkeys.ConfigMapKeyDefaultBudgetUSD
-
-	// ConfigMapKeyDefaultCohort is the ConfigMap key for the default cohort.
-	ConfigMapKeyDefaultCohort = configkeys.ConfigMapKeyDefaultCohort
-
-	// ConfigMapKeyGitHubWebhookSecret is the ConfigMap key for the webhook secret name.
-	ConfigMapKeyGitHubWebhookSecret = configkeys.ConfigMapKeyGitHubWebhookSecret
-
-	// ConfigMapKeyWebhookRepositories is the ConfigMap key for repository allow-list.
-	ConfigMapKeyWebhookRepositories = configkeys.ConfigMapKeyWebhookRepositories
-
 	// ConfigMapKeyRepositories is the ConfigMap key for structured per-repository configuration.
 	ConfigMapKeyRepositories = configkeys.ConfigMapKeyRepositories
-
-	// ConfigMapKeyAllowedCloneHosts is the ConfigMap key for clone URL host allow-list.
-	// An empty list defaults to "github.com".
-	ConfigMapKeyAllowedCloneHosts = configkeys.ConfigMapKeyAllowedCloneHosts
 
 	// ConfigSentinelDisabled is the sentinel value used in ConfigMap or CLI flags to explicitly disable
 	// a credential or feature that otherwise has a non-empty built-in default.
