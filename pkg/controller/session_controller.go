@@ -32,8 +32,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -46,13 +49,36 @@ const (
 	sessionMaxStepsMessage                   = "agent loop stopped: step bound reached"
 )
 
-// SessionReconciler reconciles Session objects as a pure state machine over Session
+const (
+	// SessionEventChannelBufferSize bounds the in-memory wake channels connecting
+	// Run, Session, and SessionMessage reconcilers without informer caches.
+	SessionEventChannelBufferSize = 1024
+)
+
+func enqueueGenericEvent(target chan<- event.GenericEvent, object client.Object) {
+	if target == nil || object == nil || object.GetName() == "" {
+		return
+	}
+	select {
+	case target <- event.GenericEvent{Object: object}:
+	default:
+	}
+}
+
+// SessionReconciler drives the durable Kubernetes-backed agent state machine over Session
 // and its owned SessionMessage sequence. Individual SessionMessage execution is handled
 // by SessionMessageReconciler.
 type SessionReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
+
+	// SessionEvents wakes SessionReconciler for active Sessions without caching historical Sessions.
+	SessionEvents <-chan event.GenericEvent
+	// SessionMessageEvents wakes SessionMessageReconciler when a non-terminal SessionMessage needs work.
+	SessionMessageEvents chan<- event.GenericEvent
+	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase.
+	RunEvents chan<- event.GenericEvent
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
@@ -123,11 +149,15 @@ func (r *SessionReconciler) uncachedReader() client.Reader {
 }
 
 // SetupWithManager registers the Session controller with the controller-runtime manager.
+// It is driven solely by SessionEvents so no informer cache is created for Session or SessionMessage.
 func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.SessionEvents == nil {
+		return errors.New("SessionReconciler.SessionEvents channel is required")
+	}
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("session").
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: sessionControllerMaxConcurrentReconciles}).
-		For(&v1alpha1.Session{}).
-		Owns(&v1alpha1.SessionMessage{}).
+		WatchesRawSource(source.Channel(r.SessionEvents, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 }
 
@@ -193,7 +223,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.waitForMessageResult(&session), nil
+		return r.waitForMessage(&session, userMessage.Name), nil
 	}
 
 	lastMessage := messages[len(messages)-1]
@@ -206,7 +236,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 			if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 				return ctrl.Result{}, err
 			}
-			return r.waitForMessageResult(&session), nil
+			return r.waitForMessage(&session, lastMessage.Name), nil
 		default:
 			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message phase %q", lastMessage.Status.Phase))
 		}
@@ -243,7 +273,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.waitForMessageResult(&session), nil
+		return r.waitForMessage(&session, toolMessage.Name), nil
 	default:
 		return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message role %q", lastMessage.Spec.Role))
 	}
@@ -279,7 +309,7 @@ func (r *SessionReconciler) scheduleNextModelTurn(
 	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.waitForMessageResult(session), nil
+	return r.waitForMessage(session, assistantMessage.Name), nil
 }
 
 func (r *SessionReconciler) ensureSessionMessage(
@@ -323,6 +353,16 @@ func (r *SessionReconciler) failedSessionOutcome(session *v1alpha1.Session, mess
 		return v1alpha1.SessionOutcomeModelError
 	}
 	return v1alpha1.SessionOutcomeFailed
+}
+
+func (r *SessionReconciler) waitForMessage(session *v1alpha1.Session, messageName string) ctrl.Result {
+	enqueueGenericEvent(r.SessionMessageEvents, &v1alpha1.SessionMessage{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: session.Namespace,
+			Name:      messageName,
+		},
+	})
+	return r.waitForMessageResult(session)
 }
 
 func (r *SessionReconciler) waitForMessageResult(session *v1alpha1.Session) ctrl.Result {
@@ -383,7 +423,18 @@ func (r *SessionReconciler) finalizeSession(
 	session.Status.Message = message
 	session.Status.FinishedAt = &finishedAt
 	session.Status.ObservedAt = &finishedAt
-	return r.Status().Update(ctx, session)
+	if err := r.Status().Update(ctx, session); err != nil {
+		return err
+	}
+	if session.Spec.RunName != "" {
+		enqueueGenericEvent(r.RunEvents, &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: session.Namespace,
+				Name:      session.Spec.RunName,
+			},
+		})
+	}
+	return nil
 }
 
 func (r *SessionReconciler) isSessionDeadlineExceeded(session *v1alpha1.Session) bool {

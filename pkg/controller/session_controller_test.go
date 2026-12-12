@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -969,4 +970,110 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 			t.Errorf("expected loop-ending message, got %q", updatedRun.Status.Evals[0].Message)
 		}
 	})
+}
+
+func TestSessionControllers_ThrottledNudgesAndDroppedWakeRecovery(t *testing.T) {
+	scheme := setupScheme(t)
+	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
+
+	session := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{Name: "session-recovery", Namespace: "eval-runner", UID: types.UID("uid-session")},
+		Spec: v1alpha1.SessionSpec{
+			RunName:     "run-recovery",
+			Model:       "mockllm/model",
+			Instruction: "No tool calls needed.",
+		},
+		Status: v1alpha1.SessionStatus{Phase: v1alpha1.SessionPhaseRunning},
+	}
+
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(session).
+		WithStatusSubresource(session, &v1alpha1.SessionMessage{}).
+		Build()
+
+	runEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
+	sessionEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
+	sessionMessageEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
+
+	runReconciler := &RunReconciler{
+		SessionEvents: sessionEvents,
+		Now:           func() time.Time { return now },
+	}
+	sessionReconciler := &SessionReconciler{
+		Client: kubeClient, Scheme: scheme,
+		SessionEvents: sessionEvents, SessionMessageEvents: sessionMessageEvents, RunEvents: runEvents,
+		Now: func() time.Time { return now },
+	}
+	messageReconciler := &SessionMessageReconciler{
+		Client: kubeClient, Scheme: scheme,
+		SessionMessageEvents: sessionMessageEvents, SessionEvents: sessionEvents,
+		AgentModel: agent.NewScriptedModel(),
+		Now:        func() time.Time { return now },
+	}
+
+	// First observation after controller restart nudges immediately.
+	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
+	if len(sessionEvents) != 1 {
+		t.Fatalf("expected 1 initial recovery nudge, got %d", len(sessionEvents))
+	}
+	// Repeated observations within the 30s throttle window are suppressed.
+	now = now.Add(defaultSessionRecoveryNudgeInterval - time.Second)
+	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
+	if len(sessionEvents) != 1 {
+		t.Fatalf("expected nudge within throttle window to be suppressed, got %d", len(sessionEvents))
+	}
+
+	// Process the initial nudge: SessionReconciler creates message 0 and enqueues it.
+	sessionEvent := <-sessionEvents
+	sessionKey := types.NamespacedName{Namespace: sessionEvent.Object.GetNamespace(), Name: sessionEvent.Object.GetName()}
+	if _, err := sessionReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: sessionKey}); err != nil {
+		t.Fatalf("initial session reconcile error: %v", err)
+	}
+	select {
+	case <-sessionMessageEvents:
+		// Intentionally drop wake event to simulate a lost in-memory wake.
+	default:
+		t.Fatal("expected SessionMessage event after creating message 0")
+	}
+
+	// Advancing past the throttle interval re-nudges SessionReconciler, which recovers the pending message.
+	now = now.Add(time.Second)
+	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
+	if len(sessionEvents) != 1 {
+		t.Fatalf("expected recovery nudge after throttle interval, got %d", len(sessionEvents))
+	}
+
+	// Drive remaining Session -> SessionMessage -> Session -> Run handoffs strictly from channel events.
+	wokeRun := false
+	for step := 0; step < 15 && !wokeRun; step++ {
+		select {
+		case nextSessionEvent := <-sessionEvents:
+			key := types.NamespacedName{Namespace: nextSessionEvent.Object.GetNamespace(), Name: nextSessionEvent.Object.GetName()}
+			if _, err := sessionReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("session reconcile step %d error: %v", step, err)
+			}
+		case messageEvent := <-sessionMessageEvents:
+			key := types.NamespacedName{Namespace: messageEvent.Object.GetNamespace(), Name: messageEvent.Object.GetName()}
+			if _, err := messageReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+				t.Fatalf("message reconcile step %d error: %v", step, err)
+			}
+		case runEvent := <-runEvents:
+			if runEvent.Object.GetName() != "run-recovery" {
+				t.Fatalf("expected Run wake for run-recovery, got %q", runEvent.Object.GetName())
+			}
+			wokeRun = true
+		default:
+			t.Fatalf("stalled at step %d with no pending channel events", step)
+		}
+	}
+	if !wokeRun {
+		t.Fatal("did not receive Run completion wake event")
+	}
+
+	// Forgetting a finished Session clears its throttle entry.
+	runReconciler.forgetSessionNudge(sessionKey)
+	if len(runReconciler.sessionNudges) != 0 {
+		t.Errorf("expected sessionNudges map empty after forget, got %d entries", len(runReconciler.sessionNudges))
+	}
 }

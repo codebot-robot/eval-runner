@@ -34,8 +34,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -90,6 +93,11 @@ type SessionMessageReconciler struct {
 	client.Client
 	APIReader client.Reader
 	Scheme    *runtime.Scheme
+
+	// SessionMessageEvents wakes SessionMessageReconciler for active messages without caching historical messages.
+	SessionMessageEvents <-chan event.GenericEvent
+	// SessionEvents wakes SessionReconciler when a SessionMessage transitions to a terminal phase.
+	SessionEvents chan<- event.GenericEvent
 
 	ClientFactory sandboxclient.Factory
 	// SandboxClient allows injecting a fake sandbox client directly in unit tests.
@@ -331,10 +339,15 @@ func (r *SessionMessageReconciler) rpcContext(ctx context.Context, session *v1al
 }
 
 // SetupWithManager registers the SessionMessage controller with the controller-runtime manager.
+// It is driven solely by SessionMessageEvents so no informer cache is created for SessionMessage.
 func (r *SessionMessageReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	if r.SessionMessageEvents == nil {
+		return errors.New("SessionMessageReconciler.SessionMessageEvents channel is required")
+	}
 	return ctrl.NewControllerManagedBy(mgr).
+		Named("sessionmessage").
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: sessionMessageControllerMaxConcurrentReconciles}).
-		For(&v1alpha1.SessionMessage{}).
+		WatchesRawSource(source.Channel(r.SessionMessageEvents, &handler.EnqueueRequestForObject{})).
 		Complete(r)
 }
 
@@ -769,6 +782,14 @@ func (r *SessionMessageReconciler) updateMessageStatusWithConflictRetry(
 			return err
 		}
 		*current = *target
+		if target.Status.Phase.IsTerminal() && target.Spec.SessionName != "" {
+			enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: target.Namespace,
+					Name:      target.Spec.SessionName,
+				},
+			})
+		}
 		return nil
 	})
 }
