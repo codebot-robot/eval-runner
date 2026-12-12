@@ -92,7 +92,10 @@ func isPermanentSessionError(err error) bool {
 type SessionMessageReconciler struct {
 	client.Client
 	APIReader client.Reader
-	Scheme    *runtime.Scheme
+	// SessionClient optionally directs Session and SessionMessage operations to a dedicated sessionserver.
+	// When nil, Session and SessionMessage operations fall back to Client / APIReader (kube-apiserver).
+	SessionClient client.Client
+	Scheme        *runtime.Scheme
 
 	// SessionMessageEvents wakes SessionMessageReconciler for active messages without caching historical messages.
 	SessionMessageEvents <-chan event.GenericEvent
@@ -229,6 +232,20 @@ func (r *SessionMessageReconciler) uncachedReader() client.Reader {
 	return r.Client
 }
 
+func (r *SessionMessageReconciler) sessionClient() client.Client {
+	if r.SessionClient != nil {
+		return r.SessionClient
+	}
+	return r.Client
+}
+
+func (r *SessionMessageReconciler) sessionReader() client.Reader {
+	if r.SessionClient != nil {
+		return r.SessionClient
+	}
+	return r.uncachedReader()
+}
+
 func (r *SessionMessageReconciler) pki() *pki.Manager {
 	r.pkiMutex.Lock()
 	defer r.pkiMutex.Unlock()
@@ -354,7 +371,7 @@ func (r *SessionMessageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // Reconcile advances a single non-terminal SessionMessage through its role-specific lifecycle.
 func (r *SessionMessageReconciler) Reconcile(ctx context.Context, request reconcile.Request) (ctrl.Result, error) {
 	var message v1alpha1.SessionMessage
-	if err := r.uncachedReader().Get(ctx, request.NamespacedName, &message); err != nil {
+	if err := r.sessionReader().Get(ctx, request.NamespacedName, &message); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
@@ -371,7 +388,7 @@ func (r *SessionMessageReconciler) Reconcile(ctx context.Context, request reconc
 
 	var session v1alpha1.Session
 	sessionKey := types.NamespacedName{Namespace: message.Namespace, Name: message.Spec.SessionName}
-	if err := r.uncachedReader().Get(ctx, sessionKey, &session); err != nil {
+	if err := r.sessionReader().Get(ctx, sessionKey, &session); err != nil {
 		if apierrors.IsNotFound(err) {
 			return ctrl.Result{}, nil
 		}
@@ -423,7 +440,7 @@ func (r *SessionMessageReconciler) reconcileAssistantMessage(
 		return ctrl.Result{}, r.failMessage(ctx, message, truncateMessage(err.Error(), r.maxMessageBytes()), r.now())
 	}
 
-	messages, err := listSessionMessages(ctx, r.uncachedReader(), session.Namespace, session.Name)
+	messages, err := listSessionMessages(ctx, r.sessionReader(), session.Namespace, session.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -508,7 +525,7 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 ) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("session", session.Name, "sessionMessage", toolMessage.Name)
 
-	messages, err := listSessionMessages(ctx, r.uncachedReader(), session.Namespace, session.Name)
+	messages, err := listSessionMessages(ctx, r.sessionReader(), session.Namespace, session.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -765,7 +782,7 @@ func (r *SessionMessageReconciler) updateMessageStatusWithConflictRetry(
 			target = current.DeepCopy()
 		} else {
 			var latest v1alpha1.SessionMessage
-			if err := r.uncachedReader().Get(ctx, key, &latest); err != nil {
+			if err := r.sessionReader().Get(ctx, key, &latest); err != nil {
 				if apierrors.IsNotFound(err) {
 					return nil
 				}
@@ -778,7 +795,7 @@ func (r *SessionMessageReconciler) updateMessageStatusWithConflictRetry(
 			target = &latest
 		}
 		mutate(target)
-		if err := r.Status().Update(ctx, target); err != nil {
+		if err := r.sessionClient().Status().Update(ctx, target); err != nil {
 			return err
 		}
 		*current = *target

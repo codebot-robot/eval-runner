@@ -34,8 +34,13 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/controller"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -234,7 +239,10 @@ stringData:
 	if !strings.Contains(controllerLogs, "Service Portal enabled") {
 		h.t.Fatalf("expected controller logs to contain %q, got:\n%s", "Service Portal enabled", controllerLogs)
 	}
-	h.t.Log("Verified eval-runner-controller connected to service portal")
+	if !strings.Contains(controllerLogs, "using dedicated sessionserver for Session and SessionMessage storage") {
+		h.t.Fatalf("expected controller logs to contain dedicated sessionserver message, got:\n%s", controllerLogs)
+	}
+	h.t.Log("Verified eval-runner-controller connected to service portal and sessionserver")
 
 	// Verify controller-owned sandbox egress NetworkPolicy reconciliation
 	out := h.runCmd("kubectl", "get", "networkpolicy", "eval-runner-sandbox-egress", "-n", "eval-runner-sandbox", "-o", "json")
@@ -535,22 +543,22 @@ func (h *Harness) GetGCSObject(namespace, bucket, objectPath string) []byte {
 	return []byte(out)
 }
 
-func (h *Harness) PortForwardUI(port int) (baseURL string, cleanup func()) {
+func (h *Harness) portForwardService(serviceName, readyPath string, port int) (baseURL string, cleanup func()) {
 	if port <= 0 {
 		port = h.pickFreePort()
 	}
-	cmd := exec.Command("kubectl", "port-forward", "-n", "eval-runner", "svc/eval-runner-ui", fmt.Sprintf("%d:80", port))
+	cmd := exec.Command("kubectl", "port-forward", "-n", "eval-runner", "svc/"+serviceName, fmt.Sprintf("%d:80", port))
 	if err := cmd.Start(); err != nil {
-		h.t.Fatalf("failed to start eval-runner-ui port-forward: %v", err)
+		h.t.Fatalf("failed to start %s port-forward: %v", serviceName, err)
 	}
 	cleanup = func() {
 		if cmd.Process != nil {
 			if err := cmd.Process.Kill(); err != nil {
-				h.t.Logf("warning: failed to kill port-forward process: %v", err)
+				h.t.Logf("warning: failed to kill %s port-forward process: %v", serviceName, err)
 			}
 			if err := cmd.Wait(); err != nil {
 				// The process was killed, so an exit error is expected.
-				h.t.Logf("port-forward process terminated: %v", err)
+				h.t.Logf("%s port-forward process terminated: %v", serviceName, err)
 			}
 		}
 	}
@@ -558,7 +566,7 @@ func (h *Harness) PortForwardUI(port int) (baseURL string, cleanup func()) {
 	baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
 	ready := false
 	for i := 0; i < 30; i++ {
-		resp, err := http.Get(baseURL + "/healthz")
+		resp, err := http.Get(baseURL + readyPath)
 		if err == nil && resp.StatusCode == http.StatusOK {
 			ready = true
 			if err := resp.Body.Close(); err != nil {
@@ -575,53 +583,44 @@ func (h *Harness) PortForwardUI(port int) (baseURL string, cleanup func()) {
 	}
 	if !ready {
 		cleanup()
-		h.t.Fatalf("eval-runner-ui port-forward failed to become ready on port %d", port)
+		h.t.Fatalf("%s port-forward failed to become ready on port %d", serviceName, port)
 	}
 	return baseURL, cleanup
 }
 
-func (h *Harness) PortForwardWebhook(port int) (baseURL string, cleanup func()) {
-	if port <= 0 {
-		port = h.pickFreePort()
-	}
-	cmd := exec.Command("kubectl", "port-forward", "-n", "eval-runner", "svc/eval-runner-webhook", fmt.Sprintf("%d:80", port))
-	if err := cmd.Start(); err != nil {
-		h.t.Fatalf("failed to start eval-runner-webhook port-forward: %v", err)
-	}
-	cleanup = func() {
-		if cmd.Process != nil {
-			if err := cmd.Process.Kill(); err != nil {
-				h.t.Logf("warning: failed to kill port-forward process: %v", err)
-			}
-			if err := cmd.Wait(); err != nil {
-				h.t.Logf("port-forward process terminated: %v", err)
-			}
-		}
-	}
+func (h *Harness) PortForwardUI(port int) (baseURL string, cleanup func()) {
+	return h.portForwardService("eval-runner-ui", "/healthz", port)
+}
 
-	baseURL = fmt.Sprintf("http://127.0.0.1:%d", port)
-	ready := false
-	for i := 0; i < 30; i++ {
-		resp, err := http.Get(baseURL + "/healthz")
-		if err == nil && resp.StatusCode == http.StatusOK {
-			ready = true
-			if err := resp.Body.Close(); err != nil {
-				h.t.Logf("warning: failed to close response body: %v", err)
-			}
-			break
-		}
-		if resp != nil {
-			if err := resp.Body.Close(); err != nil {
-				h.t.Logf("warning: failed to close response body: %v", err)
-			}
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if !ready {
+// PortForwardSessionServer forwards the in-cluster eval-runner-sessionserver Service to a local port
+// and waits until /readyz returns 200 OK.
+func (h *Harness) PortForwardSessionServer(port int) (baseURL string, cleanup func()) {
+	return h.portForwardService("eval-runner-sessionserver", "/readyz", port)
+}
+
+// SessionServerClient opens a port-forward to eval-runner-sessionserver and returns a controller-runtime
+// client.Client pointed at it along with its cleanup function.
+func (h *Harness) SessionServerClient() (client.Client, func()) {
+	ctrllog.SetLogger(logr.Discard())
+	baseURL, cleanup := h.PortForwardSessionServer(0)
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		cleanup()
-		h.t.Fatalf("eval-runner-webhook port-forward failed to become ready on port %d", port)
+		h.t.Fatalf("failed to register v1alpha1 scheme: %v", err)
 	}
-	return baseURL, cleanup
+	sessionClient, err := client.New(&rest.Config{
+		Host: baseURL,
+		QPS:  -1,
+	}, client.Options{Scheme: scheme})
+	if err != nil {
+		cleanup()
+		h.t.Fatalf("failed to create sessionserver client: %v", err)
+	}
+	return sessionClient, cleanup
+}
+
+func (h *Harness) PortForwardWebhook(port int) (baseURL string, cleanup func()) {
+	return h.portForwardService("eval-runner-webhook", "/healthz", port)
 }
 
 func (h *Harness) WaitForSandboxExists(namespace, sandboxName string, timeout time.Duration) {

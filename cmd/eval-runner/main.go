@@ -56,6 +56,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -383,6 +384,12 @@ func main() {
 		}
 	}()
 
+	dedicatedSessionClient, err := newSessionClient(clusterConfig.SessionServerURL, mgr.GetScheme(), setupLog)
+	if err != nil {
+		setupLog.Error(err, "unable to create sessionserver client", "url", clusterConfig.SessionServerURL)
+		os.Exit(1)
+	}
+
 	runEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
 	sessionEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
 	sessionMessageEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
@@ -390,6 +397,7 @@ func main() {
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
+		SessionClient:        dedicatedSessionClient,
 		Scheme:               mgr.GetScheme(),
 		RunEvents:            runEvents,
 		SessionEvents:        sessionEvents,
@@ -413,9 +421,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	sessionReconcilerClient := mgr.GetClient()
+	sessionReconcilerAPIReader := mgr.GetAPIReader()
+	if dedicatedSessionClient != nil {
+		sessionReconcilerClient = dedicatedSessionClient
+		sessionReconcilerAPIReader = dedicatedSessionClient
+	}
 	sessionReconciler := &controller.SessionReconciler{
-		Client:               mgr.GetClient(),
-		APIReader:            mgr.GetAPIReader(),
+		Client:               sessionReconcilerClient,
+		APIReader:            sessionReconcilerAPIReader,
 		Scheme:               mgr.GetScheme(),
 		SessionEvents:        sessionEvents,
 		SessionMessageEvents: sessionMessageEvents,
@@ -431,6 +445,7 @@ func main() {
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
+		SessionClient:        dedicatedSessionClient,
 		Scheme:               mgr.GetScheme(),
 		SessionMessageEvents: sessionMessageEvents,
 		SessionEvents:        sessionEvents,
@@ -791,6 +806,24 @@ func newCacheOptions(evalRunnerNamespace, sandboxNamespace string) cache.Options
 			},
 		},
 	}
+}
+
+func newSessionClient(sessionServerURL string, scheme *runtime.Scheme, logger logr.Logger) (client.Client, error) {
+	if sessionServerURL == "" {
+		logger.Info("using kube-apiserver for Session and SessionMessage storage")
+		return nil, nil
+	}
+	sessionConfig := &rest.Config{
+		Host:    sessionServerURL,
+		QPS:     -1,
+		Timeout: 30 * time.Second,
+	}
+	sessionClient, err := client.New(sessionConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, fmt.Errorf("create sessionserver client for %q: %w", sessionServerURL, err)
+	}
+	logger.Info("using dedicated sessionserver for Session and SessionMessage storage", "url", sessionServerURL)
+	return sessionClient, nil
 }
 
 func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leaderElect bool, evalRunnerNamespace string, probeAddr string) ctrl.Options {
