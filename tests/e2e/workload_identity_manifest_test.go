@@ -121,6 +121,12 @@ func TestDeploymentManifests_GCPWorkloadIdentity(t *testing.T) {
 			targetContainer:    "webhook",
 			expectWorkloadAuth: false,
 		},
+		{
+			manifestPath:       filepath.Join(root, "k8s", "sessionserver-deployment.yaml"),
+			deploymentName:     "eval-runner-sessionserver",
+			targetContainer:    "sessionserver",
+			expectWorkloadAuth: false,
+		},
 	}
 
 	for _, tc := range tests {
