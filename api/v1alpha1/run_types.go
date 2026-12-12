@@ -437,6 +437,10 @@ type EvalStatus struct {
 	// +optional
 	ExecutionID string `json:"executionID,omitempty"`
 
+	// StepStartedAt is the timestamp when the current in-flight asynchronous command (ExecutionID) began.
+	// +optional
+	StepStartedAt *metav1.Time `json:"stepStartedAt,omitempty"`
+
 	// SessionName is the name of the Session resource running the controller-hosted agent loop for this eval.
 	// +optional
 	SessionName string `json:"sessionName,omitempty"`
