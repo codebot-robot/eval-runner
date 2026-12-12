@@ -111,12 +111,18 @@ func TestSandboxNetworkPolicies(t *testing.T) {
 	if from.PodSelector == nil || from.PodSelector.MatchLabels["app"] != "eval-runner-controller" {
 		t.Errorf("expected ingress from pod app=eval-runner-controller, got %v", from.PodSelector)
 	}
-	expectedPorts := map[int32]bool{8080: false, 9090: false}
+	expectedPorts := map[int32]bool{SandboxdRESTPort: false, SandboxdGRPCPort: false}
+	if len(rule.Ports) != len(expectedPorts) {
+		t.Errorf("expected %d ingress ports, got %d (%v)", len(expectedPorts), len(rule.Ports), rule.Ports)
+	}
 	for _, port := range rule.Ports {
 		if port.Protocol == nil || *port.Protocol != corev1.ProtocolTCP {
 			t.Errorf("expected TCP protocol, got %v", port.Protocol)
 		}
 		if port.Port != nil {
+			if _, ok := expectedPorts[port.Port.IntVal]; !ok {
+				t.Errorf("unexpected ingress port %d", port.Port.IntVal)
+			}
 			expectedPorts[port.Port.IntVal] = true
 		}
 	}

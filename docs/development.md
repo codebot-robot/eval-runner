@@ -542,11 +542,11 @@ To manually verify ingress and egress policy enforcement on an enforcing cluster
 1. **Verify Ingress Enforcement**:
    - Run a labelled listener in `eval-runner-sandbox` (use images like `busybox:1.36` or `alpine` with `nc` pre-installed, since egress package managers are blocked):
      ```bash
-     kubectl run -n eval-runner-sandbox listener --image=busybox:1.36 --labels="evalrunner.gke-labs.dev/sandbox=true" -- nc -l -p 8080
+     kubectl run -n eval-runner-sandbox listener --image=busybox:1.36 --labels="evalrunner.gke-labs.dev/sandbox=true" -- nc -l -p 28080
      ```
    - From another namespace (e.g. `default`), attempt to connect:
      ```bash
-     kubectl run -n default probe --rm -i --tty --image=busybox:1.36 -- nc -zvw3 listener.eval-runner-sandbox.svc 8080
+     kubectl run -n default probe --rm -i --tty --image=busybox:1.36 -- nc -zvw3 listener.eval-runner-sandbox.svc 28080
      ```
    - **Expected**: Connection fails / times out (blocked by ingress policy; only controller pods in `eval-runner` can connect).
 

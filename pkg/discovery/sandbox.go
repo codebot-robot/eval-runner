@@ -44,6 +44,18 @@ const (
 	// SandboxdImage is the pinned image containing the sandboxd binary.
 	SandboxdImage = "gcr.io/justinsb-knotai-dev/sandboxd:0d9e0d2@sha256:01efbe0c568ec76e73e0c1c9337a77f61f8b45e2b06efb39ec256c568d782609"
 
+	// SandboxdRESTPort is the port on which sandboxd serves its REST FilesystemService API.
+	// It avoids common application ports like 8080 so eval workloads (such as web servers
+	// under test) can bind them freely, while staying below the Linux ephemeral port range
+	// (32768-60999).
+	SandboxdRESTPort = 28080
+
+	// SandboxdGRPCPort is the port on which sandboxd serves its gRPC ProcessService API.
+	SandboxdGRPCPort = 9090
+
+	// SandboxdHealthPort is the plaintext port on which sandboxd serves GET /v1/health.
+	SandboxdHealthPort = 8081
+
 	// GitCheckoutImage is the pinned image used to checkout repositories in sandbox evals.
 	GitCheckoutImage = "alpine/git:v2.47.2"
 
@@ -573,9 +585,9 @@ func buildWorkloadSandbox(
 	cmd := []string{
 		"/sandboxd-bin/sandboxd",
 		"--root-dir=/workspace",
-		"--rest-port=8080",
-		"--grpc-port=9090",
-		"--health-port=8081",
+		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
+		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
+		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
 		"--auth-token-sha256=" + cfg.AuthTokenDigest,
 		"--tls-cert-file=/sandbox-tls/tls.crt",
 		"--tls-key-file=/sandbox-tls/tls.key",
@@ -878,17 +890,17 @@ fi
 								Ports: []corev1.ContainerPort{
 									{
 										Name:          "rest",
-										ContainerPort: 8080,
+										ContainerPort: SandboxdRESTPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 									{
 										Name:          "grpc",
-										ContainerPort: 9090,
+										ContainerPort: SandboxdGRPCPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 									{
 										Name:          "health",
-										ContainerPort: 8081,
+										ContainerPort: SandboxdHealthPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 								},
@@ -896,7 +908,7 @@ fi
 									ProbeHandler: corev1.ProbeHandler{
 										HTTPGet: &corev1.HTTPGetAction{
 											Path: "/v1/health",
-											Port: intstr.FromInt(8081),
+											Port: intstr.FromInt(SandboxdHealthPort),
 										},
 									},
 									InitialDelaySeconds: 1,
@@ -1188,7 +1200,7 @@ type SandboxOptions struct {
 // - RuntimeDefault seccomp profile
 // - pinned images
 // - resource requests and limits
-// - sandboxd gRPC (9090) and REST (8080) ports exposed
+// - sandboxd gRPC (9090) and REST (28080) ports exposed
 // - readiness probe targeting sandboxd /v1/health on plaintext port 8081
 // - mutual TLS (mTLS) with controller CA and per-sandbox server cert Secret
 func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest string, opts ...SandboxOptions) *sandboxv1beta1.Sandbox {
@@ -1239,9 +1251,9 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 	cmd := []string{
 		"/sandboxd-bin/sandboxd",
 		"--root-dir=/workspace",
-		"--rest-port=8080",
-		"--grpc-port=9090",
-		"--health-port=8081",
+		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
+		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
+		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
 		"--auth-token-sha256=" + authTokenDigest,
 		"--tls-cert-file=/sandbox-tls/tls.crt",
 		"--tls-key-file=/sandbox-tls/tls.key",
@@ -1320,17 +1332,17 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 								Ports: []corev1.ContainerPort{
 									{
 										Name:          "rest",
-										ContainerPort: 8080,
+										ContainerPort: SandboxdRESTPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 									{
 										Name:          "grpc",
-										ContainerPort: 9090,
+										ContainerPort: SandboxdGRPCPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 									{
 										Name:          "health",
-										ContainerPort: 8081,
+										ContainerPort: SandboxdHealthPort,
 										Protocol:      corev1.ProtocolTCP,
 									},
 								},
@@ -1338,7 +1350,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 									ProbeHandler: corev1.ProbeHandler{
 										HTTPGet: &corev1.HTTPGetAction{
 											Path: "/v1/health",
-											Port: intstr.FromInt(8081),
+											Port: intstr.FromInt(SandboxdHealthPort),
 										},
 									},
 									InitialDelaySeconds: 1,
@@ -1429,4 +1441,19 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 			},
 		},
 	}
+}
+
+// SandboxRESTPort returns the TCP port on which sandboxd serves its REST API in pod,
+// reading the "rest" container port and falling back to SandboxdRESTPort if absent.
+func SandboxRESTPort(pod *corev1.Pod) int {
+	if pod != nil {
+		for _, container := range pod.Spec.Containers {
+			for _, port := range container.Ports {
+				if port.Name == "rest" && port.ContainerPort > 0 {
+					return int(port.ContainerPort)
+				}
+			}
+		}
+	}
+	return SandboxdRESTPort
 }

@@ -40,34 +40,34 @@ Future target functionality not yet started includes trajectory mining (§7), li
 The system consists of the following components running inside a Kubernetes cluster:
 
 ```
-+-----------------------------------------------------------------------------------------+
-| Kubernetes Cluster                                                                      |
-|                                                                                         |
-|  +-------------------------------------------+    +----------------------------------+  |
-|  | Namespace: eval-runner                    |    | Namespace: eval-runner-sandbox   |  |
-|  |                                           |    |                                  |  |
-|  |  +-------------------------------------+  |    |  +----------------------------+  |  |
-|  |  | Run & Comparison CRs                |  |    |  | Sandbox CRs                |  |  |
-|  |  | (evalrunner.gke-labs.dev/v1alpha1)  |  |    |  | (agents.x-k8s.io/v1beta1)  |  |  |
-|  |  +------------------+------------------+  |    |  +-------------+--------------+  |  |
-|  |                     | watches/updates     |    |                | creates/deletes |  |
-|  |  +------------------v------------------+  |    |  +-------------v--------------+  |  |
-|  |  | eval-runner Controller              +--+--->+--+ Sandbox Pods (mTLS)        |  |  |
-|  |  | (cmd/eval-runner)                   |  |gRPC|  | - Discovery (.evals/list)  |  |  |
-|  |  +--------+------------------+---------+  |9090|  | - Eval (inspect eval)      |  |  |
-|  |           |                  |            |REST|  | - sandboxd runtime daemon  |  |  |
-|  |  +--------v-------+  +-------v---------+  |8080|  | - automountToken: false    |  |  |
-|  |  | Webhook Service|  | Web UI          |  |    |  | - runAsUser: 1000          |  |  |
-|  |  | (cmd/webhook)  |  | (cmd/ui)        |  |    |  | - drop: [ALL]              |  |  |
-|  |  +----------------+  +-----------------+  |    |  | - seccomp: RuntimeDefault  |  |  |
-|  |                                           |    |  +----------------------------+  |  |
-|  +--------------------+----------------------+    +----------------------------------+  |
-|                       | writes artifacts                                                |
-|                       v                                                                 |
-|             +-------------------+                                                       |
-|             | ArtifactSink      | (GCS / LocalDir / InMemory)                           |
-|             +-------------------+                                                       |
-+-----------------------------------------------------------------------------------------+
++------------------------------------------------------------------------------------------+
+| Kubernetes Cluster                                                                       |
+|                                                                                          |
+|  +-------------------------------------------+     +----------------------------------+  |
+|  | Namespace: eval-runner                    |     | Namespace: eval-runner-sandbox   |  |
+|  |                                           |     |                                  |  |
+|  |  +-------------------------------------+  |     |  +----------------------------+  |  |
+|  |  | Run & Comparison CRs                |  |     |  | Sandbox CRs                |  |  |
+|  |  | (evalrunner.gke-labs.dev/v1alpha1)  |  |     |  | (agents.x-k8s.io/v1beta1)  |  |  |
+|  |  +------------------+------------------+  |     |  +-------------+--------------+  |  |
+|  |                     | watches/updates     |     |                | creates/deletes |  |
+|  |  +------------------v------------------+  |     |  +-------------v--------------+  |  |
+|  |  | eval-runner Controller              +--+---->+--+ Sandbox Pods (mTLS)        |  |  |
+|  |  | (cmd/eval-runner)                   |  |gRPC |  | - Discovery (.evals/list)  |  |  |
+|  |  +--------+------------------+---------+  |9090 |  | - Eval (inspect eval)      |  |  |
+|  |           |                  |            |REST |  | - sandboxd runtime daemon  |  |  |
+|  |  +--------v-------+  +-------v---------+  |28080|  | - automountToken: false    |  |  |
+|  |  | Webhook Service|  | Web UI          |  |     |  | - runAsUser: 1000          |  |  |
+|  |  | (cmd/webhook)  |  | (cmd/ui)        |  |     |  | - drop: [ALL]              |  |  |
+|  |  +----------------+  +-----------------+  |     |  | - seccomp: RuntimeDefault  |  |  |
+|  |                                           |     |  +----------------------------+  |  |
+|  +--------------------+----------------------+     +----------------------------------+  |
+|                       | writes artifacts                                                 |
+|                       v                                                                  |
+|             +-------------------+                                                        |
+|             | ArtifactSink      | (GCS / LocalDir / InMemory)                            |
+|             +-------------------+                                                        |
++------------------------------------------------------------------------------------------+
 ```
 
 ### The Controller (`cmd/eval-runner`)
@@ -81,7 +81,7 @@ Key implementation details:
   - `v1alpha1.Run` and `v1alpha1.Comparison` objects are cached solely in the controller namespace (`eval-runner`).
   - `sandboxv1beta1.Sandbox` and core `v1.Pod` objects are cached solely in the sandbox namespace (`eval-runner-sandbox`).
 - **Health probes**: Exposes HTTP health endpoints on port `:8081` (`/healthz` and `/readyz`).
-- **Pod execution**: Drives discovery and eval execution through a typed client (`pkg/sandboxclient`) connecting directly to the sandbox pod IP over mutual TLS (mTLS): gRPC `ProcessService` on `:9090` and REST `FilesystemService` on `:8080`. Controller RBAC drops `pods/exec`.
+- **Pod execution**: Drives discovery and eval execution through a typed client (`pkg/sandboxclient`) connecting directly to the sandbox pod IP over mutual TLS (mTLS): gRPC `ProcessService` on `:9090` and REST `FilesystemService` on `:28080`. Controller RBAC drops `pods/exec`.
 - **Configurable limits**: Command-line flags `--max-stdout-bytes` (default: 1 MiB) and `--max-stderr-bytes` (default: 64 KiB) configure buffer caps for captured process streams; `--artifact-max-upload-bytes` (default: 10 MiB) configures the maximum upload size for artifacts (oversized files are refused).
 - **Leader election**: Enabled by default via `--leader-elect` using controller-runtime leader election on Lease `eval-runner-leader-election` in the controller namespace (`eval-runner`) with `LeaderElectionReleaseOnCancel: true`. Only one active controller instance reconciles Runs and Comparisons at any time. Lease timings are explicitly loosened (`LeaseDuration: 60s`, `RenewDeadline: 40s`, `RetryPeriod: 8s` vs controller-runtime defaults of 15s / 10s / 2s) because the controller is a single replica: fast failover buys nothing, and looser timings tolerate transient API-server stalls (such as regional control-plane upgrades on GKE Autopilot) without triggering process restarts and cold cache re-syncs. During clean rolling updates, the terminating replica voluntarily steps down and releases the lease on manager shutdown, making handover sub-second; in the event of an unclean termination, the newly scheduled replica acquires leadership after the lease duration expires (60s). Local development runs can disable leader election using `--leader-elect=false`.
 - **Startup API retry**: At startup prior to starting the controller-runtime manager, pre-manager API calls (the self-pod lookup used to derive sibling container images via ADR-015, and the cluster configuration ConfigMap load) retry transient API server errors using exponential backoff capped at about 2 minutes (`defaultStartupBackoff`: 8 steps starting at 1s with factor 2.0 and 10% jitter; `defaultStartupRetryTimeout`: 2m; `defaultStartupAttemptTimeout`: 10s per attempt). Failed attempts log at INFO level with the attempt number, tolerating brief API-server unavailability (such as during control-plane restarts) without crash-looping while preserving fast startup when the first attempt succeeds.
@@ -307,8 +307,8 @@ To prevent orphaned sandboxes:
 
 The discovery sandbox pod implements deployment topology B and concept §3.2 ("empty resources = zero privilege"):
 - **InitContainer injection (Topology B)**: `install-sandboxd` initContainer copies `/usr/local/bin/sandboxd` from the pinned image `us-central1-docker.pkg.dev/k8s-staging-images/agent-sandbox/sandboxd:v20261015-v1.0.7` into a shared `/sandboxd-bin` emptyDir volume.
-- **Agent Container**: Runs `alpine/git:v2.47.2` invoking `/sandboxd-bin/sandboxd --root-dir=/workspace --rest-port=8080 --grpc-port=9090`. All commands execute in the base image's rootfs where `git` is available.
-- **Ports & Readiness**: Exposes port `:8080` (REST FilesystemService and health probe) and `:9090` (gRPC ProcessService). Readiness probe checks HTTP GET `/v1/health` on port `:8080`.
+- **Agent Container**: Runs `alpine/git:v2.47.2` invoking `/sandboxd-bin/sandboxd --root-dir=/workspace --rest-port=28080 --grpc-port=9090 --health-port=8081`. All commands execute in the base image's rootfs where `git` is available.
+- **Ports & Readiness**: Exposes port `:28080` (REST FilesystemService), `:9090` (gRPC ProcessService), and `:8081` (plaintext health probe). Readiness probe checks HTTP GET `/v1/health` on port `:8081`.
 - **No ServiceAccount token**: `automountServiceAccountToken: false`. No token volume is projected.
 - **Non-root**: `runAsNonRoot: true`, `runAsUser: 1000`, `runAsGroup: 1000`, `fsGroup: 1000`.
 - **No privilege escalation**: `allowPrivilegeEscalation: false`.
@@ -490,16 +490,16 @@ sequenceDiagram
 The trust model establishes strict boundaries around untrusted repository code:
 
 ```
-[ Untrusted Sandbox ]                         [ Controller ]
-(eval-runner-sandbox)                         (eval-runner)
-+-------------------+                         +-------------------------+
-| No SA Token       |                         | SA: eval-runner-controller
-| UID 1000          |                         | Read-only rootfs        |
-| Drop ALL caps     |                         | UID 65532 (nonroot)     |
-| PSA restricted    |  gRPC :9090 (in-cluster)| Drops ALL caps          |
-| In/Eg NetPolicies |<------------------------+ sandboxclient           |
-| sandboxd daemon   |  REST :8080 (read files)| LimitWriter (1 MiB max) |
-+-------------------+                         +-------------------------+
+[ Untrusted Sandbox ]                          [ Controller ]
+(eval-runner-sandbox)                          (eval-runner)
++-------------------+                          +-------------------------+
+| No SA Token       |                          | SA: eval-runner-controller
+| UID 1000          |                          | Read-only rootfs        |
+| Drop ALL caps     |                          | UID 65532 (nonroot)     |
+| PSA restricted    |  gRPC :9090 (in-cluster) | Drops ALL caps          |
+| In/Eg NetPolicies |<-------------------------+ sandboxclient           |
+| sandboxd daemon   |  REST :28080 (read files)| LimitWriter (1 MiB max) |
++-------------------+                          +-------------------------+
           |                                                |
           x (cannot access)                                v
     Kubernetes API                                Kubernetes API (namespaced RBAC)
@@ -520,9 +520,9 @@ The trust model establishes strict boundaries around untrusted repository code:
 - **Zero-trust artifact storage**: Eval logs and artifacts are pulled out of the sandbox by the controller via sandboxd REST `ReadFile`, and written to Google Cloud Storage by the controller only. The untrusted sandbox pod never possesses bucket credentials, ServiceAccount tokens, or cloud secrets.
 - **GitHub credentials containment**: GitHub token authentication lives exclusively within Secrets `eval-runner/github-token` and `eval-runner/github-app` (or configured via `githubTokenSecret` / `githubAppSecret`) in the `eval-runner` namespace. Sandboxes never hold, mount, or possess GitHub credentials (zero-trust architecture).
 - **The Sandbox has no credentials for the Kubernetes API**: Because `automountServiceAccountToken: false` is set and no kubeconfig is injected, untrusted code running inside the sandbox has no cluster identity or credentials (no SA token, no kubeconfig).
-- **Mutual TLS (mTLS) with SAN pinning**: The controller communicates with sandbox pods using mutual TLS (mTLS) across both gRPC (`:9090`) and REST (`:8080`) interfaces. The controller owns a CA persisted in `eval-runner/sandbox-ca` and publishes the public CA cert in `eval-runner-sandbox/sandbox-ca`. At sandbox creation, the controller mints a short-lived server keypair bound to that specific sandbox (`<name>.<namespace>.sandbox.evalrunner.local`), delivered via a per-sandbox Secret (`eval-runner-sandbox/sb-tls-<name>`), which is deleted by the controller's finalizer path (ADR-006) when the sandbox is cleaned up. The controller presents a client certificate signed by the CA, and sandboxd enforces `RequireAndVerifyClientCert`. When dialing, the controller pins the expected sandbox SAN, cryptographically preventing sandbox impersonation even if another sandbox is compromised.
+- **Mutual TLS (mTLS) with SAN pinning**: The controller communicates with sandbox pods using mutual TLS (mTLS) across both gRPC (`:9090`) and REST (`:28080`) interfaces. The controller owns a CA persisted in `eval-runner/sandbox-ca` and publishes the public CA cert in `eval-runner-sandbox/sandbox-ca`. At sandbox creation, the controller mints a short-lived server keypair bound to that specific sandbox (`<name>.<namespace>.sandbox.evalrunner.local`), delivered via a per-sandbox Secret (`eval-runner-sandbox/sb-tls-<name>`), which is deleted by the controller's finalizer path (ADR-006) when the sandbox is cleaned up. The controller presents a client certificate signed by the CA, and sandboxd enforces `RequireAndVerifyClientCert`. When dialing, the controller pins the expected sandbox SAN, cryptographically preventing sandbox impersonation even if another sandbox is compromised.
 - **Dedicated plaintext health port**: sandboxd serves unauthenticated HTTP `GET /v1/health` on dedicated plaintext port `:8081` (`--health-port=8081`), ensuring kubelet readiness probes function reliably without requiring the kubelet to participate in controller mTLS.
-- **Defense in depth (Bearer auth and NetworkPolicy)**: Alongside mTLS, sandboxd continues to enforce per-sandbox bearer authentication via `--auth-token-sha256` (where only the digest is in the pod spec, and the token is managed by the controller). In addition, `k8s/sandbox-networkpolicy.yaml` restricts ingress on ports `:9090` and `:8080` to controller pods labeled `app: eval-runner-controller` in namespace `eval-runner`.
+- **Defense in depth (Bearer auth and NetworkPolicy)**: Alongside mTLS, sandboxd continues to enforce per-sandbox bearer authentication via `--auth-token-sha256` (where only the digest is in the pod spec, and the token is managed by the controller). In addition, `k8s/sandbox-networkpolicy.yaml` restricts ingress on ports `:9090` and `:28080` to controller pods labeled `app: eval-runner-controller` in namespace `eval-runner`.
 - **Design note: Pushed server certs vs. CSR exchange**: We chose the pushed server certificate approach (minting the server keypair in the controller and delivering it at creation via a Secret deleted by the finalizer path, ADR-006) over having sandboxd generate its key locally and submitting a Certificate Signing Request (CSR) to the controller. The CSR alternative would require establishing an initial unauthenticated bootstrap channel or sidecar mechanism, coordinating handshake retries before the daemon is operational, and adding complex state handling inside sandboxd. Because the controller is already the privileged owner that constructs the Sandbox CR and specifies its pod template, pushing the keypair via Kubernetes Secrets is atomic, requires zero bootstrap roundtrips, and relies on the controller's finalizer path (ADR-006) for reliable garbage collection without asynchronous ownerReference patching. A future upstream proposal for agent-sandbox could standardize this flag set (`--tls-cert-file`, `--tls-key-file`, `--tls-client-ca-file`, `--require-client-cert`, `--health-port`) while remaining transport-agnostic regarding how the certificates are mounted. Upstream considerations should also explore dynamic CA reloading (so sandboxd watches its mounted CA bundle and hot-reloads without restarts during rotation) and optional pod-IP SANs (minted or updated once the pod IP is assigned by the CNI).
 - **Network reachability and egress**: Network egress from sandboxes is strictly restricted by a default-deny egress `NetworkPolicy` (`eval-runner-sandbox-egress`, ADR-028, ADR-029) that selects all sandboxes labeled `evalrunner.gke-labs.dev/sandbox: "true"`. The egress policy is dynamically owned and reconciled by the controller (reconciled at startup before sandboxes can start, on ConfigMap reload, every 60 seconds, and on namespaced watches).
   - **Allowed Egress**:

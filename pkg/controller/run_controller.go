@@ -1477,8 +1477,13 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	// Obtain sandbox client (via direct instance or factory from pod IP)
 	var sbClient sandboxclient.Client
 	currentEndpoint := pod.Status.PodIP
+	currentPod := &pod
 	if currentEndpoint == "" {
-		currentEndpoint = r.resolveSandboxEndpoint(ctx, &sandbox)
+		var resolvedPod *corev1.Pod
+		currentEndpoint, resolvedPod = r.resolveSandboxEndpoint(ctx, &sandbox)
+		if resolvedPod != nil {
+			currentPod = resolvedPod
+		}
 	}
 	if currentEndpoint == "" && r.SandboxClient == nil {
 		logger.Info("Pod IP not yet assigned", "pod", podKey)
@@ -1486,7 +1491,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	var clientErr error
-	sbClient, clientErr = r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, currentEndpoint)
+	sbClient, clientErr = r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, currentEndpoint, currentPod)
 	if clientErr != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to create sandbox client for %s: %w", currentEndpoint, clientErr)
 	}
@@ -1554,7 +1559,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return false, true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
 		}
 
-		newEndpoint := r.resolveFreshSandboxEndpoint(ctx, foundSB)
+		newEndpoint, newPod := r.resolveFreshSandboxEndpoint(ctx, foundSB)
 		if newEndpoint == "" || newEndpoint == currentEndpoint {
 			tracker := r.getDiscoveryTracker(req.NamespacedName)
 			tracker.uncountedRequeues++
@@ -1592,7 +1597,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		tracker := r.getDiscoveryTracker(req.NamespacedName)
 		tracker.uncountedRequeues = 0
 
-		newClient, clientErr := r.createSandboxClient(ctx, &run, foundSB.Name, foundSB.Namespace, newEndpoint)
+		newClient, clientErr := r.createSandboxClient(ctx, &run, foundSB.Name, foundSB.Namespace, newEndpoint, newPod)
 		if clientErr != nil {
 			return false, true, ctrl.Result{}, fmt.Errorf("failed to create sandbox client for recovered endpoint %s: %w", newEndpoint, clientErr)
 		}
@@ -1623,9 +1628,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 
 		// Re-resolve the sandbox pod IP (informer Get, falling back to Sandbox.status) before every attempt
-		latestEndpoint := r.resolveSandboxEndpoint(ctx, &sandbox)
+		latestEndpoint, latestPod := r.resolveSandboxEndpoint(ctx, &sandbox)
 		if latestEndpoint != "" && latestEndpoint != currentEndpoint {
-			newClient, clientErr := r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, latestEndpoint)
+			newClient, clientErr := r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, latestEndpoint, latestPod)
 			if clientErr != nil {
 				logger.Error(clientErr, "failed to recreate sandbox client on endpoint change", "endpoint", latestEndpoint)
 			} else {
@@ -2123,11 +2128,11 @@ func (r *RunReconciler) findDiscoverySandbox(ctx context.Context, run *v1alpha1.
 	return nil, nil
 }
 
-func (r *RunReconciler) resolveSandboxEndpoint(ctx context.Context, sb *sandboxv1beta1.Sandbox) string {
+func (r *RunReconciler) resolveSandboxEndpoint(ctx context.Context, sb *sandboxv1beta1.Sandbox) (string, *corev1.Pod) {
 	return r.resolveEndpointWithReader(ctx, r.Client, sb)
 }
 
-func (r *RunReconciler) resolveFreshSandboxEndpoint(ctx context.Context, sb *sandboxv1beta1.Sandbox) string {
+func (r *RunReconciler) resolveFreshSandboxEndpoint(ctx context.Context, sb *sandboxv1beta1.Sandbox) (string, *corev1.Pod) {
 	reader := client.Reader(r.Client)
 	if r.APIReader != nil {
 		reader = r.APIReader
@@ -2135,7 +2140,7 @@ func (r *RunReconciler) resolveFreshSandboxEndpoint(ctx context.Context, sb *san
 	return r.resolveEndpointWithReader(ctx, reader, sb)
 }
 
-func (r *RunReconciler) resolveEndpointWithReader(ctx context.Context, reader client.Reader, sb *sandboxv1beta1.Sandbox) string {
+func (r *RunReconciler) resolveEndpointWithReader(ctx context.Context, reader client.Reader, sb *sandboxv1beta1.Sandbox) (string, *corev1.Pod) {
 	podName := sb.Name
 	if name, ok := sb.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; ok && name != "" {
 		podName = name
@@ -2145,20 +2150,20 @@ func (r *RunReconciler) resolveEndpointWithReader(ctx context.Context, reader cl
 	err := reader.Get(ctx, podKey, &pod)
 	if err == nil {
 		if isUsableSandboxPod(&pod, sb.UID) {
-			return pod.Status.PodIP
+			return pod.Status.PodIP, &pod
 		}
-		return ""
+		return "", nil
 	}
 	if !apierrors.IsNotFound(err) {
 		log.FromContext(ctx).V(1).Info("failed to get pod for endpoint resolution", "pod", podKey, "error", err)
 	}
 	if len(sb.Status.PodIPs) > 0 {
-		return sb.Status.PodIPs[0]
+		return sb.Status.PodIPs[0], nil
 	}
-	return ""
+	return "", nil
 }
 
-func (r *RunReconciler) createSandboxClient(ctx context.Context, run *v1alpha1.Run, sbName, sbNamespace, endpoint string) (sandboxclient.Client, error) {
+func (r *RunReconciler) createSandboxClient(ctx context.Context, run *v1alpha1.Run, sbName, sbNamespace, endpoint string, pod *corev1.Pod) (sandboxclient.Client, error) {
 	if r.SandboxClient != nil {
 		return r.SandboxClient, nil
 	}
@@ -2178,6 +2183,7 @@ func (r *RunReconciler) createSandboxClient(ctx context.Context, run *v1alpha1.R
 	if tlsConfig := r.pki().ClientTLSConfig(sbName, sbNamespace); tlsConfig != nil {
 		opts = append(opts, sandboxclient.WithTLSConfig(tlsConfig))
 	}
+	opts = append(opts, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
 	return factory.NewClient(endpoint, opts...)
 }
 
@@ -6385,6 +6391,7 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
+	options = append(options, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()

@@ -33,6 +33,6 @@ spec:
           app: eval-runner-controller
     ports:
     - protocol: TCP
-      port: 8080
+      port: 28080
     - protocol: TCP
       port: 9090
