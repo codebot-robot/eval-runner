@@ -113,6 +113,7 @@ fetch_task() {
   fi
 
   if [ -z "${task_source_directory}" ]; then
+    mkdir -p "${OUT_DIRECTORY}/logs"
     fetch_log="${OUT_DIRECTORY}/logs/fetch.log"
     fetch_checkout_directory="${FETCH_CHECKOUT_DIRECTORY}"
     rm -rf "${fetch_checkout_directory}"
