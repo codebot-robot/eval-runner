@@ -268,6 +268,38 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	if decodedB["support-agent-env:v12"] != wantResolvedImage {
 		t.Errorf("eval-b EVAL_IMAGES = %+v, want %q", decodedB, wantResolvedImage)
 	}
+
+	// Custom prebuild and warm evalSet container images also rewrite to the 127.0.0.1 pull proxy,
+	// while EVAL_IMAGES inside the sandbox stays on the in-cluster Service Portal host.
+	manifestWithPrebuildAndSet := manifest.DeepCopy()
+	manifestWithPrebuildAndSet.Prebuilds = map[string]v1alpha1.ManifestPrebuild{
+		"custom-step": {
+			Image:     "support-agent-env:v12",
+			Command:   []string{"echo", "custom"},
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		},
+	}
+	manifestWithPrebuildAndSet.EvalSets = []v1alpha1.ManifestEvalSet{
+		{
+			Name:      "pooled-suite",
+			Image:     "support-agent-env:v12",
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			Evals:     []v1alpha1.ManifestEval{{ID: "suite/one", Command: []string{"echo"}}},
+		},
+	}
+	customPrebuildSpec, isSynthetic, err := reconciler.resolvePrebuildSpec(run, manifestWithPrebuildAndSet, "custom-step")
+	if err != nil || isSynthetic || customPrebuildSpec.Image != wantPullImage {
+		t.Errorf("custom prebuild resolve = (%q, synthetic=%v, err=%v), want pull-proxy %q", customPrebuildSpec.Image, isSynthetic, err, wantPullImage)
+	}
+	evalSetImage, evalSetNamed := reconciler.resolveEvalSetSandboxImages(
+		run,
+		[]v1alpha1.EvalStatus{{ID: "suite/one", Phase: v1alpha1.EvalPhasePending}},
+		buildEvalSetPlan(manifestWithPrebuildAndSet),
+		manifestWithPrebuildAndSet.EvalSets[0],
+	)
+	if evalSetImage != wantPullImage || evalSetNamed["support-agent-env:v12"] != wantResolvedImage {
+		t.Errorf("evalSet images = (%q, %+v), want (%q, %q)", evalSetImage, evalSetNamed, wantPullImage, wantResolvedImage)
+	}
 }
 
 func TestManifestImages_ExternalRegistrySkipsInClusterRegistryAndReusesCommitMarker(t *testing.T) {
@@ -1147,96 +1179,5 @@ func TestManifestImages_EvalShadowingEvalSetImageBuildsAndOverridingNamedEvalSet
 	wantCustomDBRef := resolvedScopedImageReference(registry, run, customDBBuild)
 	if len(resolvedNamed) != 1 || resolvedNamed["db-mock"] != wantCustomDBRef {
 		t.Errorf("app/override EVAL_IMAGES = %+v, want only {db-mock: %q}", resolvedNamed, wantCustomDBRef)
-	}
-}
-
-func TestManifestImages_InClusterRegistryUsesPullProxyForPodImagesAndServicePortalForPushAndEnv(t *testing.T) {
-	manifest := &v1alpha1.Manifest{
-		Images: []v1alpha1.ManifestImage{
-			{Name: "base-env:v1", Context: "envs/base"},
-			{Name: "sidecar:v1", Context: "envs/sidecar"},
-		},
-		Prebuilds: map[string]v1alpha1.ManifestPrebuild{
-			"custom-step": {
-				Image:     "base-env:v1",
-				Command:   []string{"echo", "custom"},
-				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-			},
-		},
-		EvalSets: []v1alpha1.ManifestEvalSet{
-			{
-				Name:      "pooled-suite",
-				Image:     "base-env:v1",
-				Images:    []string{"sidecar:v1"},
-				Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-				Evals: []v1alpha1.ManifestEval{
-					{ID: "suite/one", Command: []string{"echo", "one"}},
-				},
-			},
-		},
-	}
-
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{Name: "run-pull-proxy", Namespace: "eval-runner"},
-		Spec: v1alpha1.RunSpec{
-			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/demo.git", Commit: "commit-999"},
-		},
-	}
-	servicePortalOptions := ServicePortalOptions{
-		RegistryServicePortalEnabled: true,
-		ServicePortalsNamespace:      "custom-portals",
-	}
-	reconciler := &RunReconciler{
-		Config: ClusterConfig{ServicePortal: servicePortalOptions},
-	}
-
-	pushRegistry := servicePortalOptions.RegistryServicePortalHostForRun(run)
-	pullRegistry := servicePortalOptions.RegistryPullProxyPrefixForRun(run)
-	wantBasePush := resolvedManifestImageReference(pushRegistry, run, "base-env:v1")
-	wantBasePull := resolvedManifestImageReference(pullRegistry, run, "base-env:v1")
-	wantSidecarPush := resolvedManifestImageReference(pushRegistry, run, "sidecar:v1")
-
-	// Synthetic image prebuild pushes to the in-cluster Service Portal host.
-	syntheticSpec, isSynthetic, err := reconciler.resolvePrebuildSpec(run, manifest, syntheticImagePrebuildName("base-env:v1"))
-	if err != nil || !isSynthetic {
-		t.Fatalf("resolvePrebuildSpec(synthetic) = (%+v, %v, %v), want synthetic without error", syntheticSpec, isSynthetic, err)
-	}
-	if !slices.Contains(syntheticSpec.Command, wantBasePush) {
-		t.Errorf("synthetic prebuild command = %v, want push target %q", syntheticSpec.Command, wantBasePush)
-	}
-
-	// Custom prebuild pod referencing a top-level manifest image pulls via 127.0.0.1 pull proxy.
-	customSpec, isSynthetic, err := reconciler.resolvePrebuildSpec(run, manifest, "custom-step")
-	if err != nil || isSynthetic {
-		t.Fatalf("resolvePrebuildSpec(custom-step) = (%+v, %v, %v), want custom without error", customSpec, isSynthetic, err)
-	}
-	if customSpec.Image != wantBasePull {
-		t.Errorf("custom prebuild pod image = %q, want pull-proxy %q", customSpec.Image, wantBasePull)
-	}
-
-	// Warm evalSet sandbox pulls container image via 127.0.0.1 pull proxy, while EVAL_IMAGES uses Service Portal host.
-	plan := buildEvalSetPlan(manifest)
-	evalSetImage, evalSetNamed := reconciler.resolveEvalSetSandboxImages(
-		run,
-		[]v1alpha1.EvalStatus{{ID: "suite/one", Phase: v1alpha1.EvalPhasePending}},
-		plan,
-		manifest.EvalSets[0],
-	)
-	if evalSetImage != wantBasePull {
-		t.Errorf("evalSet container image = %q, want pull-proxy %q", evalSetImage, wantBasePull)
-	}
-	if evalSetNamed["base-env:v1"] != wantBasePush || evalSetNamed["sidecar:v1"] != wantSidecarPush {
-		t.Errorf("evalSet EVAL_IMAGES = %+v, want base=%q sidecar=%q", evalSetNamed, wantBasePush, wantSidecarPush)
-	}
-
-	// External ImageRegistry still overrides the in-cluster pull proxy for both push and pull.
-	reconciler.Config.ImageRegistry = "us-central1-docker.pkg.dev/demo/evals"
-	wantExternalBase := resolvedManifestImageReference("us-central1-docker.pkg.dev/demo/evals", run, "base-env:v1")
-	externalCustomSpec, _, err := reconciler.resolvePrebuildSpec(run, manifest, "custom-step")
-	if err != nil {
-		t.Fatalf("resolvePrebuildSpec(external custom-step): %v", err)
-	}
-	if externalCustomSpec.Image != wantExternalBase {
-		t.Errorf("external custom prebuild image = %q, want %q", externalCustomSpec.Image, wantExternalBase)
 	}
 }
