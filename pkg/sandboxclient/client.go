@@ -40,10 +40,10 @@ import (
 
 const (
 	// DefaultGRPCPort is the default port for sandboxd gRPC ProcessService.
-	DefaultGRPCPort = 9090
+	DefaultGRPCPort = discovery.SandboxdGRPCPort
 
 	// DefaultRESTPort is the default port for sandboxd REST FilesystemService.
-	DefaultRESTPort = 8080
+	DefaultRESTPort = discovery.SandboxdRESTPort
 
 	// DefaultHTTPTimeout is the default timeout for REST HTTP operations.
 	DefaultHTTPTimeout = 30 * time.Second

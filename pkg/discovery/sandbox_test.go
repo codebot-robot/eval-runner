@@ -15,6 +15,7 @@
 package discovery
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -170,37 +171,53 @@ func TestBuildSandbox(t *testing.T) {
 		t.Errorf("Container SeccompProfile must be RuntimeDefault, got: %v", c.SecurityContext.SeccompProfile)
 	}
 
-	// Command should run sandboxd
+	// Command should run sandboxd with non-8080 REST port
 	if len(c.Command) == 0 || !strings.Contains(c.Command[0], "sandboxd") {
 		t.Errorf("Expected container command to run sandboxd, got: %v", c.Command)
 	}
+	wantRESTFlag := fmt.Sprintf("--rest-port=%d", SandboxdRESTPort)
+	var hasRESTFlag bool
+	for _, arg := range c.Command {
+		if arg == wantRESTFlag {
+			hasRESTFlag = true
+		}
+		if arg == "--rest-port=8080" {
+			t.Errorf("sandboxd must not bind port 8080, got command: %v", c.Command)
+		}
+	}
+	if !hasRESTFlag {
+		t.Errorf("Expected command to contain %q, got: %v", wantRESTFlag, c.Command)
+	}
 
-	// Ports: 8080 (REST), 9090 (gRPC), and 8081 (health)
+	// Ports: SandboxdRESTPort (REST), SandboxdGRPCPort (gRPC), and SandboxdHealthPort (health)
 	if len(c.Ports) != 3 {
 		t.Fatalf("Expected 3 container ports, got %d", len(c.Ports))
 	}
-	var has8080, has9090, has8081 bool
+	var hasREST, hasGRPC, hasHealth bool
 	for _, p := range c.Ports {
+		if p.ContainerPort == SandboxdRESTPort {
+			hasREST = true
+		}
+		if p.ContainerPort == SandboxdGRPCPort {
+			hasGRPC = true
+		}
+		if p.ContainerPort == SandboxdHealthPort {
+			hasHealth = true
+		}
 		if p.ContainerPort == 8080 {
-			has8080 = true
-		}
-		if p.ContainerPort == 9090 {
-			has9090 = true
-		}
-		if p.ContainerPort == 8081 {
-			has8081 = true
+			t.Errorf("sandboxd container must not expose port 8080, got: %v", c.Ports)
 		}
 	}
-	if !has8080 || !has9090 || !has8081 {
-		t.Errorf("Expected ports 8080, 9090, and 8081, got: %v", c.Ports)
+	if !hasREST || !hasGRPC || !hasHealth {
+		t.Errorf("Expected ports %d, %d, and %d, got: %v", SandboxdRESTPort, SandboxdGRPCPort, SandboxdHealthPort, c.Ports)
 	}
 
 	// Readiness probe
 	if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil {
 		t.Fatalf("Expected HTTPGet readiness probe")
 	}
-	if c.ReadinessProbe.HTTPGet.Path != "/v1/health" || c.ReadinessProbe.HTTPGet.Port.IntValue() != 8081 {
-		t.Errorf("Expected readiness probe GET /v1/health on 8081, got: %+v", c.ReadinessProbe.HTTPGet)
+	if c.ReadinessProbe.HTTPGet.Path != "/v1/health" || c.ReadinessProbe.HTTPGet.Port.IntValue() != SandboxdHealthPort {
+		t.Errorf("Expected readiness probe GET /v1/health on %d, got: %+v", SandboxdHealthPort, c.ReadinessProbe.HTTPGet)
 	}
 
 	// Resources checks
@@ -419,15 +436,36 @@ func TestBuildEvalSandbox_NoModelSecretInjected(t *testing.T) {
 	}
 
 	expectedFlag := "--auth-token-sha256=" + digest
-	var foundFlag bool
+	wantRESTFlag := fmt.Sprintf("--rest-port=%d", SandboxdRESTPort)
+	var foundFlag, foundRESTFlag bool
 	for _, arg := range c.Command {
 		if arg == expectedFlag {
 			foundFlag = true
-			break
+		}
+		if arg == wantRESTFlag {
+			foundRESTFlag = true
+		}
+		if arg == "--rest-port=8080" {
+			t.Errorf("eval sandboxd must not bind port 8080, got command: %v", c.Command)
 		}
 	}
 	if !foundFlag {
 		t.Errorf("Expected command to contain %q, got: %v", expectedFlag, c.Command)
+	}
+	if !foundRESTFlag {
+		t.Errorf("Expected command to contain %q, got: %v", wantRESTFlag, c.Command)
+	}
+	var hasRESTPort bool
+	for _, p := range c.Ports {
+		if p.ContainerPort == SandboxdRESTPort {
+			hasRESTPort = true
+		}
+		if p.ContainerPort == 8080 {
+			t.Errorf("eval sandbox container must not expose port 8080, got: %v", c.Ports)
+		}
+	}
+	if !hasRESTPort {
+		t.Errorf("Expected eval sandbox container port %d, got: %v", SandboxdRESTPort, c.Ports)
 	}
 }
 

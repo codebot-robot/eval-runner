@@ -718,3 +718,15 @@ func TestSandboxClient_KeepaliveParams(t *testing.T) {
 		t.Errorf("expected KeepaliveParams %+v, got %+v", customKP, *fakeClient.KeepaliveParams)
 	}
 }
+
+func TestSandboxClient_DefaultPorts(t *testing.T) {
+	if DefaultRESTPort != discovery.SandboxdRESTPort {
+		t.Errorf("DefaultRESTPort = %d, want discovery.SandboxdRESTPort (%d)", DefaultRESTPort, discovery.SandboxdRESTPort)
+	}
+	if DefaultRESTPort == 8080 {
+		t.Errorf("DefaultRESTPort must not be 8080 so eval workloads can bind port 8080")
+	}
+	if DefaultGRPCPort != discovery.SandboxdGRPCPort {
+		t.Errorf("DefaultGRPCPort = %d, want discovery.SandboxdGRPCPort (%d)", DefaultGRPCPort, discovery.SandboxdGRPCPort)
+	}
+}
