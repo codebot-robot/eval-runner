@@ -362,16 +362,16 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v can_emit_image_build="
       }
       printf "      \"spec\": \"terminal-bench/%s\",\n", escaped_name
       printf "      %s,\n", image_field
-      printf "      \"command\": [\"bash\", \"/workspace/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", escaped_name, escaped_workdir
+      printf "      \"command\": [\"bash\", \"/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", escaped_name, escaped_workdir
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
       printf "      \"resources\": %s,\n", resources_field
       print "      \"agent\": {"
       if (in_repo_isolation) {
-        printf "        \"prepareCommand\": [\"sh\", \"-c\", \"mkdir -p /workspace/out && touch /workspace/out/instruction.md\"],\n"
-        instruction_path = "/workspace/repo/" context_prefix names[i] "/instruction.md"
+        printf "        \"prepareCommand\": [\"sh\", \"-c\", \"mkdir -p /out && touch /out/instruction.md\"],\n"
+        instruction_path = "/var/lib/eval-runner/repo/" context_prefix names[i] "/instruction.md"
       } else {
-        printf "        \"prepareCommand\": [\"bash\", \"/workspace/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
-        instruction_path = "/workspace/out/instruction.md"
+        printf "        \"prepareCommand\": [\"bash\", \"/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
+        instruction_path = "/out/instruction.md"
       }
       if (has_agent_timeouts[i]) {
         printf "        \"instructionPath\": \"%s\",\n", json_escape(instruction_path)

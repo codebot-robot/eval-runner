@@ -6,12 +6,12 @@
       "verifyPaths": ["examples/terminal-bench"],
       "spec": "terminal-bench/regex-log",
       "image": "alexgshaw/regex-log:20251031",
-      "command": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
+      "command": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["sh", "-c", "mkdir -p /workspace/out && printf 'prepared\\n' > /workspace/out/instruction.md"],
-        "instructionPath": "/workspace/repo/solve-instruction.md",
+        "prepareCommand": ["sh", "-c", "mkdir -p /out && printf 'prepared\\n' > /out/instruction.md"],
+        "instructionPath": "/var/lib/eval-runner/repo/solve-instruction.md",
         "timeoutSeconds": 900
       }
     },
@@ -21,12 +21,12 @@
       "verifyPaths": ["examples/terminal-bench"],
       "spec": "terminal-bench/regex-log",
       "image": "alexgshaw/regex-log:20251031",
-      "command": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
+      "command": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["sh", "-c", "mkdir -p /workspace/out && printf 'prepared\\n' > /workspace/out/instruction.md"],
-        "instructionPath": "/workspace/repo/noop-instruction.md",
+        "prepareCommand": ["sh", "-c", "mkdir -p /out && printf 'prepared\\n' > /out/instruction.md"],
+        "instructionPath": "/var/lib/eval-runner/repo/noop-instruction.md",
         "timeoutSeconds": 900
       }
     },
@@ -37,12 +37,12 @@
       "verifyPaths": ["examples/terminal-bench"],
       "spec": "terminal-bench/regex-log",
       "image": "alexgshaw/regex-log:20251031",
-      "command": ["bash", "-c", "sleep 10 && bash /workspace/repo/examples/terminal-bench/run-task.sh regex-log verify /app"],
+      "command": ["bash", "-c", "sleep 10 && bash /var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh regex-log verify /app"],
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["sh", "-c", "sleep 10 && mkdir -p /workspace/out && printf 'prepared\\n' > /workspace/out/instruction.md"],
-        "instructionPath": "/workspace/repo/solve-instruction.md",
+        "prepareCommand": ["sh", "-c", "sleep 10 && mkdir -p /out && printf 'prepared\\n' > /out/instruction.md"],
+        "instructionPath": "/var/lib/eval-runner/repo/solve-instruction.md",
         "timeoutSeconds": 900
       }
     }
