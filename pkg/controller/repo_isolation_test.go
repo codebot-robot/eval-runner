@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -69,6 +70,14 @@ func TestResolveSandboxWorkingDir(t *testing.T) {
 			want:         "/app",
 		},
 		{
+			name:         "explicit container /workspace workdir wins",
+			run:          runWithRepo,
+			repoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+			workdir:      "/workspace",
+			phase:        evalPhaseAgent,
+			want:         "/workspace",
+		},
+		{
 			name:         "relative workdir with repo resolves under repo",
 			run:          runWithRepo,
 			repoCheckout: v1alpha1.RepoCheckoutAlways,
@@ -77,12 +86,12 @@ func TestResolveSandboxWorkingDir(t *testing.T) {
 			want:         "repo/evals/sub",
 		},
 		{
-			name:         "relative workdir without repo resolves under /workspace",
+			name:         "relative workdir without repo resolves under SandboxWorkspaceRoot",
 			run:          runWithoutRepo,
 			repoCheckout: v1alpha1.RepoCheckoutAlways,
 			workdir:      "evals/sub",
 			phase:        evalPhaseCommand,
-			want:         "/workspace/evals/sub",
+			want:         discovery.SandboxWorkspaceRoot + "/evals/sub",
 		},
 		{
 			name:         "empty workdir with always defaults to repo",
@@ -115,11 +124,11 @@ func TestResolveSandboxWorkingDir(t *testing.T) {
 			want:          "/app",
 		},
 		{
-			name:         "container WORKDIR detection falls back to /workspace when unavailable",
+			name:         "container WORKDIR detection falls back to SandboxWorkspaceRoot when unavailable",
 			run:          runWithoutRepo,
 			repoCheckout: v1alpha1.RepoCheckoutAlways,
 			phase:        evalPhaseAgent,
-			want:         "/workspace",
+			want:         discovery.SandboxWorkspaceRoot,
 		},
 	}
 
@@ -218,8 +227,8 @@ func TestStageAndRestoreVerifyArchive(t *testing.T) {
 	if err := reconciler.stageAndIsolateRepoForAgent(t.Context(), run, evalStatus, manifestEval, fakeClient, "Solve task"); err != nil {
 		t.Fatalf("stageAndIsolateRepoForAgent failed: %v", err)
 	}
-	wantTar := []string{"tar", "-czf", sandboxVerifyArchivePath, "--exclude=.git", "-C", "/workspace/repo", "regex-log/tests"}
-	wantRemove := []string{"rm", "-rf", "--", "/workspace/repo", sandboxVerifyArchivePath}
+	wantTar := []string{"tar", "-czf", sandboxVerifyArchivePath, "--exclude=.git", "-C", discovery.SandboxRepoDirectory, "regex-log/tests"}
+	wantRemove := []string{"rm", "-rf", "--", discovery.SandboxRepoDirectory, sandboxVerifyArchivePath}
 	if len(executedCommands) != 2 || !slices.Equal(executedCommands[0], wantTar) || !slices.Equal(executedCommands[1], wantRemove) {
 		t.Fatalf("unexpected stage commands: %v", executedCommands)
 	}
@@ -264,5 +273,68 @@ func TestStageAndRestoreVerifyArchive(t *testing.T) {
 	reconciler.evictCachedManifest(runKey)
 	if _, statErr := os.Stat(reconciler.runVerifyStagingDir(runKey)); !os.IsNotExist(statErr) {
 		t.Errorf("expected run staging directory to be removed on evictCachedManifest, statErr=%v", statErr)
+	}
+}
+
+func TestResolveInstructionReadPath(t *testing.T) {
+	testCases := []struct {
+		name        string
+		input       string
+		want        string
+		expectError bool
+	}{
+		{
+			name:  "canonical /out instruction path",
+			input: "/out/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:  "file inside SandboxRepoDirectory",
+			input: discovery.SandboxRepoDirectory + "/solve-instruction.md",
+			want:  "/repo/solve-instruction.md",
+		},
+		{
+			name:  "file inside SandboxOutDirectory",
+			input: discovery.SandboxOutDirectory + "/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:  "legacy /workspace/out path accepted during rollout",
+			input: "/workspace/out/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:        "container image /workspace file rejected",
+			input:       "/workspace/plus_comm.v",
+			expectError: true,
+		},
+		{
+			name:        "arbitrary system path rejected",
+			input:       "/etc/passwd",
+			expectError: true,
+		},
+		{
+			name:        "prefix bypass rejected",
+			input:       discovery.SandboxWorkspaceRoot + "-other/instruction.md",
+			expectError: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := resolveInstructionReadPath(testCase.input)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatalf("resolveInstructionReadPath(%q) = %q, want error", testCase.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveInstructionReadPath(%q) unexpected error: %v", testCase.input, err)
+			}
+			if got != testCase.want {
+				t.Errorf("resolveInstructionReadPath(%q) = %q, want %q", testCase.input, got, testCase.want)
+			}
+		})
 	}
 }
