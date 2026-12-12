@@ -1442,3 +1442,18 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 		},
 	}
 }
+
+// SandboxRESTPort returns the TCP port on which sandboxd serves its REST API in pod,
+// reading the "rest" container port and falling back to SandboxdRESTPort if absent.
+func SandboxRESTPort(pod *corev1.Pod) int {
+	if pod != nil {
+		for _, container := range pod.Spec.Containers {
+			for _, port := range container.Ports {
+				if port.Name == "rest" && port.ContainerPort > 0 {
+					return int(port.ContainerPort)
+				}
+			}
+		}
+	}
+	return SandboxdRESTPort
+}

@@ -360,6 +360,7 @@ func (r *RunReconciler) newPrebuildSandboxClient(
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
+	options = append(options, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()
