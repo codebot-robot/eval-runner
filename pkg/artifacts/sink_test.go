@@ -80,7 +80,7 @@ func TestLocalDirSink(t *testing.T) {
 		t.Errorf("Expected hash %q, got %q", expectedHash, saved.Hash)
 	}
 
-	expectedPath := filepath.Join(tempDir, "runs", "abc1234", "docs%2Freadme_comprehension", "result.json")
+	expectedPath := filepath.Join(tempDir, "runs", "abc1234", "run-123", "docs%2Freadme_comprehension", "result.json")
 	if saved.Location != expectedPath {
 		t.Errorf("Expected path %q, got %q", expectedPath, saved.Location)
 	}
@@ -99,7 +99,7 @@ func TestLocalDirSink(t *testing.T) {
 	}
 
 	// Verify summary.json was written with SampleRange and LogHash
-	summaryPath := filepath.Join(tempDir, "runs", "abc1234", "docs%2Freadme_comprehension", "summary.json")
+	summaryPath := filepath.Join(tempDir, "runs", "abc1234", "run-123", "docs%2Freadme_comprehension", "summary.json")
 	summaryBytes, err := os.ReadFile(summaryPath)
 	if err != nil {
 		t.Fatalf("Failed to read summary.json: %v", err)
@@ -870,5 +870,16 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 		if _, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), unavailable, marker.Commit, marker.PrebuildName, markerBytes); err == nil {
 			t.Fatal("expected error from UnavailableSink, got nil")
 		}
+	})
+}
+
+func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
+	t.Run("LocalDirSink", func(t *testing.T) {
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
+	})
+	t.Run("InMemorySink", func(t *testing.T) {
+		sink := artifacts.NewInMemorySink()
+		fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
 	})
 }

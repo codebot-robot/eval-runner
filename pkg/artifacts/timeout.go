@@ -32,27 +32,38 @@ func manifestTarget(sink ArtifactSink, commit string) string {
 	return commit
 }
 
-// ArtifactTarget resolves the storage target or URI for a task artifact.
+// ArtifactTarget resolves the storage target or URI for an eval artifact.
+// When runName is non-empty, the path is scoped under runs/<commit>/<runName>/<evalID>/<filename>.
+// When runName is empty, the legacy path runs/<commit>/<evalID>/<filename> is used.
 // If the sink implements EvalArtifactPather, it delegates to EvalArtifactPath.
 // Otherwise it derives the path using the sink's ArtifactPrefix.
-func ArtifactTarget(sink ArtifactSink, commit, taskID, filename string) string {
+func ArtifactTarget(sink ArtifactSink, commit, runName, evalID, filename string) string {
 	if pather, ok := sink.(EvalArtifactPather); ok {
-		if path := pather.EvalArtifactPath(commit, taskID, filename); path != "" {
+		if path := pather.EvalArtifactPath(commit, runName, evalID, filename); path != "" {
 			return path
 		}
 	}
 	if sink != nil {
 		if prefix := sink.ArtifactPrefix(commit); prefix != "" {
-			return fmt.Sprintf("%s%s/%s", prefix, taskID, filename)
+			if runName != "" {
+				return fmt.Sprintf("%s%s/%s/%s", prefix, runName, evalID, filename)
+			}
+			return fmt.Sprintf("%s%s/%s", prefix, evalID, filename)
 		}
 	}
-	if commit != "" && taskID != "" {
-		return fmt.Sprintf("%s/%s/%s", commit, taskID, filename)
+	if commit != "" && evalID != "" {
+		if runName != "" {
+			return fmt.Sprintf("%s/%s/%s/%s", commit, runName, evalID, filename)
+		}
+		return fmt.Sprintf("%s/%s/%s", commit, evalID, filename)
 	}
-	if taskID != "" {
-		return fmt.Sprintf("%s/%s", taskID, filename)
+	if evalID != "" {
+		return fmt.Sprintf("%s/%s", evalID, filename)
 	}
 	if commit != "" {
+		if runName != "" {
+			return fmt.Sprintf("%s/%s/%s", commit, runName, filename)
+		}
 		return fmt.Sprintf("%s/%s", commit, filename)
 	}
 	return filename
@@ -124,7 +135,7 @@ func StoreArtifactWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 	if sink == nil {
 		return StoredArtifact{}, ErrNoSinkConfigured
 	}
-	target := ArtifactTarget(sink, meta.Commit, meta.EvalID, filename)
+	target := ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store artifact", target, func() (StoredArtifact, error) {
 		return sink.StoreArtifact(ctx, meta, filename, data)
 	})
@@ -139,7 +150,7 @@ func StoreEvalFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 	if !ok {
 		return "", fmt.Errorf("artifact sink %T does not support storing task files", sink)
 	}
-	target := ArtifactTarget(sink, meta.Commit, meta.EvalID, filename)
+	target := ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store task file "+filename, target, func() (string, error) {
 		return storer.StoreEvalFile(ctx, meta, filename, data)
 	})

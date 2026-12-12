@@ -337,12 +337,12 @@ func (s *ReloadableSink) ArtifactPrefix(commit string) string {
 }
 
 // EvalArtifactPath implements EvalArtifactPather for ReloadableSink.
-func (s *ReloadableSink) EvalArtifactPath(commit, taskID, filename string) string {
+func (s *ReloadableSink) EvalArtifactPath(commit, runName, evalID, filename string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.currentTracked != nil && s.currentTracked.sink != nil {
 		if pather, ok := s.currentTracked.sink.(EvalArtifactPather); ok {
-			return pather.EvalArtifactPath(commit, taskID, filename)
+			return pather.EvalArtifactPath(commit, runName, evalID, filename)
 		}
 	}
 	return ""

@@ -1062,7 +1062,7 @@ spec:
 			if task.Phase != v1alpha1.EvalPhaseCompleted {
 				t.Errorf("Expected task %s to be Completed, got %s (message: %s)", task.ID, task.Phase, task.Message)
 			}
-			expectedLogPrefix := fmt.Sprintf("gs://%s/runs/%s/%s/", bucket, commit, task.ID)
+			expectedLogPrefix := fmt.Sprintf("gs://%s/runs/%s/%s/%s/", bucket, commit, runName, task.ID)
 			if !strings.HasPrefix(task.LogPath, expectedLogPrefix) {
 				t.Errorf("Expected task logPath to start with %q, got %q", expectedLogPrefix, task.LogPath)
 			}
@@ -1075,7 +1075,7 @@ spec:
 			t.Errorf("Expected manifest.json to be stored in fake-gcs-server, but object list was:\n%s", objectsJSON)
 		}
 		for _, task := range run.Status.Evals {
-			if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/%s/summary.json", commit, task.ID)) {
+			if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/%s/%s/summary.json", commit, runName, task.ID)) {
 				t.Errorf("Expected summary.json for task %s to be stored in fake-gcs-server", task.ID)
 			}
 		}

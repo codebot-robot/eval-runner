@@ -8153,6 +8153,136 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			t.Errorf("Expected task restarts to be 1, got %d", task.Restarts)
 		}
 	})
+
+	t.Run("Legacy commit-scoped summary.json still rescues matching Run when LogPath empty", func(t *testing.T) {
+		sink := artifacts.NewInMemorySink()
+		rate := 1.0
+		logFilename := "2026-10-31T15-27-47-00-00_task-legacy-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
+		// Store log at legacy path (no RunName segment) and write legacy summary.json stamped with RunName/RunNamespace.
+		legacyStored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+			EvalID: "task-probe-rescue",
+			Commit: "c0ffee1",
+		}, logFilename, []byte(completeInspectLog))
+		if err != nil {
+			t.Fatalf("Failed to store legacy artifact: %v", err)
+		}
+		legacySummary := artifacts.EvalSummary{
+			SchemaVersion:   1,
+			RunName:         "legacy-run-probe",
+			RunNamespace:    "eval-runner",
+			EvalID:          "task-probe-rescue",
+			Commit:          "c0ffee1",
+			LogFilename:     logFilename,
+			LogHash:         legacyStored.Hash,
+			SampleCount:     2,
+			Successes:       2,
+			MeanScore:       &rate,
+			SuccessRate:     &rate,
+			PossibleSamples: 2,
+		}
+		legacySummaryBytes, err := json.Marshal(legacySummary)
+		if err != nil {
+			t.Fatalf("marshal legacy summary: %v", err)
+		}
+		if _, err := sink.StoreEvalFile(t.Context(), artifacts.RunMetadata{
+			EvalID: "task-probe-rescue",
+			Commit: "c0ffee1",
+		}, "summary.json", legacySummaryBytes); err != nil {
+			t.Fatalf("store legacy summary.json: %v", err)
+		}
+
+		limit := 2
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "legacy-run-probe",
+				Namespace: "eval-runner",
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{
+					URL:    "git://git-server/repo.git",
+					Commit: "c0ffee1",
+				},
+				Model: "mockllm/model",
+				Limit: &limit,
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseRunning,
+				Discovery: &v1alpha1.RunDiscoveryStatus{
+					EvalCount:         1,
+					EligibleEvalCount: 1,
+					EvalIDs:           []string{"task-probe-rescue"},
+				},
+				Evals: []v1alpha1.EvalStatus{
+					{
+						ID:             "task-probe-rescue",
+						Phase:          v1alpha1.EvalPhaseRunning,
+						Samples:        0,
+						SamplesPlanned: 2,
+						LogPath:        "",
+					},
+				},
+			},
+		}
+
+		manifest := &v1alpha1.Manifest{
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "task-probe-rescue", Spec: "eval.py@rescue"},
+			},
+		}
+
+		dirtySandbox := &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      discovery.EvalSandboxNameForRun("legacy-run-probe", "task-probe-rescue"),
+				Namespace: "eval-runner-sandbox",
+				Labels: map[string]string{
+					discovery.LabelRunName:      "legacy-run-probe",
+					discovery.LabelRunNamespace: "eval-runner",
+					discovery.LabelRole:         discovery.RoleSample,
+				},
+				Annotations: map[string]string{
+					discovery.AnnotationEvalID:             "task-probe-rescue",
+					discovery.AnnotationControllerInstance: "instance-old",
+				},
+			},
+		}
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithObjects(run, dirtySandbox).
+			WithStatusSubresource(run).
+			Build()
+
+		reconciler := &RunReconciler{
+			Client:           fakeClient,
+			Scheme:           scheme,
+			ArtifactSink:     sink,
+			SandboxNamespace: "eval-runner-sandbox",
+			InstanceID:       "instance-new",
+		}
+		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "legacy-run-probe"}}
+		_, err = reconciler.Reconcile(t.Context(), request)
+		if err != nil {
+			t.Fatalf("Reconcile error: %v", err)
+		}
+
+		var updatedRun v1alpha1.Run
+		if err := fakeClient.Get(t.Context(), request.NamespacedName, &updatedRun); err != nil {
+			t.Fatalf("Failed to get updated run: %v", err)
+		}
+
+		task := updatedRun.Status.Evals[0]
+		if task.Phase != v1alpha1.EvalPhaseCompleted {
+			t.Errorf("Expected legacy task to be rescued to Completed, got phase %s (msg: %s)", task.Phase, task.Message)
+		}
+		if task.LogPath != legacyStored.Location {
+			t.Errorf("Expected rescued legacy LogPath %q, got %q", legacyStored.Location, task.LogPath)
+		}
+		if task.LogHash != legacyStored.Hash {
+			t.Errorf("Expected rescued legacy LogHash %q, got %q", legacyStored.Hash, task.LogHash)
+		}
+	})
 }
 
 func TestReconcileRunningTaskSandboxCacheLagGracePeriodAndExpiry(t *testing.T) {
@@ -8903,7 +9033,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	if t1.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("Expected task phase Completed, got %s", t1.Phase)
 	}
-	expectedLogPath := "gs://justinbs-knotai-dev-eval-runner/runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json"
+	expectedLogPath := "gs://justinbs-knotai-dev-eval-runner/runs/abcdef123456/test-run-gcs/docs/readme_comprehension/2026-10-17_readme_eval.json"
 	if t1.LogPath != expectedLogPath {
 		t.Errorf("Expected task logPath %q, got %q", expectedLogPath, t1.LogPath)
 	}
@@ -8913,7 +9043,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	}
 
 	// Verify log object exists in fake GCS, stored compressed with gzip
-	logObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json")
+	logObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-gcs/docs/readme_comprehension/2026-10-17_readme_eval.json")
 	if !exists {
 		t.Fatalf("Log object was not uploaded to GCS")
 	}
@@ -8935,7 +9065,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	}
 
 	// Verify summary.json exists in fake GCS
-	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-gcs/docs/readme_comprehension/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
@@ -9129,7 +9259,7 @@ func TestReconcileArtifactSink_StoresSummaryJSON_ContinuousScorerMethodT(t *test
 		t.Fatalf("Reconcile turn 3 error: %v", err)
 	}
 
-	summaryObj, exists := fakeGCSClient.GetObject("test-bucket", "runs/fedcba654321/continuous/partial_credit/summary.json")
+	summaryObj, exists := fakeGCSClient.GetObject("test-bucket", "runs/fedcba654321/test-run-partial/continuous/partial_credit/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
@@ -9355,7 +9485,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	}
 
 	// Verify summary.json exists in fake GCS and enforces the invariant
-	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-token-invariant/docs/readme_comprehension/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
@@ -9562,7 +9692,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 		t.Errorf("Expected {Reasoning: 20, CacheRead: 120, CacheWrite: 15}, got %+v", taskTokens)
 	}
 
-	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+	summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-token-fallback/docs/readme_comprehension/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not uploaded to GCS")
 	}
@@ -9744,7 +9874,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		}
 
 		// Verify summary.json
-		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-cost-latency/docs/readme_comprehension/summary.json")
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
@@ -9891,7 +10021,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Errorf("Expected Run.Status.CostUSD=%f, got %v", expectedCost, updatedRun.Status.CostUSD)
 		}
 
-		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-cost-default/docs/readme_comprehension/summary.json")
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
@@ -10027,7 +10157,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 			t.Errorf("Expected nil Run.Status.CostUSD when no price known, got %v", updatedRun.Status.CostUSD)
 		}
 
-		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+		summaryObj, exists := fakeGCSClient.GetObject("justinbs-knotai-dev-eval-runner", "runs/abcdef123456/test-run-cost-omitted/docs/readme_comprehension/summary.json")
 		if !exists {
 			t.Fatalf("summary.json was not uploaded to GCS")
 		}
@@ -10347,10 +10477,10 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 	if task.Phase != v1alpha1.EvalPhaseCompleted {
 		t.Errorf("expected task Phase Completed despite agent record refusal, got %s (message: %s)", task.Phase, task.Message)
 	}
-	if _, exists := fakeGCSClient.GetObject("my-bucket", "runs/abcdef123456/task-agent-oversized/agent.json"); exists {
+	if _, exists := fakeGCSClient.GetObject("my-bucket", "runs/abcdef123456/test-run-agent-oversized/task-agent-oversized/agent.json"); exists {
 		t.Errorf("expected oversized agent.json to be refused and not uploaded to GCS")
 	}
-	if _, exists := fakeGCSClient.GetObject("my-bucket", "runs/abcdef123456/task-agent-oversized/results.json"); !exists {
+	if _, exists := fakeGCSClient.GetObject("my-bucket", "runs/abcdef123456/test-run-agent-oversized/task-agent-oversized/results.json"); !exists {
 		t.Errorf("expected enriched results.json to be uploaded to GCS")
 	}
 }
@@ -10413,7 +10543,7 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 
 	fakeGCSClient := fakes.NewFakeStorageClient()
 	// Inject storage write error
-	fakeGCSClient.Errors["my-bucket/runs/abcdef123456/task-1/log.json"] = errors.New("storage: 403 Forbidden: permission denied")
+	fakeGCSClient.Errors["my-bucket/runs/abcdef123456/test-run-gcs-err/task-1/log.json"] = errors.New("storage: 403 Forbidden: permission denied")
 
 	gcsSink, err := gcs.New(t.Context(), "gs://my-bucket", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {

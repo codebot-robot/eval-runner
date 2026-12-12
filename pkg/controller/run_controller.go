@@ -4927,35 +4927,44 @@ func (r *RunReconciler) probeTaskRescue(ctx context.Context, run *v1alpha1.Run, 
 			}
 		}
 	} else if run.Spec.Repo.Commit != "" {
-		summaryPath := artifacts.ArtifactTarget(r.artifactSink(), run.Spec.Repo.Commit, task.ID, "summary.json")
-		loadCtx, loadCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
-		data, loadErr := artifacts.LoadWithTimeout(loadCtx, r.artifactSink(), summaryPath)
-		loadCancel()
-		if loadErr != nil {
-			if !artifacts.IsNotFound(loadErr) {
-				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "error", "error", loadErr)
-				return nil, fmt.Errorf("probe artifact sink for task %s summary: %w", task.ID, loadErr)
-			}
-			logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "not_found")
-		} else if len(data) > 0 {
-			var sum artifacts.EvalSummary
-			if parseErr := json.Unmarshal(data, &sum); parseErr != nil {
-				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "unparseable", "error", parseErr)
-			} else if sum.RunName != run.Name || (run.Namespace != "" && sum.RunNamespace != run.Namespace) {
-				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "mismatched_run", "summaryRun", sum.RunName, "summaryNamespace", sum.RunNamespace, "run", run.Name, "namespace", run.Namespace)
-			} else if requestedWindow <= 0 || sum.SampleCount >= requestedWindow || (sum.PossibleSamples > 0 && sum.SampleCount >= sum.PossibleSamples) {
-				if sum.SampleCount > 0 {
-					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "complete", "samples", sum.SampleCount)
-					if sum.LogFilename != "" {
-						rescuedLogPath = artifacts.ArtifactTarget(r.artifactSink(), run.Spec.Repo.Commit, task.ID, sum.LogFilename)
-						rescuedLogHash = sum.LogHash
-					}
-					return &rescuedTaskInfo{summary: &sum, logPath: rescuedLogPath, logHash: rescuedLogHash}, nil
+		probeRunNames := []string{""}
+		if run.Name != "" {
+			probeRunNames = []string{run.Name, ""}
+		}
+		for _, probeRunName := range probeRunNames {
+			summaryPath := artifacts.ArtifactTarget(r.artifactSink(), run.Spec.Repo.Commit, probeRunName, task.ID, "summary.json")
+			loadCtx, loadCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
+			data, loadErr := artifacts.LoadWithTimeout(loadCtx, r.artifactSink(), summaryPath)
+			loadCancel()
+			if loadErr != nil {
+				if !artifacts.IsNotFound(loadErr) {
+					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "error", "error", loadErr)
+					return nil, fmt.Errorf("probe artifact sink for task %s summary: %w", task.ID, loadErr)
 				}
-				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "empty", "samples", 0)
-			} else {
-				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "partial", "samples", sum.SampleCount, "requested", requestedWindow)
+				logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "not_found")
+				continue
 			}
+			if len(data) > 0 {
+				var sum artifacts.EvalSummary
+				if parseErr := json.Unmarshal(data, &sum); parseErr != nil {
+					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "unparseable", "error", parseErr)
+				} else if sum.RunName != run.Name || (run.Namespace != "" && sum.RunNamespace != run.Namespace) {
+					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "mismatched_run", "summaryRun", sum.RunName, "summaryNamespace", sum.RunNamespace, "run", run.Name, "namespace", run.Namespace)
+				} else if requestedWindow <= 0 || sum.SampleCount >= requestedWindow || (sum.PossibleSamples > 0 && sum.SampleCount >= sum.PossibleSamples) {
+					if sum.SampleCount > 0 {
+						logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "complete", "samples", sum.SampleCount)
+						if sum.LogFilename != "" {
+							rescuedLogPath = artifacts.ArtifactTarget(r.artifactSink(), run.Spec.Repo.Commit, probeRunName, task.ID, sum.LogFilename)
+							rescuedLogHash = sum.LogHash
+						}
+						return &rescuedTaskInfo{summary: &sum, logPath: rescuedLogPath, logHash: rescuedLogHash}, nil
+					}
+					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "empty", "samples", 0)
+				} else {
+					logger.V(1).Info("probed artifact sink for restart rescue", "task", task.ID, "path", summaryPath, "outcome", "partial", "samples", sum.SampleCount, "requested", requestedWindow)
+				}
+			}
+			break
 		}
 	}
 	return nil, nil

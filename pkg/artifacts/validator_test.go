@@ -245,3 +245,16 @@ func TestValidateEvalSummary(t *testing.T) {
 		t.Errorf("Expected error for negative sampleCount, got nil")
 	}
 }
+
+func TestValidateArtifact_RunName(t *testing.T) {
+	for _, runName := range []string{"", "head-abcdef1-gemini-4-neon"} {
+		err := ValidateArtifact(RunMetadata{
+			Commit:  "abcdef123456",
+			RunName: runName,
+			EvalID:  "docs/readme_comprehension",
+		}, "results.json")
+		if err != nil {
+			t.Errorf("ValidateArtifact(runName=%q) unexpected error: %v", runName, err)
+		}
+	}
+}

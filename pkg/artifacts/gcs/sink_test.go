@@ -88,7 +88,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 		t.Errorf("Expected logHash %q, got %q", expectedHash, stored.Hash)
 	}
 
-	expectedLogURI := "gs://my-eval-bucket/runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json"
+	expectedLogURI := "gs://my-eval-bucket/runs/abcdef123456/test-run/docs/readme_comprehension/2026-10-17_readme_eval.json"
 	if stored.Location != expectedLogURI {
 		t.Errorf("Expected log URI %q, got %q", expectedLogURI, stored.Location)
 	}
@@ -99,7 +99,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	}
 
 	// Verify log object in fake client is compressed with gzip
-	logObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json")
+	logObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/test-run/docs/readme_comprehension/2026-10-17_readme_eval.json")
 	if !exists {
 		t.Fatalf("Log object was not written to storage")
 	}
@@ -133,7 +133,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	}
 
 	// Verify summary.json in fake client is uncompressed
-	summaryObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+	summaryObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/test-run/docs/readme_comprehension/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not written to storage")
 	}
@@ -625,7 +625,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("First write of StoreArtifact against empty bucket failed: %v", err)
 	}
-	expectedLogURI := "gs://empty-bucket/runs/commit123/task-1/eval.json"
+	expectedLogURI := "gs://empty-bucket/runs/commit123/test-run/task-1/eval.json"
 	if stored.Location != expectedLogURI {
 		t.Errorf("Expected log URI %q, got %q", expectedLogURI, stored.Location)
 	}
@@ -645,10 +645,10 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/manifest.json"); !ok {
 		t.Errorf("manifest.json not found in storage client")
 	}
-	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/task-1/eval.json"); !ok {
+	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/test-run/task-1/eval.json"); !ok {
 		t.Errorf("log artifact not found in storage client")
 	}
-	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/task-1/summary.json"); !ok {
+	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/test-run/task-1/summary.json"); !ok {
 		t.Errorf("summary.json not found in storage client")
 	}
 	if _, ok := fakeClient.GetObject("empty-bucket", "comparisons/comp-123.json"); !ok {
@@ -1023,12 +1023,12 @@ func TestStoreEvalFile_SetsMetadataSHA256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
-	expectedURI := "gs://eval-bucket/runs/c123456/task-agent/agent.json"
+	expectedURI := "gs://eval-bucket/runs/c123456/test-run/task-agent/agent.json"
 	if uri != expectedURI {
 		t.Errorf("Expected URI %q, got %q", expectedURI, uri)
 	}
 
-	agentObj, ok := fakeClient.GetObject("eval-bucket", "runs/c123456/task-agent/agent.json")
+	agentObj, ok := fakeClient.GetObject("eval-bucket", "runs/c123456/test-run/task-agent/agent.json")
 	if !ok {
 		t.Fatalf("Expected agent.json object in fake storage")
 	}
@@ -1279,4 +1279,13 @@ func TestGCSSink_ModelCacheStore(t *testing.T) {
 	if err := sink.StoreModelCache(ctx, "../escape.json", payload); err == nil {
 		t.Errorf("expected error for invalid traversal key")
 	}
+}
+
+func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *testing.T) {
+	fakeClient := fakes.NewFakeStorageClient()
+	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient), WithCacheDirectory(t.TempDir()))
+	if err != nil {
+		t.Fatalf("New GCSSink failed: %v", err)
+	}
+	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
 }

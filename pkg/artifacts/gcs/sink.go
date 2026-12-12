@@ -509,6 +509,13 @@ func (s *GCSSink) effectiveCapBytes() int64 {
 	return s.maxUploadBytes
 }
 
+func evalObjectPath(commit, runName, evalID, filename string) string {
+	if runName != "" {
+		return fmt.Sprintf("runs/%s/%s/%s/%s", commit, runName, evalID, filename)
+	}
+	return fmt.Sprintf("runs/%s/%s/%s", commit, evalID, filename)
+}
+
 func (s *GCSSink) storeObject(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
 	if err := artifacts.ValidateArtifact(meta, filename); err != nil {
 		return artifacts.StoredArtifact{}, err
@@ -540,7 +547,7 @@ func (s *GCSSink) storeObject(ctx context.Context, meta artifacts.RunMetadata, f
 		return artifacts.StoredArtifact{}, fmt.Errorf("compress artifact %s: %w", filename, err)
 	}
 
-	logObject := fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.EvalID, filename)
+	logObject := evalObjectPath(meta.Commit, meta.RunName, meta.EvalID, filename)
 	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, logObject, "application/json", "gzip", metaMap, compressedData); err != nil {
 		return artifacts.StoredArtifact{}, fmt.Errorf("store artifact to gs://%s/%s: %w", s.bucket, logObject, err)
 	}
@@ -711,7 +718,7 @@ func (s *GCSSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata,
 	}
 	summaryBytes = append(summaryBytes, '\n')
 
-	summaryObject := fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.EvalID)
+	summaryObject := evalObjectPath(meta.Commit, meta.RunName, meta.EvalID, "summary.json")
 	if err := s.client.WriteObject(ctx, s.bucket, summaryObject, "application/json", summaryBytes); err != nil {
 		return artifacts.StoredArtifact{}, fmt.Errorf("store summary to gs://%s/%s: %w", s.bucket, summaryObject, err)
 	}

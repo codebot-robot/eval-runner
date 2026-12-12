@@ -89,12 +89,17 @@ func validateSlashSeparatedPath(label, value string) error {
 }
 
 // ValidateArtifact validates the components of an artifact path:
-// commit (or runNamespace/runName if commit is absent) and filename must be safe components,
-// and taskID may contain '/' as a namespace separator.
+// commit (and runName when provided, or runNamespace/runName if commit is absent)
+// and filename must be safe components, and evalID may contain '/' as a namespace separator.
 func ValidateArtifact(meta RunMetadata, filename string) error {
 	if meta.Commit != "" {
 		if err := ValidateSafeComponent("commit", meta.Commit); err != nil {
 			return err
+		}
+		if meta.RunName != "" {
+			if err := ValidateSafeComponent("runName", meta.RunName); err != nil {
+				return err
+			}
 		}
 	} else if meta.RunNamespace != "" || meta.RunName != "" {
 		if err := ValidateSafeComponent("runNamespace", meta.RunNamespace); err != nil {
