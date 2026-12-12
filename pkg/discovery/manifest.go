@@ -118,7 +118,7 @@ func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.Manifest
 	if eval.RepoCheckout == "" {
 		eval.RepoCheckout = evalSet.RepoCheckout
 	}
-	if len(eval.VerifyPaths) == 0 && len(evalSet.VerifyPaths) > 0 && eval.Agent != nil && eval.RepoCheckout != v1alpha1.RepoCheckoutNone {
+	if len(eval.VerifyPaths) == 0 && len(evalSet.VerifyPaths) > 0 && eval.Agent != nil && eval.RepoCheckout == v1alpha1.RepoCheckoutVerifyOnly {
 		eval.VerifyPaths = slices.Clone(evalSet.VerifyPaths)
 	}
 	if eval.Cohort == "" {
@@ -433,8 +433,8 @@ func validateVerifyPaths(subject string, verifyPaths []string, repoCheckout v1al
 	if !allowVerifyPaths {
 		return fmt.Errorf("%s specifies verifyPaths without agent: verifyPaths is only valid on agent evals", subject)
 	}
-	if repoCheckout == v1alpha1.RepoCheckoutNone {
-		return fmt.Errorf("%s specifies verifyPaths with repoCheckout %q: verifyPaths cannot be used when repository checkout is disabled", subject, repoCheckout)
+	if repoCheckout != v1alpha1.RepoCheckoutVerifyOnly {
+		return fmt.Errorf("%s specifies verifyPaths with repoCheckout %q: verifyPaths is only valid when repoCheckout is %q", subject, repoCheckout, v1alpha1.RepoCheckoutVerifyOnly)
 	}
 	seen := make(map[string]struct{}, len(verifyPaths))
 	for _, rawPath := range verifyPaths {
@@ -478,6 +478,12 @@ func validateWorkdir(subject string, workdir string, allowAbsolute bool, repoChe
 	if filepath.IsAbs(workdir) {
 		if !allowAbsolute {
 			return fmt.Errorf("%s has invalid workdir %q: must be relative and not contain '..'", subject, workdir)
+		}
+		if repoCheckout == v1alpha1.RepoCheckoutNone || repoCheckout == v1alpha1.RepoCheckoutVerifyOnly {
+			cleanedPosix := path.Clean(workdir)
+			if cleanedPosix == "/workspace/repo" || strings.HasPrefix(cleanedPosix, "/workspace/repo/") {
+				return fmt.Errorf("%s has invalid workdir %q: must not target /workspace/repo when repoCheckout is %q", subject, workdir, repoCheckout)
+			}
 		}
 		return nil
 	}

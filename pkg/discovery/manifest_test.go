@@ -716,24 +716,28 @@ func assertTerminalBenchOracleTask(t *testing.T, task *v1alpha1.ManifestEval, ta
 	}
 }
 
-func assertTerminalBenchAgentTask(t *testing.T, task *v1alpha1.ManifestEval, taskName string) {
+func assertTerminalBenchAgentTask(t *testing.T, eval *v1alpha1.ManifestEval, evalName string, expectIsolated bool) {
 	t.Helper()
-	expectedID := "terminal-bench/" + taskName
-	if task.ID != expectedID {
-		t.Errorf("task ID = %q, want %q", task.ID, expectedID)
+	expectedID := "terminal-bench/" + evalName
+	if eval.ID != expectedID {
+		t.Errorf("eval ID = %q, want %q", eval.ID, expectedID)
 	}
-	assertTerminalBenchCommonFields(t, task, taskName)
-	if task.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly {
-		t.Errorf("task %s RepoCheckout = %q, want %q", task.ID, task.RepoCheckout, v1alpha1.RepoCheckoutVerifyOnly)
+	assertTerminalBenchCommonFields(t, eval, evalName)
+	expectedScript := "examples/terminal-bench/run-task.sh"
+	if expectIsolated {
+		expectedScript = "/workspace/repo/examples/terminal-bench/run-task.sh"
+		if eval.RepoCheckout != v1alpha1.RepoCheckoutVerifyOnly {
+			t.Errorf("eval %s RepoCheckout = %q, want %q", eval.ID, eval.RepoCheckout, v1alpha1.RepoCheckoutVerifyOnly)
+		}
+		if len(eval.VerifyPaths) == 0 || eval.VerifyPaths[0] != "examples/terminal-bench" {
+			t.Errorf("eval %s VerifyPaths = %v, want first entry examples/terminal-bench", eval.ID, eval.VerifyPaths)
+		}
 	}
-	if len(task.VerifyPaths) == 0 || task.VerifyPaths[0] != "examples/terminal-bench" {
-		t.Errorf("task %s VerifyPaths = %v, want first entry examples/terminal-bench", task.ID, task.VerifyPaths)
+	if len(eval.Command) != 5 || eval.Command[0] != "bash" || eval.Command[1] != expectedScript || eval.Command[2] != evalName || eval.Command[3] != "verify" || eval.Command[4] == "" {
+		t.Errorf("eval %s Command = %v, want [bash %s %s verify <workdir>]", eval.ID, eval.Command, expectedScript, evalName)
 	}
-	if len(task.Command) != 5 || task.Command[0] != "bash" || task.Command[1] != "/workspace/repo/examples/terminal-bench/run-task.sh" || task.Command[2] != taskName || task.Command[3] != "verify" || task.Command[4] == "" {
-		t.Errorf("task %s Command = %v, want [bash /workspace/repo/examples/terminal-bench/run-task.sh %s verify <workdir>]", task.ID, task.Command, taskName)
-	}
-	if task.Agent == nil {
-		t.Errorf("task %s expected non-nil Agent block", task.ID)
+	if eval.Agent == nil {
+		t.Errorf("eval %s expected non-nil Agent block", eval.ID)
 	}
 }
 
@@ -778,7 +782,7 @@ func TestTerminalBenchManifest(t *testing.T) {
 		} else {
 			countAgent++
 			taskName := strings.TrimPrefix(task.ID, "terminal-bench/")
-			assertTerminalBenchAgentTask(t, &task, taskName)
+			assertTerminalBenchAgentTask(t, &task, taskName, true)
 		}
 		if task.Spec == "terminal-bench/regex-log" {
 			cpuLimit := task.Resources[0].Limits[corev1.ResourceCPU]
@@ -820,7 +824,7 @@ func TestTerminalBenchManifest(t *testing.T) {
 				assertTerminalBenchOracleTask(t, task, taskName)
 			} else {
 				taskName = strings.TrimPrefix(task.ID, "terminal-bench/")
-				assertTerminalBenchAgentTask(t, task, taskName)
+				assertTerminalBenchAgentTask(t, task, taskName, false)
 			}
 			if taskName == "regex-log" {
 				cpuLimit := task.Resources[0].Limits[corev1.ResourceCPU]
@@ -3340,7 +3344,7 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 			expectError: false,
 		},
 		{
-			name: "sandbox agent eval with repoCheckout always and verifyPaths",
+			name: "verifyPaths rejected with repoCheckout always",
 			manifest: &v1alpha1.Manifest{
 				Evals: []v1alpha1.ManifestEval{
 					{
@@ -3356,7 +3360,59 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 					},
 				},
 			},
-			expectError: false,
+			expectError: true,
+		},
+		{
+			name: "verifyPaths rejected when repoCheckout omitted",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:          "code/task2",
+						Spec:        "code/task2",
+						Image:       "dev:v1",
+						VerifyPaths: []string{"grading/tests"},
+						Command:     []string{"pytest", "grading/tests"},
+						Resources:   sandboxResources,
+						Agent:       validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "workdir targeting /workspace/repo rejected with repoCheckout verify-only",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "repo-workdir-verify-only",
+						Spec:         "repo-workdir-verify-only",
+						Image:        "tb:v1",
+						Workdir:      "/workspace/repo",
+						RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+						Agent:        validAgent,
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
+			name: "workdir subpath under /workspace/repo rejected with repoCheckout none",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:           "repo-subpath-none",
+						Spec:         "repo-subpath-none",
+						Image:        "tb:v1",
+						Workdir:      "/workspace/repo/subdir",
+						RepoCheckout: v1alpha1.RepoCheckoutNone,
+						Command:      []string{"pytest"},
+						Resources:    sandboxResources,
+					},
+				},
+			},
+			expectError: true,
 		},
 		{
 			name: "invalid repoCheckout enum rejected",
