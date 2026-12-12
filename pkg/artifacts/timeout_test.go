@@ -277,7 +277,7 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 		errMsg := err.Error()
-		if !strings.HasPrefix(errMsg, "store artifact for gs://bucket/runs/abcdef12/task-abc/eval.json:") {
+		if !strings.HasPrefix(errMsg, "store artifact for gs://bucket/runs/abcdef12/test-run/task-abc/eval.json:") {
 			t.Errorf("expected error to name operation and artifact target URI, got: %v", errMsg)
 		}
 		if !strings.Contains(errMsg, "sink did not report completion within deadline") {
@@ -376,28 +376,47 @@ func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 
 func TestArtifactTarget(t *testing.T) {
 	memSink := artifacts.NewInMemorySink()
-	gotMem := artifacts.ArtifactTarget(memSink, "c0ffee1", "task-1", "summary.json")
-	wantMem := "mem://runs/c0ffee1/task-1/summary.json"
+	gotMem := artifacts.ArtifactTarget(memSink, "c0ffee1", "run-a", "task-1", "summary.json")
+	wantMem := "mem://runs/c0ffee1/run-a/task-1/summary.json"
 	if gotMem != wantMem {
-		t.Errorf("ArtifactTarget(memSink) = %q, want %q", gotMem, wantMem)
+		t.Errorf("ArtifactTarget(memSink, run-a) = %q, want %q", gotMem, wantMem)
+	}
+	gotMemLegacy := artifacts.ArtifactTarget(memSink, "c0ffee1", "", "task-1", "summary.json")
+	wantMemLegacy := "mem://runs/c0ffee1/task-1/summary.json"
+	if gotMemLegacy != wantMemLegacy {
+		t.Errorf("ArtifactTarget(memSink, legacy) = %q, want %q", gotMemLegacy, wantMemLegacy)
 	}
 
 	localSink := &artifacts.LocalDirSink{BaseDir: "/tmp/eval-artifacts"}
-	gotLocal := artifacts.ArtifactTarget(localSink, "c0ffee1", "docs/readme_comprehension", "summary.json")
-	wantLocal := "/tmp/eval-artifacts/runs/c0ffee1/docs%2Freadme_comprehension/summary.json"
+	gotLocal := artifacts.ArtifactTarget(localSink, "c0ffee1", "run-a", "docs/readme_comprehension", "summary.json")
+	wantLocal := "/tmp/eval-artifacts/runs/c0ffee1/run-a/docs%2Freadme_comprehension/summary.json"
 	if gotLocal != wantLocal {
-		t.Errorf("ArtifactTarget(localSink) = %q, want %q", gotLocal, wantLocal)
+		t.Errorf("ArtifactTarget(localSink, run-a) = %q, want %q", gotLocal, wantLocal)
+	}
+	gotLocalLegacy := artifacts.ArtifactTarget(localSink, "c0ffee1", "", "docs/readme_comprehension", "summary.json")
+	wantLocalLegacy := "/tmp/eval-artifacts/runs/c0ffee1/docs%2Freadme_comprehension/summary.json"
+	if gotLocalLegacy != wantLocalLegacy {
+		t.Errorf("ArtifactTarget(localSink, legacy) = %q, want %q", gotLocalLegacy, wantLocalLegacy)
 	}
 
 	reloadable := artifacts.NewReloadableSink(localSink)
-	gotReloadable := artifacts.ArtifactTarget(reloadable, "c0ffee1", "docs/readme_comprehension", "summary.json")
+	gotReloadable := artifacts.ArtifactTarget(reloadable, "c0ffee1", "run-a", "docs/readme_comprehension", "summary.json")
 	if gotReloadable != wantLocal {
-		t.Errorf("ArtifactTarget(reloadable) = %q, want %q", gotReloadable, wantLocal)
+		t.Errorf("ArtifactTarget(reloadable, run-a) = %q, want %q", gotReloadable, wantLocal)
+	}
+	gotReloadableLegacy := artifacts.ArtifactTarget(reloadable, "c0ffee1", "", "docs/readme_comprehension", "summary.json")
+	if gotReloadableLegacy != wantLocalLegacy {
+		t.Errorf("ArtifactTarget(reloadable, legacy) = %q, want %q", gotReloadableLegacy, wantLocalLegacy)
 	}
 
-	gotNil := artifacts.ArtifactTarget(nil, "c0ffee1", "task-1", "summary.json")
-	wantNil := "c0ffee1/task-1/summary.json"
+	gotNil := artifacts.ArtifactTarget(nil, "c0ffee1", "run-a", "task-1", "summary.json")
+	wantNil := "c0ffee1/run-a/task-1/summary.json"
 	if gotNil != wantNil {
-		t.Errorf("ArtifactTarget(nil) = %q, want %q", gotNil, wantNil)
+		t.Errorf("ArtifactTarget(nil, run-a) = %q, want %q", gotNil, wantNil)
+	}
+	gotNilLegacy := artifacts.ArtifactTarget(nil, "c0ffee1", "", "task-1", "summary.json")
+	wantNilLegacy := "c0ffee1/task-1/summary.json"
+	if gotNilLegacy != wantNilLegacy {
+		t.Errorf("ArtifactTarget(nil, legacy) = %q, want %q", gotNilLegacy, wantNilLegacy)
 	}
 }

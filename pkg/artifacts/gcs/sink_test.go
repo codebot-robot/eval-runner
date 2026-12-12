@@ -88,7 +88,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 		t.Errorf("Expected logHash %q, got %q", expectedHash, stored.Hash)
 	}
 
-	expectedLogURI := "gs://my-eval-bucket/runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json"
+	expectedLogURI := "gs://my-eval-bucket/runs/abcdef123456/test-run/docs/readme_comprehension/2026-10-17_readme_eval.json"
 	if stored.Location != expectedLogURI {
 		t.Errorf("Expected log URI %q, got %q", expectedLogURI, stored.Location)
 	}
@@ -99,7 +99,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	}
 
 	// Verify log object in fake client is compressed with gzip
-	logObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/docs/readme_comprehension/2026-10-17_readme_eval.json")
+	logObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/test-run/docs/readme_comprehension/2026-10-17_readme_eval.json")
 	if !exists {
 		t.Fatalf("Log object was not written to storage")
 	}
@@ -133,7 +133,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	}
 
 	// Verify summary.json in fake client is uncompressed
-	summaryObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/docs/readme_comprehension/summary.json")
+	summaryObj, exists := fakeClient.GetObject("my-eval-bucket", "runs/abcdef123456/test-run/docs/readme_comprehension/summary.json")
 	if !exists {
 		t.Fatalf("summary.json was not written to storage")
 	}
@@ -625,7 +625,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("First write of StoreArtifact against empty bucket failed: %v", err)
 	}
-	expectedLogURI := "gs://empty-bucket/runs/commit123/task-1/eval.json"
+	expectedLogURI := "gs://empty-bucket/runs/commit123/test-run/task-1/eval.json"
 	if stored.Location != expectedLogURI {
 		t.Errorf("Expected log URI %q, got %q", expectedLogURI, stored.Location)
 	}
@@ -645,10 +645,10 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/manifest.json"); !ok {
 		t.Errorf("manifest.json not found in storage client")
 	}
-	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/task-1/eval.json"); !ok {
+	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/test-run/task-1/eval.json"); !ok {
 		t.Errorf("log artifact not found in storage client")
 	}
-	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/task-1/summary.json"); !ok {
+	if _, ok := fakeClient.GetObject("empty-bucket", "runs/commit123/test-run/task-1/summary.json"); !ok {
 		t.Errorf("summary.json not found in storage client")
 	}
 	if _, ok := fakeClient.GetObject("empty-bucket", "comparisons/comp-123.json"); !ok {
@@ -1023,12 +1023,12 @@ func TestStoreEvalFile_SetsMetadataSHA256(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
-	expectedURI := "gs://eval-bucket/runs/c123456/task-agent/agent.json"
+	expectedURI := "gs://eval-bucket/runs/c123456/test-run/task-agent/agent.json"
 	if uri != expectedURI {
 		t.Errorf("Expected URI %q, got %q", expectedURI, uri)
 	}
 
-	agentObj, ok := fakeClient.GetObject("eval-bucket", "runs/c123456/task-agent/agent.json")
+	agentObj, ok := fakeClient.GetObject("eval-bucket", "runs/c123456/test-run/task-agent/agent.json")
 	if !ok {
 		t.Fatalf("Expected agent.json object in fake storage")
 	}
@@ -1278,5 +1278,193 @@ func TestGCSSink_ModelCacheStore(t *testing.T) {
 	}
 	if err := sink.StoreModelCache(ctx, "../escape.json", payload); err == nil {
 		t.Errorf("expected error for invalid traversal key")
+	}
+}
+
+func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *testing.T) {
+	ctx := t.Context()
+	fakeClient := fakes.NewFakeStorageClient()
+	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient), WithCacheDirectory(t.TempDir()))
+	if err != nil {
+		t.Fatalf("New GCSSink failed: %v", err)
+	}
+
+	commit := "abcdef123456"
+	evalID := "terminal-bench/fix-bug"
+
+	// Commit-shared manifest and prebuild marker remain directly under runs/<commit>/
+	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
+		Commit:  commit,
+		RunName: "run-gemini-4-neon",
+	}, []byte(`{"evals":[{"id":"terminal-bench/fix-bug"}]}`))
+	if err != nil {
+		t.Fatalf("StoreManifest failed: %v", err)
+	}
+	if manifestURI != "gs://eval-bucket/runs/abcdef123456/manifest.json" {
+		t.Errorf("manifestURI = %q, want commit-scoped path", manifestURI)
+	}
+
+	prebuildURI, err := sink.StorePrebuildMarker(ctx, commit, "base-image", []byte(`{"commit":"abcdef123456","prebuildName":"base-image"}`))
+	if err != nil {
+		t.Fatalf("StorePrebuildMarker failed: %v", err)
+	}
+	if prebuildURI != "gs://eval-bucket/runs/abcdef123456/prebuilds/base-image/done.json" {
+		t.Errorf("prebuildURI = %q, want commit-scoped path", prebuildURI)
+	}
+
+	// Pre-populate a legacy Run stored at runs/<commit>/<evalID>/... (no RunName in path)
+	legacyResults := []byte(`{"run":"legacy","samples":[{"id":"1","score":0.25}]}`)
+	legacyVerifier := []byte("legacy verifier log\n")
+	legacyRate := 0.25
+	legacyStored, err := sink.StoreArtifact(ctx, artifacts.RunMetadata{
+		Commit:       commit,
+		RunNamespace: "eval-runner",
+		EvalID:       evalID,
+		Model:        "google/legacy-model",
+		SampleCount:  1,
+		MeanScore:    &legacyRate,
+		SuccessRate:  &legacyRate,
+	}, "results.json", legacyResults)
+	if err != nil {
+		t.Fatalf("StoreArtifact legacy failed: %v", err)
+	}
+	if legacyStored.Location != "gs://eval-bucket/runs/abcdef123456/terminal-bench/fix-bug/results.json" {
+		t.Fatalf("legacyStored.Location = %q", legacyStored.Location)
+	}
+	legacyVerifierURI, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
+		Commit: commit,
+		EvalID: evalID,
+	}, "logs-verifier.log", legacyVerifier)
+	if err != nil {
+		t.Fatalf("StoreEvalFile legacy failed: %v", err)
+	}
+
+	// Run A (google/gemini-4-neon) stores results.json, summary.json, agent.json, logs-verifier.log
+	rateA := 1.0
+	metaA := artifacts.RunMetadata{
+		Commit:       commit,
+		RunName:      "run-gemini-4-neon",
+		RunNamespace: "eval-runner",
+		EvalID:       evalID,
+		Model:        "google/gemini-4-neon",
+		SampleCount:  4,
+		Successes:    4,
+		MeanScore:    &rateA,
+		SuccessRate:  &rateA,
+	}
+	resultsA := []byte(`{"run":"run-gemini-4-neon","samples":[{"id":"1","score":1.0}]}`)
+	agentA := []byte(`{"model":"google/gemini-4-neon","turns":3}`)
+	verifierA := []byte("neon verifier passed\n")
+
+	storedA, err := sink.StoreArtifact(ctx, metaA, "results.json", resultsA)
+	if err != nil {
+		t.Fatalf("StoreArtifact Run A failed: %v", err)
+	}
+	if storedA.Location != "gs://eval-bucket/runs/abcdef123456/run-gemini-4-neon/terminal-bench/fix-bug/results.json" {
+		t.Fatalf("storedA.Location = %q", storedA.Location)
+	}
+	agentURIA, err := sink.StoreEvalFile(ctx, metaA, "agent.json", agentA)
+	if err != nil {
+		t.Fatalf("StoreEvalFile agent.json Run A failed: %v", err)
+	}
+	verifierURIA, err := sink.StoreEvalFile(ctx, metaA, "logs-verifier.log", verifierA)
+	if err != nil {
+		t.Fatalf("StoreEvalFile verifier.log Run A failed: %v", err)
+	}
+
+	// Run B (google/gemini-3.7-flash) finishes later on the exact same commit and evalID
+	rateB := 0.5
+	metaB := artifacts.RunMetadata{
+		Commit:       commit,
+		RunName:      "run-gemini-3-7-flash",
+		RunNamespace: "eval-runner",
+		EvalID:       evalID,
+		Model:        "google/gemini-3.7-flash",
+		SampleCount:  4,
+		Successes:    2,
+		MeanScore:    &rateB,
+		SuccessRate:  &rateB,
+	}
+	resultsB := []byte(`{"run":"run-gemini-3-7-flash","samples":[{"id":"1","score":0.5}]}`)
+	agentB := []byte(`{"model":"google/gemini-3.7-flash","turns":9}`)
+	verifierB := []byte("flash verifier partial\n")
+
+	storedB, err := sink.StoreArtifact(ctx, metaB, "results.json", resultsB)
+	if err != nil {
+		t.Fatalf("StoreArtifact Run B failed: %v", err)
+	}
+	if storedB.Location != "gs://eval-bucket/runs/abcdef123456/run-gemini-3-7-flash/terminal-bench/fix-bug/results.json" {
+		t.Fatalf("storedB.Location = %q", storedB.Location)
+	}
+	agentURIB, err := sink.StoreEvalFile(ctx, metaB, "agent.json", agentB)
+	if err != nil {
+		t.Fatalf("StoreEvalFile agent.json Run B failed: %v", err)
+	}
+	verifierURIB, err := sink.StoreEvalFile(ctx, metaB, "logs-verifier.log", verifierB)
+	if err != nil {
+		t.Fatalf("StoreEvalFile verifier.log Run B failed: %v", err)
+	}
+
+	// Loading Run A after Run B finishes must return Run A's exact bytes and hash (no overwrite / hash mismatch)
+	assertLoadAndStream := func(label, uri string, want []byte, wantHash string) {
+		t.Helper()
+		if !strings.HasPrefix(uri, sink.ArtifactPrefix(commit)) {
+			t.Errorf("%s URI %q does not have commit prefix %q", label, uri, sink.ArtifactPrefix(commit))
+		}
+		got, err := sink.Load(ctx, uri)
+		if err != nil {
+			t.Fatalf("Load %s failed: %v", label, err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("Load %s = %q, want %q", label, got, want)
+		}
+		if wantHash != "" && artifacts.ArtifactHash(got) != wantHash {
+			t.Errorf("%s hash mismatch: got %s, want %s", label, artifacts.ArtifactHash(got), wantHash)
+		}
+		rc, err := sink.OpenStream(ctx, uri, wantHash)
+		if err != nil {
+			t.Fatalf("OpenStream %s failed: %v", label, err)
+		}
+		defer rc.Close()
+		streamed, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("ReadAll %s failed: %v", label, err)
+		}
+		if string(streamed) != string(want) {
+			t.Errorf("OpenStream %s = %q, want %q", label, streamed, want)
+		}
+	}
+
+	assertLoadAndStream("Run A results.json", storedA.Location, resultsA, storedA.Hash)
+	assertLoadAndStream("Run B results.json", storedB.Location, resultsB, storedB.Hash)
+	assertLoadAndStream("legacy results.json", legacyStored.Location, legacyResults, legacyStored.Hash)
+	assertLoadAndStream("Run A agent.json", agentURIA, agentA, "")
+	assertLoadAndStream("Run B agent.json", agentURIB, agentB, "")
+	assertLoadAndStream("Run A verifier.log", verifierURIA, verifierA, "")
+	assertLoadAndStream("Run B verifier.log", verifierURIB, verifierB, "")
+	assertLoadAndStream("legacy verifier.log", legacyVerifierURI, legacyVerifier, "")
+
+	sumA, err := artifacts.ReadEvalSummary(ctx, sink, storedA.Location)
+	if err != nil {
+		t.Fatalf("ReadEvalSummary Run A failed: %v", err)
+	}
+	if sumA.RunName != metaA.RunName || sumA.Model != metaA.Model || sumA.LogHash != storedA.Hash || sumA.Successes != 4 {
+		t.Errorf("Run A summary mismatch: %+v", sumA)
+	}
+
+	sumB, err := artifacts.ReadEvalSummary(ctx, sink, storedB.Location)
+	if err != nil {
+		t.Fatalf("ReadEvalSummary Run B failed: %v", err)
+	}
+	if sumB.RunName != metaB.RunName || sumB.Model != metaB.Model || sumB.LogHash != storedB.Hash || sumB.Successes != 2 {
+		t.Errorf("Run B summary mismatch: %+v", sumB)
+	}
+
+	sumLegacy, err := artifacts.ReadEvalSummary(ctx, sink, legacyStored.Location)
+	if err != nil {
+		t.Fatalf("ReadEvalSummary legacy failed: %v", err)
+	}
+	if sumLegacy.Model != "google/legacy-model" || sumLegacy.LogHash != legacyStored.Hash || sumLegacy.SampleCount != 1 {
+		t.Errorf("legacy summary mismatch: %+v", sumLegacy)
 	}
 }

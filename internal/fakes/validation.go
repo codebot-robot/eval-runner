@@ -83,6 +83,60 @@ func ArtifactPathValidationTestCases() []PathValidationTestCase {
 			Filename: "log.json",
 		},
 		{
+			Name: "runName whitespace only",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "   ",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
+			Name: "runName with slash",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "ns/run-1",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
+			Name: "runName with traversal",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "../evil-run",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
+			Name: "runName with backslash",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "run\\1",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
+			Name: "runName with null byte",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "run\x001",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
+			Name: "runName with control char",
+			Meta: artifacts.RunMetadata{
+				Commit:  "1234567890ab",
+				RunName: "run\n1",
+				EvalID:  "docs/readme_comprehension",
+			},
+			Filename: "log.json",
+		},
+		{
 			Name: "empty taskID",
 			Meta: artifacts.RunMetadata{
 				Commit: "1234567890ab",

@@ -359,9 +359,9 @@ func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string)
 	return file, nil
 }
 
-// EvalArtifactPather is an optional interface implemented by sinks that provide custom path derivation for task artifacts.
+// EvalArtifactPather is an optional interface implemented by sinks that provide custom path derivation for eval artifacts.
 type EvalArtifactPather interface {
-	EvalArtifactPath(commit, taskID, filename string) string
+	EvalArtifactPath(commit, runName, evalID, filename string) string
 }
 
 // ArtifactPrefix implements ArtifactSink for LocalDirSink.
@@ -372,12 +372,15 @@ func (s *LocalDirSink) ArtifactPrefix(commit string) string {
 	return filepath.Join(s.BaseDir, "runs", commit) + "/"
 }
 
-// EvalArtifactPath derives the storage path for a task artifact in LocalDirSink, respecting URL query escaping on taskID.
-func (s *LocalDirSink) EvalArtifactPath(commit, taskID, filename string) string {
+// EvalArtifactPath derives the storage path for an eval artifact in LocalDirSink, respecting URL query escaping on evalID.
+func (s *LocalDirSink) EvalArtifactPath(commit, runName, evalID, filename string) string {
 	if strings.TrimSpace(s.BaseDir) == "" || strings.TrimSpace(commit) == "" {
 		return ""
 	}
-	escapedEvalID := url.QueryEscape(taskID)
+	escapedEvalID := url.QueryEscape(evalID)
+	if runName != "" {
+		return filepath.Join(s.BaseDir, "runs", commit, runName, escapedEvalID, filename)
+	}
 	return filepath.Join(s.BaseDir, "runs", commit, escapedEvalID, filename)
 }
 
@@ -386,7 +389,7 @@ func (s *LocalDirSink) Close() error {
 	return nil
 }
 
-// StoreEvalFile implements EvalFileStorer for LocalDirSink, writing filename next to task artifacts without modifying summary.json.
+// StoreEvalFile implements EvalFileStorer for LocalDirSink, writing filename next to eval artifacts without modifying summary.json.
 func (s *LocalDirSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
@@ -399,7 +402,11 @@ func (s *LocalDirSink) StoreEvalFile(ctx context.Context, meta RunMetadata, file
 	escapedEvalID := url.QueryEscape(meta.EvalID)
 	var targetDir string
 	if meta.Commit != "" {
-		targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, escapedEvalID)
+		if meta.RunName != "" {
+			targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, meta.RunName, escapedEvalID)
+		} else {
+			targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, escapedEvalID)
+		}
 	} else {
 		targetDir = filepath.Join(s.BaseDir, meta.RunNamespace, meta.RunName, escapedEvalID)
 	}

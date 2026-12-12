@@ -105,17 +105,22 @@ func (s *InMemorySink) StoreManifest(ctx context.Context, meta RunMetadata, data
 	return uri, nil
 }
 
+func inMemoryEvalObjectKey(meta RunMetadata, filename string) string {
+	if meta.Commit != "" {
+		if meta.RunName != "" {
+			return fmt.Sprintf("runs/%s/%s/%s/%s", meta.Commit, meta.RunName, meta.EvalID, filename)
+		}
+		return fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.EvalID, filename)
+	}
+	return fmt.Sprintf("runs/%s/%s/%s/%s", meta.RunNamespace, meta.RunName, meta.EvalID, filename)
+}
+
 func (s *InMemorySink) storeTaskFileLocked(meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
 	if err := ValidateArtifact(meta, filename); err != nil {
 		return StoredArtifact{}, err
 	}
 
-	var objKey string
-	if meta.Commit != "" {
-		objKey = fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.EvalID, filename)
-	} else {
-		objKey = fmt.Sprintf("runs/%s/%s/%s/%s", meta.RunNamespace, meta.RunName, meta.EvalID, filename)
-	}
+	objKey := inMemoryEvalObjectKey(meta, filename)
 
 	copied := make([]byte, len(data))
 	copy(copied, data)
@@ -223,12 +228,7 @@ func (s *InMemorySink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 		return StoredArtifact{}, fmt.Errorf("failed to marshal summary.json: %w", err)
 	}
 	summaryBytes = append(summaryBytes, '\n')
-	var summaryKey string
-	if meta.Commit != "" {
-		summaryKey = fmt.Sprintf("runs/%s/%s/summary.json", meta.Commit, meta.EvalID)
-	} else {
-		summaryKey = fmt.Sprintf("runs/%s/%s/%s/summary.json", meta.RunNamespace, meta.RunName, meta.EvalID)
-	}
+	summaryKey := inMemoryEvalObjectKey(meta, "summary.json")
 	s.objects[summaryKey] = summaryBytes
 
 	return stored, nil
