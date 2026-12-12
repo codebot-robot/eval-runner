@@ -17,6 +17,7 @@ package terminalbench
 import (
 	"encoding/json"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -127,112 +128,229 @@ func (environment *taskFixtureEnvironment) readResults(t *testing.T) artifacts.R
 	return results
 }
 
-func runScriptInEnvironment(t *testing.T, taskName string, testScriptBody string) artifacts.ResultsFile {
+func (environment *taskFixtureEnvironment) assertNoResultsFile(t *testing.T) {
 	t.Helper()
+	resultsPath := filepath.Join(environment.outputDirectory, "results.json")
+	if data, err := os.ReadFile(resultsPath); err == nil {
+		t.Fatalf("expected no results.json when Harbor reward is written, got: %s", string(data))
+	} else if !os.IsNotExist(err) {
+		t.Fatalf("failed to stat results.json: %v", err)
+	}
+}
 
-	environment := newTaskFixtureEnvironment(t, taskName, testScriptBody, "Oracle test instruction\n")
-	output, err := environment.run("oracle", taskName)
+func (environment *taskFixtureEnvironment) readHarborReward(t *testing.T) *artifacts.HarborReward {
+	t.Helper()
+	reward, err := environment.parseHarborReward()
 	if err != nil {
-		t.Fatalf("run-task.sh failed: %v\noutput: %s", err, string(output))
+		t.Fatalf("failed to parse Harbor reward: %v", err)
+	}
+	return reward
+}
+
+func (environment *taskFixtureEnvironment) parseHarborReward() (*artifacts.HarborReward, error) {
+	candidates := []struct {
+		path   string
+		isJSON bool
+	}{
+		{path: filepath.Join(environment.logsDirectory, "verifier", "reward.json"), isJSON: true},
+		{path: filepath.Join(environment.logsDirectory, "verifier", "reward.txt"), isJSON: false},
+		{path: filepath.Join(environment.outputDirectory, "reward.json"), isJSON: true},
+		{path: filepath.Join(environment.outputDirectory, "reward.txt"), isJSON: false},
 	}
 
-	return environment.readResults(t)
+	for _, candidate := range candidates {
+		data, err := os.ReadFile(candidate.path)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
+		}
+		if candidate.isJSON {
+			return artifacts.ParseHarborRewardJSON(data)
+		}
+		return artifacts.ParseHarborRewardText(data)
+	}
+	return nil, os.ErrNotExist
+}
+
+func (environment *taskFixtureEnvironment) readVerifierLog(t *testing.T) string {
+	t.Helper()
+	verifierLogPath := filepath.Join(environment.outputDirectory, "logs", "verifier.log")
+	logBytes, err := os.ReadFile(verifierLogPath)
+	if err != nil {
+		t.Fatalf("failed to read verifier.log: %v", err)
+	}
+	return string(logBytes)
 }
 
 func TestRunTask(t *testing.T) {
-	testCases := []struct {
-		name            string
-		testScript      string
-		wantPassed      bool
-		wantScore       float64
-		wantMessagePart string
-	}{
-		{
-			name: "reward 1 passes",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"echo 1 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
-			wantPassed: true,
-			wantScore:  1.0,
-		},
-		{
-			name: "reward 0 fails with verifier log",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"echo 'assertion error in output'\n" +
-				"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
-			wantPassed:      false,
-			wantScore:       0.0,
-			wantMessagePart: "assertion error in output",
-		},
-		{
-			name: "missing reward fails with message",
-			testScript: "#!/bin/bash\n" +
-				"echo 'verifier crashed before producing reward'\n" +
-				"exit 1\n",
-			wantPassed:      false,
-			wantScore:       0.0,
-			wantMessagePart: "did not write reward",
-		},
-		{
-			name: "non-numeric reward fails",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"echo 'not-a-number' > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
-			wantPassed:      false,
-			wantScore:       0.0,
-			wantMessagePart: "non-numeric reward",
-		},
-		{
-			name: "ansi color codes stripped cleanly in results JSON",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"printf '\\033[31mfailed with color\\033[0m\\n'\n" +
-				"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
-			wantPassed:      false,
-			wantScore:       0.0,
-			wantMessagePart: "failed with color",
-		},
-		{
-			name: "reward.json preferred over reward.txt",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n" +
-				"echo '{\"reward\": 1.0}' > \"${LOGS_DIRECTORY}/verifier/reward.json\"\n",
-			wantPassed: true,
-			wantScore:  1.0,
-		},
-		{
-			name: "reward.json multi-metric dict parses reward key",
-			testScript: "#!/bin/bash\n" +
-				"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
-				"echo '{\"accuracy\": 0.5, \"reward\": 1}' > \"${LOGS_DIRECTORY}/verifier/reward.json\"\n",
-			wantPassed: true,
-			wantScore:  1.0,
-		},
-	}
+	t.Run("native Harbor rewards", func(t *testing.T) {
+		testCases := []struct {
+			name            string
+			testScript      string
+			wantScorer      string
+			wantScore       float64
+			wantSuccesses   int
+			wantVerifierLog string
+		}{
+			{
+				name: "reward.txt 1 passes",
+				testScript: "#!/bin/bash\n" +
+					"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+					"echo 1 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
+				wantScorer:    artifacts.DefaultHarborScorer,
+				wantScore:     1.0,
+				wantSuccesses: 1,
+			},
+			{
+				name: "reward.txt 0 fails and preserves verifier log",
+				testScript: "#!/bin/bash\n" +
+					"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+					"echo 'assertion error in output'\n" +
+					"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n",
+				wantScorer:      artifacts.DefaultHarborScorer,
+				wantScore:       0.0,
+				wantSuccesses:   0,
+				wantVerifierLog: "assertion error in output",
+			},
+			{
+				name: "reward.json preferred over reward.txt",
+				testScript: "#!/bin/bash\n" +
+					"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+					"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n" +
+					"echo '{\"reward\": 1.0}' > \"${LOGS_DIRECTORY}/verifier/reward.json\"\n",
+				wantScorer:    artifacts.DefaultHarborScorer,
+				wantScore:     1.0,
+				wantSuccesses: 1,
+			},
+			{
+				name: "reward.json multi-metric dict preserves continuous reward",
+				testScript: "#!/bin/bash\n" +
+					"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+					"echo '{\"accuracy\": 0.5, \"reward\": 0.75}' > \"${LOGS_DIRECTORY}/verifier/reward.json\"\n",
+				wantScorer:    artifacts.DefaultHarborScorer,
+				wantScore:     0.75,
+				wantSuccesses: 0,
+			},
+			{
+				name: "out reward.txt supported natively without fallback results.json",
+				testScript: "#!/bin/bash\n" +
+					"mkdir -p \"${OUT_DIRECTORY}\"\n" +
+					"echo 1 > \"${OUT_DIRECTORY}/reward.txt\"\n",
+				wantScorer:    artifacts.DefaultHarborScorer,
+				wantScore:     1.0,
+				wantSuccesses: 1,
+			},
+		}
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			results := runScriptInEnvironment(t, "sample-task", testCase.testScript)
-			if len(results.Samples) != 1 {
-				t.Fatalf("expected 1 sample, got %d", len(results.Samples))
-			}
-			sample := results.Samples[0]
-			if sample.Passed == nil || *sample.Passed != testCase.wantPassed {
-				t.Errorf("Passed = %v, want %v (message: %s)", sample.Passed, testCase.wantPassed, sample.Message)
-			}
-			if sample.Score == nil || *sample.Score != testCase.wantScore {
-				t.Errorf("Score = %v, want %v", sample.Score, testCase.wantScore)
-			}
-			if testCase.wantMessagePart != "" && !strings.Contains(sample.Message, testCase.wantMessagePart) {
-				t.Errorf("Message %q does not contain %q", sample.Message, testCase.wantMessagePart)
-			}
-			if testCase.wantPassed && sample.Message != "" {
-				t.Errorf("expected empty message on success, got %q", sample.Message)
-			}
-		})
-	}
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				environment := newTaskFixtureEnvironment(t, "sample-task", testCase.testScript, "Oracle test instruction\n")
+				output, err := environment.run("oracle", "sample-task")
+				if err != nil {
+					t.Fatalf("run-task.sh failed: %v\noutput: %s", err, string(output))
+				}
+
+				environment.assertNoResultsFile(t)
+
+				reward := environment.readHarborReward(t)
+				if reward.PrimaryScorer != testCase.wantScorer {
+					t.Errorf("PrimaryScorer = %q, want %q", reward.PrimaryScorer, testCase.wantScorer)
+				}
+				if math.Abs(reward.Score-testCase.wantScore) > 1e-9 {
+					t.Errorf("Score = %v, want %v", reward.Score, testCase.wantScore)
+				}
+
+				inspectBytes, err := artifacts.HarborRewardToInspectLog(reward, "terminal-bench/sample-task", "mockllm/model")
+				if err != nil {
+					t.Fatalf("HarborRewardToInspectLog failed: %v", err)
+				}
+				aggregates, err := artifacts.ParseInspectLog(inspectBytes)
+				if err != nil {
+					t.Fatalf("ParseInspectLog failed: %v", err)
+				}
+				if aggregates.Samples != 1 || aggregates.Successes != testCase.wantSuccesses {
+					t.Errorf("aggregates = (%d/%d), want (%d/1)", aggregates.Successes, aggregates.Samples, testCase.wantSuccesses)
+				}
+				if aggregates.MeanScore == nil || math.Abs(*aggregates.MeanScore-testCase.wantScore) > 1e-9 {
+					t.Errorf("MeanScore = %v, want %v", aggregates.MeanScore, testCase.wantScore)
+				}
+
+				if testCase.wantVerifierLog != "" {
+					verifierLog := environment.readVerifierLog(t)
+					if !strings.Contains(verifierLog, testCase.wantVerifierLog) {
+						t.Errorf("verifier.log %q does not contain %q", verifierLog, testCase.wantVerifierLog)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("non-numeric reward left for native Harbor parser", func(t *testing.T) {
+		testScript := "#!/bin/bash\n" +
+			"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+			"echo 'not-a-number' > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n"
+		environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "Oracle test instruction\n")
+		output, err := environment.run("oracle", "sample-task")
+		if err != nil {
+			t.Fatalf("run-task.sh failed: %v\noutput: %s", err, string(output))
+		}
+
+		environment.assertNoResultsFile(t)
+
+		if _, parseErr := environment.parseHarborReward(); parseErr == nil || !strings.Contains(parseErr.Error(), "invalid numeric reward") {
+			t.Errorf("parseHarborReward error = %v, want error containing 'invalid numeric reward'", parseErr)
+		}
+	})
+
+	t.Run("missing reward falls back to failing results.json", func(t *testing.T) {
+		testCases := []struct {
+			name            string
+			testScript      string
+			wantMessagePart string
+		}{
+			{
+				name: "verifier crashes without reward file",
+				testScript: "#!/bin/bash\n" +
+					"echo 'verifier crashed before producing reward'\n" +
+					"exit 1\n",
+				wantMessagePart: "verifier did not write reward file: verifier crashed before producing reward",
+			},
+			{
+				name: "ansi color codes stripped cleanly in fallback results JSON",
+				testScript: "#!/bin/bash\n" +
+					"printf '\\033[31mfailed with color\\033[0m\\n'\n" +
+					"exit 1\n",
+				wantMessagePart: "failed with color",
+			},
+		}
+
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				environment := newTaskFixtureEnvironment(t, "sample-task", testCase.testScript, "Oracle test instruction\n")
+				output, err := environment.run("oracle", "sample-task")
+				if err != nil {
+					t.Fatalf("run-task.sh failed: %v\noutput: %s", err, string(output))
+				}
+
+				results := environment.readResults(t)
+				if len(results.Samples) != 1 {
+					t.Fatalf("expected 1 sample, got %d", len(results.Samples))
+				}
+				sample := results.Samples[0]
+				if sample.Passed == nil || *sample.Passed {
+					t.Errorf("Passed = %v, want false (message: %s)", sample.Passed, sample.Message)
+				}
+				if sample.Score == nil || *sample.Score != 0.0 {
+					t.Errorf("Score = %v, want 0.0", sample.Score)
+				}
+				if !strings.Contains(sample.Message, testCase.wantMessagePart) {
+					t.Errorf("Message %q does not contain %q", sample.Message, testCase.wantMessagePart)
+				}
+			})
+		}
+	})
 }
 
 func TestRunTask_OracleExecutesSolution(t *testing.T) {
@@ -260,16 +378,11 @@ func TestRunTask_OracleExecutesSolution(t *testing.T) {
 		t.Fatalf("oracle run failed: %v\noutput: %s", err, string(output))
 	}
 
-	results := environment.readResults(t)
-	if len(results.Samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d", len(results.Samples))
-	}
-	sample := results.Samples[0]
-	if sample.Passed == nil || !*sample.Passed {
-		t.Errorf("expected passed: true, got %v (message: %s)", sample.Passed, sample.Message)
-	}
-	if sample.Score == nil || *sample.Score != 1.0 {
-		t.Errorf("expected score: 1.0, got %v", sample.Score)
+	environment.assertNoResultsFile(t)
+
+	reward := environment.readHarborReward(t)
+	if math.Abs(reward.Score-1.0) > 1e-9 {
+		t.Errorf("expected score: 1.0, got %v", reward.Score)
 	}
 }
 
@@ -512,16 +625,11 @@ func TestRunTask_VerifyAfterPrepare(t *testing.T) {
 			t.Fatalf("verify failed: %v\noutput: %s", err, string(verifyOutput))
 		}
 
-		results := environment.readResults(t)
-		if len(results.Samples) != 1 {
-			t.Fatalf("expected 1 sample, got %d", len(results.Samples))
-		}
-		sample := results.Samples[0]
-		if sample.Passed == nil || !*sample.Passed {
-			t.Errorf("expected passed: true, got %v (message: %s)", sample.Passed, sample.Message)
-		}
-		if sample.Score == nil || *sample.Score != 1.0 {
-			t.Errorf("expected score: 1.0, got %v", sample.Score)
+		environment.assertNoResultsFile(t)
+
+		reward := environment.readHarborReward(t)
+		if math.Abs(reward.Score-1.0) > 1e-9 {
+			t.Errorf("expected score: 1.0, got %v", reward.Score)
 		}
 
 		// Solution must not exist after verify
@@ -549,19 +657,15 @@ func TestRunTask_VerifyAfterPrepare(t *testing.T) {
 			t.Fatalf("verify exited non-zero on reward 0: %v\noutput: %s", err, string(verifyOutput))
 		}
 
-		results := environment.readResults(t)
-		if len(results.Samples) != 1 {
-			t.Fatalf("expected 1 sample, got %d", len(results.Samples))
+		environment.assertNoResultsFile(t)
+
+		reward := environment.readHarborReward(t)
+		if math.Abs(reward.Score-0.0) > 1e-9 {
+			t.Errorf("expected score: 0.0, got %v", reward.Score)
 		}
-		sample := results.Samples[0]
-		if sample.Passed == nil || *sample.Passed {
-			t.Errorf("expected passed: false, got %v", sample.Passed)
-		}
-		if sample.Score == nil || *sample.Score != 0.0 {
-			t.Errorf("expected score: 0.0, got %v", sample.Score)
-		}
-		if !strings.Contains(sample.Message, "verification failure details") {
-			t.Errorf("expected message to contain 'verification failure details', got %q", sample.Message)
+		verifierLog := environment.readVerifierLog(t)
+		if !strings.Contains(verifierLog, "verification failure details") {
+			t.Errorf("expected verifier.log to contain 'verification failure details', got %q", verifierLog)
 		}
 	})
 }
@@ -602,64 +706,118 @@ func TestRunTask_VerifyRunsPinnedTestsWhenAgentWritesTestScript(t *testing.T) {
 		t.Fatalf("verify failed: %v\noutput: %s", err, string(verifyOutput))
 	}
 
-	results := environment.readResults(t)
-	if len(results.Samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d", len(results.Samples))
+	environment.assertNoResultsFile(t)
+
+	reward := environment.readHarborReward(t)
+	if math.Abs(reward.Score-0.0) > 1e-9 {
+		t.Errorf("expected score: 0.0 from pinned verifier, got %v", reward.Score)
 	}
-	sample := results.Samples[0]
-	if sample.Passed == nil || *sample.Passed {
-		t.Errorf("expected passed: false from pinned verifier, got %v", sample.Passed)
+	verifierLog := environment.readVerifierLog(t)
+	if !strings.Contains(verifierLog, "pinned verifier executed") {
+		t.Errorf("expected verifier.log to contain 'pinned verifier executed', got %q", verifierLog)
 	}
-	if sample.Score == nil || *sample.Score != 0.0 {
-		t.Errorf("expected score: 0.0, got %v", sample.Score)
-	}
-	if !strings.Contains(sample.Message, "pinned verifier executed") {
-		t.Errorf("expected message to contain 'pinned verifier executed', got %q", sample.Message)
-	}
-	if strings.Contains(sample.Message, "agent planted verifier executed") {
-		t.Errorf("message unexpectedly contains 'agent planted verifier executed': %q", sample.Message)
+	if strings.Contains(verifierLog, "agent planted verifier executed") {
+		t.Errorf("verifier.log unexpectedly contains 'agent planted verifier executed': %q", verifierLog)
 	}
 }
 
 func TestRunTask_VerifyStaleRewardIgnored(t *testing.T) {
-	// testScript writes nothing to verifier logs
-	testScript := "#!/bin/bash\necho 'verifier produced no reward'\n"
-	environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "Test instruction")
-
-	prepareOutput, err := environment.run("prepare", "sample-task")
-	if err != nil {
-		t.Fatalf("prepare failed: %v\noutput: %s", err, string(prepareOutput))
+	writeStaleArtifacts := func(t *testing.T, environment *taskFixtureEnvironment) {
+		t.Helper()
+		verifierLogsDirectory := filepath.Join(environment.logsDirectory, "verifier")
+		if err := os.MkdirAll(verifierLogsDirectory, 0755); err != nil {
+			t.Fatalf("failed to create verifier log directory: %v", err)
+		}
+		staleFiles := map[string]string{
+			filepath.Join(verifierLogsDirectory, "reward.txt"):         "1\n",
+			filepath.Join(verifierLogsDirectory, "reward.json"):        "{\"reward\": 1.0}\n",
+			filepath.Join(environment.outputDirectory, "reward.txt"):   "1\n",
+			filepath.Join(environment.outputDirectory, "reward.json"):  "{\"reward\": 1.0}\n",
+			filepath.Join(environment.outputDirectory, "results.json"): `{"schemaVersion": 1, "samples": [{"id": "sample-task", "passed": true, "score": 1.0}]}`,
+		}
+		for path, content := range staleFiles {
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatalf("failed to write stale file %s: %v", path, err)
+			}
+		}
 	}
 
-	// Write stale reward files to simulate an agent leaving rewards behind
-	verifierLogsDirectory := filepath.Join(environment.logsDirectory, "verifier")
-	if err := os.MkdirAll(verifierLogsDirectory, 0755); err != nil {
-		t.Fatalf("failed to create verifier log directory: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(verifierLogsDirectory, "reward.txt"), []byte("1\n"), 0644); err != nil {
-		t.Fatalf("failed to write stale reward.txt: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(verifierLogsDirectory, "reward.json"), []byte("{\"reward\": 1.0}\n"), 0644); err != nil {
-		t.Fatalf("failed to write stale reward.json: %v", err)
-	}
+	t.Run("missing reward clears stale reward and results files", func(t *testing.T) {
+		// testScript writes nothing to verifier logs
+		testScript := "#!/bin/bash\necho 'verifier produced no reward'\n"
+		environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "Test instruction")
 
-	// Verify must remove the stale rewards and fail because testScript writes nothing
-	verifyOutput, err := environment.run("verify", "sample-task")
-	if err != nil {
-		t.Fatalf("verify failed unexpectedly: %v\noutput: %s", err, string(verifyOutput))
-	}
+		prepareOutput, err := environment.run("prepare", "sample-task")
+		if err != nil {
+			t.Fatalf("prepare failed: %v\noutput: %s", err, string(prepareOutput))
+		}
 
-	results := environment.readResults(t)
-	if len(results.Samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d", len(results.Samples))
-	}
-	sample := results.Samples[0]
-	if sample.Passed == nil || *sample.Passed {
-		t.Errorf("expected passed: false, got %v", sample.Passed)
-	}
-	if !strings.Contains(sample.Message, "verifier did not write reward file") {
-		t.Errorf("expected message to mention 'verifier did not write reward file', got %q", sample.Message)
-	}
+		writeStaleArtifacts(t, environment)
+
+		// Verify must remove all stale reward/results files and fall back to failing results.json
+		verifyOutput, err := environment.run("verify", "sample-task")
+		if err != nil {
+			t.Fatalf("verify failed unexpectedly: %v\noutput: %s", err, string(verifyOutput))
+		}
+
+		for _, clearedPath := range []string{
+			filepath.Join(environment.logsDirectory, "verifier", "reward.txt"),
+			filepath.Join(environment.logsDirectory, "verifier", "reward.json"),
+			filepath.Join(environment.outputDirectory, "reward.txt"),
+			filepath.Join(environment.outputDirectory, "reward.json"),
+		} {
+			if _, err := os.Stat(clearedPath); !os.IsNotExist(err) {
+				t.Errorf("expected stale file %s to be removed, stat err=%v", clearedPath, err)
+			}
+		}
+
+		results := environment.readResults(t)
+		if len(results.Samples) != 1 {
+			t.Fatalf("expected 1 sample, got %d", len(results.Samples))
+		}
+		sample := results.Samples[0]
+		if sample.Passed == nil || *sample.Passed {
+			t.Errorf("expected passed: false, got %v", sample.Passed)
+		}
+		if !strings.Contains(sample.Message, "verifier did not write reward file") {
+			t.Errorf("expected message to mention 'verifier did not write reward file', got %q", sample.Message)
+		}
+	})
+
+	t.Run("planted results.json and reward files cleared before real verifier output", func(t *testing.T) {
+		testScript := "#!/bin/bash\n" +
+			"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+			"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n"
+		environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "Test instruction")
+
+		prepareOutput, err := environment.run("prepare", "sample-task")
+		if err != nil {
+			t.Fatalf("prepare failed: %v\noutput: %s", err, string(prepareOutput))
+		}
+
+		writeStaleArtifacts(t, environment)
+
+		verifyOutput, err := environment.run("verify", "sample-task")
+		if err != nil {
+			t.Fatalf("verify failed unexpectedly: %v\noutput: %s", err, string(verifyOutput))
+		}
+
+		environment.assertNoResultsFile(t)
+		for _, clearedPath := range []string{
+			filepath.Join(environment.logsDirectory, "verifier", "reward.json"),
+			filepath.Join(environment.outputDirectory, "reward.txt"),
+			filepath.Join(environment.outputDirectory, "reward.json"),
+		} {
+			if _, err := os.Stat(clearedPath); !os.IsNotExist(err) {
+				t.Errorf("expected stale file %s to be removed, stat err=%v", clearedPath, err)
+			}
+		}
+
+		reward := environment.readHarborReward(t)
+		if math.Abs(reward.Score-0.0) > 1e-9 {
+			t.Errorf("expected score: 0.0 from real verifier, got %v", reward.Score)
+		}
+	})
 }
 
 func TestRunTask_VerifyWithoutPrepareFailsClearly(t *testing.T) {
