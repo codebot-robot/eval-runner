@@ -1,28 +1,32 @@
 # Terminal-Bench 2.0 Example
 
-This example demonstrates running Terminal-Bench 2.0 evaluation tasks natively as sandbox tasks within `eval-runner` from the real benchmark repository (`laude-institute/terminal-bench-2`).
+This example demonstrates running Terminal-Bench 2.0 benchmark tasks natively as sandbox `Eval`s within `eval-runner` from the upstream benchmark repository (`laude-institute/terminal-bench-2`).
 
-Each task executes in its dedicated container sandbox using the prebuilt Docker Hub task image from `alexgshaw/<name>:20251031` with the repository checked out at the Run's commit. The sandbox task executes as the container image's user (root for Terminal-Bench images) under Kubernetes baseline Pod Security Admission, bounded by per-task `timeoutSeconds`.
+Each `Eval` executes in its dedicated `Sandbox` using either the prebuilt Docker Hub image declared in `task.toml` (for example `alexgshaw/<name>:20251031`) or, when task files live inside the `Run`'s repository checkout, an on-demand per-eval `imageBuild` from `environment/Dockerfile`. The sandbox container executes as the image's user (root for Terminal-Bench images) under Kubernetes baseline Pod Security Admission, bounded by per-eval `timeoutSeconds` and resource limits.
 
-Note: Terminal-Bench 2.0 container images are prebuilt for `linux/amd64` only. Cluster worker nodes must run amd64 architecture.
+Note: Prebuilt Terminal-Bench 2.0 container images are built for `linux/amd64` only. Cluster worker nodes must run amd64 architecture.
 
 ## How the List is Generated
 
-The task manifest in `examples/terminal-bench/.evals/list` is generated dynamically at discovery time. When discovery runs in a sandbox pod with network egress, `.evals/list` shallow-fetches `laude-institute/terminal-bench-2` at the pinned commit into a temporary directory and emits all 89 tasks in both oracle and agent modes (178 tasks in total). For each task directory, it reads:
-- `docker_image`, `cpus`, and `memory` from `task.toml`
+The `Manifest` in `examples/terminal-bench/.evals/list` is generated dynamically at discovery time. When discovery runs in a sandbox pod with network egress, `.evals/list` shallow-fetches `laude-institute/terminal-bench-2` at the pinned commit into a temporary directory (or inspects `CHECKOUT_DIRECTORY` when provided) and emits all 89 Terminal-Bench tasks as both agent-mode and oracle-mode `Eval`s (178 `Eval`s in total). For each task directory, it reads:
+- `docker_image`, `build_timeout_sec`, `cpus`, `memory`, and `memory_mb` from `[environment]` in `task.toml`
+  - When `memory_mb` is set, it is emitted as `<memory_mb>Mi` (capped at `65536Mi` / `64Gi`, for example `memory_mb = 4096` becomes `4096Mi`); otherwise `memory` is used verbatim (defaulting to `2G`). `cpus` is clamped to the controller limit of `[1m, 16]`.
+  - When `docker_image` is set, the `Eval` emits `"image": "<docker_image>"`.
+  - When `docker_image` is omitted (or blank) and `environment/Dockerfile` exists inside the `Run`'s repository checkout (i.e. `CHECKOUT_DIRECTORY` resolves within the repository root), the `Eval` emits `"imageBuild": {"context": "<repo-relative-task>/environment", "dockerfile": "Dockerfile"}` (plus `"timeoutSeconds"` from `build_timeout_sec` when declared) so the controller builds the image via a spec-fingerprinted synthetic `Prebuild` shared across the agent and oracle `Eval` pair. Discovery fails clearly if neither `docker_image` nor `environment/Dockerfile` is present, or if `docker_image` is omitted when discovering from an ephemeral clone or an outside-repo `CHECKOUT_DIRECTORY` (since synthetic image-build `Prebuild`s clone the `Run`'s repository and require the build context inside it).
 - `agent.timeout_sec` and `verifier.timeout_sec` from `task.toml` (`timeoutSeconds` is their sum, capped at the controller maximum of 7200 seconds; `agent.timeoutSeconds` is taken from `agent.timeout_sec` where declared, capped at 7200 seconds)
 - The working directory from the last `WORKDIR` directive in `environment/Dockerfile` (defaulting to `/app`)
+- Docker / Docker Compose requirements: if the task declares a compose file (`docker-compose.yaml`, `docker-compose.yml`, `compose.yaml`, or `compose.yml`) under `environment/` (or the task root), `{"type": "docker"}` is appended to `resources` so the controller provisions a Docker-in-Docker sidecar and configures `DOCKER_HOST` inside the `Sandbox`.
 
-For each task, two entries are emitted:
-- **Agent-mode entry (`terminal-bench/<name>`)**: Configured with an `agent` block:
-  - `agent.prepareCommand`: `["bash", "examples/terminal-bench/run-task.sh", "<name>", "prepare", "<workdir>"]`, which fetches tests and writes the prompt to `/workspace/out/instruction.md`.
+For each Terminal-Bench task, two `Eval` entries are emitted:
+- **Agent-mode `Eval` (`terminal-bench/<name>`)**: Configured with an `agent` block:
+  - `agent.prepareCommand`: `["bash", "examples/terminal-bench/run-task.sh", "<name>", "prepare", "<workdir>"]`, which writes the prompt to `/workspace/out/instruction.md`.
   - `agent.instructionPath`: `"/workspace/out/instruction.md"`.
   - `agent.timeoutSeconds`: the task's declared `agent.timeout_sec` (capped at 7200 seconds).
   - `command`: `["bash", "examples/terminal-bench/run-task.sh", "<name>", "verify", "<workdir>"]`, which runs verification after the agent loop ends.
   - The reference solution is never installed and `/solution` is never present in the sandbox.
-- **Oracle entry (`terminal-bench/<name>/oracle`)**: Runs the one-shot `oracle` phase (`run-task.sh <name> oracle <workdir>`), which prepares the environment, runs the reference solution, and verifies.
+- **Oracle `Eval` (`terminal-bench/<name>/oracle`)**: Runs the one-shot `oracle` phase (`run-task.sh <name> oracle <workdir>`), which prepares the environment, runs the reference solution, and verifies.
 
-The declared `cpus` and `memory` from `task.toml` are emitted in the `sandbox` resource entry (`resources: [{"type": "sandbox", "limits": {"cpu": "<cpus>", "memory": "<memory>"}}]`) and applied as container limits on the sandbox task pod.
+The declared `cpus` and memory (`memory_mb` or `memory`) from `task.toml` are emitted in the `sandbox` resource entry (`resources: [{"type": "sandbox", "limits": {"cpu": "<cpus>", "memory": "<memory>"}}]`, plus `{"type": "docker"}` when a Docker Compose file is present) and applied as container limits on the eval `Sandbox` pod.
 
 ## Execution Phases
 
@@ -62,10 +66,6 @@ The root `.evals/list` includes a curated subset of 4 lightweight tasks for dogf
 - `terminal-bench/polyglot-c-py`
 
 Each entry carries `paths: ["examples/terminal-bench/**"]` so changes to this directory trigger evaluation.
-
-## Resource Limits Caveat
-
-Tasks execute under default sandbox container resource limits (500m CPU, 512Mi memory). While lightweight tasks run reliably within these bounds, heavier tasks whose `task.toml` requests additional CPU or memory (such as `qemu-alpine-ssh`, `qemu-startup`, or `sqlite-with-gcov`) still appear in the 89-task manifest but will fail until per-task container resource plumbing is implemented in a follow-up slice.
 
 ## Running on a Cluster
 

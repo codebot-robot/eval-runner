@@ -26,6 +26,8 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 type taskFixtureEnvironment struct {
@@ -862,76 +864,28 @@ func TestEvalsList_OffersOracleAndAgentModes(t *testing.T) {
 	temporaryDirectory := t.TempDir()
 	checkoutDirectory := filepath.Join(temporaryDirectory, "checkout")
 
-	taskOneDirectory := filepath.Join(checkoutDirectory, "task-one")
-	if err := os.MkdirAll(filepath.Join(taskOneDirectory, "environment"), 0755); err != nil {
-		t.Fatalf("failed to create task-one directory: %v", err)
-	}
-	taskOneToml := "[agent]\ntimeout_sec = 600.0\n[verifier]\ntimeout_sec = 300.0\n[environment]\ndocker_image = \"example/task-one:latest\"\n"
-	if err := os.WriteFile(filepath.Join(taskOneDirectory, "task.toml"), []byte(taskOneToml), 0644); err != nil {
-		t.Fatalf("failed to write task-one task.toml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(taskOneDirectory, "environment", "Dockerfile"), []byte("FROM example/task-one:latest\nWORKDIR /workspace\n"), 0644); err != nil {
-		t.Fatalf("failed to write task-one Dockerfile: %v", err)
-	}
+	writeTaskFixture(t, checkoutDirectory, "task-one",
+		"[agent]\ntimeout_sec = 600.0\n[verifier]\ntimeout_sec = 300.0\n[environment]\ndocker_image = \"example/task-one:latest\"\n",
+		"FROM example/task-one:latest\nWORKDIR /workspace\n",
+		nil,
+	)
+	writeTaskFixture(t, checkoutDirectory, "task-two",
+		"[verifier]\ntimeout_sec = 500.0\n[environment]\ndocker_image = \"example/task-two:latest\"\n",
+		"FROM example/task-two:latest\n",
+		nil,
+	)
 
-	taskTwoDirectory := filepath.Join(checkoutDirectory, "task-two")
-	if err := os.MkdirAll(filepath.Join(taskTwoDirectory, "environment"), 0755); err != nil {
-		t.Fatalf("failed to create task-two directory: %v", err)
-	}
-	taskTwoToml := "[verifier]\ntimeout_sec = 500.0\n[environment]\ndocker_image = \"example/task-two:latest\"\n"
-	if err := os.WriteFile(filepath.Join(taskTwoDirectory, "task.toml"), []byte(taskTwoToml), 0644); err != nil {
-		t.Fatalf("failed to write task-two task.toml: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(taskTwoDirectory, "environment", "Dockerfile"), []byte("FROM example/task-two:latest\n"), 0644); err != nil {
-		t.Fatalf("failed to write task-two Dockerfile: %v", err)
-	}
-
-	listScriptPath, err := filepath.Abs(".evals/list")
-	if err != nil {
-		t.Fatalf("failed to resolve .evals/list path: %v", err)
-	}
-
-	command := exec.Command(listScriptPath)
-	command.Dir = temporaryDirectory
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"PINNED_COMMIT=mock-commit",
-		"CHECKOUT_DIRECTORY=" + checkoutDirectory,
-	}
-
-	output, err := command.CombinedOutput()
-	if err != nil {
-		t.Fatalf(".evals/list failed: %v\noutput: %s", err, string(output))
-	}
-
-	var manifest v1alpha1.Manifest
-	if err := json.Unmarshal(output, &manifest); err != nil {
-		t.Fatalf("failed to parse .evals/list output: %v\noutput: %s", err, string(output))
-	}
-	if err := discovery.ValidateManifest(&manifest); err != nil {
-		t.Fatalf("ValidateManifest failed: %v", err)
-	}
+	manifest, evalsByID := runEvalsList(t, temporaryDirectory, checkoutDirectory)
 	if len(manifest.Evals) != 4 {
 		t.Fatalf("expected 4 evals, got %d", len(manifest.Evals))
 	}
 
-	evalsByID := make(map[string]v1alpha1.ManifestEval)
-	for _, eval := range manifest.Evals {
-		evalsByID[eval.ID] = eval
-	}
-
-	taskOneOracle, ok := evalsByID["terminal-bench/task-one/oracle"]
-	if !ok {
-		t.Fatalf("missing terminal-bench/task-one/oracle eval")
-	}
+	taskOneOracle := evalsByID["terminal-bench/task-one/oracle"]
 	if taskOneOracle.Agent != nil || taskOneOracle.Command[3] != "oracle" {
 		t.Errorf("task-one oracle unexpected agent=%v command=%v", taskOneOracle.Agent, taskOneOracle.Command)
 	}
 
-	taskOneAgent, ok := evalsByID["terminal-bench/task-one"]
-	if !ok {
-		t.Fatalf("missing terminal-bench/task-one eval")
-	}
+	taskOneAgent := evalsByID["terminal-bench/task-one"]
 	if taskOneAgent.Command[3] != "verify" {
 		t.Errorf("task-one agent command = %v, want verify", taskOneAgent.Command)
 	}
@@ -939,11 +893,216 @@ func TestEvalsList_OffersOracleAndAgentModes(t *testing.T) {
 		t.Errorf("task-one agent unexpected agent block: %+v", taskOneAgent.Agent)
 	}
 
-	taskTwoAgent, ok := evalsByID["terminal-bench/task-two"]
-	if !ok {
-		t.Fatalf("missing terminal-bench/task-two eval")
-	}
+	taskTwoAgent := evalsByID["terminal-bench/task-two"]
 	if taskTwoAgent.Agent == nil || taskTwoAgent.Agent.TimeoutSeconds != nil {
 		t.Errorf("task-two agent expected nil timeoutSeconds, got %+v", taskTwoAgent.Agent)
+	}
+}
+
+func runEvalsListCommand(t *testing.T, workingDirectory string, checkoutDirectory string) ([]byte, error) {
+	t.Helper()
+
+	listScriptPath, err := filepath.Abs(".evals/list")
+	if err != nil {
+		t.Fatalf("failed to resolve .evals/list path: %v", err)
+	}
+	command := exec.Command(listScriptPath)
+	command.Dir = workingDirectory
+	command.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"PINNED_COMMIT=mock-commit",
+		"CHECKOUT_DIRECTORY=" + checkoutDirectory,
+	}
+	return command.CombinedOutput()
+}
+
+func runEvalsList(t *testing.T, workingDirectory string, checkoutDirectory string) (*v1alpha1.Manifest, map[string]v1alpha1.ManifestEval) {
+	t.Helper()
+
+	output, err := runEvalsListCommand(t, workingDirectory, checkoutDirectory)
+	if err != nil {
+		t.Fatalf(".evals/list failed: %v\noutput: %s", err, string(output))
+	}
+	manifest, err := discovery.ParseManifest(output)
+	if err != nil {
+		t.Fatalf("ParseManifest failed: %v\noutput: %s", err, string(output))
+	}
+	if err := discovery.ValidateManifest(manifest); err != nil {
+		t.Fatalf("ValidateManifest failed: %v\noutput: %s", err, string(output))
+	}
+	evalsByID := make(map[string]v1alpha1.ManifestEval, len(manifest.Evals))
+	for _, eval := range manifest.Evals {
+		if err := discovery.ValidateEvalResources(eval); err != nil {
+			t.Fatalf("ValidateEvalResources(%s) failed: %v", eval.ID, err)
+		}
+		evalsByID[eval.ID] = eval
+	}
+	return manifest, evalsByID
+}
+
+func writeTaskFixture(t *testing.T, checkoutDirectory string, taskName string, taskToml string, dockerfile string, extraFiles map[string]string) {
+	t.Helper()
+
+	taskDirectory := filepath.Join(checkoutDirectory, taskName)
+	if err := os.MkdirAll(taskDirectory, 0755); err != nil {
+		t.Fatalf("failed to create task directory %s: %v", taskName, err)
+	}
+	if taskToml != "" {
+		if err := os.WriteFile(filepath.Join(taskDirectory, "task.toml"), []byte(taskToml), 0644); err != nil {
+			t.Fatalf("failed to write task.toml for %s: %v", taskName, err)
+		}
+	}
+	if dockerfile != "" {
+		environmentDirectory := filepath.Join(taskDirectory, "environment")
+		if err := os.MkdirAll(environmentDirectory, 0755); err != nil {
+			t.Fatalf("failed to create environment directory for %s: %v", taskName, err)
+		}
+		if err := os.WriteFile(filepath.Join(environmentDirectory, "Dockerfile"), []byte(dockerfile), 0644); err != nil {
+			t.Fatalf("failed to write Dockerfile for %s: %v", taskName, err)
+		}
+	}
+	for relativePath, content := range extraFiles {
+		fullPath := filepath.Join(taskDirectory, relativePath)
+		if err := os.MkdirAll(filepath.Dir(fullPath), 0755); err != nil {
+			t.Fatalf("failed to create parent directory for %s/%s: %v", taskName, relativePath, err)
+		}
+		if err := os.WriteFile(fullPath, []byte(content), 0644); err != nil {
+			t.Fatalf("failed to write %s/%s: %v", taskName, relativePath, err)
+		}
+	}
+}
+
+func TestEvalsList_MemoryMBAndResourceCaps(t *testing.T) {
+	repoRoot := t.TempDir()
+	checkoutDirectory := filepath.Join(repoRoot, "checkout")
+
+	writeTaskFixture(t, checkoutDirectory, "memory-mb",
+		"[environment]\ndocker_image = 'example/memory-mb:latest'\ncpus = 2\nmemory_mb = 4096\n[environment.env]\nmemory = \"not-a-quantity\"\n",
+		"FROM ubuntu:24.04\n", nil)
+	writeTaskFixture(t, checkoutDirectory, "precedence",
+		"[environment]\ndocker_image = \"example/precedence:latest\"\nmemory = \"2G\"\nmemory_mb = 8192\n",
+		"FROM ubuntu:24.04\n", nil)
+	writeTaskFixture(t, checkoutDirectory, "legacy-and-tiny-cpu",
+		"[environment]\ndocker_image = \"example/legacy:latest\"\ncpus = 0.00001\nmemory = \"4G\"\n",
+		"FROM ubuntu:24.04\n", nil)
+	writeTaskFixture(t, checkoutDirectory, "capped",
+		"[environment]\ndocker_image = \"example/capped:latest\"\ncpus = 32\nmemory_mb = 131072\n",
+		"FROM ubuntu:24.04\n", nil)
+	writeTaskFixture(t, checkoutDirectory, "escaped-json",
+		"[environment]\ndocker_image = 'example/quoted\"back\\slash:v1'\n",
+		"FROM ubuntu:24.04\n", nil)
+
+	_, evalsByID := runEvalsList(t, repoRoot, checkoutDirectory)
+
+	for _, testCase := range []struct {
+		evalID, wantCPU, wantMemory string
+	}{
+		{"terminal-bench/memory-mb", "2", "4096Mi"},
+		{"terminal-bench/memory-mb/oracle", "2", "4096Mi"},
+		{"terminal-bench/precedence", "1", "8192Mi"},
+		{"terminal-bench/legacy-and-tiny-cpu", "1m", "4G"},
+		{"terminal-bench/capped", "16", "64Gi"},
+	} {
+		eval := evalsByID[testCase.evalID]
+		gotCPU := eval.Resources[0].Limits[corev1.ResourceCPU]
+		gotMemory := eval.Resources[0].Limits[corev1.ResourceMemory]
+		if gotCPU.Cmp(resource.MustParse(testCase.wantCPU)) != 0 || gotMemory.Cmp(resource.MustParse(testCase.wantMemory)) != 0 {
+			t.Errorf("%s limits = (cpu=%s, memory=%s), want (%s, %s)", testCase.evalID, gotCPU.String(), gotMemory.String(), testCase.wantCPU, testCase.wantMemory)
+		}
+	}
+	if got := evalsByID["terminal-bench/escaped-json"].Image; got != `example/quoted"back\slash:v1` {
+		t.Errorf("escaped-json image = %q, want %q", got, `example/quoted"back\slash:v1`)
+	}
+}
+
+func TestEvalsList_ImageBuildFallback(t *testing.T) {
+	repoRoot := t.TempDir()
+	checkoutDirectory := filepath.Join(repoRoot, "tasks")
+	if err := os.MkdirAll(filepath.Join(checkoutDirectory, ".evals"), 0755); err != nil {
+		t.Fatalf("failed to create .evals directory: %v", err)
+	}
+	writeTaskFixture(t, checkoutDirectory, "build-task",
+		"[environment]\nbuild_timeout_sec = 900.0\ncpus = 2\nmemory_mb = 4096\n",
+		"FROM ubuntu:24.04\nWORKDIR /workspace/app\n", nil)
+	writeTaskFixture(t, checkoutDirectory, "blank-image",
+		"[environment]\n# docker_image = \"ignored:latest\"\ndocker_image = \"   \"\n",
+		"FROM python:3.12-slim\n", nil)
+
+	_, evalsByID := runEvalsList(t, repoRoot, checkoutDirectory)
+
+	for _, evalID := range []string{"terminal-bench/build-task", "terminal-bench/build-task/oracle"} {
+		eval := evalsByID[evalID]
+		if eval.Image != "" || eval.ImageBuild == nil || eval.ImageBuild.Context != "tasks/build-task/environment" || eval.ImageBuild.Dockerfile != "Dockerfile" || eval.ImageBuild.TimeoutSeconds != 900 {
+			t.Fatalf("%s unexpected image=%q imageBuild=%+v", evalID, eval.Image, eval.ImageBuild)
+		}
+		if eval.Command[4] != "/workspace/app" {
+			t.Errorf("%s workdir = %q, want /workspace/app", evalID, eval.Command[4])
+		}
+		dockerfilePath := filepath.Join(repoRoot, eval.ImageBuild.Context, eval.ImageBuild.Dockerfile)
+		if _, err := os.Stat(dockerfilePath); err != nil {
+			t.Errorf("%s expected imageBuild Dockerfile to exist at %s: %v", evalID, dockerfilePath, err)
+		}
+	}
+
+	blankEval := evalsByID["terminal-bench/blank-image"]
+	if blankEval.Image != "" || blankEval.ImageBuild == nil || blankEval.ImageBuild.Context != "tasks/blank-image/environment" || blankEval.ImageBuild.TimeoutSeconds != 0 {
+		t.Fatalf("blank-image unexpected image=%q imageBuild=%+v", blankEval.Image, blankEval.ImageBuild)
+	}
+
+	// Missing both docker_image and environment/Dockerfile must fail discovery.
+	missingRoot := t.TempDir()
+	missingCheckout := filepath.Join(missingRoot, "checkout")
+	writeTaskFixture(t, missingCheckout, "broken-task", "[environment]\ncpus = 1\n", "", nil)
+	if output, err := runEvalsListCommand(t, missingRoot, missingCheckout); err == nil || !strings.Contains(string(output), "environment/Dockerfile") {
+		t.Errorf("expected failure for missing docker_image and Dockerfile, err=%v output=%s", err, string(output))
+	}
+
+	// Outside-repo CHECKOUT_DIRECTORY must fail instead of emitting a broken imageBuild context.
+	outsideCheckout := t.TempDir()
+	writeTaskFixture(t, outsideCheckout, "outside-task", "[environment]\ncpus = 1\n", "FROM alpine:3.20\n", nil)
+	if output, err := runEvalsListCommand(t, repoRoot, outsideCheckout); err == nil || !strings.Contains(string(output), "outside the repository root") {
+		t.Errorf("expected failure for outside-repo imageBuild, err=%v output=%s", err, string(output))
+	}
+}
+
+func TestEvalsList_DockerResourceForComposeTasks(t *testing.T) {
+	repoRoot := t.TempDir()
+
+	writeTaskFixture(t, repoRoot, "compose-build",
+		"[environment]\ncpus = 4\nmemory_mb = 8192\nbuild_timeout_sec = 600.0\n",
+		"FROM ubuntu:24.04\nWORKDIR /srv\n",
+		map[string]string{"environment/docker-compose.yaml": "services:\n  db:\n    image: postgres:16\n"},
+	)
+	writeTaskFixture(t, repoRoot, "metadata-only",
+		"[metadata]\ncustom_docker_compose = true\n[environment]\ndocker_image = \"example/metadata-only:latest\"\n",
+		"FROM ubuntu:24.04\n# Fields moved from docker-compose.yaml\n",
+		nil,
+	)
+
+	_, evalsByID := runEvalsList(t, repoRoot, ".")
+
+	hasDocker := func(resources []v1alpha1.ManifestResource) bool {
+		for _, manifestResource := range resources {
+			if manifestResource.Type == v1alpha1.ResourceTypeDocker {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, evalID := range []string{"terminal-bench/compose-build", "terminal-bench/compose-build/oracle"} {
+		eval := evalsByID[evalID]
+		if eval.ImageBuild == nil || eval.ImageBuild.Context != "compose-build/environment" || len(eval.Resources) != 2 || !hasDocker(eval.Resources) {
+			t.Errorf("%s expected imageBuild + sandbox + docker resources, got imageBuild=%+v resources=%+v", evalID, eval.ImageBuild, eval.Resources)
+		}
+		dockerfilePath := filepath.Join(repoRoot, eval.ImageBuild.Context, eval.ImageBuild.Dockerfile)
+		if _, err := os.Stat(dockerfilePath); err != nil {
+			t.Errorf("%s expected Dockerfile at %s: %v", evalID, dockerfilePath, err)
+		}
+	}
+	for _, evalID := range []string{"terminal-bench/metadata-only", "terminal-bench/metadata-only/oracle"} {
+		if hasDocker(evalsByID[evalID].Resources) {
+			t.Errorf("%s unexpectedly included docker resource: %+v", evalID, evalsByID[evalID].Resources)
+		}
 	}
 }
