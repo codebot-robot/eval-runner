@@ -297,6 +297,17 @@ func (options ServicePortalOptions) RegistryServicePortalHostForRun(run *v1alpha
 	return registryportal.ServiceHost(buildkitcache.RepoKey(run), options.EffectiveServicePortalsNamespace())
 }
 
+// RegistryPullProxyPrefixForRun returns the node-local loopback pull-proxy prefix
+// (127.0.0.1:<port>/<namespace>/<service>) for run's per-repository OCI registry when
+// RegistryServicePortalEnabled is true, or "" when disabled or when run has no resolvable
+// repository identity.
+func (options ServicePortalOptions) RegistryPullProxyPrefixForRun(run *v1alpha1.Run) string {
+	if !options.RegistryServicePortalEnabled || run == nil {
+		return ""
+	}
+	return registryportal.PullRegistryPrefix(buildkitcache.RepoKey(run), options.EffectiveServicePortalsNamespace(), registryportal.DefaultPullProxyPort)
+}
+
 type cachingServicePortal struct {
 	enabled        func(options ServicePortalOptions) bool
 	httpHostnames  func(options ServicePortalOptions) []string

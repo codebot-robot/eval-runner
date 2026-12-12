@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -215,6 +217,11 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 		if hasImage && hasImageBuild {
 			return fmt.Errorf("eval %q specifies both image and imageBuild: only one may be set", id)
 		}
+		if hasImage {
+			if err := validateManifestContainerImage(fmt.Sprintf("eval %q", id), eval.Image); err != nil {
+				return err
+			}
+		}
 		if hasImageBuild {
 			if err := ValidateManifestImageBuild(fmt.Sprintf("eval %q imageBuild", id), *eval.ImageBuild); err != nil {
 				return err
@@ -300,6 +307,11 @@ func validateManifestEvalSets(
 		hasImageBuild := evalSet.ImageBuild != nil
 		if hasImage && hasImageBuild {
 			return nil, nil, fmt.Errorf("%s specifies both image and imageBuild: only one may be set", subject)
+		}
+		if hasImage {
+			if err := validateManifestContainerImage(subject, evalSet.Image); err != nil {
+				return nil, nil, err
+			}
 		}
 		if hasImageBuild {
 			if err := ValidateManifestImageBuild(subject+" imageBuild", *evalSet.ImageBuild); err != nil {
@@ -538,6 +550,9 @@ func validateManifestPrebuilds(prebuilds map[string]v1alpha1.ManifestPrebuild) e
 		if strings.TrimSpace(prebuild.Image) == "" {
 			return fmt.Errorf("prebuild %q has empty image: image is required", prebuildName)
 		}
+		if err := validateManifestContainerImage(fmt.Sprintf("prebuild %q", prebuildName), prebuild.Image); err != nil {
+			return err
+		}
 		if len(prebuild.Command) == 0 || strings.TrimSpace(prebuild.Command[0]) == "" {
 			return fmt.Errorf("prebuild %q has empty command: command is required", prebuildName)
 		}
@@ -552,6 +567,132 @@ func validateManifestPrebuilds(prebuilds map[string]v1alpha1.ManifestPrebuild) e
 		}
 	}
 	return nil
+}
+
+// validateManifestContainerImage rejects raw manifest image references targeting a loopback
+// or unspecified registry host (including localhost, *.localhost, 127.0.0.0/8, ::1, 0.0.0.0,
+// ::, IPv4-mapped IPv6 forms, and non-canonical numeric IPv4 forms such as 127.1, 0x7f000001,
+// or 2130706433). This ensures only controller-rewritten references scoped to a Run's own
+// repository can target the node-local loopback registry pull proxy.
+func validateManifestContainerImage(subject string, image string) error {
+	host := extractImageRegistryHost(image)
+	if host == "" {
+		return nil
+	}
+	if isLoopbackOrUnspecifiedRegistryHost(host) {
+		return fmt.Errorf("%s has forbidden image %q: loopback and unspecified registry hosts are not allowed in manifests", subject, image)
+	}
+	return nil
+}
+
+func extractImageRegistryHost(image string) string {
+	trimmed := strings.TrimSpace(image)
+	if trimmed == "" {
+		return ""
+	}
+	firstComponent, _, hasSlash := strings.Cut(trimmed, "/")
+	if !hasSlash || firstComponent == "" {
+		return ""
+	}
+	if strings.HasPrefix(firstComponent, "[") {
+		if endBracket := strings.IndexByte(firstComponent, ']'); endBracket > 1 {
+			return firstComponent[1:endBracket]
+		}
+		return strings.TrimPrefix(firstComponent, "[")
+	}
+	if colonIndex := strings.LastIndexByte(firstComponent, ':'); colonIndex > 0 && !strings.Contains(firstComponent[:colonIndex], ":") {
+		return firstComponent[:colonIndex]
+	}
+	return firstComponent
+}
+
+func isLoopbackOrUnspecifiedRegistryHost(host string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(host))
+	if zoneIndex := strings.IndexByte(normalized, '%'); zoneIndex >= 0 {
+		normalized = normalized[:zoneIndex]
+	}
+	normalized = strings.TrimSuffix(normalized, ".")
+	if normalized == "" {
+		return false
+	}
+	if normalized == "localhost" || strings.HasSuffix(normalized, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(normalized); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	if ip := parseNonCanonicalIPv4(normalized); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func parseNonCanonicalIPv4(host string) net.IP {
+	parts := strings.Split(host, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return nil
+	}
+	values := make([]uint64, len(parts))
+	for index, part := range parts {
+		parsed, ok := parseInetAtonPart(part)
+		if !ok {
+			return nil
+		}
+		values[index] = parsed
+	}
+
+	var combined uint32
+	switch len(values) {
+	case 1:
+		if values[0] > 0xffffffff {
+			return nil
+		}
+		combined = uint32(values[0])
+	case 2:
+		if values[0] > 0xff || values[1] > 0xffffff {
+			return nil
+		}
+		combined = uint32(values[0]<<24 | values[1])
+	case 3:
+		if values[0] > 0xff || values[1] > 0xff || values[2] > 0xffff {
+			return nil
+		}
+		combined = uint32(values[0]<<24 | values[1]<<16 | values[2])
+	case 4:
+		if values[0] > 0xff || values[1] > 0xff || values[2] > 0xff || values[3] > 0xff {
+			return nil
+		}
+		combined = uint32(values[0]<<24 | values[1]<<16 | values[2]<<8 | values[3])
+	}
+	return net.IPv4(
+		byte(combined>>24),
+		byte(combined>>16),
+		byte(combined>>8),
+		byte(combined),
+	)
+}
+
+func parseInetAtonPart(part string) (uint64, bool) {
+	if part == "" {
+		return 0, false
+	}
+	for index := 0; index < len(part); index++ {
+		character := part[index]
+		if character == '+' || character == '-' || character == '_' {
+			return 0, false
+		}
+	}
+	switch {
+	case len(part) > 2 && (strings.HasPrefix(part, "0x") || strings.HasPrefix(part, "0X")):
+		value, err := strconv.ParseUint(part[2:], 16, 64)
+		return value, err == nil
+	case len(part) > 1 && part[0] == '0':
+		value, err := strconv.ParseUint(part[1:], 8, 64)
+		return value, err == nil
+	default:
+		value, err := strconv.ParseUint(part, 10, 64)
+		return value, err == nil
+	}
 }
 
 func validatePathPatterns(subject string, paths []string) error {

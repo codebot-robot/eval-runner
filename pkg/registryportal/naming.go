@@ -30,6 +30,15 @@ const (
 	// Port is the TCP port where each per-repository registry:2 container and Service listens.
 	Port int32 = 5000
 
+	// DefaultPullProxyPort is the loopback TCP port where the node-local read-only pull proxy listens.
+	DefaultPullProxyPort int32 = 25000
+
+	// DefaultPullProxyListenAddress is the default loopback listen address for the node-local pull proxy.
+	DefaultPullProxyListenAddress = "127.0.0.1:25000"
+
+	// DefaultPullProxyNamespace is the Kubernetes namespace where the pull proxy DaemonSet runs.
+	DefaultPullProxyNamespace = "eval-runner-registry-proxy"
+
 	// DefaultRegistryImage is the OCI distribution image backing each per-repository registry.
 	DefaultRegistryImage = "registry:2"
 
@@ -57,7 +66,10 @@ const (
 	maxDNSLabelLength = 63
 )
 
-var nonDNSLabelPattern = regexp.MustCompile(`[^a-z0-9]+`)
+var (
+	nonDNSLabelPattern      = regexp.MustCompile(`[^a-z0-9]+`)
+	validServiceNamePattern = regexp.MustCompile(`^registry-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-[0-9a-f]{8}$`)
+)
 
 // EffectiveNamespace returns namespace trimmed, defaulting to DefaultNamespace when empty.
 func EffectiveNamespace(namespace string) string {
@@ -108,4 +120,34 @@ func BackendURL(repoKey string, namespace string) string {
 		return ""
 	}
 	return fmt.Sprintf("http://%s:%d", host, Port)
+}
+
+// IsValidServiceName reports whether serviceName matches the deterministic naming scheme
+// produced by ServiceName for controller-managed per-repository registry Services.
+func IsValidServiceName(serviceName string) bool {
+	if len(serviceName) == 0 || len(serviceName) > maxDNSLabelLength {
+		return false
+	}
+	return validServiceNamePattern.MatchString(serviceName)
+}
+
+// PullProxyHost returns the node-local loopback host:port (127.0.0.1:<port>) served by the
+// read-only pull proxy DaemonSet, defaulting to DefaultPullProxyPort when port <= 0.
+func PullProxyHost(port int32) string {
+	effectivePort := port
+	if effectivePort <= 0 {
+		effectivePort = DefaultPullProxyPort
+	}
+	return fmt.Sprintf("127.0.0.1:%d", effectivePort)
+}
+
+// PullRegistryPrefix returns the node-local loopback registry prefix
+// (127.0.0.1:<port>/<namespace>/<service>) that kubelet/containerd uses to pull images from
+// repoKey's per-repository registry over plain HTTP, or "" if repoKey is empty.
+func PullRegistryPrefix(repoKey string, namespace string, proxyPort int32) string {
+	serviceName := ServiceName(repoKey)
+	if serviceName == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s/%s", PullProxyHost(proxyPort), EffectiveNamespace(namespace), serviceName)
 }

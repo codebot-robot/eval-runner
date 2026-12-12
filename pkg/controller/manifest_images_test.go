@@ -113,7 +113,9 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 		ServicePortalsNamespace:      registryportal.DefaultNamespace,
 	}
 	registryHost := servicePortalOptions.RegistryServicePortalHostForRun(run)
+	pullRegistryPrefix := servicePortalOptions.RegistryPullProxyPrefixForRun(run)
 	wantResolvedImage := resolvedManifestImageReference(registryHost, run, "support-agent-env:v12")
+	wantPullImage := resolvedManifestImageReference(pullRegistryPrefix, run, "support-agent-env:v12")
 	wantPrebuildName := syntheticImagePrebuildName("support-agent-env:v12")
 
 	pollState := sandboxclient.AsyncTaskRunning
@@ -242,8 +244,8 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	}
 
 	sandboxA := byEvalID["eval-a"]
-	if sandboxA.Spec.PodTemplate.Spec.Containers[0].Image != wantResolvedImage {
-		t.Errorf("eval-a image = %q, want rewritten %q", sandboxA.Spec.PodTemplate.Spec.Containers[0].Image, wantResolvedImage)
+	if sandboxA.Spec.PodTemplate.Spec.Containers[0].Image != wantPullImage {
+		t.Errorf("eval-a image = %q, want pull-proxy %q", sandboxA.Spec.PodTemplate.Spec.Containers[0].Image, wantPullImage)
 	}
 	envA := envMapForContainer(sandboxA.Spec.PodTemplate.Spec.Containers[0])
 	var decodedA map[string]string
@@ -265,6 +267,38 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	}
 	if decodedB["support-agent-env:v12"] != wantResolvedImage {
 		t.Errorf("eval-b EVAL_IMAGES = %+v, want %q", decodedB, wantResolvedImage)
+	}
+
+	// Custom prebuild and warm evalSet container images also rewrite to the 127.0.0.1 pull proxy,
+	// while EVAL_IMAGES inside the sandbox stays on the in-cluster Service Portal host.
+	manifestWithPrebuildAndSet := manifest.DeepCopy()
+	manifestWithPrebuildAndSet.Prebuilds = map[string]v1alpha1.ManifestPrebuild{
+		"custom-step": {
+			Image:     "support-agent-env:v12",
+			Command:   []string{"echo", "custom"},
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		},
+	}
+	manifestWithPrebuildAndSet.EvalSets = []v1alpha1.ManifestEvalSet{
+		{
+			Name:      "pooled-suite",
+			Image:     "support-agent-env:v12",
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+			Evals:     []v1alpha1.ManifestEval{{ID: "suite/one", Command: []string{"echo"}}},
+		},
+	}
+	customPrebuildSpec, isSynthetic, err := reconciler.resolvePrebuildSpec(run, manifestWithPrebuildAndSet, "custom-step")
+	if err != nil || isSynthetic || customPrebuildSpec.Image != wantPullImage {
+		t.Errorf("custom prebuild resolve = (%q, synthetic=%v, err=%v), want pull-proxy %q", customPrebuildSpec.Image, isSynthetic, err, wantPullImage)
+	}
+	evalSetImage, evalSetNamed := reconciler.resolveEvalSetSandboxImages(
+		run,
+		[]v1alpha1.EvalStatus{{ID: "suite/one", Phase: v1alpha1.EvalPhasePending}},
+		buildEvalSetPlan(manifestWithPrebuildAndSet),
+		manifestWithPrebuildAndSet.EvalSets[0],
+	)
+	if evalSetImage != wantPullImage || evalSetNamed["support-agent-env:v12"] != wantResolvedImage {
+		t.Errorf("evalSet images = (%q, %+v), want (%q, %q)", evalSetImage, evalSetNamed, wantPullImage, wantResolvedImage)
 	}
 }
 

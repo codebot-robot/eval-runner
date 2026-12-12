@@ -13,7 +13,7 @@
 # limitations under the License.
 
 FROM alpine:3.21
-RUN apk add --no-cache git git-daemon lighttpd
+RUN apk add --no-cache git git-daemon lighttpd busybox-static
 COPY images/git-server/lighttpd.conf /etc/lighttpd/lighttpd.conf
 WORKDIR /work
 COPY examples/support-agent/ ./
@@ -46,6 +46,51 @@ RUN chmod +x .evals/list && \
     git clone --bare /terminal-bench-work /git/terminal-bench.git && \
     touch /git/terminal-bench.git/git-daemon-export-ok && \
     rm -rf /terminal-bench-work
+
+WORKDIR /prebuilt-image-work
+RUN mkdir -p env .evals && \
+    cp /bin/busybox.static env/busybox.static && \
+    chmod 0755 env/busybox.static && \
+    printf 'built-via-per-repo-registry\n' > env/marker.txt && \
+    printf 'FROM scratch\nCOPY busybox.static /bin/busybox\nCOPY marker.txt /etc/prebuilt-marker\nRUN ["/bin/busybox", "--install", "-s", "/bin"]\n' > env/Dockerfile && \
+    cat <<'LISTEOF' > .evals/list
+#!/bin/sh
+cat <<'EOF'
+{
+  "images": [
+    {
+      "name": "prebuilt-env:v1",
+      "context": "env",
+      "dockerfile": "env/Dockerfile"
+    }
+  ],
+  "evals": [
+    {
+      "id": "registry/prebuilt_pull",
+      "spec": "prebuilt.py@eval",
+      "image": "prebuilt-env:v1",
+      "command": [
+        "/bin/sh",
+        "-c",
+        "read marker < /etc/prebuilt-marker && test \"$marker\" = \"built-via-per-repo-registry\" && printf '{\"schemaVersion\": 1, \"samples\": [{\"id\": \"sample-1\", \"passed\": true, \"score\": 1.0, \"message\": \"%s\"}]}\n' \"$marker\" > /out/results.json"
+      ],
+      "resources": [
+        { "type": "sandbox" }
+      ]
+    }
+  ]
+}
+EOF
+LISTEOF
+RUN chmod +x .evals/list && \
+    git config --global user.email "test@example.com" && \
+    git config --global user.name "Test" && \
+    git init -b main && \
+    git add . && \
+    git commit -m "initial prebuilt-image fixture" && \
+    git clone --bare /prebuilt-image-work /git/prebuilt-image.git && \
+    touch /git/prebuilt-image.git/git-daemon-export-ok && \
+    rm -rf /prebuilt-image-work
 
 WORKDIR /docs-work
 COPY evals/ evals/

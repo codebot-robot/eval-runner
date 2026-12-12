@@ -547,6 +547,18 @@ func (r *RunReconciler) resolveImageRegistry(run *v1alpha1.Run) (registry string
 	return "", false
 }
 
+func (r *RunReconciler) resolvePullImageRegistry(run *v1alpha1.Run) string {
+	r.cfgMu.RLock()
+	configuredRegistry := strings.TrimRight(strings.TrimSpace(r.Config.ImageRegistry), "/")
+	servicePortalOptions := r.Config.ServicePortal
+	r.cfgMu.RUnlock()
+
+	if configuredRegistry != "" {
+		return configuredRegistry
+	}
+	return servicePortalOptions.RegistryPullProxyPrefixForRun(run)
+}
+
 func (r *RunReconciler) resolvedBuildReference(run *v1alpha1.Run, catalog *manifestImageCatalog, prebuildName string) string {
 	if catalog == nil || prebuildName == "" {
 		return ""
@@ -560,6 +572,21 @@ func (r *RunReconciler) resolvedBuildReference(run *v1alpha1.Run, catalog *manif
 		return ""
 	}
 	return resolvedManifestImageReference(registry, run, build.imageKey)
+}
+
+func (r *RunReconciler) resolvedPullReference(run *v1alpha1.Run, catalog *manifestImageCatalog, prebuildName string) string {
+	if catalog == nil || prebuildName == "" {
+		return ""
+	}
+	build, exists := catalog.buildsByPrebuildName[prebuildName]
+	if !exists {
+		return ""
+	}
+	pullRegistry := r.resolvePullImageRegistry(run)
+	if pullRegistry == "" {
+		return ""
+	}
+	return resolvedManifestImageReference(pullRegistry, run, build.imageKey)
 }
 
 func (r *RunReconciler) resolveEvalSandboxImages(
@@ -576,7 +603,7 @@ func (r *RunReconciler) resolveEvalSandboxImages(
 	}
 	selection := catalog.evals[manifestEval.ID]
 	if selection.primaryPrebuild != "" {
-		if resolved := r.resolvedBuildReference(run, catalog, selection.primaryPrebuild); resolved != "" {
+		if resolved := r.resolvedPullReference(run, catalog, selection.primaryPrebuild); resolved != "" {
 			containerImage = resolved
 		}
 	}
@@ -607,7 +634,7 @@ func (r *RunReconciler) resolveEvalSetSandboxImages(
 	catalog := plan.imageCatalog
 	evalSetSelection := catalog.evalSets[evalSet.Name]
 	if evalSetSelection.primaryPrebuild != "" {
-		if resolved := r.resolvedBuildReference(run, catalog, evalSetSelection.primaryPrebuild); resolved != "" {
+		if resolved := r.resolvedPullReference(run, catalog, evalSetSelection.primaryPrebuild); resolved != "" {
 			containerImage = resolved
 		}
 	}
@@ -654,7 +681,7 @@ func (r *RunReconciler) resolvePrebuildSpec(
 			return v1alpha1.ManifestPrebuild{}, false, err
 		}
 		if topPrebuild := catalog.topLevelByName[strings.TrimSpace(manifestPrebuild.Image)]; topPrebuild != "" {
-			if resolved := r.resolvedBuildReference(run, catalog, topPrebuild); resolved != "" {
+			if resolved := r.resolvedPullReference(run, catalog, topPrebuild); resolved != "" {
 				manifestPrebuild.Image = resolved
 			}
 		}
