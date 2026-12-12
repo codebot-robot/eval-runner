@@ -6,12 +6,12 @@
       "verifyPaths": ["examples/terminal-bench"],
       "spec": "terminal-bench/regex-log",
       "image": "alexgshaw/regex-log:20251031",
-      "command": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
+      "command": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "prepare", "/app"],
-        "instructionPath": "/workspace/repo/solve-instruction.md",
+        "prepareCommand": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "prepare", "/app"],
+        "instructionPath": "/var/lib/eval-runner/repo/solve-instruction.md",
         "timeoutSeconds": 900
       }
     },
@@ -21,12 +21,12 @@
       "verifyPaths": ["examples/terminal-bench"],
       "spec": "terminal-bench/regex-log",
       "image": "alexgshaw/regex-log:20251031",
-      "command": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
+      "command": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "verify", "/app"],
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "regex-log", "prepare", "/app"],
-        "instructionPath": "/workspace/repo/noop-instruction.md",
+        "prepareCommand": ["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "regex-log", "prepare", "/app"],
+        "instructionPath": "/var/lib/eval-runner/repo/noop-instruction.md",
         "timeoutSeconds": 900
       }
     }

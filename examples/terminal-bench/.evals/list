@@ -353,16 +353,16 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v can_emit_image_build="
       printf "      \"verifyPaths\": %s,\n", verify_paths_field
       printf "      \"spec\": \"terminal-bench/%s\",\n", escaped_name
       printf "      %s,\n", image_field
-      printf "      \"command\": [\"bash\", \"/workspace/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", escaped_name, escaped_workdir
+      printf "      \"command\": [\"bash\", \"/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"verify\", \"%s\"],\n", escaped_name, escaped_workdir
       printf "      \"timeoutSeconds\": %d,\n", timeouts[i]
       printf "      \"resources\": %s,\n", resources_field
       print "      \"agent\": {"
-      printf "        \"prepareCommand\": [\"bash\", \"/workspace/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
+      printf "        \"prepareCommand\": [\"bash\", \"/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
       if (has_agent_timeouts[i]) {
-        printf "        \"instructionPath\": \"/workspace/out/instruction.md\",\n"
+        printf "        \"instructionPath\": \"/out/instruction.md\",\n"
         printf "        \"timeoutSeconds\": %d\n", agent_timeouts[i]
       } else {
-        printf "        \"instructionPath\": \"/workspace/out/instruction.md\"\n"
+        printf "        \"instructionPath\": \"/out/instruction.md\"\n"
       }
       print "      }"
       print "    },"
