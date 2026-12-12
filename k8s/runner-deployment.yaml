@@ -51,6 +51,9 @@ spec:
         - name: model-cache
           containerPort: 8090
         env:
+        # Soft memory limit tracks the 2Gi container memory limit with headroom for non-Go overhead.
+        - name: GOMEMLIMIT
+          value: "1750MiB"
         - name: POD_NAME
           valueFrom:
             fieldRef:

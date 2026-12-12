@@ -60,6 +60,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -297,48 +298,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Least-privilege namespaced caching per object:
-	// Runs and Comparisons are only cached in evalRunnerNamespace.
-	// Sandboxes and Pods are only cached in sandboxNamespace.
-	cacheOptions := cache.Options{
-		ByObject: map[client.Object]cache.ByObject{
-			&v1alpha1.Run{}: {
-				Namespaces: map[string]cache.Config{
-					evalRunnerNamespace: {},
-				},
-			},
-			&v1alpha1.Comparison{}: {
-				Namespaces: map[string]cache.Config{
-					evalRunnerNamespace: {},
-				},
-			},
-			&v1alpha1.Session{}: {
-				Namespaces: map[string]cache.Config{
-					evalRunnerNamespace: {},
-				},
-			},
-			&v1alpha1.SessionMessage{}: {
-				Namespaces: map[string]cache.Config{
-					evalRunnerNamespace: {},
-				},
-			},
-			&v1alpha1.PooledResource{}: {
-				Namespaces: map[string]cache.Config{
-					evalRunnerNamespace: {},
-				},
-			},
-			&sandboxv1beta1.Sandbox{}: {
-				Namespaces: map[string]cache.Config{
-					sandboxNamespace: {},
-				},
-			},
-			&corev1.Pod{}: {
-				Namespaces: map[string]cache.Config{
-					sandboxNamespace: {},
-				},
-			},
-		},
-	}
+	cacheOptions := newCacheOptions(evalRunnerNamespace, sandboxNamespace)
 
 	mgr, err := ctrl.NewManager(cfg, newManagerOptions(scheme, cacheOptions, leaderElect, evalRunnerNamespace, probeAddr))
 	if err != nil {
@@ -423,10 +383,16 @@ func main() {
 		}
 	}()
 
+	runEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
+	sessionEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
+	sessionMessageEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
+
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
 		Scheme:               mgr.GetScheme(),
+		RunEvents:            runEvents,
+		SessionEvents:        sessionEvents,
 		ClientFactory:        clientFactory,
 		ControllerNamespace:  evalRunnerNamespace,
 		SandboxNamespace:     sandboxNamespace,
@@ -448,9 +414,12 @@ func main() {
 	}
 
 	sessionReconciler := &controller.SessionReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
+		Client:               mgr.GetClient(),
+		APIReader:            mgr.GetAPIReader(),
+		Scheme:               mgr.GetScheme(),
+		SessionEvents:        sessionEvents,
+		SessionMessageEvents: sessionMessageEvents,
+		RunEvents:            runEvents,
 	}
 	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Session")
@@ -460,18 +429,20 @@ func main() {
 	modelCacheStore := modelcache.NewArtifactSinkStore(reloadableSink)
 
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
-		Client:              mgr.GetClient(),
-		APIReader:           mgr.GetAPIReader(),
-		Scheme:              mgr.GetScheme(),
-		ClientFactory:       clientFactory,
-		ControllerNamespace: evalRunnerNamespace,
-		SandboxNamespace:    sandboxNamespace,
-		PKIManager:          pkiManager,
-		NewAgentModel:       controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
-		ModelCacheMode:      clusterConfig.ModelCacheMode,
-		ModelCacheStore:     modelCacheStore,
-		Logger:              setupLog.WithName("session-message"),
-		MaxMessageBytes:     discovery.MaxMessageBytes,
+		Client:               mgr.GetClient(),
+		APIReader:            mgr.GetAPIReader(),
+		Scheme:               mgr.GetScheme(),
+		SessionMessageEvents: sessionMessageEvents,
+		SessionEvents:        sessionEvents,
+		ClientFactory:        clientFactory,
+		ControllerNamespace:  evalRunnerNamespace,
+		SandboxNamespace:     sandboxNamespace,
+		PKIManager:           pkiManager,
+		NewAgentModel:        controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
+		ModelCacheMode:       clusterConfig.ModelCacheMode,
+		ModelCacheStore:      modelCacheStore,
+		Logger:               setupLog.WithName("session-message"),
+		MaxMessageBytes:      discovery.MaxMessageBytes,
 	}
 	if err = sessionMessageReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SessionMessage")
@@ -786,6 +757,42 @@ func newServicePortalClient(options controller.ServicePortalOptions, logger logr
 	return servicePortalClient, closeClient, nil
 }
 
+// newCacheOptions configures least-privilege namespaced caching for active
+// controller types. Session and SessionMessage are intentionally excluded so
+// historical transcripts are never listed or cached in informer memory.
+func newCacheOptions(evalRunnerNamespace, sandboxNamespace string) cache.Options {
+	return cache.Options{
+		DefaultTransform: cache.TransformStripManagedFields(),
+		ByObject: map[client.Object]cache.ByObject{
+			&v1alpha1.Run{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
+			&v1alpha1.Comparison{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
+			&v1alpha1.PooledResource{}: {
+				Namespaces: map[string]cache.Config{
+					evalRunnerNamespace: {},
+				},
+			},
+			&sandboxv1beta1.Sandbox{}: {
+				Namespaces: map[string]cache.Config{
+					sandboxNamespace: {},
+				},
+			},
+			&corev1.Pod{}: {
+				Namespaces: map[string]cache.Config{
+					sandboxNamespace: {},
+				},
+			},
+		},
+	}
+}
+
 func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leaderElect bool, evalRunnerNamespace string, probeAddr string) ctrl.Options {
 	return ctrl.Options{
 		Scheme: scheme,
@@ -799,6 +806,8 @@ func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leade
 					&corev1.PersistentVolumeClaim{},
 					&corev1.Service{},
 					&appsv1.Deployment{},
+					&v1alpha1.Session{},
+					&v1alpha1.SessionMessage{},
 				},
 			},
 		},
