@@ -61,10 +61,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
@@ -192,6 +194,12 @@ type RunReconciler struct {
 	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	ClientFactory sandboxclient.Factory
+
+	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase without a Session informer cache.
+	RunEvents <-chan event.GenericEvent
+	// SessionEvents wakes SessionReconciler when a Run creates or observes a non-terminal Session.
+	SessionEvents chan<- event.GenericEvent
+
 	// SandboxClient can be set directly to override ClientFactory (e.g. for unit testing).
 	SandboxClient    sandboxclient.Client
 	SandboxNamespace string
@@ -338,6 +346,9 @@ type RunReconciler struct {
 
 	manifestCacheLock sync.RWMutex
 	manifestCache     map[string]*v1alpha1.Manifest
+
+	sessionNudgeLock sync.Mutex
+	sessionNudges    map[types.NamespacedName]sessionNudgeRecord
 
 	suiteHistoryCacheLock sync.RWMutex
 	suiteHistoryCache     map[string]cachedSuiteHistory
@@ -977,6 +988,69 @@ func (r *RunReconciler) setCachedManifest(key string, m *v1alpha1.Manifest) {
 	r.manifestCache[key] = m
 }
 
+const defaultSessionRecoveryNudgeInterval = 30 * time.Second
+
+type sessionNudgeRecord struct {
+	runKey   string
+	nudgedAt time.Time
+}
+
+func (r *RunReconciler) nudgeSessionNow(runNamespace, runName, sessionNamespace, sessionName string) {
+	sessionKey := types.NamespacedName{Namespace: sessionNamespace, Name: sessionName}
+	runKey := runNamespace + "/" + runName
+	now := r.now()
+	r.sessionNudgeLock.Lock()
+	if r.sessionNudges == nil {
+		r.sessionNudges = make(map[types.NamespacedName]sessionNudgeRecord)
+	}
+	r.sessionNudges[sessionKey] = sessionNudgeRecord{runKey: runKey, nudgedAt: now}
+	r.sessionNudgeLock.Unlock()
+	enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: sessionNamespace,
+			Name:      sessionName,
+		},
+	})
+}
+
+func (r *RunReconciler) nudgeSessionIfDue(runNamespace, runName, sessionNamespace, sessionName string) {
+	sessionKey := types.NamespacedName{Namespace: sessionNamespace, Name: sessionName}
+	runKey := runNamespace + "/" + runName
+	now := r.now()
+	r.sessionNudgeLock.Lock()
+	if r.sessionNudges == nil {
+		r.sessionNudges = make(map[types.NamespacedName]sessionNudgeRecord)
+	}
+	if record, exists := r.sessionNudges[sessionKey]; exists && now.Sub(record.nudgedAt) < defaultSessionRecoveryNudgeInterval {
+		r.sessionNudgeLock.Unlock()
+		return
+	}
+	r.sessionNudges[sessionKey] = sessionNudgeRecord{runKey: runKey, nudgedAt: now}
+	r.sessionNudgeLock.Unlock()
+	enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: sessionNamespace,
+			Name:      sessionName,
+		},
+	})
+}
+
+func (r *RunReconciler) forgetSessionNudge(sessionKey types.NamespacedName) {
+	r.sessionNudgeLock.Lock()
+	delete(r.sessionNudges, sessionKey)
+	r.sessionNudgeLock.Unlock()
+}
+
+func (r *RunReconciler) forgetSessionNudgesForRun(runKey string) {
+	r.sessionNudgeLock.Lock()
+	for sessionKey, record := range r.sessionNudges {
+		if record.runKey == runKey {
+			delete(r.sessionNudges, sessionKey)
+		}
+	}
+	r.sessionNudgeLock.Unlock()
+}
+
 func (r *RunReconciler) evictCachedManifest(key string) {
 	r.manifestCacheLock.Lock()
 	if r.manifestCache != nil {
@@ -984,6 +1058,7 @@ func (r *RunReconciler) evictCachedManifest(key string) {
 	}
 	r.manifestCacheLock.Unlock()
 	r.evictCachedSuiteHistory(key)
+	r.forgetSessionNudgesForRun(key)
 }
 
 // SetCachedManifest pre-seeds the in-memory manifest cache for a Run (e.g. in tests).
@@ -6132,15 +6207,18 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			logger.Error(createErr, "failed to create agent session", "session", sessionName)
 			return nil, nil
 		}
+		r.nudgeSessionNow(run.Namespace, run.Name, run.Namespace, sessionName)
 		return &runningTaskDecision{action: runningTaskActionRecordSession, sessionName: sessionName}, nil
 	}
 
 	if !session.Status.Phase.IsTerminal() {
+		r.nudgeSessionIfDue(run.Namespace, run.Name, session.Namespace, session.Name)
 		if task.SessionName == "" {
 			return &runningTaskDecision{action: runningTaskActionRecordSession, sessionName: session.Name}, nil
 		}
 		return nil, nil
 	}
+	r.forgetSessionNudge(sessionKey)
 
 	loadAgentOutcome := func() (agentPhaseOutcome, *taskTokensAndCost, bool) {
 		var messageList v1alpha1.SessionMessageList
@@ -7511,10 +7589,9 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}); err != nil {
 		return fmt.Errorf("failed to add branch-head backfill runnable: %w", err)
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles}).
 		For(&v1alpha1.Run{}).
-		Owns(&v1alpha1.Session{}).
 		Watches(
 			&sandboxv1beta1.Sandbox{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -7540,8 +7617,11 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 				}
 				return nil
 			}),
-		).
-		Complete(r)
+		)
+	if r.RunEvents != nil {
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Channel(r.RunEvents, &handler.EnqueueRequestForObject{}))
+	}
+	return controllerBuilder.Complete(r)
 }
 
 func truncateHostList(hosts []string, limit int) []string {
