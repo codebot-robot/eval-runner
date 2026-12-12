@@ -599,7 +599,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 	const realAccessToken = "ya29.real-short-lived-gcp-token-secret"
 	projectIDPattern := regexp.MustCompile(`^eval-[0-9a-f]{8}$`)
 
-	newFixture := func(t *testing.T, exitCode int) (*RunReconciler, client.Client, *fakeGCPProjectProvisioner, *fakeGCPAccessTokenMinter, *fakeServicePortalClient, *sandboxclient.FakeClient, ctrl.Request) {
+	newFixture := func(t *testing.T, exitCode int32) (*RunReconciler, client.Client, *fakeGCPProjectProvisioner, *fakeGCPAccessTokenMinter, *fakeServicePortalClient, *sandboxclient.FakeClient, ctrl.Request) {
 		t.Helper()
 		scheme := setupScheme(t)
 		manifest := &v1alpha1.Manifest{

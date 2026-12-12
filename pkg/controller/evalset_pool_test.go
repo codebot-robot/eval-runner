@@ -607,7 +607,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 					})
 				case slices.Equal(cfg.Command, []string{"./reset.sh"}):
 					// First pod fails resetCommand -> must be torn down and replaced!
-					exitCode := 0
+					var exitCode int32
 					stderr := ""
 					if podIP == "10.0.3.1" {
 						exitCode = 1
@@ -622,7 +622,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 					taskID := cfg.Command[1]
 					taskPodByTaskID[taskID] = podIP
 					// Even if task-1 failed (non-zero exit), resetCommand must still run!
-					exitCode := 0
+					var exitCode int32
 					if taskID == "task-1" {
 						exitCode = 1
 					}

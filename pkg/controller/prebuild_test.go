@@ -163,7 +163,7 @@ func TestPrebuild_RunsOnceForMultipleDependentTasksAndGatesUntilComplete(t *test
 	}
 
 	prebuildPollState := sandboxclient.AsyncTaskRunning
-	prebuildExitCode := 0
+	var prebuildExitCode int32
 	fakeSandboxClient := &sandboxclient.FakeClient{
 		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
 			return &sandboxclient.AsyncTaskStatus{

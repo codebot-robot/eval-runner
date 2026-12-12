@@ -81,7 +81,7 @@ type ProcessConfig struct {
 
 // ExecuteResult holds the outcome of a process execution.
 type ExecuteResult struct {
-	ExitCode int
+	ExitCode int32
 	Stdout   string
 	Stderr   string
 }
@@ -363,7 +363,7 @@ func (c *sandboxdClient) Execute(ctx context.Context, cfg ProcessConfig) (*Execu
 	_, stderrErr := stderrWriter.Write(resp.GetStderr())
 
 	result := &ExecuteResult{
-		ExitCode: int(resp.GetExitCode()),
+		ExitCode: resp.GetExitCode(),
 		Stdout:   stdoutWriter.String(),
 		Stderr:   stderrWriter.String(),
 	}

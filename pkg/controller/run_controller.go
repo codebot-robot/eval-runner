@@ -848,7 +848,7 @@ func (r *RunReconciler) fetchOrCloneRepository(
 			if deadline != nil && !r.now().Before(deadline.Time) {
 				return repositoryFetchResult{executeResult: fetchResult}, nil
 			}
-			var fetchExitCode int
+			var fetchExitCode int32
 			if fetchResult != nil {
 				fetchExitCode = fetchResult.ExitCode
 			}
@@ -1808,7 +1808,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
 		}
 		var cloneStderr string
-		var exitCode int
+		var exitCode int32
 		if fetchResult.executeResult != nil {
 			cloneStderr = fetchResult.executeResult.Stderr
 			exitCode = fetchResult.executeResult.ExitCode
@@ -1851,7 +1851,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step git checkout failed: unauthenticated: %v", checkoutErr))
 		}
 		var checkoutStderr string
-		var exitCode int
+		var exitCode int32
 		if checkoutRes != nil {
 			checkoutStderr = checkoutRes.Stderr
 			exitCode = checkoutRes.ExitCode
@@ -5245,7 +5245,7 @@ func (r *RunReconciler) handleStepExecutionFailure(
 		}, true
 	}
 	var stderr string
-	var exitCode int
+	var exitCode int32
 	if stepResult != nil {
 		stderr = stepResult.Stderr
 		exitCode = stepResult.ExitCode

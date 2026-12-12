@@ -105,7 +105,7 @@ type ToolResult struct {
 	Name     string `json:"name,omitempty"`
 	Command  string `json:"command,omitempty"`
 	Output   string `json:"output,omitempty"`
-	ExitCode int    `json:"exitCode"`
+	ExitCode int32  `json:"exitCode"`
 	IsError  bool   `json:"isError,omitempty"`
 }
 

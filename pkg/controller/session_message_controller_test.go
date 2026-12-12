@@ -461,7 +461,7 @@ func TestSessionMessageReconciler_ConcurrentSlowAssistantCallsWithoutBlockingSes
 	// Advance slowToolSession until its async tool command is Running in the sandbox.
 	slowToolReq := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: slowToolSession.Namespace, Name: slowToolSession.Name}}
 	for _, step := range []struct {
-		msgSeq int
+		msgSeq int32
 	}{
 		{msgSeq: 0},
 		{msgSeq: 1},

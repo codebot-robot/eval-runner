@@ -47,25 +47,25 @@ type FakeClient struct {
 	asyncTasks      map[string]*AsyncTaskStatus
 
 	// Step-based convenience defaults
-	ListExit   int
+	ListExit   int32
 	ListStdout string
 	ListStderr string
 	ListErr    error
 
 	FetchErr    error
-	FetchExit   int
+	FetchExit   int32
 	FetchStderr string
 
 	CloneErr    error
-	CloneExit   int
+	CloneExit   int32
 	CloneStderr string
 
 	CheckoutErr    error
-	CheckoutExit   int
+	CheckoutExit   int32
 	CheckoutStderr string
 
 	InspectErr    error
-	InspectExit   int
+	InspectExit   int32
 	InspectStdout string
 	InspectStderr string
 	InspectLog    []byte
