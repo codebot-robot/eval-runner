@@ -83,15 +83,16 @@ var DefaultGCPProjectEvalRoles = []string{
 	"roles/editor",
 }
 
-// KnownConfigMapKeys is the set of all recognised keys in the eval-runner-config ConfigMap
-// across all eval-runner components (controller, webhook, UI).
-// Keys for scalar options are derived automatically from the pkg/options structs
-// used by controller, webhook, and UI (sinkconfig); structured and deprecated
-// ConfigMap keys are listed explicitly alongside them.
-var KnownConfigMapKeys = mustKnownConfigMapKeys()
-
-func mustKnownConfigMapKeys() map[string]struct{} {
-	keys, err := options.KnownMapKeys(
+// UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data that are not
+// recognised by any component's pkg/options struct (controller, webhook, UI/sinkconfig)
+// or the explicit structured/deprecated ConfigMap keys. Returns nil if cm is nil or all
+// keys are recognised.
+func UnknownConfigMapKeys(cm *corev1.ConfigMap) []string {
+	if cm == nil || len(cm.Data) == 0 {
+		return nil
+	}
+	unknown, err := options.UnknownMapKeysAcross(
+		cm.Data,
 		[]string{
 			ConfigMapKeyModelPrices,
 			ConfigMapKeyRepositories,
@@ -102,18 +103,9 @@ func mustKnownConfigMapKeys() map[string]struct{} {
 		&sinkconfig.Config{},
 	)
 	if err != nil {
-		panic(fmt.Sprintf("deriving known ConfigMap keys: %v", err))
+		panic(fmt.Sprintf("checking known ConfigMap keys: %v", err))
 	}
-	return keys
-}
-
-// UnknownConfigMapKeys returns a sorted slice of keys present in cm.Data
-// that are not in KnownConfigMapKeys. Returns nil if cm is nil or all keys are recognised.
-func UnknownConfigMapKeys(cm *corev1.ConfigMap) []string {
-	if cm == nil {
-		return nil
-	}
-	return options.UnknownKeys(KnownConfigMapKeys, cm.Data)
+	return unknown
 }
 
 // ModelPrice specifies token pricing in USD per 1M tokens.
@@ -220,7 +212,7 @@ func DefaultGitHubConfig() GitHubConfig {
 // Standard option fields on ClusterConfig are bound directly by pkg/options via
 // embedding in Options; adding a new standard option only requires adding the field
 // here (with a desc tag) and setting any non-zero default in InitDefaults — its
-// CLI flag, environment variable, and KnownConfigMapKeys entry are derived automatically.
+// CLI flag, environment variable, and ConfigMap key recognition are derived automatically.
 type ClusterConfig struct {
 	sinkconfig.Config
 

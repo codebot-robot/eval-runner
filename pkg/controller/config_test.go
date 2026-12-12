@@ -43,7 +43,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
-	"github.com/gke-labs/eval-runner/pkg/webhook"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -354,12 +353,16 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 		Data: map[string]string{
 			"artifactBucket":                "gs://b",
 			"artifactDir":                   "/tmp",
+			"artifactCacheDirectory":        "/tmp/eval-runner-artifacts",
 			"artifactMaxUploadBytes":        "10485760",
 			"discoveryDeadline":             "10m",
 			"executionDeadline":             "30m",
 			"maxParallelEvals":              "4",
 			"maxParallelKindSandboxes":      "6",
 			ConfigMapKeyModelSecret:         "sec",
+			ConfigMapKeyModelPrices:         "{}",
+			ConfigMapKeyRepositories:        "org/repo",
+			"sessionServerURL":              "http://eval-runner-sessionserver.eval-runner.svc:8080",
 			"sandboxdImage":                 "img:tag",
 			"evalGracePeriod":               "30s",
 			"githubTokenSecret":             "gh-token",
@@ -557,86 +560,6 @@ func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 	for _, entry := range sinkKnown.entries {
 		if strings.Contains(entry, "unrecognised keys") {
 			t.Errorf("unexpected warning logged for recognized keys: %s", entry)
-		}
-	}
-}
-
-// TestKnownConfigMapKeys_DerivedFromOptions verifies that KnownConfigMapKeys is derived from
-// the pkg/options structs used by controller, webhook, and UI (sinkconfig), matches
-// gke-labs-infra/options UnknownMapKeys for every derived key, and includes the explicit
-// structured and deprecated ConfigMap keys.
-func TestKnownConfigMapKeys_DerivedFromOptions(t *testing.T) {
-	optionTargets := []any{
-		&Options{},
-		&webhook.Options{},
-		&sinkconfig.Config{},
-	}
-	nonOptionKeys := map[string]struct{}{
-		ConfigMapKeyModelPrices:  {},
-		ConfigMapKeyRepositories: {},
-		ConfigMapKeyModelSecret:  {},
-	}
-
-	// Every key derived from each component's options struct must be in KnownConfigMapKeys.
-	derivedKeys, err := options.MapKeys(optionTargets...)
-	if err != nil {
-		t.Fatalf("options.MapKeys failed: %v", err)
-	}
-	for _, key := range derivedKeys {
-		if _, ok := KnownConfigMapKeys[key]; !ok {
-			t.Errorf("option-derived key %q is missing from KnownConfigMapKeys", key)
-		}
-	}
-
-	// Every non-extra key in KnownConfigMapKeys must be accepted by at least one option target
-	// via options.UnknownMapKeys (verifying exact parity with gke-labs-infra/options).
-	probe := make(map[string]string, len(KnownConfigMapKeys))
-	for key := range KnownConfigMapKeys {
-		if _, isNonOption := nonOptionKeys[key]; isNonOption {
-			continue
-		}
-		probe[key] = "value"
-	}
-	remaining := probe
-	for _, target := range optionTargets {
-		unknown, err := options.UnknownMapKeys(target, remaining)
-		if err != nil {
-			t.Fatalf("options.UnknownMapKeys(%T) failed: %v", target, err)
-		}
-		next := make(map[string]string, len(unknown))
-		for _, key := range unknown {
-			next[key] = "value"
-		}
-		remaining = next
-	}
-	if len(remaining) > 0 {
-		t.Errorf("KnownConfigMapKeys contains keys not recognized by any options struct: %v", remaining)
-	}
-
-	// Spot-check representative keys across controller, webhook, UI (sinkconfig), and structured/legacy keys.
-	for _, wantKey := range []string{
-		"artifactBucket",
-		"artifactDir",
-		"artifactCacheDirectory",
-		"artifactMaxUploadBytes",
-		"gcpWorkloadIdentityProvider",
-		"discoveryDeadline",
-		"executionDeadline",
-		"sessionServerURL",
-		"servicePortalControllerAddress",
-		"servicePortalModelCacheBackendURL",
-		"goproxyServicePortalEnabled",
-		"servicePortalsNamespace",
-		"githubWebhookSecret",
-		"webhookRepositories",
-		"allowedCloneHosts",
-		"defaultLimit",
-		ConfigMapKeyModelPrices,
-		ConfigMapKeyRepositories,
-		ConfigMapKeyModelSecret,
-	} {
-		if _, ok := KnownConfigMapKeys[wantKey]; !ok {
-			t.Errorf("KnownConfigMapKeys missing expected key %q", wantKey)
 		}
 	}
 }
