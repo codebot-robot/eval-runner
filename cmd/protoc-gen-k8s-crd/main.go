@@ -46,27 +46,25 @@ type pluginConfig struct {
 func main() {
 	var descriptorSetPath string
 	var targetFile string
-	var outputDir string
-	var pluginOpt string
+	var outputDirectory string
+	var pluginOptions string
 
-	flag.StringVar(&descriptorSetPath, "descriptor-set", "", "Optional path to a FileDescriptorSet binary file (bypasses stdin/stdout protoc plugin protocol)")
+	// Uses --descriptor-set instead of protoc --plugin because ap's protoc wrapper rejects unregistered --<name>_out plugins.
+	flag.StringVar(&descriptorSetPath, "descriptor-set", "", "Path to a FileDescriptorSet binary produced by protoc -o")
 	flag.StringVar(&targetFile, "file", "", "Proto file path within the descriptor set to generate")
-	flag.StringVar(&outputDir, "out", ".", "Output directory when using --descriptor-set")
-	flag.StringVar(&pluginOpt, "opt", "", "Comma-separated plugin options when using --descriptor-set")
+	flag.StringVar(&outputDirectory, "out", ".", "Output directory for generated Go files")
+	flag.StringVar(&pluginOptions, "opt", "", "Comma-separated plugin options")
 	flag.Parse()
 
-	if descriptorSetPath != "" {
-		if err := runFromDescriptorSet(descriptorSetPath, targetFile, outputDir, pluginOpt); err != nil {
-			fmt.Fprintf(os.Stderr, "protoc-gen-k8s-crd: %v\n", err)
-			os.Exit(1)
-		}
-		return
+	if descriptorSetPath == "" {
+		fmt.Fprintln(os.Stderr, "protoc-gen-k8s-crd: --descriptor-set is required")
+		os.Exit(1)
 	}
-
-	options, config := newProtogenOptions()
-	options.Run(func(plugin *protogen.Plugin) error {
-		return generatePlugin(plugin, config)
-	})
+	if err := runFromDescriptorSet(descriptorSetPath, targetFile, outputDirectory, pluginOptions); err != nil {
+		fmt.Fprintf(os.Stderr, "protoc-gen-k8s-crd: %v", err)
+		fmt.Fprintln(os.Stderr)
+		os.Exit(1)
+	}
 }
 
 func newProtogenOptions() (protogen.Options, *pluginConfig) {
@@ -96,38 +94,13 @@ func newProtogenOptions() (protogen.Options, *pluginConfig) {
 	return options, config
 }
 
-func generatePlugin(plugin *protogen.Plugin, config *pluginConfig) error {
-	plugin.SupportedFeatures = uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL)
-	for _, file := range plugin.Files {
-		if !file.Generate {
-			continue
-		}
-		if err := generateFile(plugin, file, config); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func runCodeGenerator(request *pluginpb.CodeGeneratorRequest) (*pluginpb.CodeGeneratorResponse, error) {
-	options, config := newProtogenOptions()
-	plugin, err := options.New(request)
-	if err != nil {
-		return nil, fmt.Errorf("initializing protogen plugin: %w", err)
-	}
-	if err := generatePlugin(plugin, config); err != nil {
-		return nil, err
-	}
-	return plugin.Response(), nil
-}
-
-func runFromDescriptorSet(descriptorSetPath, targetFile, outputDir, pluginOpt string) error {
-	raw, err := os.ReadFile(descriptorSetPath)
+func runFromDescriptorSet(descriptorSetPath, targetFile, outputDirectory, pluginOptions string) error {
+	descriptorBytes, err := os.ReadFile(descriptorSetPath)
 	if err != nil {
 		return fmt.Errorf("reading descriptor set %s: %w", descriptorSetPath, err)
 	}
 	var descriptorSet descriptorpb.FileDescriptorSet
-	if err := proto.Unmarshal(raw, &descriptorSet); err != nil {
+	if err := proto.Unmarshal(descriptorBytes, &descriptorSet); err != nil {
 		return fmt.Errorf("unmarshaling descriptor set %s: %w", descriptorSetPath, err)
 	}
 
@@ -144,20 +117,32 @@ func runFromDescriptorSet(descriptorSetPath, targetFile, outputDir, pluginOpt st
 		FileToGenerate: filesToGenerate,
 		ProtoFile:      descriptorSet.File,
 	}
-	if pluginOpt != "" {
-		request.Parameter = &pluginOpt
+	if pluginOptions != "" {
+		request.Parameter = &pluginOptions
 	}
 
-	response, err := runCodeGenerator(request)
+	options, config := newProtogenOptions()
+	plugin, err := options.New(request)
 	if err != nil {
-		return err
+		return fmt.Errorf("initializing protogen plugin: %w", err)
 	}
+	plugin.SupportedFeatures = uint64(pluginpb.CodeGeneratorResponse_FEATURE_PROTO3_OPTIONAL)
+	for _, file := range plugin.Files {
+		if !file.Generate {
+			continue
+		}
+		if err := generateFile(plugin, file, config); err != nil {
+			return err
+		}
+	}
+
+	response := plugin.Response()
 	if response.GetError() != "" {
 		return fmt.Errorf("code generation failed: %s", response.GetError())
 	}
 
 	for _, file := range response.File {
-		outputPath := filepath.Join(outputDir, file.GetName())
+		outputPath := filepath.Join(outputDirectory, file.GetName())
 		if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
 			return fmt.Errorf("creating output directory for %s: %w", outputPath, err)
 		}
@@ -176,9 +161,9 @@ const (
 	messageKindListRoot
 )
 
-func linef(buf *bytes.Buffer, formatStr string, args ...any) {
-	fmt.Fprintf(buf, formatStr, args...)
-	fmt.Fprintln(buf)
+func linef(buffer *bytes.Buffer, formatString string, args ...any) {
+	fmt.Fprintf(buffer, formatString, args...)
+	fmt.Fprintln(buffer)
 }
 
 func classifyRootMessage(message *protogen.Message) messageKind {
@@ -273,8 +258,8 @@ func generateFile(plugin *protogen.Plugin, file *protogen.File, config *pluginCo
 	baseName := strings.TrimSuffix(filepath.Base(file.Desc.Path()), ".proto")
 	outputName := baseName + "_crd.pb.go"
 
-	var buf bytes.Buffer
-	writeHeader(&buf, file.Desc.Path(), packageName)
+	var buffer bytes.Buffer
+	writeHeader(&buffer, file.Desc.Path(), packageName)
 
 	var orderedEnums []*protogen.Enum
 	for _, enum := range file.Enums {
@@ -290,24 +275,28 @@ func generateFile(plugin *protogen.Plugin, file *protogen.File, config *pluginCo
 	}
 
 	for _, enum := range orderedEnums {
-		writeEnum(&buf, enum)
+		writeEnum(&buffer, enum)
 	}
 	for _, message := range orderedMessages {
-		writeMessage(&buf, message, config)
+		if err := writeMessage(&buffer, message, config); err != nil {
+			return err
+		}
 	}
 	for _, message := range orderedMessages {
-		writeDeepCopy(&buf, message, config)
+		if err := writeDeepCopy(&buffer, message, config); err != nil {
+			return err
+		}
 	}
 
-	fmt.Fprintln(&buf, "func init() {")
-	var regArgs []string
+	fmt.Fprintln(&buffer, "func init() {")
+	var registeredTypes []string
 	for _, root := range roots {
-		regArgs = append(regArgs, "&"+root.GoIdent.GoName+"{}")
+		registeredTypes = append(registeredTypes, "&"+root.GoIdent.GoName+"{}")
 	}
-	linef(&buf, "SchemeBuilder.Register(%s)", strings.Join(regArgs, ", "))
-	fmt.Fprintln(&buf, "}")
+	linef(&buffer, "SchemeBuilder.Register(%s)", strings.Join(registeredTypes, ", "))
+	fmt.Fprintln(&buffer, "}")
 
-	formatted, err := format.Source(buf.Bytes())
+	formatted, err := format.Source(buffer.Bytes())
 	if err != nil {
 		return fmt.Errorf("formatting generated CRD file %s: %w", outputName, err)
 	}
@@ -319,8 +308,8 @@ func generateFile(plugin *protogen.Plugin, file *protogen.File, config *pluginCo
 	return nil
 }
 
-func writeHeader(buf *bytes.Buffer, sourcePath, packageName string) {
-	buf.WriteString(`// Copyright 2026 Google LLC
+func writeHeader(buffer *bytes.Buffer, sourcePath, packageName string) {
+	buffer.WriteString(`// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -335,78 +324,100 @@ func writeHeader(buf *bytes.Buffer, sourcePath, packageName string) {
 // limitations under the License.
 
 `)
-	fmt.Fprintln(buf, "// Code generated by protoc-gen-k8s-crd. DO NOT EDIT.")
-	linef(buf, "// source: %s", sourcePath)
-	fmt.Fprintln(buf)
-	linef(buf, "package %s", packageName)
-	fmt.Fprintln(buf)
-	fmt.Fprintln(buf, "import (")
-	fmt.Fprintln(buf, `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"`)
-	fmt.Fprintln(buf, `"k8s.io/apimachinery/pkg/runtime"`)
-	fmt.Fprintln(buf, ")")
-	fmt.Fprintln(buf)
+	fmt.Fprintln(buffer, "// Code generated by protoc-gen-k8s-crd. DO NOT EDIT.")
+	linef(buffer, "// source: %s", sourcePath)
+	fmt.Fprintln(buffer)
+	linef(buffer, "package %s", packageName)
+	fmt.Fprintln(buffer)
+	fmt.Fprintln(buffer, "import (")
+	fmt.Fprintln(buffer, `metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"`)
+	fmt.Fprintln(buffer, `"k8s.io/apimachinery/pkg/runtime"`)
+	fmt.Fprintln(buffer, ")")
+	fmt.Fprintln(buffer)
 }
 
-func writeEnum(buf *bytes.Buffer, enum *protogen.Enum) {
+func writeEnum(buffer *bytes.Buffer, enum *protogen.Enum) {
 	enumName := enum.GoIdent.GoName
-	writeFilteredComments(buf, enum.Comments.Leading)
-	linef(buf, "type %s string", enumName)
-	fmt.Fprintln(buf)
+	writeFilteredComments(buffer, enum.Comments.Leading)
+	linef(buffer, "type %s string", enumName)
+	fmt.Fprintln(buffer)
 
 	prefix := upperSnake(enumName) + "_"
-	fmt.Fprintln(buf, "const (")
+	fmt.Fprintln(buffer, "const (")
 	for _, value := range enum.Values {
 		rawName := string(value.Desc.Name())
 		suffix := strings.TrimPrefix(rawName, prefix)
 		if suffix == "UNSPECIFIED" || (value.Desc.Number() == 0 && strings.HasSuffix(rawName, "_UNSPECIFIED")) {
 			continue
 		}
-		pascalSuffix := upperSnakeToPascal(suffix)
-		constName := enumName + pascalSuffix
+		pascalSuffix := snakeToPascal(suffix)
+		constantName := enumName + pascalSuffix
 		wireValue := pascalSuffix
 		if customValue, ok := commentDirective(value.Comments.Leading, "value"); ok {
 			wireValue = customValue
 		}
-		writeFilteredComments(buf, value.Comments.Leading)
-		linef(buf, "%s %s = %q", constName, enumName, wireValue)
-		fmt.Fprintln(buf)
+		writeFilteredComments(buffer, value.Comments.Leading)
+		linef(buffer, "%s %s = %q", constantName, enumName, wireValue)
+		fmt.Fprintln(buffer)
 	}
-	fmt.Fprintln(buf, ")")
-	fmt.Fprintln(buf)
+	fmt.Fprintln(buffer, ")")
+	fmt.Fprintln(buffer)
 }
 
-func writeMessage(buf *bytes.Buffer, message *protogen.Message, config *pluginConfig) {
+func writeMessage(buffer *bytes.Buffer, message *protogen.Message, config *pluginConfig) error {
 	kind := classifyRootMessage(message)
 	typeName := message.GoIdent.GoName
 
-	writeFilteredComments(buf, message.Comments.Leading)
+	writeFilteredComments(buffer, message.Comments.Leading)
 	// DeepCopy methods are generated directly by this plugin; disable controller-gen object generation for this type.
-	fmt.Fprintln(buf, "// +kubebuilder:object:generate=false")
-	linef(buf, "type %s struct {", typeName)
+	fmt.Fprintln(buffer, "// +kubebuilder:object:generate=false")
+	linef(buffer, "type %s struct {", typeName)
 
 	if kind == messageKindObjectRoot {
-		fmt.Fprintln(buf, `metav1.TypeMeta `+"`"+`json:",inline"`+"`")
-		fmt.Fprintln(buf, `metav1.ObjectMeta `+"`"+`json:"metadata,omitempty"`+"`")
-		fmt.Fprintln(buf)
+		fmt.Fprintln(buffer, `metav1.TypeMeta `+"`"+`json:",inline"`+"`")
+		fmt.Fprintln(buffer, `metav1.ObjectMeta `+"`"+`json:"metadata,omitempty"`+"`")
+		fmt.Fprintln(buffer)
 	} else if kind == messageKindListRoot {
-		fmt.Fprintln(buf, `metav1.TypeMeta `+"`"+`json:",inline"`+"`")
-		fmt.Fprintln(buf, `metav1.ListMeta `+"`"+`json:"metadata,omitempty"`+"`")
+		fmt.Fprintln(buffer, `metav1.TypeMeta `+"`"+`json:",inline"`+"`")
+		fmt.Fprintln(buffer, `metav1.ListMeta `+"`"+`json:"metadata,omitempty"`+"`")
 	}
 
 	for _, field := range message.Fields {
 		if kind != messageKindRegular && field.Desc.Name() == "metadata" {
 			continue
 		}
-		writeField(buf, field, kind, config)
+		if err := validateField(field); err != nil {
+			return err
+		}
+		if err := writeField(buffer, field, kind, config); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(buf, "}")
-	fmt.Fprintln(buf)
+	fmt.Fprintln(buffer, "}")
+	fmt.Fprintln(buffer)
+	return nil
 }
 
-func writeField(buf *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) {
-	writeFilteredComments(buf, field.Comments.Leading)
-	goName := goFieldName(string(field.Desc.Name()))
-	goType := fieldGoType(field, parentKind, config)
+func validateField(field *protogen.Field) error {
+	if field.Oneof != nil && !field.Oneof.Desc.IsSynthetic() {
+		return fmt.Errorf("field %s: oneof fields are not supported in CRD messages", field.Desc.FullName())
+	}
+	if field.Desc.IsList() && field.Desc.Kind() == protoreflect.BytesKind {
+		return fmt.Errorf("field %s: repeated bytes fields are not supported in CRD messages", field.Desc.FullName())
+	}
+	if field.Desc.IsMap() && field.Message != nil && len(field.Message.Fields) == 2 && field.Message.Fields[1].Desc.Kind() == protoreflect.BytesKind {
+		return fmt.Errorf("field %s: map values of type bytes are not supported in CRD messages", field.Desc.FullName())
+	}
+	return nil
+}
+
+func writeField(buffer *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) error {
+	writeFilteredComments(buffer, field.Comments.Leading)
+	goName := snakeToPascal(string(field.Desc.Name()))
+	goType, err := fieldGoType(field, parentKind, config)
+	if err != nil {
+		return err
+	}
 	jsonName := field.Desc.JSONName()
 	omitempty := hasCommentMarker(field.Comments.Leading, markerOptional)
 	if parentKind == messageKindObjectRoot && (field.Desc.Name() == "spec" || field.Desc.Name() == "status") {
@@ -419,61 +430,79 @@ func writeField(buf *bytes.Buffer, field *protogen.Field, parentKind messageKind
 	if omitempty {
 		tag += ",omitempty"
 	}
-	linef(buf, "%s %s `json:%q`", goName, goType, tag)
+	linef(buffer, "%s %s `json:%q`", goName, goType, tag)
+	return nil
 }
 
-func fieldGoType(field *protogen.Field, parentKind messageKind, config *pluginConfig) string {
+func fieldGoType(field *protogen.Field, parentKind messageKind, config *pluginConfig) (string, error) {
 	if field.Desc.IsMap() {
-		keyType := scalarGoType(field.Message.Fields[0].Desc.Kind())
+		keyType, err := scalarGoType(field.Message.Fields[0].Desc.Kind())
+		if err != nil {
+			return "", fmt.Errorf("field %s map key: %w", field.Desc.FullName(), err)
+		}
 		valueField := field.Message.Fields[1]
-		valueType := singularGoType(valueField, config)
-		return fmt.Sprintf("map[%s]%s", keyType, valueType)
+		valueType, err := singularGoType(valueField, config)
+		if err != nil {
+			return "", fmt.Errorf("field %s map value: %w", field.Desc.FullName(), err)
+		}
+		return fmt.Sprintf("map[%s]%s", keyType, valueType), nil
 	}
 
 	if field.Desc.IsList() {
-		return "[]" + singularGoType(field, config)
+		elementType, err := singularGoType(field, config)
+		if err != nil {
+			return "", err
+		}
+		return "[]" + elementType, nil
 	}
 
 	if field.Message != nil {
 		fullName := string(field.Message.Desc.FullName())
 		if fullName == "google.protobuf.Timestamp" {
 			if customType, ok := commentDirective(field.Comments.Leading, "type"); ok {
-				return "*" + customType
+				return "*" + customType, nil
 			}
-			return "*metav1.Time"
+			return "*metav1.Time", nil
 		}
 		baseType := messageGoType(field.Message, config)
 		if parentKind == messageKindObjectRoot && (field.Desc.Name() == "spec" || field.Desc.Name() == "status") {
-			return baseType
+			return baseType, nil
 		}
 		if hasCommentMarker(field.Comments.Leading, markerOptional) {
-			return "*" + baseType
+			return "*" + baseType, nil
 		}
-		return baseType
+		return baseType, nil
 	}
 
-	baseType := singularGoType(field, config)
-	if field.Desc.HasOptionalKeyword() {
-		return "*" + baseType
+	baseType, err := singularGoType(field, config)
+	if err != nil {
+		return "", err
 	}
-	return baseType
+	if field.Desc.HasOptionalKeyword() {
+		return "*" + baseType, nil
+	}
+	return baseType, nil
 }
 
-func singularGoType(field *protogen.Field, config *pluginConfig) string {
+func singularGoType(field *protogen.Field, config *pluginConfig) (string, error) {
 	if field.Message != nil {
 		fullName := string(field.Message.Desc.FullName())
 		if fullName == "google.protobuf.Timestamp" {
 			if customType, ok := commentDirective(field.Comments.Leading, "type"); ok {
-				return customType
+				return customType, nil
 			}
-			return "metav1.Time"
+			return "metav1.Time", nil
 		}
-		return messageGoType(field.Message, config)
+		return messageGoType(field.Message, config), nil
 	}
 	if field.Enum != nil {
-		return field.Enum.GoIdent.GoName
+		return field.Enum.GoIdent.GoName, nil
 	}
-	return scalarGoType(field.Desc.Kind())
+	goType, err := scalarGoType(field.Desc.Kind())
+	if err != nil {
+		return "", fmt.Errorf("field %s: %w", field.Desc.FullName(), err)
+	}
+	return goType, nil
 }
 
 func messageGoType(message *protogen.Message, config *pluginConfig) string {
@@ -487,149 +516,169 @@ func messageGoType(message *protogen.Message, config *pluginConfig) string {
 	return message.GoIdent.GoName
 }
 
-func scalarGoType(kind protoreflect.Kind) string {
+func scalarGoType(kind protoreflect.Kind) (string, error) {
 	switch kind {
 	case protoreflect.BoolKind:
-		return "bool"
+		return "bool", nil
 	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
-		return "int32"
+		return "int32", nil
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
-		return "int64"
+		return "int64", nil
 	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
-		return "uint32"
+		return "uint32", nil
 	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
-		return "uint64"
+		return "uint64", nil
 	case protoreflect.FloatKind:
-		return "float32"
+		return "float32", nil
 	case protoreflect.DoubleKind:
-		return "float64"
+		return "float64", nil
 	case protoreflect.StringKind:
-		return "string"
+		return "string", nil
 	case protoreflect.BytesKind:
-		return "[]byte"
+		return "[]byte", nil
 	default:
-		return "any"
+		return "", fmt.Errorf("unsupported protobuf field kind %v", kind)
 	}
 }
 
-func writeDeepCopy(buf *bytes.Buffer, message *protogen.Message, config *pluginConfig) {
+func writeDeepCopy(buffer *bytes.Buffer, message *protogen.Message, config *pluginConfig) error {
 	kind := classifyRootMessage(message)
 	typeName := message.GoIdent.GoName
 
-	fmt.Fprintln(buf, "// DeepCopyInto copies the receiver, writing into out. in must be non-nil.")
-	linef(buf, "func (in *%s) DeepCopyInto(out *%s) {", typeName, typeName)
-	fmt.Fprintln(buf, "*out = *in")
+	fmt.Fprintln(buffer, "// DeepCopyInto copies the receiver, writing into out. in must be non-nil.")
+	linef(buffer, "func (in *%s) DeepCopyInto(out *%s) {", typeName, typeName)
+	fmt.Fprintln(buffer, "*out = *in")
 
 	if kind == messageKindObjectRoot {
-		fmt.Fprintln(buf, "out.TypeMeta = in.TypeMeta")
-		fmt.Fprintln(buf, "in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)")
+		fmt.Fprintln(buffer, "out.TypeMeta = in.TypeMeta")
+		fmt.Fprintln(buffer, "in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)")
 	} else if kind == messageKindListRoot {
-		fmt.Fprintln(buf, "out.TypeMeta = in.TypeMeta")
-		fmt.Fprintln(buf, "in.ListMeta.DeepCopyInto(&out.ListMeta)")
+		fmt.Fprintln(buffer, "out.TypeMeta = in.TypeMeta")
+		fmt.Fprintln(buffer, "in.ListMeta.DeepCopyInto(&out.ListMeta)")
 	}
 
 	for _, field := range message.Fields {
 		if kind != messageKindRegular && field.Desc.Name() == "metadata" {
 			continue
 		}
-		writeFieldDeepCopy(buf, field, kind, config)
+		if err := writeFieldDeepCopy(buffer, field, kind, config); err != nil {
+			return err
+		}
 	}
-	fmt.Fprintln(buf, "}")
-	fmt.Fprintln(buf)
+	fmt.Fprintln(buffer, "}")
+	fmt.Fprintln(buffer)
 
-	linef(buf, "// DeepCopy copies the receiver, creating a new %s.", typeName)
-	linef(buf, "func (in *%s) DeepCopy() *%s {", typeName, typeName)
-	fmt.Fprintln(buf, "if in == nil {")
-	fmt.Fprintln(buf, "return nil")
-	fmt.Fprintln(buf, "}")
-	linef(buf, "out := new(%s)", typeName)
-	fmt.Fprintln(buf, "in.DeepCopyInto(out)")
-	fmt.Fprintln(buf, "return out")
-	fmt.Fprintln(buf, "}")
-	fmt.Fprintln(buf)
+	linef(buffer, "// DeepCopy copies the receiver, creating a new %s.", typeName)
+	linef(buffer, "func (in *%s) DeepCopy() *%s {", typeName, typeName)
+	fmt.Fprintln(buffer, "if in == nil {")
+	fmt.Fprintln(buffer, "return nil")
+	fmt.Fprintln(buffer, "}")
+	linef(buffer, "out := new(%s)", typeName)
+	fmt.Fprintln(buffer, "in.DeepCopyInto(out)")
+	fmt.Fprintln(buffer, "return out")
+	fmt.Fprintln(buffer, "}")
+	fmt.Fprintln(buffer)
 
 	if kind == messageKindObjectRoot || kind == messageKindListRoot {
-		fmt.Fprintln(buf, "// DeepCopyObject copies the receiver, creating a new runtime.Object.")
-		linef(buf, "func (in *%s) DeepCopyObject() runtime.Object {", typeName)
-		fmt.Fprintln(buf, "if c := in.DeepCopy(); c != nil {")
-		fmt.Fprintln(buf, "return c")
-		fmt.Fprintln(buf, "}")
-		fmt.Fprintln(buf, "return nil")
-		fmt.Fprintln(buf, "}")
-		fmt.Fprintln(buf)
+		fmt.Fprintln(buffer, "// DeepCopyObject copies the receiver, creating a new runtime.Object.")
+		linef(buffer, "func (in *%s) DeepCopyObject() runtime.Object {", typeName)
+		fmt.Fprintln(buffer, "if c := in.DeepCopy(); c != nil {")
+		fmt.Fprintln(buffer, "return c")
+		fmt.Fprintln(buffer, "}")
+		fmt.Fprintln(buffer, "return nil")
+		fmt.Fprintln(buffer, "}")
+		fmt.Fprintln(buffer)
 	}
+	return nil
 }
 
-func writeFieldDeepCopy(buf *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) {
-	goName := goFieldName(string(field.Desc.Name()))
+func writeFieldDeepCopy(buffer *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) error {
+	goName := snakeToPascal(string(field.Desc.Name()))
 
 	if field.Desc.IsMap() {
-		goType := fieldGoType(field, parentKind, config)
-		valueField := field.Message.Fields[1]
-		linef(buf, "if in.%s != nil {", goName)
-		linef(buf, "in, out := &in.%s, &out.%s", goName, goName)
-		linef(buf, "*out = make(%s, len(*in))", goType)
-		fmt.Fprintln(buf, "for key, val := range *in {")
-		if valueField.Message != nil {
-			linef(buf, "var outVal %s", singularGoType(valueField, config))
-			fmt.Fprintln(buf, "val.DeepCopyInto(&outVal)")
-			fmt.Fprintln(buf, "(*out)[key] = outVal")
-		} else {
-			fmt.Fprintln(buf, "(*out)[key] = val")
+		goType, err := fieldGoType(field, parentKind, config)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintln(buf, "}")
-		fmt.Fprintln(buf, "}")
-		return
+		valueField := field.Message.Fields[1]
+		linef(buffer, "if in.%s != nil {", goName)
+		linef(buffer, "in, out := &in.%s, &out.%s", goName, goName)
+		linef(buffer, "*out = make(%s, len(*in))", goType)
+		fmt.Fprintln(buffer, "for key, value := range *in {")
+		if valueField.Message != nil {
+			valueType, err := singularGoType(valueField, config)
+			if err != nil {
+				return err
+			}
+			linef(buffer, "var copiedValue %s", valueType)
+			fmt.Fprintln(buffer, "value.DeepCopyInto(&copiedValue)")
+			fmt.Fprintln(buffer, "(*out)[key] = copiedValue")
+		} else {
+			fmt.Fprintln(buffer, "(*out)[key] = value")
+		}
+		fmt.Fprintln(buffer, "}")
+		fmt.Fprintln(buffer, "}")
+		return nil
 	}
 
 	if field.Desc.IsList() {
-		elemType := singularGoType(field, config)
-		linef(buf, "if in.%s != nil {", goName)
-		linef(buf, "in, out := &in.%s, &out.%s", goName, goName)
-		linef(buf, "*out = make([]%s, len(*in))", elemType)
-		if field.Message != nil {
-			fmt.Fprintln(buf, "for i := range *in {")
-			fmt.Fprintln(buf, "(*in)[i].DeepCopyInto(&(*out)[i])")
-			fmt.Fprintln(buf, "}")
-		} else {
-			fmt.Fprintln(buf, "copy(*out, *in)")
+		elementType, err := singularGoType(field, config)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintln(buf, "}")
-		return
+		linef(buffer, "if in.%s != nil {", goName)
+		linef(buffer, "in, out := &in.%s, &out.%s", goName, goName)
+		linef(buffer, "*out = make([]%s, len(*in))", elementType)
+		if field.Message != nil {
+			fmt.Fprintln(buffer, "for i := range *in {")
+			fmt.Fprintln(buffer, "(*in)[i].DeepCopyInto(&(*out)[i])")
+			fmt.Fprintln(buffer, "}")
+		} else {
+			fmt.Fprintln(buffer, "copy(*out, *in)")
+		}
+		fmt.Fprintln(buffer, "}")
+		return nil
 	}
 
 	if field.Message != nil {
-		goType := fieldGoType(field, parentKind, config)
-		if strings.HasPrefix(goType, "*") {
-			elemType := strings.TrimPrefix(goType, "*")
-			linef(buf, "if in.%s != nil {", goName)
-			linef(buf, "in, out := &in.%s, &out.%s", goName, goName)
-			linef(buf, "*out = new(%s)", elemType)
-			fmt.Fprintln(buf, "(*in).DeepCopyInto(*out)")
-			fmt.Fprintln(buf, "}")
-		} else {
-			linef(buf, "in.%s.DeepCopyInto(&out.%s)", goName, goName)
+		goType, err := fieldGoType(field, parentKind, config)
+		if err != nil {
+			return err
 		}
-		return
+		if strings.HasPrefix(goType, "*") {
+			elementType := strings.TrimPrefix(goType, "*")
+			linef(buffer, "if in.%s != nil {", goName)
+			linef(buffer, "in, out := &in.%s, &out.%s", goName, goName)
+			linef(buffer, "*out = new(%s)", elementType)
+			fmt.Fprintln(buffer, "(*in).DeepCopyInto(*out)")
+			fmt.Fprintln(buffer, "}")
+		} else {
+			linef(buffer, "in.%s.DeepCopyInto(&out.%s)", goName, goName)
+		}
+		return nil
 	}
 
 	if field.Desc.Kind() == protoreflect.BytesKind {
-		linef(buf, "if in.%s != nil {", goName)
-		linef(buf, "in, out := &in.%s, &out.%s", goName, goName)
-		fmt.Fprintln(buf, "*out = make([]byte, len(*in))")
-		fmt.Fprintln(buf, "copy(*out, *in)")
-		fmt.Fprintln(buf, "}")
-		return
+		linef(buffer, "if in.%s != nil {", goName)
+		linef(buffer, "in, out := &in.%s, &out.%s", goName, goName)
+		fmt.Fprintln(buffer, "*out = make([]byte, len(*in))")
+		fmt.Fprintln(buffer, "copy(*out, *in)")
+		fmt.Fprintln(buffer, "}")
+		return nil
 	}
 
 	if field.Desc.HasOptionalKeyword() {
-		elemType := singularGoType(field, config)
-		linef(buf, "if in.%s != nil {", goName)
-		linef(buf, "in, out := &in.%s, &out.%s", goName, goName)
-		linef(buf, "*out = new(%s)", elemType)
-		fmt.Fprintln(buf, "**out = **in")
-		fmt.Fprintln(buf, "}")
+		elementType, err := singularGoType(field, config)
+		if err != nil {
+			return err
+		}
+		linef(buffer, "if in.%s != nil {", goName)
+		linef(buffer, "in, out := &in.%s, &out.%s", goName, goName)
+		linef(buffer, "*out = new(%s)", elementType)
+		fmt.Fprintln(buffer, "**out = **in")
+		fmt.Fprintln(buffer, "}")
 	}
+	return nil
 }
 
 func commentLines(comments protogen.Comments) []string {
@@ -661,51 +710,33 @@ func commentDirective(comments protogen.Comments, key string) (string, bool) {
 	return "", false
 }
 
-func writeFilteredComments(buf *bytes.Buffer, comments protogen.Comments) {
+func writeFilteredComments(buffer *bytes.Buffer, comments protogen.Comments) {
 	for _, line := range commentLines(comments) {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, prefixCRDMarker) {
 			continue
 		}
 		if trimmed == "" {
-			fmt.Fprintln(buf, "//")
+			fmt.Fprintln(buffer, "//")
 		} else {
-			linef(buf, "// %s", trimmed)
+			linef(buffer, "// %s", trimmed)
 		}
 	}
-}
-
-func goFieldName(snake string) string {
-	parts := strings.Split(snake, "_")
-	var builder strings.Builder
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
-		if part == "id" {
-			builder.WriteString("ID")
-			continue
-		}
-		runes := []rune(part)
-		runes[0] = unicode.ToUpper(runes[0])
-		builder.WriteString(string(runes))
-	}
-	return builder.String()
 }
 
 func upperSnake(pascal string) string {
 	var builder strings.Builder
 	runes := []rune(pascal)
-	for i, r := range runes {
-		if i > 0 && unicode.IsUpper(r) && (unicode.IsLower(runes[i-1]) || (i+1 < len(runes) && unicode.IsLower(runes[i+1]))) {
+	for index, character := range runes {
+		if index > 0 && unicode.IsUpper(character) && (unicode.IsLower(runes[index-1]) || (index+1 < len(runes) && unicode.IsLower(runes[index+1]))) {
 			builder.WriteByte('_')
 		}
-		builder.WriteRune(unicode.ToUpper(r))
+		builder.WriteRune(unicode.ToUpper(character))
 	}
 	return builder.String()
 }
 
-func upperSnakeToPascal(snake string) string {
+func snakeToPascal(snake string) string {
 	parts := strings.Split(snake, "_")
 	var builder strings.Builder
 	for _, part := range parts {
