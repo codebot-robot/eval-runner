@@ -2384,6 +2384,10 @@ const evalSamplesListTemplate = `
       <div class="msg-alert" style="margin-bottom:16px">
         {{ .StorageMessage }}
       </div>
+      {{ else if .LoadErrorMessage }}
+      <div class="msg-alert" style="margin-bottom:16px">
+        {{ .LoadErrorMessage }}
+      </div>
       {{ else if .IsTruncatedLog }}
       <div class="msg-alert" style="margin-bottom:16px">
         <strong>Log Truncated:</strong> {{ .TruncatedMessage }}
@@ -2524,6 +2528,10 @@ const sampleTranscriptTemplate = `
       {{ if .StorageMessage }}
       <div class="msg-alert" style="margin-bottom:16px">
         {{ .StorageMessage }}
+      </div>
+      {{ else if .LoadErrorMessage }}
+      <div class="msg-alert" style="margin-bottom:16px">
+        {{ .LoadErrorMessage }}
       </div>
       {{ else if .IsTruncatedLog }}
       <div class="msg-alert" style="margin-bottom:16px">

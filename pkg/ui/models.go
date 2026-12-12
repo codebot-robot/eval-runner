@@ -3114,6 +3114,7 @@ type EvalSamplesListView struct {
 	WarningLogPath   string
 	WarningLogURL    string
 	StorageMessage   string
+	LoadErrorMessage string
 	ArtifactFooter   string
 	Version          string
 }
@@ -3247,6 +3248,7 @@ type SampleTranscriptView struct {
 	IsTruncatedLog         bool
 	TruncatedMessage       string
 	StorageMessage         string
+	LoadErrorMessage       string
 	ArtifactFooter         string
 	Version                string
 }
