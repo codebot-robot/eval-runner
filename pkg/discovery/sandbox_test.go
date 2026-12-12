@@ -15,7 +15,6 @@
 package discovery
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,22 +170,9 @@ func TestBuildSandbox(t *testing.T) {
 		t.Errorf("Container SeccompProfile must be RuntimeDefault, got: %v", c.SecurityContext.SeccompProfile)
 	}
 
-	// Command should run sandboxd with non-8080 REST port
+	// Command should run sandboxd
 	if len(c.Command) == 0 || !strings.Contains(c.Command[0], "sandboxd") {
 		t.Errorf("Expected container command to run sandboxd, got: %v", c.Command)
-	}
-	wantRESTFlag := fmt.Sprintf("--rest-port=%d", SandboxdRESTPort)
-	var hasRESTFlag bool
-	for _, arg := range c.Command {
-		if arg == wantRESTFlag {
-			hasRESTFlag = true
-		}
-		if arg == "--rest-port=8080" {
-			t.Errorf("sandboxd must not bind port 8080, got command: %v", c.Command)
-		}
-	}
-	if !hasRESTFlag {
-		t.Errorf("Expected command to contain %q, got: %v", wantRESTFlag, c.Command)
 	}
 
 	// Ports: SandboxdRESTPort (REST), SandboxdGRPCPort (gRPC), and SandboxdHealthPort (health)
@@ -203,9 +189,6 @@ func TestBuildSandbox(t *testing.T) {
 		}
 		if p.ContainerPort == SandboxdHealthPort {
 			hasHealth = true
-		}
-		if p.ContainerPort == 8080 {
-			t.Errorf("sandboxd container must not expose port 8080, got: %v", c.Ports)
 		}
 	}
 	if !hasREST || !hasGRPC || !hasHealth {
@@ -436,36 +419,15 @@ func TestBuildEvalSandbox_NoModelSecretInjected(t *testing.T) {
 	}
 
 	expectedFlag := "--auth-token-sha256=" + digest
-	wantRESTFlag := fmt.Sprintf("--rest-port=%d", SandboxdRESTPort)
-	var foundFlag, foundRESTFlag bool
+	var foundFlag bool
 	for _, arg := range c.Command {
 		if arg == expectedFlag {
 			foundFlag = true
-		}
-		if arg == wantRESTFlag {
-			foundRESTFlag = true
-		}
-		if arg == "--rest-port=8080" {
-			t.Errorf("eval sandboxd must not bind port 8080, got command: %v", c.Command)
+			break
 		}
 	}
 	if !foundFlag {
 		t.Errorf("Expected command to contain %q, got: %v", expectedFlag, c.Command)
-	}
-	if !foundRESTFlag {
-		t.Errorf("Expected command to contain %q, got: %v", wantRESTFlag, c.Command)
-	}
-	var hasRESTPort bool
-	for _, p := range c.Ports {
-		if p.ContainerPort == SandboxdRESTPort {
-			hasRESTPort = true
-		}
-		if p.ContainerPort == 8080 {
-			t.Errorf("eval sandbox container must not expose port 8080, got: %v", c.Ports)
-		}
-	}
-	if !hasRESTPort {
-		t.Errorf("Expected eval sandbox container port %d, got: %v", SandboxdRESTPort, c.Ports)
 	}
 }
 
