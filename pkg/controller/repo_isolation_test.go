@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
@@ -57,13 +58,14 @@ func TestResolveSandboxWorkingDir(t *testing.T) {
 		want          string
 	}{
 		{name: "explicit absolute workdir", run: runWithRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "/app", phase: evalPhaseAgent, want: "/app"},
+		{name: "explicit container /workspace workdir", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, workdir: "/workspace", phase: evalPhaseAgent, want: "/workspace"},
 		{name: "relative workdir with repo", run: runWithRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "evals/sub", phase: evalPhaseAgent, want: "repo/evals/sub"},
-		{name: "relative workdir without repo", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "evals/sub", phase: evalPhaseCommand, want: "/workspace/evals/sub"},
+		{name: "relative workdir without repo", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "evals/sub", phase: evalPhaseCommand, want: discovery.SandboxWorkspaceRoot + "/evals/sub"},
 		{name: "verify-only prepare detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhasePrepare, sandboxClient: detectingClient, want: "/app"},
 		{name: "verify-only agent detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhaseAgent, sandboxClient: detectingClient, want: "/app"},
 		{name: "verify-only verify uses repo", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhaseVerify, want: "repo"},
 		{name: "none detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutNone, phase: evalPhaseCommand, sandboxClient: detectingClient, want: "/app"},
-		{name: "fallback to /workspace", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, phase: evalPhaseAgent, want: "/workspace"},
+		{name: "fallback to SandboxWorkspaceRoot", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, phase: evalPhaseAgent, want: discovery.SandboxWorkspaceRoot},
 	}
 
 	for _, testCase := range testCases {
@@ -91,9 +93,9 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 		ID: "tb/eval1", Spec: "tb/eval1", Image: "tb:v1", Workdir: "/app",
 		RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
 		VerifyPaths:  []string{"examples/terminal-bench"},
-		Command:      []string{"bash", "/workspace/repo/examples/terminal-bench/run-task.sh"},
+		Command:      []string{"bash", discovery.SandboxRepoDirectory + "/examples/terminal-bench/run-task.sh"},
 		Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
-		Agent:        &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/repo/eval1/instruction.md"},
+		Agent:        &v1alpha1.ManifestEvalAgent{InstructionPath: discovery.SandboxRepoDirectory + "/eval1/instruction.md"},
 	}
 	if sandboxHasInitContainer(reconciler.buildPendingTaskSandbox(run, nil, v1alpha1.EvalStatus{ID: verifyOnlyEval.ID}, &verifyOnlyEval, "sandbox-verify-only", "token"), "checkout-repo") {
 		t.Errorf("expected checkout-repo initContainer to be omitted for repoCheckout=verify-only")
@@ -157,7 +159,7 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 	if err := reconciler.pushStagedVerifyArchive(t.Context(), run, verifyOnlyEval, evalClient); err != nil {
 		t.Fatalf("pushStagedVerifyArchive failed: %v", err)
 	}
-	wantRemove := []string{"rm", "-rf", "--", "/workspace/repo", sandboxVerifyArchivePath}
+	wantRemove := []string{"rm", "-rf", "--", discovery.SandboxRepoDirectory, sandboxVerifyArchivePath}
 	if len(pushCommands) < 1 || !slices.Equal(pushCommands[0], wantRemove) {
 		t.Errorf("expected non-symlink-following rm first on push, got %v", pushCommands)
 	}
@@ -169,5 +171,68 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 	reconciler.evictCachedManifest(runKey)
 	if reconciler.hasRunVerifyStaging(run, evalStatuses, manifest) {
 		t.Errorf("expected run staging directory to be removed on evictCachedManifest")
+	}
+}
+
+func TestResolveInstructionReadPath(t *testing.T) {
+	testCases := []struct {
+		name        string
+		input       string
+		want        string
+		expectError bool
+	}{
+		{
+			name:  "canonical /out instruction path",
+			input: "/out/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:  "file inside SandboxRepoDirectory",
+			input: discovery.SandboxRepoDirectory + "/solve-instruction.md",
+			want:  "/repo/solve-instruction.md",
+		},
+		{
+			name:  "file inside SandboxOutDirectory",
+			input: discovery.SandboxOutDirectory + "/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:  "legacy /workspace/out path accepted during rollout",
+			input: "/workspace/out/instruction.md",
+			want:  "/out/instruction.md",
+		},
+		{
+			name:        "container image /workspace file rejected",
+			input:       "/workspace/plus_comm.v",
+			expectError: true,
+		},
+		{
+			name:        "arbitrary system path rejected",
+			input:       "/etc/passwd",
+			expectError: true,
+		},
+		{
+			name:        "prefix bypass rejected",
+			input:       discovery.SandboxWorkspaceRoot + "-other/instruction.md",
+			expectError: true,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got, err := resolveInstructionReadPath(testCase.input)
+			if testCase.expectError {
+				if err == nil {
+					t.Fatalf("resolveInstructionReadPath(%q) = %q, want error", testCase.input, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveInstructionReadPath(%q) unexpected error: %v", testCase.input, err)
+			}
+			if got != testCase.want {
+				t.Errorf("resolveInstructionReadPath(%q) = %q, want %q", testCase.input, got, testCase.want)
+			}
+		})
 	}
 }

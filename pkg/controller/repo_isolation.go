@@ -43,7 +43,7 @@ import (
 const (
 	detectContainerWorkdirCommand = `cd /proc/1/cwd 2>/dev/null && pwd -P`
 	sandboxVerifyArchiveName      = ".eval-runner-verify.tar.gz"
-	sandboxVerifyArchivePath      = "/workspace/" + sandboxVerifyArchiveName
+	sandboxVerifyArchivePath      = discovery.SandboxWorkspaceRoot + "/" + sandboxVerifyArchiveName
 )
 
 var errStagedVerifyInputMissing = errors.New("staged verification input not found")
@@ -88,25 +88,25 @@ func needsAgentRepoIsolation(run *v1alpha1.Run, manifestEval v1alpha1.ManifestEv
 
 func repoRelativeInstructionPath(instructionPath string) (string, bool) {
 	cleaned := path.Clean(instructionPath)
-	if !strings.HasPrefix(cleaned, "/workspace/repo/") {
+	if !strings.HasPrefix(cleaned, discovery.SandboxRepoDirectory+"/") {
 		return "", false
 	}
-	return strings.TrimPrefix(cleaned, "/workspace/"), true
+	return strings.TrimPrefix(cleaned, discovery.SandboxWorkspaceRoot+"/"), true
 }
 
 func detectContainerWorkingDir(ctx context.Context, sandboxClient sandboxclient.Client) string {
 	if sandboxClient == nil {
-		return "/workspace"
+		return discovery.SandboxWorkspaceRoot
 	}
 	result, err := executeSandboxWithTimeout(ctx, sandboxClient, sandboxclient.ProcessConfig{
 		Command: []string{"/bin/sh", "-c", detectContainerWorkdirCommand},
 	})
 	if err != nil || result == nil || result.ExitCode != 0 {
-		return "/workspace"
+		return discovery.SandboxWorkspaceRoot
 	}
 	detected := strings.TrimSpace(result.Stdout)
 	if detected == "" || !path.IsAbs(detected) {
-		return "/workspace"
+		return discovery.SandboxWorkspaceRoot
 	}
 	return path.Clean(detected)
 }
@@ -125,7 +125,7 @@ func resolveSandboxWorkingDir(
 			return path.Clean(trimmedWorkdir)
 		}
 		cleaned := path.Clean(trimmedWorkdir)
-		baseDirectory := "/workspace"
+		baseDirectory := discovery.SandboxWorkspaceRoot
 		if shouldCloneRepo(run, repoCheckout) {
 			baseDirectory = "repo"
 		}
@@ -215,7 +215,7 @@ func writeFileAtomically(targetPath string, data []byte) error {
 
 func buildVerifyTarCommand(verifyPaths []string) []string {
 	// tar without -h records symlinks without dereferencing, preventing cyclic symlink traversal.
-	command := []string{"tar", "-czf", sandboxVerifyArchivePath, "--exclude=.git", "-C", "/workspace/repo"}
+	command := []string{"tar", "-czf", sandboxVerifyArchivePath, "--exclude=.git", "-C", discovery.SandboxRepoDirectory}
 	if len(verifyPaths) == 0 {
 		return append(command, ".")
 	}
@@ -400,15 +400,15 @@ func (r *RunReconciler) loadStagedRepoInstruction(run *v1alpha1.Run, instruction
 
 func removeSandboxRepoNonFollowing(ctx context.Context, sandboxClient sandboxclient.Client) error {
 	// Use rm -rf (which never follows target symlinks) rather than sandboxd REST DELETE
-	// so an adversarial symlink at /workspace/repo cannot wipe /workspace/out or fail with HTTP 403.
+	// so an adversarial symlink at SandboxRepoDirectory cannot wipe /out or fail with HTTP 403.
 	result, err := executeSandboxWithTimeout(ctx, sandboxClient, sandboxclient.ProcessConfig{
-		Command: []string{"rm", "-rf", "--", "/workspace/repo", sandboxVerifyArchivePath},
+		Command: []string{"rm", "-rf", "--", discovery.SandboxRepoDirectory, sandboxVerifyArchivePath},
 	})
 	if err != nil {
-		return &repoIsolationError{transient: true, err: fmt.Errorf("remove /workspace/repo: %w", err)}
+		return &repoIsolationError{transient: true, err: fmt.Errorf("remove %s: %w", discovery.SandboxRepoDirectory, err)}
 	}
 	if result != nil && result.ExitCode != 0 {
-		return fmt.Errorf("remove /workspace/repo failed (exit %d): %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+		return fmt.Errorf("remove %s failed (exit %d): %s", discovery.SandboxRepoDirectory, result.ExitCode, strings.TrimSpace(result.Stderr))
 	}
 	return nil
 }
@@ -434,13 +434,13 @@ func (r *RunReconciler) pushStagedVerifyArchive(
 		return err
 	}
 	mkdirResult, mkdirErr := executeSandboxWithTimeout(restoreContext, sandboxClient, sandboxclient.ProcessConfig{
-		Command: []string{"mkdir", "-p", "/workspace/repo"},
+		Command: []string{"mkdir", "-p", discovery.SandboxRepoDirectory},
 	})
 	if mkdirErr != nil {
-		return &repoIsolationError{transient: true, err: fmt.Errorf("recreate /workspace/repo: %w", mkdirErr)}
+		return &repoIsolationError{transient: true, err: fmt.Errorf("recreate %s: %w", discovery.SandboxRepoDirectory, mkdirErr)}
 	}
 	if mkdirResult != nil && mkdirResult.ExitCode != 0 {
-		return fmt.Errorf("recreate /workspace/repo failed (exit %d): %s", mkdirResult.ExitCode, strings.TrimSpace(mkdirResult.Stderr))
+		return fmt.Errorf("recreate %s failed (exit %d): %s", discovery.SandboxRepoDirectory, mkdirResult.ExitCode, strings.TrimSpace(mkdirResult.Stderr))
 	}
 
 	if writeErr := sandboxClient.WriteFile(restoreContext, sandboxVerifyArchiveName, bundle, 0o600); writeErr != nil {
@@ -448,7 +448,7 @@ func (r *RunReconciler) pushStagedVerifyArchive(
 	}
 
 	extractResult, extractErr := executeSandboxWithTimeout(restoreContext, sandboxClient, sandboxclient.ProcessConfig{
-		Command: []string{"/bin/sh", "-c", `tar -xzf "$1" -C /workspace/repo && rm -f -- "$1"`, "_", sandboxVerifyArchivePath},
+		Command: []string{"/bin/sh", "-c", `tar -xzf "$1" -C "$2" && rm -f -- "$1"`, "_", sandboxVerifyArchivePath, discovery.SandboxRepoDirectory},
 	})
 	if extractErr != nil {
 		return &repoIsolationError{transient: true, err: fmt.Errorf("extract verification archive: %w", extractErr)}

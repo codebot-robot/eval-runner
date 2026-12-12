@@ -360,7 +360,10 @@ func (r *RunReconciler) newPrebuildSandboxClient(
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
-	options = append(options, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
+	options = append(options,
+		sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)),
+		sandboxclient.WithWorkspaceRoot(discovery.SandboxWorkspaceRootForPod(pod)),
+	)
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()
@@ -947,7 +950,7 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 
 	if prebuildStatus.ExecutionID == "" {
 		executionID := prebuildExecutionID(run.Name, prebuildStatus.Name)
-		workingDirectory := "/workspace"
+		workingDirectory := discovery.SandboxWorkspaceRoot
 		if run.Spec.Repo.URL != "" {
 			workingDirectory = "repo"
 		}
