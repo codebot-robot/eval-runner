@@ -586,13 +586,14 @@ spec:
   evals:
   - terminal-bench/regex-log-agent
   - terminal-bench/regex-log-noop
+  - terminal-bench/regex-log-slow-prepare
 `, runName, terminalBenchCommit)
 
 			harness.KubectlApplyContent(manifest)
 
 			run := harness.WaitForRunPhase("eval-runner", runName, string(v1alpha1.RunPhaseCompleted), 600*time.Second)
-			if len(run.Status.Evals) != 2 {
-				t.Fatalf("Expected 2 tasks in status.tasks, got %d", len(run.Status.Evals))
+			if len(run.Status.Evals) != 3 {
+				t.Fatalf("Expected 3 tasks in status.tasks, got %d", len(run.Status.Evals))
 			}
 
 			taskByID := make(map[string]v1alpha1.EvalStatus)
@@ -655,6 +656,23 @@ spec:
 			}
 			if noopTask.MeanScore == nil || *noopTask.MeanScore != 0.0 {
 				t.Errorf("Expected meanScore 0.0 for failing verify with noop model, got %v", noopTask.MeanScore)
+			}
+
+			slowPrepareTask, ok := taskByID["terminal-bench/regex-log-slow-prepare"]
+			if !ok {
+				t.Fatalf("task terminal-bench/regex-log-slow-prepare not found in status.tasks")
+			}
+			if slowPrepareTask.Phase != v1alpha1.EvalPhaseCompleted {
+				t.Errorf("Expected slow-prepare task Completed, got %s (msg: %s)", slowPrepareTask.Phase, slowPrepareTask.Message)
+			}
+			if slowPrepareTask.Samples != 1 || slowPrepareTask.Successes != 1 {
+				t.Errorf("Expected 1/1 success for slow-prepare task, got %d/%d", slowPrepareTask.Successes, slowPrepareTask.Samples)
+			}
+			if slowPrepareTask.SessionName == "" {
+				t.Errorf("Expected slow-prepare task SessionName to be populated")
+			}
+			if slowPrepareTask.Restarts != 0 {
+				t.Errorf("Expected 0 restarts for slow-prepare task, got %d", slowPrepareTask.Restarts)
 			}
 
 			nodeContainer := fmt.Sprintf("%s-control-plane", harness.clusterName)
