@@ -19,9 +19,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"os"
-	"path"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -40,12 +38,6 @@ type WriteFileCall struct {
 	Path string
 	Data []byte
 	Mode os.FileMode
-}
-
-// DeleteFileCall records the arguments of a DeleteFile call on FakeClient.
-type DeleteFileCall struct {
-	Path      string
-	Recursive bool
 }
 
 // FakeClient is a test fake implementing Client and Factory.
@@ -88,19 +80,10 @@ type FakeClient struct {
 	InspectLog    []byte
 	ManifestBytes []byte
 
-	ReadFileCalls   []string
-	ReadFileFn      func(ctx context.Context, path string) ([]byte, error)
-	WriteFileCalls  []WriteFileCall
-	WriteFileFn     func(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
-	DeleteFileCalls []DeleteFileCall
-	DeleteFileFn    func(ctx context.Context, filePath string, recursive bool) error
-	ListDirCalls    []string
-	ListDirFn       func(ctx context.Context, dirPath string) ([]FileEntry, error)
-
-	// Files and FileModes optionally back ReadFile, WriteFile, DeleteFile, and ListDir
-	// with an in-memory filesystem keyed by normalized sandbox-relative paths (e.g. "repo/task/tests/test.sh").
-	Files     map[string][]byte
-	FileModes map[string]os.FileMode
+	ReadFileCalls  []string
+	ReadFileFn     func(ctx context.Context, path string) ([]byte, error)
+	WriteFileCalls []WriteFileCall
+	WriteFileFn    func(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
 
 	LastPodIP     string
 	LastAuthToken string
@@ -142,15 +125,6 @@ func (f *FakeClient) NewClient(podIP string, opts ...Option) (Client, error) {
 	return f, nil
 }
 
-func normalizeFakeFilePath(filePath string) string {
-	cleaned := path.Clean("/" + strings.TrimPrefix(filePath, "/"))
-	cleaned = strings.TrimPrefix(cleaned, "/")
-	if cleaned == "." {
-		return ""
-	}
-	return cleaned
-}
-
 // ReadFile logs the call and delegates to ReadFileFn if set.
 func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, error) {
 	f.mu.Lock()
@@ -160,32 +134,10 @@ func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, err
 	manifestBytes := f.ManifestBytes
 	listStdout := f.ListStdout
 	readFileLimit := f.ReadFileLimit
-	hasFiles := f.Files != nil
-	var fileData []byte
-	var fileFound bool
-	if hasFiles {
-		norm := normalizeFakeFilePath(filePath)
-		if data, ok := f.Files[norm]; ok {
-			fileData = slices.Clone(data)
-			fileFound = true
-		}
-	}
 	f.mu.Unlock()
 
 	if fn != nil {
 		return fn(ctx, filePath)
-	}
-	if hasFiles {
-		if !fileFound {
-			return nil, fmt.Errorf("file %q not found: %w", filePath, os.ErrNotExist)
-		}
-		if readFileLimit > 0 && int64(len(fileData)) > readFileLimit {
-			return nil, &discovery.LimitError{
-				Stream: "file",
-				Limit:  readFileLimit,
-			}
-		}
-		return fileData, nil
 	}
 	if strings.HasSuffix(filePath, "manifest.json") {
 		var data []byte
@@ -216,7 +168,7 @@ func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, err
 	return nil, nil
 }
 
-// WriteFile records the call and delegates to WriteFileFn or writes into FakeClient.Files.
+// WriteFile records the call and delegates to WriteFileFn if set.
 func (f *FakeClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error {
 	f.mu.Lock()
 	f.WriteFileCalls = append(f.WriteFileCalls, WriteFileCall{
@@ -225,142 +177,12 @@ func (f *FakeClient) WriteFile(ctx context.Context, filePath string, data []byte
 		Mode: mode,
 	})
 	fn := f.WriteFileFn
-	if fn == nil {
-		if f.Files == nil {
-			f.Files = make(map[string][]byte)
-		}
-		if f.FileModes == nil {
-			f.FileModes = make(map[string]os.FileMode)
-		}
-		norm := normalizeFakeFilePath(filePath)
-		f.Files[norm] = slices.Clone(data)
-		perm := mode.Perm()
-		if perm == 0 {
-			perm = 0o644
-		}
-		f.FileModes[norm] = perm
-	}
 	f.mu.Unlock()
 
 	if fn != nil {
 		return fn(ctx, filePath, data, mode)
 	}
 	return nil
-}
-
-// DeleteFile records the call and delegates to DeleteFileFn or removes matching paths from FakeClient.Files.
-func (f *FakeClient) DeleteFile(ctx context.Context, filePath string, recursive bool) error {
-	f.mu.Lock()
-	f.DeleteFileCalls = append(f.DeleteFileCalls, DeleteFileCall{
-		Path:      filePath,
-		Recursive: recursive,
-	})
-	fn := f.DeleteFileFn
-	if fn != nil {
-		f.mu.Unlock()
-		return fn(ctx, filePath, recursive)
-	}
-	if f.Files == nil {
-		f.mu.Unlock()
-		return nil
-	}
-	norm := normalizeFakeFilePath(filePath)
-	deleted := false
-	if _, exists := f.Files[norm]; exists {
-		delete(f.Files, norm)
-		delete(f.FileModes, norm)
-		deleted = true
-	}
-	if recursive {
-		prefix := norm + "/"
-		if norm == "" {
-			prefix = ""
-		}
-		for existing := range f.Files {
-			if prefix == "" || strings.HasPrefix(existing, prefix) {
-				delete(f.Files, existing)
-				delete(f.FileModes, existing)
-				deleted = true
-			}
-		}
-	}
-	f.mu.Unlock()
-	if !deleted {
-		return fmt.Errorf("file %q not found: %w", filePath, os.ErrNotExist)
-	}
-	return nil
-}
-
-// ListDir records the call and delegates to ListDirFn or lists entries from FakeClient.Files.
-func (f *FakeClient) ListDir(ctx context.Context, dirPath string) ([]FileEntry, error) {
-	f.mu.Lock()
-	f.ListDirCalls = append(f.ListDirCalls, dirPath)
-	fn := f.ListDirFn
-	if fn != nil {
-		f.mu.Unlock()
-		return fn(ctx, dirPath)
-	}
-	if f.Files == nil {
-		f.mu.Unlock()
-		return nil, fmt.Errorf("directory %q not found: %w", dirPath, os.ErrNotExist)
-	}
-	norm := normalizeFakeFilePath(dirPath)
-	if _, isFile := f.Files[norm]; isFile {
-		f.mu.Unlock()
-		return nil, fmt.Errorf("path %q is not a directory: %w", dirPath, ErrNotDirectory)
-	}
-	prefix := norm + "/"
-	if norm == "" {
-		prefix = ""
-	}
-	entriesByName := make(map[string]FileEntry)
-	for existing, data := range f.Files {
-		if prefix != "" && !strings.HasPrefix(existing, prefix) {
-			continue
-		}
-		rest := strings.TrimPrefix(existing, prefix)
-		if rest == "" {
-			continue
-		}
-		if slashIndex := strings.IndexByte(rest, '/'); slashIndex >= 0 {
-			dirName := rest[:slashIndex]
-			if _, exists := entriesByName[dirName]; !exists {
-				entriesByName[dirName] = FileEntry{
-					Name: dirName,
-					Type: "directory",
-					Mode: "0755",
-				}
-			}
-		} else {
-			perm := os.FileMode(0o644)
-			if f.FileModes != nil {
-				if configured, ok := f.FileModes[existing]; ok && configured.Perm() != 0 {
-					perm = configured.Perm()
-				}
-			}
-			entriesByName[rest] = FileEntry{
-				Name: rest,
-				Size: int64(len(data)),
-				Type: "file",
-				Mode: fmt.Sprintf("0%03o", perm),
-			}
-		}
-	}
-	f.mu.Unlock()
-
-	if len(entriesByName) == 0 {
-		return nil, fmt.Errorf("directory %q not found: %w", dirPath, os.ErrNotExist)
-	}
-	names := make([]string, 0, len(entriesByName))
-	for name := range entriesByName {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	entries := make([]FileEntry, 0, len(names))
-	for _, name := range names {
-		entries = append(entries, entriesByName[name])
-	}
-	return entries, nil
 }
 
 // Close increments CloseCalls and delegates to CloseFn if set.

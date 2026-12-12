@@ -22,7 +22,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -722,41 +721,19 @@ func TestSandboxClient_KeepaliveParams(t *testing.T) {
 	}
 }
 
-func TestSandboxdClient_WriteDeleteListDir(t *testing.T) {
+func TestSandboxdClient_WriteFile(t *testing.T) {
 	var putMode, putPath, putBody, putAuth string
-	var deletePath, deleteRecursive string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPut:
-			putPath = r.URL.Path
-			putMode = r.URL.Query().Get("mode")
-			putAuth = r.Header.Get("Authorization")
-			bodyBytes, _ := io.ReadAll(r.Body)
-			putBody = string(bodyBytes)
-			w.WriteHeader(http.StatusNoContent)
-		case http.MethodDelete:
-			deletePath = r.URL.Path
-			deleteRecursive = r.URL.Query().Get("recursive")
-			if strings.HasSuffix(r.URL.Path, "missing") {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-		case http.MethodGet:
-			if strings.HasSuffix(r.URL.Path, "regular-file") {
-				w.Header().Set("Content-Type", "application/octet-stream")
-				_, _ = w.Write([]byte("raw"))
-				return
-			}
-			if strings.HasSuffix(r.URL.Path, "missing-dir") {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"path":"/repo/tests","entries":[{"name":"test.sh","size":12,"type":"file","mode":"0755"},{"name":"sub","size":0,"type":"directory","mode":"0755"}]}`))
-		default:
+		if r.Method != http.MethodPut {
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
 		}
+		putPath = r.URL.Path
+		putMode = r.URL.Query().Get("mode")
+		putAuth = r.Header.Get("Authorization")
+		bodyBytes, _ := io.ReadAll(r.Body)
+		putBody = string(bodyBytes)
+		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer server.Close()
 
@@ -766,36 +743,11 @@ func TestSandboxdClient_WriteDeleteListDir(t *testing.T) {
 		authToken:   "secret-token",
 	}
 
-	if err := client.WriteFile(t.Context(), "repo/tests/test.sh", []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := client.WriteFile(t.Context(), ".eval-runner-verify.tar.gz", []byte("tar-bytes"), 0o600); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
-	if putPath != "/v1/files/repo/tests/test.sh" || putMode != "0755" || putBody != "#!/bin/sh\n" || putAuth != "Bearer secret-token" {
+	if putPath != "/v1/files/.eval-runner-verify.tar.gz" || putMode != "0600" || putBody != "tar-bytes" || putAuth != "Bearer secret-token" {
 		t.Errorf("unexpected PUT request: path=%q mode=%q body=%q auth=%q", putPath, putMode, putBody, putAuth)
-	}
-
-	entries, err := client.ListDir(t.Context(), "repo/tests")
-	if err != nil {
-		t.Fatalf("ListDir failed: %v", err)
-	}
-	if len(entries) != 2 || entries[0].Name != "test.sh" || entries[0].Mode != "0755" || entries[1].Type != "directory" {
-		t.Errorf("unexpected ListDir entries: %+v", entries)
-	}
-
-	if _, err := client.ListDir(t.Context(), "repo/regular-file"); !errors.Is(err, ErrNotDirectory) {
-		t.Errorf("expected ErrNotDirectory for regular file, got %v", err)
-	}
-	if _, err := client.ListDir(t.Context(), "repo/missing-dir"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("expected os.ErrNotExist for missing dir, got %v", err)
-	}
-
-	if err := client.DeleteFile(t.Context(), "repo", true); err != nil {
-		t.Fatalf("DeleteFile failed: %v", err)
-	}
-	if deletePath != "/v1/files/repo" || deleteRecursive != "true" {
-		t.Errorf("unexpected DELETE request: path=%q recursive=%q", deletePath, deleteRecursive)
-	}
-	if err := client.DeleteFile(t.Context(), "repo/missing", true); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("expected os.ErrNotExist for missing delete target, got %v", err)
 	}
 }
 

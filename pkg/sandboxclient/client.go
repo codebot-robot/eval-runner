@@ -18,7 +18,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -90,17 +89,6 @@ type ExecuteResult struct {
 	Stderr   string
 }
 
-// ErrNotDirectory is returned by ListDir when the requested path is a regular file rather than a directory.
-var ErrNotDirectory = errors.New("path is not a directory")
-
-// FileEntry describes an entry returned by ListDir on a sandboxd REST server.
-type FileEntry struct {
-	Name string `json:"name"`
-	Size int64  `json:"size"`
-	Type string `json:"type"`
-	Mode string `json:"mode"`
-}
-
 // Client interacts with a sandbox pod running sandboxd.
 type Client interface {
 	// Execute synchronously runs a command in the sandbox.
@@ -118,14 +106,6 @@ type Client interface {
 	// WriteFile writes content to a file in the sandbox filesystem via REST,
 	// creating parent directories automatically and setting the given Unix file mode.
 	WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
-
-	// DeleteFile removes a file or directory in the sandbox filesystem via REST.
-	// Returns os.ErrNotExist if the path does not exist.
-	DeleteFile(ctx context.Context, filePath string, recursive bool) error
-
-	// ListDir lists entries in a sandbox directory via REST.
-	// Returns os.ErrNotExist if the path does not exist, or ErrNotDirectory if it is a file.
-	ListDir(ctx context.Context, dirPath string) ([]FileEntry, error)
 
 	// Close releases any underlying network connections.
 	Close() error
@@ -508,11 +488,11 @@ func (c *sandboxdClient) readFileWithReader(ctx context.Context, filePath string
 }
 
 func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) (returnErr error) {
-	perm := mode.Perm()
-	if perm == 0 {
-		perm = 0o644
+	permissions := mode.Perm()
+	if permissions == 0 {
+		permissions = 0o644
 	}
-	requestURL := fmt.Sprintf("%s?mode=0%03o", c.fileURL(filePath), perm)
+	requestURL := fmt.Sprintf("%s?mode=0%03o", c.fileURL(filePath), permissions)
 
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(data))
 	if err != nil {
@@ -541,110 +521,6 @@ func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []
 	}
 
 	return nil
-}
-
-func (c *sandboxdClient) DeleteFile(ctx context.Context, filePath string, recursive bool) (returnErr error) {
-	requestURL := c.fileURL(filePath)
-	if recursive {
-		requestURL += "?recursive=true"
-	}
-
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodDelete, requestURL, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create HTTP DELETE request: %w", err)
-	}
-	if c.authToken != "" {
-		httpRequest.Header.Set("Authorization", "Bearer "+c.authToken)
-	}
-
-	resp, err := c.httpClient.Do(httpRequest)
-	if err != nil {
-		return fmt.Errorf("failed to execute HTTP DELETE for %s: %w", filePath, err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil && returnErr == nil {
-			returnErr = fmt.Errorf("close response body: %w", closeErr)
-		}
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("file %q not found (HTTP 404): %w", filePath, os.ErrNotExist)
-	}
-
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes))
-		if readErr != nil {
-			return fmt.Errorf("failed to read response body for %s: %w", filePath, readErr)
-		}
-		return fmt.Errorf("HTTP DELETE %s failed with status %d: %s", filePath, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	return nil
-}
-
-type directoryListingResponse struct {
-	Path    string      `json:"path"`
-	Entries []FileEntry `json:"entries"`
-}
-
-func (c *sandboxdClient) ListDir(ctx context.Context, dirPath string) (_ []FileEntry, returnErr error) {
-	requestURL := c.fileURL(dirPath)
-
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP GET request: %w", err)
-	}
-	if c.authToken != "" {
-		httpRequest.Header.Set("Authorization", "Bearer "+c.authToken)
-	}
-
-	resp, err := c.httpClient.Do(httpRequest)
-	if err != nil {
-		return nil, fmt.Errorf("failed to execute HTTP GET for %s: %w", dirPath, err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil && returnErr == nil {
-			returnErr = fmt.Errorf("close response body: %w", closeErr)
-		}
-	}()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("directory %q not found (HTTP 404): %w", dirPath, os.ErrNotExist)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes))
-		if readErr != nil {
-			return nil, fmt.Errorf("failed to read response body for %s: %w", dirPath, readErr)
-		}
-		return nil, fmt.Errorf("HTTP GET %s failed with status %d: %s", dirPath, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-
-	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(contentType, "application/json") {
-		return nil, fmt.Errorf("path %q is not a directory: %w", dirPath, ErrNotDirectory)
-	}
-
-	limit := c.readFileLimit
-	if limit <= 0 {
-		limit = DefaultReadFileLimit
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, fmt.Errorf("failed to read directory listing for %s: %w", dirPath, err)
-	}
-	if int64(len(body)) > limit {
-		return nil, &discovery.LimitError{
-			Stream: "file",
-			Limit:  limit,
-		}
-	}
-
-	var listing directoryListingResponse
-	if err := json.Unmarshal(body, &listing); err != nil {
-		return nil, fmt.Errorf("failed to decode directory listing for %s: %w", dirPath, err)
-	}
-	return listing.Entries, nil
 }
 
 func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit int64) ([]byte, error) {
