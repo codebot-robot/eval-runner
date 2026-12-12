@@ -814,4 +814,19 @@ func TestSandboxdClient_ExecuteAbsoluteCwdOutsideWorkspaceRoot(t *testing.T) {
 			t.Errorf("expected unwrapped command [pwd] for %q, got %v", inRootCwd, mockServer.lastReq.GetConfig().GetCommand())
 		}
 	}
+
+	// 3. WithWorkspaceRoot("/workspace") preserves pre-rollout --root-dir=/workspace semantics.
+	var legacyOptions ClientOptions
+	WithWorkspaceRoot("/workspace")(&legacyOptions)
+	if legacyOptions.WorkspaceRoot != "/workspace" {
+		t.Fatalf("WithWorkspaceRoot set %q, want /workspace", legacyOptions.WorkspaceRoot)
+	}
+	legacyClient := &sandboxdClient{
+		grpcConn:      conn,
+		processClient: processv1.NewProcessServiceClient(conn),
+		workspaceRoot: legacyOptions.WorkspaceRoot,
+	}
+	if got := legacyClient.asyncTaskDirectory("exec-1"); got != "/workspace/out/.sandbox-tasks/exec-1" {
+		t.Errorf("legacy asyncTaskDirectory = %q, want /workspace/out/.sandbox-tasks/exec-1", got)
+	}
 }
