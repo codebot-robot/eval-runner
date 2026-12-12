@@ -235,25 +235,25 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 				Name:      DefaultConfigMapName,
 			},
 			Data: map[string]string{
-				"namespace":     "eval-prod",
-				"configmapName": "custom-eval-config",
-				"listenAddr":    ":9090",
-				configkeys.ConfigMapKeyGitHubWebhookSecret:      "prod-webhook-secret",
-				configkeys.ConfigMapKeyGitHubAppSecret:          "prod-github-app",
-				configkeys.ConfigMapKeyDefaultModel:             "google/gemini-2.5-pro",
-				configkeys.ConfigMapKeyDefaultCohort:            "nightly-2026",
-				configkeys.ConfigMapKeyDefaultLimit:             "25",
-				configkeys.ConfigMapKeyDefaultBatchSize:         "16",
-				configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "96",
-				configkeys.ConfigMapKeyDefaultBudgetUSD:         "3.75",
-				configkeys.ConfigMapKeyWebhookRepositories:      "gke-labs/eval-runner, org/other-repo",
-				configkeys.ConfigMapKeyAllowedCloneHosts:        "github.com, git.internal.example",
-				"workers":                                       "6",
-				"queueSize":                                     "250",
-				configkeys.ConfigMapKeyRepositories:             repositoriesYAML,
+				"namespace":                         "eval-prod",
+				"configmapName":                     "custom-eval-config",
+				"listenAddr":                        ":9090",
+				"githubWebhookSecret":               "prod-webhook-secret",
+				"githubAppSecret":                   "prod-github-app",
+				"defaultModel":                      "google/gemini-2.5-pro",
+				"defaultCohort":                     "nightly-2026",
+				"defaultLimit":                      "25",
+				"defaultBatchSize":                  "16",
+				"defaultMaxSamplesPerEval":          "96",
+				"defaultBudgetUSD":                  "3.75",
+				"webhookRepositories":               "gke-labs/eval-runner, org/other-repo",
+				"allowedCloneHosts":                 "github.com, git.internal.example",
+				"workers":                           "6",
+				"queueSize":                         "250",
+				configkeys.ConfigMapKeyRepositories: repositoriesYAML,
 				// Structured YAML/JSON keys belonging to other components in eval-runner-config.
-				configkeys.ConfigMapKeyModelPrices:    `{"google/gemini-2.5-pro":{"inputPer1M":1.25,"outputPer1M":10.0}}`,
-				configkeys.ConfigMapKeyArtifactBucket: "gs://eval-runner-artifacts",
+				"modelPrices":    `{"google/gemini-2.5-pro":{"inputPer1M":1.25,"outputPer1M":10.0}}`,
+				"artifactBucket": "gs://eval-runner-artifacts",
 			},
 		}
 
@@ -278,18 +278,18 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 func TestResolve_Precedence(t *testing.T) {
 	configMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyGitHubWebhookSecret:      "cm-webhook-secret",
-			configkeys.ConfigMapKeyGitHubAppSecret:          "cm-app-secret",
-			configkeys.ConfigMapKeyDefaultModel:             "cm-model",
-			configkeys.ConfigMapKeyDefaultCohort:            "cm-cohort",
-			configkeys.ConfigMapKeyDefaultLimit:             "10",
-			configkeys.ConfigMapKeyDefaultBatchSize:         "12",
-			configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "48",
-			configkeys.ConfigMapKeyDefaultBudgetUSD:         "2.50",
-			configkeys.ConfigMapKeyWebhookRepositories:      "cm-org/cm-repo",
-			configkeys.ConfigMapKeyAllowedCloneHosts:        "cm.git.example",
-			"workers":                                       "4",
-			"queueSize":                                     "150",
+			"githubWebhookSecret":      "cm-webhook-secret",
+			"githubAppSecret":          "cm-app-secret",
+			"defaultModel":             "cm-model",
+			"defaultCohort":            "cm-cohort",
+			"defaultLimit":             "10",
+			"defaultBatchSize":         "12",
+			"defaultMaxSamplesPerEval": "48",
+			"defaultBudgetUSD":         "2.50",
+			"webhookRepositories":      "cm-org/cm-repo",
+			"allowedCloneHosts":        "cm.git.example",
+			"workers":                  "4",
+			"queueSize":                "150",
 		},
 	}
 
@@ -344,12 +344,12 @@ func TestResolve_SentinelsAndNormalization(t *testing.T) {
 	t.Run("ConfigMap none sentinels clear optional fields and restore default clone host", func(t *testing.T) {
 		configMap := &corev1.ConfigMap{
 			Data: map[string]string{
-				configkeys.ConfigMapKeyDefaultModel:        "  NoNe  ",
-				configkeys.ConfigMapKeyDefaultCohort:       "NONE",
-				configkeys.ConfigMapKeyDefaultLimit:        "none",
-				configkeys.ConfigMapKeyDefaultBudgetUSD:    "NONE",
-				configkeys.ConfigMapKeyWebhookRepositories: "none",
-				configkeys.ConfigMapKeyAllowedCloneHosts:   "none",
+				"defaultModel":        "  NoNe  ",
+				"defaultCohort":       "NONE",
+				"defaultLimit":        "none",
+				"defaultBudgetUSD":    "NONE",
+				"webhookRepositories": "none",
+				"allowedCloneHosts":   "none",
 			},
 		}
 		resolved, err := Resolve(configMap, options.WithoutEnv())
@@ -379,12 +379,12 @@ func TestResolve_SentinelsAndNormalization(t *testing.T) {
 	t.Run("env none sentinels override ConfigMap values", func(t *testing.T) {
 		configMap := &corev1.ConfigMap{
 			Data: map[string]string{
-				configkeys.ConfigMapKeyDefaultModel:        "cm-model",
-				configkeys.ConfigMapKeyDefaultCohort:       "cm-cohort",
-				configkeys.ConfigMapKeyDefaultLimit:        "15",
-				configkeys.ConfigMapKeyDefaultBudgetUSD:    "1.5",
-				configkeys.ConfigMapKeyWebhookRepositories: "gke-labs/eval-runner",
-				configkeys.ConfigMapKeyAllowedCloneHosts:   "git.internal.example",
+				"defaultModel":        "cm-model",
+				"defaultCohort":       "cm-cohort",
+				"defaultLimit":        "15",
+				"defaultBudgetUSD":    "1.5",
+				"webhookRepositories": "gke-labs/eval-runner",
+				"allowedCloneHosts":   "git.internal.example",
 			},
 		}
 		envValues := map[string]string{
@@ -416,7 +416,7 @@ func TestResolve_SentinelsAndNormalization(t *testing.T) {
 	t.Run("AllowedCloneHosts deduplicates hosts preserving order", func(t *testing.T) {
 		configMap := &corev1.ConfigMap{
 			Data: map[string]string{
-				configkeys.ConfigMapKeyAllowedCloneHosts: "github.com, git.example.com, github.com,  ",
+				"allowedCloneHosts": "github.com, git.example.com, github.com,  ",
 			},
 		}
 		resolved, err := Resolve(configMap, options.WithoutEnv())
@@ -462,11 +462,11 @@ func TestResolve_ValidationErrors(t *testing.T) {
 	}{
 		{
 			name:      "non-numeric defaultLimit in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultLimit: "abc"},
+			configMap: map[string]string{"defaultLimit": "abc"},
 		},
 		{
 			name:      "negative defaultLimit in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultLimit: "-3"},
+			configMap: map[string]string{"defaultLimit": "-3"},
 		},
 		{
 			name:      "negative defaultLimit in env",
@@ -478,7 +478,7 @@ func TestResolve_ValidationErrors(t *testing.T) {
 		},
 		{
 			name:      "zero defaultBatchSize in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultBatchSize: "0"},
+			configMap: map[string]string{"defaultBatchSize": "0"},
 		},
 		{
 			name:      "negative defaultBatchSize in env",
@@ -490,15 +490,15 @@ func TestResolve_ValidationErrors(t *testing.T) {
 		},
 		{
 			name:      "non-numeric defaultMaxSamplesPerEval in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "many"},
+			configMap: map[string]string{"defaultMaxSamplesPerEval": "many"},
 		},
 		{
 			name:      "negative defaultBudgetUSD in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultBudgetUSD: "-0.5"},
+			configMap: map[string]string{"defaultBudgetUSD": "-0.5"},
 		},
 		{
 			name:      "NaN defaultBudgetUSD in ConfigMap",
-			configMap: map[string]string{configkeys.ConfigMapKeyDefaultBudgetUSD: "NaN"},
+			configMap: map[string]string{"defaultBudgetUSD": "NaN"},
 		},
 		{
 			name:      "Inf defaultBudgetUSD in env",
@@ -577,17 +577,17 @@ func TestResolve_AtomicLiveReloadSemantics(t *testing.T) {
 	// 1. Initial ConfigMap load.
 	initialConfigMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyDefaultModel:             "google/gemini-2.5-flash",
-			configkeys.ConfigMapKeyDefaultCohort:            "cohort-a",
-			configkeys.ConfigMapKeyDefaultLimit:             "12",
-			configkeys.ConfigMapKeyDefaultBatchSize:         "16",
-			configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "48",
-			configkeys.ConfigMapKeyDefaultBudgetUSD:         "1.25",
-			configkeys.ConfigMapKeyWebhookRepositories:      "gke-labs/eval-runner",
-			configkeys.ConfigMapKeyAllowedCloneHosts:        "github.com, git.corp.example",
-			configkeys.ConfigMapKeyGitHubAppSecret:          "cm-github-app",
-			"listenAddr":                                    ":7777",
-			"workers":                                       "9",
+			"defaultModel":             "google/gemini-2.5-flash",
+			"defaultCohort":            "cohort-a",
+			"defaultLimit":             "12",
+			"defaultBatchSize":         "16",
+			"defaultMaxSamplesPerEval": "48",
+			"defaultBudgetUSD":         "1.25",
+			"webhookRepositories":      "gke-labs/eval-runner",
+			"allowedCloneHosts":        "github.com, git.corp.example",
+			"githubAppSecret":          "cm-github-app",
+			"listenAddr":               ":7777",
+			"workers":                  "9",
 		},
 	}
 
@@ -619,8 +619,8 @@ func TestResolve_AtomicLiveReloadSemantics(t *testing.T) {
 	// 2. Updated ConfigMap removes several keys -> removed keys revert to defaults while explicit flag & env remain.
 	updatedConfigMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyDefaultModel:        "google/gemini-2.5-pro",
-			configkeys.ConfigMapKeyWebhookRepositories: "gke-labs/eval-runner, org/repo-b",
+			"defaultModel":        "google/gemini-2.5-pro",
+			"webhookRepositories": "gke-labs/eval-runner, org/repo-b",
 		},
 	}
 	reloadedConfig, err := Resolve(updatedConfigMap, resolveOptions...)
@@ -653,8 +653,8 @@ func TestResolve_AtomicLiveReloadSemantics(t *testing.T) {
 	// 3. Malformed ConfigMap update fails atomically without corrupting activeConfig.
 	malformedConfigMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyDefaultModel:     "should-not-apply",
-			configkeys.ConfigMapKeyDefaultBatchSize: "invalid-int",
+			"defaultModel":     "should-not-apply",
+			"defaultBatchSize": "invalid-int",
 		},
 	}
 	if candidate, reloadErr := Resolve(malformedConfigMap, resolveOptions...); reloadErr == nil {
@@ -699,9 +699,9 @@ func TestParse_OSEnvPrecedence(t *testing.T) {
 
 	configMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyDefaultModel:     "cm-model",
-			configkeys.ConfigMapKeyDefaultCohort:    "cm-cohort",
-			configkeys.ConfigMapKeyDefaultBatchSize: "12",
+			"defaultModel":     "cm-model",
+			"defaultCohort":    "cm-cohort",
+			"defaultBatchSize": "12",
 		},
 	}
 
@@ -768,7 +768,7 @@ func TestLoadClusterConfig(t *testing.T) {
 				Name:      DefaultConfigMapName,
 			},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyDefaultModel: "google/gemini-2.5-pro",
+				"defaultModel": "google/gemini-2.5-pro",
 			},
 		}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(existing).Build()
@@ -779,8 +779,8 @@ func TestLoadClusterConfig(t *testing.T) {
 		if configMap == nil {
 			t.Fatal("expected ConfigMap, got nil")
 		}
-		if configMap.Data[configkeys.ConfigMapKeyDefaultModel] != "google/gemini-2.5-pro" {
-			t.Errorf("defaultModel = %q, want google/gemini-2.5-pro", configMap.Data[configkeys.ConfigMapKeyDefaultModel])
+		if configMap.Data["defaultModel"] != "google/gemini-2.5-pro" {
+			t.Errorf("defaultModel = %q, want google/gemini-2.5-pro", configMap.Data["defaultModel"])
 		}
 	})
 }
@@ -788,7 +788,7 @@ func TestLoadClusterConfig(t *testing.T) {
 func TestResolve_Repositories(t *testing.T) {
 	configMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			configkeys.ConfigMapKeyWebhookRepositories: "*",
+			"webhookRepositories": "*",
 			configkeys.ConfigMapKeyRepositories: `
 - name: gke-labs/disabled-repo
   branches: [main]

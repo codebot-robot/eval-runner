@@ -17,6 +17,7 @@ package options
 import (
 	"flag"
 	"io"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -340,5 +341,51 @@ func TestOptionalLimit(t *testing.T) {
 		if err := limit.UnmarshalText([]byte(invalid)); err == nil {
 			t.Errorf("UnmarshalText(%q) expected error, got %v", invalid, limit.Value)
 		}
+	}
+}
+
+func TestUnknownMapKeysAcross(t *testing.T) {
+	type firstOptions struct {
+		ArtifactBucket string
+	}
+	type secondOptions struct {
+		WebhookSecret string
+	}
+
+	if got, err := UnknownMapKeysAcross(nil, []string{"modelPrices"}, &firstOptions{}, &secondOptions{}); err != nil || got != nil {
+		t.Fatalf("UnknownMapKeysAcross(nil) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	got, err := UnknownMapKeysAcross(
+		map[string]string{
+			"artifactBucket": "gs://bucket",
+			"webhookSecret":  "secret",
+			"modelPrices":    "{}",
+		},
+		[]string{"modelPrices"},
+		&firstOptions{},
+		&secondOptions{},
+	)
+	if err != nil || got != nil {
+		t.Fatalf("UnknownMapKeysAcross(all recognized) = (%v, %v), want (nil, nil)", got, err)
+	}
+
+	got, err = UnknownMapKeysAcross(
+		map[string]string{
+			"zebraTypo":      "1",
+			"artifactBucket": "gs://bucket",
+			"modelPrices":    "{}",
+			"alphaTypo":      "2",
+		},
+		[]string{"modelPrices"},
+		&firstOptions{},
+		&secondOptions{},
+	)
+	if err != nil {
+		t.Fatalf("UnknownMapKeysAcross failed: %v", err)
+	}
+	want := []string{"alphaTypo", "zebraTypo"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("UnknownMapKeysAcross = %v, want %v", got, want)
 	}
 }

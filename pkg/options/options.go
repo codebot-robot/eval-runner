@@ -24,6 +24,7 @@ package options
 
 import (
 	"flag"
+	"sort"
 
 	infraoptions "github.com/gke-labs/gke-labs-infra/options"
 )
@@ -69,6 +70,50 @@ func LoadMap(target any, data map[string]string) error {
 // any option field on target.
 func UnknownMapKeys(target any, data map[string]string) ([]string, error) {
 	return infraoptions.UnknownMapKeys(target, data)
+}
+
+// UnknownMapKeysAcross returns a sorted slice of keys present in data that do not
+// match any option field on targets or any entry in extraKeys.
+// Returns nil if data is empty or all keys are recognized.
+func UnknownMapKeysAcross(data map[string]string, extraKeys []string, targets ...any) ([]string, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	extraSet := make(map[string]struct{}, len(extraKeys))
+	for _, key := range extraKeys {
+		if key != "" {
+			extraSet[key] = struct{}{}
+		}
+	}
+	remaining := make(map[string]string, len(data))
+	for key, value := range data {
+		if _, ok := extraSet[key]; !ok {
+			remaining[key] = value
+		}
+	}
+	for _, target := range targets {
+		if len(remaining) == 0 {
+			return nil, nil
+		}
+		unknown, err := infraoptions.UnknownMapKeys(target, remaining)
+		if err != nil {
+			return nil, err
+		}
+		next := make(map[string]string, len(unknown))
+		for _, key := range unknown {
+			next[key] = remaining[key]
+		}
+		remaining = next
+	}
+	if len(remaining) == 0 {
+		return nil, nil
+	}
+	unknown := make([]string, 0, len(remaining))
+	for key := range remaining {
+		unknown = append(unknown, key)
+	}
+	sort.Strings(unknown)
+	return unknown, nil
 }
 
 // WithFlagSet provides the parsed FlagSet whose explicitly-set flags override

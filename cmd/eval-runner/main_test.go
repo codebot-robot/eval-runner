@@ -555,9 +555,9 @@ func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "flag-namespace", Name: controller.DefaultConfigMapName},
 		Data: map[string]string{
-			controller.ConfigMapKeyArtifactBucket:    "gs://configmap-bucket",
-			controller.ConfigMapKeyDiscoveryDeadline: "14m",
-			controller.ConfigMapKeyExecutionDeadline: "42m",
+			"artifactBucket":    "gs://configmap-bucket",
+			"discoveryDeadline": "14m",
+			"executionDeadline": "42m",
 		},
 	}
 	resolvedCluster, err := controller.Resolve(

@@ -143,7 +143,7 @@ func TestConfigReloader_FQDNSyncFuncCalledOnConfigMapUpdate(t *testing.T) {
 	cmSame := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data: map[string]string{
-			ConfigMapKeySandboxEgressHosts: "github.com",
+			"sandboxEgressHosts": "github.com",
 		},
 	}
 	if err := reloader.Reload(ctx, cmSame); err != nil {
@@ -157,7 +157,7 @@ func TestConfigReloader_FQDNSyncFuncCalledOnConfigMapUpdate(t *testing.T) {
 	cmUpdated := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: DefaultConfigMapName, Namespace: "eval-runner"},
 		Data: map[string]string{
-			ConfigMapKeySandboxEgressHosts: "github.com, *.googleapis.com",
+			"sandboxEgressHosts": "github.com, *.googleapis.com",
 		},
 	}
 	if err := reloader.Reload(ctx, cmUpdated); err != nil {

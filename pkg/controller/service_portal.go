@@ -25,7 +25,6 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
-	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/options"
@@ -198,7 +197,7 @@ func (servicePortalOptions ServicePortalControllerOptions) Validate() error {
 	}
 	if strings.TrimSpace(servicePortalOptions.ModelCacheBackendURL) != "" {
 		if _, _, _, err := parseServicePortalModelBaseURL(servicePortalOptions.ModelCacheBackendURL); err != nil {
-			return fmt.Errorf("invalid %s: %w", configkeys.ConfigMapKeyServicePortalModelCacheBackendURL, err)
+			return fmt.Errorf("invalid servicePortalModelCacheBackendURL: %w", err)
 		}
 	}
 	return nil
@@ -247,7 +246,7 @@ func (cachingOptions *CachingServicePortalOptions) Normalize() {
 func (cachingOptions CachingServicePortalOptions) Validate() error {
 	if trimmedNamespace := strings.TrimSpace(cachingOptions.ServicePortalsNamespace); trimmedNamespace != "" {
 		if errs := validation.IsDNS1123Label(trimmedNamespace); len(errs) > 0 {
-			return fmt.Errorf("invalid %s %q: %s", configkeys.ConfigMapKeyServicePortalsNamespace, cachingOptions.ServicePortalsNamespace, strings.Join(errs, ", "))
+			return fmt.Errorf("invalid servicePortalsNamespace %q: %s", cachingOptions.ServicePortalsNamespace, strings.Join(errs, ", "))
 		}
 	}
 	return nil

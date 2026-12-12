@@ -40,7 +40,6 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
-	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
@@ -468,7 +467,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "gs://reloaded-eval-bucket",
+			"artifactBucket": "gs://reloaded-eval-bucket",
 		},
 	}
 	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
@@ -510,7 +509,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactDir: "/var/log/artifacts",
+			"artifactDir": "/var/log/artifacts",
 		},
 	}
 	if err := server.ReloadConfigMap(t.Context(), cmDir, mockSinkFactory); err != nil {
@@ -538,7 +537,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 			ResourceVersion: "100",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "gs://watch-eval-bucket",
+			"artifactBucket": "gs://watch-eval-bucket",
 		},
 	}
 	clientset := k8sfake.NewSimpleClientset(cmWatch)
@@ -587,7 +586,7 @@ func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.
 			ResourceVersion: "101",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "gs://hot-reloaded-bucket",
+			"artifactBucket": "gs://hot-reloaded-bucket",
 		},
 	}
 	_, err := clientset.CoreV1().ConfigMaps("eval-runner").Update(ctx, cmWatchUpdated, metav1.UpdateOptions{})
@@ -637,7 +636,7 @@ func TestServer_InitialBucketDir_DoesNotDuplicateOnStartup(t *testing.T) {
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "initial-bucket",
+			"artifactBucket": "initial-bucket",
 		},
 	}
 
@@ -667,7 +666,7 @@ func TestServer_ReloadConfigMap_FactoryErrorDoesNotAdvanceState(t *testing.T) {
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "transient-bucket",
+			"artifactBucket": "transient-bucket",
 		},
 	}
 
@@ -714,8 +713,8 @@ func TestServer_ReloadConfigMap_MalformedConfigMapDoesNotAdvanceState(t *testing
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket:         "should-not-apply",
-			configkeys.ConfigMapKeyArtifactMaxUploadBytes: "not-a-number",
+			"artifactBucket":         "should-not-apply",
+			"artifactMaxUploadBytes": "not-a-number",
 		},
 	}
 
@@ -755,8 +754,8 @@ func TestServer_ReloadConfigMap_WorkloadIdentityProvider(t *testing.T) {
 			Name:      sinkconfig.DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket:              "initial-bucket",
-			configkeys.ConfigMapKeyGCPWorkloadIdentityProvider: provider,
+			"artifactBucket":              "initial-bucket",
+			"gcpWorkloadIdentityProvider": provider,
 		},
 	}
 

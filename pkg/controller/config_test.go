@@ -19,16 +19,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -88,29 +83,29 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 			value       string
 			errContains string
 		}{
-			{name: "zero discoveryDeadline", key: ConfigMapKeyDiscoveryDeadline, value: "0s", errContains: ConfigMapKeyDiscoveryDeadline},
-			{name: "negative executionDeadline", key: ConfigMapKeyExecutionDeadline, value: "-5m", errContains: ConfigMapKeyExecutionDeadline},
-			{name: "zero evalGracePeriod", key: ConfigMapKeyEvalGracePeriod, value: "0s", errContains: ConfigMapKeyEvalGracePeriod},
-			{name: "sub-second pollProgressInterval", key: ConfigMapKeyPollProgressInterval, value: "500ms", errContains: ConfigMapKeyPollProgressInterval},
-			{name: "zero maxParallelEvals", key: ConfigMapKeyMaxParallelEvals, value: "0", errContains: ConfigMapKeyMaxParallelEvals},
-			{name: "zero maxParallelKindSandboxes", key: ConfigMapKeyMaxParallelKindSandboxes, value: "0", errContains: ConfigMapKeyMaxParallelKindSandboxes},
-			{name: "invalid artifactBucket subpath", key: ConfigMapKeyArtifactBucket, value: "gs://my-bucket/subpath", errContains: ConfigMapKeyArtifactBucket},
-			{name: "disabled sandboxdImage", key: ConfigMapKeySandboxdImage, value: "NONE", errContains: ConfigMapKeySandboxdImage},
-			{name: "invalid githubTokenSecret", key: ConfigMapKeyGitHubTokenSecret, value: "INVALID_SECRET!", errContains: ConfigMapKeyGitHubTokenSecret},
-			{name: "invalid githubAppSecret", key: ConfigMapKeyGitHubAppSecret, value: "INVALID_APP!", errContains: ConfigMapKeyGitHubAppSecret},
-			{name: "non-http uiBaseURL", key: ConfigMapKeyUIBaseURL, value: "ftp://eval.example.com", errContains: ConfigMapKeyUIBaseURL},
-			{name: "invalid inconclusivePolicy", key: ConfigMapKeyInconclusivePolicy, value: "bogus", errContains: ConfigMapKeyInconclusivePolicy},
-			{name: "invalid affinityMode", key: ConfigMapKeyAffinityMode, value: "bogus", errContains: ConfigMapKeyAffinityMode},
-			{name: "zero defaultBatchSize", key: ConfigMapKeyDefaultBatchSize, value: "0", errContains: ConfigMapKeyDefaultBatchSize},
-			{name: "zero defaultMaxSamplesPerEval", key: ConfigMapKeyDefaultMaxSamplesPerEval, value: "0", errContains: ConfigMapKeyDefaultMaxSamplesPerEval},
-			{name: "zero lsRemoteInterval", key: configkeys.ConfigMapKeyLsRemoteInterval, value: "0s", errContains: configkeys.ConfigMapKeyLsRemoteInterval},
-			{name: "zero fullReconcileInterval", key: configkeys.ConfigMapKeyFullReconcileInterval, value: "0s", errContains: configkeys.ConfigMapKeyFullReconcileInterval},
-			{name: "zero rateLimitFloorPercent", key: configkeys.ConfigMapKeyRateLimitFloorPercent, value: "0", errContains: configkeys.ConfigMapKeyRateLimitFloorPercent},
-			{name: "zero headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
-			{name: "one headTargetCIHalfWidth", key: configkeys.ConfigMapKeyHeadTargetCIHalfWidth, value: "1.0", errContains: configkeys.ConfigMapKeyHeadTargetCIHalfWidth},
-			{name: "zero headMaxSamplesPerEval", key: configkeys.ConfigMapKeyHeadMaxSamplesPerEval, value: "0", errContains: configkeys.ConfigMapKeyHeadMaxSamplesPerEval},
-			{name: "negative headTopUpTimeBudget", key: configkeys.ConfigMapKeyHeadTopUpTimeBudget, value: "-10m", errContains: configkeys.ConfigMapKeyHeadTopUpTimeBudget},
-			{name: "negative headTopUpMaxEvals", key: configkeys.ConfigMapKeyHeadTopUpMaxEvals, value: "-1", errContains: configkeys.ConfigMapKeyHeadTopUpMaxEvals},
+			{name: "zero discoveryDeadline", key: "discoveryDeadline", value: "0s", errContains: "discoveryDeadline"},
+			{name: "negative executionDeadline", key: "executionDeadline", value: "-5m", errContains: "executionDeadline"},
+			{name: "zero evalGracePeriod", key: "evalGracePeriod", value: "0s", errContains: "evalGracePeriod"},
+			{name: "sub-second pollProgressInterval", key: "pollProgressInterval", value: "500ms", errContains: "pollProgressInterval"},
+			{name: "zero maxParallelEvals", key: "maxParallelEvals", value: "0", errContains: "maxParallelEvals"},
+			{name: "zero maxParallelKindSandboxes", key: "maxParallelKindSandboxes", value: "0", errContains: "maxParallelKindSandboxes"},
+			{name: "invalid artifactBucket subpath", key: "artifactBucket", value: "gs://my-bucket/subpath", errContains: "artifactBucket"},
+			{name: "disabled sandboxdImage", key: "sandboxdImage", value: "NONE", errContains: "sandboxdImage"},
+			{name: "invalid githubTokenSecret", key: "githubTokenSecret", value: "INVALID_SECRET!", errContains: "githubTokenSecret"},
+			{name: "invalid githubAppSecret", key: "githubAppSecret", value: "INVALID_APP!", errContains: "githubAppSecret"},
+			{name: "non-http uiBaseURL", key: "uiBaseURL", value: "ftp://eval.example.com", errContains: "uiBaseURL"},
+			{name: "invalid inconclusivePolicy", key: "inconclusivePolicy", value: "bogus", errContains: "inconclusivePolicy"},
+			{name: "invalid affinityMode", key: "affinityMode", value: "bogus", errContains: "affinityMode"},
+			{name: "zero defaultBatchSize", key: "defaultBatchSize", value: "0", errContains: "defaultBatchSize"},
+			{name: "zero defaultMaxSamplesPerEval", key: "defaultMaxSamplesPerEval", value: "0", errContains: "defaultMaxSamplesPerEval"},
+			{name: "zero lsRemoteInterval", key: "lsRemoteInterval", value: "0s", errContains: "lsRemoteInterval"},
+			{name: "zero fullReconcileInterval", key: "fullReconcileInterval", value: "0s", errContains: "fullReconcileInterval"},
+			{name: "zero rateLimitFloorPercent", key: "rateLimitFloorPercent", value: "0", errContains: "rateLimitFloorPercent"},
+			{name: "zero headTargetCIHalfWidth", key: "headTargetCIHalfWidth", value: "0", errContains: "headTargetCIHalfWidth"},
+			{name: "one headTargetCIHalfWidth", key: "headTargetCIHalfWidth", value: "1.0", errContains: "headTargetCIHalfWidth"},
+			{name: "zero headMaxSamplesPerEval", key: "headMaxSamplesPerEval", value: "0", errContains: "headMaxSamplesPerEval"},
+			{name: "negative headTopUpTimeBudget", key: "headTopUpTimeBudget", value: "-10m", errContains: "headTopUpTimeBudget"},
+			{name: "negative headTopUpMaxEvals", key: "headTopUpMaxEvals", value: "-1", errContains: "headTopUpMaxEvals"},
 		}
 
 		for _, tc := range cases {
@@ -133,7 +128,7 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 	t.Run("headMaxSamplesPerEval inherits defaultMaxSamplesPerEval when unset", func(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data:       map[string]string{ConfigMapKeyDefaultMaxSamplesPerEval: "128"},
+			Data:       map[string]string{"defaultMaxSamplesPerEval": "128"},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
@@ -148,8 +143,8 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "15m",
-				configkeys.ConfigMapKeyHeadTopUpMaxEvals:   "12",
+				"headTopUpTimeBudget": "15m",
+				"headTopUpMaxEvals":   "12",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -166,8 +161,8 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		cmDisabled := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyHeadTopUpTimeBudget: "none",
-				configkeys.ConfigMapKeyHeadTopUpMaxEvals:   "none",
+				"headTopUpTimeBudget": "none",
+				"headTopUpMaxEvals":   "none",
 			},
 		}
 		cfgDisabled, err := Resolve(cmDisabled, options.WithoutEnv())
@@ -183,9 +178,9 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				ConfigMapKeySandboxEgressHosts:  "github.com, *.googleapis.com, github.com",
-				ConfigMapKeyGCPProjectPool:      "proj-a, proj-b, proj-a",
-				ConfigMapKeyGCPProjectEvalRoles: "roles/viewer, roles/storage.admin, roles/viewer",
+				"sandboxEgressHosts":  "github.com, *.googleapis.com, github.com",
+				"gcpProjectPool":      "proj-a, proj-b, proj-a",
+				"gcpProjectEvalRoles": "roles/viewer, roles/storage.admin, roles/viewer",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -356,40 +351,44 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 	// 3. all recognized keys
 	cmRecognized := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyArtifactBucket:                      "gs://b",
-			ConfigMapKeyArtifactDir:                         "/tmp",
-			ConfigMapKeyArtifactMaxUploadBytes:              "10485760",
-			ConfigMapKeyDiscoveryDeadline:                   "10m",
-			ConfigMapKeyExecutionDeadline:                   "30m",
-			ConfigMapKeyMaxParallelEvals:                    "4",
-			ConfigMapKeyMaxParallelKindSandboxes:            "6",
-			ConfigMapKeyModelSecret:                         "sec",
-			ConfigMapKeySandboxdImage:                       "img:tag",
-			ConfigMapKeyEvalGracePeriod:                     "30s",
-			ConfigMapKeyGitHubTokenSecret:                   "gh-token",
-			ConfigMapKeyGitHubAppSecret:                     "gh-app",
-			ConfigMapKeyUIBaseURL:                           "https://ui",
-			ConfigMapKeyInconclusivePolicy:                  "neutral",
-			configkeys.ConfigMapKeyGitHubWebhookSecret:      "gh-wh",
-			configkeys.ConfigMapKeyWebhookRepositories:      "org/repo",
-			configkeys.ConfigMapKeyAllowedCloneHosts:        "github.com",
-			configkeys.ConfigMapKeyDefaultModel:             "model",
-			configkeys.ConfigMapKeyDefaultLimit:             "5",
-			configkeys.ConfigMapKeyDefaultBatchSize:         "8",
-			configkeys.ConfigMapKeyDefaultMaxSamplesPerEval: "64",
-			configkeys.ConfigMapKeyDefaultBudgetUSD:         "0.50",
-			configkeys.ConfigMapKeyCommandUsers:             "user1,user2",
-			ConfigMapKeySandboxEgressHosts:                  "*.googleapis.com,github.com",
-			configkeys.ConfigMapKeyHeadTopUpInterval:        "6h",
-			configkeys.ConfigMapKeyHeadTargetCIHalfWidth:    "0.05",
-			configkeys.ConfigMapKeyHeadMaxSamplesPerEval:    "64",
-			configkeys.ConfigMapKeyHeadTopUpTimeBudget:      "15m",
-			configkeys.ConfigMapKeyHeadTopUpMaxEvals:        "12",
-			ConfigMapKeyGoProxyServicePortalEnabled:         "true",
-			ConfigMapKeyRegistryServicePortalEnabled:        "true",
-			ConfigMapKeyHTTPCacheServicePortalEnabled:       "true",
-			ConfigMapKeyOCICacheServicePortalEnabled:        "true",
-			ConfigMapKeyServicePortalsNamespace:             "eval-runner-service-portals",
+			"artifactBucket":                "gs://b",
+			"artifactDir":                   "/tmp",
+			"artifactCacheDirectory":        "/tmp/eval-runner-artifacts",
+			"artifactMaxUploadBytes":        "10485760",
+			"discoveryDeadline":             "10m",
+			"executionDeadline":             "30m",
+			"maxParallelEvals":              "4",
+			"maxParallelKindSandboxes":      "6",
+			ConfigMapKeyModelSecret:         "sec",
+			ConfigMapKeyModelPrices:         "{}",
+			ConfigMapKeyRepositories:        "org/repo",
+			"sessionServerURL":              "http://eval-runner-sessionserver.eval-runner.svc:8080",
+			"sandboxdImage":                 "img:tag",
+			"evalGracePeriod":               "30s",
+			"githubTokenSecret":             "gh-token",
+			"githubAppSecret":               "gh-app",
+			"uiBaseURL":                     "https://ui",
+			"inconclusivePolicy":            "neutral",
+			"githubWebhookSecret":           "gh-wh",
+			"webhookRepositories":           "org/repo",
+			"allowedCloneHosts":             "github.com",
+			"defaultModel":                  "model",
+			"defaultLimit":                  "5",
+			"defaultBatchSize":              "8",
+			"defaultMaxSamplesPerEval":      "64",
+			"defaultBudgetUSD":              "0.50",
+			"commandUsers":                  "user1,user2",
+			"sandboxEgressHosts":            "*.googleapis.com,github.com",
+			"headTopUpInterval":             "6h",
+			"headTargetCIHalfWidth":         "0.05",
+			"headMaxSamplesPerEval":         "64",
+			"headTopUpTimeBudget":           "15m",
+			"headTopUpMaxEvals":             "12",
+			"goproxyServicePortalEnabled":   "true",
+			"registryServicePortalEnabled":  "true",
+			"httpCacheServicePortalEnabled": "true",
+			"ociCacheServicePortalEnabled":  "true",
+			"servicePortalsNamespace":       "eval-runner-service-portals",
 		},
 	}
 	if unknown := UnknownConfigMapKeys(cmRecognized); unknown != nil {
@@ -561,181 +560,6 @@ func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 	for _, entry := range sinkKnown.entries {
 		if strings.Contains(entry, "unrecognised keys") {
 			t.Errorf("unexpected warning logged for recognized keys: %s", entry)
-		}
-	}
-}
-
-// TestKnownConfigMapKeys_AllConstantsRegistered ensures that every constant whose identifier
-// starts with "ConfigMapKey" in any package in the repository appears in KnownConfigMapKeys.
-// This prevents adding a new ConfigMapKey constant without registering it in KnownConfigMapKeys.
-// It resolves both string literals and identifier / selector RHS values (e.g. ConfigMapKeyX = otherConst or pkg.Const).
-func TestKnownConfigMapKeys_AllConstantsRegistered(t *testing.T) {
-	// Find repository root
-	repoRoot := ""
-	dir := "."
-	for i := 0; i < 5; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			repoRoot = dir
-			break
-		}
-		dir = filepath.Join("..", dir)
-	}
-	if repoRoot == "" {
-		t.Fatal("could not find repository root containing go.mod")
-	}
-
-	fset := token.NewFileSet()
-
-	type constDecl struct {
-		pkgName string
-		name    string
-		expr    ast.Expr
-		path    string
-	}
-	var allDecls []constDecl
-	resolved := make(map[string]string) // "pkgName.Name" -> value AND "Name" -> value
-
-	err := filepath.Walk(repoRoot, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		if info.IsDir() {
-			if path == repoRoot {
-				return nil
-			}
-			name := info.Name()
-			if strings.HasPrefix(name, ".") || name == "vendor" {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-
-		node, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			return fmt.Errorf("failed to parse %s: %w", path, err)
-		}
-
-		pkgName := node.Name.Name
-		for _, decl := range node.Decls {
-			genDecl, ok := decl.(*ast.GenDecl)
-			if !ok || genDecl.Tok != token.CONST {
-				continue
-			}
-			var lastExpr ast.Expr
-			for _, spec := range genDecl.Specs {
-				valSpec, ok := spec.(*ast.ValueSpec)
-				if !ok {
-					continue
-				}
-				for i, name := range valSpec.Names {
-					if i < len(valSpec.Values) {
-						lastExpr = valSpec.Values[i]
-					}
-					expr := lastExpr
-					if expr == nil {
-						continue
-					}
-					allDecls = append(allDecls, constDecl{
-						pkgName: pkgName,
-						name:    name.Name,
-						expr:    expr,
-						path:    path,
-					})
-					if lit, ok := expr.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-						val, err := strconv.Unquote(lit.Value)
-						if err == nil {
-							resolved[pkgName+"."+name.Name] = val
-							if _, exists := resolved[name.Name]; !exists {
-								resolved[name.Name] = val
-							}
-						}
-					}
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("failed walking repository files: %v", err)
-	}
-
-	// Iteratively resolve identifier and selector RHS expressions (e.g. ConfigMapKeyX = otherConst or pkg.Const)
-	for pass := 0; pass < 10; pass++ {
-		progress := false
-		for _, d := range allDecls {
-			if _, ok := resolved[d.pkgName+"."+d.name]; ok {
-				continue
-			}
-			var val string
-			var found bool
-			switch e := d.expr.(type) {
-			case *ast.Ident:
-				if v, ok := resolved[d.pkgName+"."+e.Name]; ok {
-					val, found = v, true
-				} else if v, ok := resolved[e.Name]; ok {
-					val, found = v, true
-				}
-			case *ast.SelectorExpr:
-				if xIdent, ok := e.X.(*ast.Ident); ok {
-					if v, ok := resolved[xIdent.Name+"."+e.Sel.Name]; ok {
-						val, found = v, true
-					}
-				}
-			}
-			if found {
-				resolved[d.pkgName+"."+d.name] = val
-				if _, ok := resolved[d.name]; !ok {
-					resolved[d.name] = val
-				}
-				progress = true
-			}
-		}
-		if !progress {
-			break
-		}
-	}
-
-	foundConstants := make(map[string]string) // constName -> constValue
-	for _, d := range allDecls {
-		if strings.HasPrefix(d.name, "ConfigMapKey") {
-			val, ok := resolved[d.pkgName+"."+d.name]
-			if !ok {
-				t.Errorf("could not resolve string value for constant %s in %s", d.name, d.path)
-				continue
-			}
-			if existing, exists := foundConstants[d.name]; exists && existing != val {
-				t.Errorf("conflicting values for constant %s: %q in %s vs %q", d.name, val, d.path, existing)
-			}
-			foundConstants[d.name] = val
-		}
-	}
-
-	if len(foundConstants) == 0 {
-		t.Fatal("expected to find ConfigMapKey constants, found none")
-	}
-	if len(foundConstants) != len(KnownConfigMapKeys) {
-		t.Errorf("expected %d ConfigMapKey constants matching KnownConfigMapKeys, found %d", len(KnownConfigMapKeys), len(foundConstants))
-	}
-	t.Logf("verified %d ConfigMapKey constants across packages", len(foundConstants))
-
-	// Verify that every found constant value is present in KnownConfigMapKeys
-	for constName, val := range foundConstants {
-		if _, ok := KnownConfigMapKeys[val]; !ok {
-			t.Errorf("constant %s with value %q is not registered in KnownConfigMapKeys", constName, val)
-		}
-	}
-
-	// Verify that KnownConfigMapKeys does not have extra untracked keys
-	knownValues := make(map[string]bool)
-	for _, val := range foundConstants {
-		knownValues[val] = true
-	}
-	for key := range KnownConfigMapKeys {
-		if !knownValues[key] {
-			t.Errorf("KnownConfigMapKeys contains key %q which has no corresponding ConfigMapKey* constant", key)
 		}
 	}
 }
@@ -1014,9 +838,9 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 			ResourceVersion: "100",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket:    "initial-bucket",
-			configkeys.ConfigMapKeyDiscoveryDeadline: "5m",
-			configkeys.ConfigMapKeyMaxParallelEvals:  "6",
+			"artifactBucket":    "initial-bucket",
+			"discoveryDeadline": "5m",
+			"maxParallelEvals":  "6",
 		},
 	}
 
@@ -1107,9 +931,9 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 			ResourceVersion: "101",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket:    "new-bucket",
-			configkeys.ConfigMapKeyDiscoveryDeadline: "15m",
-			configkeys.ConfigMapKeyMaxParallelEvals:  "8",
+			"artifactBucket":    "new-bucket",
+			"discoveryDeadline": "15m",
+			"maxParallelEvals":  "8",
 		},
 	}
 	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, updatedCM, metav1.UpdateOptions{})
@@ -1172,7 +996,7 @@ func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *te
 			ResourceVersion: "102",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "third-bucket",
+			"artifactBucket": "third-bucket",
 		},
 	}
 	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, thirdCM, metav1.UpdateOptions{})
@@ -1213,7 +1037,7 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 			Name:      DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "my-bucket",
+			"artifactBucket": "my-bucket",
 		},
 	}
 
@@ -1262,8 +1086,8 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 			Name:      DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket:              "my-bucket",
-			configkeys.ConfigMapKeyGCPWorkloadIdentityProvider: provider,
+			"artifactBucket":              "my-bucket",
+			"gcpWorkloadIdentityProvider": provider,
 		},
 	}
 
@@ -1364,7 +1188,7 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 			ResourceVersion: "101",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyModelPrices: `{"google/gemini-3.5-flash-lite":{"inputPer1M":0.50,"outputPer1M":3.00},"prefix:custom/":{"inputPer1M":1.0,"outputPer1M":2.0}}`,
+			ConfigMapKeyModelPrices: `{"google/gemini-3.5-flash-lite":{"inputPer1M":0.50,"outputPer1M":3.00},"prefix:custom/":{"inputPer1M":1.0,"outputPer1M":2.0}}`,
 		},
 	}
 	if _, err := clientset.CoreV1().ConfigMaps(ns).Update(ctx, updatedCM, metav1.UpdateOptions{}); err != nil {
@@ -1401,7 +1225,7 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 			ResourceVersion: "102",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyModelPrices: "none",
+			ConfigMapKeyModelPrices: "none",
 		},
 	}
 	if _, err := clientset.CoreV1().ConfigMaps(ns).Update(ctx, disabledCM, metav1.UpdateOptions{}); err != nil {
@@ -1427,7 +1251,7 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 			ResourceVersion: "103",
 		},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyModelPrices: "not-valid-json",
+			ConfigMapKeyModelPrices: "not-valid-json",
 		},
 	}
 	if _, err := clientset.CoreV1().ConfigMaps(ns).Update(ctx, invalidCM, metav1.UpdateOptions{}); err != nil {
@@ -1541,8 +1365,8 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 			Name:      "eval-runner-config",
 		},
 		Data: map[string]string{
-			ConfigMapKeyRepositories:            "- name: gke-labs/eval-runner\n  branches: [main]\n",
-			configkeys.ConfigMapKeyDefaultModel: "mockllm/model",
+			ConfigMapKeyRepositories: "- name: gke-labs/eval-runner\n  branches: [main]\n",
+			"defaultModel":           "mockllm/model",
 		},
 	}
 
@@ -1619,7 +1443,7 @@ func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 	failingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "1"},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "failing-bucket",
+			"artifactBucket": "failing-bucket",
 		},
 	}
 	if err := reloader.ReloadWait(ctx, failingCM); err != nil {
@@ -1638,7 +1462,7 @@ func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 	workingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "2"},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "working-bucket",
+			"artifactBucket": "working-bucket",
 		},
 	}
 	if err := reloader.ReloadWait(ctx, workingCM); err != nil {
@@ -1660,27 +1484,27 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 			{
 				name: "missing CA and token",
 				data: map[string]string{
-					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
+					"servicePortalControllerAddress": "127.0.0.1:8443",
 				},
 			},
 			{
 				name: "missing token",
 				data: map[string]string{
-					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-					configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
+					"servicePortalControllerAddress": "127.0.0.1:8443",
+					"servicePortalControllerCAFile":  "/etc/service-portal/tls.crt",
 				},
 			},
 			{
 				name: "missing CA",
 				data: map[string]string{
-					configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-					configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
+					"servicePortalControllerAddress": "127.0.0.1:8443",
+					"servicePortalTokenFile":         "/var/run/secrets/service-portal/token",
 				},
 			},
 			{
 				name: "invalid namespace",
 				data: map[string]string{
-					configkeys.ConfigMapKeyServicePortalsNamespace: "INVALID_NAMESPACE!",
+					"servicePortalsNamespace": "INVALID_NAMESPACE!",
 				},
 			},
 		}
@@ -1701,14 +1525,14 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress: "127.0.0.1:8443",
-				configkeys.ConfigMapKeyServicePortalControllerCAFile:  "/etc/service-portal/tls.crt",
-				configkeys.ConfigMapKeyServicePortalTokenFile:         "/var/run/secrets/service-portal/token",
-				configkeys.ConfigMapKeyServicePortalAllowedHosts:      "none",
-				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts:  "none",
-				configkeys.ConfigMapKeyServicePortalModelBaseURL:      "none",
-				configkeys.ConfigMapKeyRegistryServicePortalEnabled:   "true",
-				configkeys.ConfigMapKeyServicePortalsNamespace:        "custom-service-portals",
+				"servicePortalControllerAddress": "127.0.0.1:8443",
+				"servicePortalControllerCAFile":  "/etc/service-portal/tls.crt",
+				"servicePortalTokenFile":         "/var/run/secrets/service-portal/token",
+				"servicePortalAllowedHosts":      "none",
+				"servicePortalAllowedHTTPHosts":  "none",
+				"servicePortalModelBaseURL":      "none",
+				"registryServicePortalEnabled":   "true",
+				"servicePortalsNamespace":        "custom-service-portals",
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
@@ -1778,13 +1602,13 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 			Data: map[string]string{
-				configkeys.ConfigMapKeyServicePortalControllerAddress:    want.ControllerAddress,
-				configkeys.ConfigMapKeyServicePortalControllerCAFile:     want.ControllerCAFile,
-				configkeys.ConfigMapKeyServicePortalTokenFile:            want.TokenFile,
-				configkeys.ConfigMapKeyServicePortalAllowedHosts:         "github.com,api.openai.com",
-				configkeys.ConfigMapKeyServicePortalAllowedHTTPHosts:     "deb.debian.org",
-				configkeys.ConfigMapKeyServicePortalModelBaseURL:         want.ModelBaseURL,
-				configkeys.ConfigMapKeyServicePortalModelCacheBackendURL: want.ModelCacheBackendURL,
+				"servicePortalControllerAddress":    want.ControllerAddress,
+				"servicePortalControllerCAFile":     want.ControllerCAFile,
+				"servicePortalTokenFile":            want.TokenFile,
+				"servicePortalAllowedHosts":         "github.com,api.openai.com",
+				"servicePortalAllowedHTTPHosts":     "deb.debian.org",
+				"servicePortalModelBaseURL":         want.ModelBaseURL,
+				"servicePortalModelCacheBackendURL": want.ModelCacheBackendURL,
 			},
 		}
 		fromMap, err := Resolve(cm, options.WithoutEnv())
@@ -1894,7 +1718,7 @@ func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
 	updatedCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName, ResourceVersion: "2"},
 		Data: map[string]string{
-			configkeys.ConfigMapKeyArtifactBucket: "reloaded-eval-bucket",
+			"artifactBucket": "reloaded-eval-bucket",
 		},
 	}
 	if err := reloader.ReloadWait(ctx, updatedCM); err != nil {
@@ -2017,17 +1841,17 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelEvals:                     "9",
-			ConfigMapKeyMaxParallelKindSandboxes:             "3",
-			ConfigMapKeyComparisonTTL:                        "24h",
-			configkeys.ConfigMapKeyDefaultBudgetUSD:          "12.5",
-			configkeys.ConfigMapKeyHeadTopUpInterval:         "6h",
-			configkeys.ConfigMapKeyHeadMaxSamplesPerEval:     "32",
-			ConfigMapKeyModelCacheMode:                       "record",
-			ConfigMapKeyGitHubTokenSecret:                    "gh-token",
-			configkeys.ConfigMapKeyDefaultModel:              "google/gemini-2.5-pro",
-			configkeys.ConfigMapKeyServicePortalAllowedHosts: "github.com",
-			ConfigMapKeyGoProxyServicePortalEnabled:          "true",
+			"maxParallelEvals":            "9",
+			"maxParallelKindSandboxes":    "3",
+			"comparisonTTL":               "24h",
+			"defaultBudgetUSD":            "12.5",
+			"headTopUpInterval":           "6h",
+			"headMaxSamplesPerEval":       "32",
+			"modelCacheMode":              "record",
+			"githubTokenSecret":           "gh-token",
+			"defaultModel":                "google/gemini-2.5-pro",
+			"servicePortalAllowedHosts":   "github.com",
+			"goproxyServicePortalEnabled": "true",
 		},
 	}
 
@@ -2074,10 +1898,10 @@ func TestOptions_FourLayerPrecedence(t *testing.T) {
 	configMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyArtifactBucket:    "gs://configmap-bucket",
-			ConfigMapKeyDiscoveryDeadline: "15m",
-			ConfigMapKeyExecutionDeadline: "40m",
-			ConfigMapKeyMaxParallelEvals:  "12",
+			"artifactBucket":    "gs://configmap-bucket",
+			"discoveryDeadline": "15m",
+			"executionDeadline": "40m",
+			"maxParallelEvals":  "12",
 		},
 	}
 	environment := map[string]string{
@@ -2147,12 +1971,12 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	initialConfigMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyDiscoveryDeadline:    "25m", // overridden by CLI flag
-			ConfigMapKeyPollProgressInterval: "30s", // overridden by env var
-			ConfigMapKeyMaxParallelEvals:     "10",
-			ConfigMapKeyArtifactDir:          t.TempDir(),
-			ConfigMapKeyModelPrices:          `{"custom-model":{"inputPer1M":1.25,"outputPer1M":2.5}}`,
-			ConfigMapKeyRepositories:         "- name: github.com/org/repo\n  branches: [main]\n",
+			"discoveryDeadline":      "25m", // overridden by CLI flag
+			"pollProgressInterval":   "30s", // overridden by env var
+			"maxParallelEvals":       "10",
+			"artifactDir":            t.TempDir(),
+			ConfigMapKeyModelPrices:  `{"custom-model":{"inputPer1M":1.25,"outputPer1M":2.5}}`,
+			ConfigMapKeyRepositories: "- name: github.com/org/repo\n  branches: [main]\n",
 		},
 	}
 
@@ -2184,9 +2008,9 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	updatedConfigMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelEvals: "6",
-			ConfigMapKeyArtifactDir:      ConfigSentinelDisabled,
-			ConfigMapKeyComparisonTTL:    "12h",
+			"maxParallelEvals": "6",
+			"artifactDir":      ConfigSentinelDisabled,
+			"comparisonTTL":    "12h",
 		},
 	}
 	if err := reloader.ReloadWait(ctx, updatedConfigMap); err != nil {
@@ -2223,8 +2047,8 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	malformedConfigMap := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyMaxParallelEvals: "not-a-number",
-			ConfigMapKeyComparisonTTL:    "24h",
+			"maxParallelEvals": "not-a-number",
+			"comparisonTTL":    "24h",
 		},
 	}
 	if err := reloader.ReloadWait(ctx, malformedConfigMap); err == nil {
@@ -2272,8 +2096,8 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
-			ConfigMapKeyModelCacheMode:                    "record",
-			ConfigMapKeyServicePortalModelCacheBackendURL: "http://model-cache.eval-runner.svc:8090",
+			"modelCacheMode":                    "record",
+			"servicePortalModelCacheBackendURL": "http://model-cache.eval-runner.svc:8090",
 		},
 	}
 	resolved, err := Resolve(cm)
@@ -2289,7 +2113,7 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 
 	if _, err := Resolve(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeyModelCacheMode: "bogus"},
+		Data:       map[string]string{"modelCacheMode": "bogus"},
 	}); err == nil {
 		t.Fatalf("expected error for invalid modelCacheMode")
 	}
@@ -2305,7 +2129,7 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 
 	if err := reloader.ReloadWait(ctx, &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeyModelCacheMode: "replay"},
+		Data:       map[string]string{"modelCacheMode": "replay"},
 	}); err != nil {
 		t.Fatalf("ReloadWait failed: %v", err)
 	}
@@ -2320,7 +2144,7 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 func TestResolve_ImageRegistry(t *testing.T) {
 	resolved, err := Resolve(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeyImageRegistry: " us-central1-docker.pkg.dev/my-proj/eval-images/ "},
+		Data:       map[string]string{"imageRegistry": " us-central1-docker.pkg.dev/my-proj/eval-images/ "},
 	}, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Resolve failed: %v", err)
@@ -2331,7 +2155,7 @@ func TestResolve_ImageRegistry(t *testing.T) {
 
 	disabled, err := Resolve(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeyImageRegistry: "none"},
+		Data:       map[string]string{"imageRegistry": "none"},
 	}, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Resolve(none) failed: %v", err)
@@ -2349,7 +2173,7 @@ func TestResolve_ImageRegistry(t *testing.T) {
 	} {
 		if _, err := Resolve(&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data:       map[string]string{ConfigMapKeyImageRegistry: bad},
+			Data:       map[string]string{"imageRegistry": bad},
 		}, options.WithoutEnv()); err == nil {
 			t.Errorf("expected error for invalid imageRegistry %q", bad)
 		}
@@ -2359,7 +2183,7 @@ func TestResolve_ImageRegistry(t *testing.T) {
 func TestResolve_SessionServerURL(t *testing.T) {
 	resolved, err := Resolve(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeySessionServerURL: " http://eval-runner-sessionserver.eval-runner.svc/ "},
+		Data:       map[string]string{"sessionServerURL": " http://eval-runner-sessionserver.eval-runner.svc/ "},
 	}, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Resolve(ConfigMap) failed: %v", err)
@@ -2370,7 +2194,7 @@ func TestResolve_SessionServerURL(t *testing.T) {
 
 	disabled, err := Resolve(&corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{ConfigMapKeySessionServerURL: "none"},
+		Data:       map[string]string{"sessionServerURL": "none"},
 	}, options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("Resolve(none) failed: %v", err)
@@ -2387,7 +2211,7 @@ func TestResolve_SessionServerURL(t *testing.T) {
 	} {
 		if _, err := Resolve(&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data:       map[string]string{ConfigMapKeySessionServerURL: invalidURL},
+			Data:       map[string]string{"sessionServerURL": invalidURL},
 		}, options.WithoutEnv()); err == nil {
 			t.Errorf("expected error for invalid sessionServerURL %q", invalidURL)
 		}

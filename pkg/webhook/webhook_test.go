@@ -249,10 +249,10 @@ func TestConfigPrecedence(t *testing.T) {
 			Namespace: "eval-runner",
 		},
 		Data: map[string]string{
-			ConfigMapKeyGitHubWebhookSecret: "custom-webhook-secret",
-			ConfigMapKeyDefaultModel:        "google/gemini-flash",
-			ConfigMapKeyDefaultLimit:        "10",
-			ConfigMapKeyWebhookRepositories: "gke-labs/eval-runner,foo/bar",
+			"githubWebhookSecret": "custom-webhook-secret",
+			"defaultModel":        "google/gemini-flash",
+			"defaultLimit":        "10",
+			"webhookRepositories": "gke-labs/eval-runner,foo/bar",
 		},
 	}
 
@@ -291,7 +291,7 @@ func TestConfigPrecedence(t *testing.T) {
 	badCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Name: "eval-runner-config", Namespace: "eval-runner"},
 		Data: map[string]string{
-			ConfigMapKeyDefaultLimit: "not-a-number",
+			"defaultLimit": "not-a-number",
 		},
 	}
 	_, err = Resolve(badCM)
@@ -310,9 +310,9 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel:        "",
-				ConfigMapKeyGitHubWebhookSecret: "",
-				ConfigMapKeyDefaultLimit:        "",
+				"defaultModel":        "",
+				"githubWebhookSecret": "",
+				"defaultLimit":        "",
 			},
 		}
 		cfg, err := Resolve(cm)
@@ -337,9 +337,9 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel:        "   ",
-				ConfigMapKeyGitHubWebhookSecret: "\t ",
-				ConfigMapKeyDefaultLimit:        "  ",
+				"defaultModel":        "   ",
+				"githubWebhookSecret": "\t ",
+				"defaultLimit":        "  ",
 			},
 		}
 		cfg, err := Resolve(cm)
@@ -361,7 +361,7 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel: "none",
+				"defaultModel": "none",
 			},
 		}
 		cfg, err := Resolve(cm)
@@ -379,7 +379,7 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel: "NONE",
+				"defaultModel": "NONE",
 			},
 		}
 		cfgUpper, err := Resolve(cmUpper)
@@ -398,7 +398,7 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel: "custom-model",
+				"defaultModel": "custom-model",
 			},
 		}
 		flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -418,7 +418,7 @@ func TestResolve_EmptyAndSentinelSemantics(t *testing.T) {
 				Namespace: "eval-runner",
 			},
 			Data: map[string]string{
-				ConfigMapKeyDefaultModel: "custom-model",
+				"defaultModel": "custom-model",
 			},
 		}
 		flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
@@ -1476,9 +1476,9 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 			Namespace: "eval-runner",
 		},
 		Data: map[string]string{
-			ConfigMapKeyDefaultBatchSize:         "16",
-			ConfigMapKeyDefaultMaxSamplesPerEval: "48",
-			ConfigMapKeyDefaultCohort:            "suite-2026",
+			"defaultBatchSize":         "16",
+			"defaultMaxSamplesPerEval": "48",
+			"defaultCohort":            "suite-2026",
 		},
 	}
 
@@ -1499,7 +1499,7 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 	// Malformed batch size
 	badCM := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBatchSize: "-5",
+			"defaultBatchSize": "-5",
 		},
 	}
 	if _, err := Resolve(badCM); err == nil {
@@ -1509,7 +1509,7 @@ func TestResolve_AdaptiveSamplingAndKeys(t *testing.T) {
 	// Malformed max samples
 	badCM2 := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultMaxSamplesPerEval: "not-int",
+			"defaultMaxSamplesPerEval": "not-int",
 		},
 	}
 	if _, err := Resolve(badCM2); err == nil {
@@ -1534,7 +1534,7 @@ func TestResolve_DefaultBudgetUSD(t *testing.T) {
 	// 1. ConfigMap parses defaultBudgetUSD
 	cm := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBudgetUSD: "0.50",
+			"defaultBudgetUSD": "0.50",
 		},
 	}
 	cfg, err := Resolve(cm)
@@ -1548,7 +1548,7 @@ func TestResolve_DefaultBudgetUSD(t *testing.T) {
 	// 2. ConfigMap sentinel "none" or "0" disables default budget (unlimited)
 	cmDisabled := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBudgetUSD: "none",
+			"defaultBudgetUSD": "none",
 		},
 	}
 	cfgDisabled, err := Resolve(cmDisabled)
@@ -1561,7 +1561,7 @@ func TestResolve_DefaultBudgetUSD(t *testing.T) {
 
 	cmZero := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBudgetUSD: "0",
+			"defaultBudgetUSD": "0",
 		},
 	}
 	cfgZero, err := Resolve(cmZero)
@@ -1575,7 +1575,7 @@ func TestResolve_DefaultBudgetUSD(t *testing.T) {
 	// 3. Negative budget in ConfigMap returns error
 	cmNeg := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBudgetUSD: "-1.0",
+			"defaultBudgetUSD": "-1.0",
 		},
 	}
 	if _, err := Resolve(cmNeg); err == nil {
@@ -1585,7 +1585,7 @@ func TestResolve_DefaultBudgetUSD(t *testing.T) {
 	// 4. Non-numeric budget in ConfigMap returns error
 	cmBad := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultBudgetUSD: "not-a-number",
+			"defaultBudgetUSD": "not-a-number",
 		},
 	}
 	if _, err := Resolve(cmBad); err == nil {
@@ -1740,7 +1740,7 @@ func TestResolve_AllowedCloneHosts(t *testing.T) {
 	// 2. ConfigMap parses allowedCloneHosts
 	cm := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyAllowedCloneHosts: "github.com, git-server.eval-runner-sandbox.svc",
+			"allowedCloneHosts": "github.com, git-server.eval-runner-sandbox.svc",
 		},
 	}
 	cfgCM, err := Resolve(cm)
@@ -1755,7 +1755,7 @@ func TestResolve_AllowedCloneHosts(t *testing.T) {
 	// 3. Empty ConfigMap value defaults to github.com
 	cmEmpty := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyAllowedCloneHosts: "",
+			"allowedCloneHosts": "",
 		},
 	}
 	cfgEmpty, err := Resolve(cmEmpty)
@@ -4542,8 +4542,8 @@ func TestWebhook_PullRequestsDisabled(t *testing.T) {
 
 	configMap := &corev1.ConfigMap{
 		Data: map[string]string{
-			ConfigMapKeyDefaultModel:        "mockllm/model",
-			ConfigMapKeyWebhookRepositories: "gke-labs/big-repo, gke-labs/normal-repo",
+			"defaultModel":        "mockllm/model",
+			"webhookRepositories": "gke-labs/big-repo, gke-labs/normal-repo",
 			ConfigMapKeyRepositories: `
 - name: gke-labs/big-repo
   branches: [main]
