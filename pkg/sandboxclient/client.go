@@ -128,6 +128,7 @@ func (f FactoryFunc) NewClient(podIP string, opts ...Option) (Client, error) {
 type ClientOptions struct {
 	GRPCPort           int
 	RESTPort           int
+	WorkspaceRoot      string
 	StdoutLimit        int64
 	StderrLimit        int64
 	ReadFileLimit      int64
@@ -140,6 +141,14 @@ type ClientOptions struct {
 
 // Option configures ClientOptions.
 type Option func(*ClientOptions)
+
+// WithWorkspaceRoot overrides the sandboxd --root-dir path used for async task state
+// and working directory translation.
+func WithWorkspaceRoot(workspaceRoot string) Option {
+	return func(o *ClientOptions) {
+		o.WorkspaceRoot = workspaceRoot
+	}
+}
 
 // WithKeepaliveParams overrides the gRPC keepalive parameters.
 func WithKeepaliveParams(kp keepalive.ClientParameters) Option {
@@ -311,12 +320,17 @@ func New(podIP string, opts ...Option) (Client, error) {
 	}
 	restBaseURL := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(podIP, fmt.Sprintf("%d", options.RESTPort)))
 
+	workspaceRoot := strings.TrimSpace(options.WorkspaceRoot)
+	if workspaceRoot == "" {
+		workspaceRoot = defaultWorkspaceRoot
+	}
+
 	return &sandboxdClient{
 		grpcConn:      conn,
 		processClient: processv1.NewProcessServiceClient(conn),
 		httpClient:    httpClient,
 		restBaseURL:   restBaseURL,
-		workspaceRoot: defaultWorkspaceRoot,
+		workspaceRoot: workspaceRoot,
 		stdoutLimit:   options.StdoutLimit,
 		stderrLimit:   options.StderrLimit,
 		readFileLimit: options.ReadFileLimit,
@@ -357,9 +371,9 @@ func (c *sandboxdClient) Execute(ctx context.Context, cfg ProcessConfig) (*Execu
 	command := cfg.Command
 	cwd := cfg.Cwd
 	if len(command) > 0 && isAbsolutePathOutsideRoot(cwd, c.workspaceRoot) {
-		// sandboxd confines ProcessConfig.Cwd under its --root-dir (/workspace), turning
-		// "/app" into "/workspace/app". Change directory via POSIX sh so container paths
-		// outside /workspace execute in the requested working directory.
+		// sandboxd confines ProcessConfig.Cwd under its --root-dir (/var/lib/eval-runner),
+		// turning "/app" or "/workspace" into "<root-dir>/app". Change directory via POSIX sh
+		// so container paths outside workspaceRoot execute in the requested working directory.
 		wrapped := make([]string, 0, 5+len(command))
 		wrapped = append(wrapped, "/bin/sh", "-c", `cd -- "$1" && shift && exec "$@"`, "_", path.Clean(cwd))
 		wrapped = append(wrapped, command...)
