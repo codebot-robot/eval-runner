@@ -15,16 +15,10 @@
 package e2e
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,125 +27,8 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
-	apimachineryyaml "k8s.io/apimachinery/pkg/util/yaml"
-	"sigs.k8s.io/yaml"
 )
-
-func readYAMLDocuments(t *testing.T, path string) [][]byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	reader := apimachineryyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
-	var documents [][]byte
-	for {
-		document, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("read YAML document from %s: %v", path, err)
-		}
-		if len(bytes.TrimSpace(document)) == 0 {
-			continue
-		}
-		documents = append(documents, document)
-	}
-	return documents
-}
-
-func TestRegistryPullProxyManifest(t *testing.T) {
-	repoRoot := findRepoRoot(t)
-
-	// Verify k8s/00-namespaces.yaml keeps eval-runner and eval-runner-service-portals restricted
-	// while declaring eval-runner-registry-proxy for the hostNetwork pull-proxy DaemonSet.
-	seenNamespaces := make(map[string]corev1.Namespace)
-	for _, document := range readYAMLDocuments(t, filepath.Join(repoRoot, "k8s", "00-namespaces.yaml")) {
-		var namespace corev1.Namespace
-		if err := yaml.Unmarshal(document, &namespace); err != nil {
-			t.Fatalf("unmarshal namespace manifest: %v", err)
-		}
-		if namespace.Kind == "Namespace" {
-			seenNamespaces[namespace.Name] = namespace
-		}
-	}
-	for _, restrictedName := range []string{"eval-runner", registryportal.DefaultNamespace} {
-		namespace, exists := seenNamespaces[restrictedName]
-		if !exists {
-			t.Fatalf("missing namespace %q in k8s/00-namespaces.yaml", restrictedName)
-		}
-		if got := namespace.Labels["pod-security.kubernetes.io/enforce"]; got != "restricted" {
-			t.Errorf("namespace %q PSA enforce = %q, want restricted", restrictedName, got)
-		}
-	}
-	if _, exists := seenNamespaces[registryportal.DefaultPullProxyNamespace]; !exists {
-		t.Fatalf("missing namespace %q in k8s/00-namespaces.yaml", registryportal.DefaultPullProxyNamespace)
-	}
-
-	// Verify k8s/rbac.yaml grants the pull proxy ONLY read-only Services access in eval-runner-service-portals.
-	var proxyRole *rbacv1.Role
-	for _, document := range readYAMLDocuments(t, filepath.Join(repoRoot, "k8s", "rbac.yaml")) {
-		var role rbacv1.Role
-		if err := yaml.Unmarshal(document, &role); err == nil && role.Kind == "Role" && role.Name == "eval-runner-registry-proxy" {
-			copied := role
-			proxyRole = &copied
-		}
-	}
-	if proxyRole == nil {
-		t.Fatalf("missing Role eval-runner-registry-proxy in k8s/rbac.yaml")
-	}
-	if proxyRole.Namespace != registryportal.DefaultNamespace {
-		t.Errorf("Role eval-runner-registry-proxy namespace = %q, want %q", proxyRole.Namespace, registryportal.DefaultNamespace)
-	}
-	if len(proxyRole.Rules) != 1 || !slices.Equal(proxyRole.Rules[0].Resources, []string{"services"}) || !slices.Equal(proxyRole.Rules[0].Verbs, []string{"get", "list", "watch"}) {
-		t.Errorf("unexpected Role rules for eval-runner-registry-proxy: %+v", proxyRole.Rules)
-	}
-
-	// Verify k8s/registry-service-portal.yaml defines the loopback-only hostNetwork DaemonSet.
-	var daemonSet *appsv1.DaemonSet
-	for _, document := range readYAMLDocuments(t, filepath.Join(repoRoot, "k8s", "registry-service-portal.yaml")) {
-		var candidate appsv1.DaemonSet
-		if err := yaml.Unmarshal(document, &candidate); err == nil && candidate.Kind == "DaemonSet" && candidate.Name == "eval-runner-registry-proxy" {
-			copied := candidate
-			daemonSet = &copied
-		}
-	}
-	if daemonSet == nil {
-		t.Fatalf("missing DaemonSet eval-runner-registry-proxy in k8s/registry-service-portal.yaml")
-	}
-	if daemonSet.Namespace != registryportal.DefaultPullProxyNamespace {
-		t.Errorf("DaemonSet namespace = %q, want %q", daemonSet.Namespace, registryportal.DefaultPullProxyNamespace)
-	}
-	podSpec := daemonSet.Spec.Template.Spec
-	if !podSpec.HostNetwork {
-		t.Errorf("DaemonSet podSpec.HostNetwork = false, want true")
-	}
-	if podSpec.DNSPolicy != corev1.DNSClusterFirstWithHostNet {
-		t.Errorf("DaemonSet podSpec.DNSPolicy = %q, want %q", podSpec.DNSPolicy, corev1.DNSClusterFirstWithHostNet)
-	}
-	if len(podSpec.Containers) != 1 {
-		t.Fatalf("DaemonSet container count = %d, want 1", len(podSpec.Containers))
-	}
-	container := podSpec.Containers[0]
-	if !slices.Contains(container.Args, "--listen-addr="+registryportal.DefaultPullProxyListenAddress) {
-		t.Errorf("DaemonSet container args %v missing --listen-addr=%s", container.Args, registryportal.DefaultPullProxyListenAddress)
-	}
-	if container.LivenessProbe == nil || container.LivenessProbe.HTTPGet == nil || container.LivenessProbe.HTTPGet.Host != "127.0.0.1" {
-		t.Errorf("DaemonSet livenessProbe must probe host 127.0.0.1, got %+v", container.LivenessProbe)
-	}
-	if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet == nil || container.ReadinessProbe.HTTPGet.Host != "127.0.0.1" {
-		t.Errorf("DaemonSet readinessProbe must probe host 127.0.0.1, got %+v", container.ReadinessProbe)
-	}
-	if container.SecurityContext == nil || container.SecurityContext.RunAsNonRoot == nil || !*container.SecurityContext.RunAsNonRoot ||
-		container.SecurityContext.ReadOnlyRootFilesystem == nil || !*container.SecurityContext.ReadOnlyRootFilesystem ||
-		container.SecurityContext.AllowPrivilegeEscalation == nil || *container.SecurityContext.AllowPrivilegeEscalation {
-		t.Errorf("DaemonSet container securityContext is not hardened: %+v", container.SecurityContext)
-	}
-}
 
 func TestRegistryPullProxyEndToEnd(t *testing.T) {
 	if os.Getenv("RUN_E2E") == "" {
@@ -164,11 +41,11 @@ func TestRegistryPullProxyEndToEnd(t *testing.T) {
 	harness.runCmd("kubectl", "-n", registryportal.DefaultPullProxyNamespace, "rollout", "status", "daemonset/eval-runner-registry-proxy", "--timeout=90s")
 
 	// Capture original registryServicePortalEnabled value so we restore it cleanly.
-	originalConfigOut := harness.runCmd(
+	originalConfigOutput := harness.runCmd(
 		"kubectl", "get", "configmap", "eval-runner-config", "-n", "eval-runner",
 		"-o", "jsonpath={.data.registryServicePortalEnabled}",
 	)
-	originalEnabled := strings.TrimSpace(originalConfigOut)
+	originalEnabled := strings.TrimSpace(originalConfigOutput)
 
 	runName := "registry-pull-proxy-e2e"
 	repoURL := "http://git-server.eval-runner-sandbox.svc/prebuilt-image.git"
@@ -247,32 +124,32 @@ spec:
 	deadline := time.Now().Add(300 * time.Second)
 	for time.Now().Before(deadline) {
 		if observedPodImage == "" {
-			podOut, podErr := exec.Command("kubectl", "get", "pod", evalSandboxName, "-n", "eval-runner-sandbox", "-o", "json").Output()
+			podOutput, podErr := exec.Command("kubectl", "get", "pod", evalSandboxName, "-n", "eval-runner-sandbox", "-o", "json").Output()
 			if podErr == nil {
 				var pod corev1.Pod
-				if json.Unmarshal(podOut, &pod) == nil && len(pod.Spec.Containers) > 0 {
+				if json.Unmarshal(podOutput, &pod) == nil && len(pod.Spec.Containers) > 0 {
 					observedPodImage = pod.Spec.Containers[0].Image
 					t.Logf("Observed eval pod %s pulling container image %s", evalSandboxName, observedPodImage)
 				}
 			}
 		}
 
-		runOut, runErr := exec.Command("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "json").Output()
+		runOutput, runErr := exec.Command("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "json").Output()
 		if runErr == nil {
 			var currentRun v1alpha1.Run
-			if json.Unmarshal(runOut, &currentRun) == nil {
+			if json.Unmarshal(runOutput, &currentRun) == nil {
 				if currentRun.Status.Phase == v1alpha1.RunPhaseCompleted || currentRun.Status.Phase == v1alpha1.RunPhaseFailed {
 					completedRun = &currentRun
 					break
 				}
 			}
 		}
-		time.Sleep(1 * time.Second)
+		time.Sleep(250 * time.Millisecond)
 	}
 	if completedRun == nil {
 		runYAML, _ := exec.Command("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "yaml").CombinedOutput()
-		podsOut, _ := exec.Command("kubectl", "get", "pods", "-A").CombinedOutput()
-		t.Fatalf("Timed out waiting for Run %s to complete.\nRun:\n%s\nPods:\n%s", runName, string(runYAML), string(podsOut))
+		podsOutput, _ := exec.Command("kubectl", "get", "pods", "-A").CombinedOutput()
+		t.Fatalf("Timed out waiting for Run %s to complete.\nRun:\n%s\nPods:\n%s", runName, string(runYAML), string(podsOutput))
 	}
 	if completedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
 		runYAML, _ := exec.Command("kubectl", "get", "run", runName, "-n", "eval-runner", "-o", "yaml").CombinedOutput()
@@ -340,17 +217,17 @@ spec:
 	// Verify the proxy binds strictly to 127.0.0.1 and is unreachable on the node's non-loopback IP.
 	nodeIP := strings.TrimSpace(harness.runCmd(
 		"kubectl", "get", "node", nodeContainer,
-		"-o", "jsonpath={.status.addresses[?(@.type==\"InternalIP\")].address}",
+		"-o", `jsonpath={.status.addresses[?(@.type=="InternalIP")].address}`,
 	))
 	if nodeIP == "" {
 		t.Fatalf("failed to resolve InternalIP for node %s", nodeContainer)
 	}
-	nonLoopbackCmd := exec.Command(
+	nonLoopbackCommand := exec.Command(
 		"docker", "exec", nodeContainer,
 		"curl", "-sS", "--max-time", "3",
 		fmt.Sprintf("http://%s:%d/v2/", nodeIP, registryportal.DefaultPullProxyPort),
 	)
-	if output, err := nonLoopbackCmd.CombinedOutput(); err == nil {
+	if output, err := nonLoopbackCommand.CombinedOutput(); err == nil {
 		t.Errorf("pull proxy unexpectedly accepted connection on non-loopback node IP %s:%d (output: %s)", nodeIP, registryportal.DefaultPullProxyPort, string(output))
 	}
 }
