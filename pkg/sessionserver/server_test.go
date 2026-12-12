@@ -573,7 +573,7 @@ func TestControllerRuntimeListAndFiltering(t *testing.T) {
 		t.Fatalf("fieldSelector List got %+v, want [sess-3]", fieldList.Items)
 	}
 
-	// Pagination with limit & continue.
+	// Pagination with limit & continue (namespaced).
 	var collected []string
 	continueToken := ""
 	pages := 0
@@ -593,6 +593,42 @@ func TestControllerRuntimeListAndFiltering(t *testing.T) {
 	}
 	if pages != 2 || !reflect.DeepEqual(collected, []string{"sess-1", "sess-2", "sess-3"}) {
 		t.Fatalf("paginated List pages=%d items=%v, want pages=2 items=[sess-1 sess-2 sess-3]", pages, collected)
+	}
+
+	// Cluster-wide label-filtered pagination across namespaces and exact-limit boundary
+	// (3 matching items across ns-a/ns-b with limit=3 must not emit a spurious continue token).
+	var clusterCollected []string
+	continueToken = ""
+	for {
+		var page apiv1alpha1.SessionList
+		if err := kubeClient.List(ctx, &page,
+			client.MatchingLabels{apiv1alpha1.LabelSessionRun: "run-1"},
+			client.Limit(2),
+			client.Continue(continueToken),
+		); err != nil {
+			t.Fatalf("cluster-wide paginated List failed: %v", err)
+		}
+		for _, item := range page.Items {
+			clusterCollected = append(clusterCollected, item.Namespace+"/"+item.Name)
+		}
+		if page.Continue == "" {
+			break
+		}
+		continueToken = page.Continue
+	}
+	if !reflect.DeepEqual(clusterCollected, []string{"ns-a/sess-1", "ns-a/sess-2", "ns-b/sess-4"}) {
+		t.Fatalf("cluster-wide paginated List = %v, want [ns-a/sess-1 ns-a/sess-2 ns-b/sess-4]", clusterCollected)
+	}
+
+	var exactPage apiv1alpha1.SessionList
+	if err := kubeClient.List(ctx, &exactPage,
+		client.MatchingLabels{apiv1alpha1.LabelSessionRun: "run-1"},
+		client.Limit(3),
+	); err != nil {
+		t.Fatalf("exact-limit List failed: %v", err)
+	}
+	if len(exactPage.Items) != 3 || exactPage.Continue != "" {
+		t.Fatalf("exact-limit List len=%d continue=%q, want len=3 continue=\"\"", len(exactPage.Items), exactPage.Continue)
 	}
 
 	// DeleteAllOf with namespace + MatchingLabels.

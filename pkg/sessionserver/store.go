@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -81,6 +82,8 @@ const (
 	metaKeyCompactedVersion  = "compacted_resource_version"
 	watchCompactionInterval  = 256
 	watchSubscriberQueueSize = 256
+	maxReadConnections       = 16
+	maxIdleReadConnections   = 4
 )
 
 // Object is implemented by protobuf resource types stored by Store
@@ -132,6 +135,7 @@ type listCursor struct {
 // and coordinates ordered watch event delivery for a single writer.
 type Store struct {
 	db                 *sql.DB
+	readDB             *sql.DB
 	maxWatchEvents     int64
 	compactionInterval int64
 	nowFunc            func() time.Time
@@ -150,7 +154,8 @@ func OpenStore(options StoreOptions) (*Store, error) {
 	if strings.TrimSpace(options.Path) == "" {
 		return nil, fmt.Errorf("sqlite database path is required")
 	}
-	if options.Path != ":memory:" && !strings.HasPrefix(options.Path, "file:") {
+	inMemory := isInMemoryDatabasePath(options.Path)
+	if !inMemory && !strings.HasPrefix(options.Path, "file:") {
 		dir := filepath.Dir(options.Path)
 		if dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -163,14 +168,32 @@ func OpenStore(options StoreOptions) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening sqlite database %q: %w", options.Path, err)
 	}
-	// Single-writer design: keep a single pooled SQLite connection so transactions
-	// serialize cleanly without SQLITE_BUSY contention and in-memory databases stay alive.
+	// Single-writer design: keep a single pooled SQLite connection for writes so
+	// transactions serialize cleanly without SQLITE_BUSY contention and in-memory
+	// databases stay alive.
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
 
-	if err := initializeDatabase(db, options.Path == ":memory:"); err != nil {
+	if err := initializeDatabase(db, inMemory); err != nil {
 		return nil, errors.Join(err, db.Close())
+	}
+
+	// For file-backed WAL databases, open a separate bounded read-only pool so
+	// streaming LIST responses do not block concurrent writes or other readers.
+	readDB := db
+	if !inMemory {
+		readPool, openErr := sql.Open("sqlite", buildReadOnlyDSN(options.Path))
+		if openErr != nil {
+			return nil, errors.Join(fmt.Errorf("opening sqlite read pool for %q: %w", options.Path, openErr), db.Close())
+		}
+		readPool.SetMaxOpenConns(maxReadConnections)
+		readPool.SetMaxIdleConns(maxIdleReadConnections)
+		readPool.SetConnMaxLifetime(0)
+		if pingErr := readPool.Ping(); pingErr != nil {
+			return nil, errors.Join(fmt.Errorf("verifying sqlite read pool for %q: %w", options.Path, pingErr), readPool.Close(), db.Close())
+		}
+		readDB = readPool
 	}
 
 	maxWatchEvents := options.MaxWatchEvents
@@ -184,11 +207,35 @@ func OpenStore(options StoreOptions) (*Store, error) {
 
 	return &Store{
 		db:                 db,
+		readDB:             readDB,
 		maxWatchEvents:     maxWatchEvents,
 		compactionInterval: compactionInterval,
 		nowFunc:            options.Now,
 		subscribers:        make(map[*watchSubscriber]struct{}),
 	}, nil
+}
+
+func isInMemoryDatabasePath(path string) bool {
+	target, rawQuery, hasQuery := strings.Cut(path, "?")
+	isFileURI := strings.HasPrefix(target, "file:")
+	if strings.TrimPrefix(target, "file:") == ":memory:" {
+		return true
+	}
+	if isFileURI && hasQuery {
+		values, err := url.ParseQuery(rawQuery)
+		if err == nil && strings.EqualFold(values.Get("mode"), "memory") {
+			return true
+		}
+	}
+	return false
+}
+
+func buildReadOnlyDSN(path string) string {
+	separator := "?"
+	if strings.Contains(path, "?") {
+		separator = "&"
+	}
+	return path + separator + "_busy_timeout=5000&_query_only=1"
 }
 
 func initializeDatabase(db *sql.DB, inMemory bool) error {
@@ -240,7 +287,7 @@ CREATE TABLE IF NOT EXISTS object_labels (
 	FOREIGN KEY (kind, namespace, name) REFERENCES objects (kind, namespace, name) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_object_labels_lookup ON object_labels (kind, namespace, label_key, label_value);
+CREATE INDEX IF NOT EXISTS idx_object_labels_cluster_ordered ON object_labels (kind, label_key, label_value, namespace, name);
 
 CREATE TABLE IF NOT EXISTS object_owners (
 	kind       TEXT NOT NULL,
@@ -285,10 +332,14 @@ func (s *Store) Close() error {
 	s.closed = true
 	s.subscribersMutex.Unlock()
 
-	if s.db != nil {
-		return s.db.Close()
+	var closeErrors []error
+	if s.readDB != nil && s.readDB != s.db {
+		closeErrors = append(closeErrors, s.readDB.Close())
 	}
-	return nil
+	if s.db != nil {
+		closeErrors = append(closeErrors, s.db.Close())
+	}
+	return errors.Join(closeErrors...)
 }
 
 func (s *Store) now() time.Time {
@@ -402,7 +453,7 @@ func (s *Store) Get(ctx context.Context, kind, namespace, name string) (Object, 
 		return nil, err
 	}
 	var data []byte
-	err := s.db.QueryRowContext(ctx,
+	err := s.readDB.QueryRowContext(ctx,
 		`SELECT data FROM objects WHERE kind = ? AND namespace = ? AND name = ?`,
 		kind, namespace, name,
 	).Scan(&data)
@@ -415,8 +466,96 @@ func (s *Store) Get(ctx context.Context, kind, namespace, name string) (Object, 
 	return unmarshalObjectProto(kind, data)
 }
 
-// List returns objects matching the provided kind, namespace, label selector, field selector, and pagination options.
-func (s *Store) List(ctx context.Context, kind string, options ListOptions) (*ListResult, error) {
+// ListStream streams matching objects directly from a SQLite read snapshot
+// without materializing all matching rows in memory. Callers must call Close
+// when finished to release the underlying SQLite cursor and read transaction.
+type ListStream struct {
+	tx              *sql.Tx
+	rows            *sql.Rows
+	kind            string
+	options         ListOptions
+	resourceVersion string
+
+	emittedCount  int64
+	lastNamespace string
+	lastName      string
+	nextContinue  string
+	done          bool
+}
+
+// ResourceVersion returns the store resource version of the list snapshot.
+func (l *ListStream) ResourceVersion() string {
+	return l.resourceVersion
+}
+
+// Continue returns the pagination continue token once iteration reaches options.Limit
+// with additional matching rows remaining. Callers should read this after Next returns ok=false.
+func (l *ListStream) Continue() string {
+	return l.nextContinue
+}
+
+// Next advances the SQLite cursor to the next matching object.
+// When iteration completes without error, Next returns (nil, false, nil).
+func (l *ListStream) Next() (Object, bool, error) {
+	if l.done {
+		return nil, false, nil
+	}
+	for l.rows.Next() {
+		var data []byte
+		if err := l.rows.Scan(&data); err != nil {
+			l.done = true
+			return nil, false, fmt.Errorf("scanning %s row: %w", l.kind, err)
+		}
+		object, err := unmarshalObjectProto(l.kind, data)
+		if err != nil {
+			l.done = true
+			return nil, false, err
+		}
+		if !matchesSelectors(object, l.options.LabelSelector, l.options.FieldSelector) {
+			continue
+		}
+		if l.options.Limit > 0 && l.emittedCount >= l.options.Limit {
+			nextContinue, encodeErr := encodeListCursor(listCursor{
+				AfterNamespace: l.lastNamespace,
+				AfterName:      l.lastName,
+			})
+			if encodeErr != nil {
+				l.done = true
+				return nil, false, encodeErr
+			}
+			l.nextContinue = nextContinue
+			l.done = true
+			return nil, false, nil
+		}
+		metadata := object.GetMetadata()
+		l.emittedCount++
+		l.lastNamespace = metadata.GetNamespace()
+		l.lastName = metadata.GetName()
+		return object, true, nil
+	}
+	l.done = true
+	if err := l.rows.Err(); err != nil {
+		return nil, false, fmt.Errorf("iterating %s rows: %w", l.kind, err)
+	}
+	return nil, false, nil
+}
+
+// Close releases the underlying SQLite cursor and read transaction.
+func (l *ListStream) Close() {
+	if l.rows != nil {
+		closeRows(l.rows)
+		l.rows = nil
+	}
+	if l.tx != nil {
+		rollbackTx(l.tx)
+		l.tx = nil
+	}
+	l.done = true
+}
+
+// OpenList opens a consistent read snapshot and returns a ListStream yielding objects
+// matching the provided kind, namespace, label selector, field selector, and pagination options.
+func (s *Store) OpenList(ctx context.Context, kind string, options ListOptions) (*ListStream, error) {
 	if err := validateKind(kind); err != nil {
 		return nil, err
 	}
@@ -430,25 +569,47 @@ func (s *Store) List(ctx context.Context, kind string, options ListOptions) (*Li
 		cursor = decoded
 	}
 
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("beginning list transaction: %w", err)
 	}
-	defer rollbackTx(tx)
 
 	currentResourceVersion, err := readMetaInt64(ctx, tx, metaKeyResourceVersion)
 	if err != nil {
+		rollbackTx(tx)
 		return nil, err
 	}
 
-	items, nextContinue, err := queryMatchingObjects(ctx, tx, kind, options, cursor)
+	stream, err := openListStreamInTx(ctx, tx, kind, options, cursor)
+	if err != nil {
+		rollbackTx(tx)
+		return nil, err
+	}
+	stream.resourceVersion = strconv.FormatInt(currentResourceVersion, 10)
+	if stream.done {
+		rollbackTx(tx)
+		return stream, nil
+	}
+	stream.tx = tx
+	return stream, nil
+}
+
+// List returns objects matching the provided kind, namespace, label selector, field selector, and pagination options.
+func (s *Store) List(ctx context.Context, kind string, options ListOptions) (*ListResult, error) {
+	stream, err := s.OpenList(ctx, kind, options)
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+
+	items, nextContinue, err := drainListStream(stream)
 	if err != nil {
 		return nil, err
 	}
 
 	return &ListResult{
 		Items:           items,
-		ResourceVersion: strconv.FormatInt(currentResourceVersion, 10),
+		ResourceVersion: stream.ResourceVersion(),
 		Continue:        nextContinue,
 	}, nil
 }
@@ -925,16 +1086,53 @@ func queryMatchingObjects(
 	options ListOptions,
 	cursor *listCursor,
 ) ([]Object, string, error) {
+	stream, err := openListStreamInTx(ctx, tx, kind, options, cursor)
+	if err != nil {
+		return nil, "", err
+	}
+	defer stream.Close()
+	return drainListStream(stream)
+}
+
+func openListStreamInTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	kind string,
+	options ListOptions,
+	cursor *listCursor,
+) (*ListStream, error) {
 	query, args, empty := buildListQuery(kind, options, cursor)
 	if empty {
-		return make([]Object, 0), "", nil
+		return &ListStream{
+			kind:    kind,
+			options: options,
+			done:    true,
+		}, nil
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, "", fmt.Errorf("listing %s: %w", kind, err)
+		return nil, fmt.Errorf("listing %s: %w", kind, err)
 	}
-	defer closeRows(rows)
-	return scanMatchingObjects(rows, kind, options)
+	return &ListStream{
+		rows:    rows,
+		kind:    kind,
+		options: options,
+	}, nil
+}
+
+func drainListStream(stream *ListStream) ([]Object, string, error) {
+	items := make([]Object, 0)
+	for {
+		object, ok, err := stream.Next()
+		if err != nil {
+			return nil, "", err
+		}
+		if !ok {
+			break
+		}
+		items = append(items, object)
+	}
+	return items, stream.Continue(), nil
 }
 
 func buildListQuery(kind string, options ListOptions, cursor *listCursor) (string, []any, bool) {
@@ -950,10 +1148,16 @@ func buildListQuery(kind string, options ListOptions, cursor *listCursor) (strin
 		namespaceFilter = exactNamespace
 	}
 
+	if cursor != nil && namespaceFilter != "" && cursor.AfterNamespace > namespaceFilter {
+		return "", nil, true
+	}
+
 	var queryBuilder strings.Builder
 	var args []any
+	alias := "o"
 	if hasIndexLabel {
-		queryBuilder.WriteString(`SELECT o.data FROM objects o INNER JOIN object_labels l ON l.kind = o.kind AND l.namespace = o.namespace AND l.name = o.name WHERE o.kind = ? AND l.label_key = ? AND l.label_value = ?`)
+		alias = "l"
+		queryBuilder.WriteString(`SELECT o.data FROM object_labels l INNER JOIN objects o ON o.kind = l.kind AND o.namespace = l.namespace AND o.name = l.name WHERE l.kind = ? AND l.label_key = ? AND l.label_value = ?`)
 		args = append(args, kind, labelKey, labelValue)
 	} else {
 		queryBuilder.WriteString(`SELECT o.data FROM objects o WHERE o.kind = ?`)
@@ -961,53 +1165,26 @@ func buildListQuery(kind string, options ListOptions, cursor *listCursor) (strin
 	}
 
 	if namespaceFilter != "" {
-		queryBuilder.WriteString(` AND o.namespace = ?`)
+		queryBuilder.WriteString(` AND ` + alias + `.namespace = ?`)
 		args = append(args, namespaceFilter)
 	}
 	if hasExactName {
-		queryBuilder.WriteString(` AND o.name = ?`)
+		queryBuilder.WriteString(` AND ` + alias + `.name = ?`)
 		args = append(args, exactName)
 	}
 	if cursor != nil {
-		queryBuilder.WriteString(` AND (o.namespace > ? OR (o.namespace = ? AND o.name > ?))`)
-		args = append(args, cursor.AfterNamespace, cursor.AfterNamespace, cursor.AfterName)
-	}
-	queryBuilder.WriteString(` ORDER BY o.namespace ASC, o.name ASC`)
-	return queryBuilder.String(), args, false
-}
-
-func scanMatchingObjects(rows *sql.Rows, kind string, options ListOptions) ([]Object, string, error) {
-	items := make([]Object, 0)
-	var nextContinue string
-	for rows.Next() {
-		var data []byte
-		if err := rows.Scan(&data); err != nil {
-			return nil, "", fmt.Errorf("scanning %s row: %w", kind, err)
-		}
-		object, err := unmarshalObjectProto(kind, data)
-		if err != nil {
-			return nil, "", err
-		}
-		if !matchesSelectors(object, options.LabelSelector, options.FieldSelector) {
-			continue
-		}
-		if options.Limit > 0 && int64(len(items)) >= options.Limit {
-			lastMeta := items[len(items)-1].GetMetadata()
-			nextContinue, err = encodeListCursor(listCursor{
-				AfterNamespace: lastMeta.GetNamespace(),
-				AfterName:      lastMeta.GetName(),
-			})
-			if err != nil {
-				return nil, "", err
+		if namespaceFilter != "" {
+			if cursor.AfterNamespace == namespaceFilter {
+				queryBuilder.WriteString(` AND ` + alias + `.name > ?`)
+				args = append(args, cursor.AfterName)
 			}
-			break
+		} else {
+			queryBuilder.WriteString(` AND (` + alias + `.namespace, ` + alias + `.name) > (?, ?)`)
+			args = append(args, cursor.AfterNamespace, cursor.AfterName)
 		}
-		items = append(items, object)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, "", fmt.Errorf("iterating %s rows: %w", kind, err)
-	}
-	return items, nextContinue, nil
+	queryBuilder.WriteString(` ORDER BY ` + alias + `.namespace ASC, ` + alias + `.name ASC`)
+	return queryBuilder.String(), args, false
 }
 
 func firstEqualityLabelRequirement(selector labels.Selector) (string, string, bool) {

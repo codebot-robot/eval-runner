@@ -200,7 +200,7 @@ func (s *Store) StartWatch(ctx context.Context, options WatchOptions) (*WatchStr
 }
 
 func (s *Store) loadInitialWatchEvents(ctx context.Context, options WatchOptions) ([]WatchEvent, int64, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, fmt.Errorf("beginning watch initialization transaction: %w", err)
 	}
