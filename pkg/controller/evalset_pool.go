@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -296,33 +295,6 @@ func warmSandboxEvalEnv(model string, warm *warmSandbox) map[string]string {
 		return evalModelEnv(model)
 	}
 	return evalProcessEnv(model, warm.gcpProject, warm.gkeCluster, warm.gkeClusterEndpoint)
-}
-
-func evalSetCommandWorkingDirectory(
-	ctx context.Context,
-	run *v1alpha1.Run,
-	repoCheckout v1alpha1.ManifestRepoCheckoutMode,
-	workdir string,
-	sandboxClient sandboxclient.Client,
-) string {
-	trimmedWorkdir := strings.TrimSpace(workdir)
-	if trimmedWorkdir != "" {
-		if path.IsAbs(trimmedWorkdir) {
-			return path.Clean(trimmedWorkdir)
-		}
-		if shouldCloneRepo(run, repoCheckout) {
-			cleaned := path.Clean(trimmedWorkdir)
-			if cleaned == "." {
-				return "repo"
-			}
-			return path.Join("repo", cleaned)
-		}
-		return path.Join("/workspace", trimmedWorkdir)
-	}
-	if shouldCloneRepo(run, repoCheckout) {
-		return "repo"
-	}
-	return detectContainerWorkingDir(ctx, sandboxClient)
 }
 
 func (r *RunReconciler) maxEvalSetSetupFailures() int {
@@ -1662,7 +1634,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 
 	setupExecutionID := fmt.Sprintf("%s-setup", warm.sandboxName)
 	startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	workingDirectory := evalSetCommandWorkingDirectory(startContext, run, taskSet.RepoCheckout, taskSet.Workdir, sandboxClient)
+	workingDirectory := resolveSandboxWorkingDir(startContext, run, taskSet.RepoCheckout, taskSet.Workdir, evalPhaseCommand, sandboxClient)
 	startErr := sandboxClient.StartAsync(startContext, setupExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.SetupCommand,
 		Cwd:     workingDirectory,
@@ -2057,7 +2029,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	warm.resetCount++
 	resetExecutionID := fmt.Sprintf("%s-reset-%d", warm.sandboxName, warm.resetCount)
 	startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	workingDirectory := evalSetCommandWorkingDirectory(startContext, run, taskSet.RepoCheckout, taskSet.Workdir, sandboxClient)
+	workingDirectory := resolveSandboxWorkingDir(startContext, run, taskSet.RepoCheckout, taskSet.Workdir, evalPhaseCommand, sandboxClient)
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.ResetCommand,
 		Cwd:     workingDirectory,
@@ -2477,7 +2449,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 
 				executionID := asyncTaskExecutionID(run.Name, item.selectedTask)
 				startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-				workingDirectory := evalSetCommandWorkingDirectory(startContext, run, item.manifestTask.RepoCheckout, item.manifestTask.Workdir, sandboxClient)
+				workingDirectory := resolveSandboxWorkingDir(startContext, run, item.manifestTask.RepoCheckout, item.manifestTask.Workdir, evalPhaseCommand, sandboxClient)
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
