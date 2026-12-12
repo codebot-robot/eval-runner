@@ -1,0 +1,173 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package controller
+
+import (
+	"context"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
+)
+
+func sandboxHasInitContainer(sandbox *sandboxv1beta1.Sandbox, name string) bool {
+	for _, initContainer := range sandbox.Spec.PodTemplate.Spec.InitContainers {
+		if initContainer.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func TestResolveSandboxWorkingDir(t *testing.T) {
+	runWithRepo := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://example.com/repo.git"}}}
+	runWithoutRepo := &v1alpha1.Run{}
+	detectingClient := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			if len(cfg.Command) == 3 && cfg.Command[2] == detectContainerWorkdirCommand {
+				return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: "/app\n"}, nil
+			}
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+	}
+
+	testCases := []struct {
+		name          string
+		run           *v1alpha1.Run
+		mode          v1alpha1.ManifestRepoCheckoutMode
+		workdir       string
+		phase         evalExecutionPhase
+		sandboxClient sandboxclient.Client
+		want          string
+	}{
+		{name: "explicit absolute workdir", run: runWithRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "/app", phase: evalPhaseAgent, want: "/app"},
+		{name: "relative workdir with repo", run: runWithRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "evals/sub", phase: evalPhaseAgent, want: "repo/evals/sub"},
+		{name: "relative workdir without repo", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, workdir: "evals/sub", phase: evalPhaseCommand, want: "/workspace/evals/sub"},
+		{name: "verify-only prepare detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhasePrepare, sandboxClient: detectingClient, want: "/app"},
+		{name: "verify-only agent detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhaseAgent, sandboxClient: detectingClient, want: "/app"},
+		{name: "verify-only verify uses repo", run: runWithRepo, mode: v1alpha1.RepoCheckoutVerifyOnly, phase: evalPhaseVerify, want: "repo"},
+		{name: "none detects container WORKDIR", run: runWithRepo, mode: v1alpha1.RepoCheckoutNone, phase: evalPhaseCommand, sandboxClient: detectingClient, want: "/app"},
+		{name: "fallback to /workspace", run: runWithoutRepo, mode: v1alpha1.RepoCheckoutAlways, phase: evalPhaseAgent, want: "/workspace"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			got := resolveSandboxWorkingDir(t.Context(), testCase.run, testCase.mode, testCase.workdir, testCase.phase, testCase.sandboxClient)
+			if got != testCase.want {
+				t.Errorf("resolveSandboxWorkingDir() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-verify-only", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://example.com/bench.git", Commit: "abc123"}},
+	}
+	reconciler := &RunReconciler{
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		VerifyStagingDir: t.TempDir(),
+	}
+
+	verifyOnlyEval := v1alpha1.ManifestEval{
+		ID: "tb/eval1", Spec: "tb/eval1", Image: "tb:v1", Workdir: "/app",
+		RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+		VerifyPaths:  []string{"examples/terminal-bench"},
+		Command:      []string{"bash", "/workspace/repo/examples/terminal-bench/run-task.sh"},
+		Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		Agent:        &v1alpha1.ManifestEvalAgent{InstructionPath: "/workspace/repo/eval1/instruction.md"},
+	}
+	if sandboxHasInitContainer(reconciler.buildPendingTaskSandbox(run, nil, v1alpha1.EvalStatus{ID: verifyOnlyEval.ID}, &verifyOnlyEval, "sandbox-verify-only", "token"), "checkout-repo") {
+		t.Errorf("expected checkout-repo initContainer to be omitted for repoCheckout=verify-only")
+	}
+
+	noneEval := verifyOnlyEval
+	noneEval.RepoCheckout = v1alpha1.RepoCheckoutNone
+	noneEval.VerifyPaths = nil
+	noneEval.Agent = nil
+	if sandboxHasInitContainer(reconciler.buildPendingTaskSandbox(run, nil, v1alpha1.EvalStatus{ID: noneEval.ID}, &noneEval, "sandbox-none", "token"), "checkout-repo") {
+		t.Errorf("expected checkout-repo initContainer to be omitted for repoCheckout=none")
+	}
+
+	// Two evals sharing the same verifyPaths deduplicate to a single discovery tar + read.
+	secondEval := verifyOnlyEval
+	secondEval.ID = "tb/eval2"
+	manifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{verifyOnlyEval, secondEval}}
+	evalStatuses := []v1alpha1.EvalStatus{{ID: verifyOnlyEval.ID, Phase: v1alpha1.EvalPhasePending}, {ID: secondEval.ID, Phase: v1alpha1.EvalPhasePending}}
+
+	tarCalls := 0
+	discoveryClient := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			if len(cfg.Command) > 0 && cfg.Command[0] == "tar" {
+				tarCalls++
+			}
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		ReadFileFn: func(_ context.Context, filePath string) ([]byte, error) {
+			switch filePath {
+			case sandboxVerifyArchiveName:
+				return []byte("archive-bytes"), nil
+			case "repo/eval1/instruction.md":
+				return []byte("Solve eval1."), nil
+			default:
+				return nil, os.ErrNotExist
+			}
+		},
+	}
+
+	if err := reconciler.stageVerifyOnlyInputsFromDiscovery(t.Context(), run, evalStatuses, manifest, discoveryClient); err != nil {
+		t.Fatalf("stageVerifyOnlyInputsFromDiscovery failed: %v", err)
+	}
+	if tarCalls != 1 {
+		t.Errorf("expected 1 deduplicated tar call for identical verifyPaths, got %d", tarCalls)
+	}
+	if !reconciler.hasRunVerifyStaging(run, evalStatuses, manifest) {
+		t.Fatalf("expected hasRunVerifyStaging=true after discovery staging")
+	}
+	instruction, err := reconciler.loadStagedRepoInstruction(run, verifyOnlyEval.Agent.InstructionPath)
+	if err != nil || instruction != "Solve eval1." {
+		t.Fatalf("loadStagedRepoInstruction = (%q, %v), want (%q, nil)", instruction, err, "Solve eval1.")
+	}
+
+	var pushCommands [][]string
+	evalClient := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			pushCommands = append(pushCommands, slices.Clone(cfg.Command))
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+	}
+	if err := reconciler.pushStagedVerifyArchive(t.Context(), run, verifyOnlyEval, evalClient); err != nil {
+		t.Fatalf("pushStagedVerifyArchive failed: %v", err)
+	}
+	wantRemove := []string{"rm", "-rf", "--", "/workspace/repo", sandboxVerifyArchivePath}
+	if len(pushCommands) < 1 || !slices.Equal(pushCommands[0], wantRemove) {
+		t.Errorf("expected non-symlink-following rm first on push, got %v", pushCommands)
+	}
+	if len(evalClient.WriteFileCalls) != 1 || string(evalClient.WriteFileCalls[0].Data) != "archive-bytes" {
+		t.Errorf("unexpected WriteFileCalls: %+v", evalClient.WriteFileCalls)
+	}
+
+	runKey := run.Namespace + "/" + run.Name
+	reconciler.evictCachedManifest(runKey)
+	if reconciler.hasRunVerifyStaging(run, evalStatuses, manifest) {
+		t.Errorf("expected run staging directory to be removed on evictCachedManifest")
+	}
+}
