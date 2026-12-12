@@ -28,6 +28,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/klog/v2"
 )
 
 func TestRegistryPullProxyEndToEnd(t *testing.T) {
@@ -37,8 +38,31 @@ func TestRegistryPullProxyEndToEnd(t *testing.T) {
 
 	harness := GetSharedHarness(t)
 
-	// Confirm the loopback pull-proxy DaemonSet is running on the kind node(s).
+	// Confirm the loopback pull-proxy DaemonSet is running on the kind node(s)
+	// and does not tolerate tainted control-plane nodes.
 	harness.runCmd("kubectl", "-n", registryportal.DefaultPullProxyNamespace, "rollout", "status", "daemonset/eval-runner-registry-proxy", "--timeout=90s")
+	proxyPodsJSON := harness.runCmd(
+		"kubectl", "get", "pods", "-n", registryportal.DefaultPullProxyNamespace,
+		"-l", "app=eval-runner-registry-proxy", "-o", "json",
+	)
+	var proxyPods corev1.PodList
+	if err := json.Unmarshal([]byte(proxyPodsJSON), &proxyPods); err != nil {
+		t.Fatalf("unmarshal registry pull-proxy pods: %v", err)
+	}
+	if len(proxyPods.Items) == 0 {
+		t.Fatalf("expected at least one running eval-runner-registry-proxy pod")
+	}
+	controlPlaneTaint := &corev1.Taint{
+		Key:    "node-role.kubernetes.io/control-plane",
+		Effect: corev1.TaintEffectNoSchedule,
+	}
+	for _, pod := range proxyPods.Items {
+		for i := range pod.Spec.Tolerations {
+			if pod.Spec.Tolerations[i].ToleratesTaint(klog.Background(), controlPlaneTaint, false) {
+				t.Errorf("registry pull-proxy pod %s tolerates %s:%s via %+v", pod.Name, controlPlaneTaint.Key, controlPlaneTaint.Effect, pod.Spec.Tolerations[i])
+			}
+		}
+	}
 
 	// Capture original registryServicePortalEnabled value so we restore it cleanly.
 	originalConfigOutput := harness.runCmd(
