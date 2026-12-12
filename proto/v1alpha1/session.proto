@@ -1,0 +1,242 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package evalrunner.v1alpha1;
+
+option go_package = "github.com/gke-labs/eval-runner/proto/v1alpha1";
+
+import "google/protobuf/timestamp.proto";
+
+// ObjectMeta holds the minimal Kubernetes-style object metadata stored for Session resources.
+message ObjectMeta {
+  string name = 1;
+  string namespace = 2;
+  string uid = 3;
+  string resource_version = 4;
+  int64 generation = 5;
+  google.protobuf.Timestamp creation_timestamp = 6;
+  google.protobuf.Timestamp deletion_timestamp = 7;
+  map<string, string> labels = 8;
+  map<string, string> annotations = 9;
+  repeated OwnerReference owner_references = 10;
+  repeated string finalizers = 11;
+}
+
+// OwnerReference links a dependent resource to an owning object.
+message OwnerReference {
+  string api_version = 1;
+  string kind = 2;
+  string name = 3;
+  string uid = 4;
+  optional bool controller = 5;
+  optional bool block_owner_deletion = 6;
+}
+
+// Condition records a Kubernetes-style status condition.
+message Condition {
+  string type = 1;
+  string status = 2;
+  int64 observed_generation = 3;
+  google.protobuf.Timestamp last_transition_time = 4;
+  string reason = 5;
+  string message = 6;
+}
+
+// ListMeta holds Kubernetes-style collection metadata for list responses.
+message ListMeta {
+  string resource_version = 1;
+  string continue = 2;
+}
+
+// EvalTokens records token usage breakdown for a model call or Session.
+message EvalTokens {
+  int64 input = 1;
+  int64 output = 2;
+  int64 total = 3;
+  int64 reasoning = 4;
+  int64 cache_read = 5;
+  int64 cache_write = 6;
+}
+
+// SessionPhase represents the lifecycle phase of a Session.
+enum SessionPhase {
+  SESSION_PHASE_UNSPECIFIED = 0;
+  SESSION_PHASE_PENDING = 1;
+  SESSION_PHASE_RUNNING = 2;
+  SESSION_PHASE_SUCCEEDED = 3;
+  SESSION_PHASE_FAILED = 4;
+  SESSION_PHASE_CANCELED = 5;
+}
+
+// SessionOutcome classifies why a Session reached a terminal phase.
+enum SessionOutcome {
+  SESSION_OUTCOME_UNSPECIFIED = 0;
+  SESSION_OUTCOME_COMPLETED = 1;
+  SESSION_OUTCOME_MAX_STEPS = 2;
+  SESSION_OUTCOME_DEADLINE_EXCEEDED = 3;
+  SESSION_OUTCOME_MODEL_ERROR = 4;
+  SESSION_OUTCOME_CANCELED = 5;
+  SESSION_OUTCOME_FAILED = 6;
+}
+
+// SessionSandboxReference identifies the target Sandbox backing tool execution for a Session.
+message SessionSandboxReference {
+  string name = 1;
+  string namespace = 2;
+  string auth_secret_name = 3;
+}
+
+// SessionSpec defines the immutable desired inputs for running an agent Session.
+message SessionSpec {
+  string run_name = 1;
+  string eval_id = 2;
+  int32 eval_attempt = 3;
+  string model = 4;
+  string system_prompt = 5;
+  string instruction = 6;
+  SessionSandboxReference sandbox = 7;
+  string working_dir = 8;
+  map<string, string> env = 9;
+  int32 max_steps = 10;
+  int32 max_output_bytes = 11;
+  int32 command_timeout_seconds = 12;
+  google.protobuf.Timestamp deadline = 13;
+}
+
+// SessionStatus defines the observed progress, resource usage, and terminal outcome of a Session.
+message SessionStatus {
+  SessionPhase phase = 1;
+  SessionOutcome outcome = 2;
+  string message = 3;
+  repeated Condition conditions = 4;
+  int32 turns = 5;
+  int32 message_count = 6;
+  EvalTokens tokens = 7;
+  int64 model_duration_milliseconds = 8;
+  int64 tool_duration_milliseconds = 9;
+  int64 duration_milliseconds = 10;
+  google.protobuf.Timestamp started_at = 11;
+  google.protobuf.Timestamp finished_at = 12;
+  google.protobuf.Timestamp observed_at = 13;
+}
+
+// Session represents a single controller-hosted agent loop executing against a Sandbox.
+message Session {
+  ObjectMeta metadata = 1;
+  SessionSpec spec = 2;
+  SessionStatus status = 3;
+}
+
+// SessionList contains a list of Session objects.
+message SessionList {
+  ListMeta metadata = 1;
+  repeated Session items = 2;
+}
+
+// SessionMessageRole identifies the sender role of a SessionMessage in the conversation.
+enum SessionMessageRole {
+  SESSION_MESSAGE_ROLE_UNSPECIFIED = 0;
+  SESSION_MESSAGE_ROLE_USER = 1;
+  SESSION_MESSAGE_ROLE_ASSISTANT = 2;
+  SESSION_MESSAGE_ROLE_TOOL = 3;
+}
+
+// SessionMessagePhase represents the lifecycle phase of a SessionMessage.
+enum SessionMessagePhase {
+  SESSION_MESSAGE_PHASE_UNSPECIFIED = 0;
+  SESSION_MESSAGE_PHASE_PENDING = 1;
+  SESSION_MESSAGE_PHASE_RUNNING = 2;
+  SESSION_MESSAGE_PHASE_COMPLETED = 3;
+  SESSION_MESSAGE_PHASE_FAILED = 4;
+}
+
+// SessionToolCall represents a bash command execution requested by the model in an assistant message.
+message SessionToolCall {
+  string id = 1;
+  string command = 2;
+  string opaque = 3;
+}
+
+// SessionToolResult represents the outcome of executing one tool call in the target sandbox.
+message SessionToolResult {
+  string id = 1;
+  string command = 2;
+  string output = 3;
+  int32 exit_code = 4;
+  int64 duration_milliseconds = 5;
+}
+
+// SessionToolExecution tracks an in-flight asynchronous sandbox command for a tool SessionMessage.
+message SessionToolExecution {
+  int32 call_index = 1;
+  string execution_id = 2;
+  google.protobuf.Timestamp started_at = 3;
+}
+
+// SessionMessageSpec defines the immutable inputs for a conversation entry recorded for a Session.
+message SessionMessageSpec {
+  string session_name = 1;
+  string run_name = 2;
+  int32 sequence = 3;
+  int32 turn = 4;
+  SessionMessageRole role = 5;
+  string text = 6;
+}
+
+// SessionMessageStatus records the observed processing state, outputs, and metrics for a SessionMessage.
+message SessionMessageStatus {
+  SessionMessagePhase phase = 1;
+  string message = 2;
+  string text = 3;
+  repeated SessionToolCall tool_calls = 4;
+  repeated SessionToolResult tool_results = 5;
+  int64 model_duration_milliseconds = 6;
+  EvalTokens tokens = 7;
+  SessionToolExecution active_tool_execution = 8;
+  google.protobuf.Timestamp started_at = 9;
+  google.protobuf.Timestamp finished_at = 10;
+}
+
+// SessionMessage represents an ordered conversation entry owned by a Session.
+message SessionMessage {
+  ObjectMeta metadata = 1;
+  SessionMessageSpec spec = 2;
+  SessionMessageStatus status = 3;
+}
+
+// SessionMessageList contains a list of SessionMessage objects.
+message SessionMessageList {
+  ListMeta metadata = 1;
+  repeated SessionMessage items = 2;
+}
+
+// WatchEventType classifies a Kubernetes-style watch stream event.
+enum WatchEventType {
+  WATCH_EVENT_TYPE_UNSPECIFIED = 0;
+  WATCH_EVENT_TYPE_ADDED = 1;
+  WATCH_EVENT_TYPE_MODIFIED = 2;
+  WATCH_EVENT_TYPE_DELETED = 3;
+  WATCH_EVENT_TYPE_BOOKMARK = 4;
+}
+
+// WatchEvent wraps a streamed Session or SessionMessage change event.
+message WatchEvent {
+  WatchEventType type = 1;
+  oneof object {
+    Session session = 2;
+    SessionMessage session_message = 3;
+  }
+}
