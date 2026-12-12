@@ -3287,3 +3287,119 @@ func TestDockerResourceLimits(t *testing.T) {
 		}
 	})
 }
+
+func TestValidateManifest_RejectsLoopbackAndUnspecifiedImageRegistries(t *testing.T) {
+	forbiddenImages := []string{
+		"127.0.0.1:25000/eval-runner-service-portals/registry-victim-12345678/eval-images/app:latest",
+		"127.255.255.254:5000/victim/app:v1",
+		"127.0.0.1/victim/app:v1",
+		"localhost:25000/victim/app:v1",
+		"localhost/victim/app:v1",
+		"LOCALHOST:25000/victim/app:v1",
+		"foo.localhost:25000/victim/app:v1",
+		"localhost.:25000/victim/app:v1",
+		"[::1]:25000/victim/app:v1",
+		"[0:0:0:0:0:0:0:1]:25000/victim/app:v1",
+		"[::ffff:127.0.0.1]:25000/victim/app:v1",
+		"0.0.0.0:25000/victim/app:v1",
+		"[::]:25000/victim/app:v1",
+		"[::ffff:0.0.0.0]:25000/victim/app:v1",
+		"127.1:25000/victim/app:v1",
+		"127.1/victim/app:v1",
+		"127.0.1:25000/victim/app:v1",
+		"0x7f000001:25000/victim/app:v1",
+		"0x7f.0.0.1:25000/victim/app:v1",
+		"0177.0.0.1:25000/victim/app:v1",
+		"2130706433:25000/victim/app:v1",
+		"2130706433/victim/app:v1",
+		"0:25000/victim/app:v1",
+		"0.0:25000/victim/app:v1",
+		"0x0:25000/victim/app:v1",
+	}
+
+	for _, image := range forbiddenImages {
+		t.Run("eval/"+image, func(t *testing.T) {
+			manifest := &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:        "probe",
+						Spec:      "eval.py@probe",
+						Image:     image,
+						Command:   []string{"echo", "hi"},
+						Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					},
+				},
+			}
+			err := ValidateManifest(manifest)
+			if err == nil {
+				t.Fatalf("ValidateManifest accepted forbidden eval.image %q, want error", image)
+			}
+			if !strings.Contains(err.Error(), "loopback and unspecified registry hosts") {
+				t.Errorf("ValidateManifest(%q) error = %v, want loopback/unspecified message", image, err)
+			}
+		})
+	}
+
+	t.Run("evalSet image rejected", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			EvalSets: []v1alpha1.ManifestEvalSet{
+				{
+					Name:      "suite",
+					Image:     "127.0.0.1:25000/eval-runner-service-portals/registry-victim-12345678/app:v1",
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					Evals:     []v1alpha1.ManifestEval{{ID: "t1", Spec: "eval.py@t1", Command: []string{"echo"}}},
+				},
+			},
+		}
+		if err := ValidateManifest(manifest); err == nil {
+			t.Fatal("ValidateManifest accepted forbidden evalSet.image, want error")
+		}
+	})
+
+	t.Run("prebuild image rejected", func(t *testing.T) {
+		manifest := &v1alpha1.Manifest{
+			Prebuilds: map[string]v1alpha1.ManifestPrebuild{
+				"setup": {
+					Image:     "localhost:25000/victim/app:v1",
+					Command:   []string{"echo", "setup"},
+					Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+				},
+			},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "t1", Spec: "eval.py@t1", Prebuild: "setup"},
+			},
+		}
+		if err := ValidateManifest(manifest); err == nil {
+			t.Fatal("ValidateManifest accepted forbidden prebuild.image, want error")
+		}
+	})
+
+	allowedImages := []string{
+		"python:3.12-slim",
+		"library/ubuntu:24.04",
+		"gcr.io/my-project/runner:v1",
+		"us-central1-docker.pkg.dev/my-project/repo/img:v1",
+		"10.0.0.5:5000/team/img:v1",
+		"my-localhost/team/img:v1",
+		"127.example.com/team/img:v1",
+		"support-agent-env:v12",
+	}
+	for _, image := range allowedImages {
+		t.Run("allowed/"+image, func(t *testing.T) {
+			manifest := &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:        "ok",
+						Spec:      "eval.py@ok",
+						Image:     image,
+						Command:   []string{"echo", "ok"},
+						Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+					},
+				},
+			}
+			if err := ValidateManifest(manifest); err != nil {
+				t.Errorf("ValidateManifest unexpectedly rejected allowed image %q: %v", image, err)
+			}
+		})
+	}
+}
