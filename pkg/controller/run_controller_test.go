@@ -8230,7 +8230,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			},
 		}
 
-		dirtySB := &sandboxv1beta1.Sandbox{
+		dirtySandbox := &sandboxv1beta1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      discovery.EvalSandboxNameForRun("legacy-run-probe", "task-probe-rescue"),
 				Namespace: "eval-runner-sandbox",
@@ -8246,14 +8246,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			},
 		}
 
-		cl := fake.NewClientBuilder().
+		fakeClient := fake.NewClientBuilder().
 			WithScheme(scheme).
-			WithObjects(run, dirtySB).
+			WithObjects(run, dirtySandbox).
 			WithStatusSubresource(run).
 			Build()
 
 		reconciler := &RunReconciler{
-			Client:           cl,
+			Client:           fakeClient,
 			Scheme:           scheme,
 			ArtifactSink:     sink,
 			SandboxNamespace: "eval-runner-sandbox",
@@ -8261,14 +8261,14 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "legacy-run-probe"}}
-		_, err = reconciler.Reconcile(t.Context(), req)
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "legacy-run-probe"}}
+		_, err = reconciler.Reconcile(t.Context(), request)
 		if err != nil {
 			t.Fatalf("Reconcile error: %v", err)
 		}
 
 		var updatedRun v1alpha1.Run
-		if err := cl.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
+		if err := fakeClient.Get(t.Context(), request.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("Failed to get updated run: %v", err)
 		}
 
