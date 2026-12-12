@@ -15,6 +15,7 @@
 package sessionserver
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,8 +41,9 @@ import (
 )
 
 const (
-	apiGroupPathPrefix = "/apis/" + GroupName + "/" + VersionName
-	maxRequestBytes    = 16 << 20 // 16 MiB
+	apiGroupPathPrefix   = "/apis/" + GroupName + "/" + VersionName
+	maxRequestBytes      = 16 << 20 // 16 MiB
+	listStreamBufferSize = 32 << 10 // 32 KiB
 )
 
 // Server exposes the minimal Kubernetes-style REST, discovery, and watch HTTP API
@@ -354,12 +356,96 @@ func (s *Server) handleList(w http.ResponseWriter, req *http.Request, kind, name
 		return
 	}
 
-	result, err := s.store.List(req.Context(), kind, listOptions)
+	stream, err := s.store.OpenList(req.Context(), kind, listOptions)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildListResponse(kind, result))
+	defer stream.Close()
+
+	headerWritten, err := streamListResponse(w, kind, stream)
+	if err != nil {
+		if !headerWritten {
+			writeStatusError(w, err)
+			return
+		}
+		log.Printf("sessionserver: error streaming %s list response: %v", kind, err)
+	}
+}
+
+func streamListResponse(w http.ResponseWriter, kind string, stream *ListStream) (bool, error) {
+	buffered := bufio.NewWriterSize(w, listStreamBufferSize)
+	headerWritten := false
+	writeHeader := func() error {
+		if headerWritten {
+			return nil
+		}
+		headerWritten = true
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, err := fmt.Fprintf(buffered, "{\"apiVersion\":%q,\"kind\":%q,\"items\":[", APIVersion, listKindForKind(kind))
+		return err
+	}
+	abortMidStream := func(streamErr error) (bool, error) {
+		if !headerWritten {
+			return false, streamErr
+		}
+		// Flush the unclosed JSON prefix so clients always see truncated JSON
+		// rather than a misleadingly empty 200 OK body.
+		return true, errors.Join(streamErr, buffered.Flush())
+	}
+
+	itemCount := 0
+	for {
+		object, ok, err := stream.Next()
+		if err != nil {
+			return abortMidStream(err)
+		}
+		if !ok {
+			break
+		}
+
+		encoded, err := json.Marshal(object)
+		if err != nil {
+			return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list item: %w", kind, err)))
+		}
+
+		if err := writeHeader(); err != nil {
+			return headerWritten, err
+		}
+		if itemCount > 0 {
+			if err := buffered.WriteByte(','); err != nil {
+				return headerWritten, err
+			}
+		}
+		if _, err := buffered.Write(encoded); err != nil {
+			return headerWritten, err
+		}
+		itemCount++
+	}
+
+	listMetadata := &protov1alpha1.ListMeta{
+		ResourceVersion: stream.ResourceVersion(),
+		Continue:        stream.Continue(),
+	}
+	metadataJSON, err := json.Marshal(listMetadata)
+	if err != nil {
+		return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list metadata: %w", kind, err)))
+	}
+
+	if err := writeHeader(); err != nil {
+		return headerWritten, err
+	}
+	if _, err := buffered.WriteString(`],"metadata":`); err != nil {
+		return headerWritten, err
+	}
+	if _, err := buffered.Write(metadataJSON); err != nil {
+		return headerWritten, err
+	}
+	if err := buffered.WriteByte('}'); err != nil {
+		return headerWritten, err
+	}
+	return headerWritten, buffered.Flush()
 }
 
 func (s *Server) handleWatch(w http.ResponseWriter, req *http.Request, kind, namespace string, query url.Values) {
@@ -664,6 +750,15 @@ func kindForResource(resource string) (string, bool) {
 		return KindSessionMessage, true
 	default:
 		return "", false
+	}
+}
+
+func listKindForKind(kind string) string {
+	switch kind {
+	case KindSession:
+		return KindSessionList
+	default:
+		return KindSessionMessageList
 	}
 }
 
