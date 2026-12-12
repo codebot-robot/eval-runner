@@ -3633,9 +3633,46 @@ func (counter *byteCountingReader) Read(buffer []byte) (int, error) {
 	return bytesRead, err
 }
 
+var errSummaryMismatch = errors.New("summary.json does not match requested run")
+
+func inspectLogCacheKey(logPath, logHash string) string {
+	return logPath + "\x00" + logHash
+}
+
+func verifySummaryMatchesRun(summaryRunName, summaryLogHash, expectedRunName, expectedLogHash string) error {
+	cleanSummaryRunName := strings.TrimSpace(summaryRunName)
+	cleanExpectedRunName := strings.TrimSpace(expectedRunName)
+	if cleanSummaryRunName != "" && cleanExpectedRunName != "" && cleanSummaryRunName != cleanExpectedRunName {
+		return fmt.Errorf("%w: summary runName %q does not match run %q", errSummaryMismatch, cleanSummaryRunName, cleanExpectedRunName)
+	}
+	cleanSummaryLogHash := strings.TrimSpace(summaryLogHash)
+	cleanExpectedLogHash := strings.TrimSpace(expectedLogHash)
+	if cleanSummaryLogHash != "" && cleanExpectedLogHash != "" && cleanSummaryLogHash != cleanExpectedLogHash {
+		return fmt.Errorf("%w: summary logHash %q does not match eval logHash %q", errSummaryMismatch, cleanSummaryLogHash, cleanExpectedLogHash)
+	}
+	return nil
+}
+
+func evalLogMismatchMessage(failureReason inspectFailureReason, loadError, summaryError error, subject string) string {
+	if errors.Is(summaryError, errSummaryMismatch) {
+		if errors.Is(loadError, artifacts.ErrHashMismatch) {
+			return fmt.Sprintf("The stored evaluation log and summary.json do not match this run (they may have been overwritten by another run). %s cannot be displayed.", subject)
+		}
+		if failureReason == inspectFailureUnparsable {
+			return fmt.Sprintf("The evaluation log could not be parsed, and the fallback summary.json belongs to another run. %s cannot be displayed.", subject)
+		}
+		return fmt.Sprintf("The evaluation log could not be loaded, and the fallback summary.json belongs to another run. %s cannot be displayed.", subject)
+	}
+	if errors.Is(loadError, artifacts.ErrHashMismatch) {
+		return fmt.Sprintf("The stored evaluation log does not match the hash recorded for this run (it may have been overwritten by another run). %s cannot be displayed.", subject)
+	}
+	return ""
+}
+
 func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string) ([]artifacts.ParsedInspectSample, inspectFailureReason, error) {
+	cacheKey := inspectLogCacheKey(logPath, logHash)
 	if s.cache != nil {
-		if samples, parseErr, ok := s.cache.get(logPath); ok {
+		if samples, parseErr, ok := s.cache.get(cacheKey); ok {
 			if parseErr != nil {
 				return nil, inspectFailureUnparsable, parseErr
 			}
@@ -3664,7 +3701,7 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 			return nil, inspectFailureUnavailable, counter.readError
 		}
 		if s.cache != nil {
-			s.cache.set(logPath, counter.bytesRead, nil, parseErr)
+			s.cache.set(cacheKey, counter.bytesRead, nil, parseErr)
 		}
 		return nil, inspectFailureUnparsable, parseErr
 	}
@@ -3674,32 +3711,31 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 
 	if s.cache != nil {
 		// Logs larger than the cache byte budget are not cached and are re-parsed on subsequent views.
-		s.cache.set(logPath, counter.bytesRead, samples, nil)
+		s.cache.set(cacheKey, counter.bytesRead, samples, nil)
 	}
 	return samples, inspectFailureNone, nil
 }
 
-func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath string) ([]artifacts.ParsedInspectSample, bool, error) {
+func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath, runName, logHash string) ([]artifacts.ParsedInspectSample, bool, error) {
 	summaryURI := artifacts.EvalSummaryURI(logPath)
 	if s.cache != nil {
-		if samples, truncated, parseErr, ok := s.cache.getWithTruncated(summaryURI); ok {
+		if samples, metadata, parseErr, ok := s.cache.getSummary(summaryURI); ok {
 			if parseErr != nil {
 				return nil, false, parseErr
 			}
-			return samples, truncated, nil
+			if err := verifySummaryMatchesRun(metadata.runName, metadata.logHash, runName, logHash); err != nil {
+				return nil, false, err
+			}
+			return samples, metadata.truncated, nil
 		}
 	}
 
 	summary, err := artifacts.ReadEvalSummary(ctx, s.reloadableSink, summaryURI)
 	if err != nil {
 		if s.cache != nil {
-			s.cache.setWithTruncated(summaryURI, 0, nil, false, err)
+			s.cache.setSummary(summaryURI, 0, nil, cachedSummaryMetadata{}, err)
 		}
 		return nil, false, err
-	}
-
-	if len(summary.Samples) == 0 {
-		return nil, false, fmt.Errorf("summary contains no samples")
 	}
 
 	parsed := make([]artifacts.ParsedInspectSample, 0, len(summary.Samples))
@@ -3741,8 +3777,21 @@ func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath string)
 		})
 	}
 
-	if s.cache != nil {
-		s.cache.setWithTruncated(summaryURI, 0, parsed, summary.SamplesTruncated, nil)
+	metadata := cachedSummaryMetadata{
+		truncated: summary.SamplesTruncated,
+		runName:   summary.RunName,
+		logHash:   summary.LogHash,
+	}
+	if len(parsed) > 0 && s.cache != nil {
+		s.cache.setSummary(summaryURI, 0, parsed, metadata, nil)
+	}
+
+	if err := verifySummaryMatchesRun(summary.RunName, summary.LogHash, runName, logHash); err != nil {
+		return nil, false, err
+	}
+
+	if len(parsed) == 0 {
+		return nil, false, fmt.Errorf("summary contains no samples")
 	}
 
 	return parsed, summary.SamplesTruncated, nil
@@ -4555,9 +4604,14 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 
 	samples, failureReason, err := s.loadInspectSamples(ctx, logPath, logHash)
 	isFallback := false
+	var summaryError error
 	if failureReason != inspectFailureNone {
+		log.Printf("failed to load eval log for %s/%s eval %s (path=%s, hash=%q, reason=%s): %v", ns, name, evalID, logPath, logHash, failureReason, err)
 		// Fallback to summary.json when the full log could not be parsed, or could not be loaded.
-		if summarySamples, samplesTruncated, summaryErr := s.loadTaskSamplesFromSummary(ctx, logPath); summaryErr == nil && len(summarySamples) > 0 {
+		var summarySamples []artifacts.ParsedInspectSample
+		var samplesTruncated bool
+		summarySamples, samplesTruncated, summaryError = s.loadTaskSamplesFromSummary(ctx, logPath, name, logHash)
+		if summaryError == nil && len(summarySamples) > 0 {
 			samples = summarySamples
 			err = nil
 			isFallback = true
@@ -4578,6 +4632,18 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			view.WarningMessage = fmt.Sprintf("%s; transcripts unavailable: %s", prefix, reasonStr)
 			view.WarningLogPath = logPath
 			view.WarningLogURL = FormatLogURL(logPath)
+		} else if errors.Is(summaryError, errSummaryMismatch) {
+			log.Printf("refusing fallback summary.json for %s/%s eval %s (path=%s): %v", ns, name, evalID, logPath, summaryError)
+		}
+	}
+	if !isFallback {
+		if loadErrorMessage := evalLogMismatchMessage(failureReason, err, summaryError, "Sample details"); loadErrorMessage != "" {
+			view.LoadErrorMessage = loadErrorMessage
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if renderErr := tmplEvalSamplesList.Execute(w, view); renderErr != nil {
+				httpError(w, http.StatusInternalServerError, "template render error", "template render error", renderErr)
+			}
+			return
 		}
 	}
 	if !isFallback && failureReason == inspectFailureUnparsable {
@@ -4602,7 +4668,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			httpError(w, http.StatusNotFound, "eval log not found on storage", "", nil)
 			return
 		}
-		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading artifact %s", logPath), err)
+		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", "", nil)
 		return
 	}
 
@@ -4777,8 +4843,12 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	}
 
 	samples, failureReason, err := s.loadInspectSamples(ctx, logPath, logHash)
+	var summaryError error
 	if failureReason != inspectFailureNone {
-		if summarySamples, _, summaryErr := s.loadTaskSamplesFromSummary(ctx, logPath); summaryErr == nil && len(summarySamples) > 0 {
+		log.Printf("failed to load eval log for %s/%s eval %s (path=%s, hash=%q, reason=%s): %v", ns, name, evalID, logPath, logHash, failureReason, err)
+		var summarySamples []artifacts.ParsedInspectSample
+		summarySamples, _, summaryError = s.loadTaskSamplesFromSummary(ctx, logPath, name, logHash)
+		if summaryError == nil && len(summarySamples) > 0 {
 			var publicMsg string
 			switch failureReason {
 			case inspectFailureUnparsable:
@@ -4789,6 +4859,17 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 			httpError(w, http.StatusNotFound, publicMsg, "", nil)
 			return
 		}
+		if errors.Is(summaryError, errSummaryMismatch) {
+			log.Printf("refusing fallback summary.json for %s/%s eval %s (path=%s): %v", ns, name, evalID, logPath, summaryError)
+		}
+	}
+	if loadErrorMessage := evalLogMismatchMessage(failureReason, err, summaryError, "Transcript details"); loadErrorMessage != "" {
+		view.LoadErrorMessage = loadErrorMessage
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if renderErr := tmplSampleTranscript.Execute(w, view); renderErr != nil {
+			httpError(w, http.StatusInternalServerError, "template render error", "template render error", renderErr)
+		}
+		return
 	}
 	if failureReason == inspectFailureUnparsable {
 		view.IsTruncatedLog = true
@@ -4804,7 +4885,7 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 			httpError(w, http.StatusNotFound, "eval log not found on storage", "", nil)
 			return
 		}
-		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", fmt.Sprintf("storage error loading artifact %s", logPath), err)
+		httpError(w, http.StatusBadGateway, "artifact storage unavailable; see UI logs", "", nil)
 		return
 	}
 

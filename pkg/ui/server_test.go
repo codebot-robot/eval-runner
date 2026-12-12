@@ -15,12 +15,14 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -3376,6 +3378,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 
 	// Verify truncation banner is rendered if samplesTruncated is true
 	metaTrunc := meta
+	metaTrunc.RunName = "corrupt-run-trunc"
 	metaTrunc.EvalID = "task/truncated"
 	metaTrunc.SamplesTruncated = true
 	storedTrunc, err := sink.StoreArtifact(t.Context(), metaTrunc, "inspect.json", invalidLog)
@@ -3958,6 +3961,320 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	if strings.Contains(wTrans.Body.String(), "load cap") {
 		t.Errorf("expected transcript error body NOT to contain 'load cap', got:\n%s", wTrans.Body.String())
 	}
+}
+
+func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
+	commit := "commitcollide1234"
+	evalID := "docs/readme"
+	sharedLogPath := "mem://runs/" + commit + "/docs/readme/results.json"
+
+	firstLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-first", "passed": true, "score": 1.0, "message": "first run transcript body"}]}`)
+	secondLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-second", "passed": false, "score": 0.0, "message": "second run transcript body"}]}`)
+	firstHash := "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	secondHash := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	mismatchedHash := "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+
+	baseSink := artifacts.NewInMemorySink()
+	trackedSink := &trackingStreamSink{
+		ArtifactSink: baseSink,
+		overrideStream: func(path string, hash string) (io.ReadCloser, error) {
+			if path != sharedLogPath {
+				return nil, fmt.Errorf("%w: %s", artifacts.ErrNotFound, path)
+			}
+			switch hash {
+			case firstHash:
+				return io.NopCloser(bytes.NewReader(firstLog)), nil
+			case secondHash:
+				return io.NopCloser(bytes.NewReader(secondLog)), nil
+			default:
+				return nil, fmt.Errorf("%w: expected %s, got %s", artifacts.ErrHashMismatch, hash, firstHash)
+			}
+		},
+	}
+
+	makeRun := func(runName, logHash string) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: runName, Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: sharedLogPath, LogHash: logHash}},
+			},
+		}
+	}
+
+	scheme := runtime.NewScheme()
+	_ = v1alpha1.AddToScheme(scheme)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		makeRun("run-first", firstHash),
+		makeRun("run-second", secondHash),
+		makeRun("run-mismatched", mismatchedHash),
+	).Build()
+	server := NewServer(Config{Client: fakeClient, ArtifactSink: trackedSink})
+
+	// 1. Warm the log cache with run-first.
+	firstList := httptest.NewRecorder()
+	server.ServeHTTP(firstList, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-first/evals/docs%2Freadme/samples", nil))
+	if firstList.Code != http.StatusOK || !strings.Contains(firstList.Body.String(), "sample-first") {
+		t.Fatalf("expected run-first samples, got code=%d body=%s", firstList.Code, firstList.Body.String())
+	}
+
+	// 2. Request run-second with the same logPath and a different logHash: must miss cache and serve run-second's sample and transcript.
+	secondList := httptest.NewRecorder()
+	server.ServeHTTP(secondList, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-second/evals/docs%2Freadme/samples", nil))
+	if secondList.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for run-second, got %d: %s", secondList.Code, secondList.Body.String())
+	}
+	secondListBody := secondList.Body.String()
+	if !strings.Contains(secondListBody, "sample-second") || strings.Contains(secondListBody, "sample-first") {
+		t.Errorf("expected only run-second samples, got:\n%s", secondListBody)
+	}
+
+	secondTranscript := httptest.NewRecorder()
+	server.ServeHTTP(secondTranscript, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-second/evals/docs%2Freadme/samples/sample-second", nil))
+	if secondTranscript.Code != http.StatusOK || !strings.Contains(secondTranscript.Body.String(), "second run transcript body") || strings.Contains(secondTranscript.Body.String(), "first run transcript body") {
+		t.Errorf("expected run-second transcript, got code=%d body=%s", secondTranscript.Code, secondTranscript.Body.String())
+	}
+	if trackedSink.openCount.Load() != 2 {
+		t.Errorf("expected 2 OpenStream calls (one per logHash), got %d", trackedSink.openCount.Load())
+	}
+
+	// 3. Repeat run-first transcript request: hits run-first's cache entry without re-opening storage.
+	firstTranscript := httptest.NewRecorder()
+	server.ServeHTTP(firstTranscript, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-first/evals/docs%2Freadme/samples/sample-first", nil))
+	if firstTranscript.Code != http.StatusOK || !strings.Contains(firstTranscript.Body.String(), "first run transcript body") {
+		t.Errorf("expected run-first cached transcript, got code=%d body=%s", firstTranscript.Code, firstTranscript.Body.String())
+	}
+	if trackedSink.openCount.Load() != 2 {
+		t.Errorf("expected cache hit for run-first (openCount=2), got %d", trackedSink.openCount.Load())
+	}
+
+	// 4. Request run-mismatched after cache is warm: must not serve run-first or run-second samples.
+	mismatchedResponse := httptest.NewRecorder()
+	server.ServeHTTP(mismatchedResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-mismatched/evals/docs%2Freadme/samples", nil))
+	if mismatchedResponse.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK alert page for hash mismatch, got %d: %s", mismatchedResponse.Code, mismatchedResponse.Body.String())
+	}
+	mismatchedBody := mismatchedResponse.Body.String()
+	if strings.Contains(mismatchedBody, "sample-first") || strings.Contains(mismatchedBody, "sample-second") {
+		t.Errorf("expected hash-mismatched run not to leak cached samples, got:\n%s", mismatchedBody)
+	}
+	if !strings.Contains(mismatchedBody, "msg-alert") || !strings.Contains(mismatchedBody, "does not match the hash recorded for this run") {
+		t.Errorf("expected clear hash-mismatch alert, got:\n%s", mismatchedBody)
+	}
+}
+
+func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
+	t.Run("HashMismatchAndMismatchedSummary_RefusesFallbackAndLogsError", func(t *testing.T) {
+		baseSink := artifacts.NewInMemorySink()
+		commit := "commitmismatch1234"
+		evalID := "triage/check"
+		passScore := 1.0
+
+		// Another Run overwrote both results.json and summary.json at the shared legacy path.
+		storedPassing, err := baseSink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+			RunName:      "run-passing",
+			RunNamespace: "eval-runner",
+			EvalID:       evalID,
+			Commit:       commit,
+			Model:        "gemini-2.5-pro",
+			Scorer:       "choice",
+			Samples:      []artifacts.EvalSampleSummary{{ID: "sample-pass-other-run", Score: &passScore, Status: "pass"}},
+			SampleCount:  1,
+		}, "results.json", []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-pass-other-run", "passed": true, "score": 1.0}]}`))
+		if err != nil {
+			t.Fatalf("StoreArtifact failed: %v", err)
+		}
+
+		failingHash := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		trackedSink := &trackingStreamSink{
+			ArtifactSink: baseSink,
+			overrideStream: func(path string, hash string) (io.ReadCloser, error) {
+				if hash != "" && hash != storedPassing.Hash {
+					return nil, fmt.Errorf("%w: expected %s, got %s", artifacts.ErrHashMismatch, hash, storedPassing.Hash)
+				}
+				return baseSink.OpenStream(t.Context(), path, hash)
+			},
+		}
+
+		failingRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-failing", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{
+					ID:      evalID,
+					Phase:   v1alpha1.EvalPhaseFailed,
+					Message: "eval exited with status 1",
+					LogPath: storedPassing.Location,
+					LogHash: failingHash,
+				}},
+			},
+		}
+
+		scheme := runtime.NewScheme()
+		_ = v1alpha1.AddToScheme(scheme)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(failingRun).Build()
+		server := NewServer(Config{Client: fakeClient, ArtifactSink: trackedSink})
+
+		var logBuffer bytes.Buffer
+		previousWriter := log.Writer()
+		log.SetOutput(&logBuffer)
+		t.Cleanup(func() { log.SetOutput(previousWriter) })
+
+		listResponse := httptest.NewRecorder()
+		server.ServeHTTP(listResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-failing/evals/triage%2Fcheck/samples", nil))
+		if listResponse.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK alert page on mismatch, got %d: %s", listResponse.Code, listResponse.Body.String())
+		}
+		listBody := listResponse.Body.String()
+		if strings.Contains(listBody, "sample-pass-other-run") || strings.Contains(listBody, "Showing sample outcomes from summary.json") {
+			t.Errorf("expected failing run page NOT to render another run's summary.json, got:\n%s", listBody)
+		}
+		if !strings.Contains(listBody, "msg-alert") || !strings.Contains(listBody, "do not match this run") {
+			t.Errorf("expected clear mismatch warning on eval samples page, got:\n%s", listBody)
+		}
+
+		loggedOutput := logBuffer.String()
+		if !strings.Contains(loggedOutput, "artifact hash mismatch") || !strings.Contains(loggedOutput, "run-failing") {
+			t.Errorf("expected server logs to record loadInspectSamples hash mismatch for run-failing, got:\n%s", loggedOutput)
+		}
+		if !strings.Contains(loggedOutput, "refusing fallback summary.json") || !strings.Contains(loggedOutput, "run-passing") {
+			t.Errorf("expected server logs to record refused summary.json mismatch, got:\n%s", loggedOutput)
+		}
+
+		transcriptResponse := httptest.NewRecorder()
+		server.ServeHTTP(transcriptResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-failing/evals/triage%2Fcheck/samples/sample-pass-other-run", nil))
+		if transcriptResponse.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK alert page for mismatched transcript, got %d: %s", transcriptResponse.Code, transcriptResponse.Body.String())
+		}
+		transcriptBody := transcriptResponse.Body.String()
+		if !strings.Contains(transcriptBody, "msg-alert") || !strings.Contains(transcriptBody, "do not match this run") {
+			t.Errorf("expected clear mismatch alert on transcript page, got:\n%s", transcriptBody)
+		}
+	})
+
+	t.Run("WarmSummaryCacheDoesNotLeakAcrossRuns", func(t *testing.T) {
+		sink := artifacts.NewInMemorySink()
+		commit := "commitcacheiso1234"
+		evalID := "triage/corrupt"
+		passScore := 1.0
+
+		stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+			RunName:      "run-owner",
+			RunNamespace: "eval-runner",
+			EvalID:       evalID,
+			Commit:       commit,
+			Model:        "gemini-2.5-pro",
+			Scorer:       "choice",
+			Samples:      []artifacts.EvalSampleSummary{{ID: "sample-owner-only", Score: &passScore, Status: "pass"}},
+			SampleCount:  1,
+		}, "inspect.json", []byte("{invalid json"))
+		if err != nil {
+			t.Fatalf("StoreArtifact failed: %v", err)
+		}
+
+		ownerRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-owner", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: stored.Location, LogHash: stored.Hash}},
+			},
+		}
+		otherRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-other", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseFailed, LogPath: stored.Location}},
+			},
+		}
+
+		scheme := runtime.NewScheme()
+		_ = v1alpha1.AddToScheme(scheme)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ownerRun, otherRun).Build()
+
+		// Order 1: matching run warms summary cache first, then mismatched run requests it.
+		serverOwnerFirst := NewServer(Config{Client: fakeClient, ArtifactSink: sink})
+		ownerResp := httptest.NewRecorder()
+		serverOwnerFirst.ServeHTTP(ownerResp, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-owner/evals/triage%2Fcorrupt/samples", nil))
+		if ownerResp.Code != http.StatusOK || !strings.Contains(ownerResp.Body.String(), "sample-owner-only") {
+			t.Fatalf("expected run-owner fallback to succeed, got code=%d body=%s", ownerResp.Code, ownerResp.Body.String())
+		}
+
+		otherResp := httptest.NewRecorder()
+		serverOwnerFirst.ServeHTTP(otherResp, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-other/evals/triage%2Fcorrupt/samples", nil))
+		if otherResp.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK alert page for run-other, got %d", otherResp.Code)
+		}
+		if strings.Contains(otherResp.Body.String(), "sample-owner-only") || !strings.Contains(otherResp.Body.String(), "belongs to another run") {
+			t.Errorf("expected warm summary cache NOT to leak to run-other, got:\n%s", otherResp.Body.String())
+		}
+
+		// Order 2: mismatched run requests first, then matching run still succeeds from summary cache.
+		serverOtherFirst := NewServer(Config{Client: fakeClient, ArtifactSink: sink})
+		otherFirstResp := httptest.NewRecorder()
+		serverOtherFirst.ServeHTTP(otherFirstResp, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-other/evals/triage%2Fcorrupt/samples", nil))
+		if otherFirstResp.Code != http.StatusOK || strings.Contains(otherFirstResp.Body.String(), "sample-owner-only") {
+			t.Fatalf("expected run-other to reject summary.json, got code=%d body=%s", otherFirstResp.Code, otherFirstResp.Body.String())
+		}
+		ownerSecondResp := httptest.NewRecorder()
+		serverOtherFirst.ServeHTTP(ownerSecondResp, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-owner/evals/triage%2Fcorrupt/samples", nil))
+		if ownerSecondResp.Code != http.StatusOK || !strings.Contains(ownerSecondResp.Body.String(), "sample-owner-only") {
+			t.Errorf("expected run-owner to still render matching summary.json after run-other rejection, got code=%d body=%s", ownerSecondResp.Code, ownerSecondResp.Body.String())
+		}
+	})
+
+	t.Run("LogHashMismatchWithEmptySummaryRunName", func(t *testing.T) {
+		sink := artifacts.NewInMemorySink()
+		commit := "commitlegacyhash12"
+		evalID := "triage/legacy-hash"
+		passScore := 1.0
+
+		// Legacy summary with no RunName set, but with a different LogHash than the requested Run.
+		stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+			EvalID:      evalID,
+			Commit:      commit,
+			Model:       "gemini-2.5-pro",
+			Scorer:      "choice",
+			Samples:     []artifacts.EvalSampleSummary{{ID: "sample-other-hash", Score: &passScore, Status: "pass"}},
+			SampleCount: 1,
+		}, "inspect.json", []byte(`{}`))
+		if err != nil {
+			t.Fatalf("StoreArtifact failed: %v", err)
+		}
+		missingLogPath := strings.Replace(stored.Location, "inspect.json", "missing.json", 1)
+
+		targetRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-target", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "gemini-2.5-pro", Repo: v1alpha1.RepoSpec{Commit: commit}},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{
+					ID:      evalID,
+					Phase:   v1alpha1.EvalPhaseFailed,
+					LogPath: missingLogPath,
+					LogHash: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				}},
+			},
+		}
+
+		scheme := runtime.NewScheme()
+		_ = v1alpha1.AddToScheme(scheme)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(targetRun).Build()
+		server := NewServer(Config{Client: fakeClient, ArtifactSink: sink})
+
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/run-target/evals/triage%2Flegacy-hash/samples", nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK alert page, got %d: %s", response.Code, response.Body.String())
+		}
+		body := response.Body.String()
+		if strings.Contains(body, "sample-other-hash") || !strings.Contains(body, "belongs to another run") {
+			t.Errorf("expected summary.json with mismatched logHash to be rejected, got:\n%s", body)
+		}
+	})
 }
 
 func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.T) {

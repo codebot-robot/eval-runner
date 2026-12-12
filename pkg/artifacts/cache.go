@@ -142,7 +142,7 @@ func (cache *ArtifactCache) Put(expectedHash string, source io.Reader) (_ *os.Fi
 	hexDigest := hex.EncodeToString(hasher.Sum(nil))
 	computedHash := hashPrefix + hexDigest
 	if expectedHash != "" && expectedHash != computedHash {
-		return nil, "", fmt.Errorf("artifact hash mismatch: expected %s, got %s", expectedHash, computedHash)
+		return nil, "", fmt.Errorf("%w: expected %s, got %s", ErrHashMismatch, expectedHash, computedHash)
 	}
 
 	if err := temporaryFile.Close(); err != nil {

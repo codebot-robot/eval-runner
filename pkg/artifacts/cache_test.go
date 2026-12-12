@@ -22,7 +22,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 
@@ -102,8 +101,9 @@ func TestArtifactCache_HitAndMiss(t *testing.T) {
 func TestArtifactCache_Mismatch(t *testing.T) {
 	cache, dir := newCache(t)
 	badHash := "sha256:0000000000000000000000000000000000000000000000000000000000000000"
-	if file, _, err := cache.Put(badHash, bytes.NewReader([]byte("content"))); file != nil || err == nil || !strings.Contains(err.Error(), "artifact hash mismatch") {
-		t.Fatalf("expected mismatch error, got file=%v err=%v", file, err)
+	file, _, err := cache.Put(badHash, bytes.NewReader([]byte("content")))
+	if file != nil || !errors.Is(err, artifacts.ErrHashMismatch) {
+		t.Fatalf("expected ErrHashMismatch, got file=%v err=%v", file, err)
 	}
 	assertEmptyDir(t, dir)
 }

@@ -21,16 +21,23 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 )
 
-// logCacheEntry holds the cached parsed samples and error for a specific LogPath.
-type logCacheEntry struct {
-	key       string
-	dataLen   int64
-	samples   []artifacts.ParsedInspectSample
-	parseErr  error
+// cachedSummaryMetadata records ownership and truncation metadata from a cached summary.json.
+type cachedSummaryMetadata struct {
 	truncated bool
-	createdAt time.Time
-	prev      *logCacheEntry
-	next      *logCacheEntry
+	runName   string
+	logHash   string
+}
+
+// logCacheEntry holds the cached parsed samples and error for a specific cache key.
+type logCacheEntry struct {
+	key             string
+	dataLen         int64
+	samples         []artifacts.ParsedInspectSample
+	parseErr        error
+	summaryMetadata cachedSummaryMetadata
+	createdAt       time.Time
+	prev            *logCacheEntry
+	next            *logCacheEntry
 }
 
 // logLRUCache is an in-process, thread-safe LRU cache bounded by total byte size and TTL.
@@ -60,36 +67,36 @@ func newLogLRUCache(maxBytes int64, ttl time.Duration) *logLRUCache {
 
 // get retrieves cached samples if present and not expired, moving the entry to the head.
 func (c *logLRUCache) get(key string) ([]artifacts.ParsedInspectSample, error, bool) {
-	samples, _, parseErr, ok := c.getWithTruncated(key)
+	samples, _, parseErr, ok := c.getSummary(key)
 	return samples, parseErr, ok
 }
 
-// getWithTruncated retrieves cached samples and truncated flag if present and not expired, moving the entry to the head.
-func (c *logLRUCache) getWithTruncated(key string) ([]artifacts.ParsedInspectSample, bool, error, bool) {
+// getSummary retrieves cached summary samples and metadata if present and not expired, moving the entry to the head.
+func (c *logLRUCache) getSummary(key string) ([]artifacts.ParsedInspectSample, cachedSummaryMetadata, error, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	entry, ok := c.entries[key]
 	if !ok {
-		return nil, false, nil, false
+		return nil, cachedSummaryMetadata{}, nil, false
 	}
 
 	if time.Since(entry.createdAt) > c.ttl {
 		c.removeEntry(entry)
-		return nil, false, nil, false
+		return nil, cachedSummaryMetadata{}, nil, false
 	}
 
 	c.moveToHead(entry)
-	return entry.samples, entry.truncated, entry.parseErr, true
+	return entry.samples, entry.summaryMetadata, entry.parseErr, true
 }
 
 // set adds or replaces a cache entry, evicting the least recently used entries if maxBytes is exceeded.
 func (c *logLRUCache) set(key string, dataLen int64, samples []artifacts.ParsedInspectSample, parseErr error) {
-	c.setWithTruncated(key, dataLen, samples, false, parseErr)
+	c.setSummary(key, dataLen, samples, cachedSummaryMetadata{}, parseErr)
 }
 
-// setWithTruncated adds or replaces a cache entry with the truncated flag, evicting the least recently used entries if maxBytes is exceeded.
-func (c *logLRUCache) setWithTruncated(key string, dataLen int64, samples []artifacts.ParsedInspectSample, truncated bool, parseErr error) {
+// setSummary adds or replaces a cache entry with summary metadata, evicting the least recently used entries if maxBytes is exceeded.
+func (c *logLRUCache) setSummary(key string, dataLen int64, samples []artifacts.ParsedInspectSample, metadata cachedSummaryMetadata, parseErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -106,12 +113,12 @@ func (c *logLRUCache) setWithTruncated(key string, dataLen int64, samples []arti
 	}
 
 	entry := &logCacheEntry{
-		key:       key,
-		dataLen:   dataLen,
-		samples:   samples,
-		truncated: truncated,
-		parseErr:  parseErr,
-		createdAt: time.Now(),
+		key:             key,
+		dataLen:         dataLen,
+		samples:         samples,
+		summaryMetadata: metadata,
+		parseErr:        parseErr,
+		createdAt:       time.Now(),
 	}
 
 	c.entries[key] = entry
