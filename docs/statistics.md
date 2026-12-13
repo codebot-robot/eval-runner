@@ -502,10 +502,21 @@ Per-eval sample counts (`samplesRun`), model token usage, and costs are tracked 
 - **Token Extraction & Invariant**: When Inspect logs contain `stats.model_usage` or sample-level `model_usage` (`input_tokens`, `output_tokens`, `total_tokens`), token usage is extracted via `ExtractInspectTokens` as a structured `{input, output, total, reasoning, cacheRead, cacheWrite}` object. Inspect AI logs may include provider-specific token fields in `stats.model_usage` (such as `input_tokens_cache_read`, `input_tokens_cache_write`, `reasoning_tokens`, or provider-specific `total_tokens` calculations that include cached or unexposed fields). Eval-runner enforces the strict token accounting invariant:
   $$\text{total} = \text{input} + \text{output}$$
   Inspect's reported `total_tokens` is dropped in favor of this invariant, ensuring `total` is always reproducible from the parts. Reasoning tokens (`reasoning`) and cache counts (`cacheRead`, `cacheWrite`) are recorded as separate optional fields rather than folded into `total` because billing models differ across providers.
-- **Model Pricing Table (`modelPrices`) & Built-in Defaults**: Eval-runner ships with built-in default pricing for models documented or supported by the project (`google/gemini-3.5-flash-lite`, `google/gemini-2.5-flash`, `google/gemini-2.5-pro`, and `mockllm/model = 0`):
+- **Model Pricing Table (`modelPrices`) & Built-in Defaults**: Eval-runner ships with built-in default pricing for Gemini 2.5/3/4 models documented or run by the project and `mockllm/model = 0`:
   ```json
   {
+    "google/gemini-4-carbon": { "inputPer1M": 4.00, "outputPer1M": 20.00 },
+    "google/gemini-4-argon": { "inputPer1M": 4.00, "outputPer1M": 20.00 },
+    "google/gemini-4-neon": { "inputPer1M": 3.00, "outputPer1M": 15.00 },
+    "google/gemini-4-hydrogen": { "inputPer1M": 1.50, "outputPer1M": 7.50 },
+    "google/gemini-3.8-flash": { "inputPer1M": 0.75, "outputPer1M": 3.75 },
+    "google/gemini-3.7-flash": { "inputPer1M": 0.75, "outputPer1M": 3.75 },
+    "google/gemini-3.6-flash": { "inputPer1M": 0.75, "outputPer1M": 3.75 },
     "google/gemini-3.5-flash-lite": { "inputPer1M": 0.30, "outputPer1M": 2.50 },
+    "google/gemini-3.1-pro-preview": { "inputPer1M": 2.00, "outputPer1M": 12.00 },
+    "google/gemini-3.1-flash-lite": { "inputPer1M": 0.25, "outputPer1M": 1.50 },
+    "google/gemini-3-flash-preview": { "inputPer1M": 0.50, "outputPer1M": 3.00 },
+    "google/gemini-2.5-flash-lite": { "inputPer1M": 0.10, "outputPer1M": 0.40 },
     "google/gemini-2.5-flash": { "inputPer1M": 0.30, "outputPer1M": 2.50 },
     "google/gemini-2.5-pro": { "inputPer1M": 1.25, "outputPer1M": 10.00 },
     "mockllm/model": { "inputPer1M": 0.00, "outputPer1M": 0.00 }
