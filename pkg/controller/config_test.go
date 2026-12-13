@@ -2217,3 +2217,119 @@ func TestResolve_SessionServerURL(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveWithDefaults_SessionServerURL(t *testing.T) {
+	defaultURL := DefaultInClusterSessionServerURL("")
+	if defaultURL != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Fatalf("DefaultInClusterSessionServerURL(\"\") = %q, want http://eval-runner-sessionserver.eval-runner.svc", defaultURL)
+	}
+	if customNS := DefaultInClusterSessionServerURL("staging"); customNS != "http://eval-runner-sessionserver.staging.svc" {
+		t.Fatalf("DefaultInClusterSessionServerURL(\"staging\") = %q, want http://eval-runner-sessionserver.staging.svc", customNS)
+	}
+
+	defaults := map[string]string{"sessionServerURL": defaultURL}
+
+	// Nil ConfigMap uses in-cluster default.
+	resolvedNil, err := ResolveWithDefaults(nil, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(nil) failed: %v", err)
+	}
+	if resolvedNil.SessionServerURL != defaultURL {
+		t.Errorf("SessionServerURL(nil) = %q, want %q", resolvedNil.SessionServerURL, defaultURL)
+	}
+
+	// ConfigMap without sessionServerURL (or whitespace-only) preserves default.
+	resolvedBlank, err := ResolveWithDefaults(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "   "},
+	}, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(blank) failed: %v", err)
+	}
+	if resolvedBlank.SessionServerURL != defaultURL {
+		t.Errorf("SessionServerURL(blank) = %q, want %q", resolvedBlank.SessionServerURL, defaultURL)
+	}
+
+	// ConfigMap sessionServerURL=none disables the default and falls back to kube-apiserver.
+	resolvedNone, err := ResolveWithDefaults(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "none"},
+	}, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(none) failed: %v", err)
+	}
+	if resolvedNone.SessionServerURL != "" {
+		t.Errorf("SessionServerURL(none) = %q, want empty", resolvedNone.SessionServerURL)
+	}
+
+	// ConfigMap custom URL overrides default.
+	resolvedCustom, err := ResolveWithDefaults(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "https://sessions.internal:8443/"},
+	}, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(custom) failed: %v", err)
+	}
+	if resolvedCustom.SessionServerURL != "https://sessions.internal:8443" {
+		t.Errorf("SessionServerURL(custom) = %q, want https://sessions.internal:8443", resolvedCustom.SessionServerURL)
+	}
+
+	// Env var none overrides default.
+	resolvedEnvNone, err := ResolveWithDefaults(nil, defaults, options.WithLookupEnv(func(key string) (string, bool) {
+		if key == "EVALRUNNER_SESSION_SERVER_URL" {
+			return "none", true
+		}
+		return "", false
+	}))
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(env none) failed: %v", err)
+	}
+	if resolvedEnvNone.SessionServerURL != "" {
+		t.Errorf("SessionServerURL(env none) = %q, want empty", resolvedEnvNone.SessionServerURL)
+	}
+
+	// Explicit CLI flag none overrides default and ConfigMap.
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	var flagOpts Options
+	if err := BindFlags(flagSet, &flagOpts); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	if err := flagSet.Parse([]string{"--session-server-url=none"}); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+	resolvedFlagNone, err := ResolveWithDefaults(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "https://sessions.internal:8443"},
+	}, defaults, options.WithoutEnv(), options.WithFlagSet(flagSet))
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(flag none) failed: %v", err)
+	}
+	if resolvedFlagNone.SessionServerURL != "" {
+		t.Errorf("SessionServerURL(flag none) = %q, want empty", resolvedFlagNone.SessionServerURL)
+	}
+
+	// ConfigReloader preserves defaults across reloads and logs when toggled to/from none.
+	sink := &testLogSink{}
+	reloader := NewConfigReloader(ConfigReloaderOptions{
+		ResolveOptions: []options.ResolveOption{options.WithoutEnv()},
+		Defaults:       defaults,
+		Logger:         logr.New(sink),
+		InitialConfig:  &resolvedNil,
+	})
+	if err := reloader.ReloadWait(t.Context(), &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "none"},
+	}); err != nil {
+		t.Fatalf("ReloadWait(none) failed: %v", err)
+	}
+	foundRestartNotice := false
+	for _, entry := range sink.entries {
+		if strings.Contains(entry, "sessionServerURL changed in ConfigMap; restart eval-runner-controller to take effect") {
+			foundRestartNotice = true
+			break
+		}
+	}
+	if !foundRestartNotice {
+		t.Errorf("expected sessionServerURL restart notice on reload to none, got logs: %v", sink.entries)
+	}
+}

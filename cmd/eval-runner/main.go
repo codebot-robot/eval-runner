@@ -307,15 +307,18 @@ func main() {
 		os.Exit(1)
 	}
 
+	clusterDefaults := inClusterConfigDefaults(cfg, evalRunnerNamespace)
+
 	var clusterConfig controller.ClusterConfig
 	cfgCtx, cfgCancel := context.WithTimeout(context.Background(), defaultStartupRetryTimeout)
 	err = retryStartup(cfgCtx, defaultStartupBackoff, setupLog, "load cluster configuration", func(attemptCtx context.Context) error {
 		var loadErr error
-		clusterConfig, loadErr = controller.LoadAndResolve(
+		clusterConfig, loadErr = controller.LoadAndResolveWithDefaults(
 			attemptCtx,
 			mgr.GetAPIReader(),
 			evalRunnerNamespace,
 			controller.DefaultConfigMapName,
+			clusterDefaults,
 			setupLog,
 			options.WithFlagSet(flag.CommandLine),
 		)
@@ -705,6 +708,7 @@ func main() {
 
 	reloader := controller.NewConfigReloader(controller.ConfigReloaderOptions{
 		ResolveOptions:           []options.ResolveOption{options.WithFlagSet(flag.CommandLine)},
+		Defaults:                 clusterDefaults,
 		Logger:                   setupLog,
 		ReloadableSink:           reloadableSink,
 		RunReconciler:            reconciler,
@@ -805,6 +809,17 @@ func newCacheOptions(evalRunnerNamespace, sandboxNamespace string) cache.Options
 				},
 			},
 		},
+	}
+}
+
+const inClusterServiceAccountTokenFile = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+
+func inClusterConfigDefaults(restConfig *rest.Config, namespace string) map[string]string {
+	if restConfig == nil || restConfig.BearerTokenFile != inClusterServiceAccountTokenFile {
+		return nil
+	}
+	return map[string]string{
+		"sessionServerURL": controller.DefaultInClusterSessionServerURL(namespace),
 	}
 }
 

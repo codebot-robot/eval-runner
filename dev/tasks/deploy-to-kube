@@ -351,11 +351,9 @@ fi
 # Step 4: eval-runner-config ConfigMap
 step "ConfigMap eval-runner/eval-runner-config"
 SERVICE_PORTAL_DEFAULT_ADDR="service-portal-controller.service-portal-system.svc:8443"
-SESSION_SERVER_DEFAULT_URL="http://eval-runner-sessionserver.eval-runner.svc"
 CONFIGURE_ARGS=(
   --no-restart
   --set "sandboxdImage=${DEFAULT_SANDBOXD_IMAGE}"
-  --set-default "sessionServerURL=${SESSION_SERVER_DEFAULT_URL}"
 )
 if [[ "${SKIP_SERVICE_PORTAL}" == "true" ]]; then
   CURRENT_SP_ADDR="$(kubectl -n eval-runner get configmap eval-runner-config -o jsonpath='{.data.servicePortalControllerAddress}' 2>/dev/null || echo "")"

@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -579,5 +580,49 @@ func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
 	}
 	if resolvedCluster.ExecutionDeadline != 42*time.Minute {
 		t.Errorf("ExecutionDeadline = %v, want 42m", resolvedCluster.ExecutionDeadline)
+	}
+}
+
+func TestInClusterConfigDefaults(t *testing.T) {
+	inClusterRESTConfig := &rest.Config{
+		Host:            "https://10.96.0.1:443",
+		BearerTokenFile: inClusterServiceAccountTokenFile,
+	}
+
+	defaults := inClusterConfigDefaults(inClusterRESTConfig, "eval-runner")
+	if got := defaults["sessionServerURL"]; got != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Fatalf("inClusterConfigDefaults(eval-runner) = %q, want http://eval-runner-sessionserver.eval-runner.svc", got)
+	}
+
+	customDefaults := inClusterConfigDefaults(inClusterRESTConfig, "custom-ns")
+	if got := customDefaults["sessionServerURL"]; got != "http://eval-runner-sessionserver.custom-ns.svc" {
+		t.Fatalf("inClusterConfigDefaults(custom-ns) = %q, want http://eval-runner-sessionserver.custom-ns.svc", got)
+	}
+
+	if got := inClusterConfigDefaults(nil, "eval-runner"); got != nil {
+		t.Errorf("inClusterConfigDefaults(nil) = %v, want nil", got)
+	}
+	if got := inClusterConfigDefaults(&rest.Config{Host: "https://127.0.0.1:6443"}, "eval-runner"); got != nil {
+		t.Errorf("inClusterConfigDefaults(out-of-cluster) = %v, want nil", got)
+	}
+
+	// Verify in-cluster default applies with missing ConfigMap and can be disabled with none.
+	resolvedDefault, err := controller.ResolveWithDefaults(nil, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(in-cluster) failed: %v", err)
+	}
+	if resolvedDefault.SessionServerURL != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Errorf("SessionServerURL = %q, want http://eval-runner-sessionserver.eval-runner.svc", resolvedDefault.SessionServerURL)
+	}
+
+	resolvedDisabled, err := controller.ResolveWithDefaults(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: controller.DefaultConfigMapName},
+		Data:       map[string]string{"sessionServerURL": "none"},
+	}, defaults, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("ResolveWithDefaults(none) failed: %v", err)
+	}
+	if resolvedDisabled.SessionServerURL != "" {
+		t.Errorf("SessionServerURL(none) = %q, want empty", resolvedDisabled.SessionServerURL)
 	}
 }

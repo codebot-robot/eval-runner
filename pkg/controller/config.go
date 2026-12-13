@@ -62,6 +62,8 @@ const (
 	DefaultMaxSamplesPerEval = 64
 	// DefaultCohort is the built-in default cohort identifier for created Runs.
 	DefaultCohort = "default"
+	// DefaultSessionServerServiceName is the Kubernetes Service name for the in-cluster sessionserver.
+	DefaultSessionServerServiceName = "eval-runner-sessionserver"
 
 	// ConfigSentinelDisabled is the canonical sentinel value ("none") used in ConfigMap values
 	// and CLI flags to explicitly disable an optional feature or clear a built-in default.
@@ -247,7 +249,7 @@ type ClusterConfig struct {
 	GCPProjectEvalRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project eval service accounts"`
 	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
-	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (empty = use kube-apiserver)"`
+	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (defaults to in-cluster eval-runner-sessionserver when deployed in-cluster; set to none to use kube-apiserver)"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
@@ -508,6 +510,16 @@ func Parse(
 	return Resolve(configMap, allOptions...)
 }
 
+// DefaultInClusterSessionServerURL returns the in-cluster HTTP base URL for the
+// eval-runner-sessionserver Service in namespace (defaulting to discovery.DefaultControllerNamespace).
+func DefaultInClusterSessionServerURL(namespace string) string {
+	namespace = strings.TrimSpace(namespace)
+	if namespace == "" {
+		namespace = discovery.DefaultControllerNamespace
+	}
+	return fmt.Sprintf("http://%s.%s.svc", DefaultSessionServerServiceName, namespace)
+}
+
 // Resolve resolves a fresh ClusterConfig from configMap, environment variables, explicit CLI flags,
 // and InitDefaults() with precedence:
 //
@@ -517,14 +529,27 @@ func Parse(
 // and malformed updates fail cleanly without mutating active state. Structured ConfigMap keys
 // (such as repositories and modelPrices) are parsed alongside pkg/options-bound fields.
 func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOption) (ClusterConfig, error) {
+	return ResolveWithDefaults(configMap, nil, resolveOptions...)
+}
+
+// ResolveWithDefaults behaves like Resolve, applying fallback lowerCamelCase key-value defaults
+// below ConfigMap entries, environment variables, and explicit CLI flags:
+//
+//	explicit CLI flags > environment variables > ConfigMap > defaults > InitDefaults()
+func ResolveWithDefaults(
+	configMap *corev1.ConfigMap,
+	defaults map[string]string,
+	resolveOptions ...options.ResolveOption,
+) (ClusterConfig, error) {
 	var data map[string]string
 	if configMap != nil {
 		data = configMap.Data
 	}
+	effectiveData := mergeMapDefaults(defaults, data)
 
 	var resolvedOptions Options
 	allOptions := make([]options.ResolveOption, 0, len(resolveOptions)+1)
-	allOptions = append(allOptions, options.WithMap(data))
+	allOptions = append(allOptions, options.WithMap(effectiveData))
 	allOptions = append(allOptions, resolveOptions...)
 	if err := options.Resolve(&resolvedOptions, allOptions...); err != nil {
 		return ClusterConfig{}, err
@@ -551,6 +576,24 @@ func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOptio
 	}
 
 	return cfg, nil
+}
+
+func mergeMapDefaults(defaults, data map[string]string) map[string]string {
+	if len(defaults) == 0 {
+		return data
+	}
+	merged := make(map[string]string, len(defaults)+len(data))
+	for key, value := range defaults {
+		if strings.TrimSpace(value) != "" {
+			merged[key] = value
+		}
+	}
+	for key, value := range data {
+		if strings.TrimSpace(value) != "" {
+			merged[key] = value
+		}
+	}
+	return merged
 }
 
 func applyStructuredConfigMapKeys(cfg *ClusterConfig, configMap *corev1.ConfigMap) error {
@@ -750,6 +793,19 @@ func LoadAndResolve(
 	logger logr.Logger,
 	resolveOptions ...options.ResolveOption,
 ) (ClusterConfig, error) {
+	return LoadAndResolveWithDefaults(ctx, reader, namespace, name, nil, logger, resolveOptions...)
+}
+
+// LoadAndResolveWithDefaults behaves like LoadAndResolve, applying fallback lowerCamelCase
+// key-value defaults below ConfigMap entries, environment variables, and explicit CLI flags.
+func LoadAndResolveWithDefaults(
+	ctx context.Context,
+	reader client.Reader,
+	namespace, name string,
+	defaults map[string]string,
+	logger logr.Logger,
+	resolveOptions ...options.ResolveOption,
+) (ClusterConfig, error) {
 	cm, err := LoadClusterConfig(ctx, reader, namespace, name)
 	if err != nil {
 		return ClusterConfig{}, err
@@ -766,7 +822,7 @@ func LoadAndResolve(
 		logger.Info("per-cluster configmap not found; using defaults", "namespace", namespace, "name", name)
 	}
 
-	resolved, err := Resolve(cm, resolveOptions...)
+	resolved, err := ResolveWithDefaults(cm, defaults, resolveOptions...)
 	if err != nil {
 		return ClusterConfig{}, err
 	}
@@ -816,7 +872,10 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 // ConfigReloaderOptions configures a ConfigReloader for runtime cluster configuration updates.
 type ConfigReloaderOptions struct {
 	// ResolveOptions are passed to Resolve on each ConfigMap reload (e.g. options.WithFlagSet).
-	ResolveOptions           []options.ResolveOption
+	ResolveOptions []options.ResolveOption
+	// Defaults are fallback lowerCamelCase key-value defaults applied below ConfigMap entries,
+	// environment variables, and explicit CLI flags on each reload.
+	Defaults                 map[string]string
 	Logger                   logr.Logger
 	SinkFactory              sinkconfig.SinkFactory
 	ReloadableSink           *artifacts.ReloadableSink
@@ -837,6 +896,7 @@ type ConfigReloaderOptions struct {
 type ConfigReloader struct {
 	mu                       sync.Mutex
 	resolveOptions           []options.ResolveOption
+	defaults                 map[string]string
 	logger                   logr.Logger
 	sinkFactory              sinkconfig.SinkFactory
 	reloadableSink           *artifacts.ReloadableSink
@@ -863,8 +923,16 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 	if len(opts.ResolveOptions) > 0 {
 		resolveOptions = append([]options.ResolveOption(nil), opts.ResolveOptions...)
 	}
+	var defaults map[string]string
+	if len(opts.Defaults) > 0 {
+		defaults = make(map[string]string, len(opts.Defaults))
+		for key, value := range opts.Defaults {
+			defaults[key] = value
+		}
+	}
 	r := &ConfigReloader{
 		resolveOptions:           resolveOptions,
+		defaults:                 defaults,
 		logger:                   opts.Logger,
 		sinkFactory:              sf,
 		reloadableSink:           opts.ReloadableSink,
@@ -908,7 +976,7 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 		}
 	}
 
-	resolved, err := Resolve(cm, r.resolveOptions...)
+	resolved, err := ResolveWithDefaults(cm, r.defaults, r.resolveOptions...)
 	if err != nil {
 		r.logger.Error(err, "failed to resolve cluster configuration; retaining active settings")
 		return err
