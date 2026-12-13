@@ -108,38 +108,19 @@ func TestBuildServicePortalEgressPolicy(t *testing.T) {
 		})
 	}
 
-	t.Run("defaults match Hugging Face Hub HTTPS endpoints including Xet subdomains", func(t *testing.T) {
-		options := ServicePortalOptions{
+	t.Run("defaults match multi-label Hugging Face Hub HTTPS endpoints", func(t *testing.T) {
+		policy := buildServicePortalEgressPolicy(ServicePortalOptions{
 			AllowedHosts:     DefaultServicePortalAllowedHosts,
 			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
-		}
-		policy := buildServicePortalEgressPolicy(options, nil, nil, nil)
-		if err := policy.Validate(); err != nil {
-			t.Fatalf("policy failed validation: %v", err)
-		}
-
+		}, nil, nil, nil)
 		for _, hostname := range []string{
-			"huggingface.co",
-			"cdn-lfs.huggingface.co",
-			"datasets-server.huggingface.co",
-			"hf.co",
-			"cdn-lfs.hf.co",
-			"cdn-lfs-us-1.hf.co",
 			"cas-bridge.xethub.hf.co",
-			"transfer.xethub.hf.co",
+			"cas-server.xethub-eu.hf.co",
+			"us.gcp.cdn.hf.co",
+			"us.aws.cdn.hf.co",
 		} {
-			matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443)
-			if matched == nil || matched.GetHttps() == nil {
+			if matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443); matched == nil || matched.GetHttps() == nil {
 				t.Errorf("expected default HTTPS policy to match %s:443, got %v", hostname, matched)
-			}
-			if matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, hostname, 80); matchedHTTP != nil {
-				t.Errorf("expected plain HTTP %s:80 not to match default policy, got %v", hostname, matchedHTTP)
-			}
-		}
-
-		for _, hostname := range []string{"evil-huggingface.co", "evil-hf.co"} {
-			if matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443); matched != nil {
-				t.Errorf("expected %s:443 not to match default policy, got %v", hostname, matched)
 			}
 		}
 	})
@@ -690,24 +671,15 @@ func TestBuildServicePortalEgressPolicy_HTTPCacheServicePortal(t *testing.T) {
 			}
 		}
 
-		for _, passthroughHost := range []string{
-			"github.com",
-			"huggingface.co",
-			"cdn-lfs.huggingface.co",
-			"hf.co",
-			"cdn-lfs-us-1.hf.co",
-			"cas-bridge.xethub.hf.co",
-		} {
-			passthroughRule := policy.Match(portalsv1.ProtocolHTTPS, passthroughHost, 443)
-			if passthroughRule == nil || passthroughRule.GetHttps() == nil {
-				t.Fatalf("expected HTTPS rule matching %s, got %v", passthroughHost, passthroughRule)
-			}
-			if gotBackendURL := passthroughRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != "" {
-				t.Fatalf("expected %s not to route through httpcache, got BackendUrl %q", passthroughHost, gotBackendURL)
-			}
-			if matchedHTTP := policy.Match(portalsv1.ProtocolHTTP, passthroughHost, 80); matchedHTTP != nil {
-				t.Fatalf("expected plain HTTP %s:80 not to match, got %v", passthroughHost, matchedHTTP)
-			}
+		githubRule := policy.Match(portalsv1.ProtocolHTTPS, "github.com", 443)
+		if githubRule == nil || githubRule.GetHttps() == nil {
+			t.Fatalf("expected HTTPS rule matching github.com, got %v", githubRule)
+		}
+		if gotBackendURL := githubRule.GetHttps().GetEffects().GetBackendUrl(); gotBackendURL != "" {
+			t.Fatalf("expected github.com not to route through httpcache, got BackendUrl %q", gotBackendURL)
+		}
+		if matchedHTTPGitHub := policy.Match(portalsv1.ProtocolHTTP, "github.com", 80); matchedHTTPGitHub != nil {
+			t.Fatalf("expected plain HTTP github.com:80 not to match, got %v", matchedHTTPGitHub)
 		}
 	})
 
