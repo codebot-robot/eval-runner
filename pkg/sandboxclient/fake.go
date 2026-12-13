@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
@@ -80,10 +81,12 @@ type FakeClient struct {
 	InspectLog    []byte
 	ManifestBytes []byte
 
-	ReadFileCalls  []string
-	ReadFileFn     func(ctx context.Context, path string) ([]byte, error)
-	WriteFileCalls []WriteFileCall
-	WriteFileFn    func(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
+	ReadFileCalls   []string
+	ReadFileFn      func(ctx context.Context, path string) ([]byte, error)
+	ReadFileToFn    func(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error)
+	WriteFileCalls  []WriteFileCall
+	WriteFileFn     func(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
+	WriteFileFromFn func(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) error
 
 	LastPodIP     string
 	LastAuthToken string
@@ -127,17 +130,34 @@ func (f *FakeClient) NewClient(podIP string, opts ...Option) (Client, error) {
 
 // ReadFile logs the call and delegates to ReadFileFn if set.
 func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, error) {
+	return f.readFileWithLimit(ctx, filePath, 0)
+}
+
+func (f *FakeClient) readFileWithLimit(ctx context.Context, filePath string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	f.ReadFileCalls = append(f.ReadFileCalls, filePath)
 	fn := f.ReadFileFn
 	inspectLog := f.InspectLog
 	manifestBytes := f.ManifestBytes
 	listStdout := f.ListStdout
-	readFileLimit := f.ReadFileLimit
+	effectiveLimit := limit
+	if effectiveLimit <= 0 {
+		effectiveLimit = f.ReadFileLimit
+	}
 	f.mu.Unlock()
 
 	if fn != nil {
-		return fn(ctx, filePath)
+		data, err := fn(ctx, filePath)
+		if err != nil {
+			return nil, err
+		}
+		if limit > 0 && int64(len(data)) > limit {
+			return nil, &discovery.LimitError{
+				Stream: "file",
+				Limit:  limit,
+			}
+		}
+		return data, nil
 	}
 	if strings.HasSuffix(filePath, "manifest.json") {
 		var data []byte
@@ -147,25 +167,45 @@ func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, err
 			data = []byte(listStdout)
 		}
 		if data != nil {
-			if readFileLimit > 0 && int64(len(data)) > readFileLimit {
+			if effectiveLimit > 0 && int64(len(data)) > effectiveLimit {
 				return nil, &discovery.LimitError{
 					Stream: "file",
-					Limit:  readFileLimit,
+					Limit:  effectiveLimit,
 				}
 			}
 			return data, nil
 		}
 	}
 	if inspectLog != nil {
-		if readFileLimit > 0 && int64(len(inspectLog)) > readFileLimit {
+		if effectiveLimit > 0 && int64(len(inspectLog)) > effectiveLimit {
 			return nil, &discovery.LimitError{
 				Stream: "file",
-				Limit:  readFileLimit,
+				Limit:  effectiveLimit,
 			}
 		}
 		return inspectLog, nil
 	}
 	return nil, nil
+}
+
+// ReadFileTo streams the file contents into destination, delegating to ReadFileToFn if set.
+func (f *FakeClient) ReadFileTo(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error) {
+	f.mu.Lock()
+	fn := f.ReadFileToFn
+	if fn != nil {
+		f.ReadFileCalls = append(f.ReadFileCalls, filePath)
+	}
+	f.mu.Unlock()
+
+	if fn != nil {
+		return fn(ctx, filePath, destination, limit)
+	}
+	data, err := f.readFileWithLimit(ctx, filePath, limit)
+	if err != nil {
+		return 0, err
+	}
+	written, writeErr := destination.Write(data)
+	return int64(written), writeErr
 }
 
 // WriteFile records the call and delegates to WriteFileFn if set.
@@ -183,6 +223,26 @@ func (f *FakeClient) WriteFile(ctx context.Context, filePath string, data []byte
 		return fn(ctx, filePath, data, mode)
 	}
 	return nil
+}
+
+// WriteFileFrom reads source and delegates to WriteFileFromFn if set, or WriteFile otherwise.
+func (f *FakeClient) WriteFileFrom(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) error {
+	f.mu.Lock()
+	fn := f.WriteFileFromFn
+	f.mu.Unlock()
+
+	if fn != nil {
+		return fn(ctx, filePath, source, mode)
+	}
+	var data []byte
+	if source != nil {
+		var err error
+		data, err = io.ReadAll(source)
+		if err != nil {
+			return err
+		}
+	}
+	return f.WriteFile(ctx, filePath, data, mode)
 }
 
 // Close increments CloseCalls and delegates to CloseFn if set.
