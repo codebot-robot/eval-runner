@@ -93,22 +93,29 @@ type ServicePortalClient interface {
 	Get(ctx context.Context, podUID string) (*portalsv1.GetResponse, error)
 }
 
-// DefaultServicePortalAllowedHosts defines the default allowed hostnames for task sandboxes behind the service portal:
-// - Model APIs (*.googleapis.com)
-// - Git hosts (github.com, *.github.com, *.githubusercontent.com)
-// - Python package repositories and tokenizer assets (pypi.org, *.pypi.org, files.pythonhosted.org, *.pythonhosted.org, openaipublic.blob.core.windows.net)
-// - Hugging Face Hub datasets, tokenizers, and model weights (huggingface.co, *.huggingface.co, hf.co, *.hf.co, *.xethub.hf.co, *.xethub-eu.hf.co, *.gcp.cdn.hf.co, *.aws.cdn.hf.co)
-// - Tool and package distributors for Terminal-Bench tasks (astral.sh, *.astral.sh, deb.debian.org, security.debian.org, *.debian.org, archive.ubuntu.com, security.ubuntu.com, ports.ubuntu.com, *.ubuntu.com)
+// DefaultServicePortalAllowedHosts defines the default allowed HTTPS hostnames
+// for eval sandboxes behind the service portal.
 var DefaultServicePortalAllowedHosts = []string{
+	// Model APIs
 	"*.googleapis.com",
+
+	// Git hosts
 	"github.com",
 	"*.github.com",
 	"*.githubusercontent.com",
+
+	// Python / PyPI package repositories
 	"pypi.org",
 	"*.pypi.org",
 	"files.pythonhosted.org",
 	"*.pythonhosted.org",
+
+	// Tokenizer assets (tiktoken / OpenAI public encodings)
 	"openaipublic.blob.core.windows.net",
+
+	// Hugging Face Hub datasets, tokenizers, and model weights.
+	// Multi-label wildcard entries are listed explicitly because service-portals
+	// wildcard rules match a single DNS label.
 	"huggingface.co",
 	"*.huggingface.co",
 	"hf.co",
@@ -117,24 +124,32 @@ var DefaultServicePortalAllowedHosts = []string{
 	"*.xethub-eu.hf.co",
 	"*.gcp.cdn.hf.co",
 	"*.aws.cdn.hf.co",
+
+	// Tool installers (Astral / uv)
 	"astral.sh",
 	"*.astral.sh",
+
+	// OS package mirrors (Debian)
 	"deb.debian.org",
 	"security.debian.org",
 	"*.debian.org",
+
+	// OS package mirrors (Ubuntu)
 	"archive.ubuntu.com",
 	"security.ubuntu.com",
 	"ports.ubuntu.com",
 	"*.ubuntu.com",
 }
 
-// DefaultServicePortalAllowedHTTPHosts defines the default allowed hostnames for task sandboxes over cleartext HTTP behind the service portal:
-// - Debian package mirrors (deb.debian.org, security.debian.org, *.debian.org)
-// - Ubuntu package mirrors (archive.ubuntu.com, security.ubuntu.com, ports.ubuntu.com, *.ubuntu.com)
+// DefaultServicePortalAllowedHTTPHosts defines the default allowed cleartext HTTP
+// hostnames for eval sandboxes behind the service portal.
 var DefaultServicePortalAllowedHTTPHosts = []string{
+	// OS package mirrors (Debian)
 	"deb.debian.org",
 	"security.debian.org",
 	"*.debian.org",
+
+	// OS package mirrors (Ubuntu)
 	"archive.ubuntu.com",
 	"security.ubuntu.com",
 	"ports.ubuntu.com",
