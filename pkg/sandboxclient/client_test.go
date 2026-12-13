@@ -178,7 +178,7 @@ func TestSandboxClient_ReadFile(t *testing.T) {
 	defer client.Close()
 
 	// Read existing file
-	data, err := client.ReadFile(t.Context(), "repo/output.json")
+	data, err := ReadFile(t.Context(), client, "repo/output.json")
 	if err != nil {
 		t.Fatalf("unexpected error reading file: %v", err)
 	}
@@ -187,13 +187,13 @@ func TestSandboxClient_ReadFile(t *testing.T) {
 	}
 
 	// Read missing file
-	_, err = client.ReadFile(t.Context(), "missing.txt")
+	_, err = ReadFile(t.Context(), client, "missing.txt")
 	if err == nil || !strings.Contains(err.Error(), "404") {
 		t.Errorf("expected 404 error, got: %v", err)
 	}
 
 	// Read failing file
-	_, err = client.ReadFile(t.Context(), "server-error.txt")
+	_, err = ReadFile(t.Context(), client, "server-error.txt")
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Errorf("expected 500 error, got: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestSandboxClient_ReadFile(t *testing.T) {
 	}
 	defer clientWithFileLimit.Close()
 
-	_, err = clientWithFileLimit.ReadFile(t.Context(), "repo/output.json")
+	_, err = ReadFile(t.Context(), clientWithFileLimit, "repo/output.json")
 	if err == nil {
 		t.Fatalf("expected LimitError for file read over limit, got nil")
 	}
@@ -314,7 +314,7 @@ func TestSandboxClient_BearerAuth(t *testing.T) {
 		t.Errorf("expected gRPC code Unauthenticated, got: %v", execErr)
 	}
 
-	_, readErr := unauthClient.ReadFile(t.Context(), "repo/protected.txt")
+	_, readErr := ReadFile(t.Context(), unauthClient, "repo/protected.txt")
 	if readErr == nil {
 		t.Fatalf("expected REST ReadFile to fail without auth token, but succeeded")
 	}
@@ -342,7 +342,7 @@ func TestSandboxClient_BearerAuth(t *testing.T) {
 		t.Errorf("expected gRPC code Unauthenticated for wrong token, got: %v", execErr)
 	}
 
-	_, readErr = wrongTokenClient.ReadFile(t.Context(), "repo/protected.txt")
+	_, readErr = ReadFile(t.Context(), wrongTokenClient, "repo/protected.txt")
 	if readErr == nil {
 		t.Fatalf("expected REST ReadFile to fail with invalid auth token, but succeeded")
 	}
@@ -370,7 +370,7 @@ func TestSandboxClient_BearerAuth(t *testing.T) {
 		t.Errorf("unexpected execute result: %+v", execRes)
 	}
 
-	fileContent, err := authClient.ReadFile(t.Context(), "repo/protected.txt")
+	fileContent, err := ReadFile(t.Context(), authClient, "repo/protected.txt")
 	if err != nil {
 		t.Fatalf("expected REST ReadFile to succeed with valid token, got: %v", err)
 	}
@@ -489,7 +489,7 @@ func TestSandboxClient_TLSAndSANVerification(t *testing.T) {
 		t.Errorf("unexpected stdout: %q", execRes.Stdout)
 	}
 
-	content, err := client.ReadFile(t.Context(), "hello.txt")
+	content, err := ReadFile(t.Context(), client, "hello.txt")
 	if err != nil {
 		t.Fatalf("expected ReadFile to succeed over mTLS, got: %v", err)
 	}
@@ -514,7 +514,7 @@ func TestSandboxClient_TLSAndSANVerification(t *testing.T) {
 		t.Errorf("expected Execute to fail due to SAN mismatch, but it succeeded")
 	}
 
-	_, err = mismatchedClient.ReadFile(t.Context(), "hello.txt")
+	_, err = ReadFile(t.Context(), mismatchedClient, "hello.txt")
 	if err == nil {
 		t.Errorf("expected ReadFile to fail due to SAN mismatch, but it succeeded")
 	}
@@ -539,7 +539,7 @@ func TestSandboxClient_TLSAndSANVerification(t *testing.T) {
 		t.Errorf("expected Execute without client cert to fail, but it succeeded")
 	}
 
-	_, err = noCertClient.ReadFile(t.Context(), "hello.txt")
+	_, err = ReadFile(t.Context(), noCertClient, "hello.txt")
 	if err == nil {
 		t.Errorf("expected ReadFile without client cert to fail, but it succeeded")
 	}
@@ -662,7 +662,7 @@ func TestFakeClient_LimitsAndResourceExhausted(t *testing.T) {
 
 	// 4. ReadFile over cap fails with LimitError
 	fakeClient.InspectLog = []byte("12345678901") // 11 bytes > 10 byte limit
-	_, err = fakeClient.ReadFile(t.Context(), "out.json")
+	_, err = ReadFile(t.Context(), fakeClient, "out.json")
 	if err == nil {
 		t.Fatalf("expected LimitError from ReadFile, got nil")
 	}
@@ -672,7 +672,7 @@ func TestFakeClient_LimitsAndResourceExhausted(t *testing.T) {
 
 	// 5. ReadFile within cap succeeds
 	fakeClient.InspectLog = []byte("12345") // 5 bytes <= 10 byte limit
-	data, err := fakeClient.ReadFile(t.Context(), "out.json")
+	data, err := ReadFile(t.Context(), fakeClient, "out.json")
 	if err != nil {
 		t.Fatalf("unexpected error from ReadFile within limit: %v", err)
 	}
@@ -746,7 +746,7 @@ func TestSandboxdClient_WriteFile(t *testing.T) {
 		authToken:   "secret-token",
 	}
 
-	if err := client.WriteFile(t.Context(), ".eval-runner-verify.tar.gz", []byte("tar-bytes"), 0o600); err != nil {
+	if err := WriteFile(t.Context(), client, ".eval-runner-verify.tar.gz", []byte("tar-bytes"), 0o600); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
 	if putPath != "/v1/files/.eval-runner-verify.tar.gz" || putMode != "0600" || putBody != "tar-bytes" || putAuth != "Bearer secret-token" {
@@ -797,7 +797,7 @@ func TestSandboxdClient_ReadFileToAndWriteFileFrom(t *testing.T) {
 	defer func() { _ = client.Close() }()
 
 	// 1. Default ReadFile rejects 11 MiB file upfront via Content-Length.
-	if _, err := client.ReadFile(t.Context(), "known-size.bin"); err == nil {
+	if _, err := ReadFile(t.Context(), client, "known-size.bin"); err == nil {
 		t.Fatalf("expected LimitError from ReadFile for 11 MiB file")
 	} else {
 		var limitErr *discovery.LimitError

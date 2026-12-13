@@ -100,17 +100,10 @@ type Client interface {
 	// PollAsync inspects the state and captured output of a previously started async task.
 	PollAsync(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
 
-	// ReadFile retrieves a file from the sandbox filesystem via REST.
-	ReadFile(ctx context.Context, path string) ([]byte, error)
-
 	// ReadFileTo streams a file from the sandbox filesystem via REST into destination,
 	// failing with *discovery.LimitError if the file exceeds limit bytes (or the client's
 	// configured read file limit when limit <= 0).
 	ReadFileTo(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error)
-
-	// WriteFile writes content to a file in the sandbox filesystem via REST,
-	// creating parent directories automatically and setting the given Unix file mode.
-	WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
 
 	// WriteFileFrom streams content from source to a file in the sandbox filesystem via REST,
 	// creating parent directories automatically and setting the given Unix file mode.
@@ -118,6 +111,25 @@ type Client interface {
 
 	// Close releases any underlying network connections.
 	Close() error
+}
+
+// ReadFile retrieves a file from the sandbox filesystem into memory using client.ReadFileTo
+// with the client's configured read file limit.
+func ReadFile(ctx context.Context, client Client, filePath string) ([]byte, error) {
+	var buffer bytes.Buffer
+	if _, err := client.ReadFileTo(ctx, filePath, &buffer, 0); err != nil {
+		return nil, err
+	}
+	if buffer.Len() == 0 {
+		return []byte{}, nil
+	}
+	return buffer.Bytes(), nil
+}
+
+// WriteFile writes data to a file in the sandbox filesystem using client.WriteFileFrom,
+// creating parent directories automatically and setting the given Unix file mode.
+func WriteFile(ctx context.Context, client Client, filePath string, data []byte, mode os.FileMode) error {
+	return client.WriteFileFrom(ctx, filePath, bytes.NewReader(data), mode)
 }
 
 // Factory creates Client instances for sandbox pod IPs.
@@ -228,6 +240,8 @@ func WithHTTPClient(client *http.Client) Option {
 		o.HTTPClient = client
 	}
 }
+
+var _ Client = (*sandboxdClient)(nil)
 
 type sandboxdClient struct {
 	grpcConn              *grpc.ClientConn
@@ -472,10 +486,6 @@ func (c *sandboxdClient) httpClientForContext(ctx context.Context) *http.Client 
 	return c.httpClient
 }
 
-func (c *sandboxdClient) ReadFile(ctx context.Context, path string) ([]byte, error) {
-	return c.readFile(ctx, path, c.effectiveReadFileLimit(0))
-}
-
 func (c *sandboxdClient) ReadFileTo(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error) {
 	effectiveLimit := c.effectiveReadFileLimit(limit)
 	var written int64
@@ -563,10 +573,6 @@ func (c *sandboxdClient) readFileWithResponse(ctx context.Context, filePath stri
 	return handleResponse(resp)
 }
 
-func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error {
-	return c.WriteFileFrom(ctx, filePath, bytes.NewReader(data), mode)
-}
-
 func (c *sandboxdClient) WriteFileFrom(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) (returnErr error) {
 	permissions := mode.Perm()
 	if permissions == 0 {
@@ -619,17 +625,6 @@ func (c *sandboxdClient) WriteFileFrom(ctx context.Context, filePath string, sou
 	}
 
 	return nil
-}
-
-func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit int64) ([]byte, error) {
-	var buffer bytes.Buffer
-	if _, err := c.ReadFileTo(ctx, filePath, &buffer, limit); err != nil {
-		return nil, err
-	}
-	if buffer.Len() == 0 {
-		return []byte{}, nil
-	}
-	return buffer.Bytes(), nil
 }
 
 func (c *sandboxdClient) readFileTail(ctx context.Context, filePath string, limit int64) ([]byte, error) {

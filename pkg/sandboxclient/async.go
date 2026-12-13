@@ -169,7 +169,7 @@ func (c *sandboxdClient) PollAsync(ctx context.Context, executionID string) (*As
 		return c.readCompletedTaskStatus(ctx, executionID, exitCode)
 	}
 
-	processIDBytes, err := c.ReadFile(ctx, asyncTaskReadPath(executionID, "pid"))
+	processIDBytes, err := ReadFile(ctx, c, asyncTaskReadPath(executionID, "pid"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return &AsyncTaskStatus{State: AsyncTaskNotFound}, nil
@@ -205,7 +205,7 @@ func (c *sandboxdClient) PollAsync(ctx context.Context, executionID string) (*As
 }
 
 func (c *sandboxdClient) readExitCode(ctx context.Context, executionID string) (int32, bool, error) {
-	exitCodeBytes, err := c.ReadFile(ctx, asyncTaskReadPath(executionID, "exit_code"))
+	exitCodeBytes, err := ReadFile(ctx, c, asyncTaskReadPath(executionID, "exit_code"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, false, nil

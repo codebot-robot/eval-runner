@@ -34,12 +34,14 @@ type AsyncStartCall struct {
 	Config      ProcessConfig
 }
 
-// WriteFileCall records the arguments of a WriteFile call on FakeClient.
+// WriteFileCall records the arguments of a WriteFileFrom call on FakeClient.
 type WriteFileCall struct {
 	Path string
 	Data []byte
 	Mode os.FileMode
 }
+
+var _ Client = (*FakeClient)(nil)
 
 // FakeClient is a test fake implementing Client and Factory.
 type FakeClient struct {
@@ -128,11 +130,6 @@ func (f *FakeClient) NewClient(podIP string, opts ...Option) (Client, error) {
 	return f, nil
 }
 
-// ReadFile logs the call and delegates to ReadFileFn if set.
-func (f *FakeClient) ReadFile(ctx context.Context, filePath string) ([]byte, error) {
-	return f.readFileWithLimit(ctx, filePath, 0)
-}
-
 func (f *FakeClient) readFileWithLimit(ctx context.Context, filePath string, limit int64) ([]byte, error) {
 	f.mu.Lock()
 	f.ReadFileCalls = append(f.ReadFileCalls, filePath)
@@ -208,31 +205,15 @@ func (f *FakeClient) ReadFileTo(ctx context.Context, filePath string, destinatio
 	return int64(written), writeErr
 }
 
-// WriteFile records the call and delegates to WriteFileFn if set.
-func (f *FakeClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error {
-	f.mu.Lock()
-	f.WriteFileCalls = append(f.WriteFileCalls, WriteFileCall{
-		Path: filePath,
-		Data: slices.Clone(data),
-		Mode: mode,
-	})
-	fn := f.WriteFileFn
-	f.mu.Unlock()
-
-	if fn != nil {
-		return fn(ctx, filePath, data, mode)
-	}
-	return nil
-}
-
-// WriteFileFrom reads source and delegates to WriteFileFromFn if set, or WriteFile otherwise.
+// WriteFileFrom streams content from source, delegating to WriteFileFromFn if set,
+// or recording the buffered payload in WriteFileCalls and delegating to WriteFileFn.
 func (f *FakeClient) WriteFileFrom(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) error {
 	f.mu.Lock()
-	fn := f.WriteFileFromFn
+	writeFromFn := f.WriteFileFromFn
 	f.mu.Unlock()
 
-	if fn != nil {
-		return fn(ctx, filePath, source, mode)
+	if writeFromFn != nil {
+		return writeFromFn(ctx, filePath, source, mode)
 	}
 	var data []byte
 	if source != nil {
@@ -242,7 +223,19 @@ func (f *FakeClient) WriteFileFrom(ctx context.Context, filePath string, source 
 			return err
 		}
 	}
-	return f.WriteFile(ctx, filePath, data, mode)
+	f.mu.Lock()
+	f.WriteFileCalls = append(f.WriteFileCalls, WriteFileCall{
+		Path: filePath,
+		Data: slices.Clone(data),
+		Mode: mode,
+	})
+	writeFn := f.WriteFileFn
+	f.mu.Unlock()
+
+	if writeFn != nil {
+		return writeFn(ctx, filePath, data, mode)
+	}
+	return nil
 }
 
 // Close increments CloseCalls and delegates to CloseFn if set.

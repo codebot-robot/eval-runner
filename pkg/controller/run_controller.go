@@ -885,7 +885,7 @@ func readFileWithTimeout(ctx context.Context, client sandboxclient.Client, path 
 	}
 	ch := make(chan result, 1)
 	go func() {
-		data, err := client.ReadFile(ctx, path)
+		data, err := sandboxclient.ReadFile(ctx, client, path)
 		ch <- result{data: data, err: err}
 	}()
 
