@@ -21,19 +21,41 @@ import (
 )
 
 // PricesUpdated is the date when default model prices were last updated.
-const PricesUpdated = "2026-10-21"
+const PricesUpdated = "2026-12-13"
 
 // DefaultModelPrices returns a map of built-in default model prices in USD per 1M tokens.
-// These cover models the project ships or documents.
+// These cover models the project ships, runs, or documents.
 func DefaultModelPrices() map[string]ModelPrice {
 	return map[string]ModelPrice{
-		// Source: https://ai.google.dev/pricing (checked 2026-10-21)
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-4-carbon": {InputPer1M: 4.00, OutputPer1M: 20.00},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13; deprecated, routes to gemini-4-carbon)
+		"google/gemini-4-argon": {InputPer1M: 4.00, OutputPer1M: 20.00},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-4-neon": {InputPer1M: 3.00, OutputPer1M: 15.00},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-4-hydrogen": {InputPer1M: 1.50, OutputPer1M: 7.50},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13; introductory rate through 2026-12-31, $1.50/$7.50 starting 2027-01-01)
+		"google/gemini-3.8-flash": {InputPer1M: 0.75, OutputPer1M: 3.75},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13; deprecated, routes to gemini-3.8-flash)
+		"google/gemini-3.7-flash": {InputPer1M: 0.75, OutputPer1M: 3.75},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13; introductory rate through 2026-12-31, $1.50/$7.50 starting 2027-01-01)
+		"google/gemini-3.6-flash": {InputPer1M: 0.75, OutputPer1M: 3.75},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
 		"google/gemini-3.5-flash-lite": {InputPer1M: 0.30, OutputPer1M: 2.50},
-		// Source: https://ai.google.dev/pricing (checked 2026-10-21)
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13; <=200k context tier)
+		"google/gemini-3.1-pro-preview": {InputPer1M: 2.00, OutputPer1M: 12.00},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-3.1-flash-lite": {InputPer1M: 0.25, OutputPer1M: 1.50},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-3-flash-preview": {InputPer1M: 0.50, OutputPer1M: 3.00},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
+		"google/gemini-2.5-flash-lite": {InputPer1M: 0.10, OutputPer1M: 0.40},
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
 		"google/gemini-2.5-flash": {InputPer1M: 0.30, OutputPer1M: 2.50},
-		// Source: https://ai.google.dev/pricing (checked 2026-10-21)
+		// Source: https://ai.google.dev/gemini-api/docs/pricing (checked 2026-12-13)
 		"google/gemini-2.5-pro": {InputPer1M: 1.25, OutputPer1M: 10.00},
-		// Source: internal mock runner (zero cost, checked 2026-10-21)
+		// Source: internal mock runner (zero cost, checked 2026-12-13)
 		"mockllm/model": {InputPer1M: 0.0, OutputPer1M: 0.0},
 	}
 }

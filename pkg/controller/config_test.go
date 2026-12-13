@@ -566,15 +566,16 @@ func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 
 func TestResolveConfig_ModelPrices(t *testing.T) {
 	t.Run("defaults present when key is absent", func(t *testing.T) {
+		defaults := DefaultModelPrices()
+
 		// When cm is nil
 		cfgNil, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error with nil ConfigMap: %v", err)
 		}
-		if len(cfgNil.Model.Prices) != 4 {
-			t.Fatalf("expected 4 default model prices, got %d", len(cfgNil.Model.Prices))
+		if len(cfgNil.Model.Prices) != len(defaults) {
+			t.Fatalf("expected %d default model prices, got %d", len(defaults), len(cfgNil.Model.Prices))
 		}
-		defaults := DefaultModelPrices()
 		for m, wantPrice := range defaults {
 			gotPrice, ok := cfgNil.Model.Prices[m]
 			if !ok {
@@ -596,12 +597,13 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error with empty ConfigMap: %v", err)
 		}
-		if len(cfgEmpty.Model.Prices) != 4 {
-			t.Fatalf("expected 4 default model prices, got %d", len(cfgEmpty.Model.Prices))
+		if len(cfgEmpty.Model.Prices) != len(defaults) {
+			t.Fatalf("expected %d default model prices, got %d", len(defaults), len(cfgEmpty.Model.Prices))
 		}
 	})
 
 	t.Run("merge and override with configmap", func(t *testing.T) {
+		defaults := DefaultModelPrices()
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 			Data: map[string]string{
@@ -612,9 +614,9 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		// 4 defaults - 2 overridden + 1 new = 5 total
-		if len(cfg.Model.Prices) != 5 {
-			t.Fatalf("expected 5 model prices after merge, got %d", len(cfg.Model.Prices))
+		// defaults - 2 overridden + 1 new
+		if len(cfg.Model.Prices) != len(defaults)+1 {
+			t.Fatalf("expected %d model prices after merge, got %d", len(defaults)+1, len(cfg.Model.Prices))
 		}
 
 		// Overridden gemini
