@@ -5813,7 +5813,7 @@ func (r *RunReconciler) readAgentSessionInstruction(
 		}
 	}
 
-	cleanPath, pathErr := resolveInstructionReadPath(targetTask.Agent.InstructionPath)
+	cleanPath, pathErr := resolveInstructionReadPath(run, targetTask.RepoCheckout, targetTask.Agent.InstructionPath)
 	if pathErr != nil {
 		return "", fail(pathErr.Error())
 	}
@@ -5831,7 +5831,17 @@ func (r *RunReconciler) readAgentSessionInstruction(
 	return string(instructionBytes), nil
 }
 
-func resolveInstructionReadPath(instructionPath string) (string, error) {
+func resolveInstructionReadPath(run *v1alpha1.Run, repoCheckout v1alpha1.ManifestRepoCheckoutMode, instructionPath string) (string, error) {
+	if !path.IsAbs(instructionPath) {
+		relativePath, ok := discovery.ResolveRepoRelativeInstructionPath(instructionPath)
+		if !ok {
+			return "", fmt.Errorf("invalid repo-relative instructionPath %q", instructionPath)
+		}
+		if !shouldCloneRepo(run, repoCheckout) {
+			return "", fmt.Errorf("instructionPath %q is repo-relative, which requires a repository checkout", instructionPath)
+		}
+		return "/" + relativePath, nil
+	}
 	cleanedPath := path.Clean(instructionPath)
 	if strings.HasPrefix(cleanedPath, discovery.SandboxWorkspaceRoot+"/") {
 		return strings.TrimPrefix(cleanedPath, discovery.SandboxWorkspaceRoot), nil
@@ -6236,7 +6246,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		}
 
 		var instruction string
-		if _, isRepoInstruction := repoRelativeInstructionPath(targetTask.Agent.InstructionPath); isolateRepo && isRepoInstruction {
+		if _, isRepoInstruction := discovery.ResolveRepoRelativeInstructionPath(targetTask.Agent.InstructionPath); isolateRepo && isRepoInstruction {
 			stagedInstruction, loadErr := r.loadStagedRepoInstruction(run, targetTask.Agent.InstructionPath)
 			if loadErr != nil {
 				if errors.Is(loadErr, errStagedVerifyInputMissing) {

@@ -109,13 +109,16 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 		t.Errorf("expected checkout-repo initContainer to be omitted for repoCheckout=none")
 	}
 
-	// Two evals sharing the same verifyPaths deduplicate to a single discovery tar + read.
+	// Two evals sharing the same verifyPaths and equivalent instruction paths (repo-relative vs
+	// legacy SandboxRepoDirectory/...) deduplicate to a single discovery tar and instruction read.
 	secondEval := verifyOnlyEval
 	secondEval.ID = "tb/eval2"
+	secondEval.Agent = &v1alpha1.ManifestEvalAgent{InstructionPath: "eval1/instruction.md"}
 	manifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{verifyOnlyEval, secondEval}}
 	evalStatuses := []v1alpha1.EvalStatus{{ID: verifyOnlyEval.ID, Phase: v1alpha1.EvalPhasePending}, {ID: secondEval.ID, Phase: v1alpha1.EvalPhasePending}}
 
 	tarCalls := 0
+	instructionReadCalls := 0
 	discoveryClient := &sandboxclient.FakeClient{
 		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			if len(cfg.Command) > 0 && cfg.Command[0] == "tar" {
@@ -128,6 +131,7 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 			case sandboxVerifyArchiveName:
 				return []byte("archive-bytes"), nil
 			case "repo/eval1/instruction.md":
+				instructionReadCalls++
 				return []byte("Solve eval1."), nil
 			default:
 				return nil, os.ErrNotExist
@@ -141,12 +145,17 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 	if tarCalls != 1 {
 		t.Errorf("expected 1 deduplicated tar call for identical verifyPaths, got %d", tarCalls)
 	}
+	if instructionReadCalls != 1 {
+		t.Errorf("expected 1 deduplicated instruction read for equivalent repo paths, got %d", instructionReadCalls)
+	}
 	if !reconciler.hasRunVerifyStaging(run, evalStatuses, manifest) {
 		t.Fatalf("expected hasRunVerifyStaging=true after discovery staging")
 	}
-	instruction, err := reconciler.loadStagedRepoInstruction(run, verifyOnlyEval.Agent.InstructionPath)
-	if err != nil || instruction != "Solve eval1." {
-		t.Fatalf("loadStagedRepoInstruction = (%q, %v), want (%q, nil)", instruction, err, "Solve eval1.")
+	for _, instructionPath := range []string{verifyOnlyEval.Agent.InstructionPath, secondEval.Agent.InstructionPath} {
+		instruction, err := reconciler.loadStagedRepoInstruction(run, instructionPath)
+		if err != nil || instruction != "Solve eval1." {
+			t.Fatalf("loadStagedRepoInstruction(%q) = (%q, %v), want (%q, nil)", instructionPath, instruction, err, "Solve eval1.")
+		}
 	}
 
 	var pushCommands [][]string
@@ -175,44 +184,86 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 }
 
 func TestResolveInstructionReadPath(t *testing.T) {
+	runWithRepo := &v1alpha1.Run{
+		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://example.com/bench.git", Commit: "abc123"}},
+	}
+	runWithoutRepo := &v1alpha1.Run{}
+
 	testCases := []struct {
-		name        string
-		input       string
-		want        string
-		expectError bool
+		name         string
+		run          *v1alpha1.Run
+		repoCheckout v1alpha1.ManifestRepoCheckoutMode
+		input        string
+		want         string
+		expectError  bool
 	}{
 		{
+			name:         "repo-relative path with repoCheckout always",
+			run:          runWithRepo,
+			repoCheckout: v1alpha1.RepoCheckoutAlways,
+			input:        "tasks/eval1/instruction.md",
+			want:         "/repo/tasks/eval1/instruction.md",
+		},
+		{
+			name:         "repo-relative path rejected when repoCheckout is none",
+			run:          runWithRepo,
+			repoCheckout: v1alpha1.RepoCheckoutNone,
+			input:        "tasks/eval1/instruction.md",
+			expectError:  true,
+		},
+		{
+			name:         "repo-relative path rejected without repo URL",
+			run:          runWithoutRepo,
+			repoCheckout: v1alpha1.RepoCheckoutAlways,
+			input:        "tasks/eval1/instruction.md",
+			expectError:  true,
+		},
+		{
+			name:         "invalid repo-relative traversal path rejected",
+			run:          runWithRepo,
+			repoCheckout: v1alpha1.RepoCheckoutAlways,
+			input:        "../secret.md",
+			expectError:  true,
+		},
+		{
 			name:  "canonical /out instruction path",
+			run:   runWithRepo,
 			input: "/out/instruction.md",
 			want:  "/out/instruction.md",
 		},
 		{
 			name:  "file inside SandboxRepoDirectory",
+			run:   runWithRepo,
 			input: discovery.SandboxRepoDirectory + "/solve-instruction.md",
 			want:  "/repo/solve-instruction.md",
 		},
 		{
 			name:  "file inside SandboxOutDirectory",
+			run:   runWithRepo,
 			input: discovery.SandboxOutDirectory + "/instruction.md",
 			want:  "/out/instruction.md",
 		},
 		{
 			name:  "legacy /workspace/out path accepted during rollout",
+			run:   runWithRepo,
 			input: "/workspace/out/instruction.md",
 			want:  "/out/instruction.md",
 		},
 		{
 			name:        "container image /workspace file rejected",
+			run:         runWithRepo,
 			input:       "/workspace/plus_comm.v",
 			expectError: true,
 		},
 		{
 			name:        "arbitrary system path rejected",
+			run:         runWithRepo,
 			input:       "/etc/passwd",
 			expectError: true,
 		},
 		{
 			name:        "prefix bypass rejected",
+			run:         runWithRepo,
 			input:       discovery.SandboxWorkspaceRoot + "-other/instruction.md",
 			expectError: true,
 		},
@@ -220,7 +271,7 @@ func TestResolveInstructionReadPath(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			got, err := resolveInstructionReadPath(testCase.input)
+			got, err := resolveInstructionReadPath(testCase.run, testCase.repoCheckout, testCase.input)
 			if testCase.expectError {
 				if err == nil {
 					t.Fatalf("resolveInstructionReadPath(%q) = %q, want error", testCase.input, got)

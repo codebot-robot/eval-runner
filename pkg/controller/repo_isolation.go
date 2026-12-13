@@ -86,14 +86,6 @@ func needsAgentRepoIsolation(run *v1alpha1.Run, manifestEval v1alpha1.ManifestEv
 	return effectiveRepoCheckoutMode(manifestEval.RepoCheckout) == v1alpha1.RepoCheckoutVerifyOnly
 }
 
-func repoRelativeInstructionPath(instructionPath string) (string, bool) {
-	cleaned := path.Clean(instructionPath)
-	if !strings.HasPrefix(cleaned, discovery.SandboxRepoDirectory+"/") {
-		return "", false
-	}
-	return strings.TrimPrefix(cleaned, discovery.SandboxWorkspaceRoot+"/"), true
-}
-
 func detectContainerWorkingDir(ctx context.Context, sandboxClient sandboxclient.Client) string {
 	if sandboxClient == nil {
 		return discovery.SandboxWorkspaceRoot
@@ -181,8 +173,11 @@ func (r *RunReconciler) stagedVerifyArchivePath(run *v1alpha1.Run, verifyPaths [
 
 func (r *RunReconciler) stagedRepoInstructionPath(run *v1alpha1.Run, instructionPath string) string {
 	runKey := run.Namespace + "/" + run.Name
-	cleaned := path.Clean(instructionPath)
-	return filepath.Join(r.runVerifyStagingDir(runKey), fmt.Sprintf("instruction-%s.txt", stagingKeyHash(cleaned)))
+	cacheKey := path.Clean(instructionPath)
+	if relativePath, ok := discovery.ResolveRepoRelativeInstructionPath(instructionPath); ok {
+		cacheKey = relativePath
+	}
+	return filepath.Join(r.runVerifyStagingDir(runKey), fmt.Sprintf("instruction-%s.txt", stagingKeyHash(cacheKey)))
 }
 
 func (r *RunReconciler) cleanupRunVerifyStaging(runKey string) {
@@ -226,8 +221,8 @@ func buildVerifyTarCommand(verifyPaths []string) []string {
 }
 
 type requiredVerifyStaging struct {
-	archivesByKey    map[string][]string
-	instructionsByID map[string]string // cleaned instructionPath -> sandbox relative path (repo/...)
+	archivesByKey     map[string][]string
+	instructionsByKey map[string]string // canonical sandbox relative path (repo/...) -> manifest instructionPath
 }
 
 func collectRequiredVerifyStaging(
@@ -236,8 +231,8 @@ func collectRequiredVerifyStaging(
 	manifest *v1alpha1.Manifest,
 ) requiredVerifyStaging {
 	required := requiredVerifyStaging{
-		archivesByKey:    make(map[string][]string),
-		instructionsByID: make(map[string]string),
+		archivesByKey:     make(map[string][]string),
+		instructionsByKey: make(map[string]string),
 	}
 	if run == nil || manifest == nil {
 		return required
@@ -259,8 +254,10 @@ func collectRequiredVerifyStaging(
 			required.archivesByKey[archiveKey] = manifestEval.VerifyPaths
 		}
 		if evalStatus.SessionName == "" {
-			if relativePath, isRepoPath := repoRelativeInstructionPath(manifestEval.Agent.InstructionPath); isRepoPath {
-				required.instructionsByID[path.Clean(manifestEval.Agent.InstructionPath)] = relativePath
+			if relativePath, isRepoPath := discovery.ResolveRepoRelativeInstructionPath(manifestEval.Agent.InstructionPath); isRepoPath {
+				if _, seen := required.instructionsByKey[relativePath]; !seen {
+					required.instructionsByKey[relativePath] = manifestEval.Agent.InstructionPath
+				}
 			}
 		}
 	}
@@ -278,7 +275,7 @@ func (r *RunReconciler) hasRunVerifyStaging(
 			return false
 		}
 	}
-	for instructionPath := range required.instructionsByID {
+	for _, instructionPath := range required.instructionsByKey {
 		if _, err := os.Stat(r.stagedRepoInstructionPath(run, instructionPath)); err != nil {
 			return false
 		}
@@ -294,7 +291,7 @@ func (r *RunReconciler) stageVerifyOnlyInputsFromDiscovery(
 	sandboxClient sandboxclient.Client,
 ) error {
 	required := collectRequiredVerifyStaging(run, evalStatuses, manifest)
-	if len(required.archivesByKey) == 0 && len(required.instructionsByID) == 0 {
+	if len(required.archivesByKey) == 0 && len(required.instructionsByKey) == 0 {
 		return nil
 	}
 
@@ -308,7 +305,7 @@ func (r *RunReconciler) stageVerifyOnlyInputsFromDiscovery(
 			return err
 		}
 	}
-	for instructionPath, relativePath := range required.instructionsByID {
+	for relativePath, instructionPath := range required.instructionsByKey {
 		if err := r.stageSingleRepoInstruction(ctx, run, deadline, instructionPath, relativePath, sandboxClient); err != nil {
 			return err
 		}
