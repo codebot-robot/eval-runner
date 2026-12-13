@@ -220,11 +220,6 @@ solve_task() {
 }
 
 verify_task() {
-  if [ "${mode}" = "verify" ] && [ ! -f "${OUT_DIRECTORY}/instruction.md" ]; then
-    echo "prepare has not been run: ${OUT_DIRECTORY}/instruction.md not found" >&2
-    write_failure_results_and_exit "prepare has not been run: ${OUT_DIRECTORY}/instruction.md not found" 1
-  fi
-
   rm -rf "${TESTS_DIRECTORY}" 2>/dev/null || { chmod -R u+w "${TESTS_DIRECTORY}" 2>/dev/null || true; rm -rf "${TESTS_DIRECTORY}"; }
 
   if [ -z "${task_source_directory}" ] || [ ! -d "${task_source_directory}" ]; then

@@ -709,30 +709,56 @@ func TestRunTask_VerifyStaleRewardIgnored(t *testing.T) {
 	})
 }
 
-func TestRunTask_VerifyWithoutPrepareFailsClearly(t *testing.T) {
-	environment := newTaskFixtureEnvironment(t, "sample-task", "#!/bin/bash\necho 1\n", "Test instruction")
+func TestRunTask_VerifyWithoutPrepare(t *testing.T) {
+	t.Run("passing reward 1 without prepare", func(t *testing.T) {
+		testScript := "#!/bin/bash\n" +
+			"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+			"echo 1 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n"
+		environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "")
 
-	// Call verify directly without running prepare
-	output, err := environment.run("verify", "sample-task")
-	if err == nil {
-		t.Fatalf("expected verify without prepare to fail, but succeeded\noutput: %s", string(output))
-	}
+		output, err := environment.run("verify", "sample-task")
+		if err != nil {
+			t.Fatalf("verify without prepare failed: %v\noutput: %s", err, string(output))
+		}
 
-	if !strings.Contains(string(output), "prepare") {
-		t.Errorf("expected output to mention 'prepare', got: %s", string(output))
-	}
+		environment.assertNoResultsFile(t)
 
-	results := environment.readResults(t)
-	if len(results.Samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d", len(results.Samples))
-	}
-	sample := results.Samples[0]
-	if sample.Passed == nil || *sample.Passed {
-		t.Errorf("expected passed: false, got %v", sample.Passed)
-	}
-	if !strings.Contains(sample.Message, "prepare") {
-		t.Errorf("expected message to mention 'prepare', got %q", sample.Message)
-	}
+		if got := environment.readTrimmedFile(t, filepath.Join(environment.logsDirectory, "verifier", "reward.txt")); got != "1" {
+			t.Errorf("reward.txt = %q, want %q", got, "1")
+		}
+		if _, err := os.Stat(filepath.Join(environment.outputDirectory, "instruction.md")); !os.IsNotExist(err) {
+			t.Errorf("expected instruction.md to not exist, stat err=%v", err)
+		}
+		if _, err := os.Stat(environment.targetSolutionDirectory); !os.IsNotExist(err) {
+			t.Errorf("expected solution directory to not exist after verify, stat err=%v", err)
+		}
+	})
+
+	t.Run("failing reward 0 without prepare", func(t *testing.T) {
+		testScript := "#!/bin/bash\n" +
+			"mkdir -p \"${LOGS_DIRECTORY}/verifier\"\n" +
+			"echo 'verification failure details'\n" +
+			"echo 0 > \"${LOGS_DIRECTORY}/verifier/reward.txt\"\n"
+		environment := newTaskFixtureEnvironment(t, "sample-task", testScript, "")
+
+		output, err := environment.run("verify", "sample-task")
+		if err != nil {
+			t.Fatalf("verify without prepare exited non-zero on reward 0: %v\noutput: %s", err, string(output))
+		}
+
+		environment.assertNoResultsFile(t)
+
+		if got := environment.readTrimmedFile(t, filepath.Join(environment.logsDirectory, "verifier", "reward.txt")); got != "0" {
+			t.Errorf("reward.txt = %q, want %q", got, "0")
+		}
+		verifierLog := environment.readVerifierLog(t)
+		if !strings.Contains(verifierLog, "verification failure details") {
+			t.Errorf("expected verifier.log to contain 'verification failure details', got %q", verifierLog)
+		}
+		if _, err := os.Stat(filepath.Join(environment.outputDirectory, "instruction.md")); !os.IsNotExist(err) {
+			t.Errorf("expected instruction.md to not exist, stat err=%v", err)
+		}
+	})
 }
 
 func TestRunTask_FetchFailureNoTools(t *testing.T) {
