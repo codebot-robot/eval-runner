@@ -774,10 +774,10 @@ type ManifestEval struct {
 	TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
 
 	// Agent configures an optional agent evaluation on a sandbox eval.
-	// Semantics: prepareCommand runs first; the file at instructionPath inside the sandbox
-	// is the instruction given to an agent that runs outside the sandbox and drives it with
-	// shell commands for at most agent.timeoutSeconds; then command runs as today and produces
-	// /out/results.json.
+	// Semantics: prepareCommand runs first; the file at instructionPath (repo-relative or
+	// absolute inside the sandbox) is the instruction given to an agent that runs outside the
+	// sandbox and drives it with shell commands for at most agent.timeoutSeconds; then command
+	// runs as today and produces /out/results.json.
 	// +optional
 	Agent *ManifestEvalAgent `json:"agent,omitempty"`
 
@@ -915,7 +915,10 @@ type ManifestEvalAgent struct {
 	// +optional
 	PrepareCommand []string `json:"prepareCommand,omitempty"`
 
-	// InstructionPath is the required absolute path inside the sandbox to the instruction file for the agent.
+	// InstructionPath is the required path to the instruction file for the agent.
+	// May be a repository-relative path (resolved from the repo checkout or staged discovery
+	// files; not allowed when repoCheckout is "none") or an absolute path inside the sandbox
+	// (e.g. "/out/instruction.md" or "/var/lib/eval-runner/out/instruction.md").
 	// +kubebuilder:validation:Required
 	InstructionPath string `json:"instructionPath"`
 
