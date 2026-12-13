@@ -10,8 +10,7 @@
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["sh", "-c", "mkdir -p /out && printf 'prepared\\n' > /out/instruction.md"],
-        "instructionPath": "/var/lib/eval-runner/repo/solve-instruction.md",
+        "instructionPath": "solve-instruction.md",
         "timeoutSeconds": 900
       }
     },
@@ -25,8 +24,7 @@
       "timeoutSeconds": 1800,
       "resources": [{"type": "sandbox", "limits": {"cpu": "1", "memory": "2G"}}],
       "agent": {
-        "prepareCommand": ["sh", "-c", "mkdir -p /out && printf 'prepared\\n' > /out/instruction.md"],
-        "instructionPath": "/var/lib/eval-runner/repo/noop-instruction.md",
+        "instructionPath": "noop-instruction.md",
         "timeoutSeconds": 900
       }
     },

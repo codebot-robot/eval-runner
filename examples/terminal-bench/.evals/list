@@ -367,8 +367,7 @@ done | awk -F '\t' -v checkout="${checkout_directory}" -v can_emit_image_build="
       printf "      \"resources\": %s,\n", resources_field
       print "      \"agent\": {"
       if (in_repo_isolation) {
-        printf "        \"prepareCommand\": [\"sh\", \"-c\", \"mkdir -p /out && touch /out/instruction.md\"],\n"
-        instruction_path = "/var/lib/eval-runner/repo/" context_prefix names[i] "/instruction.md"
+        instruction_path = context_prefix names[i] "/instruction.md"
       } else {
         printf "        \"prepareCommand\": [\"bash\", \"/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh\", \"%s\", \"prepare\", \"%s\"],\n", escaped_name, escaped_workdir
         instruction_path = "/out/instruction.md"
