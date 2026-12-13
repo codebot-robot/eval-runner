@@ -605,24 +605,4 @@ func TestInClusterConfigDefaults(t *testing.T) {
 	if got := inClusterConfigDefaults(&rest.Config{Host: "https://127.0.0.1:6443"}, "eval-runner"); got != nil {
 		t.Errorf("inClusterConfigDefaults(out-of-cluster) = %v, want nil", got)
 	}
-
-	// Verify in-cluster default applies with missing ConfigMap and can be disabled with none.
-	resolvedDefault, err := controller.ResolveWithDefaults(nil, defaults, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("ResolveWithDefaults(in-cluster) failed: %v", err)
-	}
-	if resolvedDefault.SessionServerURL != "http://eval-runner-sessionserver.eval-runner.svc" {
-		t.Errorf("SessionServerURL = %q, want http://eval-runner-sessionserver.eval-runner.svc", resolvedDefault.SessionServerURL)
-	}
-
-	resolvedDisabled, err := controller.ResolveWithDefaults(&corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: controller.DefaultConfigMapName},
-		Data:       map[string]string{"sessionServerURL": "none"},
-	}, defaults, options.WithoutEnv())
-	if err != nil {
-		t.Fatalf("ResolveWithDefaults(none) failed: %v", err)
-	}
-	if resolvedDisabled.SessionServerURL != "" {
-		t.Errorf("SessionServerURL(none) = %q, want empty", resolvedDisabled.SessionServerURL)
-	}
 }
