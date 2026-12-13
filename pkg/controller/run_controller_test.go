@@ -4968,7 +4968,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 					Image:     "task-image:v1",
 					Command:   []string{"verify.sh"},
 					Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-					Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "relative.md"},
+					Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "../escape.md"},
 				},
 				{
 					ID:        "task-valid-agent",

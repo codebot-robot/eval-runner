@@ -1139,8 +1139,8 @@ func TestEvalsList_RepoIsolationAndWorkdir(t *testing.T) {
 	if len(isolated.VerifyPaths) != len(wantVerifyPaths) || isolated.VerifyPaths[0] != wantVerifyPaths[0] || isolated.VerifyPaths[1] != wantVerifyPaths[1] {
 		t.Errorf("isolated-task VerifyPaths = %v, want %v", isolated.VerifyPaths, wantVerifyPaths)
 	}
-	if isolated.Agent == nil || isolated.Agent.InstructionPath != discovery.SandboxRepoDirectory+"/isolated-task/instruction.md" {
-		t.Errorf("isolated-task Agent = %+v, want InstructionPath %s/isolated-task/instruction.md", isolated.Agent, discovery.SandboxRepoDirectory)
+	if isolated.Agent == nil || isolated.Agent.InstructionPath != "isolated-task/instruction.md" || len(isolated.Agent.PrepareCommand) != 0 {
+		t.Errorf("isolated-task Agent = %+v, want InstructionPath isolated-task/instruction.md with no prepareCommand", isolated.Agent)
 	}
 
 	implicit := evalsByID["terminal-bench/implicit-workdir"]
