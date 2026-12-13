@@ -566,15 +566,16 @@ func TestLoadAndResolve_UnknownKeyWarning(t *testing.T) {
 
 func TestResolveConfig_ModelPrices(t *testing.T) {
 	t.Run("defaults present when key is absent", func(t *testing.T) {
+		defaults := DefaultModelPrices()
+
 		// When cm is nil
 		cfgNil, err := Resolve(nil, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error with nil ConfigMap: %v", err)
 		}
-		if len(cfgNil.Model.Prices) != 4 {
-			t.Fatalf("expected 4 default model prices, got %d", len(cfgNil.Model.Prices))
+		if len(cfgNil.Model.Prices) != len(defaults) {
+			t.Fatalf("expected %d default model prices, got %d", len(defaults), len(cfgNil.Model.Prices))
 		}
-		defaults := DefaultModelPrices()
 		for m, wantPrice := range defaults {
 			gotPrice, ok := cfgNil.Model.Prices[m]
 			if !ok {
@@ -587,6 +588,20 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 			}
 		}
 
+		// Newer Gemini 3.7, 3.8, and 4 models resolve from built-in defaults
+		for _, model := range []string{
+			"google/gemini-3.7-flash",
+			"google/gemini-3.8-flash",
+			"google/gemini-4-neon",
+			"google/gemini-4-carbon",
+			"google/gemini-4-hydrogen",
+		} {
+			price, src, ok := cfgNil.Model.LookupPrice(model)
+			if !ok || price.InputPer1M <= 0 || price.OutputPer1M <= 0 || src != v1alpha1.CostSourceDefault {
+				t.Errorf("expected positive default price for %q, got price=%+v, src=%q, ok=%v", model, price, src, ok)
+			}
+		}
+
 		// When ConfigMap exists but modelPrices key is absent
 		cmEmpty := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
@@ -596,34 +611,47 @@ func TestResolveConfig_ModelPrices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error with empty ConfigMap: %v", err)
 		}
-		if len(cfgEmpty.Model.Prices) != 4 {
-			t.Fatalf("expected 4 default model prices, got %d", len(cfgEmpty.Model.Prices))
+		if len(cfgEmpty.Model.Prices) != len(defaults) {
+			t.Fatalf("expected %d default model prices, got %d", len(defaults), len(cfgEmpty.Model.Prices))
 		}
 	})
 
 	t.Run("merge and override with configmap", func(t *testing.T) {
+		defaults := DefaultModelPrices()
 		cm := &corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "eval-runner-config"},
 			Data: map[string]string{
-				ConfigMapKeyModelPrices: `{"google/gemini-3.5-flash-lite":{"inputPer1M":0.20,"outputPer1M":0.80},"mockllm/model":{"inputPer1M":1.0,"outputPer1M":2.0},"custom/model":{"inputPer1M":5.0,"outputPer1M":10.0}}`,
+				ConfigMapKeyModelPrices: `{"google/gemini-3.5-flash-lite":{"inputPer1M":0.20,"outputPer1M":0.80},"google/gemini-3.8-flash":{"inputPer1M":1.50,"outputPer1M":7.50},"mockllm/model":{"inputPer1M":1.0,"outputPer1M":2.0},"custom/model":{"inputPer1M":5.0,"outputPer1M":10.0}}`,
 			},
 		}
 		cfg, err := Resolve(cm, options.WithoutEnv())
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		// 4 defaults - 2 overridden + 1 new = 5 total
-		if len(cfg.Model.Prices) != 5 {
-			t.Fatalf("expected 5 model prices after merge, got %d", len(cfg.Model.Prices))
+		// defaults with 3 overridden + 1 new
+		if len(cfg.Model.Prices) != len(defaults)+1 {
+			t.Fatalf("expected %d model prices after merge, got %d", len(defaults)+1, len(cfg.Model.Prices))
 		}
 
-		// Overridden gemini
+		// Overridden gemini-3.5-flash-lite
 		p1, ok := cfg.Model.Prices["google/gemini-3.5-flash-lite"]
 		if !ok || p1.InputPer1M != 0.20 || p1.OutputPer1M != 0.80 {
 			t.Errorf("unexpected price for overridden gemini: %+v", p1)
 		}
 		if cfg.Model.PriceSources["google/gemini-3.5-flash-lite"] != v1alpha1.CostSourceConfigMap {
 			t.Errorf("expected source configmap for overridden gemini, got %q", cfg.Model.PriceSources["google/gemini-3.5-flash-lite"])
+		}
+
+		// Overridden gemini-3.8-flash
+		p38, src38, ok38 := cfg.Model.LookupPrice("google/gemini-3.8-flash")
+		if !ok38 || p38.InputPer1M != 1.50 || p38.OutputPer1M != 7.50 || src38 != v1alpha1.CostSourceConfigMap {
+			t.Errorf("unexpected price for overridden gemini-3.8-flash: price=%+v, src=%q, ok=%v", p38, src38, ok38)
+		}
+
+		// Non-overridden gemini-4-neon default retained
+		pNeon, srcNeon, okNeon := cfg.Model.LookupPrice("google/gemini-4-neon")
+		if !okNeon || pNeon != defaults["google/gemini-4-neon"] || srcNeon != v1alpha1.CostSourceDefault {
+			t.Errorf("unexpected price for non-overridden gemini-4-neon: price=%+v, src=%q, ok=%v", pNeon, srcNeon, okNeon)
 		}
 
 		// Overridden mockllm
