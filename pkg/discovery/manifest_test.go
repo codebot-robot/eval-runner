@@ -1482,10 +1482,122 @@ func TestValidateEvalAgent(t *testing.T) {
 			wantErr: true, expectedField: "invalid agent.instructionPath",
 		},
 		{
-			name: "rejection relative instructionPath",
+			name: "valid repo-relative instructionPath",
 			task: v1alpha1.ManifestEval{
 				ID: "task-rel-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
-				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "out/inst.md"},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "tasks/eval1/instruction.md"},
+			},
+		},
+		{
+			name: "valid repo-relative instructionPath with verify-only",
+			task: v1alpha1.ManifestEval{
+				ID: "task-rel-verify-only", Command: []string{"test"}, RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+				Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "tasks/eval1/instruction.md"},
+			},
+		},
+		{
+			name: "valid repo-relative instructionPath with dot-github segment",
+			task: v1alpha1.ManifestEval{
+				ID: "task-dot-github", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: ".github/prompts/instruction.md"},
+			},
+		},
+		{
+			name: "rejection repo-relative instructionPath when repoCheckout is none",
+			task: v1alpha1.ManifestEval{
+				ID: "task-rel-none", Command: []string{"test"}, RepoCheckout: v1alpha1.RepoCheckoutNone,
+				Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: "tasks/eval1/instruction.md"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection SandboxRepoDirectory instructionPath when repoCheckout is none",
+			task: v1alpha1.ManifestEval{
+				ID: "task-abs-repo-none", Command: []string{"test"}, RepoCheckout: v1alpha1.RepoCheckoutNone,
+				Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent:     &v1alpha1.ManifestEvalAgent{InstructionPath: SandboxRepoDirectory + "/tasks/eval1/instruction.md"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection relative traversal instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-rel-traversal", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "../secret.md"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection nested traversal instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-nested-traversal", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "tasks/../secret.md"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection absolute traversal instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-abs-traversal", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: SandboxRepoDirectory + "/../etc/passwd"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection .git instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-git-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: ".git/config"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection nested .git instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-nested-git-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "sub/.git/HEAD"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection absolute repo .git instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-abs-git-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: SandboxRepoDirectory + "/.git/config"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection dot instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-dot-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "."},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection trailing slash instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-dir-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "tasks/eval1/"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection leading dash instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-dash-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "./-instruction.md"},
+			},
+			wantErr: true, expectedField: "invalid agent.instructionPath",
+		},
+		{
+			name: "rejection backslash instructionPath",
+			task: v1alpha1.ManifestEval{
+				ID: "task-backslash-path", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: `tasks\instruction.md`},
 			},
 			wantErr: true, expectedField: "invalid agent.instructionPath",
 		},

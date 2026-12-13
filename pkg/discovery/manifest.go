@@ -978,12 +978,43 @@ func dockerSidecarResourceLimits(resources []v1alpha1.ManifestResource) corev1.R
 	return limits
 }
 
+// ResolveRepoRelativeInstructionPath resolves either a repository-relative
+// agent.instructionPath (e.g. "<task>/instruction.md") or a SandboxRepoDirectory-rooted
+// absolute path (e.g. "/var/lib/eval-runner/repo/<task>/instruction.md") to its
+// sandboxd-relative path under SandboxWorkspaceRoot (e.g. "repo/<task>/instruction.md").
+// Returns ("", false) for absolute paths outside SandboxRepoDirectory or invalid paths.
+func ResolveRepoRelativeInstructionPath(instructionPath string) (string, bool) {
+	if err := validateAgentInstructionPathSyntax(instructionPath); err != nil {
+		return "", false
+	}
+	cleaned := path.Clean(instructionPath)
+	if path.IsAbs(instructionPath) {
+		repoPrefix := SandboxRepoDirectory + "/"
+		if !strings.HasPrefix(cleaned, repoPrefix) {
+			return "", false
+		}
+		repoSubpath := strings.TrimPrefix(cleaned, repoPrefix)
+		if slices.Contains(strings.Split(repoSubpath, "/"), ".git") {
+			return "", false
+		}
+		return strings.TrimPrefix(cleaned, SandboxWorkspaceRoot+"/"), true
+	}
+	if err := validateRelativeRepoPath("instructionPath", instructionPath, false); err != nil {
+		return "", false
+	}
+	if slices.Contains(strings.Split(cleaned, "/"), ".git") {
+		return "", false
+	}
+	return path.Join("repo", cleaned), true
+}
+
 // ValidateEvalAgent validates the optional agent configuration for an eval:
-// - agent is valid only on an eval that has a sandbox resource.
-// - command is required when agent is set.
-// - prepareCommand is optional; when present, argv must be non-empty.
-// - instructionPath is required and must be an absolute path.
-// - agent.timeoutSeconds is optional; when present, must be between MinEvalTimeoutSeconds and MaxEvalTimeoutSeconds.
+//   - agent is valid only on an eval that has a sandbox resource.
+//   - command is required when agent is set.
+//   - prepareCommand is optional; when present, argv must be non-empty.
+//   - instructionPath is required and must be either a safe repo-relative path (no '..' or '.git';
+//     rejected when repoCheckout is "none") or an absolute path inside the sandbox.
+//   - agent.timeoutSeconds is optional; when present, must be between MinEvalTimeoutSeconds and MaxEvalTimeoutSeconds.
 func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
 	if eval.Agent == nil {
 		return nil
@@ -1012,11 +1043,8 @@ func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
 		}
 	}
 
-	if strings.TrimSpace(eval.Agent.InstructionPath) == "" {
-		return fmt.Errorf("eval %q has invalid agent.instructionPath: instructionPath is required", evalID)
-	}
-	if !path.IsAbs(eval.Agent.InstructionPath) {
-		return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must be an absolute path", evalID, eval.Agent.InstructionPath)
+	if err := validateAgentInstructionPath(evalID, eval.Agent.InstructionPath, eval.RepoCheckout); err != nil {
+		return err
 	}
 
 	if eval.Agent.TimeoutSeconds != nil {
@@ -1025,5 +1053,67 @@ func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
 		}
 	}
 
+	return nil
+}
+
+func validateAgentInstructionPathSyntax(instructionPath string) error {
+	if strings.TrimSpace(instructionPath) == "" {
+		return fmt.Errorf("instructionPath is required")
+	}
+	if strings.TrimSpace(instructionPath) != instructionPath {
+		return fmt.Errorf("must not have leading or trailing whitespace")
+	}
+	for _, character := range instructionPath {
+		if character < 0x20 || character == 0x7f {
+			return fmt.Errorf("must not contain control characters")
+		}
+	}
+	if strings.Contains(instructionPath, "\\") {
+		return fmt.Errorf("must use forward slashes")
+	}
+	if strings.HasSuffix(instructionPath, "/") {
+		return fmt.Errorf("must point to a file")
+	}
+	for _, segment := range strings.Split(instructionPath, "/") {
+		if segment == ".." {
+			return fmt.Errorf("must not contain '..' path segments")
+		}
+	}
+	return nil
+}
+
+func validateAgentInstructionPath(evalID string, instructionPath string, repoCheckout v1alpha1.ManifestRepoCheckoutMode) error {
+	if err := validateAgentInstructionPathSyntax(instructionPath); err != nil {
+		if strings.TrimSpace(instructionPath) == "" {
+			return fmt.Errorf("eval %q has invalid agent.instructionPath: %s", evalID, err.Error())
+		}
+		return fmt.Errorf("eval %q has invalid agent.instructionPath %q: %s", evalID, instructionPath, err.Error())
+	}
+	cleaned := path.Clean(instructionPath)
+	if path.IsAbs(instructionPath) {
+		repoPrefix := SandboxRepoDirectory + "/"
+		if cleaned == SandboxRepoDirectory || strings.HasPrefix(cleaned, repoPrefix) {
+			if repoCheckout == v1alpha1.RepoCheckoutNone {
+				return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must not target %s when repoCheckout is %q", evalID, instructionPath, SandboxRepoDirectory, repoCheckout)
+			}
+			if cleaned == SandboxRepoDirectory {
+				return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must point to a file", evalID, instructionPath)
+			}
+			repoSubpath := strings.TrimPrefix(cleaned, repoPrefix)
+			if slices.Contains(strings.Split(repoSubpath, "/"), ".git") {
+				return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must not reference .git", evalID, instructionPath)
+			}
+		}
+		return nil
+	}
+	if err := validateRelativeRepoPath(fmt.Sprintf("eval %q has invalid agent.instructionPath", evalID), instructionPath, false); err != nil {
+		return err
+	}
+	if slices.Contains(strings.Split(cleaned, "/"), ".git") {
+		return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must not reference .git", evalID, instructionPath)
+	}
+	if repoCheckout == v1alpha1.RepoCheckoutNone {
+		return fmt.Errorf("eval %q has invalid agent.instructionPath %q: must be an absolute path when repoCheckout is %q", evalID, instructionPath, repoCheckout)
+	}
 	return nil
 }
