@@ -24,6 +24,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -41,6 +42,9 @@ import (
 )
 
 const (
+	// MaxVerifyArchiveBytes is the maximum allowed size of a staged verify-only archive (64 MiB).
+	MaxVerifyArchiveBytes int64 = 64 * 1024 * 1024
+
 	detectContainerWorkdirCommand = `cd /proc/1/cwd 2>/dev/null && pwd -P`
 	sandboxVerifyArchiveName      = ".eval-runner-verify.tar.gz"
 	sandboxVerifyArchivePath      = discovery.SandboxWorkspaceRoot + "/" + sandboxVerifyArchiveName
@@ -300,8 +304,13 @@ func (r *RunReconciler) stageVerifyOnlyInputsFromDiscovery(
 		deadline = run.Status.ExecutionDeadline
 	}
 
-	for _, verifyPaths := range required.archivesByKey {
-		if err := r.stageSingleVerifyArchive(ctx, run, deadline, verifyPaths, sandboxClient); err != nil {
+	archiveKeys := make([]string, 0, len(required.archivesByKey))
+	for archiveKey := range required.archivesByKey {
+		archiveKeys = append(archiveKeys, archiveKey)
+	}
+	sort.Strings(archiveKeys)
+	for _, archiveKey := range archiveKeys {
+		if err := r.stageSingleVerifyArchive(ctx, run, deadline, required.archivesByKey[archiveKey], sandboxClient); err != nil {
 			return err
 		}
 	}
@@ -311,6 +320,21 @@ func (r *RunReconciler) stageVerifyOnlyInputsFromDiscovery(
 		}
 	}
 	return nil
+}
+
+func formatVerifyPaths(verifyPaths []string) string {
+	quoted := make([]string, len(verifyPaths))
+	for i, rawPath := range verifyPaths {
+		quoted[i] = strconv.Quote(path.Clean(rawPath))
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+func formatVerifyArchiveLimitError(verifyPaths []string, limit int64) error {
+	if len(verifyPaths) == 0 {
+		return fmt.Errorf("verification archive exceeds limit (%d bytes); specify verifyPaths to stage only the files needed for verification", limit)
+	}
+	return fmt.Errorf("verification archive for verifyPaths %s exceeds limit (%d bytes); reduce the files matched by verifyPaths", formatVerifyPaths(verifyPaths), limit)
 }
 
 func (r *RunReconciler) stageSingleVerifyArchive(
@@ -333,22 +357,36 @@ func (r *RunReconciler) stageSingleVerifyArchive(
 		return fmt.Errorf("archive verification files failed (exit %d): %s", tarResult.ExitCode, strings.TrimSpace(tarResult.Stderr))
 	}
 
-	bundle, readErr := readFileWithTimeout(stageContext, sandboxClient, sandboxVerifyArchiveName)
-	if readErr != nil {
+	targetPath := r.stagedVerifyArchivePath(run, verifyPaths)
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
+		return fmt.Errorf("save staged verification archive: %w", err)
+	}
+	tempFile, err := os.CreateTemp(filepath.Dir(targetPath), ".stage-*")
+	if err != nil {
+		return fmt.Errorf("save staged verification archive: %w", err)
+	}
+	tempPath := tempFile.Name()
+	if _, readErr := sandboxClient.ReadFileTo(stageContext, sandboxVerifyArchiveName, tempFile, MaxVerifyArchiveBytes); readErr != nil {
+		if cleanupErr := errors.Join(tempFile.Close(), os.Remove(tempPath)); cleanupErr != nil {
+			log.FromContext(ctx).V(1).Info("failed to clean up temporary verify archive", "path", tempPath, "error", cleanupErr)
+		}
 		var limitErr *discovery.LimitError
 		if errors.As(readErr, &limitErr) {
-			return fmt.Errorf("verification archive exceeds limit (%d bytes); specify verifyPaths to stage only the files needed for verification", limitErr.Limit)
+			return formatVerifyArchiveLimitError(verifyPaths, limitErr.Limit)
 		}
 		return &repoIsolationError{transient: true, err: fmt.Errorf("read staged verification archive: %w", readErr)}
 	}
+	if err := tempFile.Close(); err != nil {
+		return fmt.Errorf("save staged verification archive: %w", errors.Join(err, os.Remove(tempPath)))
+	}
+	if err := os.Rename(tempPath, targetPath); err != nil {
+		return fmt.Errorf("save staged verification archive: %w", errors.Join(err, os.Remove(tempPath)))
+	}
+
 	if _, cleanupErr := executeSandboxWithTimeout(stageContext, sandboxClient, sandboxclient.ProcessConfig{
 		Command: []string{"rm", "-f", "--", sandboxVerifyArchivePath},
 	}); cleanupErr != nil {
 		log.FromContext(ctx).V(1).Info("failed to remove temporary verify archive in discovery sandbox", "error", cleanupErr)
-	}
-
-	if err := writeFileAtomically(r.stagedVerifyArchivePath(run, verifyPaths), bundle); err != nil {
-		return fmt.Errorf("save staged verification archive: %w", err)
 	}
 	return nil
 }
@@ -415,14 +453,19 @@ func (r *RunReconciler) pushStagedVerifyArchive(
 	run *v1alpha1.Run,
 	manifestEval v1alpha1.ManifestEval,
 	sandboxClient sandboxclient.Client,
-) error {
-	bundle, err := os.ReadFile(r.stagedVerifyArchivePath(run, manifestEval.VerifyPaths))
+) (returnErr error) {
+	archiveFile, err := os.Open(r.stagedVerifyArchivePath(run, manifestEval.VerifyPaths))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return errStagedVerifyInputMissing
 		}
-		return fmt.Errorf("read staged verification archive: %w", err)
+		return fmt.Errorf("open staged verification archive: %w", err)
 	}
+	defer func() {
+		if closeErr := archiveFile.Close(); closeErr != nil && returnErr == nil {
+			returnErr = fmt.Errorf("close staged verification archive: %w", closeErr)
+		}
+	}()
 
 	restoreContext, restoreCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	defer restoreCancel()
@@ -440,7 +483,7 @@ func (r *RunReconciler) pushStagedVerifyArchive(
 		return fmt.Errorf("recreate %s failed (exit %d): %s", discovery.SandboxRepoDirectory, mkdirResult.ExitCode, strings.TrimSpace(mkdirResult.Stderr))
 	}
 
-	if writeErr := sandboxClient.WriteFile(restoreContext, sandboxVerifyArchiveName, bundle, 0o600); writeErr != nil {
+	if writeErr := sandboxClient.WriteFileFrom(restoreContext, sandboxVerifyArchiveName, archiveFile, 0o600); writeErr != nil {
 		return &repoIsolationError{transient: true, err: fmt.Errorf("upload verification archive: %w", writeErr)}
 	}
 
