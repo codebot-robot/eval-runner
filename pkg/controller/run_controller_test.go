@@ -5462,7 +5462,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		ID:      "test-task",
 		Command: []string{"verify.sh"},
 		Agent: &v1alpha1.ManifestEvalAgent{
-			InstructionPath: "/workspace/inst.md",
+			InstructionPath: "/out/inst.md",
 		},
 	}
 
@@ -5472,7 +5472,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		badTask := task
 		badTask.Agent = &v1alpha1.ManifestEvalAgent{InstructionPath: "/etc/passwd"}
 		_, failed := reconciler.readAgentSessionInstruction(ctx, run, "task", nil, badTask, 60, nil, nil)
-		if failed == nil || !strings.Contains(failed.message, "must be an absolute path inside /workspace") {
+		if failed == nil || !strings.Contains(failed.message, "must be an absolute path inside "+discovery.SandboxWorkspaceRoot+" or /out") {
 			t.Errorf("expected failure for instruction outside workspace, got %v", failed)
 		}
 	})
@@ -5576,7 +5576,7 @@ func TestExecuteAgentPhase(t *testing.T) {
 		prepareTask.Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
 		prepareTask.Agent = &v1alpha1.ManifestEvalAgent{
 			PrepareCommand:  []string{"prepare.sh"},
-			InstructionPath: "/workspace/inst.md",
+			InstructionPath: "/out/inst.md",
 		}
 
 		baseTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
@@ -14967,7 +14967,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 		}
 
 		expectedCommands := []string{
-			"mkdir -p /workspace/out",
+			"mkdir -p " + discovery.SandboxOutDirectory,
 			"rm -rf repo",
 			"git init repo",
 			"git -C repo fetch --depth 1 -- https://github.com/gke-labs/kube-agents.git 0123456789abcdef0123456789abcdef01234567",
@@ -15004,7 +15004,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 		}
 
 		expectedCommands := []string{
-			"mkdir -p /workspace/out",
+			"mkdir -p " + discovery.SandboxOutDirectory,
 			"rm -rf repo",
 			"git init repo",
 			"git -C repo fetch --depth 1 -- https://github.com/gke-labs/kube-agents.git 0123456789abcdef0123456789abcdef01234567",

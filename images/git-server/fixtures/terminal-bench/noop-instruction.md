@@ -1,3 +1,3 @@
 ```scripted-bash
-test ! -e /workspace/repo && [ "$(pwd)" = "/app" ] && ln -s /etc /workspace/repo
+test ! -e /var/lib/eval-runner/repo && [ "$(pwd)" = "/app" ] && ln -s /etc /var/lib/eval-runner/repo
 ```

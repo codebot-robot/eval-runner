@@ -1891,7 +1891,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	// -------------------------------------------------------------------------
-	// Step 3: ./.evals/list (writes /workspace/out/manifest.json)
+	// Step 3: ./.evals/list (writes /var/lib/eval-runner/out/manifest.json)
 	// -------------------------------------------------------------------------
 	logger.Info("Step 2 succeeded; starting step 3: discover evals to file", "command", discovery.DiscoveryCommand)
 	listCtx, listCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, 0)
@@ -1965,7 +1965,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.failRun(ctx, &run, &sandbox, msg)
 	}
 
-	// Step 4: Pull manifest via bounded sandboxd ReadFile (resolves under /workspace)
+	// Step 4: Pull manifest via bounded sandboxd ReadFile (resolves under SandboxWorkspaceRoot)
 	manifestCtx, manifestCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
 	manifestBytes, readErr := readFileWithTimeout(manifestCtx, sbClient, discovery.DiscoveryManifestReadPath)
 	manifestCancel()
@@ -2274,7 +2274,10 @@ func (r *RunReconciler) createSandboxClient(ctx context.Context, run *v1alpha1.R
 	if tlsConfig := r.pki().ClientTLSConfig(sbName, sbNamespace); tlsConfig != nil {
 		opts = append(opts, sandboxclient.WithTLSConfig(tlsConfig))
 	}
-	opts = append(opts, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
+	opts = append(opts,
+		sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)),
+		sandboxclient.WithWorkspaceRoot(discovery.SandboxWorkspaceRootForPod(pod)),
+	)
 	return factory.NewClient(endpoint, opts...)
 }
 
@@ -5810,11 +5813,10 @@ func (r *RunReconciler) readAgentSessionInstruction(
 		}
 	}
 
-	cleanedPath := path.Clean(targetTask.Agent.InstructionPath)
-	if !strings.HasPrefix(cleanedPath, "/workspace/") && cleanedPath != "/workspace" {
-		return "", fail(fmt.Sprintf("instructionPath %q must be an absolute path inside /workspace", targetTask.Agent.InstructionPath))
+	cleanPath, pathErr := resolveInstructionReadPath(targetTask.Agent.InstructionPath)
+	if pathErr != nil {
+		return "", fail(pathErr.Error())
 	}
-	cleanPath := strings.TrimPrefix(cleanedPath, "/workspace")
 	readInstructionContext, readInstructionCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	instructionBytes, readInstructionError := readFileWithTimeout(readInstructionContext, sandboxClient, cleanPath)
 	readInstructionCancel()
@@ -5827,6 +5829,22 @@ func (r *RunReconciler) readAgentSessionInstruction(
 		return "", fail(fmt.Sprintf("agent instruction file %s exceeds %d bytes (%d bytes)", targetTask.Agent.InstructionPath, MaxInstructionBytes, len(instructionBytes)))
 	}
 	return string(instructionBytes), nil
+}
+
+func resolveInstructionReadPath(instructionPath string) (string, error) {
+	cleanedPath := path.Clean(instructionPath)
+	if strings.HasPrefix(cleanedPath, discovery.SandboxWorkspaceRoot+"/") {
+		return strings.TrimPrefix(cleanedPath, discovery.SandboxWorkspaceRoot), nil
+	}
+	if strings.HasPrefix(cleanedPath, "/out/") {
+		return cleanedPath, nil
+	}
+	// Accept legacy /workspace/out/* paths during rollout while existing manifests
+	// (including this repository's root .evals/list) migrate to /out/*.
+	if strings.HasPrefix(cleanedPath, "/workspace/out/") {
+		return strings.TrimPrefix(cleanedPath, "/workspace"), nil
+	}
+	return "", fmt.Errorf("instructionPath %q must be an absolute path inside %s or /out", instructionPath, discovery.SandboxWorkspaceRoot)
 }
 
 func (r *RunReconciler) storeAgentArtifact(
@@ -5910,12 +5928,12 @@ func (r *RunReconciler) executeSandboxTask(
 		Limits: discovery.EvalResourceLimits(targetTask),
 	}
 
-	// Ensure /workspace/out exists
+	// Ensure SandboxOutDirectory exists
 	mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sbClient, sandboxclient.ProcessConfig{
-		Command: []string{"mkdir", "-p", "/workspace/out"},
+		Command: []string{"mkdir", "-p", discovery.SandboxOutDirectory},
 	}); mkdirErr != nil {
-		logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+		logger.V(1).Info("mkdir sandbox out directory returned error", "path", discovery.SandboxOutDirectory, "error", mkdirErr)
 	}
 	mkdirCancel()
 
@@ -5980,8 +5998,8 @@ func (r *RunReconciler) ensureWorkspaceOutDir(
 	sandboxClient sandboxclient.Client,
 ) {
 	mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-	if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", "/workspace/out"}}); mkdirErr != nil {
-		logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+	if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", discovery.SandboxOutDirectory}}); mkdirErr != nil {
+		logger.V(1).Info("mkdir sandbox out directory returned error", "path", discovery.SandboxOutDirectory, "error", mkdirErr)
 	}
 	mkdirCancel()
 }
@@ -6794,7 +6812,10 @@ func (r *RunReconciler) newTaskSandboxClient(ctx context.Context, run *v1alpha1.
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
-	options = append(options, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
+	options = append(options,
+		sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)),
+		sandboxclient.WithWorkspaceRoot(discovery.SandboxWorkspaceRootForPod(pod)),
+	)
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()
@@ -6895,8 +6916,8 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 
 	if task.ExecutionID == "" {
 		mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", "/workspace/out"}}); mkdirErr != nil {
-			logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", discovery.SandboxOutDirectory}}); mkdirErr != nil {
+			logger.V(1).Info("mkdir sandbox out directory returned error", "path", discovery.SandboxOutDirectory, "error", mkdirErr)
 		}
 		mkdirCancel()
 
@@ -7007,8 +7028,8 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 
 	if task.ExecutionID == "" {
 		mkdirContext, mkdirCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", "/workspace/out"}}); mkdirErr != nil {
-			logger.V(1).Info("mkdir /workspace/out returned error", "error", mkdirErr)
+		if _, mkdirErr := executeSandboxWithTimeout(mkdirContext, sandboxClient, sandboxclient.ProcessConfig{Command: []string{"mkdir", "-p", discovery.SandboxOutDirectory}}); mkdirErr != nil {
+			logger.V(1).Info("mkdir sandbox out directory returned error", "path", discovery.SandboxOutDirectory, "error", mkdirErr)
 		}
 		mkdirCancel()
 

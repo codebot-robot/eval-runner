@@ -20,9 +20,9 @@ The `Manifest` in `examples/terminal-bench/.evals/list` is generated dynamically
 For each Terminal-Bench task, two `Eval` entries are emitted:
 - **Agent-mode `Eval` (`terminal-bench/<name>`)**: Configured with an `agent` block and `workdir` / repository isolation:
   - `workdir`: the task's absolute `WORKDIR` from `environment/Dockerfile` when declared (otherwise omitted so the controller auto-detects the container image's `WORKDIR`).
-  - When tasks live inside the eval repository (`CHECKOUT_DIRECTORY` inside the repo root), `repoCheckout: "verify-only"` and `verifyPaths` (`["examples/terminal-bench", "<task>/tests"]`) omit `checkout-repo` from the eval sandbox completely, capture `<task>/instruction.md` and `<task>/tests` once during discovery, and push only `verifyPaths` into `/workspace/repo` when verification starts so solutions and tests never exist in the agent sandbox.
+  - When tasks live inside the eval repository (`CHECKOUT_DIRECTORY` inside the repo root), `repoCheckout: "verify-only"` and `verifyPaths` (`["examples/terminal-bench", "<task>/tests"]`) omit `checkout-repo` from the eval sandbox completely, capture `<task>/instruction.md` and `<task>/tests` once during discovery, and push only `verifyPaths` into `/var/lib/eval-runner/repo` when verification starts so solutions and tests never exist in the agent sandbox.
   - `agent.timeoutSeconds`: the task's declared `agent.timeout_sec` (capped at 7200 seconds).
-  - `command`: `["bash", "/workspace/repo/examples/terminal-bench/run-task.sh", "<name>", "verify", "<workdir>"]`, which runs verification after the agent loop ends.
+  - `command`: `["bash", "/var/lib/eval-runner/repo/examples/terminal-bench/run-task.sh", "<name>", "verify", "<workdir>"]`, which runs verification after the agent loop ends.
   - The reference solution is never installed and `/solution` is never present in the sandbox.
 - **Oracle `Eval` (`terminal-bench/<name>/oracle`)**: Runs the one-shot `oracle` phase (`run-task.sh <name> oracle <workdir>`), which prepares the environment, runs the reference solution, and verifies.
 

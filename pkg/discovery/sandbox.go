@@ -198,6 +198,23 @@ const (
 	// GKEAccessTokenPlaceholder is the non-secret Bearer token written into the sandbox kubeconfig;
 	// the service portal replaces it on egress with a short-lived impersonated OAuth2 access token.
 	GKEAccessTokenPlaceholder = "service-portal-placeholder"
+
+	// SandboxWorkspaceRoot is the internal scratch directory mounted into eval, prebuild,
+	// evalSet, and discovery sandboxes and passed to sandboxd as --root-dir.
+	// Kept under a namespaced path rather than /workspace so container images that bake
+	// starter files into /workspace (e.g. WORKDIR /workspace) are never shadowed.
+	SandboxWorkspaceRoot = "/var/lib/eval-runner"
+
+	// SandboxRepoDirectory is the absolute path where the evaluated repository is checked out inside a sandbox.
+	SandboxRepoDirectory = SandboxWorkspaceRoot + "/repo"
+
+	// SandboxOutDirectory is the absolute path of the eval output directory inside SandboxWorkspaceRoot
+	// (also mounted at /out via SubPath "out" in eval sandboxes).
+	SandboxOutDirectory = SandboxWorkspaceRoot + "/out"
+
+	// SandboxVerifierLogsDirectory is the absolute path of the Harbor verifier log directory inside
+	// SandboxWorkspaceRoot (also mounted at /logs/verifier via SubPath "logs/verifier").
+	SandboxVerifierLogsDirectory = SandboxWorkspaceRoot + "/logs/verifier"
 )
 
 // PlaceholderModelCredentialEnvironmentVariables is the table of model credential environment
@@ -584,7 +601,7 @@ func buildWorkloadSandbox(
 
 	cmd := []string{
 		"/sandboxd-bin/sandboxd",
-		"--root-dir=/workspace",
+		"--root-dir=" + SandboxWorkspaceRoot,
 		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
 		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
 		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
@@ -659,7 +676,7 @@ func buildWorkloadSandbox(
 		}
 
 		checkoutScript := `status=0
-workspace_root="${WORKSPACE_ROOT:-/workspace}"
+workspace_root="${WORKSPACE_ROOT:-` + SandboxWorkspaceRoot + `}"
 repo_dir="$workspace_root/repo"
 termination_log="${TERMINATION_LOG:-/dev/termination-log}"
 clone_retry_seconds="${CLONE_RETRY_SECONDS:-` + strconv.Itoa(DefaultRepositoryCloneRetrySeconds) + `}"
@@ -778,7 +795,7 @@ fi
 			VolumeMounts: []corev1.VolumeMount{
 				{
 					Name:      "workspace",
-					MountPath: "/workspace",
+					MountPath: SandboxWorkspaceRoot,
 				},
 			},
 		})
@@ -933,7 +950,7 @@ fi
 									},
 									{
 										Name:      "workspace",
-										MountPath: "/workspace",
+										MountPath: SandboxWorkspaceRoot,
 									},
 									{
 										Name:      "workspace",
@@ -1163,7 +1180,7 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev
 		VolumeMounts: []corev1.VolumeMount{
 			{
 				Name:      "workspace",
-				MountPath: "/workspace",
+				MountPath: SandboxWorkspaceRoot,
 			},
 		},
 	}
@@ -1250,7 +1267,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 
 	cmd := []string{
 		"/sandboxd-bin/sandboxd",
-		"--root-dir=/workspace",
+		"--root-dir=" + SandboxWorkspaceRoot,
 		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
 		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
 		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
@@ -1387,7 +1404,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 									},
 									{
 										Name:      "workspace",
-										MountPath: "/workspace",
+										MountPath: SandboxWorkspaceRoot,
 									},
 									{
 										Name:      "sandbox-tls",
@@ -1456,4 +1473,24 @@ func SandboxRESTPort(pod *corev1.Pod) int {
 		}
 	}
 	return SandboxdRESTPort
+}
+
+// SandboxWorkspaceRootForPod returns the sandboxd --root-dir path configured on pod,
+// falling back to SandboxWorkspaceRoot when absent.
+func SandboxWorkspaceRootForPod(pod *corev1.Pod) string {
+	if pod != nil {
+		for _, container := range pod.Spec.Containers {
+			for _, args := range [][]string{container.Command, container.Args} {
+				for index, arg := range args {
+					if rootDirectory, ok := strings.CutPrefix(arg, "--root-dir="); ok && rootDirectory != "" {
+						return rootDirectory
+					}
+					if arg == "--root-dir" && index+1 < len(args) && args[index+1] != "" {
+						return args[index+1]
+					}
+				}
+			}
+		}
+	}
+	return SandboxWorkspaceRoot
 }

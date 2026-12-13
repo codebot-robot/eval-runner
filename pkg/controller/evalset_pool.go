@@ -54,10 +54,10 @@ const (
 	// sandboxes beyond the first for a taskSet that declares setupCommand.
 	minPendingTasksPerScaleOutSandboxWithSetup = 2
 
-	// clearWorkspaceOutScript removes all contents inside /workspace/out and
-	// /workspace/logs/verifier without unlinking either directory inode itself
-	// so the /out and /logs/verifier SubPath volume mounts stay bound.
-	clearWorkspaceOutScript = `for dir in /workspace/out /workspace/logs/verifier; do mkdir -p "$dir" && for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; rm -rf -- "$entry"; done; done`
+	// clearWorkspaceOutScript removes all contents inside /out and /logs/verifier
+	// without unlinking either mountpoint inode itself so the SubPath volume mounts
+	// stay bound on both pre- and post-rollout sandboxes.
+	clearWorkspaceOutScript = `for dir in /out /logs/verifier; do mkdir -p "$dir" && for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do [ -e "$entry" ] || [ -L "$entry" ] || continue; rm -rf -- "$entry"; done; done`
 )
 
 type runEvalSetPools struct {
@@ -801,7 +801,10 @@ func (r *RunReconciler) newTaskSetSandboxClient(
 	if tlsConfig := r.pki().ClientTLSConfig(sandbox.Name, sandbox.Namespace); tlsConfig != nil {
 		options = append(options, sandboxclient.WithTLSConfig(tlsConfig))
 	}
-	options = append(options, sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)))
+	options = append(options,
+		sandboxclient.WithRESTPort(discovery.SandboxRESTPort(pod)),
+		sandboxclient.WithWorkspaceRoot(discovery.SandboxWorkspaceRootForPod(pod)),
+	)
 	factory := r.ClientFactory
 	if factory == nil {
 		factory = sandboxclient.DefaultFactory()
@@ -2435,8 +2438,8 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 					return
 				}
 
-				// Clear /workspace/out contents before starting the task so results.json and
-				// /workspace/out/logs/ never leak from the previous task.
+				// Clear /out contents before starting the task so results.json and
+				// /out/logs/ never leak from the previous task.
 				cleanContext, cleanCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 				cleanResult, cleanErr := executeSandboxWithTimeout(cleanContext, sandboxClient, sandboxclient.ProcessConfig{
 					Command: clearWorkspaceOutCommand(),
@@ -2447,7 +2450,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 					if cleanResult != nil {
 						exitCode = cleanResult.ExitCode
 					}
-					logger.Info("Failed to clean /workspace/out on warm taskSet sandbox; deleting sandbox", "sandbox", item.warm.sandboxName, "exitCode", exitCode, "error", cleanErr)
+					logger.Info("Failed to clean sandbox out directory on warm taskSet sandbox; deleting sandbox", "sandbox", item.warm.sandboxName, "exitCode", exitCode, "error", cleanErr)
 					if closeErr := sandboxClient.Close(); closeErr != nil {
 						logger.V(1).Info("Failed to close taskSet sandbox client after clean failure", "error", closeErr)
 					}

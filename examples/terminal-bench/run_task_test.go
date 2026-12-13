@@ -889,7 +889,7 @@ func TestEvalsList_OffersOracleAndAgentModes(t *testing.T) {
 	if taskOneAgent.Command[3] != "verify" {
 		t.Errorf("task-one agent command = %v, want verify", taskOneAgent.Command)
 	}
-	if taskOneAgent.Agent == nil || taskOneAgent.Agent.PrepareCommand[3] != "prepare" || taskOneAgent.Agent.InstructionPath != "/workspace/out/instruction.md" || taskOneAgent.Agent.TimeoutSeconds == nil || *taskOneAgent.Agent.TimeoutSeconds != 600 {
+	if taskOneAgent.Agent == nil || taskOneAgent.Agent.PrepareCommand[3] != "prepare" || taskOneAgent.Agent.InstructionPath != "/out/instruction.md" || taskOneAgent.Agent.TimeoutSeconds == nil || *taskOneAgent.Agent.TimeoutSeconds != 600 {
 		t.Errorf("task-one agent unexpected agent block: %+v", taskOneAgent.Agent)
 	}
 
@@ -1139,8 +1139,8 @@ func TestEvalsList_RepoIsolationAndWorkdir(t *testing.T) {
 	if len(isolated.VerifyPaths) != len(wantVerifyPaths) || isolated.VerifyPaths[0] != wantVerifyPaths[0] || isolated.VerifyPaths[1] != wantVerifyPaths[1] {
 		t.Errorf("isolated-task VerifyPaths = %v, want %v", isolated.VerifyPaths, wantVerifyPaths)
 	}
-	if isolated.Agent == nil || isolated.Agent.InstructionPath != "/workspace/repo/isolated-task/instruction.md" {
-		t.Errorf("isolated-task Agent = %+v, want InstructionPath /workspace/repo/isolated-task/instruction.md", isolated.Agent)
+	if isolated.Agent == nil || isolated.Agent.InstructionPath != discovery.SandboxRepoDirectory+"/isolated-task/instruction.md" {
+		t.Errorf("isolated-task Agent = %+v, want InstructionPath %s/isolated-task/instruction.md", isolated.Agent, discovery.SandboxRepoDirectory)
 	}
 
 	implicit := evalsByID["terminal-bench/implicit-workdir"]
