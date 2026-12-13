@@ -493,6 +493,7 @@ Limits on exec streams and sandbox file reads are owned exclusively by `pkg/sand
 | Discovery stdout | `--max-stdout-bytes` | `1048576` (1 MiB) | Enforced by sandbox client; remaining output discarded; Run marked `Failed` with `stdout limit exceeded`. |
 | Discovery stderr | `--max-stderr-bytes` | `65536` (64 KiB) | Enforced by sandbox client; remaining output discarded; Run marked `Failed` with `stderr limit exceeded`. |
 | Sandbox file read | `DefaultReadFileLimit` | `10485760` (10 MiB) | Enforced by sandbox client REST `ReadFile` (`io.LimitReader`); fails with typed `file limit exceeded`. |
+| Verify-only archive | `MaxVerifyArchiveBytes` | `67108864` (64 MiB) | Streamed via sandbox client REST `ReadFileTo` / `WriteFileFrom` for `repoCheckout: "verify-only"` archives; fails Run naming the offending `verifyPaths` if exceeded. |
 | Manifest file size | `MaxManifestBytes` | `1048576` (1 MiB) | Controller-side check on manifest bytes read from `/out/manifest.json`; fails Run if exceeded. |
 | gRPC message receive headroom | `DefaultGRPCHeadroom` | `4194304` (4 MiB) | Headroom added to stream limits to configure gRPC `MaxCallRecvMsgSize`; oversized messages trigger `ResourceExhausted` which maps to typed `stdout limit exceeded`. |
 | Manifest evals | `MaxEvals` | `1000` | Validation fails, Run marked `Failed` with eval count error. |

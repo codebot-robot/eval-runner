@@ -103,9 +103,18 @@ type Client interface {
 	// ReadFile retrieves a file from the sandbox filesystem via REST.
 	ReadFile(ctx context.Context, path string) ([]byte, error)
 
+	// ReadFileTo streams a file from the sandbox filesystem via REST into destination,
+	// failing with *discovery.LimitError if the file exceeds limit bytes (or the client's
+	// configured read file limit when limit <= 0).
+	ReadFileTo(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error)
+
 	// WriteFile writes content to a file in the sandbox filesystem via REST,
 	// creating parent directories automatically and setting the given Unix file mode.
 	WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error
+
+	// WriteFileFrom streams content from source to a file in the sandbox filesystem via REST,
+	// creating parent directories automatically and setting the given Unix file mode.
+	WriteFileFrom(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) error
 
 	// Close releases any underlying network connections.
 	Close() error
@@ -221,15 +230,16 @@ func WithHTTPClient(client *http.Client) Option {
 }
 
 type sandboxdClient struct {
-	grpcConn      *grpc.ClientConn
-	processClient processv1.ProcessServiceClient
-	httpClient    *http.Client
-	restBaseURL   string
-	workspaceRoot string
-	stdoutLimit   int64
-	stderrLimit   int64
-	readFileLimit int64
-	authToken     string
+	grpcConn              *grpc.ClientConn
+	processClient         processv1.ProcessServiceClient
+	httpClient            *http.Client
+	usesDefaultHTTPClient bool
+	restBaseURL           string
+	workspaceRoot         string
+	stdoutLimit           int64
+	stderrLimit           int64
+	readFileLimit         int64
+	authToken             string
 }
 
 // DefaultFactory returns a Factory that constructs sandboxd clients with the provided default options.
@@ -301,7 +311,9 @@ func New(podIP string, opts ...Option) (Client, error) {
 	}
 
 	httpClient := options.HTTPClient
+	usesDefaultHTTPClient := false
 	if httpClient == nil {
+		usesDefaultHTTPClient = true
 		var transport http.RoundTripper
 		if options.TLSConfig != nil {
 			t := http.DefaultTransport.(*http.Transport).Clone()
@@ -326,15 +338,16 @@ func New(podIP string, opts ...Option) (Client, error) {
 	}
 
 	return &sandboxdClient{
-		grpcConn:      conn,
-		processClient: processv1.NewProcessServiceClient(conn),
-		httpClient:    httpClient,
-		restBaseURL:   restBaseURL,
-		workspaceRoot: workspaceRoot,
-		stdoutLimit:   options.StdoutLimit,
-		stderrLimit:   options.StderrLimit,
-		readFileLimit: options.ReadFileLimit,
-		authToken:     options.AuthToken,
+		grpcConn:              conn,
+		processClient:         processv1.NewProcessServiceClient(conn),
+		httpClient:            httpClient,
+		usesDefaultHTTPClient: usesDefaultHTTPClient,
+		restBaseURL:           restBaseURL,
+		workspaceRoot:         workspaceRoot,
+		stdoutLimit:           options.StdoutLimit,
+		stderrLimit:           options.StderrLimit,
+		readFileLimit:         options.ReadFileLimit,
+		authToken:             options.AuthToken,
 	}, nil
 }
 
@@ -438,12 +451,61 @@ func isResourceExhausted(err error) bool {
 	return false
 }
 
-func (c *sandboxdClient) ReadFile(ctx context.Context, path string) ([]byte, error) {
-	limit := c.readFileLimit
-	if limit <= 0 {
-		limit = DefaultReadFileLimit
+func (c *sandboxdClient) effectiveReadFileLimit(limit int64) int64 {
+	if limit > 0 {
+		return limit
 	}
-	return c.readFile(ctx, path, limit)
+	if c.readFileLimit > 0 {
+		return c.readFileLimit
+	}
+	return DefaultReadFileLimit
+}
+
+func (c *sandboxdClient) httpClientForContext(ctx context.Context) *http.Client {
+	if c.usesDefaultHTTPClient && c.httpClient != nil {
+		if _, hasDeadline := ctx.Deadline(); hasDeadline {
+			clientCopy := *c.httpClient
+			clientCopy.Timeout = 0
+			return &clientCopy
+		}
+	}
+	return c.httpClient
+}
+
+func (c *sandboxdClient) ReadFile(ctx context.Context, path string) ([]byte, error) {
+	return c.readFile(ctx, path, c.effectiveReadFileLimit(0))
+}
+
+func (c *sandboxdClient) ReadFileTo(ctx context.Context, filePath string, destination io.Writer, limit int64) (int64, error) {
+	effectiveLimit := c.effectiveReadFileLimit(limit)
+	var written int64
+	err := c.readFileWithResponse(ctx, filePath, func(resp *http.Response) error {
+		if resp.ContentLength > effectiveLimit {
+			return &discovery.LimitError{
+				Stream: "file",
+				Limit:  effectiveLimit,
+			}
+		}
+		var copyErr error
+		written, copyErr = io.Copy(destination, io.LimitReader(resp.Body, effectiveLimit))
+		if copyErr != nil {
+			return fmt.Errorf("failed to read response body for %s: %w", filePath, copyErr)
+		}
+		if written == effectiveLimit {
+			extraBytes, extraErr := io.CopyN(io.Discard, resp.Body, 1)
+			if extraBytes > 0 {
+				return &discovery.LimitError{
+					Stream: "file",
+					Limit:  effectiveLimit,
+				}
+			}
+			if extraErr != nil && !errors.Is(extraErr, io.EOF) {
+				return fmt.Errorf("failed to read response body for %s: %w", filePath, extraErr)
+			}
+		}
+		return nil
+	})
+	return written, err
 }
 
 const (
@@ -463,20 +525,20 @@ func (c *sandboxdClient) fileURL(filePath string) string {
 	return fmt.Sprintf("%s/v1/files/%s", c.restBaseURL, strings.Join(segments, "/"))
 }
 
-func (c *sandboxdClient) readFileWithReader(ctx context.Context, filePath string, readBody func(io.Reader) ([]byte, error)) (_ []byte, returnErr error) {
+func (c *sandboxdClient) readFileWithResponse(ctx context.Context, filePath string, handleResponse func(*http.Response) error) (returnErr error) {
 	requestURL := c.fileURL(filePath)
 
 	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
+		return fmt.Errorf("failed to create HTTP request: %w", err)
 	}
 	if c.authToken != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
-	resp, err := c.httpClient.Do(httpRequest)
+	resp, err := c.httpClientForContext(ctx).Do(httpRequest)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute HTTP GET for %s: %w", filePath, err)
+		return fmt.Errorf("failed to execute HTTP GET for %s: %w", filePath, err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -487,36 +549,58 @@ func (c *sandboxdClient) readFileWithReader(ctx context.Context, filePath string
 	}()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("file %q not found (HTTP 404): %w", filePath, os.ErrNotExist)
+		return fmt.Errorf("file %q not found (HTTP 404): %w", filePath, os.ErrNotExist)
 	}
 
 	if resp.StatusCode != http.StatusOK {
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxHTTPErrorBodyBytes))
 		if readErr != nil {
-			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, readErr)
+			return fmt.Errorf("failed to read response body for %s: %w", filePath, readErr)
 		}
-		return nil, fmt.Errorf("HTTP GET %s failed with status %d: %s", filePath, resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("HTTP GET %s failed with status %d: %s", filePath, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	return readBody(resp.Body)
+	return handleResponse(resp)
 }
 
-func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) (returnErr error) {
+func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []byte, mode os.FileMode) error {
+	return c.WriteFileFrom(ctx, filePath, bytes.NewReader(data), mode)
+}
+
+func (c *sandboxdClient) WriteFileFrom(ctx context.Context, filePath string, source io.Reader, mode os.FileMode) (returnErr error) {
 	permissions := mode.Perm()
 	if permissions == 0 {
 		permissions = 0o644
 	}
 	requestURL := fmt.Sprintf("%s?mode=0%03o", c.fileURL(filePath), permissions)
 
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, bytes.NewReader(data))
+	// Wrap io.Closer sources (such as *os.File) so http.Client.Do does not close a caller-owned handle.
+	requestBody := source
+	if _, isCloser := source.(io.Closer); isCloser {
+		requestBody = io.NopCloser(source)
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, requestBody)
 	if err != nil {
 		return fmt.Errorf("failed to create HTTP PUT request: %w", err)
+	}
+	if file, ok := source.(*os.File); ok {
+		if info, statErr := file.Stat(); statErr == nil && info.Mode().IsRegular() {
+			if offset, seekErr := file.Seek(0, io.SeekCurrent); seekErr == nil && info.Size() >= offset {
+				remaining := info.Size() - offset
+				if remaining == 0 {
+					httpRequest.Body = http.NoBody
+					httpRequest.ContentLength = 0
+				} else {
+					httpRequest.ContentLength = remaining
+				}
+			}
+		}
 	}
 	if c.authToken != "" {
 		httpRequest.Header.Set("Authorization", "Bearer "+c.authToken)
 	}
 
-	resp, err := c.httpClient.Do(httpRequest)
+	resp, err := c.httpClientForContext(ctx).Do(httpRequest)
 	if err != nil {
 		return fmt.Errorf("failed to execute HTTP PUT for %s: %w", filePath, err)
 	}
@@ -538,30 +622,30 @@ func (c *sandboxdClient) WriteFile(ctx context.Context, filePath string, data []
 }
 
 func (c *sandboxdClient) readFile(ctx context.Context, filePath string, limit int64) ([]byte, error) {
-	return c.readFileWithReader(ctx, filePath, func(bodyReader io.Reader) ([]byte, error) {
-		limitedReader := io.LimitReader(bodyReader, limit+1)
-		body, err := io.ReadAll(limitedReader)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, err)
-		}
-		if int64(len(body)) > limit {
-			return nil, &discovery.LimitError{
-				Stream: "file",
-				Limit:  limit,
-			}
-		}
-		return body, nil
-	})
+	var buffer bytes.Buffer
+	if _, err := c.ReadFileTo(ctx, filePath, &buffer, limit); err != nil {
+		return nil, err
+	}
+	if buffer.Len() == 0 {
+		return []byte{}, nil
+	}
+	return buffer.Bytes(), nil
 }
 
 func (c *sandboxdClient) readFileTail(ctx context.Context, filePath string, limit int64) ([]byte, error) {
-	return c.readFileWithReader(ctx, filePath, func(bodyReader io.Reader) ([]byte, error) {
-		body, err := readTail(bodyReader, limit)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read response body for %s: %w", filePath, err)
+	var body []byte
+	err := c.readFileWithResponse(ctx, filePath, func(resp *http.Response) error {
+		var readErr error
+		body, readErr = readTail(resp.Body, limit)
+		if readErr != nil {
+			return fmt.Errorf("failed to read response body for %s: %w", filePath, readErr)
 		}
-		return body, nil
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 func readTail(reader io.Reader, limit int64) ([]byte, error) {

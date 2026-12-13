@@ -16,8 +16,12 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -181,6 +185,130 @@ func TestVerifyOnly_SkipsCheckoutInitContainerAndStagesFromDiscovery(t *testing.
 	if reconciler.hasRunVerifyStaging(run, evalStatuses, manifest) {
 		t.Errorf("expected run staging directory to be removed on evictCachedManifest")
 	}
+}
+
+func TestVerifyOnly_LargeArchiveLimitAndErrorReporting(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-large-verify", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://example.com/bench.git", Commit: "abc123"}},
+	}
+	stagingDir := t.TempDir()
+	reconciler := &RunReconciler{
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		VerifyStagingDir: stagingDir,
+	}
+
+	verifyPaths := []string{".evals", "train-fasttext/tests"}
+	largeEval := v1alpha1.ManifestEval{
+		ID:           "tb/train-fasttext",
+		Spec:         "tb/train-fasttext",
+		Image:        "tb:v1",
+		Workdir:      "/app",
+		RepoCheckout: v1alpha1.RepoCheckoutVerifyOnly,
+		VerifyPaths:  verifyPaths,
+		Command:      []string{"bash", discovery.SandboxRepoDirectory + "/.evals/run-task.sh"},
+		Resources:    []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		Agent:        &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/instruction.md"},
+	}
+	manifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{largeEval}}
+	evalStatuses := []v1alpha1.EvalStatus{{ID: largeEval.ID, Phase: v1alpha1.EvalPhasePending}}
+
+	// 1. An 11 MiB archive (exceeding sandboxclient.DefaultReadFileLimit = 10 MiB) stages and pushes cleanly.
+	const archiveSize int64 = sandboxclient.DefaultReadFileLimit + 1024*1024
+	var receivedLimit int64
+	discoveryClient := &sandboxclient.FakeClient{
+		ReadFileLimit: sandboxclient.DefaultReadFileLimit,
+		ReadFileToFn: func(_ context.Context, filePath string, destination io.Writer, limit int64) (int64, error) {
+			if filePath != sandboxVerifyArchiveName {
+				return 0, os.ErrNotExist
+			}
+			receivedLimit = limit
+			if archiveSize > limit {
+				return 0, &discovery.LimitError{Stream: "file", Limit: limit}
+			}
+			return io.CopyN(destination, repeatingByteReader{value: 'x'}, archiveSize)
+		},
+	}
+
+	if err := reconciler.stageVerifyOnlyInputsFromDiscovery(t.Context(), run, evalStatuses, manifest, discoveryClient); err != nil {
+		t.Fatalf("expected 11 MiB archive to stage cleanly, got error: %v", err)
+	}
+	if receivedLimit != MaxVerifyArchiveBytes {
+		t.Errorf("ReadFileTo limit = %d, want MaxVerifyArchiveBytes (%d)", receivedLimit, MaxVerifyArchiveBytes)
+	}
+
+	var pushedBytes int64
+	evalClient := &sandboxclient.FakeClient{
+		WriteFileFromFn: func(_ context.Context, filePath string, source io.Reader, mode os.FileMode) error {
+			if filePath != sandboxVerifyArchiveName || mode != 0o600 {
+				return fmt.Errorf("unexpected WriteFileFrom(%q, %o)", filePath, mode)
+			}
+			n, err := io.Copy(io.Discard, source)
+			pushedBytes = n
+			return err
+		},
+	}
+	if err := reconciler.pushStagedVerifyArchive(t.Context(), run, largeEval, evalClient); err != nil {
+		t.Fatalf("pushStagedVerifyArchive 11 MiB failed: %v", err)
+	}
+	if pushedBytes != archiveSize {
+		t.Errorf("pushed %d bytes, want %d", pushedBytes, archiveSize)
+	}
+
+	// 2. Archive exceeding MaxVerifyArchiveBytes names the offending verifyPaths and leaves no staged/temp files behind.
+	oversizedRun := run.DeepCopy()
+	oversizedRun.Name = "run-oversized-verify"
+	oversizedClient := &sandboxclient.FakeClient{
+		ReadFileToFn: func(_ context.Context, filePath string, destination io.Writer, limit int64) (int64, error) {
+			_, _ = destination.Write([]byte("partial-data"))
+			return 12, &discovery.LimitError{Stream: "file", Limit: limit}
+		},
+	}
+	stageErr := reconciler.stageVerifyOnlyInputsFromDiscovery(t.Context(), oversizedRun, evalStatuses, manifest, oversizedClient)
+	if stageErr == nil {
+		t.Fatalf("expected error when archive exceeds MaxVerifyArchiveBytes")
+	}
+	var isolationErr *repoIsolationError
+	if errors.As(stageErr, &isolationErr) && isolationErr.transient {
+		t.Errorf("expected non-transient limit error, got transient: %v", stageErr)
+	}
+	wantSubstring := fmt.Sprintf(`verifyPaths [".evals", "train-fasttext/tests"] exceeds limit (%d bytes)`, MaxVerifyArchiveBytes)
+	if !strings.Contains(stageErr.Error(), wantSubstring) {
+		t.Errorf("error = %q, want substring %q", stageErr.Error(), wantSubstring)
+	}
+	runStagingDir := reconciler.runVerifyStagingDir(oversizedRun.Namespace + "/" + oversizedRun.Name)
+	entries, readDirErr := os.ReadDir(runStagingDir)
+	if readDirErr != nil {
+		t.Fatalf("read staging dir %s: %v", runStagingDir, readDirErr)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected no leftover staged or temp files after limit error, found %d entries", len(entries))
+	}
+
+	// 3. Archive exceeding MaxVerifyArchiveBytes without verifyPaths keeps the "specify verifyPaths" guidance.
+	noPathsEval := largeEval
+	noPathsEval.VerifyPaths = nil
+	noPathsManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{noPathsEval}}
+	noPathsErr := reconciler.stageVerifyOnlyInputsFromDiscovery(t.Context(), oversizedRun, evalStatuses, noPathsManifest, oversizedClient)
+	if noPathsErr == nil {
+		t.Fatalf("expected error when archive without verifyPaths exceeds MaxVerifyArchiveBytes")
+	}
+	wantNoPaths := fmt.Sprintf("verification archive exceeds limit (%d bytes); specify verifyPaths", MaxVerifyArchiveBytes)
+	if !strings.Contains(noPathsErr.Error(), wantNoPaths) {
+		t.Errorf("error = %q, want substring %q", noPathsErr.Error(), wantNoPaths)
+	}
+}
+
+type repeatingByteReader struct {
+	value byte
+}
+
+func (r repeatingByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = r.value
+	}
+	return len(p), nil
 }
 
 func TestResolveInstructionReadPath(t *testing.T) {
