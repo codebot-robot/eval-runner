@@ -574,7 +574,12 @@ func (c *sandboxdClient) WriteFileFrom(ctx context.Context, filePath string, sou
 	}
 	requestURL := fmt.Sprintf("%s?mode=0%03o", c.fileURL(filePath), permissions)
 
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, source)
+	// Wrap io.Closer sources (such as *os.File) so http.Client.Do does not close a caller-owned handle.
+	requestBody := source
+	if _, isCloser := source.(io.Closer); isCloser {
+		requestBody = io.NopCloser(source)
+	}
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPut, requestURL, requestBody)
 	if err != nil {
 		return fmt.Errorf("failed to create HTTP PUT request: %w", err)
 	}

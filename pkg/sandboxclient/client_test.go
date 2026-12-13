@@ -840,14 +840,17 @@ func TestSandboxdClient_ReadFileToAndWriteFileFrom(t *testing.T) {
 		t.Errorf("destination received %d bytes, exceeding limit 9", cappedBuffer.Len())
 	}
 
-	// 4. WriteFileFrom streams the 11 MiB file from disk with Content-Length set.
+	// 4. WriteFileFrom streams the 11 MiB file from disk with Content-Length set without closing the caller's file.
 	uploadFile, err := os.Open(stagedPath)
 	if err != nil {
 		t.Fatalf("open staged file: %v", err)
 	}
-	defer func() { _ = uploadFile.Close() }()
 	if err := client.WriteFileFrom(t.Context(), ".eval-runner-verify.tar.gz", uploadFile, 0o600); err != nil {
+		_ = uploadFile.Close()
 		t.Fatalf("WriteFileFrom 11 MiB failed: %v", err)
+	}
+	if err := uploadFile.Close(); err != nil {
+		t.Fatalf("close upload file after WriteFileFrom: %v", err)
 	}
 	if receivedPutLength != largeSize || receivedPutBytes != largeSize {
 		t.Errorf("WriteFileFrom file upload: Content-Length=%d body=%d, want %d", receivedPutLength, receivedPutBytes, largeSize)
@@ -862,9 +865,12 @@ func TestSandboxdClient_ReadFileToAndWriteFileFrom(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open empty file: %v", err)
 	}
-	defer func() { _ = emptyFile.Close() }()
 	if err := client.WriteFileFrom(t.Context(), "empty.bin", emptyFile, 0o600); err != nil {
+		_ = emptyFile.Close()
 		t.Fatalf("WriteFileFrom empty file failed: %v", err)
+	}
+	if err := emptyFile.Close(); err != nil {
+		t.Fatalf("close empty file after WriteFileFrom: %v", err)
 	}
 	if receivedPutLength != 0 || receivedPutBytes != 0 {
 		t.Errorf("WriteFileFrom empty file: Content-Length=%d body=%d, want 0", receivedPutLength, receivedPutBytes)
