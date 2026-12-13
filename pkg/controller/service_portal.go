@@ -97,6 +97,7 @@ type ServicePortalClient interface {
 // - Model APIs (*.googleapis.com)
 // - Git hosts (github.com, *.github.com, *.githubusercontent.com)
 // - Python package repositories and tokenizer assets (pypi.org, *.pypi.org, files.pythonhosted.org, *.pythonhosted.org, openaipublic.blob.core.windows.net)
+// - Hugging Face Hub datasets, tokenizers, and model weights (huggingface.co, *.huggingface.co, hf.co, *.hf.co, *.xethub.hf.co, *.xethub-eu.hf.co, *.gcp.cdn.hf.co, *.aws.cdn.hf.co)
 // - Tool and package distributors for Terminal-Bench tasks (astral.sh, *.astral.sh, deb.debian.org, security.debian.org, *.debian.org, archive.ubuntu.com, security.ubuntu.com, ports.ubuntu.com, *.ubuntu.com)
 var DefaultServicePortalAllowedHosts = []string{
 	"*.googleapis.com",
@@ -108,6 +109,14 @@ var DefaultServicePortalAllowedHosts = []string{
 	"files.pythonhosted.org",
 	"*.pythonhosted.org",
 	"openaipublic.blob.core.windows.net",
+	"huggingface.co",
+	"*.huggingface.co",
+	"hf.co",
+	"*.hf.co",
+	"*.xethub.hf.co",
+	"*.xethub-eu.hf.co",
+	"*.gcp.cdn.hf.co",
+	"*.aws.cdn.hf.co",
 	"astral.sh",
 	"*.astral.sh",
 	"deb.debian.org",

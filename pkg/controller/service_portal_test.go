@@ -107,6 +107,23 @@ func TestBuildServicePortalEgressPolicy(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("defaults match multi-label Hugging Face Hub HTTPS endpoints", func(t *testing.T) {
+		policy := buildServicePortalEgressPolicy(ServicePortalOptions{
+			AllowedHosts:     DefaultServicePortalAllowedHosts,
+			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
+		}, nil, nil, nil)
+		for _, hostname := range []string{
+			"cas-bridge.xethub.hf.co",
+			"cas-server.xethub-eu.hf.co",
+			"us.gcp.cdn.hf.co",
+			"us.aws.cdn.hf.co",
+		} {
+			if matched := policy.Match(portalsv1.ProtocolHTTPS, hostname, 443); matched == nil || matched.GetHttps() == nil {
+				t.Errorf("expected default HTTPS policy to match %s:443, got %v", hostname, matched)
+			}
+		}
+	})
 }
 
 func TestBuildServicePortalEgressPolicy_GoProxyServicePortal(t *testing.T) {
