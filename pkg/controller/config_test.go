@@ -2217,3 +2217,62 @@ func TestResolve_SessionServerURL(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveWithDefaults_SessionServerURL(t *testing.T) {
+	defaultURL := DefaultInClusterSessionServerURL("")
+	if defaultURL != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Fatalf("DefaultInClusterSessionServerURL(\"\") = %q, want http://eval-runner-sessionserver.eval-runner.svc", defaultURL)
+	}
+	if customNamespaceURL := DefaultInClusterSessionServerURL("staging"); customNamespaceURL != "http://eval-runner-sessionserver.staging.svc" {
+		t.Fatalf("DefaultInClusterSessionServerURL(\"staging\") = %q, want http://eval-runner-sessionserver.staging.svc", customNamespaceURL)
+	}
+
+	defaults := map[string]string{"sessionServerURL": defaultURL}
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	var flagOptions Options
+	if err := BindFlags(flagSet, &flagOptions); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	if err := flagSet.Parse([]string{"--session-server-url=none"}); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+
+	testCases := []struct {
+		name           string
+		configMapValue string
+		resolveOptions []options.ResolveOption
+		want           string
+	}{
+		{name: "nil ConfigMap", resolveOptions: []options.ResolveOption{options.WithoutEnv()}, want: defaultURL},
+		{name: "blank ConfigMap value", configMapValue: "   ", resolveOptions: []options.ResolveOption{options.WithoutEnv()}, want: defaultURL},
+		{name: "ConfigMap none", configMapValue: "none", resolveOptions: []options.ResolveOption{options.WithoutEnv()}, want: ""},
+		{name: "ConfigMap custom URL", configMapValue: "https://sessions.internal:8443/", resolveOptions: []options.ResolveOption{options.WithoutEnv()}, want: "https://sessions.internal:8443"},
+		{
+			name: "environment none",
+			resolveOptions: []options.ResolveOption{options.WithLookupEnv(func(key string) (string, bool) {
+				return "none", key == "EVALRUNNER_SESSION_SERVER_URL"
+			})},
+			want: "",
+		},
+		{name: "flag none overrides ConfigMap", configMapValue: "https://sessions.internal:8443", resolveOptions: []options.ResolveOption{options.WithoutEnv(), options.WithFlagSet(flagSet)}, want: ""},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var configMap *corev1.ConfigMap
+			if testCase.configMapValue != "" {
+				configMap = &corev1.ConfigMap{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+					Data:       map[string]string{"sessionServerURL": testCase.configMapValue},
+				}
+			}
+			resolved, err := ResolveWithDefaults(configMap, defaults, testCase.resolveOptions...)
+			if err != nil {
+				t.Fatalf("ResolveWithDefaults failed: %v", err)
+			}
+			if resolved.SessionServerURL != testCase.want {
+				t.Errorf("SessionServerURL = %q, want %q", resolved.SessionServerURL, testCase.want)
+			}
+		})
+	}
+}
