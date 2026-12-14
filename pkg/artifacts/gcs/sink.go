@@ -358,6 +358,42 @@ func (s *GCSSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata,
 	return fmt.Sprintf("gs://%s/%s", s.bucket, manifestObject), nil
 }
 
+// StoreRun persists a terminal Run snapshot JSON as runs/<commit>/<runName>/run.json and returns the gs:// URI.
+func (s *GCSSink) StoreRun(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	if err := artifacts.ValidateSafeComponent("commit", meta.Commit); err != nil {
+		return "", err
+	}
+	if err := artifacts.ValidateSafeComponent("runName", meta.RunName); err != nil {
+		return "", err
+	}
+	if s.bucket == "" {
+		return "", fmt.Errorf("bucket name is empty")
+	}
+
+	objectPath := fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.RunName, artifacts.RunSnapshotFilename)
+	capLimit := s.effectiveCapBytes()
+	if int64(len(data)) > capLimit {
+		return "", &artifacts.ArtifactTooLargeError{
+			File:  objectPath,
+			Size:  int64(len(data)),
+			Limit: capLimit,
+		}
+	}
+
+	objectMetadata := map[string]string{
+		"run":    meta.RunName,
+		"commit": meta.Commit,
+	}
+	if meta.RunNamespace != "" {
+		objectMetadata["namespace"] = meta.RunNamespace
+	}
+	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, objectPath, "application/json", "", objectMetadata, data); err != nil {
+		return "", fmt.Errorf("store run snapshot to gs://%s/%s: %w", s.bucket, objectPath, err)
+	}
+
+	return fmt.Sprintf("gs://%s/%s", s.bucket, objectPath), nil
+}
+
 // StoreComparison persists comparison summary data as comparisons/<comparisonName>.json and returns the gs:// URI.
 func (s *GCSSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
 	if err := artifacts.ValidateSafeComponent("comparisonName", comparisonName); err != nil {

@@ -70,6 +70,11 @@ func (s *NoopSink) StoreManifest(ctx context.Context, meta RunMetadata, data []b
 	return "", nil
 }
 
+// StoreRun implements ArtifactSink for NoopSink.
+func (s *NoopSink) StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
+	return "", nil
+}
+
 // Load implements ArtifactSink for NoopSink.
 func (s *NoopSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return nil, fmt.Errorf("noop sink cannot load artifacts: %w", ErrNotFound)
@@ -277,6 +282,41 @@ func (s *LocalDirSink) StoreManifest(ctx context.Context, meta RunMetadata, data
 
 	if err := os.WriteFile(targetPath, data, 0644); err != nil {
 		return "", err
+	}
+
+	return targetPath, nil
+}
+
+// StoreRun implements ArtifactSink for LocalDirSink, writing runs/<commit>/<runName>/run.json.
+func (s *LocalDirSink) StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
+	if strings.TrimSpace(s.BaseDir) == "" {
+		return "", fmt.Errorf("base directory must not be empty")
+	}
+	if err := ValidateSafeComponent("commit", meta.Commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("runName", meta.RunName); err != nil {
+		return "", err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return "", fmt.Errorf("run snapshot size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+
+	targetDir := filepath.Join(s.BaseDir, "runs", meta.Commit, meta.RunName)
+	targetPath := filepath.Join(targetDir, RunSnapshotFilename)
+
+	cleanBase := filepath.Clean(s.BaseDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanBase, cleanTarget)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
+	}
+
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		return "", fmt.Errorf("creating run snapshot directory %q: %w", targetDir, err)
+	}
+	if err := os.WriteFile(targetPath, data, 0644); err != nil {
+		return "", fmt.Errorf("writing run snapshot %q: %w", targetPath, err)
 	}
 
 	return targetPath, nil

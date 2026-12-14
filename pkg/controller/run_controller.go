@@ -7366,7 +7366,8 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 }
 
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var finalizedRun *v1alpha1.Run
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
 		reader := client.Reader(r.runClient())
 		if r.RunAPIReader != nil {
@@ -7375,13 +7376,56 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 		if err := reader.Get(ctx, key, &latest); err != nil {
 			return err
 		}
+		previousPhase := latest.Status.Phase
 		mutate(&latest.Status, latest.Generation)
 		if err := r.runClient().Status().Update(ctx, &latest); err != nil {
 			return err
 		}
 		r.readWriteTracker().Record(key, latest.ResourceVersion)
+		if !isTerminalRunPhase(previousPhase) && isTerminalRunPhase(latest.Status.Phase) {
+			finalizedRun = latest.DeepCopy()
+		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if finalizedRun != nil {
+		r.persistTerminalRunSnapshot(ctx, finalizedRun)
+	}
+	return nil
+}
+
+func (r *RunReconciler) persistTerminalRunSnapshot(ctx context.Context, run *v1alpha1.Run) {
+	logger := log.FromContext(ctx)
+	snapshot := run.DeepCopy()
+	if snapshot.APIVersion == "" {
+		snapshot.APIVersion = v1alpha1.GroupVersion.String()
+	}
+	if snapshot.Kind == "" {
+		snapshot.Kind = "Run"
+	}
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		logger.Error(err, "failed to marshal terminal Run snapshot",
+			"run", run.Name, "namespace", run.Namespace, "phase", run.Status.Phase)
+		return
+	}
+	storeCtx, cancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
+	defer cancel()
+	storedPath, err := artifacts.StoreRunWithTimeout(storeCtx, r.artifactSink(), artifacts.RunMetadata{
+		RunName:      run.Name,
+		RunNamespace: run.Namespace,
+		Commit:       run.Spec.Repo.Commit,
+		Model:        run.Spec.Model,
+	}, data)
+	if err != nil {
+		logger.Error(err, "failed to persist terminal Run snapshot",
+			"run", run.Name, "namespace", run.Namespace, "commit", run.Spec.Repo.Commit, "phase", run.Status.Phase)
+		return
+	}
+	logger.V(1).Info("Persisted terminal Run snapshot",
+		"run", run.Name, "namespace", run.Namespace, "phase", run.Status.Phase, "path", storedPath)
 }
 
 func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, message string) (ctrl.Result, error) {

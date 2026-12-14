@@ -883,3 +883,75 @@ func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
 		fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
 	})
 }
+
+func TestStoreRun(t *testing.T) {
+	meta := artifacts.RunMetadata{
+		RunName:      "run-123",
+		RunNamespace: "eval-runner",
+		Commit:       "deadbeef",
+	}
+	payload := []byte(`{"apiVersion":"evalrunner.gke-labs.dev/v1alpha1","kind":"Run","metadata":{"name":"run-123"}}`)
+	tempDir := t.TempDir()
+	reloadDir := t.TempDir()
+
+	cases := []struct {
+		name           string
+		sink           artifacts.ArtifactSink
+		expectedTarget string
+	}{
+		{
+			name:           "LocalDirSink",
+			sink:           &artifacts.LocalDirSink{BaseDir: tempDir},
+			expectedTarget: filepath.Join(tempDir, "runs", "deadbeef", "run-123", artifacts.RunSnapshotFilename),
+		},
+		{
+			name:           "InMemorySink",
+			sink:           artifacts.NewInMemorySink(),
+			expectedTarget: "mem://runs/deadbeef/run-123/" + artifacts.RunSnapshotFilename,
+		},
+		{
+			name:           "ReloadableSink",
+			sink:           artifacts.NewReloadableSink(&artifacts.LocalDirSink{BaseDir: reloadDir}),
+			expectedTarget: filepath.Join(reloadDir, "runs", "deadbeef", "run-123", artifacts.RunSnapshotFilename),
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			storedPath, err := artifacts.StoreRunWithTimeout(t.Context(), testCase.sink, meta, payload)
+			if err != nil {
+				t.Fatalf("StoreRunWithTimeout failed: %v", err)
+			}
+			if storedPath != testCase.expectedTarget {
+				t.Errorf("storedPath = %q, want %q", storedPath, testCase.expectedTarget)
+			}
+			loaded, err := artifacts.LoadWithTimeout(t.Context(), testCase.sink, storedPath)
+			if err != nil {
+				t.Fatalf("LoadWithTimeout failed: %v", err)
+			}
+			if string(loaded) != string(payload) {
+				t.Errorf("loaded = %q, want %q", string(loaded), string(payload))
+			}
+			if _, err := testCase.sink.StoreRun(t.Context(), artifacts.RunMetadata{Commit: "../escape", RunName: "run-123"}, payload); err == nil {
+				t.Errorf("expected error for invalid commit")
+			}
+			if _, err := testCase.sink.StoreRun(t.Context(), artifacts.RunMetadata{Commit: "deadbeef"}, payload); err == nil {
+				t.Errorf("expected error for empty runName")
+			}
+		})
+	}
+
+	t.Run("NoopSink", func(t *testing.T) {
+		location, err := (&artifacts.NoopSink{}).StoreRun(t.Context(), meta, payload)
+		if err != nil || location != "" {
+			t.Errorf("NoopSink.StoreRun = (%q, %v), want (\"\", nil)", location, err)
+		}
+	})
+
+	t.Run("UnavailableSink", func(t *testing.T) {
+		unavailable := artifacts.NewUnavailableSink("eval-bucket", errors.New("no credentials"))
+		if _, err := unavailable.StoreRun(t.Context(), meta, payload); err == nil {
+			t.Fatal("expected error from UnavailableSink, got nil")
+		}
+	})
+}

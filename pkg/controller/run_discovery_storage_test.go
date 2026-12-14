@@ -571,6 +571,10 @@ func (f *failingSink) StoreManifest(ctx context.Context, meta artifacts.RunMetad
 	return "", f.err
 }
 
+func (f *failingSink) StoreRun(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	return "", f.err
+}
+
 func (f *failingSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return nil, f.err
 }

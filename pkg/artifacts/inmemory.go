@@ -105,6 +105,39 @@ func (s *InMemorySink) StoreManifest(ctx context.Context, meta RunMetadata, data
 	return uri, nil
 }
 
+// StoreRun persists a terminal Run snapshot JSON as runs/<commit>/<runName>/run.json.
+func (s *InMemorySink) StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
+	if err := ValidateSafeComponent("commit", meta.Commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("runName", meta.RunName); err != nil {
+		return "", err
+	}
+
+	limit := s.maxBytes
+	if limit <= 0 {
+		limit = DefaultMaxLoadBytes
+	}
+	if int64(len(data)) > limit {
+		return "", fmt.Errorf("run snapshot size %d exceeds maximum allowed size of %d bytes", len(data), limit)
+	}
+
+	objectKey := fmt.Sprintf("runs/%s/%s/%s", meta.Commit, meta.RunName, RunSnapshotFilename)
+	copied := make([]byte, len(data))
+	copy(copied, data)
+
+	s.mu.Lock()
+	s.objects[objectKey] = copied
+	s.metadata[objectKey] = map[string]string{
+		"run":       meta.RunName,
+		"namespace": meta.RunNamespace,
+		"commit":    meta.Commit,
+	}
+	s.mu.Unlock()
+
+	return fmt.Sprintf("mem://%s", objectKey), nil
+}
+
 func inMemoryEvalObjectKey(meta RunMetadata, filename string) string {
 	if meta.Commit != "" {
 		if meta.RunName != "" {

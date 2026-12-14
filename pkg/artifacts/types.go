@@ -273,6 +273,9 @@ type ArtifactSink interface {
 	// StoreManifest persists the discovered manifest JSON as runs/<commit>/manifest.json and returns the storage path or URI.
 	StoreManifest(ctx context.Context, meta RunMetadata, data []byte) (string, error)
 
+	// StoreRun persists a terminal Run snapshot JSON as runs/<commit>/<runName>/run.json and returns the storage path or URI.
+	StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error)
+
 	// Load retrieves raw artifact bytes from the given storage path or URI, bounded by the maximum allowed artifact size.
 	Load(ctx context.Context, path string) ([]byte, error)
 
@@ -311,6 +314,9 @@ type AccessChecker interface {
 type EvalFileStorer interface {
 	StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error)
 }
+
+// RunSnapshotFilename is the filename used for persisted terminal Run snapshots.
+const RunSnapshotFilename = "run.json"
 
 // PrebuildMarkerFilename is the filename used for per-commit prebuild completion markers.
 const PrebuildMarkerFilename = "done.json"

@@ -288,6 +288,25 @@ func (s *ReloadableSink) StoreManifest(ctx context.Context, meta RunMetadata, da
 	return ts.sink.StoreManifest(ctx, meta, data)
 }
 
+// StoreRun persists a terminal Run snapshot JSON using the current active sink.
+func (s *ReloadableSink) StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		return "", ErrSinkClosed
+	}
+	tracked := s.currentTracked
+	if tracked == nil || tracked.sink == nil {
+		s.mu.RUnlock()
+		return "", ErrNoSinkConfigured
+	}
+	tracked.wg.Add(1)
+	s.mu.RUnlock()
+	defer tracked.wg.Done()
+
+	return tracked.sink.StoreRun(ctx, meta, data)
+}
+
 // Load retrieves raw artifact bytes from the given storage path using the current active sink.
 func (s *ReloadableSink) Load(ctx context.Context, path string) ([]byte, error) {
 	s.mu.RLock()

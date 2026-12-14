@@ -32,6 +32,15 @@ func manifestTarget(sink ArtifactSink, commit string) string {
 	return commit
 }
 
+func runTarget(sink ArtifactSink, commit, runName string) string {
+	if sink != nil {
+		if prefix := sink.ArtifactPrefix(commit); prefix != "" {
+			return fmt.Sprintf("%s%s/%s", prefix, runName, RunSnapshotFilename)
+		}
+	}
+	return fmt.Sprintf("runs/%s/%s/%s", commit, runName, RunSnapshotFilename)
+}
+
 // ArtifactTarget resolves the storage target or URI for an eval artifact.
 // When runName is non-empty, the path is scoped under runs/<commit>/<runName>/<evalID>/<filename>.
 // When runName is empty, the legacy path runs/<commit>/<evalID>/<filename> is used.
@@ -127,6 +136,17 @@ func StoreManifestWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 	target := manifestTarget(sink, meta.Commit)
 	return storeWithTimeout(ctx, "store manifest", target, func() (string, error) {
 		return sink.StoreManifest(ctx, meta, data)
+	})
+}
+
+// StoreRunWithTimeout executes sink.StoreRun concurrently, returning immediately if ctx expires.
+func StoreRunWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	target := runTarget(sink, meta.Commit, meta.RunName)
+	return storeWithTimeout(ctx, "store run", target, func() (string, error) {
+		return sink.StoreRun(ctx, meta, data)
 	})
 }
 

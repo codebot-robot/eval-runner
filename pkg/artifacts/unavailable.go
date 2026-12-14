@@ -86,6 +86,11 @@ func (s *UnavailableSink) StoreManifest(ctx context.Context, meta RunMetadata, d
 	return "", fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
 }
 
+// StoreRun implements ArtifactSink, failing immediately with the unavailability error.
+func (s *UnavailableSink) StoreRun(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
+	return "", fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)
+}
+
 // Load implements ArtifactSink, failing immediately with the unavailability error.
 func (s *UnavailableSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return nil, fmt.Errorf("artifactBucket is set but artifact storage is unavailable: %w", s.err)

@@ -2340,6 +2340,9 @@ func (s *errorSink) StoreComparison(ctx context.Context, comparisonName string, 
 func (s *errorSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
 	return "", nil
 }
+func (s *errorSink) StoreRun(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	return "", nil
+}
 func (s *errorSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return nil, s.err
 }

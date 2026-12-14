@@ -1289,3 +1289,54 @@ func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *test
 	}
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
 }
+
+func TestGCSSink_StoreRun(t *testing.T) {
+	ctx := t.Context()
+	fakeClient := fakes.NewFakeStorageClient()
+	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient))
+	if err != nil {
+		t.Fatalf("New GCSSink failed: %v", err)
+	}
+
+	meta := artifacts.RunMetadata{
+		RunName:      "run-42",
+		RunNamespace: "eval-runner",
+		Commit:       "abc1234",
+	}
+	payload := []byte(`{"apiVersion":"evalrunner.gke-labs.dev/v1alpha1","kind":"Run","metadata":{"name":"run-42"}}`)
+
+	storedURI, err := sink.StoreRun(ctx, meta, payload)
+	if err != nil {
+		t.Fatalf("StoreRun failed: %v", err)
+	}
+	wantURI := "gs://eval-bucket/runs/abc1234/run-42/run.json"
+	if storedURI != wantURI {
+		t.Errorf("storedURI = %q, want %q", storedURI, wantURI)
+	}
+
+	object, ok := fakeClient.GetObject("eval-bucket", "runs/abc1234/run-42/run.json")
+	if !ok {
+		t.Fatalf("expected object runs/abc1234/run-42/run.json in bucket")
+	}
+	if object.ContentType != "application/json" || object.ContentEncoding != "" {
+		t.Errorf("object headers = (%q, %q), want (application/json, \"\")", object.ContentType, object.ContentEncoding)
+	}
+	if object.Metadata["run"] != "run-42" || object.Metadata["namespace"] != "eval-runner" || object.Metadata["commit"] != "abc1234" {
+		t.Errorf("unexpected metadata: %+v", object.Metadata)
+	}
+
+	loaded, err := sink.Load(ctx, storedURI)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if string(loaded) != string(payload) {
+		t.Errorf("loaded = %q, want %q", string(loaded), string(payload))
+	}
+
+	if _, err := sink.StoreRun(ctx, artifacts.RunMetadata{Commit: "../bad", RunName: "run-42"}, payload); err == nil {
+		t.Errorf("expected error for invalid commit")
+	}
+	if _, err := sink.StoreRun(ctx, artifacts.RunMetadata{Commit: "abc1234", RunName: "bad/name"}, payload); err == nil {
+		t.Errorf("expected error for invalid runName")
+	}
+}

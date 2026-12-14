@@ -18199,6 +18199,10 @@ func (b *blockingSinkComparison) StoreManifest(ctx context.Context, meta artifac
 	return "", nil
 }
 
+func (b *blockingSinkComparison) StoreRun(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	return "", nil
+}
+
 func (b *blockingSinkComparison) Load(ctx context.Context, path string) ([]byte, error) {
 	if b.loadFn != nil {
 		return b.loadFn(ctx, path)
