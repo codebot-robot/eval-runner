@@ -30,11 +30,16 @@ import (
 )
 
 const (
-	defaultBaseURL     = "https://generativelanguage.googleapis.com"
-	defaultHTTPTimeout = 2 * time.Minute
-	bashToolName       = "bash"
-	apiKeyHeaderName   = "x-goog-api-key"
+	defaultBaseURL               = "https://generativelanguage.googleapis.com"
+	defaultHTTPTimeout           = 2 * time.Minute
+	defaultEmptyCandidateBackoff = 1 * time.Second
+	maxEmptyCandidateBackoff     = 60 * time.Second
+	maxEmptyCandidateRetries     = 2
+	bashToolName                 = "bash"
+	apiKeyHeaderName             = "x-goog-api-key"
 )
+
+var errEmptyCandidates = errors.New("gemini API returned empty candidates")
 
 // Options configures a Client.
 type Options struct {
@@ -95,14 +100,31 @@ type geminiFunctionDeclaration struct {
 	Parameters  map[string]any `json:"parameters"`
 }
 
+type geminiSafetyRating struct {
+	Category    string `json:"category"`
+	Probability string `json:"probability"`
+	Blocked     bool   `json:"blocked,omitempty"`
+}
+
+type geminiPromptFeedback struct {
+	BlockReason        string               `json:"blockReason"`
+	BlockReasonMessage string               `json:"blockReasonMessage"`
+	SafetyRatings      []geminiSafetyRating `json:"safetyRatings"`
+}
+
+type geminiCandidate struct {
+	Content struct {
+		Parts []geminiPart `json:"parts"`
+	} `json:"content"`
+	FinishReason  string               `json:"finishReason"`
+	FinishMessage string               `json:"finishMessage"`
+	SafetyRatings []geminiSafetyRating `json:"safetyRatings"`
+}
+
 type geminiResponse struct {
-	Candidates []struct {
-		Content struct {
-			Parts []geminiPart `json:"parts"`
-		} `json:"content"`
-		FinishReason string `json:"finishReason"`
-	} `json:"candidates"`
-	UsageMetadata *struct {
+	Candidates     []geminiCandidate     `json:"candidates"`
+	PromptFeedback *geminiPromptFeedback `json:"promptFeedback"`
+	UsageMetadata  *struct {
 		PromptTokenCount     int `json:"promptTokenCount"`
 		CandidatesTokenCount int `json:"candidatesTokenCount"`
 	} `json:"usageMetadata"`
@@ -251,6 +273,35 @@ func (client *Client) Generate(ctx context.Context, request agent.Request) (*age
 	header.Set("Content-Type", "application/json")
 	header.Set(apiKeyHeaderName, client.apiKey)
 
+	backoffDuration := client.initialBackoff
+	if backoffDuration <= 0 {
+		backoffDuration = defaultEmptyCandidateBackoff
+	}
+	backoffDuration = min(backoffDuration, maxEmptyCandidateBackoff)
+
+	for attempt := 0; ; attempt++ {
+		response, err := client.generateOnce(ctx, endpointURL, header, encodedBody)
+		if err == nil || !errors.Is(err, errEmptyCandidates) {
+			return response, err
+		}
+		if attempt >= maxEmptyCandidateRetries {
+			return nil, fmt.Errorf("after %s: %w", formatAttempts(attempt+1), err)
+		}
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) < backoffDuration {
+			return nil, fmt.Errorf("after %s (stopped because no time left to retry): %w", formatAttempts(attempt+1), err)
+		}
+		timer := time.NewTimer(backoffDuration)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		backoffDuration = min(backoffDuration*2, maxEmptyCandidateBackoff)
+	}
+}
+
+func (client *Client) generateOnce(ctx context.Context, endpointURL string, header http.Header, encodedBody []byte) (*agent.Response, error) {
 	httpResponse, err := modelclient.PostWithRetry(ctx, modelclient.PostOptions{
 		HTTPClient:     client.httpClient,
 		EndpointURL:    endpointURL,
@@ -281,7 +332,10 @@ func (client *Client) parseResponse(responseBytes []byte) (*agent.Response, erro
 		return nil, fmt.Errorf("decode response: %w", err)
 	}
 	if len(apiResponse.Candidates) == 0 {
-		return nil, errors.New("gemini API returned empty candidates")
+		if apiResponse.PromptFeedback != nil && strings.TrimSpace(apiResponse.PromptFeedback.BlockReason) != "" {
+			return nil, client.formatPromptBlockedError(apiResponse.PromptFeedback)
+		}
+		return nil, errEmptyCandidates
 	}
 
 	candidate := apiResponse.Candidates[0]
@@ -321,17 +375,82 @@ func (client *Client) parseResponse(responseBytes []byte) (*agent.Response, erro
 	}
 	result.Text = strings.Join(textParts, "\n")
 	if len(result.ToolCalls) == 0 && result.Text == "" {
-		finishReason := candidate.FinishReason
-		if finishReason == "" {
-			finishReason = "UNSPECIFIED"
-		}
+		finishReason := strings.TrimSpace(candidate.FinishReason)
 		if finishReason == "MAX_TOKENS" {
 			result.Text = "[model stopped with no content (finishReason: MAX_TOKENS)]"
 			return result, nil
 		}
-		return nil, fmt.Errorf("gemini candidate stopped with no content (finishReason: %s)", finishReason)
+		return nil, client.formatCandidateNoContentError(candidate)
 	}
 	return result, nil
+}
+
+func (client *Client) formatPromptBlockedError(feedback *geminiPromptFeedback) error {
+	details := []string{fmt.Sprintf("blockReason: %s", strings.TrimSpace(feedback.BlockReason))}
+	if ratings := formatSafetyRatings(feedback.SafetyRatings); ratings != "" {
+		details = append(details, fmt.Sprintf("safetyRatings: %s", ratings))
+	}
+	if message := strings.TrimSpace(feedback.BlockReasonMessage); message != "" {
+		return fmt.Errorf("gemini API blocked prompt (%s): %s", strings.Join(details, ", "), client.redactAPIKey(message))
+	}
+	return fmt.Errorf("gemini API blocked prompt (%s)", strings.Join(details, ", "))
+}
+
+func (client *Client) formatCandidateNoContentError(candidate geminiCandidate) error {
+	finishReason := strings.TrimSpace(candidate.FinishReason)
+	if finishReason == "" {
+		finishReason = "UNSPECIFIED"
+	}
+	details := []string{fmt.Sprintf("finishReason: %s", finishReason)}
+	if ratings := formatSafetyRatings(candidate.SafetyRatings); ratings != "" {
+		details = append(details, fmt.Sprintf("safetyRatings: %s", ratings))
+	}
+	if finishMessage := strings.TrimSpace(candidate.FinishMessage); finishMessage != "" {
+		return fmt.Errorf("gemini candidate stopped with no content (%s): %s", strings.Join(details, ", "), client.redactAPIKey(finishMessage))
+	}
+	return fmt.Errorf("gemini candidate stopped with no content (%s)", strings.Join(details, ", "))
+}
+
+func formatSafetyRatings(ratings []geminiSafetyRating) string {
+	var flagged []string
+	for _, rating := range ratings {
+		if rating.Blocked {
+			if formatted := formatSafetyRating(rating); formatted != "" {
+				flagged = append(flagged, formatted)
+			}
+		}
+	}
+	if len(flagged) == 0 {
+		for _, rating := range ratings {
+			probability := strings.TrimSpace(rating.Probability)
+			if probability != "" && probability != "NEGLIGIBLE" && probability != "HARM_PROBABILITY_UNSPECIFIED" {
+				if formatted := formatSafetyRating(rating); formatted != "" {
+					flagged = append(flagged, formatted)
+				}
+			}
+		}
+	}
+	return strings.Join(flagged, ", ")
+}
+
+func formatSafetyRating(rating geminiSafetyRating) string {
+	category := strings.TrimSpace(rating.Category)
+	probability := strings.TrimSpace(rating.Probability)
+	switch {
+	case category != "" && probability != "":
+		return fmt.Sprintf("%s=%s", category, probability)
+	case category != "":
+		return category
+	default:
+		return probability
+	}
+}
+
+func formatAttempts(attempts int) string {
+	if attempts == 1 {
+		return "1 attempt"
+	}
+	return fmt.Sprintf("%d attempts", attempts)
 }
 
 func (client *Client) formatAPIError(statusText string, responseBytes []byte) error {
