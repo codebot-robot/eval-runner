@@ -174,6 +174,9 @@ func OpenStore(options StoreOptions) (*Store, error) {
 	if err := initializeDatabase(db, inMemory); err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	if err := backfillRunSummaries(context.Background(), db, options.Now); err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
 
 	// For file-backed WAL databases, open a separate bounded read-only pool so
 	// streaming LIST responses do not block concurrent writes or other readers.
@@ -309,6 +312,26 @@ CREATE TABLE IF NOT EXISTS watch_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_watch_events_kind_rv ON watch_events (kind, rv);
+
+CREATE TABLE IF NOT EXISTS run_summaries (
+	namespace         TEXT NOT NULL,
+	name              TEXT NOT NULL,
+	repository_url    TEXT NOT NULL,
+	commit_sha        TEXT NOT NULL,
+	model             TEXT NOT NULL,
+	phase             TEXT NOT NULL,
+	evals_total       INTEGER NOT NULL,
+	evals_completed   INTEGER NOT NULL,
+	evals_failed      INTEGER NOT NULL,
+	mean_success_rate REAL,
+	total_cost_usd    REAL,
+	created_at        TEXT NOT NULL,
+	updated_at        TEXT NOT NULL,
+	PRIMARY KEY (namespace, name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_summaries_repo_model ON run_summaries (repository_url, model, commit_sha);
+CREATE INDEX IF NOT EXISTS idx_run_summaries_phase ON run_summaries (phase, created_at);
 `
 	if _, err := db.Exec(schemaSQL); err != nil {
 		return fmt.Errorf("initializing sqlite schema: %w", err)
@@ -351,7 +374,8 @@ func (s *Store) Create(ctx context.Context, kind, namespace, generateName string
 	if err != nil {
 		return nil, err
 	}
-	object, err := s.prepareNewObject(adapter, namespace, generateName, input)
+	now := s.now().Truncate(time.Second)
+	object, err := s.prepareNewObject(adapter, namespace, generateName, input, now)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +410,7 @@ func (s *Store) Create(ctx context.Context, kind, namespace, generateName string
 	if err != nil {
 		return nil, err
 	}
-	if err := insertObjectRow(ctx, tx, adapter, object, resourceVersion, data); err != nil {
+	if err := insertObjectRow(ctx, tx, adapter, object, resourceVersion, data, now); err != nil {
 		return nil, err
 	}
 	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Added, kind, namespace, name, data, nil); err != nil {
@@ -411,7 +435,7 @@ func (s *Store) Create(ctx context.Context, kind, namespace, generateName string
 	return created, nil
 }
 
-func (s *Store) prepareNewObject(adapter objectAdapter, namespace, generateName string, input Object) (Object, error) {
+func (s *Store) prepareNewObject(adapter objectAdapter, namespace, generateName string, input Object, now time.Time) (Object, error) {
 	if namespace == "" {
 		return nil, apierrors.NewBadRequest("namespace is required")
 	}
@@ -443,7 +467,7 @@ func (s *Store) prepareNewObject(adapter objectAdapter, namespace, generateName 
 		}
 	}
 
-	adapter.InitializeNew(object, namespace, name, effectiveGenerateName, uuid.NewString(), s.now().Truncate(time.Second))
+	adapter.InitializeNew(object, namespace, name, effectiveGenerateName, uuid.NewString(), now)
 	return object, nil
 }
 
@@ -765,7 +789,7 @@ func (s *Store) persistUpdatedObjectInTx(
 	if err != nil {
 		return WatchEvent{}, err
 	}
-	if err := upsertObjectRow(ctx, tx, adapter, updated, resourceVersion, updatedData); err != nil {
+	if err := upsertObjectRow(ctx, tx, adapter, updated, resourceVersion, updatedData, s.now().Truncate(time.Second)); err != nil {
 		return WatchEvent{}, err
 	}
 	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Modified, adapter.Kind(), updatedInfo.namespace, updatedInfo.name, updatedData, existingData); err != nil {
@@ -945,6 +969,11 @@ func (s *Store) deleteObjectImmediateInTx(
 		kind, targetInfo.namespace, targetInfo.name,
 	); err != nil {
 		return nil, fmt.Errorf("deleting %s %s/%s: %w", kind, targetInfo.namespace, targetInfo.name, err)
+	}
+	if summarySyncer, ok := adapter.(summaryAdapter); ok {
+		if err := summarySyncer.DeleteSummary(ctx, tx, targetInfo.namespace, targetInfo.name); err != nil {
+			return nil, err
+		}
 	}
 
 	resourceVersion, err := allocateResourceVersion(ctx, tx)
@@ -1272,7 +1301,7 @@ func readMetaInt64(ctx context.Context, tx *sql.Tx, key string) (int64, error) {
 	return value, nil
 }
 
-func insertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object, resourceVersion int64, data []byte) error {
+func insertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object, resourceVersion int64, data []byte, updatedAt time.Time) error {
 	kind := adapter.Kind()
 	info, _ := adapter.Info(object)
 	if _, err := tx.ExecContext(ctx,
@@ -1281,10 +1310,10 @@ func insertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, obj
 	); err != nil {
 		return fmt.Errorf("inserting %s %s/%s: %w", kind, info.namespace, info.name, err)
 	}
-	return replaceObjectIndexes(ctx, tx, adapter, object)
+	return replaceObjectIndexes(ctx, tx, adapter, object, updatedAt)
 }
 
-func upsertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object, resourceVersion int64, data []byte) error {
+func upsertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object, resourceVersion int64, data []byte, updatedAt time.Time) error {
 	kind := adapter.Kind()
 	info, _ := adapter.Info(object)
 	if _, err := tx.ExecContext(ctx,
@@ -1293,10 +1322,10 @@ func upsertObjectRow(ctx context.Context, tx *sql.Tx, adapter objectAdapter, obj
 	); err != nil {
 		return fmt.Errorf("updating %s %s/%s: %w", kind, info.namespace, info.name, err)
 	}
-	return replaceObjectIndexes(ctx, tx, adapter, object)
+	return replaceObjectIndexes(ctx, tx, adapter, object, updatedAt)
 }
 
-func replaceObjectIndexes(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object) error {
+func replaceObjectIndexes(ctx context.Context, tx *sql.Tx, adapter objectAdapter, object Object, updatedAt time.Time) error {
 	kind := adapter.Kind()
 	info, _ := adapter.Info(object)
 	namespace := info.namespace
@@ -1326,6 +1355,11 @@ func replaceObjectIndexes(ctx context.Context, tx *sql.Tx, adapter objectAdapter
 			kind, namespace, name, owner.kind, owner.name, owner.uid,
 		); err != nil {
 			return fmt.Errorf("inserting owner %s/%s for %s %s/%s: %w", owner.kind, owner.name, kind, namespace, name, err)
+		}
+	}
+	if summarySyncer, ok := adapter.(summaryAdapter); ok {
+		if err := summarySyncer.UpsertSummary(ctx, tx, object, updatedAt); err != nil {
+			return err
 		}
 	}
 	return nil
