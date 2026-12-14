@@ -44,6 +44,7 @@ DEFAULT_NAMESPACE = "eval-runner"
 DEFAULT_CONFIGMAP = "eval-runner-config"
 
 CONTROLLER_DEPLOYMENT = "eval-runner-controller"
+UI_DEPLOYMENT = "eval-runner-ui"
 WEBHOOK_DEPLOYMENT = "eval-runner-webhook"
 
 # Keys read once at startup that require restarting their deployment to take effect.
@@ -53,11 +54,11 @@ RESTART_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
     "gcpProjectPool": (CONTROLLER_DEPLOYMENT,),
     "gcpProjectEvalRoles": (CONTROLLER_DEPLOYMENT,),
     "gkeClusterPool": (CONTROLLER_DEPLOYMENT,),
+    "runServerURL": (CONTROLLER_DEPLOYMENT, UI_DEPLOYMENT),
     "servicePortalControllerAddress": (CONTROLLER_DEPLOYMENT,),
     "servicePortalControllerCAFile": (CONTROLLER_DEPLOYMENT,),
     "servicePortalTokenFile": (CONTROLLER_DEPLOYMENT,),
     "sessionServerURL": (CONTROLLER_DEPLOYMENT,),
-    "runServerURL": (CONTROLLER_DEPLOYMENT,),
     "allowedCloneHosts": (WEBHOOK_DEPLOYMENT,),
     "defaultBatchSize": (WEBHOOK_DEPLOYMENT,),
     "defaultBudgetUSD": (WEBHOOK_DEPLOYMENT,),

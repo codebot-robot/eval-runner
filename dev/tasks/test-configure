@@ -148,7 +148,10 @@ class MergeAndRestartUnitTests(unittest.TestCase):
         )
         self.assertEqual(
             configure.deployments_needing_restart(["runServerURL"]),
-            {"eval-runner-controller": ["runServerURL"]},
+            {
+                "eval-runner-controller": ["runServerURL"],
+                "eval-runner-ui": ["runServerURL"],
+            },
         )
         self.assertEqual(
             configure.deployments_needing_restart(
