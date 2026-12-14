@@ -216,12 +216,33 @@ type RepoOverviewModelColumn struct {
 	FilterLink string
 }
 
+// OverviewEfficiency holds cost efficiency and median latency metrics for a model or overview.
+type OverviewEfficiency struct {
+	CostRunsCount        int
+	AverageRunCostStr    string
+	HasAverageEvalCost   bool
+	AverageEvalCostUSD   float64
+	AverageEvalCostStr   string
+	CostBarPercent       float64
+	HasCostPerPass       bool
+	CostPerPassUSD       float64
+	CostPerPassStr       string
+	CostPerPassTooltip   string
+	HasMedianLatency     bool
+	MedianLatencyStr     string
+	MedianLatencyTooltip string
+}
+
 // RepoOverviewModelSummary summarizes headline performance for one model in multi-model comparison mode.
 type RepoOverviewModelSummary struct {
 	Model             string
 	Color             string
 	FilterLink        string
 	HasScore          bool
+	ScorePoint        float64
+	ScoreWidthPercent float64
+	IsTopScore        bool
+	IsBestValue       bool
 	ScorePercent      string
 	CIPercent         string
 	ScoreClass        string
@@ -234,6 +255,7 @@ type RepoOverviewModelSummary struct {
 	CostStr           string
 	CostTooltip       string
 	Sparkline         SparklineSVG
+	OverviewEfficiency
 }
 
 // RepoModelOption represents a selectable model filter or side-by-side comparison toggle on the overview.
@@ -272,6 +294,8 @@ type RepoOverviewView struct {
 	ModelOptions      []RepoModelOption
 	ModelSummaries    []RepoOverviewModelSummary
 	ComparisonModels  []RepoOverviewModelColumn
+	HasModelCost      bool
+	HasModelLatency   bool
 	HasModelPairDelta bool
 	PairDeltaLabel    string
 	PairDeltaTooltip  string
@@ -297,6 +321,7 @@ type RepoOverviewView struct {
 	OverallCostTooltip   string
 	InProgressRunsCount  int
 	InProgressRunsLink   string
+	OverviewEfficiency
 
 	// Distribution bar & status breakdown
 	FailingCount      int

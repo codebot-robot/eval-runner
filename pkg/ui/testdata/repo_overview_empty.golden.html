@@ -738,6 +738,18 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
   gap: 6px;
   flex-wrap: wrap;
 }
+.model-summary-stats, .hero-efficiency-row {
+  display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+  font-size: 12px; color: var(--ink-2);
+}
+.model-summary-stats { padding-top: 6px; border-top: 1px solid var(--line); }
+.hero-efficiency-row { margin-bottom: 14px; color: var(--muted); }
+.score-cost-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.score-cost-header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.cost-bar-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.score-bar-cost { background: var(--indigo); }
+.efficiency-badge { font-size: 10px; padding: 1px 6px; }
+.eval-cost-inline { font-family: var(--mono); font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-col-header {
   display: inline-flex;
   align-items: center;

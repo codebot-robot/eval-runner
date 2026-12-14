@@ -16,6 +16,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -2307,4 +2308,137 @@ func TestRepoOverview_MultiModelCompareAndFilter(t *testing.T) {
 			t.Errorf("did not expect pairwise Largest gap sort option when comparing 3 models")
 		}
 	})
+}
+
+func TestRepoOverview_PerModelCostEfficiencyAndScoreVsCost(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	floatPtr := func(value float64) *float64 { return &value }
+	evalStart := metav1.NewTime(now.Add(-20 * time.Second))
+	evalEndShort := metav1.NewTime(now.Add(-12 * time.Second)) // 8s
+	evalEndLong := metav1.NewTime(now.Add(-8 * time.Second))   // 12s
+
+	// Model A (gemini-4): 2 runs with per-eval CostUSD and Latency.P50.
+	// Total spend = $0.60 across 2 runs ($0.30/run), 3 costed evals ($0.20/eval),
+	// pass sum = 0.9 + 0.9 + 0.9 = 2.7 -> cost/pass = 0.60/2.7 = $0.22.
+	// Median p50 latency across (20s, 30s, 40s) = 30s.
+	gemini4Run1 := v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-gemini4-1", Namespace: "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-2 * time.Hour)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-2 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{Model: "gemini-4", Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111aaaa"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted, CostUSD: floatPtr(0.30),
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, CostUSD: floatPtr(0.30), CostSource: v1alpha1.CostSourceDefault, Latency: &v1alpha1.EvalLatency{P50: 20}},
+			},
+		},
+	}
+	gemini4Run2 := v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-gemini4-2", Namespace: "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-1 * time.Hour)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-1 * time.Hour).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{Model: "gemini-4", Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222bbbb"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted, CostUSD: floatPtr(0.30),
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, CostUSD: floatPtr(0.20), CostSource: v1alpha1.CostSourceDefault, Latency: &v1alpha1.EvalLatency{P50: 30}},
+				{ID: "suite/b", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, CostUSD: floatPtr(0.10), CostSource: v1alpha1.CostSourceDefault, Latency: &v1alpha1.EvalLatency{P50: 40}},
+			},
+		},
+	}
+
+	// Model B (gemini-3.8-flash): run-level CostUSD fallback (no EvalStatus.CostUSD) and wall-clock duration fallback.
+	// Total spend = $0.10 across 1 run ($0.10/run), 2 evals ($0.05/eval), pass sum = 1.6 -> cost/pass = $0.06.
+	// Median duration across (8s, 12s) = 10s.
+	flashRun := v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-flash-1", Namespace: "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-30 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-30 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{Model: "gemini-3.8-flash", Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222bbbb"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted, CostUSD: floatPtr(0.10),
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 8, StartedAt: &evalStart, FinishedAt: &evalEndShort},
+				{ID: "suite/b", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 8, StartedAt: &evalStart, FinishedAt: &evalEndLong},
+			},
+		},
+	}
+
+	// Model C (zero-pass-model): costed but 0 passes -> CostPerPass omitted safely.
+	zeroPassRun := v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "base-zero-1", Namespace: "eval-runner",
+			CreationTimestamp: metav1.NewTime(now.Add(-45 * time.Minute)),
+			Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+			Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Add(-45 * time.Minute).Format(time.RFC3339)},
+		},
+		Spec: v1alpha1.RunSpec{Model: "zero-pass-model", Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222bbbb"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 0, CostUSD: floatPtr(0.08)},
+			},
+		},
+	}
+
+	obs := buildRepoObservations([]v1alpha1.Run{gemini4Run1, gemini4Run2, flashRun, zeroPassRun}, ref, "main", "", "", false)
+	view := buildRepoOverviewView(obs, "eval-runner", repoOverviewQueryParams{Sort: EvalSortScoreAsc})
+
+	if !view.IsModelComparison || !view.HasModelCost || !view.HasModelLatency {
+		t.Fatalf("expected comparison view with cost and latency, got compare=%v cost=%v latency=%v",
+			view.IsModelComparison, view.HasModelCost, view.HasModelLatency)
+	}
+
+	byModel := make(map[string]RepoOverviewModelSummary, len(view.ModelSummaries))
+	for _, summary := range view.ModelSummaries {
+		byModel[summary.Model] = summary
+	}
+
+	g4 := byModel["gemini-4"]
+	if !g4.HasCost || g4.CostStr != "$0.60" || g4.CostRunsCount != 2 || g4.AverageRunCostStr != "$0.30" ||
+		g4.AverageEvalCostStr != "$0.20" || g4.CostPerPassStr != "$0.22" || g4.MedianLatencyStr != "30s" ||
+		!g4.IsTopScore || g4.IsBestValue || g4.CostBarPercent != 100.0 {
+		t.Errorf("unexpected gemini-4 summary: %+v", g4)
+	}
+
+	flash := byModel["gemini-3.8-flash"]
+	if !flash.HasCost || flash.CostStr != "$0.10" || flash.CostRunsCount != 1 || flash.AverageRunCostStr != "$0.10" ||
+		flash.AverageEvalCostStr != "$0.05" || flash.CostPerPassStr != "$0.06" || flash.MedianLatencyStr != "10s" ||
+		flash.IsTopScore || !flash.IsBestValue || math.Abs(flash.CostBarPercent-25.0) > 1e-6 {
+		t.Errorf("unexpected gemini-3.8-flash summary: %+v", flash)
+	}
+
+	zero := byModel["zero-pass-model"]
+	if !zero.HasCost || !zero.HasAverageEvalCost || zero.HasCostPerPass || zero.HasMedianLatency || zero.IsBestValue {
+		t.Errorf("expected zero-pass-model to omit cost/pass and latency safely, got %+v", zero)
+	}
+
+	// Single-model focus also surfaces efficiency metrics on the hero view.
+	singleView := buildRepoOverviewView(obs, "eval-runner", repoOverviewQueryParams{Model: "gemini-4", Sort: EvalSortScoreAsc})
+	if singleView.IsModelComparison || singleView.AverageRunCostStr != "$0.30" || singleView.AverageEvalCostStr != "$0.20" ||
+		singleView.CostPerPassStr != "$0.22" || singleView.MedianLatencyStr != "30s" {
+		t.Errorf("unexpected single-model efficiency: avgRun=%q avgEval=%q costPerPass=%q latency=%q",
+			singleView.AverageRunCostStr, singleView.AverageEvalCostStr, singleView.CostPerPassStr, singleView.MedianLatencyStr)
+	}
+
+	// Verify both comparison and single-model templates render cleanly.
+	for name, renderedView := range map[string]RepoOverviewView{"compare": view, "single": singleView} {
+		var rendered strings.Builder
+		if err := tmplRepoOverview.Execute(&rendered, renderedView); err != nil {
+			t.Fatalf("failed rendering %s overview template: %v", name, err)
+		}
+		if strings.Contains(rendered.String(), "ZgotmplZ") {
+			t.Errorf("unexpected ZgotmplZ in rendered %s overview", name)
+		}
+	}
 }
