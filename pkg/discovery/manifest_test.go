@@ -1434,6 +1434,7 @@ func TestEvalResourceLimits(t *testing.T) {
 
 func TestValidateEvalAgent(t *testing.T) {
 	timeoutZero, timeoutExcess := 0, 7201
+	maxStepsMin, maxStepsMax, maxStepsZero, maxStepsExcess := v1alpha1.MinAgentMaxSteps, v1alpha1.MaxAgentMaxSteps, 0, v1alpha1.MaxAgentMaxSteps+1
 	tests := []struct {
 		name          string
 		task          v1alpha1.ManifestEval
@@ -1617,6 +1618,36 @@ func TestValidateEvalAgent(t *testing.T) {
 			},
 			wantErr: true, expectedField: "invalid agent.timeoutSeconds",
 		},
+		{
+			name: "valid maxSteps bounds",
+			task: v1alpha1.ManifestEval{
+				ID: "task-min-steps", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", MaxSteps: &maxStepsMin},
+			},
+		},
+		{
+			name: "valid maxSteps upper bound",
+			task: v1alpha1.ManifestEval{
+				ID: "task-max-steps", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", MaxSteps: &maxStepsMax},
+			},
+		},
+		{
+			name: "rejection maxSteps below min",
+			task: v1alpha1.ManifestEval{
+				ID: "task-zero-steps", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", MaxSteps: &maxStepsZero},
+			},
+			wantErr: true, expectedField: "invalid agent.maxSteps",
+		},
+		{
+			name: "rejection maxSteps above max",
+			task: v1alpha1.ManifestEval{
+				ID: "task-excess-steps", Command: []string{"test"}, Resources: []v1alpha1.ManifestResource{{Type: "sandbox"}},
+				Agent: &v1alpha1.ManifestEvalAgent{InstructionPath: "/out/inst.md", MaxSteps: &maxStepsExcess},
+			},
+			wantErr: true, expectedField: "invalid agent.maxSteps",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1635,6 +1666,43 @@ func TestValidateEvalAgent(t *testing.T) {
 				t.Errorf("error %q should name task %q and field %q", err.Error(), tc.task.ID, tc.expectedField)
 			}
 		})
+	}
+}
+
+func TestParseManifest_AgentMaxSteps(t *testing.T) {
+	manifest, err := ParseManifest([]byte(`{
+		"evals": [
+			{
+				"id": "agent/override",
+				"spec": "eval.py@override",
+				"image": "img:v1",
+				"command": ["verify.sh"],
+				"resources": [{"type": "sandbox"}],
+				"agent": {"instructionPath": "/out/inst.md", "timeoutSeconds": 600, "maxSteps": 200}
+			},
+			{
+				"id": "agent/default",
+				"spec": "eval.py@default",
+				"image": "img:v1",
+				"command": ["verify.sh"],
+				"resources": [{"type": "sandbox"}],
+				"agent": {"instructionPath": "/out/inst.md", "timeoutSeconds": 600}
+			}
+		]
+	}`))
+	if err != nil {
+		t.Fatalf("ParseManifest() error = %v", err)
+	}
+	if manifest.Evals[0].Agent.MaxSteps == nil || *manifest.Evals[0].Agent.MaxSteps != 200 {
+		t.Fatalf("override maxSteps = %v, want 200", manifest.Evals[0].Agent.MaxSteps)
+	}
+	if manifest.Evals[1].Agent.MaxSteps != nil {
+		t.Fatalf("default maxSteps = %v, want nil", *manifest.Evals[1].Agent.MaxSteps)
+	}
+	copied := manifest.DeepCopy()
+	*copied.Evals[0].Agent.MaxSteps = 10
+	if *manifest.Evals[0].Agent.MaxSteps != 200 {
+		t.Errorf("DeepCopy shared Agent.MaxSteps pointer with original manifest")
 	}
 }
 

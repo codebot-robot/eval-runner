@@ -1015,6 +1015,7 @@ func ResolveRepoRelativeInstructionPath(instructionPath string) (string, bool) {
 //   - instructionPath is required and must be either a safe repo-relative path (no '..' or '.git';
 //     rejected when repoCheckout is "none") or an absolute path inside the sandbox.
 //   - agent.timeoutSeconds is optional; when present, must be between MinEvalTimeoutSeconds and MaxEvalTimeoutSeconds.
+//   - agent.maxSteps is optional; when present, must be between MinAgentMaxSteps and MaxAgentMaxSteps.
 func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
 	if eval.Agent == nil {
 		return nil
@@ -1050,6 +1051,12 @@ func ValidateEvalAgent(eval v1alpha1.ManifestEval) error {
 	if eval.Agent.TimeoutSeconds != nil {
 		if *eval.Agent.TimeoutSeconds < v1alpha1.MinEvalTimeoutSeconds || *eval.Agent.TimeoutSeconds > v1alpha1.MaxEvalTimeoutSeconds {
 			return fmt.Errorf("eval %q has invalid agent.timeoutSeconds %d: must be between %d and %d", evalID, *eval.Agent.TimeoutSeconds, v1alpha1.MinEvalTimeoutSeconds, v1alpha1.MaxEvalTimeoutSeconds)
+		}
+	}
+
+	if eval.Agent.MaxSteps != nil {
+		if *eval.Agent.MaxSteps < v1alpha1.MinAgentMaxSteps || *eval.Agent.MaxSteps > v1alpha1.MaxAgentMaxSteps {
+			return fmt.Errorf("eval %q has invalid agent.maxSteps %d: must be between %d and %d", evalID, *eval.Agent.MaxSteps, v1alpha1.MinAgentMaxSteps, v1alpha1.MaxAgentMaxSteps)
 		}
 	}
 

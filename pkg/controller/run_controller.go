@@ -6282,6 +6282,11 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		}
 		sessionDeadline := metav1.NewTime(deadlineTime)
 
+		var sessionMaxSteps int32
+		if targetTask.Agent.MaxSteps != nil && *targetTask.Agent.MaxSteps > 0 {
+			sessionMaxSteps = int32(*targetTask.Agent.MaxSteps)
+		}
+
 		sessionSpec := v1alpha1.SessionSpec{
 			RunName:     run.Name,
 			EvalID:      task.ID,
@@ -6295,6 +6300,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			},
 			WorkingDir: agentWorkingDir,
 			Env:        taskEnv,
+			MaxSteps:   sessionMaxSteps,
 			Deadline:   &sessionDeadline,
 		}
 		sessionAnnotations := map[string]string{

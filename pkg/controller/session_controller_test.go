@@ -729,6 +729,12 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 	if len(createdSession.OwnerReferences) != 1 || createdSession.OwnerReferences[0].UID != run.UID {
 		t.Errorf("expected session ownerRef to Run UID %s, got %+v", run.UID, createdSession.OwnerReferences)
 	}
+	if createdSession.Spec.MaxSteps != 0 {
+		t.Errorf("expected session spec.maxSteps 0 when agent.maxSteps is omitted, got %d", createdSession.Spec.MaxSteps)
+	}
+	if createdSession.Spec.Deadline == nil || !createdSession.Spec.Deadline.Time.Equal(baseTime.Add(time.Duration(timeout)*time.Second)) {
+		t.Errorf("expected session deadline %v, got %v", baseTime.Add(time.Duration(timeout)*time.Second), createdSession.Spec.Deadline)
+	}
 
 	// Simulate controller restart with a new InstanceID: sandbox must NOT be marked dirty/restarted while Session is active.
 	reconciler2 := &RunReconciler{
@@ -867,6 +873,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 	t.Run("max steps proceeds to verify with loop-ending message", func(t *testing.T) {
 		scheme := setupScheme(t)
 		timeout := 600
+		maxSteps := 1
 		manifest := &v1alpha1.Manifest{
 			Evals: []v1alpha1.ManifestEval{{
 				ID:        "task-agent-maxsteps",
@@ -877,6 +884,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 				Agent: &v1alpha1.ManifestEvalAgent{
 					InstructionPath: "/workspace/out/inst.md",
 					TimeoutSeconds:  &timeout,
+					MaxSteps:        &maxSteps,
 				},
 			}},
 		}
@@ -940,12 +948,13 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		_ = kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun)
 		sessionName := updatedRun.Status.Evals[0].SessionName
 
-		// Lower maxSteps on the created Session to trigger SessionOutcomeMaxSteps in 1 turn.
 		var session v1alpha1.Session
 		_ = kubeClient.Get(t.Context(), types.NamespacedName{Namespace: run.Namespace, Name: sessionName}, &session)
-		session.Spec.MaxSteps = 1
-		if err := kubeClient.Update(t.Context(), &session); err != nil {
-			t.Fatalf("update session maxSteps: %v", err)
+		if session.Spec.MaxSteps != 1 {
+			t.Fatalf("expected session spec.maxSteps 1 from agent.maxSteps, got %d", session.Spec.MaxSteps)
+		}
+		if session.Spec.Deadline == nil {
+			t.Fatalf("expected session spec.deadline to be preserved from agent.timeoutSeconds")
 		}
 
 		terminal := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, run.Namespace, sessionName, 15)
