@@ -37,7 +37,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
-	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
@@ -379,17 +378,55 @@ func (s *Server) handleList(w http.ResponseWriter, req *http.Request, kind, name
 	}
 	defer stream.Close()
 
+	writeStreamedListResponse(w, kind, "list", stream)
+}
+
+type listItemStream interface {
+	Next() (Object, bool, error)
+	ResourceVersion() string
+	Continue() string
+}
+
+type listResultStream struct {
+	result *ListResult
+	index  int
+}
+
+func (s *listResultStream) Next() (Object, bool, error) {
+	if s.result == nil || s.index >= len(s.result.Items) {
+		return nil, false, nil
+	}
+	object := s.result.Items[s.index]
+	s.index++
+	return object, true, nil
+}
+
+func (s *listResultStream) ResourceVersion() string {
+	if s.result == nil {
+		return ""
+	}
+	return s.result.ResourceVersion
+}
+
+func (s *listResultStream) Continue() string {
+	if s.result == nil {
+		return ""
+	}
+	return s.result.Continue
+}
+
+func writeStreamedListResponse(w http.ResponseWriter, kind, operation string, stream listItemStream) {
 	headerWritten, err := streamListResponse(w, kind, stream)
 	if err != nil {
 		if !headerWritten {
 			writeStatusError(w, err)
 			return
 		}
-		log.Printf("sessionserver: error streaming %s list response: %v", kind, err)
+		log.Printf("sessionserver: error streaming %s %s response: %v", kind, operation, err)
 	}
 }
 
-func streamListResponse(w http.ResponseWriter, kind string, stream *ListStream) (bool, error) {
+func streamListResponse(w http.ResponseWriter, kind string, stream listItemStream) (bool, error) {
 	buffered := bufio.NewWriterSize(w, listStreamBufferSize)
 	headerWritten := false
 	writeHeader := func() error {
@@ -644,7 +681,7 @@ func (s *Server) handleDeleteCollection(w http.ResponseWriter, req *http.Request
 		writeStatusError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, buildListResponse(kind, result))
+	writeStreamedListResponse(w, kind, "delete collection", &listResultStream{result: result})
 }
 
 func parseListOptions(namespace string, query url.Values) (ListOptions, error) {
@@ -725,55 +762,6 @@ func parsePatchType(contentType string) types.PatchType {
 		return types.PatchType(strings.TrimSpace(contentType))
 	}
 	return types.PatchType(mediaType)
-}
-
-func buildListResponse(kind string, result *ListResult) any {
-	listMetadata := &protov1alpha1.ListMeta{
-		ResourceVersion: result.ResourceVersion,
-		Continue:        result.Continue,
-	}
-	switch kind {
-	case KindSession:
-		items := make([]*protov1alpha1.Session, 0, len(result.Items))
-		for _, item := range result.Items {
-			if session, ok := item.(*protov1alpha1.Session); ok {
-				items = append(items, session)
-			}
-		}
-		return &protov1alpha1.SessionList{
-			Metadata: listMetadata,
-			Items:    items,
-		}
-	case KindRun:
-		items := make([]apiv1alpha1.Run, 0, len(result.Items))
-		for _, item := range result.Items {
-			if run, ok := item.(*apiv1alpha1.Run); ok {
-				items = append(items, *run)
-			}
-		}
-		return &apiv1alpha1.RunList{
-			TypeMeta: metav1.TypeMeta{
-				APIVersion: APIVersion,
-				Kind:       KindRunList,
-			},
-			ListMeta: metav1.ListMeta{
-				ResourceVersion: result.ResourceVersion,
-				Continue:        result.Continue,
-			},
-			Items: items,
-		}
-	default:
-		items := make([]*protov1alpha1.SessionMessage, 0, len(result.Items))
-		for _, item := range result.Items {
-			if message, ok := item.(*protov1alpha1.SessionMessage); ok {
-				items = append(items, message)
-			}
-		}
-		return &protov1alpha1.SessionMessageList{
-			Metadata: listMetadata,
-			Items:    items,
-		}
-	}
 }
 
 func kindForResource(resource string) (string, bool) {
