@@ -1416,9 +1416,9 @@ func TestReconcileDiscovery_MissingEvalsListFails(t *testing.T) {
 		t.Errorf("Expected status message to contain stderr tail, got: %s", updatedRun.Status.Message)
 	}
 
-	// Assert the fake saw exactly the repo setup steps (clean, init, shallow fetch, checkout) and list step, and no scan step.
-	if len(fakeClient.Calls) != 5 {
-		t.Fatalf("Expected exactly 5 calls, got %d: %+v", len(fakeClient.Calls), fakeClient.Calls)
+	// Assert the fake saw repo setup (4 calls), ./.evals/list (call 5), and the native Harbor fallback probe (call 6).
+	if len(fakeClient.Calls) != 6 {
+		t.Fatalf("Expected exactly 6 calls, got %d: %+v", len(fakeClient.Calls), fakeClient.Calls)
 	}
 	for _, call := range fakeClient.Calls {
 		for _, arg := range call.Command {
@@ -1427,9 +1427,11 @@ func TestReconcileDiscovery_MissingEvalsListFails(t *testing.T) {
 			}
 		}
 	}
-	lastCall := fakeClient.Calls[4]
-	if len(lastCall.Command) < 3 || !strings.Contains(lastCall.Command[2], "./.evals/list") {
-		t.Errorf("Expected step 5 to be ./.evals/list, got: %v", lastCall.Command)
+	if len(fakeClient.Calls[4].Command) < 3 || !strings.Contains(fakeClient.Calls[4].Command[2], "./.evals/list") {
+		t.Errorf("Expected step 5 to be ./.evals/list, got: %v", fakeClient.Calls[4].Command)
+	}
+	if len(fakeClient.Calls[5].Command) < 3 || !strings.Contains(fakeClient.Calls[5].Command[2], "*/task.toml") {
+		t.Errorf("Expected step 6 to be native Harbor fallback probe, got: %v", fakeClient.Calls[5].Command)
 	}
 }
 
@@ -1457,6 +1459,9 @@ func TestReconcileDiscovery_NonExecutableEvalsListFails(t *testing.T) {
 	}
 	if !strings.Contains(updatedRun.Status.Message, "sh: 1: ./.evals/list: Permission denied") {
 		t.Errorf("Expected status message to contain stderr tail, got: %s", updatedRun.Status.Message)
+	}
+	if len(fakeClient.Calls) != 5 {
+		t.Fatalf("Expected non-executable .evals/list to fail without Harbor probe (5 calls), got %d: %+v", len(fakeClient.Calls), fakeClient.Calls)
 	}
 }
 
