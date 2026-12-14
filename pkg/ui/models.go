@@ -668,6 +668,12 @@ type RunDetailView struct {
 	LatencySummary  string
 	TokensSummary   string
 
+	// Discovered manifest
+	ManifestPath        string
+	ManifestLink        string
+	RawManifestLink     string
+	ManifestUnavailable bool
+
 	// Summary
 	EvalsSummary      string
 	EvalsCompleted    int
@@ -3471,6 +3477,35 @@ func BuildEvalArtifactLink(namespace, runName, evalID, artifactName string) stri
 		url.PathEscape(evalID),
 		url.PathEscape(artifactName),
 	)
+}
+
+// BuildRunManifestLink builds a URL to a run's discovered manifest view page.
+func BuildRunManifestLink(namespace, runName string) string {
+	return fmt.Sprintf("/runs/%s/%s/manifest", namespace, runName)
+}
+
+// BuildRunManifestRawLink builds a URL to a run's raw discovered manifest JSON endpoint.
+func BuildRunManifestRawLink(namespace, runName string) string {
+	return fmt.Sprintf("/runs/%s/%s/manifest.json", namespace, runName)
+}
+
+// RunManifestView is the view model for the /runs/<ns>/<name>/manifest page.
+type RunManifestView struct {
+	ActiveTab        NavTab
+	Repo             RepoRef
+	Namespace        string
+	LinkNamespace    string
+	RunName          string
+	RunLink          string
+	Commit           string
+	Model            string
+	ManifestPath     string
+	RawManifestLink  string
+	ManifestJSON     string
+	StorageMessage   string
+	LoadErrorMessage string
+	ArtifactFooter   string
+	Version          string
 }
 
 // CommitEntry represents a commit SHA and its timestamp.
