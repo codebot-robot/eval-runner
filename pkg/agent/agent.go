@@ -90,10 +90,12 @@ type Request struct {
 
 // Response contains the model's generated text, requested tool calls, and token usage.
 type Response struct {
-	Text         string     `json:"text,omitempty"`
-	ToolCalls    []ToolCall `json:"toolCalls,omitempty"`
-	InputTokens  int        `json:"inputTokens,omitempty"`
-	OutputTokens int        `json:"outputTokens,omitempty"`
+	Text            string     `json:"text,omitempty"`
+	ToolCalls       []ToolCall `json:"toolCalls,omitempty"`
+	InputTokens     int        `json:"inputTokens,omitempty"`
+	OutputTokens    int        `json:"outputTokens,omitempty"`
+	ReasoningTokens int        `json:"reasoningTokens,omitempty"`
+	CacheReadTokens int        `json:"cacheReadTokens,omitempty"`
 }
 
 // ExecuteResult holds the outcome of running a shell command.
@@ -120,14 +122,18 @@ type Step struct {
 	ModelDurationMilliseconds int64        `json:"modelDurationMilliseconds"`
 	InputTokens               int          `json:"inputTokens,omitempty"`
 	OutputTokens              int          `json:"outputTokens,omitempty"`
+	ReasoningTokens           int          `json:"reasoningTokens,omitempty"`
+	CacheReadTokens           int          `json:"cacheReadTokens,omitempty"`
 }
 
 // Result summarizes the complete agent loop execution.
 type Result struct {
-	Steps        []Step     `json:"steps"`
-	StopReason   StopReason `json:"stopReason"`
-	InputTokens  int        `json:"inputTokens"`
-	OutputTokens int        `json:"outputTokens"`
+	Steps           []Step     `json:"steps"`
+	StopReason      StopReason `json:"stopReason"`
+	InputTokens     int        `json:"inputTokens"`
+	OutputTokens    int        `json:"outputTokens"`
+	ReasoningTokens int        `json:"reasoningTokens,omitempty"`
+	CacheReadTokens int        `json:"cacheReadTokens,omitempty"`
 }
 
 // Model produces the next assistant turn for a conversation.
@@ -180,6 +186,8 @@ func Run(ctx context.Context, model Model, executor Executor, options Options) (
 
 		result.InputTokens += response.InputTokens
 		result.OutputTokens += response.OutputTokens
+		result.ReasoningTokens += response.ReasoningTokens
+		result.CacheReadTokens += response.CacheReadTokens
 
 		var toolResults []ToolResult
 		appendStep := func() {
@@ -190,6 +198,8 @@ func Run(ctx context.Context, model Model, executor Executor, options Options) (
 				ModelDurationMilliseconds: modelDuration.Milliseconds(),
 				InputTokens:               response.InputTokens,
 				OutputTokens:              response.OutputTokens,
+				ReasoningTokens:           response.ReasoningTokens,
+				CacheReadTokens:           response.CacheReadTokens,
 			})
 		}
 

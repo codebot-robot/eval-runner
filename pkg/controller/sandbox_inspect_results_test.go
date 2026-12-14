@@ -366,9 +366,11 @@ func TestEnrichSandboxResultsAsInspectLog(t *testing.T) {
 			instruction: instruction,
 			duration:    12500 * time.Millisecond,
 			result: &agent.Result{
-				StopReason:   agent.StopReasonCompleted,
-				InputTokens:  1200,
-				OutputTokens: 350,
+				StopReason:      agent.StopReasonCompleted,
+				InputTokens:     1200,
+				OutputTokens:    350,
+				ReasoningTokens: 200,
+				CacheReadTokens: 600,
 				Steps: []agent.Step{
 					{
 						Text: "Let me run the test suite first.",
@@ -418,15 +420,17 @@ func TestEnrichSandboxResultsAsInspectLog(t *testing.T) {
 			t.Fatalf("expected stats.model_usage to be populated")
 		}
 		statsUsage, ok := inspectLog.Stats.ModelUsage["google/gemini-2.5-flash"]
-		if !ok || statsUsage.InputTokens != 1200 || statsUsage.OutputTokens != 350 || statsUsage.TotalTokens != 1550 {
-			t.Errorf("stats.model_usage = %+v, want 1200/350/1550", inspectLog.Stats.ModelUsage)
+		if !ok || statsUsage.InputTokens != 1200 || statsUsage.OutputTokens != 350 || statsUsage.TotalTokens != 1550 ||
+			statsUsage.ReasoningTokens != 200 || statsUsage.InputTokensCacheRead != 600 {
+			t.Errorf("stats.model_usage = %+v, want 1200/350/1550 reasoning=200 cacheRead=600", inspectLog.Stats.ModelUsage)
 		}
 		if len(inspectLog.Samples) != 1 || inspectLog.Samples[0].TotalTime != 12.5 {
 			t.Fatalf("expected 1 sample with total_time=12.5, got %+v", inspectLog.Samples)
 		}
 		sampleUsage, ok := inspectLog.Samples[0].ModelUsage["google/gemini-2.5-flash"]
-		if !ok || sampleUsage.InputTokens != 1200 || sampleUsage.OutputTokens != 350 || sampleUsage.TotalTokens != 1550 {
-			t.Errorf("sample.model_usage = %+v, want 1200/350/1550", inspectLog.Samples[0].ModelUsage)
+		if !ok || sampleUsage.InputTokens != 1200 || sampleUsage.OutputTokens != 350 || sampleUsage.TotalTokens != 1550 ||
+			sampleUsage.ReasoningTokens != 200 || sampleUsage.InputTokensCacheRead != 600 {
+			t.Errorf("sample.model_usage = %+v, want 1200/350/1550 reasoning=200 cacheRead=600", inspectLog.Samples[0].ModelUsage)
 		}
 
 		parsedSamples, err := artifacts.ParseInspectSamples(enrichedBytes)
@@ -695,9 +699,11 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 			}
 
 			agentResult := &agent.Result{
-				StopReason:   agent.StopReasonCompleted,
-				InputTokens:  1200,
-				OutputTokens: 300,
+				StopReason:      agent.StopReasonCompleted,
+				InputTokens:     1200,
+				OutputTokens:    300,
+				ReasoningTokens: 180,
+				CacheReadTokens: 500,
 				Steps: []agent.Step{
 					{
 						Text: "Checking the failing test.",
@@ -745,8 +751,9 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 			if task.Samples != 1 || task.Successes != 1 {
 				t.Errorf("samples/successes = %d/%d, want 1/1", task.Samples, task.Successes)
 			}
-			if task.Tokens == nil || task.Tokens.Input != 1200 || task.Tokens.Output != 300 || task.Tokens.Total != 1500 {
-				t.Errorf("task.Tokens = %+v, want 1200/300/1500", task.Tokens)
+			if task.Tokens == nil || task.Tokens.Input != 1200 || task.Tokens.Output != 300 || task.Tokens.Total != 1500 ||
+				task.Tokens.Reasoning != 180 || task.Tokens.CacheRead != 500 {
+				t.Errorf("task.Tokens = %+v, want 1200/300/1500 reasoning=180 cacheRead=500", task.Tokens)
 			}
 			if task.Latency == nil || math.Abs(task.Latency.P50-6.5) > 1e-6 {
 				t.Errorf("task.Latency = %+v, want P50=6.5", task.Latency)
@@ -769,8 +776,9 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 				t.Errorf("ParseInspectLog aggregates = %+v, want 1/1", aggregates)
 			}
 			inspectTokens, err := artifacts.ExtractInspectTokens(storedBytes)
-			if err != nil || inspectTokens == nil || inspectTokens.Input != 1200 || inspectTokens.Output != 300 || inspectTokens.Total != 1500 {
-				t.Errorf("ExtractInspectTokens = (%+v, %v), want 1200/300/1500", inspectTokens, err)
+			if err != nil || inspectTokens == nil || inspectTokens.Input != 1200 || inspectTokens.Output != 300 ||
+				inspectTokens.Total != 1500 || inspectTokens.Reasoning != 180 || inspectTokens.CacheRead != 500 {
+				t.Errorf("ExtractInspectTokens = (%+v, %v), want 1200/300/1500 reasoning=180 cacheRead=500", inspectTokens, err)
 			}
 			inspectLatency, err := artifacts.ExtractInspectLatency(storedBytes)
 			if err != nil || inspectLatency == nil || math.Abs(inspectLatency.P50-6.5) > 1e-6 {

@@ -63,7 +63,12 @@ func TestConversation_ToolCallAndFinalTurn(t *testing.T) {
 						}]
 					}
 				}],
-				"usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 5}
+				"usageMetadata": {
+					"promptTokenCount": 15,
+					"candidatesTokenCount": 5,
+					"thoughtsTokenCount": 40,
+					"cachedContentTokenCount": 10
+				}
 			}`))
 			return
 		}
@@ -136,8 +141,9 @@ func TestConversation_ToolCallAndFinalTurn(t *testing.T) {
 	if response1.ToolCalls[0].Opaque != "test-thought-signature-opaque-token" {
 		t.Errorf("turn 1 opaque signature mismatch: got %q", response1.ToolCalls[0].Opaque)
 	}
-	if response1.InputTokens != 15 || response1.OutputTokens != 5 {
-		t.Errorf("turn 1 usage mismatch: inputTokens=%d, outputTokens=%d", response1.InputTokens, response1.OutputTokens)
+	if response1.InputTokens != 15 || response1.OutputTokens != 45 || response1.ReasoningTokens != 40 || response1.CacheReadTokens != 10 {
+		t.Errorf("turn 1 usage mismatch: input=%d output=%d reasoning=%d cacheRead=%d, want 15/45/40/10",
+			response1.InputTokens, response1.OutputTokens, response1.ReasoningTokens, response1.CacheReadTokens)
 	}
 
 	// Turn 2: tool results fed back, model returns final text, thought signature round-tripped
@@ -163,8 +169,9 @@ func TestConversation_ToolCallAndFinalTurn(t *testing.T) {
 	if response2.Text != "Found files: file1.txt file2.txt" {
 		t.Errorf("turn 2 text mismatch: got %q", response2.Text)
 	}
-	if response2.InputTokens != 35 || response2.OutputTokens != 10 {
-		t.Errorf("turn 2 usage mismatch: inputTokens=%d, outputTokens=%d", response2.InputTokens, response2.OutputTokens)
+	if response2.InputTokens != 35 || response2.OutputTokens != 10 || response2.ReasoningTokens != 0 || response2.CacheReadTokens != 0 {
+		t.Errorf("turn 2 usage mismatch: input=%d output=%d reasoning=%d cacheRead=%d, want 35/10/0/0",
+			response2.InputTokens, response2.OutputTokens, response2.ReasoningTokens, response2.CacheReadTokens)
 	}
 }
 
@@ -290,10 +297,12 @@ func TestGenerate_CandidateWithNoPartsReturnsFinishReasonError(t *testing.T) {
 
 func TestGenerate_MaxTokensWithNoContentCompletesTurn(t *testing.T) {
 	testCases := []struct {
-		name                 string
-		responseJSON         string
-		expectedInputTokens  int
-		expectedOutputTokens int
+		name                    string
+		responseJSON            string
+		expectedInputTokens     int
+		expectedOutputTokens    int
+		expectedReasoningTokens int
+		expectedCacheReadTokens int
 	}{
 		{
 			name:                 "max tokens with empty parts",
@@ -302,10 +311,12 @@ func TestGenerate_MaxTokensWithNoContentCompletesTurn(t *testing.T) {
 			expectedOutputTokens: 8192,
 		},
 		{
-			name:                 "max tokens without content field",
-			responseJSON:         `{"candidates": [{"finishReason": "MAX_TOKENS"}], "usageMetadata": {"promptTokenCount": 500, "candidatesTokenCount": 4096}}`,
-			expectedInputTokens:  500,
-			expectedOutputTokens: 4096,
+			name:                    "max tokens exhausted by thinking tokens",
+			responseJSON:            `{"candidates": [{"finishReason": "MAX_TOKENS"}], "usageMetadata": {"promptTokenCount": 500, "thoughtsTokenCount": 4096, "cachedContentTokenCount": 300}}`,
+			expectedInputTokens:     500,
+			expectedOutputTokens:    4096,
+			expectedReasoningTokens: 4096,
+			expectedCacheReadTokens: 300,
 		},
 	}
 
@@ -339,9 +350,13 @@ func TestGenerate_MaxTokensWithNoContentCompletesTurn(t *testing.T) {
 			if !strings.Contains(response.Text, "MAX_TOKENS") {
 				t.Errorf("expected response text to mention MAX_TOKENS, got %q", response.Text)
 			}
-			if response.InputTokens != testCase.expectedInputTokens || response.OutputTokens != testCase.expectedOutputTokens {
-				t.Errorf("usage mismatch: got inputTokens=%d outputTokens=%d, want inputTokens=%d outputTokens=%d",
-					response.InputTokens, response.OutputTokens, testCase.expectedInputTokens, testCase.expectedOutputTokens)
+			if response.InputTokens != testCase.expectedInputTokens ||
+				response.OutputTokens != testCase.expectedOutputTokens ||
+				response.ReasoningTokens != testCase.expectedReasoningTokens ||
+				response.CacheReadTokens != testCase.expectedCacheReadTokens {
+				t.Errorf("usage mismatch: got input=%d output=%d reasoning=%d cacheRead=%d, want %d/%d/%d/%d",
+					response.InputTokens, response.OutputTokens, response.ReasoningTokens, response.CacheReadTokens,
+					testCase.expectedInputTokens, testCase.expectedOutputTokens, testCase.expectedReasoningTokens, testCase.expectedCacheReadTokens)
 			}
 		})
 	}

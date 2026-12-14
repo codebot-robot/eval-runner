@@ -5805,20 +5805,25 @@ type taskTokensAndCost struct {
 }
 
 func (r *RunReconciler) computeAgentTokensAndCost(model string, agentResult *agent.Result) *taskTokensAndCost {
-	if agentResult == nil || (agentResult.InputTokens == 0 && agentResult.OutputTokens == 0) {
+	if agentResult == nil || (agentResult.InputTokens == 0 && agentResult.OutputTokens == 0 &&
+		agentResult.ReasoningTokens == 0 && agentResult.CacheReadTokens == 0) {
 		return nil
 	}
 	totalTokens := agentResult.InputTokens + agentResult.OutputTokens
 	tc := &taskTokensAndCost{
 		artifactTokens: &artifacts.EvalTokens{
-			Input:  agentResult.InputTokens,
-			Output: agentResult.OutputTokens,
-			Total:  totalTokens,
+			Input:     agentResult.InputTokens,
+			Output:    agentResult.OutputTokens,
+			Total:     totalTokens,
+			Reasoning: agentResult.ReasoningTokens,
+			CacheRead: agentResult.CacheReadTokens,
 		},
 		v1Tokens: &v1alpha1.EvalTokens{
-			Input:  agentResult.InputTokens,
-			Output: agentResult.OutputTokens,
-			Total:  totalTokens,
+			Input:     agentResult.InputTokens,
+			Output:    agentResult.OutputTokens,
+			Total:     totalTokens,
+			Reasoning: agentResult.ReasoningTokens,
+			CacheRead: agentResult.CacheReadTokens,
 		},
 	}
 	if price, source, ok := r.lookupModelPrice(model); ok {
