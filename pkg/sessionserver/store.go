@@ -355,7 +355,13 @@ func (s *Store) Create(ctx context.Context, kind, namespace, generateName string
 	if err != nil {
 		return nil, err
 	}
+	return s.insertNewObject(ctx, adapter, object)
+}
+
+func (s *Store) insertNewObject(ctx context.Context, adapter objectAdapter, object Object) (Object, error) {
 	info, _ := adapter.Info(object)
+	kind := adapter.Kind()
+	namespace := info.namespace
 	name := info.name
 
 	s.writeMutex.Lock()
