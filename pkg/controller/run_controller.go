@@ -378,6 +378,9 @@ type RunReconciler struct {
 	mu     sync.RWMutex
 	tokens map[string]string // key: namespace/sandboxName -> bearer token
 
+	evalSlotsMu       sync.Mutex
+	reservedEvalSlots int
+
 	cfgMu sync.RWMutex
 }
 
@@ -922,6 +925,15 @@ func (r *RunReconciler) maxParallelEvals() int {
 		return r.Config.MaxParallelEvals
 	}
 	return DefaultMaxParallelEvals
+}
+
+func (r *RunReconciler) globalMaxParallelEvals() int {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	if r.Config.GlobalMaxParallelEvals > 0 {
+		return r.Config.GlobalMaxParallelEvals
+	}
+	return 0
 }
 
 func (r *RunReconciler) maxParallelKindSandboxes() int {
@@ -2470,6 +2482,63 @@ func capPendingKindTasks(
 	return filtered
 }
 
+func countPendingEvals(evals []v1alpha1.EvalStatus) int {
+	count := 0
+	for _, eval := range evals {
+		if eval.Phase == v1alpha1.EvalPhasePending {
+			count++
+		}
+	}
+	return count
+}
+
+func isActiveEvalSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
+	if sandbox.DeletionTimestamp != nil {
+		return false
+	}
+	role := sandbox.Labels[discovery.LabelRole]
+	return role == discovery.RoleSample || role == discovery.RoleEvalSet
+}
+
+func (r *RunReconciler) countActiveEvalSandboxes(ctx context.Context) (int, error) {
+	var allSandboxes sandboxv1beta1.SandboxList
+	if err := r.uncachedReader().List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
+		return 0, err
+	}
+	count := 0
+	for i := range allSandboxes.Items {
+		if isActiveEvalSandbox(&allSandboxes.Items[i]) {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (r *RunReconciler) reserveGlobalEvalSlots(ctx context.Context, desiredSlots, globalMax int) (int, int, func(), error) {
+	r.evalSlotsMu.Lock()
+	defer r.evalSlotsMu.Unlock()
+
+	activeEvalSandboxes, err := r.countActiveEvalSandboxes(ctx)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	remaining := globalMax - activeEvalSandboxes - r.reservedEvalSlots
+	if remaining <= 0 {
+		return 0, activeEvalSandboxes, func() {}, nil
+	}
+	granted := min(desiredSlots, remaining)
+	r.reservedEvalSlots += granted
+	release := func() {
+		r.evalSlotsMu.Lock()
+		if granted > 0 {
+			r.reservedEvalSlots -= granted
+			granted = 0
+		}
+		r.evalSlotsMu.Unlock()
+	}
+	return granted, activeEvalSandboxes, release, nil
+}
+
 func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
 	var allSandboxes sandboxv1beta1.SandboxList
 	if err := r.List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
@@ -3350,9 +3419,30 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 
 	// Start pending standalone evals and boot warm evalSet sandboxes up to MaxParallelEvals
-	// (and MaxParallelKindSandboxes for kind-cluster sandboxes).
+	// (capped cluster-wide by GlobalMaxParallelEvals, and by MaxParallelKindSandboxes for
+	// kind-cluster sandboxes).
 	availableSlots := r.maxParallelEvals() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
+	releaseGlobalEvalSlots := func() {}
+	if availableSlots > 0 {
+		if globalMax := r.globalMaxParallelEvals(); globalMax > 0 {
+			if pendingCount := countPendingEvals(run.Status.Evals); pendingCount == 0 {
+				availableSlots = 0
+			} else {
+				grantedSlots, activeEvalSandboxes, release, reserveErr := r.reserveGlobalEvalSlots(ctx, min(availableSlots, pendingCount), globalMax)
+				if reserveErr != nil {
+					return ctrl.Result{}, reserveErr
+				}
+				releaseGlobalEvalSlots = release
+				defer releaseGlobalEvalSlots()
+				availableSlots = grantedSlots
+				if availableSlots == 0 {
+					logger.V(1).Info("Deferring eval sandbox launch; globalMaxParallelEvals limit reached",
+						"run", run.Name, "activeEvalSandboxes", activeEvalSandboxes, "globalMaxParallelEvals", globalMax)
+				}
+			}
+		}
+	}
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
 		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Evals, evalSetPlan.manifestTasksByID) {
@@ -3423,6 +3513,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 		}
 	}
+	releaseGlobalEvalSlots()
 
 	// Check running standalone tasks concurrently: observe, bind service portal, decide, and advance async tasks.
 	now := r.now()
