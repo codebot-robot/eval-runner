@@ -1900,7 +1900,24 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	})
 	listCancel()
 
-	if listErr != nil {
+	var manifest *v1alpha1.Manifest
+	var manifestBytes []byte
+
+	listMissing := (listErr != nil && isNotFoundError(listErr)) ||
+		(listErr == nil && listRes != nil && listRes.ExitCode == 127)
+	if listMissing {
+		harborManifest, harborManifestBytes, found, harborErr := r.discoverHarborManifest(ctx, run.Status.DiscoveryDeadline, sbClient)
+		if harborErr != nil {
+			return r.failRun(ctx, &run, &sandbox, harborErr.Error())
+		}
+		if found {
+			logger.Info("Discovered native Harbor tasks without .evals/list", "evalCount", len(harborManifest.Evals))
+			manifest = harborManifest
+			manifestBytes = harborManifestBytes
+		}
+	}
+
+	if manifest == nil && listErr != nil {
 		if isStepTimeout(listCtx, listErr) {
 			return r.failRun(ctx, &run, &sandbox, "step ./.evals/list failed: sandbox did not report completion")
 		}
@@ -1942,11 +1959,11 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.failRun(ctx, &run, &sandbox, msg)
 	}
 
-	if listRes == nil {
+	if manifest == nil && listRes == nil {
 		return r.failRun(ctx, &run, &sandbox, "step ./.evals/list failed: nil response")
 	}
 
-	if listRes.ExitCode != 0 {
+	if manifest == nil && listRes.ExitCode != 0 {
 		tail := extractStderrTail(listRes.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
 		if listRes.ExitCode == 126 || listRes.ExitCode == 127 {
 			msg := evalsListNotFoundOrNotExecutableMessage
@@ -1964,37 +1981,41 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.failRun(ctx, &run, &sandbox, msg)
 	}
 
-	// Step 4: Pull manifest via bounded sandboxd ReadFile (resolves under SandboxWorkspaceRoot)
-	manifestCtx, manifestCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
-	manifestBytes, readErr := readFileWithTimeout(manifestCtx, sbClient, discovery.DiscoveryManifestReadPath)
-	manifestCancel()
-	if readErr != nil {
-		if isStepTimeout(manifestCtx, readErr) {
-			return r.failRun(ctx, &run, &sandbox, "step ./.evals/list failed: sandbox did not report completion")
+	if manifest == nil {
+		// Step 4: Pull manifest via bounded sandboxd ReadFile (resolves under SandboxWorkspaceRoot)
+		manifestCtx, manifestCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+		var readErr error
+		manifestBytes, readErr = readFileWithTimeout(manifestCtx, sbClient, discovery.DiscoveryManifestReadPath)
+		manifestCancel()
+		if readErr != nil {
+			if isStepTimeout(manifestCtx, readErr) {
+				return r.failRun(ctx, &run, &sandbox, "step ./.evals/list failed: sandbox did not report completion")
+			}
+			var limitErr *discovery.LimitError
+			if errors.As(readErr, &limitErr) {
+				return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: %v", limitErr))
+			}
+			if status.Code(readErr) == codes.Unauthenticated {
+				return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: unauthenticated: %v", readErr))
+			}
+			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: %v", readErr))
 		}
-		var limitErr *discovery.LimitError
-		if errors.As(readErr, &limitErr) {
-			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: %v", limitErr))
-		}
-		if status.Code(readErr) == codes.Unauthenticated {
-			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: unauthenticated: %v", readErr))
-		}
-		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: %v", readErr))
-	}
 
-	// Controller-side 1 MiB check before parse
-	if int64(len(manifestBytes)) > discovery.MaxManifestBytes {
-		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: manifest size %d exceeds 1 MiB limit", len(manifestBytes)))
-	}
-
-	manifest, err := discovery.ParseManifest(manifestBytes)
-	if err != nil {
-		tail := extractStderrTail(listRes.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
-		msg := fmt.Sprintf("step ./.evals/list failed: invalid JSON: %v", err)
-		if tail != "" {
-			msg += "\n" + tail
+		// Controller-side 1 MiB check before parse
+		if int64(len(manifestBytes)) > discovery.MaxManifestBytes {
+			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: manifest size %d exceeds 1 MiB limit", len(manifestBytes)))
 		}
-		return r.failRun(ctx, &run, &sandbox, msg)
+
+		var parseErr error
+		manifest, parseErr = discovery.ParseManifest(manifestBytes)
+		if parseErr != nil {
+			tail := extractStderrTail(listRes.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			msg := fmt.Sprintf("step ./.evals/list failed: invalid JSON: %v", parseErr)
+			if tail != "" {
+				msg += "\n" + tail
+			}
+			return r.failRun(ctx, &run, &sandbox, msg)
+		}
 	}
 
 	if err := discovery.ValidateManifest(manifest); err != nil {
@@ -2136,6 +2157,54 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	r.cleanupAuthToken(ctx, run.Namespace, run.Name, sandboxKey)
 
 	return ctrl.Result{Requeue: true}, nil
+}
+
+func (r *RunReconciler) discoverHarborManifest(
+	ctx context.Context,
+	deadline *metav1.Time,
+	sandboxClient sandboxclient.Client,
+) (*v1alpha1.Manifest, []byte, bool, error) {
+	probeContext, probeCancel := r.stepContext(ctx, deadline, r.discoveryStepTimeout())
+	probeResult, probeErr := executeSandboxWithTimeout(probeContext, sandboxClient, sandboxclient.ProcessConfig{
+		Command: []string{"sh", "-c", discovery.HarborDiscoveryCommand},
+		Cwd:     "repo",
+	})
+	probeCancel()
+	if probeErr != nil {
+		if isStepTimeout(probeContext, probeErr) {
+			return nil, nil, false, fmt.Errorf("step harbor discovery failed: sandbox did not report completion")
+		}
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed: %w", probeErr)
+	}
+	if probeResult == nil || probeResult.ExitCode == discovery.HarborDiscoveryExitListExists || probeResult.ExitCode == discovery.HarborDiscoveryExitNoTasks {
+		return nil, nil, false, nil
+	}
+	if probeResult.ExitCode != 0 {
+		tail := extractStderrTail(probeResult.Stderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+		if tail != "" {
+			return nil, nil, false, fmt.Errorf("step harbor discovery failed with exit code %d: %s", probeResult.ExitCode, tail)
+		}
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed with exit code %d", probeResult.ExitCode)
+	}
+	tasks, err := discovery.ParseHarborDiscoveryOutput(probeResult.Stdout)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed: %w", err)
+	}
+	if len(tasks) == 0 {
+		return nil, nil, false, nil
+	}
+	manifest, err := discovery.SynthesizeHarborManifest(tasks)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed: %w", err)
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed: marshal manifest: %w", err)
+	}
+	if int64(len(manifestBytes)) > discovery.MaxManifestBytes {
+		return nil, nil, false, fmt.Errorf("step harbor discovery failed: synthesized manifest size %d exceeds 1 MiB limit", len(manifestBytes))
+	}
+	return manifest, manifestBytes, true, nil
 }
 
 func (r *RunReconciler) sandboxNamespace() string {
