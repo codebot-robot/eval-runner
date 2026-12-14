@@ -731,12 +731,13 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		}
 		gotEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env
 		wantEnv := map[string]string{
-			discovery.EvalModelEnvironmentVariable: "mockllm/model",
-			"GOOGLE_CLOUD_PROJECT":                 created.projectID,
-			"CLOUDSDK_CORE_PROJECT":                created.projectID,
-			"PROJECT_ID":                           created.projectID,
-			"CLOUDSDK_AUTH_ACCESS_TOKEN":           "service-portal-placeholder",
-			"GOOGLE_OAUTH_ACCESS_TOKEN":            "service-portal-placeholder",
+			discovery.EvalOutDirectoryEnvironmentVariable: discovery.SandboxOutMountPath,
+			discovery.EvalModelEnvironmentVariable:        "mockllm/model",
+			"GOOGLE_CLOUD_PROJECT":                        created.projectID,
+			"CLOUDSDK_CORE_PROJECT":                       created.projectID,
+			"PROJECT_ID":                                  created.projectID,
+			"CLOUDSDK_AUTH_ACCESS_TOKEN":                  "service-portal-placeholder",
+			"GOOGLE_OAUTH_ACCESS_TOKEN":                   "service-portal-placeholder",
 		}
 		if len(gotEnv) != len(wantEnv) {
 			t.Fatalf("StartAsync env = %v, want %v", gotEnv, wantEnv)

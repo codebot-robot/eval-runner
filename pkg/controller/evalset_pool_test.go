@@ -5449,6 +5449,7 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 	sandbox := harness.createReadyPod(t, warmStatus.SandboxName, "pod-evalset-model-1", "10.0.0.41")
 
 	var foundContainerModelEnv bool
+	var foundContainerOutDirectoryEnv bool
 	for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
 		if envVar.Name == discovery.EvalModelEnvironmentVariable {
 			foundContainerModelEnv = true
@@ -5456,9 +5457,18 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 				t.Errorf("container env %s = %q, want %q", discovery.EvalModelEnvironmentVariable, envVar.Value, targetModel)
 			}
 		}
+		if envVar.Name == discovery.EvalOutDirectoryEnvironmentVariable {
+			foundContainerOutDirectoryEnv = true
+			if envVar.Value != discovery.SandboxOutMountPath {
+				t.Errorf("container env %s = %q, want %q", discovery.EvalOutDirectoryEnvironmentVariable, envVar.Value, discovery.SandboxOutMountPath)
+			}
+		}
 	}
 	if !foundContainerModelEnv {
 		t.Errorf("expected container env %s=%q on warm evalSet sandbox, got %+v", discovery.EvalModelEnvironmentVariable, targetModel, sandbox.Spec.PodTemplate.Spec.Containers[0].Env)
+	}
+	if !foundContainerOutDirectoryEnv {
+		t.Errorf("expected container env %s=%q on warm evalSet sandbox, got %+v", discovery.EvalOutDirectoryEnvironmentVariable, discovery.SandboxOutMountPath, sandbox.Spec.PodTemplate.Spec.Containers[0].Env)
 	}
 
 	currentRun = harness.reconcileUntil(t, runKey, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
@@ -5473,6 +5483,9 @@ func TestEvalSetPool_PropagatesEvalModelEnv(t *testing.T) {
 	for i, start := range starts {
 		if got := start.env[discovery.EvalModelEnvironmentVariable]; got != targetModel {
 			t.Errorf("start[%d] (%v) env[%s] = %q, want %q", i, start.command, discovery.EvalModelEnvironmentVariable, got, targetModel)
+		}
+		if got := start.env[discovery.EvalOutDirectoryEnvironmentVariable]; got != discovery.SandboxOutMountPath {
+			t.Errorf("start[%d] (%v) env[%s] = %q, want %q", i, start.command, discovery.EvalOutDirectoryEnvironmentVariable, got, discovery.SandboxOutMountPath)
 		}
 	}
 }

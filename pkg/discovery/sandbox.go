@@ -171,6 +171,10 @@ const (
 	// sandboxes carrying Run.spec.model when set.
 	EvalModelEnvironmentVariable = "EVAL_MODEL"
 
+	// EvalOutDirectoryEnvironmentVariable is the environment variable injected into eval and evalSet
+	// sandboxes pointing at the canonical mounted output directory (/out).
+	EvalOutDirectoryEnvironmentVariable = "EVAL_OUT_DIR"
+
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
 	DefaultDockerInDockerCPURequest = "2"
 
@@ -211,6 +215,9 @@ const (
 	// SandboxOutDirectory is the absolute path of the eval output directory inside SandboxWorkspaceRoot
 	// (also mounted at /out via SubPath "out" in eval sandboxes).
 	SandboxOutDirectory = SandboxWorkspaceRoot + "/out"
+
+	// SandboxOutMountPath is the canonical mounted output directory inside eval and evalSet sandboxes.
+	SandboxOutMountPath = "/out"
 
 	// SandboxVerifierLogsDirectory is the absolute path of the Harbor verifier log directory inside
 	// SandboxWorkspaceRoot (also mounted at /logs/verifier via SubPath "logs/verifier").
@@ -866,12 +873,18 @@ fi
 			Value: string(encodedImages),
 		})
 	}
-	if role != RolePrebuild && run != nil {
-		if model := strings.TrimSpace(run.Spec.Model); model != "" {
-			evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-				Name:  EvalModelEnvironmentVariable,
-				Value: model,
-			})
+	if role != RolePrebuild {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalOutDirectoryEnvironmentVariable,
+			Value: SandboxOutMountPath,
+		})
+		if run != nil {
+			if model := strings.TrimSpace(run.Spec.Model); model != "" {
+				evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+					Name:  EvalModelEnvironmentVariable,
+					Value: model,
+				})
+			}
 		}
 	}
 
@@ -954,7 +967,7 @@ fi
 									},
 									{
 										Name:      "workspace",
-										MountPath: "/out",
+										MountPath: SandboxOutMountPath,
 										SubPath:   "out",
 									},
 									{
