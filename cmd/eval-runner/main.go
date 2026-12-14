@@ -445,6 +445,9 @@ func main() {
 	}
 
 	modelCacheStore := modelcache.NewArtifactSinkStore(reloadableSink)
+	sandboxClientCache := controller.NewSandboxClientCache(controller.SandboxClientCacheOptions{
+		Logger: setupLog.WithName("sandbox-client-cache"),
+	})
 
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:                 mgr.GetClient(),
@@ -455,6 +458,7 @@ func main() {
 		AssistantMessageEvents: assistantMessageEvents,
 		SessionEvents:          sessionEvents,
 		ClientFactory:          clientFactory,
+		SandboxClientCache:     sandboxClientCache,
 		ControllerNamespace:    evalRunnerNamespace,
 		SandboxNamespace:       sandboxNamespace,
 		PKIManager:             pkiManager,
