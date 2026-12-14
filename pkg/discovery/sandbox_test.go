@@ -453,8 +453,9 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 	if len(sampleContainer.EnvFrom) != 0 {
 		t.Errorf("Expected no EnvFrom in sample-runner container, got %v", sampleContainer.EnvFrom)
 	}
-	if len(sampleContainer.Env) != len(PlaceholderModelCredentialEnvironmentVariables) {
-		t.Fatalf("Expected %d placeholder environment variables, got %d", len(PlaceholderModelCredentialEnvironmentVariables), len(sampleContainer.Env))
+	wantSampleEnvCount := len(PlaceholderModelCredentialEnvironmentVariables) + 1
+	if len(sampleContainer.Env) != wantSampleEnvCount {
+		t.Fatalf("Expected %d environment variables (placeholders + %s), got %d: %+v", wantSampleEnvCount, EvalOutDirectoryEnvironmentVariable, len(sampleContainer.Env), sampleContainer.Env)
 	}
 
 	envMap := make(map[string]corev1.EnvVar)
@@ -474,6 +475,9 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 			t.Errorf("Expected environment variable %q to have literal value without ValueFrom, got: %+v", expectedName, environmentVariable.ValueFrom)
 		}
 	}
+	if outDirectoryEnv, exists := envMap[EvalOutDirectoryEnvironmentVariable]; !exists || outDirectoryEnv.Value != SandboxOutMountPath {
+		t.Errorf("Expected %s=%q in sample-runner container, got %+v", EvalOutDirectoryEnvironmentVariable, SandboxOutMountPath, outDirectoryEnv)
+	}
 
 	// Verify no Secret volume exists
 	for _, volume := range sampleRunnerSandbox.Spec.PodTemplate.Spec.Volumes {
@@ -482,7 +486,7 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 		}
 	}
 
-	// Case 2: Sandbox task (non-sample-runner) is unchanged and has no placeholder credentials
+	// Case 2: Sandbox task (non-sample-runner) has no placeholder credentials and only EVAL_OUT_DIR
 	sandboxTask := BuildEvalSandbox(run, "terminal-bench/regex-log", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-sandbox:latest",
@@ -491,8 +495,8 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 	})
 
 	sandboxContainer := sandboxTask.Spec.PodTemplate.Spec.Containers[0]
-	if len(sandboxContainer.Env) != 0 {
-		t.Errorf("Expected no environment variables injected for sandbox task, got: %v", sandboxContainer.Env)
+	if len(sandboxContainer.Env) != 1 || sandboxContainer.Env[0].Name != EvalOutDirectoryEnvironmentVariable || sandboxContainer.Env[0].Value != SandboxOutMountPath {
+		t.Errorf("Expected only %s=%q injected for sandbox task, got: %v", EvalOutDirectoryEnvironmentVariable, SandboxOutMountPath, sandboxContainer.Env)
 	}
 }
 
@@ -2492,6 +2496,78 @@ func TestBuildWorkloadSandbox_EvalModelEnv(t *testing.T) {
 			wantSet := testCase.wantValue != ""
 			if gotSet != wantSet || gotValue != testCase.wantValue {
 				t.Errorf("%s = (%q, %v), want (%q, %v)", EvalModelEnvironmentVariable, gotValue, gotSet, testCase.wantValue, wantSet)
+			}
+		})
+	}
+}
+
+func TestBuildWorkloadSandbox_EvalOutDirectoryEnv(t *testing.T) {
+	authTokenDigest := AuthTokenDigest("dummy-token")
+	baseConfig := EvalSandboxConfig{
+		Namespace:         "eval-runner-sandbox",
+		Image:             "kube-agents-eval:v1",
+		SampleRunnerImage: "sample-runner:latest",
+		AuthTokenDigest:   authTokenDigest,
+		SandboxEval:       true,
+	}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "out-dir-run", Namespace: "eval-runner"},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"},
+		},
+	}
+
+	testCases := []struct {
+		name      string
+		role      string
+		inspect   bool
+		wantValue string
+	}{
+		{name: "sandbox eval exports EVAL_OUT_DIR", role: RoleSample, wantValue: SandboxOutMountPath},
+		{name: "inspect eval exports EVAL_OUT_DIR", role: RoleSample, inspect: true, wantValue: SandboxOutMountPath},
+		{name: "evalSet sandbox exports EVAL_OUT_DIR", role: RoleEvalSet, wantValue: SandboxOutMountPath},
+		{name: "prebuild sandbox omits EVAL_OUT_DIR", role: RolePrebuild},
+		{name: "discovery sandbox omits EVAL_OUT_DIR", role: RoleDiscovery},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			config := baseConfig
+			config.SandboxEval = !testCase.inspect
+			var container corev1.Container
+			switch testCase.role {
+			case RoleSample:
+				container = BuildEvalSandbox(run, "k8s/debug-pod", config).Spec.PodTemplate.Spec.Containers[0]
+			case RoleEvalSet:
+				container = BuildEvalSetSandbox(run, "cluster-suite", "1", config).Spec.PodTemplate.Spec.Containers[0]
+			case RolePrebuild:
+				container = BuildPrebuildSandbox(run, "kind-images", config).Spec.PodTemplate.Spec.Containers[0]
+			case RoleDiscovery:
+				container = BuildSandbox(run, config.Namespace, authTokenDigest).Spec.PodTemplate.Spec.Containers[0]
+			}
+
+			var gotValue string
+			var gotSet bool
+			for _, envVar := range container.Env {
+				if envVar.Name == EvalOutDirectoryEnvironmentVariable {
+					gotValue, gotSet = envVar.Value, true
+				}
+			}
+			wantSet := testCase.wantValue != ""
+			if gotSet != wantSet || gotValue != testCase.wantValue {
+				t.Errorf("%s = (%q, %v), want (%q, %v)", EvalOutDirectoryEnvironmentVariable, gotValue, gotSet, testCase.wantValue, wantSet)
+			}
+			if wantSet {
+				var hasMatchingMount bool
+				for _, mount := range container.VolumeMounts {
+					if mount.Name == "workspace" && mount.MountPath == gotValue && mount.SubPath == "out" {
+						hasMatchingMount = true
+						break
+					}
+				}
+				if !hasMatchingMount {
+					t.Errorf("expected workspace SubPath \"out\" mounted at %q, got mounts %+v", gotValue, container.VolumeMounts)
+				}
 			}
 		})
 	}

@@ -6719,8 +6719,16 @@ func TestReconcile_TaskPod_NoModelSecretEnv(t *testing.T) {
 				}
 			}
 			if taskID == "sandbox-only-task" {
-				if len(container.Env) != 1 || container.Env[0].Name != discovery.EvalModelEnvironmentVariable || container.Env[0].Value != "google/gemini-3.5-flash-lite" {
-					t.Errorf("Expected only %s=google/gemini-3.5-flash-lite in sandbox-only-task, got: %+v", discovery.EvalModelEnvironmentVariable, container.Env)
+				envByName := make(map[string]string, len(container.Env))
+				for _, envVar := range container.Env {
+					envByName[envVar.Name] = envVar.Value
+				}
+				wantEnv := map[string]string{
+					discovery.EvalOutDirectoryEnvironmentVariable: discovery.SandboxOutMountPath,
+					discovery.EvalModelEnvironmentVariable:        "google/gemini-3.5-flash-lite",
+				}
+				if !reflect.DeepEqual(envByName, wantEnv) {
+					t.Errorf("Expected env %v in sandbox-only-task, got: %+v", wantEnv, container.Env)
 				}
 			}
 		}
@@ -16009,14 +16017,23 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 
 			var gotContainerValue string
 			var hasContainerEnv bool
+			var gotContainerOutDirectory string
+			var hasContainerOutDirectory bool
 			for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
 				if envVar.Name == discovery.EvalModelEnvironmentVariable {
 					gotContainerValue = envVar.Value
 					hasContainerEnv = true
 				}
+				if envVar.Name == discovery.EvalOutDirectoryEnvironmentVariable {
+					gotContainerOutDirectory = envVar.Value
+					hasContainerOutDirectory = true
+				}
 			}
 			if hasContainerEnv != testCase.wantSet || gotContainerValue != testCase.wantValue {
 				t.Errorf("sandbox container %s = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotContainerValue, hasContainerEnv, testCase.wantValue, testCase.wantSet)
+			}
+			if !hasContainerOutDirectory || gotContainerOutDirectory != discovery.SandboxOutMountPath {
+				t.Errorf("sandbox container %s = (%q, %v), want (%q, true)", discovery.EvalOutDirectoryEnvironmentVariable, gotContainerOutDirectory, hasContainerOutDirectory, discovery.SandboxOutMountPath)
 			}
 
 			createScheduledReadySandboxPod(t, fakeClient, sandboxName, "pod-uid-cmd-model", "10.0.0.51")
@@ -16031,6 +16048,10 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 			gotProcessValue, hasProcessEnv := fakeSandboxClient.StartAsyncCalls[0].Config.Env[discovery.EvalModelEnvironmentVariable]
 			if hasProcessEnv != testCase.wantSet || gotProcessValue != testCase.wantValue {
 				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, %v)", discovery.EvalModelEnvironmentVariable, gotProcessValue, hasProcessEnv, testCase.wantValue, testCase.wantSet)
+			}
+			gotProcessOutDirectory, hasProcessOutDirectory := fakeSandboxClient.StartAsyncCalls[0].Config.Env[discovery.EvalOutDirectoryEnvironmentVariable]
+			if !hasProcessOutDirectory || gotProcessOutDirectory != discovery.SandboxOutMountPath {
+				t.Errorf("StartAsync env[%s] = (%q, %v), want (%q, true)", discovery.EvalOutDirectoryEnvironmentVariable, gotProcessOutDirectory, hasProcessOutDirectory, discovery.SandboxOutMountPath)
 			}
 		})
 	}

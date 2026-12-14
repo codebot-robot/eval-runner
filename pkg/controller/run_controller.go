@@ -2795,6 +2795,12 @@ func taskGKECluster(run *v1alpha1.Run, taskID string) (clusterResourceName strin
 	return "", ""
 }
 
+func evalOutDirectoryEnv() map[string]string {
+	return map[string]string{
+		discovery.EvalOutDirectoryEnvironmentVariable: discovery.SandboxOutMountPath,
+	}
+}
+
 func evalModelEnv(model string) map[string]string {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -2807,6 +2813,7 @@ func evalModelEnv(model string) map[string]string {
 
 func evalProcessEnv(model, gcpProject, gkeCluster, gkeClusterEndpoint string) map[string]string {
 	return mergeTaskEnv(
+		evalOutDirectoryEnv(),
 		evalModelEnv(model),
 		gcpProjectTaskEnv(gcpProject),
 		gkeClusterTaskEnv(gkeCluster, gkeClusterEndpoint),
