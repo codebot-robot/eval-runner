@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 
+	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
@@ -47,12 +48,12 @@ const (
 )
 
 // Server exposes the minimal Kubernetes-style REST, discovery, and watch HTTP API
-// backed by a SQLite Store for Session and SessionMessage objects.
+// backed by a SQLite Store for Run, Session, and SessionMessage objects.
 type Server struct {
 	store *Store
 }
 
-// NewServer constructs an HTTP handler serving Session and SessionMessage endpoints from store.
+// NewServer constructs an HTTP handler serving Run, Session, and SessionMessage endpoints from store.
 func NewServer(store *Store) *Server {
 	return &Server{store: store}
 }
@@ -183,6 +184,21 @@ func (s *Server) handleGroupVersionDiscovery(w http.ResponseWriter, req *http.Re
 				SingularName: "",
 				Namespaced:   true,
 				Kind:         KindSessionMessage,
+				Verbs:        metav1.Verbs{"get", "patch", "update"},
+			},
+			{
+				Name:         ResourceRuns,
+				SingularName: "run",
+				Namespaced:   true,
+				Kind:         KindRun,
+				Verbs:        metav1.Verbs{"create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"},
+				ShortNames:   []string{"run"},
+			},
+			{
+				Name:         ResourceRuns + "/status",
+				SingularName: "",
+				Namespaced:   true,
+				Kind:         KindRun,
 				Verbs:        metav1.Verbs{"get", "patch", "update"},
 			},
 		},
@@ -728,6 +744,24 @@ func buildListResponse(kind string, result *ListResult) any {
 			Metadata: listMetadata,
 			Items:    items,
 		}
+	case KindRun:
+		items := make([]apiv1alpha1.Run, 0, len(result.Items))
+		for _, item := range result.Items {
+			if run, ok := item.(*apiv1alpha1.Run); ok {
+				items = append(items, *run)
+			}
+		}
+		return &apiv1alpha1.RunList{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: APIVersion,
+				Kind:       KindRunList,
+			},
+			ListMeta: metav1.ListMeta{
+				ResourceVersion: result.ResourceVersion,
+				Continue:        result.Continue,
+			},
+			Items: items,
+		}
 	default:
 		items := make([]*protov1alpha1.SessionMessage, 0, len(result.Items))
 		for _, item := range result.Items {
@@ -748,6 +782,8 @@ func kindForResource(resource string) (string, bool) {
 		return KindSession, true
 	case ResourceSessionMessages:
 		return KindSessionMessage, true
+	case ResourceRuns:
+		return KindRun, true
 	default:
 		return "", false
 	}
@@ -757,6 +793,8 @@ func listKindForKind(kind string) string {
 	switch kind {
 	case KindSession:
 		return KindSessionList
+	case KindRun:
+		return KindRunList
 	default:
 		return KindSessionMessageList
 	}

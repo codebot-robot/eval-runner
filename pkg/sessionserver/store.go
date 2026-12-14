@@ -38,6 +38,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -49,6 +50,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
@@ -68,11 +70,17 @@ const (
 	KindSessionMessage = "SessionMessage"
 	// KindSessionMessageList is the Kubernetes Kind for SessionMessageList objects.
 	KindSessionMessageList = "SessionMessageList"
+	// KindRun is the Kubernetes Kind for Run objects.
+	KindRun = "Run"
+	// KindRunList is the Kubernetes Kind for RunList objects.
+	KindRunList = "RunList"
 
 	// ResourceSessions is the plural REST resource name for Session.
 	ResourceSessions = "sessions"
 	// ResourceSessionMessages is the plural REST resource name for SessionMessage.
 	ResourceSessionMessages = "sessionmessages"
+	// ResourceRuns is the plural REST resource name for Run.
+	ResourceRuns = "runs"
 
 	// DefaultMaxWatchEvents is the default number of recent watch events retained in SQLite
 	// for resume-from-resourceVersion queries before older events are compacted.
@@ -86,11 +94,31 @@ const (
 	maxIdleReadConnections   = 4
 )
 
-// Object is implemented by protobuf resource types stored by Store
-// (*protov1alpha1.Session and *protov1alpha1.SessionMessage).
-type Object interface {
+// Object represents a resource stored by Store
+// (*protov1alpha1.Session, *protov1alpha1.SessionMessage, or *apiv1alpha1.Run).
+type Object any
+
+type protoObject interface {
 	proto.Message
 	GetMetadata() *protov1alpha1.ObjectMeta
+}
+
+type objectInfo struct {
+	namespace       string
+	name            string
+	generateName    string
+	uid             string
+	resourceVersion string
+	generation      int64
+	hasDeletion     bool
+	labels          map[string]string
+	finalizers      []string
+}
+
+type ownerReferenceEntry struct {
+	kind string
+	name string
+	uid  string
 }
 
 // StoreOptions configures a SQLite-backed Store.
@@ -131,7 +159,7 @@ type listCursor struct {
 	AfterName      string `json:"name"`
 }
 
-// Store persists Session and SessionMessage protobuf objects directly in SQLite
+// Store persists Run, Session, and SessionMessage objects in SQLite
 // and coordinates ordered watch event delivery for a single writer.
 type Store struct {
 	db                 *sql.DB
@@ -349,14 +377,14 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Create persists a new Session or SessionMessage protobuf object in SQLite.
+// Create persists a new Run, Session, or SessionMessage object in SQLite.
 func (s *Store) Create(ctx context.Context, kind, namespace, generateName string, input Object) (Object, error) {
 	object, err := s.prepareNewObject(kind, namespace, generateName, input)
 	if err != nil {
 		return nil, err
 	}
-	metadata := ensureMetadata(object)
-	name := metadata.Name
+	info, _ := getObjectInfo(object)
+	name := info.name
 
 	s.writeMutex.Lock()
 	defer s.writeMutex.Unlock()
@@ -380,9 +408,9 @@ func (s *Store) Create(ctx context.Context, kind, namespace, generateName string
 	if err != nil {
 		return nil, err
 	}
-	metadata.ResourceVersion = strconv.FormatInt(resourceVersion, 10)
+	setObjectResourceVersion(object, strconv.FormatInt(resourceVersion, 10))
 
-	data, err := marshalObjectProto(object)
+	data, err := marshalObject(object)
 	if err != nil {
 		return nil, err
 	}
@@ -415,39 +443,39 @@ func (s *Store) prepareNewObject(kind, namespace, generateName string, input Obj
 	if namespace == "" {
 		return nil, apierrors.NewBadRequest("namespace is required")
 	}
-	if err := validateKind(kind); err != nil {
+	if err := validateObjectKind(kind, input); err != nil {
 		return nil, err
 	}
 
 	object := cloneObject(input)
-	metadata := ensureMetadata(object)
-	if metadata.Namespace != "" && metadata.Namespace != namespace {
-		return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match request namespace %q", metadata.Namespace, namespace))
+	info, _ := getObjectInfo(object)
+	if info.namespace != "" && info.namespace != namespace {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match request namespace %q", info.namespace, namespace))
 	}
-	metadata.Namespace = namespace
 
-	if metadata.Name == "" {
-		if generateName != "" {
+	effectiveGenerateName := generateName
+	if effectiveGenerateName == "" {
+		effectiveGenerateName = info.generateName
+	}
+
+	name := info.name
+	if name == "" {
+		if effectiveGenerateName != "" {
 			suffix, err := randomNameSuffix()
 			if err != nil {
 				return nil, fmt.Errorf("generating object name: %w", err)
 			}
-			metadata.Name = generateName + suffix
+			name = effectiveGenerateName + suffix
 		} else {
 			return nil, apierrors.NewBadRequest("metadata.name or metadata.generateName is required")
 		}
 	}
 
-	// Status is a subresource: ignore any status supplied on create.
-	clearStatus(object)
-	metadata.Uid = uuid.NewString()
-	metadata.Generation = 1
-	metadata.CreationTimestamp = timestamppb.New(s.now().Truncate(time.Second))
-	metadata.DeletionTimestamp = nil
+	initializeNewObject(object, namespace, name, effectiveGenerateName, uuid.NewString(), s.now().Truncate(time.Second))
 	return object, nil
 }
 
-// Get retrieves a single Session or SessionMessage by kind, namespace, and name.
+// Get retrieves a single Run, Session, or SessionMessage by kind, namespace, and name.
 func (s *Store) Get(ctx context.Context, kind, namespace, name string) (Object, error) {
 	if err := validateKind(kind); err != nil {
 		return nil, err
@@ -463,7 +491,7 @@ func (s *Store) Get(ctx context.Context, kind, namespace, name string) (Object, 
 	if err != nil {
 		return nil, fmt.Errorf("getting %s %s/%s: %w", kind, namespace, name, err)
 	}
-	return unmarshalObjectProto(kind, data)
+	return unmarshalObject(kind, data)
 }
 
 // ListStream streams matching objects directly from a SQLite read snapshot
@@ -506,7 +534,7 @@ func (l *ListStream) Next() (Object, bool, error) {
 			l.done = true
 			return nil, false, fmt.Errorf("scanning %s row: %w", l.kind, err)
 		}
-		object, err := unmarshalObjectProto(l.kind, data)
+		object, err := unmarshalObject(l.kind, data)
 		if err != nil {
 			l.done = true
 			return nil, false, err
@@ -527,10 +555,10 @@ func (l *ListStream) Next() (Object, bool, error) {
 			l.done = true
 			return nil, false, nil
 		}
-		metadata := object.GetMetadata()
+		info, _ := getObjectInfo(object)
 		l.emittedCount++
-		l.lastNamespace = metadata.GetNamespace()
-		l.lastName = metadata.GetName()
+		l.lastNamespace = info.namespace
+		l.lastName = info.name
 		return object, true, nil
 	}
 	l.done = true
@@ -616,35 +644,42 @@ func (s *Store) List(ctx context.Context, kind string, options ListOptions) (*Li
 
 // Update replaces metadata and spec of an existing object while preserving its status subresource.
 func (s *Store) Update(ctx context.Context, kind, namespace, name string, input Object) (Object, error) {
+	if err := validateObjectKind(kind, input); err != nil {
+		return nil, err
+	}
 	return s.updateObject(ctx, kind, namespace, name, false, func(existing Object) (Object, error) {
 		updated := cloneObject(input)
-		updatedMeta := ensureMetadata(updated)
-		if updatedMeta.Name != "" && updatedMeta.Name != name {
-			return nil, apierrors.NewBadRequest(fmt.Sprintf("object name %q does not match URL name %q", updatedMeta.Name, name))
+		existingInfo, _ := getObjectInfo(existing)
+		updatedInfo, _ := getObjectInfo(updated)
+		if updatedInfo.name != "" && updatedInfo.name != name {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("object name %q does not match URL name %q", updatedInfo.name, name))
 		}
-		if updatedMeta.Namespace != "" && updatedMeta.Namespace != namespace {
-			return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match URL namespace %q", updatedMeta.Namespace, namespace))
+		if updatedInfo.namespace != "" && updatedInfo.namespace != namespace {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match URL namespace %q", updatedInfo.namespace, namespace))
 		}
-		if err := checkResourceVersionConflict(kind, name, existing.GetMetadata().GetResourceVersion(), updatedMeta.ResourceVersion); err != nil {
+		if err := checkResourceVersionConflict(kind, name, existingInfo.resourceVersion, updatedInfo.resourceVersion); err != nil {
 			return nil, err
 		}
-		updatedMeta.Name = name
-		updatedMeta.Namespace = namespace
+		setObjectNamespaceName(updated, namespace, name)
 		return updated, nil
 	})
 }
 
 // UpdateStatus replaces only the status subresource of an existing object.
 func (s *Store) UpdateStatus(ctx context.Context, kind, namespace, name string, input Object) (Object, error) {
+	if err := validateObjectKind(kind, input); err != nil {
+		return nil, err
+	}
 	return s.updateObject(ctx, kind, namespace, name, true, func(existing Object) (Object, error) {
-		inputMeta := input.GetMetadata()
-		if inputMeta.GetName() != "" && inputMeta.GetName() != name {
-			return nil, apierrors.NewBadRequest(fmt.Sprintf("object name %q does not match URL name %q", inputMeta.GetName(), name))
+		existingInfo, _ := getObjectInfo(existing)
+		inputInfo, _ := getObjectInfo(input)
+		if inputInfo.name != "" && inputInfo.name != name {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("object name %q does not match URL name %q", inputInfo.name, name))
 		}
-		if inputMeta.GetNamespace() != "" && inputMeta.GetNamespace() != namespace {
-			return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match URL namespace %q", inputMeta.GetNamespace(), namespace))
+		if inputInfo.namespace != "" && inputInfo.namespace != namespace {
+			return nil, apierrors.NewBadRequest(fmt.Sprintf("object namespace %q does not match URL namespace %q", inputInfo.namespace, namespace))
 		}
-		if err := checkResourceVersionConflict(kind, name, existing.GetMetadata().GetResourceVersion(), inputMeta.GetResourceVersion()); err != nil {
+		if err := checkResourceVersionConflict(kind, name, existingInfo.resourceVersion, inputInfo.resourceVersion); err != nil {
 			return nil, err
 		}
 		updated := cloneObject(existing)
@@ -697,15 +732,15 @@ func (s *Store) updateObject(
 	}
 	preserveImmutableFields(existing, updated, statusOnly)
 
-	updatedMeta := ensureMetadata(updated)
+	updatedInfo, _ := getObjectInfo(updated)
 	var emitted []WatchEvent
-	if !statusOnly && updatedMeta.DeletionTimestamp != nil && len(updatedMeta.Finalizers) == 0 {
+	if !statusOnly && updatedInfo.hasDeletion && len(updatedInfo.finalizers) == 0 {
 		events, deleteErr := s.deleteObjectImmediateInTx(ctx, tx, kind, updated, metav1.DeletePropagationBackground)
 		if deleteErr != nil {
 			return nil, deleteErr
 		}
 		if len(events) > 0 {
-			updatedMeta.ResourceVersion = strconv.FormatInt(events[0].ResourceVersion, 10)
+			setObjectResourceVersion(updated, strconv.FormatInt(events[0].ResourceVersion, 10))
 		}
 		emitted = append(emitted, events...)
 	} else {
@@ -725,7 +760,41 @@ func (s *Store) updateObject(
 }
 
 func preserveImmutableFields(existing, updated Object, statusOnly bool) {
-	existingMeta := existing.GetMetadata()
+	if updatedRun, ok := updated.(*apiv1alpha1.Run); ok {
+		existingRun, ok := existing.(*apiv1alpha1.Run)
+		if !ok {
+			return
+		}
+		updatedRun.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
+		updatedRun.Name = existingRun.Name
+		updatedRun.Namespace = existingRun.Namespace
+		updatedRun.UID = existingRun.UID
+		updatedRun.CreationTimestamp = existingRun.CreationTimestamp
+		updatedRun.DeletionTimestamp = existingRun.DeletionTimestamp.DeepCopy()
+		if statusOnly {
+			updatedRun.GenerateName = existingRun.GenerateName
+			updatedRun.Labels = maps.Clone(existingRun.Labels)
+			updatedRun.Annotations = maps.Clone(existingRun.Annotations)
+			updatedRun.OwnerReferences = cloneKubernetesOwnerReferences(existingRun.OwnerReferences)
+			updatedRun.Finalizers = slices.Clone(existingRun.Finalizers)
+			updatedRun.Generation = existingRun.Generation
+			updatedRun.Spec = *existingRun.Spec.DeepCopy()
+			return
+		}
+		updatedRun.Status = *existingRun.Status.DeepCopy()
+		generation := existingRun.Generation
+		if !equality.Semantic.DeepEqual(existingRun.Spec, updatedRun.Spec) {
+			generation++
+		}
+		updatedRun.Generation = generation
+		return
+	}
+
+	existingProto, ok := existing.(protoObject)
+	if !ok {
+		return
+	}
+	existingMeta := existingProto.GetMetadata()
 	updatedMeta := ensureMetadata(updated)
 	updatedMeta.Name = existingMeta.GetName()
 	updatedMeta.Namespace = existingMeta.GetNamespace()
@@ -761,17 +830,17 @@ func (s *Store) persistUpdatedObjectInTx(
 	if err != nil {
 		return WatchEvent{}, err
 	}
-	updatedMeta := ensureMetadata(updated)
-	updatedMeta.ResourceVersion = strconv.FormatInt(resourceVersion, 10)
+	setObjectResourceVersion(updated, strconv.FormatInt(resourceVersion, 10))
+	updatedInfo, _ := getObjectInfo(updated)
 
-	updatedData, err := marshalObjectProto(updated)
+	updatedData, err := marshalObject(updated)
 	if err != nil {
 		return WatchEvent{}, err
 	}
 	if err := upsertObjectRow(ctx, tx, kind, updated, resourceVersion, updatedData); err != nil {
 		return WatchEvent{}, err
 	}
-	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Modified, kind, updatedMeta.Namespace, updatedMeta.Name, updatedData, existingData); err != nil {
+	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Modified, kind, updatedInfo.namespace, updatedInfo.name, updatedData, existingData); err != nil {
 		return WatchEvent{}, err
 	}
 	if err := s.maybeCompactWatchEvents(ctx, tx, resourceVersion); err != nil {
@@ -781,8 +850,8 @@ func (s *Store) persistUpdatedObjectInTx(
 		ResourceVersion: resourceVersion,
 		Type:            watch.Modified,
 		Kind:            kind,
-		Namespace:       updatedMeta.Namespace,
-		Name:            updatedMeta.Name,
+		Namespace:       updatedInfo.namespace,
+		Name:            updatedInfo.name,
 		Object:          cloneObject(updated),
 		PreviousObject:  cloneObject(existing),
 	}, nil
@@ -814,12 +883,12 @@ func (s *Store) Delete(ctx context.Context, kind, namespace, name string, option
 		return nil, err
 	}
 
-	existingMeta := existing.GetMetadata()
+	existingInfo, _ := getObjectInfo(existing)
 	if options.Preconditions != nil {
-		if options.Preconditions.UID != nil && string(*options.Preconditions.UID) != existingMeta.GetUid() {
+		if options.Preconditions.UID != nil && string(*options.Preconditions.UID) != existingInfo.uid {
 			return nil, apierrors.NewConflict(groupResourceForKind(kind), name, fmt.Errorf("precondition failed: UID mismatch"))
 		}
-		if options.Preconditions.ResourceVersion != nil && *options.Preconditions.ResourceVersion != existingMeta.GetResourceVersion() {
+		if options.Preconditions.ResourceVersion != nil && *options.Preconditions.ResourceVersion != existingInfo.resourceVersion {
 			return nil, apierrors.NewConflict(groupResourceForKind(kind), name, fmt.Errorf("precondition failed: resourceVersion mismatch"))
 		}
 	}
@@ -866,8 +935,8 @@ func (s *Store) DeleteCollection(ctx context.Context, kind, namespace string, li
 	deletedItems := make([]Object, 0, len(items))
 	var emitted []WatchEvent
 	for _, item := range items {
-		itemMeta := item.GetMetadata()
-		current, currentData, loadErr := loadObjectInTx(ctx, tx, kind, itemMeta.GetNamespace(), itemMeta.GetName())
+		itemInfo, _ := getObjectInfo(item)
+		current, currentData, loadErr := loadObjectInTx(ctx, tx, kind, itemInfo.namespace, itemInfo.name)
 		if apierrors.IsNotFound(loadErr) {
 			continue
 		}
@@ -906,15 +975,13 @@ func (s *Store) deleteLoadedObjectInTx(
 	existingData []byte,
 	propagation metav1.DeletionPropagation,
 ) (Object, []WatchEvent, error) {
-	existingMeta := existing.GetMetadata()
-	if len(existingMeta.GetFinalizers()) > 0 {
-		if existingMeta.GetDeletionTimestamp() != nil {
+	existingInfo, _ := getObjectInfo(existing)
+	if len(existingInfo.finalizers) > 0 {
+		if existingInfo.hasDeletion {
 			return existing, nil, nil
 		}
 		updated := cloneObject(existing)
-		updatedMeta := ensureMetadata(updated)
-		updatedMeta.DeletionTimestamp = timestamppb.New(s.now().Truncate(time.Second))
-		updatedMeta.Generation = existingMeta.GetGeneration() + 1
+		markObjectForDeletion(updated, s.now().Truncate(time.Second))
 
 		event, err := s.persistUpdatedObjectInTx(ctx, tx, kind, existing, existingData, updated)
 		if err != nil {
@@ -929,7 +996,7 @@ func (s *Store) deleteLoadedObjectInTx(
 	}
 	deletedResult := cloneObject(existing)
 	if len(events) > 0 {
-		ensureMetadata(deletedResult).ResourceVersion = strconv.FormatInt(events[0].ResourceVersion, 10)
+		setObjectResourceVersion(deletedResult, strconv.FormatInt(events[0].ResourceVersion, 10))
 	}
 	return deletedResult, events, nil
 }
@@ -941,12 +1008,12 @@ func (s *Store) deleteObjectImmediateInTx(
 	target Object,
 	propagation metav1.DeletionPropagation,
 ) ([]WatchEvent, error) {
-	targetMeta := target.GetMetadata()
+	targetInfo, _ := getObjectInfo(target)
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM objects WHERE kind = ? AND namespace = ? AND name = ?`,
-		kind, targetMeta.GetNamespace(), targetMeta.GetName(),
+		kind, targetInfo.namespace, targetInfo.name,
 	); err != nil {
-		return nil, fmt.Errorf("deleting %s %s/%s: %w", kind, targetMeta.GetNamespace(), targetMeta.GetName(), err)
+		return nil, fmt.Errorf("deleting %s %s/%s: %w", kind, targetInfo.namespace, targetInfo.name, err)
 	}
 
 	resourceVersion, err := allocateResourceVersion(ctx, tx)
@@ -954,13 +1021,13 @@ func (s *Store) deleteObjectImmediateInTx(
 		return nil, err
 	}
 	deletedObject := cloneObject(target)
-	ensureMetadata(deletedObject).ResourceVersion = strconv.FormatInt(resourceVersion, 10)
+	setObjectResourceVersion(deletedObject, strconv.FormatInt(resourceVersion, 10))
 
-	deletedData, err := marshalObjectProto(deletedObject)
+	deletedData, err := marshalObject(deletedObject)
 	if err != nil {
 		return nil, err
 	}
-	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Deleted, kind, targetMeta.GetNamespace(), targetMeta.GetName(), deletedData, nil); err != nil {
+	if err := insertWatchEventRow(ctx, tx, resourceVersion, watch.Deleted, kind, targetInfo.namespace, targetInfo.name, deletedData, nil); err != nil {
 		return nil, err
 	}
 	if err := s.maybeCompactWatchEvents(ctx, tx, resourceVersion); err != nil {
@@ -971,8 +1038,8 @@ func (s *Store) deleteObjectImmediateInTx(
 		ResourceVersion: resourceVersion,
 		Type:            watch.Deleted,
 		Kind:            kind,
-		Namespace:       targetMeta.GetNamespace(),
-		Name:            targetMeta.GetName(),
+		Namespace:       targetInfo.namespace,
+		Name:            targetInfo.name,
 		Object:          cloneObject(deletedObject),
 	}}
 
@@ -990,8 +1057,8 @@ func (s *Store) handleDependentsOnDeleteInTx(
 	owner Object,
 	propagation metav1.DeletionPropagation,
 ) ([]WatchEvent, error) {
-	ownerMeta := owner.GetMetadata()
-	dependents, err := findDependentsInTx(ctx, tx, ownerMeta.GetNamespace(), ownerKind, ownerMeta.GetUid())
+	ownerInfo, _ := getObjectInfo(owner)
+	dependents, err := findDependentsInTx(ctx, tx, ownerInfo.namespace, ownerKind, ownerInfo.uid)
 	if err != nil {
 		return nil, err
 	}
@@ -1007,7 +1074,7 @@ func (s *Store) handleDependentsOnDeleteInTx(
 		}
 
 		if propagation == metav1.DeletePropagationOrphan {
-			event, orphanErr := s.orphanDependentInTx(ctx, tx, dependent.kind, dependentObject, dependentData, ownerKind, ownerMeta.GetUid())
+			event, orphanErr := s.orphanDependentInTx(ctx, tx, dependent.kind, dependentObject, dependentData, ownerKind, ownerInfo.uid)
 			if orphanErr != nil {
 				return nil, orphanErr
 			}
@@ -1034,15 +1101,7 @@ func (s *Store) orphanDependentInTx(
 	ownerUID string,
 ) (WatchEvent, error) {
 	updatedDependent := cloneObject(dependentObject)
-	updatedMeta := ensureMetadata(updatedDependent)
-	filteredOwners := make([]*protov1alpha1.OwnerReference, 0, len(updatedMeta.OwnerReferences))
-	for _, reference := range updatedMeta.OwnerReferences {
-		if reference.GetKind() == ownerKind && reference.GetUid() == ownerUID {
-			continue
-		}
-		filteredOwners = append(filteredOwners, reference)
-	}
-	updatedMeta.OwnerReferences = filteredOwners
+	removeObjectOwnerReference(updatedDependent, ownerKind, ownerUID)
 	return s.persistUpdatedObjectInTx(ctx, tx, dependentKind, dependentObject, dependentData, updatedDependent)
 }
 
@@ -1221,19 +1280,19 @@ func exactFieldRequirement(selector fields.Selector, fieldName string) (string, 
 }
 
 func matchesSelectors(object Object, labelSelector labels.Selector, fieldSelector fields.Selector) bool {
-	if object == nil {
+	info, ok := getObjectInfo(object)
+	if !ok {
 		return false
 	}
-	metadata := object.GetMetadata()
 	if labelSelector != nil && !labelSelector.Empty() {
-		if !labelSelector.Matches(labels.Set(metadata.GetLabels())) {
+		if !labelSelector.Matches(labels.Set(info.labels)) {
 			return false
 		}
 	}
 	if fieldSelector != nil && !fieldSelector.Empty() {
 		objectFields := fields.Set{
-			"metadata.name":      metadata.GetName(),
-			"metadata.namespace": metadata.GetNamespace(),
+			"metadata.name":      info.name,
+			"metadata.namespace": info.namespace,
 		}
 		if !fieldSelector.Matches(objectFields) {
 			return false
@@ -1254,7 +1313,7 @@ func loadObjectInTx(ctx context.Context, tx *sql.Tx, kind, namespace, name strin
 	if err != nil {
 		return nil, nil, fmt.Errorf("loading %s %s/%s: %w", kind, namespace, name, err)
 	}
-	object, err := unmarshalObjectProto(kind, data)
+	object, err := unmarshalObject(kind, data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1277,36 +1336,36 @@ func readMetaInt64(ctx context.Context, tx *sql.Tx, key string) (int64, error) {
 }
 
 func insertObjectRow(ctx context.Context, tx *sql.Tx, kind string, object Object, resourceVersion int64, data []byte) error {
-	metadata := object.GetMetadata()
+	info, _ := getObjectInfo(object)
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO objects (kind, namespace, name, uid, resource_version, generation, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		kind, metadata.GetNamespace(), metadata.GetName(), metadata.GetUid(), resourceVersion, metadata.GetGeneration(), data,
+		kind, info.namespace, info.name, info.uid, resourceVersion, info.generation, data,
 	); err != nil {
-		return fmt.Errorf("inserting %s %s/%s: %w", kind, metadata.GetNamespace(), metadata.GetName(), err)
+		return fmt.Errorf("inserting %s %s/%s: %w", kind, info.namespace, info.name, err)
 	}
 	return replaceObjectIndexes(ctx, tx, kind, object)
 }
 
 func upsertObjectRow(ctx context.Context, tx *sql.Tx, kind string, object Object, resourceVersion int64, data []byte) error {
-	metadata := object.GetMetadata()
+	info, _ := getObjectInfo(object)
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE objects SET resource_version = ?, generation = ?, data = ? WHERE kind = ? AND namespace = ? AND name = ?`,
-		resourceVersion, metadata.GetGeneration(), data, kind, metadata.GetNamespace(), metadata.GetName(),
+		resourceVersion, info.generation, data, kind, info.namespace, info.name,
 	); err != nil {
-		return fmt.Errorf("updating %s %s/%s: %w", kind, metadata.GetNamespace(), metadata.GetName(), err)
+		return fmt.Errorf("updating %s %s/%s: %w", kind, info.namespace, info.name, err)
 	}
 	return replaceObjectIndexes(ctx, tx, kind, object)
 }
 
 func replaceObjectIndexes(ctx context.Context, tx *sql.Tx, kind string, object Object) error {
-	metadata := object.GetMetadata()
-	namespace := metadata.GetNamespace()
-	name := metadata.GetName()
+	info, _ := getObjectInfo(object)
+	namespace := info.namespace
+	name := info.name
 
 	if _, err := tx.ExecContext(ctx, `DELETE FROM object_labels WHERE kind = ? AND namespace = ? AND name = ?`, kind, namespace, name); err != nil {
 		return fmt.Errorf("clearing labels for %s %s/%s: %w", kind, namespace, name, err)
 	}
-	for labelKey, labelValue := range metadata.GetLabels() {
+	for labelKey, labelValue := range info.labels {
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO object_labels (kind, namespace, name, label_key, label_value) VALUES (?, ?, ?, ?, ?)`,
 			kind, namespace, name, labelKey, labelValue,
@@ -1318,15 +1377,15 @@ func replaceObjectIndexes(ctx context.Context, tx *sql.Tx, kind string, object O
 	if _, err := tx.ExecContext(ctx, `DELETE FROM object_owners WHERE kind = ? AND namespace = ? AND name = ?`, kind, namespace, name); err != nil {
 		return fmt.Errorf("clearing owners for %s %s/%s: %w", kind, namespace, name, err)
 	}
-	for _, owner := range metadata.GetOwnerReferences() {
-		if owner.GetUid() == "" {
+	for _, owner := range objectOwnerReferences(object) {
+		if owner.uid == "" {
 			continue
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT OR REPLACE INTO object_owners (kind, namespace, name, owner_kind, owner_name, owner_uid) VALUES (?, ?, ?, ?, ?, ?)`,
-			kind, namespace, name, owner.GetKind(), owner.GetName(), owner.GetUid(),
+			kind, namespace, name, owner.kind, owner.name, owner.uid,
 		); err != nil {
-			return fmt.Errorf("inserting owner %s/%s for %s %s/%s: %w", owner.GetKind(), owner.GetName(), kind, namespace, name, err)
+			return fmt.Errorf("inserting owner %s/%s for %s %s/%s: %w", owner.kind, owner.name, kind, namespace, name, err)
 		}
 	}
 	return nil
@@ -1369,14 +1428,15 @@ func applyObjectPatch(
 		return nil, apierrors.NewBadRequest(fmt.Sprintf("unmarshaling patched %s: %v", kind, err))
 	}
 
-	patchedMeta := patchedObject.GetMetadata()
-	if patchedMeta.GetName() != "" && patchedMeta.GetName() != name {
-		return nil, apierrors.NewBadRequest(fmt.Sprintf("cannot change object name from %q to %q", name, patchedMeta.GetName()))
+	existingInfo, _ := getObjectInfo(existing)
+	patchedInfo, _ := getObjectInfo(patchedObject)
+	if patchedInfo.name != "" && patchedInfo.name != name {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("cannot change object name from %q to %q", name, patchedInfo.name))
 	}
-	if patchedMeta.GetNamespace() != "" && patchedMeta.GetNamespace() != namespace {
-		return nil, apierrors.NewBadRequest(fmt.Sprintf("cannot change object namespace from %q to %q", namespace, patchedMeta.GetNamespace()))
+	if patchedInfo.namespace != "" && patchedInfo.namespace != namespace {
+		return nil, apierrors.NewBadRequest(fmt.Sprintf("cannot change object namespace from %q to %q", namespace, patchedInfo.namespace))
 	}
-	if err := checkResourceVersionConflict(kind, name, existing.GetMetadata().GetResourceVersion(), patchedMeta.GetResourceVersion()); err != nil {
+	if err := checkResourceVersionConflict(kind, name, existingInfo.resourceVersion, patchedInfo.resourceVersion); err != nil {
 		return nil, err
 	}
 
@@ -1401,11 +1461,31 @@ func checkResourceVersionConflict(kind, name, existingResourceVersion, incomingR
 
 func validateKind(kind string) error {
 	switch kind {
-	case KindSession, KindSessionMessage:
+	case KindSession, KindSessionMessage, KindRun:
 		return nil
 	default:
 		return apierrors.NewBadRequest(fmt.Sprintf("unsupported kind %q", kind))
 	}
+}
+
+func validateObjectKind(kind string, object Object) error {
+	switch kind {
+	case KindSession:
+		if typed, ok := object.(*protov1alpha1.Session); ok && typed != nil {
+			return nil
+		}
+	case KindSessionMessage:
+		if typed, ok := object.(*protov1alpha1.SessionMessage); ok && typed != nil {
+			return nil
+		}
+	case KindRun:
+		if typed, ok := object.(*apiv1alpha1.Run); ok && typed != nil {
+			return nil
+		}
+	default:
+		return apierrors.NewBadRequest(fmt.Sprintf("unsupported kind %q", kind))
+	}
+	return apierrors.NewBadRequest(fmt.Sprintf("unexpected object type %T for kind %q", object, kind))
 }
 
 func groupResourceForKind(kind string) schema.GroupResource {
@@ -1414,6 +1494,8 @@ func groupResourceForKind(kind string) schema.GroupResource {
 		return schema.GroupResource{Group: GroupName, Resource: ResourceSessions}
 	case KindSessionMessage:
 		return schema.GroupResource{Group: GroupName, Resource: ResourceSessionMessages}
+	case KindRun:
+		return schema.GroupResource{Group: GroupName, Resource: ResourceRuns}
 	default:
 		return schema.GroupResource{Group: GroupName, Resource: strings.ToLower(kind) + "s"}
 	}
@@ -1425,9 +1507,154 @@ func newEmptyObject(kind string) Object {
 		return &protov1alpha1.Session{}
 	case KindSessionMessage:
 		return &protov1alpha1.SessionMessage{}
+	case KindRun:
+		return &apiv1alpha1.Run{}
 	default:
 		return nil
 	}
+}
+
+func getObjectInfo(object Object) (objectInfo, bool) {
+	switch typed := object.(type) {
+	case *apiv1alpha1.Run:
+		if typed == nil {
+			return objectInfo{}, false
+		}
+		return objectInfo{
+			namespace:       typed.Namespace,
+			name:            typed.Name,
+			generateName:    typed.GenerateName,
+			uid:             string(typed.UID),
+			resourceVersion: typed.ResourceVersion,
+			generation:      typed.Generation,
+			hasDeletion:     typed.DeletionTimestamp != nil && !typed.DeletionTimestamp.IsZero(),
+			labels:          typed.Labels,
+			finalizers:      typed.Finalizers,
+		}, true
+	case protoObject:
+		if typed == nil {
+			return objectInfo{}, false
+		}
+		metadata := typed.GetMetadata()
+		return objectInfo{
+			namespace:       metadata.GetNamespace(),
+			name:            metadata.GetName(),
+			uid:             metadata.GetUid(),
+			resourceVersion: metadata.GetResourceVersion(),
+			generation:      metadata.GetGeneration(),
+			hasDeletion:     metadata.GetDeletionTimestamp() != nil,
+			labels:          metadata.GetLabels(),
+			finalizers:      metadata.GetFinalizers(),
+		}, true
+	default:
+		return objectInfo{}, false
+	}
+}
+
+func initializeNewObject(object Object, namespace, name, generateName, uid string, now time.Time) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		run.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
+		run.Namespace = namespace
+		run.Name = name
+		if generateName != "" && run.GenerateName == "" {
+			run.GenerateName = generateName
+		}
+		run.Status = apiv1alpha1.RunStatus{}
+		run.UID = types.UID(uid)
+		run.Generation = 1
+		run.CreationTimestamp = metav1.NewTime(now)
+		run.DeletionTimestamp = nil
+		return
+	}
+	clearStatus(object)
+	metadata := ensureMetadata(object)
+	metadata.Namespace = namespace
+	metadata.Name = name
+	metadata.Uid = uid
+	metadata.Generation = 1
+	metadata.CreationTimestamp = timestamppb.New(now)
+	metadata.DeletionTimestamp = nil
+}
+
+func setObjectResourceVersion(object Object, resourceVersion string) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		run.ResourceVersion = resourceVersion
+		return
+	}
+	ensureMetadata(object).ResourceVersion = resourceVersion
+}
+
+func setObjectNamespaceName(object Object, namespace, name string) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		run.Namespace = namespace
+		run.Name = name
+		return
+	}
+	metadata := ensureMetadata(object)
+	metadata.Namespace = namespace
+	metadata.Name = name
+}
+
+func markObjectForDeletion(object Object, now time.Time) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		deletionTime := metav1.NewTime(now)
+		run.DeletionTimestamp = &deletionTime
+		run.Generation++
+		return
+	}
+	metadata := ensureMetadata(object)
+	metadata.DeletionTimestamp = timestamppb.New(now)
+	metadata.Generation++
+}
+
+func objectOwnerReferences(object Object) []ownerReferenceEntry {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		entries := make([]ownerReferenceEntry, 0, len(run.OwnerReferences))
+		for _, reference := range run.OwnerReferences {
+			entries = append(entries, ownerReferenceEntry{
+				kind: reference.Kind,
+				name: reference.Name,
+				uid:  string(reference.UID),
+			})
+		}
+		return entries
+	}
+	if protoObj, ok := object.(protoObject); ok {
+		references := protoObj.GetMetadata().GetOwnerReferences()
+		entries := make([]ownerReferenceEntry, 0, len(references))
+		for _, reference := range references {
+			entries = append(entries, ownerReferenceEntry{
+				kind: reference.GetKind(),
+				name: reference.GetName(),
+				uid:  reference.GetUid(),
+			})
+		}
+		return entries
+	}
+	return nil
+}
+
+func removeObjectOwnerReference(object Object, ownerKind, ownerUID string) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		filtered := make([]metav1.OwnerReference, 0, len(run.OwnerReferences))
+		for _, reference := range run.OwnerReferences {
+			if reference.Kind == ownerKind && string(reference.UID) == ownerUID {
+				continue
+			}
+			filtered = append(filtered, reference)
+		}
+		run.OwnerReferences = filtered
+		return
+	}
+	metadata := ensureMetadata(object)
+	filtered := make([]*protov1alpha1.OwnerReference, 0, len(metadata.OwnerReferences))
+	for _, reference := range metadata.OwnerReferences {
+		if reference.GetKind() == ownerKind && reference.GetUid() == ownerUID {
+			continue
+		}
+		filtered = append(filtered, reference)
+	}
+	metadata.OwnerReferences = filtered
 }
 
 func ensureMetadata(object Object) *protov1alpha1.ObjectMeta {
@@ -1448,7 +1675,13 @@ func ensureMetadata(object Object) *protov1alpha1.ObjectMeta {
 }
 
 func cloneObject(object Object) Object {
-	return proto.CloneOf(object)
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		return run.DeepCopy()
+	}
+	if protoObj, ok := object.(protoObject); ok {
+		return proto.CloneOf(protoObj)
+	}
+	return nil
 }
 
 func cloneTimestamp(value *timestamppb.Timestamp) *timestamppb.Timestamp {
@@ -1465,6 +1698,17 @@ func cloneOwnerReferences(references []*protov1alpha1.OwnerReference) []*protov1
 	cloned := make([]*protov1alpha1.OwnerReference, len(references))
 	for i, reference := range references {
 		cloned[i] = proto.CloneOf(reference)
+	}
+	return cloned
+}
+
+func cloneKubernetesOwnerReferences(references []metav1.OwnerReference) []metav1.OwnerReference {
+	if len(references) == 0 {
+		return nil
+	}
+	cloned := make([]metav1.OwnerReference, len(references))
+	for i := range references {
+		references[i].DeepCopyInto(&cloned[i])
 	}
 	return cloned
 }
@@ -1487,6 +1731,10 @@ func copyStatus(destination, source Object) {
 	case *protov1alpha1.SessionMessage:
 		if sourceTyped, ok := source.(*protov1alpha1.SessionMessage); ok {
 			destinationTyped.Status = proto.CloneOf(sourceTyped.Status)
+		}
+	case *apiv1alpha1.Run:
+		if sourceTyped, ok := source.(*apiv1alpha1.Run); ok {
+			destinationTyped.Status = *sourceTyped.Status.DeepCopy()
 		}
 	}
 }
@@ -1518,17 +1766,36 @@ func specChanged(existing, updated Object) bool {
 	return false
 }
 
-func marshalObjectProto(object Object) ([]byte, error) {
-	data, err := proto.Marshal(object)
-	if err != nil {
-		return nil, fmt.Errorf("marshaling protobuf %T: %w", object, err)
+func marshalObject(object Object) ([]byte, error) {
+	if run, ok := object.(*apiv1alpha1.Run); ok {
+		run.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
+		data, err := json.Marshal(run)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling %s JSON: %w", KindRun, err)
+		}
+		return data, nil
 	}
-	return data, nil
+	if protoObj, ok := object.(protoObject); ok {
+		data, err := proto.Marshal(protoObj)
+		if err != nil {
+			return nil, fmt.Errorf("marshaling protobuf %T: %w", object, err)
+		}
+		return data, nil
+	}
+	return nil, fmt.Errorf("unsupported object type %T", object)
 }
 
-func unmarshalObjectProto(kind string, data []byte) (Object, error) {
-	object := newEmptyObject(kind)
-	if object == nil {
+func unmarshalObject(kind string, data []byte) (Object, error) {
+	if kind == KindRun {
+		object := &apiv1alpha1.Run{}
+		if err := json.Unmarshal(data, object); err != nil {
+			return nil, fmt.Errorf("unmarshaling %s JSON: %w", kind, err)
+		}
+		object.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
+		return object, nil
+	}
+	object, ok := newEmptyObject(kind).(protoObject)
+	if !ok {
 		return nil, fmt.Errorf("unsupported kind %q", kind)
 	}
 	if err := proto.Unmarshal(data, object); err != nil {
