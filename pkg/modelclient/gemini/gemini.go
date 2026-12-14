@@ -140,8 +140,10 @@ type geminiResponse struct {
 	Candidates     []geminiCandidate     `json:"candidates"`
 	PromptFeedback *geminiPromptFeedback `json:"promptFeedback"`
 	UsageMetadata  *struct {
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		PromptTokenCount        int `json:"promptTokenCount"`
+		CandidatesTokenCount    int `json:"candidatesTokenCount"`
+		ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+		CachedContentTokenCount int `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
 
@@ -359,7 +361,12 @@ func (client *Client) parseResponse(responseBytes []byte) (*agent.Response, erro
 	result := &agent.Response{}
 	if apiResponse.UsageMetadata != nil {
 		result.InputTokens = apiResponse.UsageMetadata.PromptTokenCount
-		result.OutputTokens = apiResponse.UsageMetadata.CandidatesTokenCount
+		// Gemini reports thoughtsTokenCount separately from candidatesTokenCount and
+		// bills thinking tokens at the output rate. Include thoughts in OutputTokens
+		// to match Inspect AI's output_tokens convention used for cost calculation.
+		result.OutputTokens = apiResponse.UsageMetadata.CandidatesTokenCount + apiResponse.UsageMetadata.ThoughtsTokenCount
+		result.ReasoningTokens = apiResponse.UsageMetadata.ThoughtsTokenCount
+		result.CacheReadTokens = apiResponse.UsageMetadata.CachedContentTokenCount
 	}
 
 	var textParts []string

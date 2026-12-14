@@ -221,8 +221,10 @@ func TestWrapModel_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 						Opaque:  "sig-turn-2",
 					},
 				},
-				InputTokens:  120,
-				OutputTokens: 45,
+				InputTokens:     120,
+				OutputTokens:    85,
+				ReasoningTokens: 40,
+				CacheReadTokens: 60,
 			}, nil
 		},
 	}
@@ -322,8 +324,10 @@ func TestWrapModel_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 	if replayedResp.ToolCalls[0].Opaque != "sig-turn-2" {
 		t.Errorf("replayed opaque = %q, want sig-turn-2", replayedResp.ToolCalls[0].Opaque)
 	}
-	if replayedResp.InputTokens != 120 || replayedResp.OutputTokens != 45 {
-		t.Errorf("replayed tokens = (%d, %d), want (120, 45)", replayedResp.InputTokens, replayedResp.OutputTokens)
+	if replayedResp.InputTokens != 120 || replayedResp.OutputTokens != 85 ||
+		replayedResp.ReasoningTokens != 40 || replayedResp.CacheReadTokens != 60 {
+		t.Errorf("replayed tokens = (%d, %d, %d, %d), want (120, 85, 40, 60)",
+			replayedResp.InputTokens, replayedResp.OutputTokens, replayedResp.ReasoningTokens, replayedResp.CacheReadTokens)
 	}
 }
 

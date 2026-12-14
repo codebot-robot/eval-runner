@@ -130,18 +130,22 @@ func agentResponseToReplay(response *agent.Response) replay.Response {
 		Text:       response.Text,
 		ToolCalls:  agentToolCallsToReplay(response.ToolCalls),
 		Usage: replay.TokenUsage{
-			InputTokens:  response.InputTokens,
-			OutputTokens: response.OutputTokens,
-			TotalTokens:  response.InputTokens + response.OutputTokens,
+			InputTokens:     response.InputTokens,
+			OutputTokens:    response.OutputTokens,
+			TotalTokens:     response.InputTokens + response.OutputTokens,
+			ReasoningTokens: response.ReasoningTokens,
+			CacheReadTokens: response.CacheReadTokens,
 		},
 	}
 }
 
 func replayResponseToAgent(response replay.Response) *agent.Response {
 	converted := &agent.Response{
-		Text:         response.Text,
-		InputTokens:  response.Usage.InputTokens,
-		OutputTokens: response.Usage.OutputTokens,
+		Text:            response.Text,
+		InputTokens:     response.Usage.InputTokens,
+		OutputTokens:    response.Usage.OutputTokens,
+		ReasoningTokens: response.Usage.ReasoningTokens,
+		CacheReadTokens: response.Usage.CacheReadTokens,
 	}
 	if len(response.ToolCalls) > 0 {
 		converted.ToolCalls = make([]agent.ToolCall, len(response.ToolCalls))

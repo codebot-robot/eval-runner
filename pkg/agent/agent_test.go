@@ -77,21 +77,21 @@ func TestRun(t *testing.T) {
 		setup          func(context.Context) (context.Context, func(int))
 		wantReason     StopReason
 		wantErr        bool
-		wantTokens     [2]int
+		wantTokens     [4]int
 		wantSteps      []Step
 	}{
 		{
 			name: "completes after two steps",
 			turns: []*Response{
-				{ToolCalls: []ToolCall{{ID: "c1", Command: "echo 1"}}, InputTokens: 10, OutputTokens: 2},
-				{Text: "done", InputTokens: 12, OutputTokens: 3},
+				{ToolCalls: []ToolCall{{ID: "c1", Command: "echo 1"}}, InputTokens: 10, OutputTokens: 22, ReasoningTokens: 20, CacheReadTokens: 6},
+				{Text: "done", InputTokens: 12, OutputTokens: 13, ReasoningTokens: 10, CacheReadTokens: 8},
 			},
 			executeResults: []ExecuteResult{{Stdout: "1\n"}},
 			wantReason:     StopReasonCompleted,
-			wantTokens:     [2]int{22, 5},
+			wantTokens:     [4]int{22, 35, 30, 14},
 			wantSteps: []Step{
-				{ToolCalls: []ToolCall{{ID: "c1", Command: "echo 1"}}, ToolResults: []ToolResult{{ID: "c1", Command: "echo 1", Output: "1\n"}}, InputTokens: 10, OutputTokens: 2},
-				{Text: "done", InputTokens: 12, OutputTokens: 3},
+				{ToolCalls: []ToolCall{{ID: "c1", Command: "echo 1"}}, ToolResults: []ToolResult{{ID: "c1", Command: "echo 1", Output: "1\n"}}, InputTokens: 10, OutputTokens: 22, ReasoningTokens: 20, CacheReadTokens: 6},
+				{Text: "done", InputTokens: 12, OutputTokens: 13, ReasoningTokens: 10, CacheReadTokens: 8},
 			},
 		},
 		{
@@ -129,7 +129,7 @@ func TestRun(t *testing.T) {
 			executeResults: []ExecuteResult{{Stdout: "1\n"}},
 			wantReason:     StopReasonModelError,
 			wantErr:        true,
-			wantTokens:     [2]int{5, 1},
+			wantTokens:     [4]int{5, 1, 0, 0},
 			wantSteps: []Step{
 				{ToolCalls: []ToolCall{{ID: "c1", Command: "echo 1"}}, ToolResults: []ToolResult{{ID: "c1", Command: "echo 1", Output: "1\n"}}, InputTokens: 5, OutputTokens: 1},
 			},
@@ -149,7 +149,7 @@ func TestRun(t *testing.T) {
 			executeErrors:  []error{nil, context.Canceled},
 			wantReason:     StopReasonContextDone,
 			wantErr:        true,
-			wantTokens:     [2]int{7, 3},
+			wantTokens:     [4]int{7, 3, 0, 0},
 			wantSteps: []Step{
 				{
 					Text:        "step",
@@ -172,8 +172,9 @@ func TestRun(t *testing.T) {
 			if (err != nil) != testCase.wantErr {
 				t.Fatalf("Run() error = %v, wantErr %v", err, testCase.wantErr)
 			}
-			if result.StopReason != testCase.wantReason || [2]int{result.InputTokens, result.OutputTokens} != testCase.wantTokens {
-				t.Errorf("got reason %q, tokens %v; want %q, %v", result.StopReason, [2]int{result.InputTokens, result.OutputTokens}, testCase.wantReason, testCase.wantTokens)
+			gotTokens := [4]int{result.InputTokens, result.OutputTokens, result.ReasoningTokens, result.CacheReadTokens}
+			if result.StopReason != testCase.wantReason || gotTokens != testCase.wantTokens {
+				t.Errorf("got reason %q, tokens %v; want %q, %v", result.StopReason, gotTokens, testCase.wantReason, testCase.wantTokens)
 			}
 			for i := range result.Steps {
 				result.Steps[i].ModelDurationMilliseconds = 0

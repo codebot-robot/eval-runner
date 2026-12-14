@@ -122,9 +122,11 @@ type NormalizedRequest struct {
 
 // TokenUsage records token counts for a single model response.
 type TokenUsage struct {
-	InputTokens  int `json:"inputTokens,omitempty"`
-	OutputTokens int `json:"outputTokens,omitempty"`
-	TotalTokens  int `json:"totalTokens,omitempty"`
+	InputTokens     int `json:"inputTokens,omitempty"`
+	OutputTokens    int `json:"outputTokens,omitempty"`
+	TotalTokens     int `json:"totalTokens,omitempty"`
+	ReasoningTokens int `json:"reasoningTokens,omitempty"`
+	CacheReadTokens int `json:"cacheReadTokens,omitempty"`
 }
 
 // Response represents a model answer suitable for recording and replay.

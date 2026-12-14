@@ -215,11 +215,14 @@ func enrichInspectLogWithAgentOutcome(
 	}
 	modelKey := inspectModelUsageKey(model, inspectLog.Eval.Model)
 
-	hasAgentTokens := agentResult.InputTokens > 0 || agentResult.OutputTokens > 0
+	hasAgentTokens := agentResult.InputTokens > 0 || agentResult.OutputTokens > 0 ||
+		agentResult.ReasoningTokens > 0 || agentResult.CacheReadTokens > 0
 	agentUsage := artifacts.InspectModelUsage{
-		InputTokens:  agentResult.InputTokens,
-		OutputTokens: agentResult.OutputTokens,
-		TotalTokens:  agentResult.InputTokens + agentResult.OutputTokens,
+		InputTokens:          agentResult.InputTokens,
+		OutputTokens:         agentResult.OutputTokens,
+		TotalTokens:          agentResult.InputTokens + agentResult.OutputTokens,
+		ReasoningTokens:      agentResult.ReasoningTokens,
+		InputTokensCacheRead: agentResult.CacheReadTokens,
 	}
 
 	if len(inspectLog.Samples) == 1 {

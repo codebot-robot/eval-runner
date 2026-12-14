@@ -495,7 +495,7 @@ func listSessionMessages(ctx context.Context, reader client.Reader, namespace, s
 
 func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alpha1.SessionMessage, now time.Time) {
 	turns := 0
-	var inputTokens, outputTokens int
+	var inputTokens, outputTokens, reasoningTokens, cacheReadTokens, cacheWriteTokens int
 	var modelDurationMilliseconds, toolDurationMilliseconds int64
 
 	for _, message := range messages {
@@ -506,6 +506,9 @@ func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alp
 		if message.Status.Tokens != nil {
 			inputTokens += message.Status.Tokens.Input
 			outputTokens += message.Status.Tokens.Output
+			reasoningTokens += message.Status.Tokens.Reasoning
+			cacheReadTokens += message.Status.Tokens.CacheRead
+			cacheWriteTokens += message.Status.Tokens.CacheWrite
 		}
 		modelDurationMilliseconds += message.Status.ModelDurationMilliseconds
 		for _, toolResult := range message.Status.ToolResults {
@@ -515,11 +518,14 @@ func applySessionMetrics(sessionStatus *v1alpha1.SessionStatus, messages []v1alp
 
 	sessionStatus.Turns = int32(turns)
 	sessionStatus.MessageCount = int32(len(messages))
-	if inputTokens > 0 || outputTokens > 0 {
+	if inputTokens > 0 || outputTokens > 0 || reasoningTokens > 0 || cacheReadTokens > 0 || cacheWriteTokens > 0 {
 		sessionStatus.Tokens = &v1alpha1.EvalTokens{
-			Input:  inputTokens,
-			Output: outputTokens,
-			Total:  inputTokens + outputTokens,
+			Input:      inputTokens,
+			Output:     outputTokens,
+			Total:      inputTokens + outputTokens,
+			Reasoning:  reasoningTokens,
+			CacheRead:  cacheReadTokens,
+			CacheWrite: cacheWriteTokens,
 		}
 	} else {
 		sessionStatus.Tokens = nil
@@ -571,13 +577,16 @@ func sessionToolCallsFromAgent(calls []agent.ToolCall) []v1alpha1.SessionToolCal
 }
 
 func tokensFromAgentResponse(response *agent.Response) *v1alpha1.EvalTokens {
-	if response == nil || (response.InputTokens <= 0 && response.OutputTokens <= 0) {
+	if response == nil || (response.InputTokens <= 0 && response.OutputTokens <= 0 &&
+		response.ReasoningTokens <= 0 && response.CacheReadTokens <= 0) {
 		return nil
 	}
 	return &v1alpha1.EvalTokens{
-		Input:  response.InputTokens,
-		Output: response.OutputTokens,
-		Total:  response.InputTokens + response.OutputTokens,
+		Input:     response.InputTokens,
+		Output:    response.OutputTokens,
+		Total:     response.InputTokens + response.OutputTokens,
+		Reasoning: response.ReasoningTokens,
+		CacheRead: response.CacheReadTokens,
 	}
 }
 
@@ -663,8 +672,12 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 		if message.Status.Tokens != nil {
 			step.InputTokens = message.Status.Tokens.Input
 			step.OutputTokens = message.Status.Tokens.Output
+			step.ReasoningTokens = message.Status.Tokens.Reasoning
+			step.CacheReadTokens = message.Status.Tokens.CacheRead
 			result.InputTokens += message.Status.Tokens.Input
 			result.OutputTokens += message.Status.Tokens.Output
+			result.ReasoningTokens += message.Status.Tokens.Reasoning
+			result.CacheReadTokens += message.Status.Tokens.CacheRead
 		}
 		if len(message.Status.ToolCalls) > 0 {
 			step.ToolCalls = make([]agent.ToolCall, len(message.Status.ToolCalls))

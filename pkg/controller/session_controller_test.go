@@ -137,17 +137,21 @@ func TestSessionReconciler_MultiTurnSuccess(t *testing.T) {
 					ToolCalls: []agent.ToolCall{
 						{ID: "call-1", Command: "echo hello > hello.txt", Opaque: "sig-1"},
 					},
-					InputTokens:  120,
-					OutputTokens: 30,
+					InputTokens:     120,
+					OutputTokens:    80,
+					ReasoningTokens: 50,
+					CacheReadTokens: 40,
 				}, nil
 			},
 			func(request agent.Request) (*agent.Response, error) {
 				receivedRequests = append(receivedRequests, request)
 				currentTime = currentTime.Add(150 * time.Millisecond)
 				return &agent.Response{
-					Text:         "Created hello.txt.",
-					InputTokens:  180,
-					OutputTokens: 20,
+					Text:            "Created hello.txt.",
+					InputTokens:     180,
+					OutputTokens:    40,
+					ReasoningTokens: 20,
+					CacheReadTokens: 90,
 				}, nil
 			},
 		},
@@ -198,8 +202,9 @@ func TestSessionReconciler_MultiTurnSuccess(t *testing.T) {
 	if terminal.Status.MessageCount != 4 {
 		t.Errorf("expected 4 messages, got %d", terminal.Status.MessageCount)
 	}
-	if terminal.Status.Tokens == nil || terminal.Status.Tokens.Input != 300 || terminal.Status.Tokens.Output != 50 || terminal.Status.Tokens.Total != 350 {
-		t.Errorf("expected tokens Input=300 Output=50 Total=350, got %+v", terminal.Status.Tokens)
+	if terminal.Status.Tokens == nil || terminal.Status.Tokens.Input != 300 || terminal.Status.Tokens.Output != 120 ||
+		terminal.Status.Tokens.Total != 420 || terminal.Status.Tokens.Reasoning != 70 || terminal.Status.Tokens.CacheRead != 130 {
+		t.Errorf("expected tokens Input=300 Output=120 Total=420 Reasoning=70 CacheRead=130, got %+v", terminal.Status.Tokens)
 	}
 	if terminal.Status.ModelDurationMilliseconds != 400 {
 		t.Errorf("expected modelDurationMilliseconds=400, got %d", terminal.Status.ModelDurationMilliseconds)
@@ -278,10 +283,16 @@ func TestSessionReconciler_MultiTurnSuccess(t *testing.T) {
 	if outcome.result == nil || len(outcome.result.Steps) != 2 {
 		t.Fatalf("expected 2 steps in reconstructed agent.Result, got %+v", outcome.result)
 	}
-	if outcome.result.Steps[0].Text != "Running shell command" || len(outcome.result.Steps[0].ToolCalls) != 1 || len(outcome.result.Steps[0].ToolResults) != 1 {
+	if outcome.result.InputTokens != 300 || outcome.result.OutputTokens != 120 ||
+		outcome.result.ReasoningTokens != 70 || outcome.result.CacheReadTokens != 130 {
+		t.Errorf("unexpected reconstructed agent.Result tokens: %+v", outcome.result)
+	}
+	if outcome.result.Steps[0].Text != "Running shell command" || len(outcome.result.Steps[0].ToolCalls) != 1 || len(outcome.result.Steps[0].ToolResults) != 1 ||
+		outcome.result.Steps[0].ReasoningTokens != 50 || outcome.result.Steps[0].CacheReadTokens != 40 {
 		t.Errorf("unexpected step 0 in reconstructed agent.Result: %+v", outcome.result.Steps[0])
 	}
-	if outcome.result.Steps[1].Text != "Created hello.txt." {
+	if outcome.result.Steps[1].Text != "Created hello.txt." ||
+		outcome.result.Steps[1].ReasoningTokens != 20 || outcome.result.Steps[1].CacheReadTokens != 90 {
 		t.Errorf("unexpected step 1 in reconstructed agent.Result: %+v", outcome.result.Steps[1])
 	}
 }
