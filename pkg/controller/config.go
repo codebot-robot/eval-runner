@@ -37,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/modelcache"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/ui"
 	"github.com/gke-labs/eval-runner/pkg/webhook"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
@@ -103,6 +104,7 @@ func UnknownConfigMapKeys(cm *corev1.ConfigMap) []string {
 		&Options{},
 		&webhook.Options{},
 		&sinkconfig.Config{},
+		&ui.Options{},
 	)
 	if err != nil {
 		panic(fmt.Sprintf("checking known ConfigMap keys: %v", err))
