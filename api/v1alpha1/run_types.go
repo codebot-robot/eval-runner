@@ -113,6 +113,12 @@ type PrebuildStatus struct {
 	// had its service portal egress policy bound.
 	// +optional
 	ServicePortalBoundPodUID string `json:"servicePortalBoundPodUID,omitempty"`
+
+	// ImageTag is the content-addressed OCI image tag (e.g. "src-<hash>") computed from
+	// build inputs for a synthetic image prebuild in the per-repository registry.
+	// When empty, image references fall back to the Run commit tag.
+	// +optional
+	ImageTag string `json:"imageTag,omitempty"`
 }
 
 // EvalSetSandboxState defines the lifecycle state of a warm sandbox in an evalSet pool.

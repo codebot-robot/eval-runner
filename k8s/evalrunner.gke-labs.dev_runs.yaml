@@ -831,6 +831,12 @@ spec:
                         a terminal phase (Completed or Failed).
                       format: date-time
                       type: string
+                    imageTag:
+                      description: |-
+                        ImageTag is the content-addressed OCI image tag (e.g. "src-<hash>") computed from
+                        build inputs for a synthetic image prebuild in the per-repository registry.
+                        When empty, image references fall back to the Run commit tag.
+                      type: string
                     message:
                       description: Message is human-readable detail on prebuild status
                         or failure.
