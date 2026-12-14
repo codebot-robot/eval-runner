@@ -6583,8 +6583,16 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 				scorer = defaultSandboxScorer
 				possibleSamples = aggregates.Samples
 			}
+		case artifacts.ArtifactKindDevOpsBench:
+			resultsBytes, parseErr = artifacts.DevOpsBenchToInspectLog(resultsBytes, taskID, run.Spec.Model)
+			if parseErr != nil {
+				parseErr = fmt.Errorf("parse %s: %w", resultSource.path, parseErr)
+			} else {
+				artifactKind = artifacts.ArtifactKindInspectLog
+				aggregates, parseErr = artifacts.ParseInspectLog(resultsBytes)
+			}
 		default:
-			parseErr = fmt.Errorf("unrecognized results format: expected Inspect AI JSON (version > 0) or results schemaVersion 1")
+			parseErr = fmt.Errorf("unrecognized results format: expected Inspect AI JSON (version > 0), results schemaVersion 1, or devops-bench JSON")
 		}
 	}
 
