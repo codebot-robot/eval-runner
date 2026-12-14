@@ -292,9 +292,14 @@ func evalSetRequiresGKECluster(taskSet v1alpha1.ManifestEvalSet) bool {
 
 func warmSandboxEvalEnv(model string, warm *warmSandbox) map[string]string {
 	if warm == nil {
-		return evalProcessEnv(model, "", "", "")
+		return evalProcessEnv(evalProcessEnvOptions{model: model})
 	}
-	return evalProcessEnv(model, warm.gcpProject, warm.gkeCluster, warm.gkeClusterEndpoint)
+	return evalProcessEnv(evalProcessEnvOptions{
+		model:              model,
+		gcpProject:         warm.gcpProject,
+		gkeCluster:         warm.gkeCluster,
+		gkeClusterEndpoint: warm.gkeClusterEndpoint,
+	})
 }
 
 func (r *RunReconciler) maxEvalSetSetupFailures() int {

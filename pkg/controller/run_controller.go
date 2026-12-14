@@ -2822,12 +2822,19 @@ func evalModelEnv(model string) map[string]string {
 	}
 }
 
-func evalProcessEnv(model, gcpProject, gkeCluster, gkeClusterEndpoint string) map[string]string {
+type evalProcessEnvOptions struct {
+	model              string
+	gcpProject         string
+	gkeCluster         string
+	gkeClusterEndpoint string
+}
+
+func evalProcessEnv(options evalProcessEnvOptions) map[string]string {
 	return mergeTaskEnv(
 		evalOutDirectoryEnv(),
-		evalModelEnv(model),
-		gcpProjectTaskEnv(gcpProject),
-		gkeClusterTaskEnv(gkeCluster, gkeClusterEndpoint),
+		evalModelEnv(options.model),
+		gcpProjectTaskEnv(options.gcpProject),
+		gkeClusterTaskEnv(options.gkeCluster, options.gkeClusterEndpoint),
 	)
 }
 
@@ -5987,7 +5994,12 @@ func (r *RunReconciler) executeSandboxTask(
 	commandResult, commandErr := executeSandboxWithTimeout(commandContext, sbClient, sandboxclient.ProcessConfig{
 		Command: targetTask.Command,
 		Cwd:     cwd,
-		Env:     evalProcessEnv(run.Spec.Model, taskGCPProject(run, taskID), gkeClusterResourceName, gkeClusterEndpoint),
+		Env: evalProcessEnv(evalProcessEnvOptions{
+			model:              run.Spec.Model,
+			gcpProject:         taskGCPProject(run, taskID),
+			gkeCluster:         gkeClusterResourceName,
+			gkeClusterEndpoint: gkeClusterEndpoint,
+		}),
 	})
 	commandCancel()
 	if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "task command", isStepTimeout(commandContext, commandErr), commandResult, commandErr, taskID, effRange); failed {
@@ -6182,7 +6194,12 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	}
 
 	gkeClusterResourceName, gkeClusterEndpoint := taskGKECluster(run, task.ID)
-	taskEnv := evalProcessEnv(run.Spec.Model, taskGCPProject(run, task.ID), gkeClusterResourceName, gkeClusterEndpoint)
+	taskEnv := evalProcessEnv(evalProcessEnvOptions{
+		model:              run.Spec.Model,
+		gcpProject:         taskGCPProject(run, task.ID),
+		gkeCluster:         gkeClusterResourceName,
+		gkeClusterEndpoint: gkeClusterEndpoint,
+	})
 	isolateRepo := needsAgentRepoIsolation(run, targetTask)
 
 	sessionName := task.SessionName
@@ -6968,7 +6985,12 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 			Command: targetTask.Command,
 			Cwd:     cwd,
-			Env:     evalProcessEnv(run.Spec.Model, task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
+			Env: evalProcessEnv(evalProcessEnvOptions{
+				model:              run.Spec.Model,
+				gcpProject:         task.GCPProject,
+				gkeCluster:         task.GKECluster,
+				gkeClusterEndpoint: task.GKEClusterEndpoint,
+			}),
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -7113,7 +7135,12 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 			Command: inspectCmd,
 			Cwd:     cwd,
-			Env:     evalProcessEnv(run.Spec.Model, task.GCPProject, task.GKECluster, task.GKEClusterEndpoint),
+			Env: evalProcessEnv(evalProcessEnvOptions{
+				model:              run.Spec.Model,
+				gcpProject:         task.GCPProject,
+				gkeCluster:         task.GKECluster,
+				gkeClusterEndpoint: task.GKEClusterEndpoint,
+			}),
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
