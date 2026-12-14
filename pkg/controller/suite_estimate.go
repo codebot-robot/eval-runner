@@ -129,7 +129,7 @@ func (r *RunReconciler) getOrLoadSuiteHistory(ctx context.Context, run *v1alpha1
 	}
 	history := loadRepoHistoryEstimate(
 		ctx,
-		r.Client,
+		r.runClient(),
 		run.Namespace,
 		run.Spec.Repo.URL,
 		branch,

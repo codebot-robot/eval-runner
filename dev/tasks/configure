@@ -57,6 +57,7 @@ RESTART_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
     "servicePortalControllerCAFile": (CONTROLLER_DEPLOYMENT,),
     "servicePortalTokenFile": (CONTROLLER_DEPLOYMENT,),
     "sessionServerURL": (CONTROLLER_DEPLOYMENT,),
+    "runServerURL": (CONTROLLER_DEPLOYMENT,),
     "allowedCloneHosts": (WEBHOOK_DEPLOYMENT,),
     "defaultBatchSize": (WEBHOOK_DEPLOYMENT,),
     "defaultBudgetUSD": (WEBHOOK_DEPLOYMENT,),

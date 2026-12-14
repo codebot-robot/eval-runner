@@ -854,7 +854,7 @@ func (r *RunReconciler) fetchRunForOrphanCheck(
 		return run, run != nil, nil
 	}
 	var fetched v1alpha1.Run
-	err := r.uncachedReader().Get(ctx, types.NamespacedName{
+	err := r.uncachedRunReader().Get(ctx, types.NamespacedName{
 		Namespace: namespace,
 		Name:      runName,
 	}, &fetched)

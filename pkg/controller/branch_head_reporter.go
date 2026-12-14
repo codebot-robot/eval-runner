@@ -374,7 +374,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 
 	var runList v1alpha1.RunList
-	if err := r.List(ctx, &runList, client.InNamespace(run.Namespace), client.MatchingLabels{consumer.LabelBranch: branch}); err != nil {
+	if err := r.runClient().List(ctx, &runList, client.InNamespace(run.Namespace), client.MatchingLabels{consumer.LabelBranch: branch}); err != nil {
 		return fmt.Errorf("listing runs for branch head reporting: %w", err)
 	}
 
@@ -481,7 +481,7 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	// Ensure we inspect the freshest status of seedRun
 	var freshSeed v1alpha1.Run
 	seedKey := types.NamespacedName{Namespace: seedRun.Namespace, Name: seedRun.Name}
-	if err := r.Get(ctx, seedKey, &freshSeed); err != nil {
+	if err := r.runClient().Get(ctx, seedKey, &freshSeed); err != nil {
 		return fmt.Errorf("getting fresh seed run status: %w", err)
 	}
 	seedRun = &freshSeed
@@ -572,7 +572,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 	}
 
 	var runList v1alpha1.RunList
-	if err := r.List(ctx, &runList, client.InNamespace(r.controllerNamespace())); err != nil {
+	if err := r.runClient().List(ctx, &runList, client.InNamespace(r.controllerNamespace())); err != nil {
 		return 0, fmt.Errorf("listing runs for branch head backfill: %w", err)
 	}
 
@@ -684,7 +684,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 
 		var freshSeed v1alpha1.Run
 		seedKey := types.NamespacedName{Namespace: seedRun.Namespace, Name: seedRun.Name}
-		if err := r.Get(ctx, seedKey, &freshSeed); err != nil {
+		if err := r.runClient().Get(ctx, seedKey, &freshSeed); err != nil {
 			logf.FromContext(ctx).Error(err, "failed getting fresh seed run for backfill", "seed", seedKey)
 			continue
 		}
@@ -715,7 +715,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 
 		var postSeed v1alpha1.Run
-		if err := r.Get(ctx, seedKey, &postSeed); err != nil {
+		if err := r.runClient().Get(ctx, seedKey, &postSeed); err != nil {
 			logf.FromContext(ctx).Error(err, "failed getting post-reporting seed run for backfill", "seed", seedKey)
 			continue
 		}

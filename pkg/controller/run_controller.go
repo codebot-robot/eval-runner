@@ -58,6 +58,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -65,6 +66,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
@@ -190,6 +192,15 @@ func defaultSleep(ctx context.Context, d time.Duration) error {
 type RunReconciler struct {
 	client.Client
 	APIReader client.Reader
+	// RunClient optionally directs Run operations to a dedicated sessionserver.
+	// When nil, Run operations fall back to Client (kube-apiserver).
+	RunClient client.Client
+	// RunAPIReader optionally provides uncached Run reads against a dedicated sessionserver.
+	// When nil, uncached Run reads fall back to RunClient (when set) or APIReader / Client.
+	RunAPIReader client.Reader
+	// RunCache optionally provides an informer cache watching Runs on a dedicated sessionserver.
+	// When nil, SetupWithManager watches Runs through the manager's default kube-apiserver cache.
+	RunCache cache.Cache
 	// SessionClient optionally directs Session and SessionMessage operations to a dedicated sessionserver.
 	// When nil, Session and SessionMessage operations fall back to Client / APIReader (kube-apiserver).
 	SessionClient client.Client
@@ -504,7 +515,7 @@ func (r *RunReconciler) ensureAuthToken(ctx context.Context, run *v1alpha1.Run, 
 			"token": []byte(token),
 		},
 	}
-	if r.Scheme != nil {
+	if r.Scheme != nil && r.RunClient == nil {
 		if err := controllerutil.SetControllerReference(run, &secret, r.Scheme); err != nil {
 			return "", fmt.Errorf("failed to set controller reference on auth secret: %w", err)
 		}
@@ -592,7 +603,7 @@ func (r *RunReconciler) ensureTaskAuthToken(ctx context.Context, run *v1alpha1.R
 			"token": []byte(token),
 		},
 	}
-	if r.Scheme != nil {
+	if r.Scheme != nil && r.RunClient == nil {
 		if err := controllerutil.SetControllerReference(run, &secret, r.Scheme); err != nil {
 			return "", fmt.Errorf("failed to set controller reference on task auth secret: %w", err)
 		}
@@ -1243,7 +1254,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	sandboxKey := types.NamespacedName{Namespace: sandboxNamespace, Name: sandboxName}
 
 	var run v1alpha1.Run
-	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
+	if err := r.runClient().Get(ctx, req.NamespacedName, &run); err != nil {
 		if apierrors.IsNotFound(err) {
 			r.readWriteTracker().Forget(req.NamespacedName)
 			// Run was deleted. Clean up any leftover sandbox matching this Run.
@@ -1268,13 +1279,13 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			if err := r.deleteAllGCPProjectsForRun(ctx, &run); err != nil {
 				return ctrl.Result{}, err
 			}
-			if r.SessionClient != nil {
+			if r.SessionClient != nil || r.RunClient != nil {
 				if err := r.deleteAllSessionsForRun(ctx, run.Namespace, run.Name); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
 			controllerutil.RemoveFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox)
-			if err := r.Update(ctx, &run); err != nil {
+			if err := r.runClient().Update(ctx, &run); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
@@ -1336,7 +1347,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	// Ensure finalizer is attached before creating or processing sandbox.
 	if !controllerutil.ContainsFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox) {
 		controllerutil.AddFinalizer(&run, v1alpha1.FinalizerDiscoverySandbox)
-		if err := r.Update(ctx, &run); err != nil {
+		if err := r.runClient().Update(ctx, &run); err != nil {
 			return ctrl.Result{}, err
 		}
 		r.readWriteTracker().Record(req.NamespacedName, run.ResourceVersion)
@@ -4189,6 +4200,23 @@ func (r *RunReconciler) uncachedReader() client.Reader {
 	return r.Client
 }
 
+func (r *RunReconciler) runClient() client.Client {
+	if r.RunClient != nil {
+		return r.RunClient
+	}
+	return r.Client
+}
+
+func (r *RunReconciler) uncachedRunReader() client.Reader {
+	if r.RunAPIReader != nil {
+		return r.RunAPIReader
+	}
+	if r.RunClient != nil {
+		return r.RunClient
+	}
+	return r.uncachedReader()
+}
+
 func (r *RunReconciler) sessionClient() client.Client {
 	if r.SessionClient != nil {
 		return r.SessionClient
@@ -6306,7 +6334,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 			},
 			Spec: sessionSpec,
 		}
-		if r.Scheme != nil {
+		if r.Scheme != nil && (r.RunClient == nil || r.SessionClient != nil) {
 			if err := controllerutil.SetControllerReference(run, newSession, r.Scheme); err != nil {
 				return finishResult(taskExecutionResult{phase: v1alpha1.EvalPhaseFailed, message: fmt.Sprintf("failed to set owner reference on agent session: %v", err)})
 			}
@@ -7224,11 +7252,15 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
-		if err := r.Get(ctx, key, &latest); err != nil {
+		reader := client.Reader(r.runClient())
+		if r.RunAPIReader != nil {
+			reader = r.RunAPIReader
+		}
+		if err := reader.Get(ctx, key, &latest); err != nil {
 			return err
 		}
 		mutate(&latest.Status, latest.Generation)
-		if err := r.Status().Update(ctx, &latest); err != nil {
+		if err := r.runClient().Status().Update(ctx, &latest); err != nil {
 			return err
 		}
 		r.readWriteTracker().Record(key, latest.ResourceVersion)
@@ -7652,7 +7684,7 @@ func FormatRatesSummary(tasks []v1alpha1.EvalStatus, maxLen int) string {
 // It returns the number of expired runs that were failed.
 func (r *RunReconciler) CheckDiscoveryDeadlines(ctx context.Context) (int, error) {
 	var runList v1alpha1.RunList
-	if err := r.List(ctx, &runList, client.InNamespace(r.controllerNamespace())); err != nil {
+	if err := r.runClient().List(ctx, &runList, client.InNamespace(r.controllerNamespace())); err != nil {
 		return 0, fmt.Errorf("failed to list runs for watchdog: %w", err)
 	}
 
@@ -7731,8 +7763,15 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return fmt.Errorf("failed to add branch-head backfill runnable: %w", err)
 	}
 	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles}).
-		For(&v1alpha1.Run{}).
+		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: runControllerMaxConcurrentReconciles})
+	if r.RunCache != nil {
+		controllerBuilder = controllerBuilder.
+			Named("run").
+			WatchesRawSource(source.Kind(r.RunCache, &v1alpha1.Run{}, &handler.TypedEnqueueRequestForObject[*v1alpha1.Run]{}))
+	} else {
+		controllerBuilder = controllerBuilder.For(&v1alpha1.Run{})
+	}
+	controllerBuilder = controllerBuilder.
 		Watches(
 			&sandboxv1beta1.Sandbox{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {

@@ -27,18 +27,23 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/controller"
 	"github.com/gke-labs/eval-runner/pkg/options"
+	"github.com/gke-labs/eval-runner/pkg/sessionserver"
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
@@ -593,6 +598,9 @@ func TestInClusterConfigDefaults(t *testing.T) {
 	if got := defaults["sessionServerURL"]; got != "http://eval-runner-sessionserver.eval-runner.svc" {
 		t.Fatalf("inClusterConfigDefaults(eval-runner) = %q, want http://eval-runner-sessionserver.eval-runner.svc", got)
 	}
+	if _, hasRunServerURL := defaults["runServerURL"]; hasRunServerURL {
+		t.Errorf("inClusterConfigDefaults unexpectedly set runServerURL = %q; want unset by default", defaults["runServerURL"])
+	}
 
 	customDefaults := inClusterConfigDefaults(inClusterRESTConfig, "custom-ns")
 	if got := customDefaults["sessionServerURL"]; got != "http://eval-runner-sessionserver.custom-ns.svc" {
@@ -604,5 +612,90 @@ func TestInClusterConfigDefaults(t *testing.T) {
 	}
 	if got := inClusterConfigDefaults(&rest.Config{Host: "https://127.0.0.1:6443"}, "eval-runner"); got != nil {
 		t.Errorf("inClusterConfigDefaults(out-of-cluster) = %v, want nil", got)
+	}
+}
+
+func TestNewRunClient(t *testing.T) {
+	testScheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(testScheme); err != nil {
+		t.Fatalf("AddToScheme failed: %v", err)
+	}
+
+	runClient, runAPIReader, runCache, err := newRunClient("", "eval-runner", testScheme, logr.Discard())
+	if err != nil {
+		t.Fatalf("newRunClient(empty) failed: %v", err)
+	}
+	if runClient != nil || runAPIReader != nil || runCache != nil {
+		t.Fatalf("newRunClient(empty) = (%v, %v, %v), want all nil", runClient, runAPIReader, runCache)
+	}
+
+	store, err := sessionserver.OpenStore(sessionserver.StoreOptions{
+		Path: filepath.Join(t.TempDir(), "sessionserver.db"),
+	})
+	if err != nil {
+		t.Fatalf("OpenStore failed: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	server := httptest.NewServer(sessionserver.NewServer(store))
+	t.Cleanup(server.Close)
+
+	runClient, runAPIReader, runCache, err = newRunClient(server.URL, "eval-runner", testScheme, logr.Discard())
+	if err != nil {
+		t.Fatalf("newRunClient(%q) failed: %v", server.URL, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+
+	cacheDone := make(chan error, 1)
+	go func() {
+		cacheDone <- runCache.Start(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-cacheDone
+	})
+
+	if _, err := runCache.GetInformer(ctx, &v1alpha1.Run{}); err != nil {
+		t.Fatalf("GetInformer(Run) failed: %v", err)
+	}
+	if !runCache.WaitForCacheSync(ctx) {
+		t.Fatal("WaitForCacheSync(runCache) returned false")
+	}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "eval-runner",
+			Name:      "smoke-run",
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/org/repo.git", Commit: "abc1234"},
+		},
+	}
+	if err := runClient.Create(ctx, run); err != nil {
+		t.Fatalf("runClient.Create(Run) failed: %v", err)
+	}
+
+	var direct v1alpha1.Run
+	key := types.NamespacedName{Namespace: "eval-runner", Name: "smoke-run"}
+	if err := runAPIReader.Get(ctx, key, &direct); err != nil {
+		t.Fatalf("runAPIReader.Get(Run) failed: %v", err)
+	}
+	if direct.Spec.Repo.Commit != "abc1234" {
+		t.Errorf("direct Run commit = %q, want abc1234", direct.Spec.Repo.Commit)
+	}
+
+	if err := wait.PollUntilContextTimeout(ctx, 20*time.Millisecond, 5*time.Second, true, func(pollCtx context.Context) (bool, error) {
+		var cached v1alpha1.Run
+		if getErr := runClient.Get(pollCtx, key, &cached); getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				return false, nil
+			}
+			return false, getErr
+		}
+		return cached.Spec.Repo.Commit == "abc1234", nil
+	}); err != nil {
+		t.Fatalf("timed out waiting for runCache watch to observe created Run: %v", err)
 	}
 }
