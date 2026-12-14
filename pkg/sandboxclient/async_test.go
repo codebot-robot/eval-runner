@@ -204,6 +204,9 @@ func TestSandboxClient_AsyncValidation(t *testing.T) {
 		if _, err := client.PollAsync(t.Context(), invalidID); err == nil {
 			t.Errorf("PollAsync(%q) expected validation error, got nil", invalidID)
 		}
+		if _, err := client.CancelAsync(t.Context(), invalidID); err == nil {
+			t.Errorf("CancelAsync(%q) expected validation error, got nil", invalidID)
+		}
 	}
 
 	if err := client.StartAsync(t.Context(), "valid-task_1.0", ProcessConfig{}); err == nil {
@@ -725,6 +728,76 @@ func TestSandboxClient_AsyncDeadProcessExitCodeRace(t *testing.T) {
 	}
 }
 
+func TestSandboxClient_CancelAsync(t *testing.T) {
+	client, workspaceRoot := newLocalAsyncSandboxClient(t, WithStdoutLimit(64), WithStderrLimit(64))
+
+	notFoundStatus, err := client.CancelAsync(t.Context(), "missing-cancel-task")
+	if err != nil {
+		t.Fatalf("CancelAsync(missing) failed: %v", err)
+	}
+	if notFoundStatus.State != AsyncTaskNotFound {
+		t.Fatalf("expected %q for missing task, got %q", AsyncTaskNotFound, notFoundStatus.State)
+	}
+
+	childPIDFile := filepath.Join(workspaceRoot, "child.pid")
+	err = client.StartAsync(t.Context(), "cancel-task", ProcessConfig{
+		Command: []string{
+			"/bin/sh", "-c",
+			`trap '' TERM; printf 'partial stdout\n'; printf 'partial stderr\n' >&2; sleep 30 & printf '%s\n' "$!" > "$1.tmp" && mv "$1.tmp" "$1"; wait`,
+			"_", childPIDFile,
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartAsync failed: %v", err)
+	}
+
+	waitDeadline := time.Now().Add(2 * time.Second)
+	var childPID int
+	for time.Now().Before(waitDeadline) {
+		data, readErr := os.ReadFile(childPIDFile)
+		if readErr == nil {
+			if parsed, parseErr := strconv.Atoi(strings.TrimSpace(string(data))); parseErr == nil && parsed > 0 {
+				childPID = parsed
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPID == 0 {
+		t.Fatalf("timed out waiting for child pid file")
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+	})
+
+	cancelStatus, err := client.CancelAsync(t.Context(), "cancel-task")
+	if err != nil {
+		t.Fatalf("CancelAsync failed: %v", err)
+	}
+	if cancelStatus.State != AsyncTaskCompleted {
+		t.Errorf("expected state %q, got %q", AsyncTaskCompleted, cancelStatus.State)
+	}
+	if cancelStatus.Stdout != "partial stdout\n" {
+		t.Errorf("expected partial stdout %q, got %q", "partial stdout\n", cancelStatus.Stdout)
+	}
+	if cancelStatus.Stderr != "partial stderr\n" {
+		t.Errorf("expected partial stderr %q, got %q", "partial stderr\n", cancelStatus.Stderr)
+	}
+
+	// Verify the spawned child process in the detached process group was terminated.
+	killDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(killDeadline) {
+		alive, aliveErr := client.isProcessAlive(t.Context(), childPID)
+		if aliveErr == nil && !alive {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if alive, aliveErr := client.isProcessAlive(t.Context(), childPID); aliveErr != nil || alive {
+		t.Errorf("expected child process %d to be terminated, alive=%v err=%v", childPID, alive, aliveErr)
+	}
+}
+
 func TestFakeClient_AsyncSupport(t *testing.T) {
 	fakeClient := NewFakeClient()
 	fakeClient.StdoutLimit = 5
@@ -801,5 +874,21 @@ func TestFakeClient_AsyncSupport(t *testing.T) {
 	hookStatus, err := fakeClient.PollAsync(t.Context(), "task-2")
 	if err != nil || hookStatus.ExitCode != 99 {
 		t.Errorf("expected hook status with ExitCode 99, got status=%+v err=%v", hookStatus, err)
+	}
+
+	fakeClient.SetAsyncTaskStatus("task-cancel", AsyncTaskStatus{
+		State:  AsyncTaskRunning,
+		Stdout: "1234567890",
+		Stderr: "abcdef",
+	})
+	canceledStatus, err := fakeClient.CancelAsync(t.Context(), "task-cancel")
+	if err != nil {
+		t.Fatalf("CancelAsync failed: %v", err)
+	}
+	if canceledStatus.State != AsyncTaskCompleted || canceledStatus.Stdout != "67890" || canceledStatus.Stderr != "cdef" {
+		t.Errorf("unexpected canceled status: %+v", canceledStatus)
+	}
+	if len(fakeClient.CancelAsyncCalls) != 1 || fakeClient.CancelAsyncCalls[0] != "task-cancel" {
+		t.Errorf("unexpected CancelAsyncCalls: %v", fakeClient.CancelAsyncCalls)
 	}
 }

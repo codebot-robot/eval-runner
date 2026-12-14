@@ -204,6 +204,79 @@ func (c *sandboxdClient) PollAsync(ctx context.Context, executionID string) (*As
 	return c.readCompletedTaskStatus(ctx, executionID, killedProcessExitCode)
 }
 
+const asyncCancelScript = `__sandbox_pid="$1"
+kill -TERM -"$__sandbox_pid" 2>/dev/null || kill -TERM "$__sandbox_pid" 2>/dev/null || true
+__sandbox_attempts=0
+while [ "$__sandbox_attempts" -lt 10 ]; do
+	kill -0 -"$__sandbox_pid" 2>/dev/null || kill -0 "$__sandbox_pid" 2>/dev/null || exit 0
+	if ! sleep 0.1 2>/dev/null; then
+		sleep 1
+		break
+	fi
+	__sandbox_attempts=$((__sandbox_attempts + 1))
+done
+kill -KILL -"$__sandbox_pid" 2>/dev/null || kill -KILL "$__sandbox_pid" 2>/dev/null || true
+`
+
+func (c *sandboxdClient) CancelAsync(ctx context.Context, executionID string) (*AsyncTaskStatus, error) {
+	if err := validateExecutionID(executionID); err != nil {
+		return nil, err
+	}
+
+	exitCode, found, err := c.readExitCode(ctx, executionID)
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return c.readCompletedTaskStatus(ctx, executionID, exitCode)
+	}
+
+	processIDBytes, err := ReadFile(ctx, c, asyncTaskReadPath(executionID, "pid"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return &AsyncTaskStatus{State: AsyncTaskNotFound}, nil
+		}
+		return nil, fmt.Errorf("failed to read pid for async task %q: %w", executionID, err)
+	}
+
+	rawProcessID := strings.TrimSpace(string(processIDBytes))
+	processID, err := strconv.Atoi(rawProcessID)
+	if err != nil || processID <= 0 {
+		return nil, fmt.Errorf("invalid pid %q for async task %q", rawProcessID, executionID)
+	}
+
+	var cancelErr error
+	result, err := c.Execute(ctx, ProcessConfig{
+		Command: []string{"/bin/sh", "-c", asyncCancelScript, "_", strconv.Itoa(processID)},
+	})
+	if err != nil {
+		cancelErr = fmt.Errorf("failed to cancel process group %d for async task %q: %w", processID, executionID, err)
+	} else if result.ExitCode != 0 {
+		cancelErr = fmt.Errorf("failed to cancel process group %d for async task %q (exit code %d): %s", processID, executionID, result.ExitCode, strings.TrimSpace(result.Stderr))
+	}
+
+	stdout, stdoutErr := c.readOutputTail(ctx, asyncTaskReadPath(executionID, "stdout"), c.effectiveStdoutLimit())
+	if stdoutErr != nil {
+		stdoutErr = fmt.Errorf("failed to read stdout for async task %q: %w", executionID, stdoutErr)
+	}
+	stderr, stderrErr := c.readOutputTail(ctx, asyncTaskReadPath(executionID, "stderr"), c.effectiveStderrLimit())
+	if stderrErr != nil {
+		stderrErr = fmt.Errorf("failed to read stderr for async task %q: %w", executionID, stderrErr)
+	}
+
+	taskStatus := &AsyncTaskStatus{
+		State:    AsyncTaskCompleted,
+		ExitCode: killedProcessExitCode,
+		Stdout:   stdout,
+		Stderr:   stderr,
+	}
+	if cancelErr != nil {
+		taskStatus.State = AsyncTaskRunning
+		taskStatus.ExitCode = 0
+	}
+	return taskStatus, errors.Join(cancelErr, stdoutErr, stderrErr)
+}
+
 func (c *sandboxdClient) readExitCode(ctx context.Context, executionID string) (int32, bool, error) {
 	exitCodeBytes, err := ReadFile(ctx, c, asyncTaskReadPath(executionID, "exit_code"))
 	if err != nil {
