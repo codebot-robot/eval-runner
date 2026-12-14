@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/pkg/agent"
 )
@@ -221,8 +222,15 @@ func TestGenerate_CandidateWithNoPartsReturnsFinishReasonError(t *testing.T) {
 			responseJSON: `{"candidates": [{"finishReason": "SAFETY", "finishMessage": "Blocked by safety filter", "safetyRatings": [
 				{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"},
 				{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "HIGH", "blocked": true}
-			]}]}`,
-			expectedSubstrings: []string{"finishReason: SAFETY", "Blocked by safety filter", "HARM_CATEGORY_DANGEROUS_CONTENT=HIGH"},
+			]}], "responseId": "resp-safety-1", "modelVersion": "gemini-2.5-flash", "usageMetadata": {"promptTokenCount": 42}}`,
+			expectedSubstrings: []string{
+				"finishReason: SAFETY",
+				"Blocked by safety filter",
+				"HARM_CATEGORY_DANGEROUS_CONTENT=HIGH",
+				`"responseId":"resp-safety-1"`,
+				`"modelVersion":"gemini-2.5-flash"`,
+				`"usageMetadata":{"promptTokenCount":42}`,
+			},
 		},
 		{
 			name:               "recitation block without parts",
@@ -604,7 +612,10 @@ func TestGenerate_Retry(t *testing.T) {
 						{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"},
 						{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "HIGH"}
 					]
-				}
+				},
+				"responseId": "resp-block-1",
+				"modelVersion": "gemini-2.5-flash",
+				"usageMetadata": {"promptTokenCount": 12}
 			}`))
 		}))
 		defer server.Close()
@@ -618,14 +629,25 @@ func TestGenerate_Retry(t *testing.T) {
 		if attempts != 1 {
 			t.Errorf("expected 1 attempt for promptFeedback block, got %d", attempts)
 		}
-		errorMessage := err.Error()
+		summary, rawResponse, hasRawResponse := strings.Cut(err.Error(), "; response: ")
+		if !hasRawResponse {
+			t.Fatalf("error %q does not include appended raw response", err.Error())
+		}
 		for _, expected := range []string{"blockReason: SAFETY", "Prompt violated safety policy", "HARM_CATEGORY_DANGEROUS_CONTENT=HIGH"} {
-			if !strings.Contains(errorMessage, expected) {
-				t.Errorf("error %q does not contain expected %q", errorMessage, expected)
+			if !strings.Contains(summary, expected) {
+				t.Errorf("summary %q does not contain expected %q", summary, expected)
 			}
 		}
-		if strings.Contains(errorMessage, "NEGLIGIBLE") {
-			t.Errorf("error %q should not include NEGLIGIBLE safety ratings", errorMessage)
+		if strings.Contains(summary, "NEGLIGIBLE") {
+			t.Errorf("summary %q should not include NEGLIGIBLE safety ratings", summary)
+		}
+		if strings.Contains(rawResponse, "\n") {
+			t.Errorf("raw response %q should be compacted to a single line", rawResponse)
+		}
+		for _, expected := range []string{`"responseId":"resp-block-1"`, `"modelVersion":"gemini-2.5-flash"`, `"promptTokenCount":12`} {
+			if !strings.Contains(rawResponse, expected) {
+				t.Errorf("raw response %q does not contain expected %q", rawResponse, expected)
+			}
 		}
 	})
 
@@ -658,7 +680,7 @@ func TestGenerate_Retry(t *testing.T) {
 		server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 			attempts++
 			responseWriter.WriteHeader(http.StatusOK)
-			_, _ = responseWriter.Write([]byte(`{}`))
+			_, _ = responseWriter.Write([]byte("{\n  \"responseId\": \"resp-empty-1\",\n  \"modelVersion\": \"gemini-2.5-flash\"\n}"))
 		}))
 		defer server.Close()
 
@@ -671,8 +693,9 @@ func TestGenerate_Retry(t *testing.T) {
 		if attempts != maxEmptyCandidateRetries+1 {
 			t.Errorf("expected %d attempts, got %d", maxEmptyCandidateRetries+1, attempts)
 		}
-		if err.Error() != "after 3 attempts: gemini API returned empty candidates" {
-			t.Errorf("unexpected error message: %q", err.Error())
+		expectedError := `after 3 attempts: gemini API returned empty candidates; response: {"responseId":"resp-empty-1","modelVersion":"gemini-2.5-flash"}`
+		if err.Error() != expectedError {
+			t.Errorf("unexpected error message:\ngot:  %q\nwant: %q", err.Error(), expectedError)
 		}
 	})
 
@@ -697,6 +720,46 @@ func TestGenerate_Retry(t *testing.T) {
 		}
 		if strings.Contains(err.Error(), secretKey) {
 			t.Fatalf("error exposed secret key: %v", err)
+		}
+	})
+}
+
+func TestFormatRawResponse_RedactionAndTruncation(t *testing.T) {
+	secretKey := "super-secret-api-key-987654321"
+	client := &Client{apiKey: secretKey}
+
+	t.Run("redacts api key across arbitrary fields and truncation boundary", func(t *testing.T) {
+		prefix := `{"promptFeedback":{"blockReason":"SAFETY"},"debug":"[REDACTED]","tail":"`
+		paddingLength := maxErrorResponseBodyBytes - len("...[truncated]") - len(prefix) - 5
+		payload := `{"promptFeedback":{"blockReason":"SAFETY"},"debug":"` + secretKey + `","tail":"` + strings.Repeat("a", paddingLength) + secretKey + strings.Repeat("b", 64) + `"}`
+		formatted := client.formatRawResponse([]byte(payload))
+
+		if strings.Contains(formatted, secretKey) || strings.Contains(formatted, "super") {
+			t.Fatalf("formatted response exposed api key: %q", formatted)
+		}
+		if !strings.Contains(formatted, `"debug":"[REDACTED]"`) {
+			t.Errorf("formatted response missing redacted marker: %q", formatted)
+		}
+		if len(formatted) > maxErrorResponseBodyBytes {
+			t.Errorf("formatted length %d exceeds cap %d", len(formatted), maxErrorResponseBodyBytes)
+		}
+		if !strings.HasSuffix(formatted, "...[truncated]") {
+			t.Errorf("expected truncation suffix, got %q", formatted[max(0, len(formatted)-32):])
+		}
+	})
+
+	t.Run("truncates multi-byte UTF-8 on rune boundary", func(t *testing.T) {
+		payload := `{"data":"` + strings.Repeat("é", maxErrorResponseBodyBytes) + `"}`
+		formatted := client.formatRawResponse([]byte(payload))
+
+		if len(formatted) > maxErrorResponseBodyBytes {
+			t.Errorf("formatted length %d exceeds cap %d", len(formatted), maxErrorResponseBodyBytes)
+		}
+		if !strings.HasSuffix(formatted, "...[truncated]") {
+			t.Errorf("expected truncation suffix, got %q", formatted[max(0, len(formatted)-32):])
+		}
+		if !utf8.ValidString(formatted) {
+			t.Errorf("truncated response is not valid UTF-8")
 		}
 	})
 }

@@ -16,6 +16,7 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/modelclient"
@@ -35,11 +37,24 @@ const (
 	defaultEmptyCandidateBackoff = 1 * time.Second
 	maxEmptyCandidateBackoff     = 60 * time.Second
 	maxEmptyCandidateRetries     = 2
+	maxErrorResponseBodyBytes    = 4096
 	bashToolName                 = "bash"
 	apiKeyHeaderName             = "x-goog-api-key"
 )
 
 var errEmptyCandidates = errors.New("gemini API returned empty candidates")
+
+type emptyCandidatesError struct {
+	message string
+}
+
+func (err emptyCandidatesError) Error() string {
+	return err.message
+}
+
+func (err emptyCandidatesError) Unwrap() error {
+	return errEmptyCandidates
+}
 
 // Options configures a Client.
 type Options struct {
@@ -333,9 +348,11 @@ func (client *Client) parseResponse(responseBytes []byte) (*agent.Response, erro
 	}
 	if len(apiResponse.Candidates) == 0 {
 		if apiResponse.PromptFeedback != nil && strings.TrimSpace(apiResponse.PromptFeedback.BlockReason) != "" {
-			return nil, client.formatPromptBlockedError(apiResponse.PromptFeedback)
+			return nil, client.formatPromptBlockedError(apiResponse.PromptFeedback, responseBytes)
 		}
-		return nil, errEmptyCandidates
+		return nil, emptyCandidatesError{
+			message: client.appendRawResponse(errEmptyCandidates.Error(), responseBytes),
+		}
 	}
 
 	candidate := apiResponse.Candidates[0]
@@ -380,23 +397,24 @@ func (client *Client) parseResponse(responseBytes []byte) (*agent.Response, erro
 			result.Text = "[model stopped with no content (finishReason: MAX_TOKENS)]"
 			return result, nil
 		}
-		return nil, client.formatCandidateNoContentError(candidate)
+		return nil, client.formatCandidateNoContentError(candidate, responseBytes)
 	}
 	return result, nil
 }
 
-func (client *Client) formatPromptBlockedError(feedback *geminiPromptFeedback) error {
+func (client *Client) formatPromptBlockedError(feedback *geminiPromptFeedback, responseBytes []byte) error {
 	details := []string{fmt.Sprintf("blockReason: %s", strings.TrimSpace(feedback.BlockReason))}
 	if ratings := formatSafetyRatings(feedback.SafetyRatings); ratings != "" {
 		details = append(details, fmt.Sprintf("safetyRatings: %s", ratings))
 	}
+	summary := fmt.Sprintf("gemini API blocked prompt (%s)", strings.Join(details, ", "))
 	if message := strings.TrimSpace(feedback.BlockReasonMessage); message != "" {
-		return fmt.Errorf("gemini API blocked prompt (%s): %s", strings.Join(details, ", "), client.redactAPIKey(message))
+		summary = fmt.Sprintf("%s: %s", summary, client.redactAPIKey(message))
 	}
-	return fmt.Errorf("gemini API blocked prompt (%s)", strings.Join(details, ", "))
+	return errors.New(client.appendRawResponse(summary, responseBytes))
 }
 
-func (client *Client) formatCandidateNoContentError(candidate geminiCandidate) error {
+func (client *Client) formatCandidateNoContentError(candidate geminiCandidate, responseBytes []byte) error {
 	finishReason := strings.TrimSpace(candidate.FinishReason)
 	if finishReason == "" {
 		finishReason = "UNSPECIFIED"
@@ -405,10 +423,39 @@ func (client *Client) formatCandidateNoContentError(candidate geminiCandidate) e
 	if ratings := formatSafetyRatings(candidate.SafetyRatings); ratings != "" {
 		details = append(details, fmt.Sprintf("safetyRatings: %s", ratings))
 	}
+	summary := fmt.Sprintf("gemini candidate stopped with no content (%s)", strings.Join(details, ", "))
 	if finishMessage := strings.TrimSpace(candidate.FinishMessage); finishMessage != "" {
-		return fmt.Errorf("gemini candidate stopped with no content (%s): %s", strings.Join(details, ", "), client.redactAPIKey(finishMessage))
+		summary = fmt.Sprintf("%s: %s", summary, client.redactAPIKey(finishMessage))
 	}
-	return fmt.Errorf("gemini candidate stopped with no content (%s)", strings.Join(details, ", "))
+	return errors.New(client.appendRawResponse(summary, responseBytes))
+}
+
+func (client *Client) appendRawResponse(summary string, responseBytes []byte) string {
+	rawResponse := client.formatRawResponse(responseBytes)
+	if rawResponse == "" {
+		return summary
+	}
+	return fmt.Sprintf("%s; response: %s", summary, rawResponse)
+}
+
+func (client *Client) formatRawResponse(responseBytes []byte) string {
+	var compacted bytes.Buffer
+	var rawResponse string
+	if err := json.Compact(&compacted, responseBytes); err == nil {
+		rawResponse = compacted.String()
+	} else {
+		rawResponse = strings.TrimSpace(string(responseBytes))
+	}
+	rawResponse = client.redactAPIKey(rawResponse)
+	if len(rawResponse) <= maxErrorResponseBodyBytes {
+		return rawResponse
+	}
+	const truncatedSuffix = "...[truncated]"
+	cutoff := maxErrorResponseBodyBytes - len(truncatedSuffix)
+	for cutoff > 0 && !utf8.RuneStart(rawResponse[cutoff]) {
+		cutoff--
+	}
+	return rawResponse[:cutoff] + truncatedSuffix
 }
 
 func formatSafetyRatings(ratings []geminiSafetyRating) string {
