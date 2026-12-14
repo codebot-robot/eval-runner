@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"google.golang.org/grpc"
 	processv1 "sigs.k8s.io/agent-sandbox/packages/sandboxd/spec/process/v1"
 )
@@ -801,5 +802,42 @@ func TestFakeClient_AsyncSupport(t *testing.T) {
 	hookStatus, err := fakeClient.PollAsync(t.Context(), "task-2")
 	if err != nil || hookStatus.ExitCode != 99 {
 		t.Errorf("expected hook status with ExitCode 99, got status=%+v err=%v", hookStatus, err)
+	}
+}
+
+func TestStartAsync_PrependsGCPAuthPluginDirectoryToPath(t *testing.T) {
+	sandboxClient, _ := newLocalAsyncSandboxClient(t)
+	helperDirectory := t.TempDir()
+	helperPath := filepath.Join(helperDirectory, discovery.GCPAuthPluginBinaryName)
+	if err := os.WriteFile(helperPath, []byte(discovery.RenderGKEGcloudAuthPluginScript()), 0o555); err != nil {
+		t.Fatalf("write helper script: %v", err)
+	}
+
+	err := sandboxClient.StartAsync(t.Context(), "gcp-auth-plugin-path", ProcessConfig{
+		Command: []string{"/bin/sh", "-c", "command -v gke-gcloud-auth-plugin && gke-gcloud-auth-plugin && printf '%s\n' \"$PATH\""},
+		Env: map[string]string{
+			discovery.EvalGKEGcloudAuthPluginEnvironmentVariable: helperPath,
+		},
+	})
+	if err != nil {
+		t.Fatalf("StartAsync failed: %v", err)
+	}
+
+	status := waitForAsyncCompletion(t, sandboxClient, "gcp-auth-plugin-path")
+	if status.ExitCode != 0 {
+		t.Fatalf("expected exit code 0, got %d (stderr=%q)", status.ExitCode, status.Stderr)
+	}
+	lines := strings.Split(strings.TrimSpace(status.Stdout), "\n")
+	if len(lines) < 3 {
+		t.Fatalf("unexpected stdout: %q", status.Stdout)
+	}
+	if lines[0] != helperPath {
+		t.Errorf("resolved gke-gcloud-auth-plugin = %q, want %q", lines[0], helperPath)
+	}
+	if !strings.Contains(lines[1], discovery.GKEAccessTokenPlaceholder) {
+		t.Errorf("ExecCredential output missing placeholder token: %q", lines[1])
+	}
+	if !strings.HasPrefix(lines[2], helperDirectory+":") {
+		t.Errorf("PATH = %q, want prefix %q", lines[2], helperDirectory+":")
 	}
 }

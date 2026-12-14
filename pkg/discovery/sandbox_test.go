@@ -15,6 +15,7 @@
 package discovery
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1522,6 +1523,11 @@ func TestBuildEvalSandbox_ServicePortalIntercept(t *testing.T) {
 				t.Errorf("agent env %s = %q, want %q", want.Name, got, want.Value)
 			}
 		}
+		for _, noProxyName := range []string{"NO_PROXY", "no_proxy"} {
+			if got := agentEnv[noProxyName]; got != ServicePortalLoopbackNoProxy {
+				t.Errorf("agent env %s = %q, want %q", noProxyName, got, ServicePortalLoopbackNoProxy)
+			}
+		}
 
 		var checkoutEnv map[string]string
 		for _, initContainer := range sb.Spec.PodTemplate.Spec.InitContainers {
@@ -1561,6 +1567,9 @@ func TestBuildEvalSandbox_ServicePortalIntercept(t *testing.T) {
 				if env.Name == caEnv.Name {
 					t.Errorf("expected agent env %s to be absent when intercept disabled", caEnv.Name)
 				}
+			}
+			if env.Name == "NO_PROXY" || env.Name == "no_proxy" {
+				t.Errorf("expected agent env %s to be absent when intercept disabled", env.Name)
 			}
 		}
 		for _, initContainer := range sb.Spec.PodTemplate.Spec.InitContainers {
@@ -2768,6 +2777,135 @@ func TestSandboxWorkspaceRootForPod(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			if got := SandboxWorkspaceRootForPod(testCase.pod); got != testCase.want {
 				t.Errorf("SandboxWorkspaceRootForPod() = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestEnsureLoopbackNoProxy(t *testing.T) {
+	environmentVariables := EnsureLoopbackNoProxy([]corev1.EnvVar{
+		{Name: "NO_PROXY", Value: ".svc, LOCALHOST , .cluster.local"},
+		{Name: "OTHER", Value: "keep"},
+	})
+	byName := make(map[string]string, len(environmentVariables))
+	for _, variable := range environmentVariables {
+		byName[variable.Name] = variable.Value
+	}
+	if got := byName["NO_PROXY"]; got != ".svc,LOCALHOST,.cluster.local,127.0.0.1" {
+		t.Errorf("NO_PROXY = %q, want %q", got, ".svc,LOCALHOST,.cluster.local,127.0.0.1")
+	}
+	if got := byName["no_proxy"]; got != ServicePortalLoopbackNoProxy {
+		t.Errorf("no_proxy = %q, want %q", got, ServicePortalLoopbackNoProxy)
+	}
+	if got := byName["OTHER"]; got != "keep" {
+		t.Errorf("OTHER = %q, want keep", got)
+	}
+	// Idempotent when called again.
+	again := EnsureLoopbackNoProxy(environmentVariables)
+	if !reflect.DeepEqual(again, environmentVariables) {
+		t.Errorf("EnsureLoopbackNoProxy not idempotent: got %+v, want %+v", again, environmentVariables)
+	}
+}
+
+func TestBuildEvalSandbox_GCPAuthPlugin(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-gcp-auth", Namespace: "eval-runner"},
+	}
+	digest := AuthTokenDigest("token-gcp-auth")
+
+	testCases := []struct {
+		name                   string
+		gcpProject             bool
+		servicePortalIntercept bool
+		wantHelper             bool
+	}{
+		{name: "gcp-project with service portal mounts ExecCredential helper", gcpProject: true, servicePortalIntercept: true, wantHelper: true},
+		{name: "gcp-project without service portal omits ExecCredential helper", gcpProject: true, servicePortalIntercept: false, wantHelper: false},
+		{name: "non-gcp sandbox with service portal omits ExecCredential helper", gcpProject: false, servicePortalIntercept: true, wantHelper: false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sandbox := BuildEvalSandbox(run, "gcp-task", EvalSandboxConfig{
+				Namespace:              "eval-runner-sandbox",
+				Image:                  "kube-agents-eval:v1",
+				AuthTokenDigest:        digest,
+				SandboxEval:            true,
+				GCPProject:             testCase.gcpProject,
+				ServicePortalIntercept: testCase.servicePortalIntercept,
+			})
+			podSpec := sandbox.Spec.PodTemplate.Spec
+			evalContainer := podSpec.Containers[0]
+			initContainer := podSpec.InitContainers[0]
+
+			envMap := make(map[string]string, len(evalContainer.Env))
+			for _, variable := range evalContainer.Env {
+				envMap[variable.Name] = variable.Value
+			}
+			var pluginMount *corev1.VolumeMount
+			for index := range evalContainer.VolumeMounts {
+				if evalContainer.VolumeMounts[index].Name == GCPAuthPluginVolumeName {
+					pluginMount = &evalContainer.VolumeMounts[index]
+				}
+			}
+			var pluginVolume *corev1.Volume
+			for index := range podSpec.Volumes {
+				if podSpec.Volumes[index].Name == GCPAuthPluginVolumeName {
+					pluginVolume = &podSpec.Volumes[index]
+				}
+			}
+
+			if !testCase.wantHelper {
+				if _, exists := envMap[EvalGKEGcloudAuthPluginEnvironmentVariable]; exists {
+					t.Errorf("did not expect %s env var", EvalGKEGcloudAuthPluginEnvironmentVariable)
+				}
+				if pluginMount != nil || pluginVolume != nil {
+					t.Errorf("did not expect %s mount or volume", GCPAuthPluginVolumeName)
+				}
+				if strings.Contains(initContainer.Command[2], GCPAuthPluginPath) {
+					t.Errorf("did not expect init command to write %s", GCPAuthPluginPath)
+				}
+				return
+			}
+
+			if got := envMap[EvalGKEGcloudAuthPluginEnvironmentVariable]; got != GCPAuthPluginPath {
+				t.Errorf("%s = %q, want %q", EvalGKEGcloudAuthPluginEnvironmentVariable, got, GCPAuthPluginPath)
+			}
+			if pluginMount == nil || pluginMount.MountPath != GCPAuthPluginDirectory || !pluginMount.ReadOnly {
+				t.Fatalf("expected read-only mount at %q, got %+v", GCPAuthPluginDirectory, pluginMount)
+			}
+			if pluginVolume == nil || pluginVolume.EmptyDir == nil {
+				t.Fatalf("expected EmptyDir volume %q, got %+v", GCPAuthPluginVolumeName, pluginVolume)
+			}
+			if !strings.Contains(initContainer.Command[2], "chmod 0555 "+GCPAuthPluginPath) {
+				t.Errorf("init command missing chmod 0555 for %s: %v", GCPAuthPluginPath, initContainer.Command)
+			}
+
+			// Execute the rendered script to verify valid ExecCredential JSON output.
+			scriptPath := filepath.Join(t.TempDir(), GCPAuthPluginBinaryName)
+			if err := os.WriteFile(scriptPath, []byte(RenderGKEGcloudAuthPluginScript()), 0o555); err != nil {
+				t.Fatalf("write auth plugin script: %v", err)
+			}
+			output, err := exec.Command(scriptPath).Output()
+			if err != nil {
+				t.Fatalf("execute auth plugin script: %v", err)
+			}
+			var credential struct {
+				APIVersion string `json:"apiVersion"`
+				Kind       string `json:"kind"`
+				Status     struct {
+					Token               string `json:"token"`
+					ExpirationTimestamp string `json:"expirationTimestamp"`
+				} `json:"status"`
+			}
+			if err := json.Unmarshal(output, &credential); err != nil {
+				t.Fatalf("unmarshal ExecCredential output %q: %v", string(output), err)
+			}
+			if credential.APIVersion != "client.authentication.k8s.io/v1beta1" || credential.Kind != "ExecCredential" {
+				t.Errorf("unexpected ExecCredential header: %+v", credential)
+			}
+			if credential.Status.Token != GKEAccessTokenPlaceholder || credential.Status.ExpirationTimestamp == "" {
+				t.Errorf("unexpected ExecCredential status: %+v", credential.Status)
 			}
 		})
 	}

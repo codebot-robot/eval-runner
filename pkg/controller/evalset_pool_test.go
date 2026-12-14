@@ -4092,6 +4092,18 @@ func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 		t.Fatalf("expected run2 deferred while pool is busy, got pools=%+v task=%+v", currentRun2.Status.EvalSetPools, currentRun2.Status.Evals[0])
 	}
 
+	var warmSandboxObject sandboxv1beta1.Sandbox
+	if err := harness.kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: warmStatus.SandboxName}, &warmSandboxObject); err != nil {
+		t.Fatalf("get warm sandbox: %v", err)
+	}
+	warmEnvironment := make(map[string]string)
+	for _, variable := range warmSandboxObject.Spec.PodTemplate.Spec.Containers[0].Env {
+		warmEnvironment[variable.Name] = variable.Value
+	}
+	if got := warmEnvironment[discovery.EvalGKEGcloudAuthPluginEnvironmentVariable]; got != discovery.GCPAuthPluginPath {
+		t.Errorf("warm sandbox env %s = %q, want %q", discovery.EvalGKEGcloudAuthPluginEnvironmentVariable, got, discovery.GCPAuthPluginPath)
+	}
+
 	harness.createReadyPod(t, warmStatus.SandboxName, "pod-tofu-warm-1", "10.0.0.21")
 	currentRun1 = harness.reconcileUntil(t, key1, 20, func(r *v1alpha1.Run) bool { return r.Status.Phase == v1alpha1.RunPhaseCompleted })
 	if currentRun1.Status.Phase != v1alpha1.RunPhaseCompleted {

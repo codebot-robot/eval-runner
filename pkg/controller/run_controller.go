@@ -4017,6 +4017,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	sandboxTask := false
 	docker := false
 	kindCluster := false
+	gcpProject := false
 	var taskLimits corev1.ResourceList
 	var dockerLimits corev1.ResourceList
 	var evalResolvedImages map[string]string
@@ -4025,6 +4026,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		taskImage, evalResolvedImages = r.resolveEvalSandboxImages(run, imageCatalog, manifestTask)
 		hasManifestImages = imageCatalog != nil && len(imageCatalog.evals[manifestTask.ID].requiredPrebuilds) > 0
 		sandboxTask = isSandboxTask(*manifestTask)
+		gcpProject = taskRequiresGCPProject(*manifestTask)
 		if sandboxTask {
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)
 			docker = resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
@@ -4065,6 +4067,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		Docker:                 docker,
 		DockerLimits:           dockerLimits,
 		KindCluster:            kindCluster,
+		GCPProject:             gcpProject,
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,

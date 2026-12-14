@@ -739,6 +739,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	var dockerLimits corev1.ResourceList
 	requiresDocker := resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := evalSetRequiresKindCluster(taskSet)
+	requiresGCPProject := evalSetRequiresGCPProject(taskSet)
 	if requiresDocker || requiresKindCluster {
 		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
@@ -768,6 +769,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		Docker:                 requiresDocker,
 		DockerLimits:           dockerLimits,
 		KindCluster:            requiresKindCluster,
+		GCPProject:             requiresGCPProject,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: r.ServicePortalClient != nil,

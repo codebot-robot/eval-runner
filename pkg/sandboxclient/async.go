@@ -65,6 +65,17 @@ var validExecutionIDPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 const asyncWrapperScript = `trap '' HUP
 __sandbox_task_dir="$1"
 shift
+case "${EVAL_GKE_GCLOUD_AUTH_PLUGIN:-}" in
+	*/*)
+		__sandbox_auth_plugin_dir="${EVAL_GKE_GCLOUD_AUTH_PLUGIN%/*}"
+		if [ -n "$__sandbox_auth_plugin_dir" ]; then
+			case ":${PATH:-}:" in
+				*":${__sandbox_auth_plugin_dir}:"*) ;;
+				*) PATH="${__sandbox_auth_plugin_dir}${PATH:+:${PATH}}"; export PATH ;;
+			esac
+		fi
+		;;
+esac
 "$@"
 __sandbox_exit_code=$?
 printf '%s\n' "$__sandbox_exit_code" > "$__sandbox_task_dir/exit_code.tmp"

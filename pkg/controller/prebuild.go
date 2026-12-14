@@ -314,6 +314,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	var dockerLimits corev1.ResourceList
 	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
+	requiresGCPProject := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeGCPProject)
 	if requiresDocker || requiresKindCluster {
 		dockerLimits = discovery.PrebuildDockerResourceLimits(manifestPrebuild)
 	}
@@ -332,6 +333,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		Docker:                 requiresDocker,
 		DockerLimits:           dockerLimits,
 		KindCluster:            requiresKindCluster,
+		GCPProject:             requiresGCPProject,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          registryHost,

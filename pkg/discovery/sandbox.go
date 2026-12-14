@@ -136,6 +136,28 @@ const (
 	// mounts the node's interception CA certificate inside intercepted containers.
 	ServicePortalCACertificatePath = "/etc/service-portal/ca/tls.crt"
 
+	// ServicePortalLoopbackNoProxy is the comma-separated loopback list ensured in NO_PROXY
+	// and no_proxy when Service Portal interception is enabled so local port-forwards bypass HTTP proxy settings.
+	ServicePortalLoopbackNoProxy = "127.0.0.1,localhost"
+
+	// GCPAuthPluginVolumeName is the emptyDir volume name holding the placeholder
+	// gke-gcloud-auth-plugin ExecCredential helper for gcp-project sandboxes.
+	GCPAuthPluginVolumeName = "gcp-auth-plugin"
+
+	// GCPAuthPluginDirectory is the read-only mount directory for the gcp-project
+	// gke-gcloud-auth-plugin helper inside eval sandboxes.
+	GCPAuthPluginDirectory = "/etc/eval-runner/gcp/bin"
+
+	// GCPAuthPluginBinaryName is the executable name kubectl invokes for GKE exec auth.
+	GCPAuthPluginBinaryName = "gke-gcloud-auth-plugin"
+
+	// GCPAuthPluginPath is the full read-only path to the mounted gke-gcloud-auth-plugin helper.
+	GCPAuthPluginPath = GCPAuthPluginDirectory + "/" + GCPAuthPluginBinaryName
+
+	// EvalGKEGcloudAuthPluginEnvironmentVariable is the environment variable pointing to the
+	// mounted placeholder gke-gcloud-auth-plugin ExecCredential helper for gcp-project sandboxes.
+	EvalGKEGcloudAuthPluginEnvironmentVariable = "EVAL_GKE_GCLOUD_AUTH_PLUGIN"
+
 	// PlaceholderModelCredential is a recognisable, non-functional placeholder string injected
 	// as a plain literal value into sample-runner pods so evaluation SDKs construct and send model
 	// requests normally without hanging. Authentic credentials belong exclusively to the controller
@@ -258,6 +280,55 @@ func ServicePortalCAEnvironmentVariables() []corev1.EnvVar {
 		{Name: "REQUESTS_CA_BUNDLE", Value: ServicePortalCACertificatePath},
 		{Name: "NODE_EXTRA_CA_CERTS", Value: ServicePortalCACertificatePath},
 	}
+}
+
+var servicePortalLoopbackNoProxyEntries = []string{"127.0.0.1", "localhost"}
+
+// MergeNoProxy ensures every required entry is present in a comma-separated NO_PROXY value
+// while preserving existing entries and avoiding case-insensitive duplicates.
+func MergeNoProxy(existing string, required ...string) string {
+	var merged []string
+	seen := make(map[string]struct{})
+	addEntry := func(entry string) {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			return
+		}
+		normalized := strings.ToLower(trimmed)
+		if _, exists := seen[normalized]; exists {
+			return
+		}
+		seen[normalized] = struct{}{}
+		merged = append(merged, trimmed)
+	}
+	for _, entry := range strings.Split(existing, ",") {
+		addEntry(entry)
+	}
+	for _, entry := range required {
+		addEntry(entry)
+	}
+	return strings.Join(merged, ",")
+}
+
+// EnsureLoopbackNoProxy updates or appends NO_PROXY and no_proxy so both include
+// 127.0.0.1 and localhost while preserving any existing values.
+func EnsureLoopbackNoProxy(environmentVariables []corev1.EnvVar) []corev1.EnvVar {
+	for _, name := range []string{"NO_PROXY", "no_proxy"} {
+		updated := false
+		for index := range environmentVariables {
+			if environmentVariables[index].Name == name && environmentVariables[index].ValueFrom == nil {
+				environmentVariables[index].Value = MergeNoProxy(environmentVariables[index].Value, servicePortalLoopbackNoProxyEntries...)
+				updated = true
+			}
+		}
+		if !updated {
+			environmentVariables = append(environmentVariables, corev1.EnvVar{
+				Name:  name,
+				Value: ServicePortalLoopbackNoProxy,
+			})
+		}
+	}
+	return environmentVariables
 }
 
 // DockerInDockerEnvironmentVariables returns the DOCKER_* environment variables injected into
@@ -456,6 +527,14 @@ func RenderGKEKubeconfig(clusterName, endpoint, caCertificatePath string) string
 	return builder.String()
 }
 
+// RenderGKEGcloudAuthPluginScript returns a POSIX sh ExecCredential helper compatible with
+// kubectl's gke-gcloud-auth-plugin exec flow. It emits a static placeholder Bearer token
+// that the Service Portal replaces with an impersonated OAuth2 token on egress.
+func RenderGKEGcloudAuthPluginScript() string {
+	return "#!/bin/sh\n" +
+		`printf '%s\n' '{"apiVersion":"client.authentication.k8s.io/v1beta1","kind":"ExecCredential","spec":{"interactive":false},"status":{"expirationTimestamp":"2099-01-01T00:00:00Z","token":"` + GKEAccessTokenPlaceholder + `"}}'` + "\n"
+}
+
 // EvalSandboxConfig configures eval and prebuild sandbox creation.
 type EvalSandboxConfig struct {
 	Namespace              string
@@ -473,6 +552,7 @@ type EvalSandboxConfig struct {
 	Docker                 bool
 	DockerLimits           corev1.ResourceList
 	KindCluster            bool
+	GCPProject             bool
 	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
@@ -828,6 +908,17 @@ fi
 			MountPath: GKEKubeconfigDirectory,
 		})
 	}
+	if cfg.GCPProject && cfg.ServicePortalIntercept {
+		initContainers[0].Command[2] += " && printf '%s' \"$GCP_AUTH_PLUGIN_DATA\" > " + GCPAuthPluginPath + " && chmod 0555 " + GCPAuthPluginPath
+		initContainers[0].Env = append(initContainers[0].Env, corev1.EnvVar{
+			Name:  "GCP_AUTH_PLUGIN_DATA",
+			Value: RenderGKEGcloudAuthPluginScript(),
+		})
+		initContainers[0].VolumeMounts = append(initContainers[0].VolumeMounts, corev1.VolumeMount{
+			Name:      GCPAuthPluginVolumeName,
+			MountPath: GCPAuthPluginDirectory,
+		})
+	}
 
 	var evalEnvironmentVariables []corev1.EnvVar
 	if !cfg.SandboxEval {
@@ -846,6 +937,12 @@ fi
 	}
 	if cfg.KindCluster && cfg.ServicePortalIntercept {
 		evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+	}
+	if cfg.GCPProject && cfg.ServicePortalIntercept {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalGKEGcloudAuthPluginEnvironmentVariable,
+			Value: GCPAuthPluginPath,
+		})
 	}
 	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
 		evalEnvironmentVariables = append(evalEnvironmentVariables,
@@ -886,6 +983,9 @@ fi
 				})
 			}
 		}
+	}
+	if cfg.ServicePortalIntercept {
+		evalEnvironmentVariables = EnsureLoopbackNoProxy(evalEnvironmentVariables)
 	}
 
 	sandbox := &sandboxv1beta1.Sandbox{
@@ -1041,6 +1141,26 @@ fi
 			sandbox.Spec.PodTemplate.Spec.Volumes,
 			corev1.Volume{
 				Name: GKEKubeconfigVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					EmptyDir: &corev1.EmptyDirVolumeSource{},
+				},
+			},
+		)
+	}
+
+	if cfg.GCPProject && cfg.ServicePortalIntercept {
+		sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
+			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+			corev1.VolumeMount{
+				Name:      GCPAuthPluginVolumeName,
+				MountPath: GCPAuthPluginDirectory,
+				ReadOnly:  true,
+			},
+		)
+		sandbox.Spec.PodTemplate.Spec.Volumes = append(
+			sandbox.Spec.PodTemplate.Spec.Volumes,
+			corev1.Volume{
+				Name: GCPAuthPluginVolumeName,
 				VolumeSource: corev1.VolumeSource{
 					EmptyDir: &corev1.EmptyDirVolumeSource{},
 				},

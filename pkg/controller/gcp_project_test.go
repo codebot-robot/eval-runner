@@ -692,6 +692,16 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if err := kubeClient.List(t.Context(), &sandboxList, client.InNamespace("eval-runner-sandbox")); err != nil || len(sandboxList.Items) != 1 {
 			t.Fatalf("expected 1 sandbox, got %d (err=%v)", len(sandboxList.Items), err)
 		}
+		containerEnvironment := make(map[string]string)
+		for _, variable := range sandboxList.Items[0].Spec.PodTemplate.Spec.Containers[0].Env {
+			containerEnvironment[variable.Name] = variable.Value
+		}
+		if got := containerEnvironment[discovery.EvalGKEGcloudAuthPluginEnvironmentVariable]; got != discovery.GCPAuthPluginPath {
+			t.Errorf("sandbox env %s = %q, want %q", discovery.EvalGKEGcloudAuthPluginEnvironmentVariable, got, discovery.GCPAuthPluginPath)
+		}
+		if got := containerEnvironment["NO_PROXY"]; got != discovery.ServicePortalLoopbackNoProxy {
+			t.Errorf("sandbox env NO_PROXY = %q, want %q", got, discovery.ServicePortalLoopbackNoProxy)
+		}
 		createScheduledReadySandboxPod(t, kubeClient, sandboxList.Items[0].Name, "pod-uid-gcp-1", "10.244.1.20")
 
 		// Turn 2: binds service portal with *.googleapis.com Bearer secret://gcp-access-token and starts async command.
