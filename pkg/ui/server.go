@@ -291,8 +291,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /runs", s.handleRunsList)
 	s.mux.HandleFunc("GET /runs/{$}", s.handleRunsList)
 	s.mux.HandleFunc("GET /runs/{namespace}/{name}", s.handleRunDetail)
-	s.mux.HandleFunc("GET /runs/{namespace}/{name}/manifest", s.handleRunManifest)
-	s.mux.HandleFunc("GET /runs/{namespace}/{name}/manifest.json", s.handleRunManifestRaw)
+	s.mux.HandleFunc("GET /runs/{namespace}/{name}/manifest", s.legacyRunManifestHandler(false))
+	s.mux.HandleFunc("GET /runs/{namespace}/{name}/manifest.json", s.legacyRunManifestHandler(true))
 	s.mux.HandleFunc("GET /runs/{namespace}/{name}/evals", s.handleRunEvals)
 	s.mux.HandleFunc("GET /runs/{namespace}/{name}/evals/{rest...}", s.handleRunEvals)
 	s.mux.HandleFunc("GET /comparisons", s.handleComparisonsList)
@@ -314,8 +314,8 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs", s.handleRepoRunsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{$}", s.handleRepoRunsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}", s.handleRepoRunDetail)
-	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/manifest", s.handleRepoRunManifest)
-	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/manifest.json", s.handleRepoRunManifestRaw)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/manifest", s.repoRunManifestHandler(false))
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/manifest.json", s.repoRunManifestHandler(true))
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/evals", s.handleRepoRunEvals)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/runs/{name}/evals/{rest...}", s.handleRepoRunEvals)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/comparisons", s.handleRepoComparisonsList)
@@ -1670,8 +1670,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	var manifestUnavailable bool
 	if run.Status.Discovery != nil && run.Status.Discovery.ManifestPath != "" {
 		manifestPath = run.Status.Discovery.ManifestPath
-		unavailableErr, sinkUnavailable := artifacts.IsUnavailable(s.reloadableSink)
-		if s.hasArtifactStorage() && !sinkUnavailable && unavailableErr == nil {
+		if s.hasArtifactStorage() && !s.isArtifactStorageUnavailable() {
 			manifestLink, rawManifestLink = runManifestLinks(ref, ns, linkNS, name)
 		} else {
 			manifestUnavailable = true

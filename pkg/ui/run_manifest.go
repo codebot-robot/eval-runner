@@ -16,6 +16,7 @@ package ui
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-func runManifestLinks(ref RepoRef, namespace, linkNamespace, runName string) (manifestLink, rawManifestLink string) {
+func runManifestLinks(ref RepoRef, namespace, linkNamespace, runName string) (string, string) {
 	if ref.Host != "" {
 		return repoLink(ref, fmt.Sprintf("/runs/%s/manifest", runName), linkNamespace),
 			repoLink(ref, fmt.Sprintf("/runs/%s/manifest.json", runName), linkNamespace)
@@ -48,20 +49,21 @@ func formatManifestJSON(data []byte) string {
 	return formatted.String()
 }
 
-func (s *Server) handleRunManifest(w http.ResponseWriter, r *http.Request) {
-	s.serveLegacyRunManifest(w, r, false)
+func (s *Server) isArtifactStorageUnavailable() bool {
+	_, unavailable := s.reloadableSink.Current().(*artifacts.UnavailableSink)
+	return unavailable
 }
 
-func (s *Server) handleRunManifestRaw(w http.ResponseWriter, r *http.Request) {
-	s.serveLegacyRunManifest(w, r, true)
+func (s *Server) legacyRunManifestHandler(raw bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.serveLegacyRunManifest(w, r, raw)
+	}
 }
 
-func (s *Server) handleRepoRunManifest(w http.ResponseWriter, r *http.Request) {
-	s.serveRepoRunManifest(w, r, false)
-}
-
-func (s *Server) handleRepoRunManifestRaw(w http.ResponseWriter, r *http.Request) {
-	s.serveRepoRunManifest(w, r, true)
+func (s *Server) repoRunManifestHandler(raw bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.serveRepoRunManifest(w, r, raw)
+	}
 }
 
 func (s *Server) getRunOrWriteError(w http.ResponseWriter, r *http.Request, namespace, runName string) (*v1alpha1.Run, bool) {
@@ -147,6 +149,95 @@ func (s *Server) serveRepoRunManifest(w http.ResponseWriter, r *http.Request, ra
 	s.renderRunManifest(w, r, run, namespace, ref, raw)
 }
 
+type manifestLoadResult struct {
+	data             []byte
+	httpStatus       int
+	rawMessage       string
+	htmlMessage      string
+	isStorageError   bool
+	isPathValidation bool
+}
+
+func (s *Server) loadRunManifest(ctx context.Context, run *v1alpha1.Run, namespace, manifestPath string) manifestLoadResult {
+	if !s.hasArtifactStorage() {
+		return manifestLoadResult{
+			httpStatus:     http.StatusServiceUnavailable,
+			rawMessage:     "artifact storage is not configured",
+			htmlMessage:    "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
+			isStorageError: true,
+		}
+	}
+	if unavailableErr, unavailable := artifacts.IsUnavailable(s.reloadableSink); unavailable {
+		if unavailableErr != nil {
+			log.Printf("artifact storage unavailable for %s/%s manifest: %v", namespace, run.Name, unavailableErr)
+		}
+		return manifestLoadResult{
+			httpStatus:     http.StatusServiceUnavailable,
+			rawMessage:     "artifact storage is currently unavailable; see UI logs",
+			htmlMessage:    "artifact storage is currently unavailable; see UI logs",
+			isStorageError: true,
+		}
+	}
+	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, manifestPath, "manifest path"); statusCode != 0 {
+		return manifestLoadResult{
+			httpStatus:       statusCode,
+			rawMessage:       message,
+			isPathValidation: true,
+		}
+	}
+
+	data, err := s.reloadableSink.Load(ctx, manifestPath)
+	if err != nil {
+		return mapManifestLoadError(err, namespace, run.Name, manifestPath)
+	}
+	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
+		return manifestLoadResult{
+			httpStatus:  http.StatusRequestEntityTooLarge,
+			rawMessage:  "manifest exceeds maximum size limit",
+			htmlMessage: "The discovered manifest exceeds the maximum display size limit.",
+		}
+	}
+	return manifestLoadResult{data: data}
+}
+
+func mapManifestLoadError(err error, namespace, runName, manifestPath string) manifestLoadResult {
+	var tooLargeError *artifacts.ArtifactTooLargeError
+	switch {
+	case artifacts.IsNotFound(err):
+		return manifestLoadResult{
+			httpStatus:  http.StatusNotFound,
+			rawMessage:  "manifest not found in artifact storage",
+			htmlMessage: "The discovered manifest was not found in artifact storage.",
+		}
+	case errors.As(err, &tooLargeError) || strings.Contains(err.Error(), "exceeds maximum load size"):
+		return manifestLoadResult{
+			httpStatus:  http.StatusRequestEntityTooLarge,
+			rawMessage:  "manifest exceeds maximum size limit",
+			htmlMessage: "The discovered manifest exceeds the maximum display size limit.",
+		}
+	default:
+		log.Printf("storage error loading manifest %s for %s/%s: %v", manifestPath, namespace, runName, err)
+		return manifestLoadResult{
+			httpStatus:  http.StatusBadGateway,
+			rawMessage:  "artifact storage unavailable; see UI logs",
+			htmlMessage: "Artifact storage is currently unavailable; see UI logs.",
+		}
+	}
+}
+
+func writeRawManifest(w http.ResponseWriter, namespace, runName string, data []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if disposition := mime.FormatMediaType("inline", map[string]string{"filename": "manifest.json"}); disposition != "" {
+		w.Header().Set("Content-Disposition", disposition)
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.WriteHeader(http.StatusOK)
+	if _, writeErr := w.Write(data); writeErr != nil {
+		log.Printf("error writing manifest for %s/%s: %v", namespace, runName, writeErr)
+	}
+}
+
 func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, namespace string, ref RepoRef, raw bool) {
 	if run.Status.Discovery == nil || run.Status.Discovery.ManifestPath == "" {
 		httpError(w, http.StatusNotFound, "manifest not found for run", "", nil)
@@ -154,9 +245,22 @@ func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *
 	}
 
 	manifestPath := run.Status.Discovery.ManifestPath
+	result := s.loadRunManifest(r.Context(), run, namespace, manifestPath)
+	if result.isPathValidation {
+		httpError(w, result.httpStatus, result.rawMessage, "", nil)
+		return
+	}
+	if raw {
+		if result.httpStatus != 0 {
+			httpError(w, result.httpStatus, result.rawMessage, "", nil)
+			return
+		}
+		writeRawManifest(w, namespace, run.Name, result.data)
+		return
+	}
+
 	linkNamespace := s.linkNamespace(namespace)
 	_, rawManifestLink := runManifestLinks(ref, namespace, linkNamespace, run.Name)
-
 	view := RunManifestView{
 		ActiveTab:       NavTabRuns,
 		Repo:            ref,
@@ -171,82 +275,17 @@ func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *
 		ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
 		Version:         s.cfg.Version,
 	}
-
-	renderHTML := func() {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := tmplRunManifest.Execute(w, view); err != nil {
-			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
-		}
-	}
-	respondFailure := func(rawStatus int, rawMessage, htmlMessage string, storageError bool) {
-		if raw {
-			httpError(w, rawStatus, rawMessage, "", nil)
-			return
-		}
-		if storageError {
-			view.StorageMessage = htmlMessage
-		} else {
-			view.LoadErrorMessage = htmlMessage
-		}
-		renderHTML()
+	switch {
+	case result.httpStatus != 0 && result.isStorageError:
+		view.StorageMessage = result.htmlMessage
+	case result.httpStatus != 0:
+		view.LoadErrorMessage = result.htmlMessage
+	default:
+		view.ManifestJSON = formatManifestJSON(result.data)
 	}
 
-	if !s.hasArtifactStorage() {
-		respondFailure(http.StatusServiceUnavailable, "artifact storage is not configured",
-			"artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config", true)
-		return
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := tmplRunManifest.Execute(w, view); err != nil {
+		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 	}
-	if unavailableErr, unavailable := artifacts.IsUnavailable(s.reloadableSink); unavailable {
-		if unavailableErr != nil {
-			log.Printf("artifact storage unavailable for %s/%s manifest: %v", namespace, run.Name, unavailableErr)
-		}
-		respondFailure(http.StatusServiceUnavailable, "artifact storage is currently unavailable; see UI logs",
-			"artifact storage is currently unavailable; see UI logs", true)
-		return
-	}
-	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, manifestPath, "manifest path"); statusCode != 0 {
-		httpError(w, statusCode, message, "", nil)
-		return
-	}
-
-	data, err := s.reloadableSink.Load(r.Context(), manifestPath)
-	if err != nil {
-		var tooLargeError *artifacts.ArtifactTooLargeError
-		switch {
-		case artifacts.IsNotFound(err):
-			respondFailure(http.StatusNotFound, "manifest not found in artifact storage",
-				"The discovered manifest was not found in artifact storage.", false)
-		case errors.As(err, &tooLargeError) || strings.Contains(err.Error(), "exceeds maximum load size"):
-			respondFailure(http.StatusRequestEntityTooLarge, "manifest exceeds maximum size limit",
-				"The discovered manifest exceeds the maximum display size limit.", false)
-		default:
-			log.Printf("storage error loading manifest %s for %s/%s: %v", manifestPath, namespace, run.Name, err)
-			respondFailure(http.StatusBadGateway, "artifact storage unavailable; see UI logs",
-				"Artifact storage is currently unavailable; see UI logs.", false)
-		}
-		return
-	}
-
-	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
-		respondFailure(http.StatusRequestEntityTooLarge, "manifest exceeds maximum size limit",
-			"The discovered manifest exceeds the maximum display size limit.", false)
-		return
-	}
-
-	if raw {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if disposition := mime.FormatMediaType("inline", map[string]string{"filename": "manifest.json"}); disposition != "" {
-			w.Header().Set("Content-Disposition", disposition)
-		}
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		w.WriteHeader(http.StatusOK)
-		if _, writeErr := w.Write(data); writeErr != nil {
-			log.Printf("error writing manifest for %s/%s: %v", namespace, run.Name, writeErr)
-		}
-		return
-	}
-
-	view.ManifestJSON = formatManifestJSON(data)
-	renderHTML()
 }
