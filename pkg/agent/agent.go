@@ -25,7 +25,7 @@ import (
 
 const (
 	// DefaultMaxSteps is the default maximum number of model turns in an agent run.
-	DefaultMaxSteps = 50
+	DefaultMaxSteps = 150
 	// DefaultMaxOutputBytes is the default byte budget for command output before truncation (16 KiB).
 	DefaultMaxOutputBytes = 16 * 1024
 	// DefaultCommandTimeout is the default deadline applied per command execution.

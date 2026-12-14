@@ -188,6 +188,24 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestDefaultMaxSteps(t *testing.T) {
+	if DefaultMaxSteps != 150 {
+		t.Fatalf("DefaultMaxSteps = %d, want 150", DefaultMaxSteps)
+	}
+	turns := make([]*Response, DefaultMaxSteps)
+	results := make([]ExecuteResult, DefaultMaxSteps)
+	for i := range turns {
+		turns[i] = &Response{ToolCalls: []ToolCall{{ID: "c", Command: "true"}}}
+	}
+	result, err := Run(t.Context(), &scriptedModel{turns: turns}, &scriptedExecutor{results: results}, Options{})
+	if err != nil {
+		t.Fatalf("Run() error = %v, want nil", err)
+	}
+	if result.StopReason != StopReasonMaxSteps || len(result.Steps) != DefaultMaxSteps {
+		t.Fatalf("got reason %q with %d steps; want %q with %d steps", result.StopReason, len(result.Steps), StopReasonMaxSteps, DefaultMaxSteps)
+	}
+}
+
 func TestTruncateOutput(t *testing.T) {
 	cases := []struct {
 		name     string
