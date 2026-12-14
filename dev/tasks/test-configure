@@ -151,6 +151,7 @@ class MergeAndRestartUnitTests(unittest.TestCase):
             {
                 "eval-runner-controller": ["runServerURL"],
                 "eval-runner-ui": ["runServerURL"],
+                "eval-runner-webhook": ["runServerURL"],
             },
         )
         self.assertEqual(

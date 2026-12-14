@@ -54,7 +54,7 @@ RESTART_ONLY_KEYS: Dict[str, Tuple[str, ...]] = {
     "gcpProjectPool": (CONTROLLER_DEPLOYMENT,),
     "gcpProjectEvalRoles": (CONTROLLER_DEPLOYMENT,),
     "gkeClusterPool": (CONTROLLER_DEPLOYMENT,),
-    "runServerURL": (CONTROLLER_DEPLOYMENT, UI_DEPLOYMENT),
+    "runServerURL": (CONTROLLER_DEPLOYMENT, UI_DEPLOYMENT, WEBHOOK_DEPLOYMENT),
     "servicePortalControllerAddress": (CONTROLLER_DEPLOYMENT,),
     "servicePortalControllerCAFile": (CONTROLLER_DEPLOYMENT,),
     "servicePortalTokenFile": (CONTROLLER_DEPLOYMENT,),

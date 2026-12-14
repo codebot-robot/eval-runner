@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/config"
 )
@@ -46,6 +47,22 @@ var scheme = runtime.NewScheme()
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1alpha1.AddToScheme(scheme))
+}
+
+func newRunClient(runServerURL string, objectScheme *runtime.Scheme) (client.Client, error) {
+	if runServerURL == "" {
+		return nil, nil
+	}
+	requestConfig := &rest.Config{
+		Host:    runServerURL,
+		QPS:     -1,
+		Timeout: 30 * time.Second,
+	}
+	runClient, err := client.New(requestConfig, client.Options{Scheme: objectScheme})
+	if err != nil {
+		return nil, fmt.Errorf("create sessionserver Run client for %q: %w", runServerURL, err)
+	}
+	return runClient, nil
 }
 
 func lookupWebhookEnv(key string) (string, bool) {
@@ -109,7 +126,17 @@ func main() {
 	if err != nil {
 		log.Fatalf("configuration error: %v", err)
 	}
+	runClient, err := newRunClient(cfg.RunServerURL, scheme)
+	if err != nil {
+		log.Fatalf("unable to create sessionserver Run client: %v", err)
+	}
+	if runClient != nil {
+		log.Printf("using dedicated sessionserver for Run storage: %s", cfg.RunServerURL)
+	} else {
+		log.Printf("using kube-apiserver for Run storage")
+	}
 	cfg.Client = k8sClient
+	cfg.RunClient = runClient
 	cfg.ForgeRegistry = forge.NewDefaultRegistry(forgegithub.New(), gitremote.New())
 
 	if len(cfg.WebhookRepositories) == 0 {

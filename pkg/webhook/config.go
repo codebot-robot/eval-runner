@@ -18,6 +18,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -91,6 +92,7 @@ const (
 //   - AllowedCloneHosts:        --allowed-clone-hosts, EVALRUNNER_ALLOWED_CLONE_HOSTS, allowedCloneHosts
 //   - Workers:                  --workers, EVALRUNNER_WORKERS, workers
 //   - QueueSize:                --queue-size, EVALRUNNER_QUEUE_SIZE, queueSize
+//   - RunServerURL:             --run-server-url, EVALRUNNER_RUN_SERVER_URL, runServerURL
 type Options struct {
 	Namespace                string                    `desc:"Kubernetes namespace to manage Runs and Comparisons in"`
 	ConfigmapName            string                    `desc:"Name of ConfigMap containing cluster settings"`
@@ -107,6 +109,7 @@ type Options struct {
 	AllowedCloneHosts        []string                  `desc:"Comma-separated allow-list of clone URL hosts (empty defaults to github.com)"`
 	Workers                  int                       `desc:"Number of concurrent worker goroutines"`
 	QueueSize                int                       `desc:"Queue buffer size for incoming webhook events"`
+	RunServerURL             string                    `desc:"Base URL for reading and writing Run objects via sessionserver instead of kube-apiserver (empty or none = use kube-apiserver)"`
 }
 
 var (
@@ -140,6 +143,7 @@ func (webhookOptions *Options) Normalize() {
 	webhookOptions.DefaultModel = normalizeDisableableString(webhookOptions.DefaultModel)
 	webhookOptions.DefaultCohort = normalizeDisableableString(webhookOptions.DefaultCohort)
 	webhookOptions.WebhookRepositories = normalizeStringList(webhookOptions.WebhookRepositories)
+	webhookOptions.RunServerURL = strings.TrimRight(normalizeDisableableString(webhookOptions.RunServerURL), "/")
 
 	hosts := discovery.ParseHostList(strings.Join(webhookOptions.AllowedCloneHosts, ","))
 	if len(hosts) > 0 {
@@ -149,7 +153,7 @@ func (webhookOptions *Options) Normalize() {
 	}
 }
 
-// Validate verifies numeric bounds on resolved webhook options.
+// Validate verifies numeric bounds and URL formatting on resolved webhook options.
 func (webhookOptions Options) Validate() error {
 	if webhookOptions.DefaultBatchSize <= 0 {
 		return fmt.Errorf("defaultBatchSize must be a positive integer, got %d", webhookOptions.DefaultBatchSize)
@@ -162,6 +166,12 @@ func (webhookOptions Options) Validate() error {
 	}
 	if webhookOptions.QueueSize <= 0 {
 		return fmt.Errorf("queueSize must be a positive integer, got %d", webhookOptions.QueueSize)
+	}
+	if webhookOptions.RunServerURL != "" {
+		parsedURL, err := url.Parse(webhookOptions.RunServerURL)
+		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			return fmt.Errorf("invalid runServerURL %q: must be a valid http:// or https:// URL with a host", webhookOptions.RunServerURL)
+		}
 	}
 	return nil
 }
@@ -226,12 +236,17 @@ type Config struct {
 	AllowedCloneHosts        []string
 	Workers                  int
 	QueueSize                int
+	RunServerURL             string
 
 	// StaticWebhookSecret optionally provides the HMAC secret directly (useful for testing or env vars).
 	StaticWebhookSecret []byte `options:"-"`
 
-	// Client is the Kubernetes client used for reading Secrets/ConfigMaps and managing Runs/Comparisons.
+	// Client is the Kubernetes client used for reading Secrets/ConfigMaps and managing Comparisons (and Runs when RunClient is nil).
 	Client client.Client `options:"-"`
+
+	// RunClient optionally directs Run reads and writes to a dedicated sessionserver.
+	// When nil, Run operations use Client (kube-apiserver).
+	RunClient client.Client `options:"-"`
 
 	// Forge optionally provides a direct Forge abstraction for tests and repository queries.
 	Forge forge.Forge `options:"-"`
@@ -272,6 +287,7 @@ func (cfg *Config) applyOptions(webhookOptions Options) {
 	cfg.AllowedCloneHosts = cloneStringSlice(webhookOptions.AllowedCloneHosts)
 	cfg.Workers = webhookOptions.Workers
 	cfg.QueueSize = webhookOptions.QueueSize
+	cfg.RunServerURL = webhookOptions.RunServerURL
 }
 
 // DefaultConfig returns a Config initialized with built-in default values.

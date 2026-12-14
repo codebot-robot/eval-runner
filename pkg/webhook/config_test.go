@@ -127,6 +127,7 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 		AllowedCloneHosts:        []string{"github.com", "git.internal.example"},
 		Workers:                  6,
 		QueueSize:                250,
+		RunServerURL:             "http://eval-runner-sessionserver.eval-runner.svc:8080",
 	}
 
 	t.Run("CLI flags", func(t *testing.T) {
@@ -155,6 +156,7 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 			{name: "allowed-clone-hosts", defaultValue: DefaultAllowedCloneHosts},
 			{name: "workers", defaultValue: "2"},
 			{name: "queue-size", defaultValue: "100"},
+			{name: "run-server-url", defaultValue: ""},
 		}
 		for _, expectedFlag := range expectedFlags {
 			registered := flagSet.Lookup(expectedFlag.name)
@@ -183,6 +185,7 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 			"--allowed-clone-hosts=github.com, git.internal.example",
 			"--workers=6",
 			"--queue-size=250",
+			"--run-server-url=http://eval-runner-sessionserver.eval-runner.svc:8080/",
 		}
 		if err := flagSet.Parse(arguments); err != nil {
 			t.Fatalf("flagSet.Parse failed: %v", err)
@@ -214,6 +217,7 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 			"EVALRUNNER_ALLOWED_CLONE_HOSTS":          "github.com, git.internal.example",
 			"EVALRUNNER_WORKERS":                      "6",
 			"EVALRUNNER_QUEUE_SIZE":                   "250",
+			"EVALRUNNER_RUN_SERVER_URL":               "http://eval-runner-sessionserver.eval-runner.svc:8080/",
 		}
 
 		resolved, err := Resolve(nil, options.WithLookupEnv(mapLookup(envValues)))
@@ -250,6 +254,7 @@ func TestOptionsBindingAllFormats(t *testing.T) {
 				"allowedCloneHosts":                 "github.com, git.internal.example",
 				"workers":                           "6",
 				"queueSize":                         "250",
+				"runServerURL":                      "  http://eval-runner-sessionserver.eval-runner.svc:8080/  ",
 				configkeys.ConfigMapKeyRepositories: repositoriesYAML,
 				// Structured YAML/JSON keys belonging to other components in eval-runner-config.
 				"modelPrices":    `{"google/gemini-2.5-pro":{"inputPer1M":1.25,"outputPer1M":10.0}}`,
@@ -350,6 +355,7 @@ func TestResolve_SentinelsAndNormalization(t *testing.T) {
 				"defaultBudgetUSD":    "NONE",
 				"webhookRepositories": "none",
 				"allowedCloneHosts":   "none",
+				"runServerURL":        "none",
 			},
 		}
 		resolved, err := Resolve(configMap, options.WithoutEnv())
@@ -373,6 +379,9 @@ func TestResolve_SentinelsAndNormalization(t *testing.T) {
 		}
 		if !reflect.DeepEqual(resolved.AllowedCloneHosts, []string{DefaultAllowedCloneHosts}) {
 			t.Errorf("AllowedCloneHosts = %v, want [%s]", resolved.AllowedCloneHosts, DefaultAllowedCloneHosts)
+		}
+		if resolved.RunServerURL != "" {
+			t.Errorf("RunServerURL = %q, want empty", resolved.RunServerURL)
 		}
 	})
 
@@ -523,6 +532,14 @@ func TestResolve_ValidationErrors(t *testing.T) {
 		{
 			name:      "negative queueSize in ConfigMap",
 			configMap: map[string]string{"queueSize": "-10"},
+		},
+		{
+			name:      "non-http runServerURL in ConfigMap",
+			configMap: map[string]string{"runServerURL": "ftp://sessionserver:8080"},
+		},
+		{
+			name:      "runServerURL missing host in flag",
+			arguments: []string{"--run-server-url=http:///missing-host"},
 		},
 	}
 
