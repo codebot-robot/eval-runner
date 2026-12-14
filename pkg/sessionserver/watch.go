@@ -23,13 +23,9 @@ import (
 	"sync/atomic"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/watch"
-
-	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
-	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
 // WatchOptions configures a Store.StartWatch subscription.
@@ -71,6 +67,7 @@ func (s *watchSubscriber) close() {
 // Callers must call Close when finished.
 type WatchStream struct {
 	store                   *Store
+	adapter                 objectAdapter
 	subscriber              *watchSubscriber
 	options                 WatchOptions
 	initialEvents           []WatchEvent
@@ -101,7 +98,7 @@ func (w *WatchStream) Next(ctx context.Context) (WatchEvent, bool, error) {
 			if rawEvent.ResourceVersion <= w.lastSentResourceVersion {
 				continue
 			}
-			filteredEvent, ok := filterWatchEvent(rawEvent, w.options)
+			filteredEvent, ok := filterWatchEvent(w.adapter, rawEvent, w.options)
 			w.lastSentResourceVersion = rawEvent.ResourceVersion
 			if !ok {
 				continue
@@ -178,14 +175,15 @@ func (s *Store) broadcast(events []WatchEvent) {
 // StartWatch validates options, registers a live subscriber before reading SQLite,
 // and loads any initial snapshot or replayed events.
 func (s *Store) StartWatch(ctx context.Context, options WatchOptions) (*WatchStream, error) {
-	if err := validateKind(options.Kind); err != nil {
+	adapter, err := lookupObjectAdapter(options.Kind)
+	if err != nil {
 		return nil, err
 	}
 
 	// Subscribe BEFORE reading SQLite so no committed event after our snapshot/replay can be missed.
 	subscriber := s.subscribe()
 
-	initialEvents, lastSentResourceVersion, err := s.loadInitialWatchEvents(ctx, options)
+	initialEvents, lastSentResourceVersion, err := s.loadInitialWatchEvents(ctx, adapter, options)
 	if err != nil {
 		s.unsubscribe(subscriber)
 		return nil, err
@@ -193,6 +191,7 @@ func (s *Store) StartWatch(ctx context.Context, options WatchOptions) (*WatchStr
 
 	return &WatchStream{
 		store:                   s,
+		adapter:                 adapter,
 		subscriber:              subscriber,
 		options:                 options,
 		initialEvents:           initialEvents,
@@ -200,7 +199,7 @@ func (s *Store) StartWatch(ctx context.Context, options WatchOptions) (*WatchStr
 	}, nil
 }
 
-func (s *Store) loadInitialWatchEvents(ctx context.Context, options WatchOptions) ([]WatchEvent, int64, error) {
+func (s *Store) loadInitialWatchEvents(ctx context.Context, adapter objectAdapter, options WatchOptions) ([]WatchEvent, int64, error) {
 	tx, err := s.readDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, 0, fmt.Errorf("beginning watch initialization transaction: %w", err)
@@ -220,7 +219,7 @@ func (s *Store) loadInitialWatchEvents(ctx context.Context, options WatchOptions
 	// emit synthetic ADDED events for all matching objects at currentResourceVersion,
 	// plus a BOOKMARK when requested.
 	if options.SendInitialEvents || options.ResourceVersion == "0" {
-		return loadSnapshotWatchEvents(ctx, tx, options, currentResourceVersion)
+		return loadSnapshotWatchEvents(ctx, tx, adapter, options, currentResourceVersion)
 	}
 
 	// Empty resourceVersion without sendInitialEvents starts watching live events from now.
@@ -239,16 +238,17 @@ func (s *Store) loadInitialWatchEvents(ctx context.Context, options WatchOptions
 		return nil, 0, apierrors.NewResourceExpired(fmt.Sprintf("resource version %d is newer than current version %d", sinceResourceVersion, currentResourceVersion))
 	}
 
-	return loadReplayedWatchEvents(ctx, tx, options, sinceResourceVersion, currentResourceVersion)
+	return loadReplayedWatchEvents(ctx, tx, adapter, options, sinceResourceVersion, currentResourceVersion)
 }
 
 func loadSnapshotWatchEvents(
 	ctx context.Context,
 	tx *sql.Tx,
+	adapter objectAdapter,
 	options WatchOptions,
 	currentResourceVersion int64,
 ) ([]WatchEvent, int64, error) {
-	items, _, err := queryMatchingObjects(ctx, tx, options.Kind, ListOptions{
+	items, _, err := queryMatchingObjects(ctx, tx, adapter, ListOptions{
 		Namespace:     options.Namespace,
 		LabelSelector: options.LabelSelector,
 		FieldSelector: options.FieldSelector,
@@ -259,22 +259,22 @@ func loadSnapshotWatchEvents(
 
 	events := make([]WatchEvent, 0, len(items)+1)
 	for _, item := range items {
-		itemInfo, _ := getObjectInfo(item)
+		itemInfo, _ := adapter.Info(item)
 		events = append(events, WatchEvent{
 			ResourceVersion: currentResourceVersion,
 			Type:            watch.Added,
-			Kind:            options.Kind,
+			Kind:            adapter.Kind(),
 			Namespace:       itemInfo.namespace,
 			Name:            itemInfo.name,
 			Object:          item,
 		})
 	}
 	if options.SendInitialEvents {
-		bookmark := newBookmarkObject(options.Kind, strconv.FormatInt(currentResourceVersion, 10), true)
+		bookmark := adapter.NewBookmark(strconv.FormatInt(currentResourceVersion, 10), true)
 		events = append(events, WatchEvent{
 			ResourceVersion: currentResourceVersion,
 			Type:            watch.Bookmark,
-			Kind:            options.Kind,
+			Kind:            adapter.Kind(),
 			Object:          bookmark,
 		})
 	}
@@ -284,12 +284,13 @@ func loadSnapshotWatchEvents(
 func loadReplayedWatchEvents(
 	ctx context.Context,
 	tx *sql.Tx,
+	adapter objectAdapter,
 	options WatchOptions,
 	sinceResourceVersion int64,
 	currentResourceVersion int64,
 ) ([]WatchEvent, int64, error) {
 	query := `SELECT rv, event_type, namespace, name, data, prev_data FROM watch_events WHERE kind = ? AND rv > ?`
-	args := []any{options.Kind, sinceResourceVersion}
+	args := []any{adapter.Kind(), sinceResourceVersion}
 	if options.Namespace != "" {
 		query += ` AND namespace = ?`
 		args = append(args, options.Namespace)
@@ -305,12 +306,12 @@ func loadReplayedWatchEvents(
 	lastResourceVersion := sinceResourceVersion
 	var events []WatchEvent
 	for rows.Next() {
-		rawEvent, scanErr := scanWatchEventRow(rows, options.Kind)
+		rawEvent, scanErr := scanWatchEventRow(rows, adapter)
 		if scanErr != nil {
 			return nil, 0, scanErr
 		}
 		lastResourceVersion = rawEvent.ResourceVersion
-		if filtered, ok := filterWatchEvent(rawEvent, options); ok {
+		if filtered, ok := filterWatchEvent(adapter, rawEvent, options); ok {
 			events = append(events, filtered)
 		}
 	}
@@ -323,7 +324,7 @@ func loadReplayedWatchEvents(
 	return events, lastResourceVersion, nil
 }
 
-func scanWatchEventRow(rows *sql.Rows, kind string) (WatchEvent, error) {
+func scanWatchEventRow(rows *sql.Rows, adapter objectAdapter) (WatchEvent, error) {
 	var (
 		eventResourceVersion int64
 		eventTypeRaw         string
@@ -335,13 +336,13 @@ func scanWatchEventRow(rows *sql.Rows, kind string) (WatchEvent, error) {
 	if err := rows.Scan(&eventResourceVersion, &eventTypeRaw, &namespace, &name, &data, &previousData); err != nil {
 		return WatchEvent{}, fmt.Errorf("scanning watch event row: %w", err)
 	}
-	object, err := unmarshalObject(kind, data)
+	object, err := adapter.Unmarshal(data)
 	if err != nil {
 		return WatchEvent{}, err
 	}
 	var previousObject Object
 	if len(previousData) > 0 {
-		previousObject, err = unmarshalObject(kind, previousData)
+		previousObject, err = adapter.Unmarshal(previousData)
 		if err != nil {
 			return WatchEvent{}, err
 		}
@@ -349,7 +350,7 @@ func scanWatchEventRow(rows *sql.Rows, kind string) (WatchEvent, error) {
 	return WatchEvent{
 		ResourceVersion: eventResourceVersion,
 		Type:            watch.EventType(eventTypeRaw),
-		Kind:            kind,
+		Kind:            adapter.Kind(),
 		Namespace:       namespace,
 		Name:            name,
 		Object:          object,
@@ -357,7 +358,7 @@ func scanWatchEventRow(rows *sql.Rows, kind string) (WatchEvent, error) {
 	}, nil
 }
 
-func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool) {
+func filterWatchEvent(adapter objectAdapter, event WatchEvent, options WatchOptions) (WatchEvent, bool) {
 	if event.Kind != options.Kind {
 		return WatchEvent{}, false
 	}
@@ -368,9 +369,9 @@ func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool)
 		return event, options.AllowWatchBookmarks
 	}
 
-	currentMatches := matchesSelectors(event.Object, options.LabelSelector, options.FieldSelector)
+	currentMatches := matchesSelectors(adapter, event.Object, options.LabelSelector, options.FieldSelector)
 	if event.Type == watch.Modified && event.PreviousObject != nil {
-		previousMatches := matchesSelectors(event.PreviousObject, options.LabelSelector, options.FieldSelector)
+		previousMatches := matchesSelectors(adapter, event.PreviousObject, options.LabelSelector, options.FieldSelector)
 		switch {
 		case previousMatches && currentMatches:
 			return event, true
@@ -379,8 +380,8 @@ func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool)
 			event.PreviousObject = nil
 			return event, true
 		case previousMatches && !currentMatches:
-			deletedObject := cloneObject(event.PreviousObject)
-			setObjectResourceVersion(deletedObject, strconv.FormatInt(event.ResourceVersion, 10))
+			deletedObject := adapter.Clone(event.PreviousObject)
+			adapter.SetResourceVersion(deletedObject, strconv.FormatInt(event.ResourceVersion, 10))
 			event.Type = watch.Deleted
 			event.Object = deletedObject
 			event.PreviousObject = nil
@@ -394,40 +395,6 @@ func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool)
 		return WatchEvent{}, false
 	}
 	return event, true
-}
-
-func newBookmarkObject(kind, resourceVersion string, initialEventsEnd bool) Object {
-	if kind == KindRun {
-		run := &apiv1alpha1.Run{
-			TypeMeta: metav1.TypeMeta{
-				APIVersion: APIVersion,
-				Kind:       KindRun,
-			},
-			ObjectMeta: metav1.ObjectMeta{
-				ResourceVersion: resourceVersion,
-			},
-		}
-		if initialEventsEnd {
-			run.Annotations = map[string]string{
-				metav1.InitialEventsAnnotationKey: "true",
-			}
-		}
-		return run
-	}
-	metadata := &protov1alpha1.ObjectMeta{
-		ResourceVersion: resourceVersion,
-	}
-	if initialEventsEnd {
-		metadata.Annotations = map[string]string{
-			metav1.InitialEventsAnnotationKey: "true",
-		}
-	}
-	switch kind {
-	case KindSession:
-		return &protov1alpha1.Session{Metadata: metadata}
-	default:
-		return &protov1alpha1.SessionMessage{Metadata: metadata}
-	}
 }
 
 func (s *Store) maybeCompactWatchEvents(ctx context.Context, tx *sql.Tx, currentResourceVersion int64) error {
