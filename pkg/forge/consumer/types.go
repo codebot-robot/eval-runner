@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 )
@@ -144,6 +145,8 @@ type RepoConfig struct {
 	PullRequests  *bool         `json:"pullRequests,omitempty"`
 	Models        []string      `json:"models,omitempty"`
 	CompareModels *bool         `json:"compareModels,omitempty"`
+	// EvalSubset optionally configures stratified subset selection on periodic head top-up Runs.
+	EvalSubset *v1alpha1.EvalSubsetSpec `json:"evalSubset,omitempty"`
 }
 
 // PullRequestsEnabled reports whether automatic pull request evaluation is enabled for this repository.

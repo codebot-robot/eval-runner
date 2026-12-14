@@ -26,7 +26,10 @@ import (
 )
 
 const (
-	// EvalStratumFailing classifies evals with historical pass rate strictly below 50%.
+	// EvalStratumDivergent classifies evals whose historical pass rate diverges meaningfully across tracked models.
+	EvalStratumDivergent = "divergent"
+
+	// EvalStratumFailing classifies evals with non-zero historical pass rate strictly below 50%.
 	EvalStratumFailing = "failing"
 
 	// EvalStratumUncertain classifies historically flaky or partially passing evals (50% <= pass rate < 100%).
@@ -38,16 +41,25 @@ const (
 	// EvalStratumPassing classifies evals that consistently pass (100% historical pass rate).
 	EvalStratumPassing = "passing"
 
+	// EvalStratumSaturatedFailing classifies evals that consistently fail (0% historical pass rate).
+	EvalStratumSaturatedFailing = "saturated-failing"
+
 	// DefaultStratifiedPassingFraction is the default minimum share of the subset budget
-	// reserved for the consistently-passing stratum to maintain regression coverage.
+	// reserved for saturated strata (100%-pass and 0%-pass) to maintain full-suite coverage.
 	DefaultStratifiedPassingFraction = 0.20
+
+	// DefaultCrossModelDivergentSpread is the minimum pass-rate spread across models to
+	// prioritize an eval in the cross-model divergent stratum.
+	DefaultCrossModelDivergentSpread = 0.25
 )
 
 var canonicalStratumOrder = []string{
+	EvalStratumDivergent,
 	EvalStratumFailing,
 	EvalStratumUncertain,
 	EvalStratumUnseen,
 	EvalStratumPassing,
+	EvalStratumSaturatedFailing,
 }
 
 // StratifiedSelectionOptions configures budgeted stratified subset selection across eval strata
@@ -107,6 +119,9 @@ func ClassifyEvalStratum(samples, failures int) string {
 	if failures <= 0 {
 		return EvalStratumPassing
 	}
+	if failures >= samples {
+		return EvalStratumSaturatedFailing
+	}
 	passRate := float64(samples-failures) / float64(samples)
 	if passRate < 0.5 {
 		return EvalStratumFailing
@@ -114,10 +129,25 @@ func ClassifyEvalStratum(samples, failures int) string {
 	return EvalStratumUncertain
 }
 
+// ClassifyEvalEstimateStratum assigns an eval estimate to a canonical stratum, prioritizing
+// cross-model divergent evals ahead of single-model saturated strata.
+func ClassifyEvalEstimateStratum(evalEstimate EvalEstimate) string {
+	if evalEstimate.Samples <= 0 {
+		return EvalStratumUnseen
+	}
+	if evalEstimate.CrossModelSpread >= DefaultCrossModelDivergentSpread {
+		return EvalStratumDivergent
+	}
+	return ClassifyEvalStratum(evalEstimate.Samples, evalEstimate.Failures)
+}
+
 // ClassifyScoreStratum assigns an eval to a stratum from an observed score in [0, 1].
 func ClassifyScoreStratum(score float64) string {
 	if score >= 1.0-1e-9 {
 		return EvalStratumPassing
+	}
+	if score <= 1e-9 {
+		return EvalStratumSaturatedFailing
 	}
 	if score < 0.5 {
 		return EvalStratumFailing
@@ -176,7 +206,7 @@ func groupAndShuffleManifestStrata(evalIDs []string, history *HistoryEstimate, s
 	for _, id := range evalIDs {
 		stratum := EvalStratumUnseen
 		if evalEstimate, ok := historyByID[id]; ok {
-			stratum = ClassifyEvalStratum(evalEstimate.Samples, evalEstimate.Failures)
+			stratum = ClassifyEvalEstimateStratum(evalEstimate)
 		}
 		grouped[stratum] = append(grouped[stratum], id)
 	}
@@ -228,62 +258,67 @@ func buildSelectedStrata(
 	return selectedStrata, selectedLists, totalSelected
 }
 
+func isSaturatedStratum(name string) bool {
+	return name == EvalStratumPassing || name == EvalStratumSaturatedFailing
+}
+
 func allocateStratifiedQuotas(activeStrata []string, stratumSize func(string) int, budget int, passingFraction float64) map[string]int {
 	quotas := make(map[string]int, len(activeStrata))
 	if budget <= 0 || len(activeStrata) == 0 {
 		return quotas
 	}
 
-	hasPassing := false
+	saturatedStrata := make([]string, 0, 2)
 	highSignalStrata := make([]string, 0, len(activeStrata))
+	totalSaturated := 0
 	totalHighSignal := 0
 	for _, name := range activeStrata {
-		if name == EvalStratumPassing {
-			hasPassing = true
+		if isSaturatedStratum(name) {
+			saturatedStrata = append(saturatedStrata, name)
+			totalSaturated += stratumSize(name)
 		} else {
 			highSignalStrata = append(highSignalStrata, name)
 			totalHighSignal += stratumSize(name)
 		}
 	}
 
-	if !hasPassing || len(highSignalStrata) == 0 {
+	if len(saturatedStrata) == 0 || len(highSignalStrata) == 0 {
 		distributeProportional(activeStrata, stratumSize, budget, quotas)
 		return quotas
 	}
 
-	passingSize := stratumSize(EvalStratumPassing)
-	passingQuota := computePassingQuota(budget, len(activeStrata), len(highSignalStrata), passingSize, passingFraction)
+	saturatedQuota := computeSaturatedQuota(budget, len(activeStrata), len(highSignalStrata), len(saturatedStrata), totalSaturated, passingFraction)
 
-	highBudget := budget - passingQuota
+	highBudget := budget - saturatedQuota
 	if highBudget > totalHighSignal {
-		// Every high-signal eval fits (take-all certainty strata); spend leftover slots on passing.
+		// Every high-signal eval fits (take-all certainty strata); spend leftover slots on saturated strata.
 		for _, name := range highSignalStrata {
 			quotas[name] = stratumSize(name)
 		}
-		quotas[EvalStratumPassing] = min(passingSize, passingQuota+(highBudget-totalHighSignal))
+		distributeProportional(saturatedStrata, stratumSize, min(totalSaturated, saturatedQuota+(highBudget-totalHighSignal)), quotas)
 		return quotas
 	}
 
-	quotas[EvalStratumPassing] = passingQuota
+	distributeProportional(saturatedStrata, stratumSize, saturatedQuota, quotas)
 	distributeProportional(highSignalStrata, stratumSize, highBudget, quotas)
 	return quotas
 }
 
-func computePassingQuota(budget, activeStrataCount, highSignalStrataCount, passingSize int, passingFraction float64) int {
+func computeSaturatedQuota(budget, activeStrataCount, highSignalStrataCount, saturatedStrataCount, totalSaturated int, passingFraction float64) int {
 	if passingFraction <= 0 || budget < 2 {
 		return 0
 	}
-	passingQuota := max(1, int(math.Ceil(float64(budget)*passingFraction)))
-	if budget >= activeStrataCount && budget-passingQuota < highSignalStrataCount {
-		passingQuota = max(1, budget-highSignalStrataCount)
+	saturatedQuota := max(saturatedStrataCount, int(math.Ceil(float64(budget)*passingFraction)))
+	if budget >= activeStrataCount && budget-saturatedQuota < highSignalStrataCount {
+		saturatedQuota = max(1, budget-highSignalStrataCount)
 	}
-	if passingQuota > passingSize {
-		passingQuota = passingSize
+	if saturatedQuota > totalSaturated {
+		saturatedQuota = totalSaturated
 	}
-	if passingQuota >= budget {
-		passingQuota = budget - 1
+	if saturatedQuota >= budget {
+		saturatedQuota = budget - 1
 	}
-	return passingQuota
+	return saturatedQuota
 }
 
 type quotaRemainder struct {
@@ -768,7 +803,7 @@ func classifyFromHistory(id string, historyByID map[string]EvalEstimate, hasAnyH
 		return EvalStratumUnseen, nil
 	}
 	rate := float64(evalEstimate.Samples-evalEstimate.Failures) / float64(evalEstimate.Samples)
-	return ClassifyEvalStratum(evalEstimate.Samples, evalEstimate.Failures), &rate
+	return ClassifyEvalEstimateStratum(evalEstimate), &rate
 }
 
 func classifyComparisonEval(

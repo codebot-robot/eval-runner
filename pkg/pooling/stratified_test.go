@@ -24,6 +24,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/stats"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func buildLargeSuiteFixture() (*v1alpha1.Manifest, *HistoryEstimate) {
@@ -442,5 +443,110 @@ func TestEstimateComparisonSuiteScore_MixedFullBaselineAndAuxiliaryHistoryStrata
 	}
 	if math.Abs((estimate.Score.Point-estimate.BaselineScore.Point)-estimate.Delta.Delta) > 1e-6 {
 		t.Errorf("Score - BaselineScore (%.6f) != Delta (%.6f)", estimate.Score.Point-estimate.BaselineScore.Point, estimate.Delta.Delta)
+	}
+}
+
+func TestSelectStratifiedEvals_DivergentAndSaturatedFailing(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	repoURL := "https://github.com/gke-labs/terminal-bench.git"
+	makeRun := func(name, model string, rates map[string]float64) *v1alpha1.Run {
+		evals := make([]v1alpha1.EvalStatus, 0, len(rates))
+		for id, rate := range rates {
+			r := rate
+			evals = append(evals, v1alpha1.EvalStatus{
+				ID:          id,
+				Phase:       v1alpha1.EvalPhaseCompleted,
+				Samples:     10,
+				Successes:   int(math.Round(rate * 10)),
+				SuccessRate: &r,
+			})
+		}
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				CreationTimestamp: metav1.NewTime(now),
+				Labels: map[string]string{
+					"evalrunner.gke-labs.dev/branch": "main",
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: "1111111111111111111111111111111111111111"},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: evals},
+		}
+	}
+
+	manifest := &v1alpha1.Manifest{}
+	modelARates := make(map[string]float64)
+	modelBRates := make(map[string]float64)
+	// 4 cross-model divergent evals (Model A 100%, Model B 0%), 4 uncertain (50%),
+	// 20 saturated passing (100% both), 20 saturated failing (0% both).
+	for i := range 4 {
+		id := fmt.Sprintf("divergent/eval-%02d", i)
+		manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+		modelARates[id], modelBRates[id] = 1.0, 0.0
+	}
+	for i := range 4 {
+		id := fmt.Sprintf("uncertain/eval-%02d", i)
+		manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+		modelARates[id], modelBRates[id] = 0.5, 0.5
+	}
+	for i := range 20 {
+		id := fmt.Sprintf("passing/eval-%02d", i)
+		manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+		modelARates[id], modelBRates[id] = 1.0, 1.0
+	}
+	for i := range 20 {
+		id := fmt.Sprintf("zero/eval-%02d", i)
+		manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+		modelARates[id], modelBRates[id] = 0.0, 0.0
+	}
+
+	runs := []*v1alpha1.Run{
+		makeRun("base-1111111-a", "model-a", modelARates),
+		makeRun("base-1111111-b", "model-b", modelBRates),
+	}
+	history := EstimateHistory(runs, HistoryEstimateOptions{Branch: "main", Model: "model-a"})
+	selection := SelectStratifiedEvals(manifest, history, StratifiedSelectionOptions{MaxEvals: 12, Seed: 42})
+	if len(selection.Evals) != 12 {
+		t.Fatalf("selected %d evals, want 12", len(selection.Evals))
+	}
+
+	byStratum := make(map[string]SelectedStratum, len(selection.Strata))
+	for _, s := range selection.Strata {
+		byStratum[s.Name] = s
+	}
+	if len(byStratum[EvalStratumDivergent].SelectedEvals) != 4 {
+		t.Errorf("divergent selected = %d, want all 4", len(byStratum[EvalStratumDivergent].SelectedEvals))
+	}
+	if len(byStratum[EvalStratumUncertain].SelectedEvals) != 4 {
+		t.Errorf("uncertain selected = %d, want all 4", len(byStratum[EvalStratumUncertain].SelectedEvals))
+	}
+	if len(byStratum[EvalStratumPassing].SelectedEvals) < 1 || len(byStratum[EvalStratumSaturatedFailing].SelectedEvals) < 1 {
+		t.Errorf("expected both saturated strata sampled for coverage, got passing=%d saturated-failing=%d",
+			len(byStratum[EvalStratumPassing].SelectedEvals), len(byStratum[EvalStratumSaturatedFailing].SelectedEvals))
+	}
+
+	// Verify unbiased finite-population full-suite estimation matches true Model A score:
+	// (4*1.0 + 4*0.5 + 20*1.0 + 20*0.0) / 48 = 26 / 48.
+	evalStatuses := make([]v1alpha1.EvalStatus, 0, len(selection.Evals))
+	for _, id := range selection.Evals {
+		rate := modelARates[id]
+		evalStatuses = append(evalStatuses, v1alpha1.EvalStatus{
+			ID:          id,
+			Phase:       v1alpha1.EvalPhaseCompleted,
+			Samples:     10,
+			Successes:   int(math.Round(rate * 10)),
+			SuccessRate: &rate,
+		})
+	}
+	estimate := EstimateRunSuiteScore(&v1alpha1.Run{
+		Spec:   v1alpha1.RunSpec{Evals: selection.Evals},
+		Status: v1alpha1.RunStatus{Evals: evalStatuses},
+	}, manifest, history, stats.DefaultConfidence)
+	wantScore := 26.0 / 48.0
+	if estimate == nil || math.Abs(estimate.Score.Point-wantScore) > 1e-6 || !estimate.HasFullStrataCoverage {
+		t.Fatalf("unexpected suite estimate: %+v (want score %.5f with full strata coverage)", estimate, wantScore)
 	}
 }
