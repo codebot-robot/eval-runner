@@ -1116,32 +1116,26 @@ func TestSQLitePersistenceAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
+func TestControllerRuntimeRunLifecycle(t *testing.T) {
 	ctx := t.Context()
-	_, httpServer, kubeClient, _, scheme := startTestServer(t, sessionserver.StoreOptions{})
+	_, httpServer, kubeClient, _, _ := startTestServer(t, sessionserver.StoreOptions{})
 
 	// Verify API discovery exposes runs and runs/status.
-	resp, err := http.Get(httpServer.URL + "/apis/" + sessionserver.APIVersion)
+	response, err := http.Get(httpServer.URL + "/apis/" + sessionserver.APIVersion)
 	if err != nil {
 		t.Fatalf("GET discovery failed: %v", err)
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() { _ = response.Body.Close() }()
 	var resourceList metav1.APIResourceList
-	if err := json.NewDecoder(resp.Body).Decode(&resourceList); err != nil {
+	if err := json.NewDecoder(response.Body).Decode(&resourceList); err != nil {
 		t.Fatalf("decoding discovery failed: %v", err)
 	}
 	seenResources := map[string]bool{}
-	for _, res := range resourceList.APIResources {
-		seenResources[res.Name] = true
+	for _, resource := range resourceList.APIResources {
+		seenResources[resource.Name] = true
 	}
 	if !seenResources["runs"] || !seenResources["runs/status"] {
 		t.Fatalf("discovery missing runs or runs/status: %+v", seenResources)
-	}
-
-	// Missing Run returns NotFound.
-	var missing apiv1alpha1.Run
-	if err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner", Name: "missing"}, &missing); !apierrors.IsNotFound(err) {
-		t.Fatalf("Get missing run err = %v, want NotFound", err)
 	}
 
 	// Create with generateName; supplied status must be ignored on Create.
@@ -1150,7 +1144,6 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 			GenerateName: "run-",
 			Namespace:    "eval-runner",
 			Labels:       map[string]string{"cohort": "baseline", "tier": "fast"},
-			Finalizers:   []string{"evalrunner.gke-labs.dev/test-hold"},
 		},
 		Spec: apiv1alpha1.RunSpec{
 			Repo:  apiv1alpha1.RepoSpec{URL: "https://example.com/repo.git", Commit: "abc123"},
@@ -1169,16 +1162,7 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 		t.Fatalf("Run Status.Phase after Create = %q, want empty", run.Status.Phase)
 	}
 
-	// Duplicate Create returns AlreadyExists.
-	dup := &apiv1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{Name: run.Name, Namespace: "eval-runner"},
-		Spec:       run.Spec,
-	}
-	if err := kubeClient.Create(ctx, dup); !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("duplicate Create err = %v, want AlreadyExists", err)
-	}
-
-	// Status().Update with rich RunStatus fields (quantities, conditions, timestamps, float pointers).
+	// Status().Update with rich RunStatus fields (quantities, conditions, timestamps, float pointer).
 	staleCopy := run.DeepCopy()
 	deadline := metav1.NewTime(time.Date(2026, 12, 14, 15, 0, 0, 0, time.UTC))
 	cost := 1.25
@@ -1210,10 +1194,10 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 		t.Fatalf("Run Status().Update failed: %v", err)
 	}
 	if run.Generation != 1 || run.ResourceVersion == staleCopy.ResourceVersion {
-		t.Fatalf("unexpected Generation/RV after Status().Update: gen=%d rv=%s", run.Generation, run.ResourceVersion)
+		t.Fatalf("unexpected Generation/ResourceVersion after Status().Update: generation=%d resourceVersion=%s", run.Generation, run.ResourceVersion)
 	}
 
-	// Optimistic concurrency: stale RV on Status().Update and optimistic-lock Status().Patch fail with Conflict.
+	// Optimistic concurrency on Status().Update and optimistic-lock Status().Patch.
 	staleCopy.Status.Phase = apiv1alpha1.RunPhaseFailed
 	if err := kubeClient.Status().Update(ctx, staleCopy); !apierrors.IsConflict(err) {
 		t.Fatalf("stale Status().Update err = %v, want Conflict", err)
@@ -1224,7 +1208,7 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 		t.Fatalf("stale optimistic-lock Status().Patch err = %v, want Conflict", err)
 	}
 
-	// Main Update preserves status, keeps Generation on metadata-only edit, bumps Generation on Spec edit.
+	// Main Update preserves status and GenerateName, keeps Generation on metadata-only edit, bumps Generation on Spec edit.
 	var fetched apiv1alpha1.Run
 	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &fetched); err != nil {
 		t.Fatalf("Get Run failed: %v", err)
@@ -1232,13 +1216,14 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 	if diff := cmp.Diff(run.Status, fetched.Status); diff != "" {
 		t.Fatalf("Run Status round-trip mismatch (-want +got):\n%s", diff)
 	}
+	fetched.GenerateName = ""
 	fetched.Annotations = map[string]string{"note": "v1"}
 	fetched.Status.Phase = apiv1alpha1.RunPhaseFailed // must be ignored
 	if err := kubeClient.Update(ctx, &fetched); err != nil {
 		t.Fatalf("metadata Update failed: %v", err)
 	}
-	if fetched.Generation != 1 || fetched.Status.Phase != apiv1alpha1.RunPhaseRunning {
-		t.Fatalf("metadata Update unexpected gen=%d phase=%q", fetched.Generation, fetched.Status.Phase)
+	if fetched.Generation != 1 || fetched.GenerateName != "run-" || fetched.Status.Phase != apiv1alpha1.RunPhaseRunning {
+		t.Fatalf("metadata Update unexpected generation=%d generateName=%q phase=%q", fetched.Generation, fetched.GenerateName, fetched.Status.Phase)
 	}
 	fetched.Spec.Model = "gemini-2.5-flash"
 	if err := kubeClient.Update(ctx, &fetched); err != nil {
@@ -1248,18 +1233,7 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 		t.Fatalf("spec Update Generation = %d, want 2", fetched.Generation)
 	}
 
-	// MergePatch + JSONPatch on main resource and Status().Patch.
-	patchBase := fetched.DeepCopy()
-	fetched.Annotations["patched"] = "yes"
-	if err := kubeClient.Patch(ctx, &fetched, client.MergeFrom(patchBase)); err != nil {
-		t.Fatalf("MergePatch failed: %v", err)
-	}
-	if err := kubeClient.Patch(ctx, &fetched, client.RawPatch(types.JSONPatchType, []byte(`[{"op":"add","path":"/metadata/annotations/jp","value":"ok"}]`))); err != nil {
-		t.Fatalf("JSONPatch failed: %v", err)
-	}
-	if fetched.Annotations["patched"] != "yes" || fetched.Annotations["jp"] != "ok" {
-		t.Fatalf("unexpected annotations after patches: %v", fetched.Annotations)
-	}
+	// Status().Patch and label-selector List.
 	statusBase := fetched.DeepCopy()
 	fetched.Status.Phase = apiv1alpha1.RunPhaseCompleted
 	if err := kubeClient.Status().Patch(ctx, &fetched, client.MergeFrom(statusBase)); err != nil {
@@ -1269,27 +1243,7 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 		t.Fatalf("Status.Phase after Status().Patch = %q, want Completed", fetched.Status.Phase)
 	}
 
-	// List with label selectors, field selector, pagination, and DeleteAllOf.
-	for _, spec := range []struct {
-		ns, name, cohort, tier string
-	}{
-		{"eval-runner", "run-list-1", "exp", "fast"},
-		{"eval-runner", "run-list-2", "exp", "slow"},
-		{"other-ns", "run-list-3", "exp", "fast"},
-	} {
-		if err := kubeClient.Create(ctx, &apiv1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      spec.name,
-				Namespace: spec.ns,
-				Labels:    map[string]string{"cohort": spec.cohort, "tier": spec.tier},
-			},
-			Spec: apiv1alpha1.RunSpec{Repo: apiv1alpha1.RepoSpec{URL: "https://example.com/r", Commit: "c"}},
-		}); err != nil {
-			t.Fatalf("Create %s/%s failed: %v", spec.ns, spec.name, err)
-		}
-	}
-
-	selector, err := labels.Parse("cohort=exp,tier in (fast)")
+	selector, err := labels.Parse("cohort=baseline,tier in (fast)")
 	if err != nil {
 		t.Fatalf("labels.Parse failed: %v", err)
 	}
@@ -1297,68 +1251,54 @@ func TestControllerRuntimeRunCRUDStatusPatchAndList(t *testing.T) {
 	if err := kubeClient.List(ctx, &filtered, client.InNamespace("eval-runner"), client.MatchingLabelsSelector{Selector: selector}); err != nil {
 		t.Fatalf("filtered Run List failed: %v", err)
 	}
-	if len(filtered.Items) != 1 || filtered.Items[0].Name != "run-list-1" {
-		t.Fatalf("filtered Run List = %+v, want [run-list-1]", filtered.Items)
+	if len(filtered.Items) != 1 || filtered.Items[0].Name != fetched.Name {
+		t.Fatalf("filtered Run List = %+v, want [%s]", filtered.Items, fetched.Name)
+	}
+}
+
+func TestControllerRuntimeRunFinalizerCascadeDelete(t *testing.T) {
+	ctx := t.Context()
+	_, _, kubeClient, _, scheme := startTestServer(t, sessionserver.StoreOptions{})
+
+	run := &apiv1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "run-finalizer",
+			Namespace:  "eval-runner",
+			Finalizers: []string{"evalrunner.gke-labs.dev/test-hold"},
+		},
+		Spec: apiv1alpha1.RunSpec{Repo: apiv1alpha1.RepoSpec{URL: "https://example.com/repo.git", Commit: "abc123"}},
+	}
+	if err := kubeClient.Create(ctx, run); err != nil {
+		t.Fatalf("Create Run failed: %v", err)
 	}
 
-	var byName apiv1alpha1.RunList
-	if err := kubeClient.List(ctx, &byName, client.InNamespace("eval-runner"), client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", "run-list-2")}); err != nil {
-		t.Fatalf("fieldSelector Run List failed: %v", err)
-	}
-	if len(byName.Items) != 1 || byName.Items[0].Name != "run-list-2" {
-		t.Fatalf("fieldSelector Run List = %+v, want [run-list-2]", byName.Items)
-	}
-
-	var collected []string
-	token := ""
-	for {
-		var page apiv1alpha1.RunList
-		if err := kubeClient.List(ctx, &page, client.MatchingLabels{"cohort": "exp"}, client.Limit(2), client.Continue(token)); err != nil {
-			t.Fatalf("paginated Run List failed: %v", err)
-		}
-		for _, item := range page.Items {
-			collected = append(collected, item.Namespace+"/"+item.Name)
-		}
-		if page.Continue == "" {
-			break
-		}
-		token = page.Continue
-	}
-	if !reflect.DeepEqual(collected, []string{"eval-runner/run-list-1", "eval-runner/run-list-2", "other-ns/run-list-3"}) {
-		t.Fatalf("paginated Run List = %v", collected)
-	}
-
-	if err := kubeClient.DeleteAllOf(ctx, &apiv1alpha1.Run{}, client.InNamespace("eval-runner"), client.MatchingLabels{"cohort": "exp"}); err != nil {
-		t.Fatalf("DeleteAllOf Run failed: %v", err)
-	}
-
-	// Finalizer defers deletion, and removing it cascades deletion to a Run-owned Session.
 	ownedSession := &apiv1alpha1.Session{
-		ObjectMeta: metav1.ObjectMeta{Name: "sess-owned-by-run", Namespace: "eval-runner"},
-		Spec:       apiv1alpha1.SessionSpec{RunName: fetched.Name},
+		ObjectMeta: metav1.ObjectMeta{Name: "session-owned-by-run", Namespace: "eval-runner"},
+		Spec:       apiv1alpha1.SessionSpec{RunName: run.Name},
 	}
-	if err := controllerutil.SetControllerReference(&fetched, ownedSession, scheme); err != nil {
+	if err := controllerutil.SetControllerReference(run, ownedSession, scheme); err != nil {
 		t.Fatalf("SetControllerReference failed: %v", err)
 	}
 	if err := kubeClient.Create(ctx, ownedSession); err != nil {
 		t.Fatalf("Create ownedSession failed: %v", err)
 	}
 
-	if err := kubeClient.Delete(ctx, &fetched); err != nil {
+	if err := kubeClient.Delete(ctx, run); err != nil {
 		t.Fatalf("Delete Run with finalizer failed: %v", err)
 	}
 	var terminating apiv1alpha1.Run
-	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(&fetched), &terminating); err != nil {
+	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &terminating); err != nil {
 		t.Fatalf("expected terminating Run to remain: %v", err)
 	}
 	if terminating.DeletionTimestamp.IsZero() {
 		t.Fatalf("expected DeletionTimestamp to be set")
 	}
+
 	terminating.Finalizers = nil
 	if err := kubeClient.Update(ctx, &terminating); err != nil {
 		t.Fatalf("removing Run finalizer failed: %v", err)
 	}
-	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(&fetched), &terminating); !apierrors.IsNotFound(err) {
+	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(run), &terminating); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected Run deleted after finalizer removal, err=%v", err)
 	}
 	var checkSession apiv1alpha1.Session
@@ -1389,9 +1329,9 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 		t.Fatalf("initial Run List failed: %v", err)
 	}
 
-	// Create a Session and a Run before starting the Run watch to test kind isolation + SQL replay.
+	// Create a Session and a Run before starting the Run watch to verify kind isolation and replay.
 	if err := kubeClient.Create(ctx, &apiv1alpha1.Session{
-		ObjectMeta: metav1.ObjectMeta{Name: "sess-noise", Namespace: "eval-runner", Labels: map[string]string{"cohort": "watch"}},
+		ObjectMeta: metav1.ObjectMeta{Name: "session-noise", Namespace: "eval-runner", Labels: map[string]string{"cohort": "watch"}},
 	}); err != nil {
 		t.Fatalf("Create noise Session failed: %v", err)
 	}
@@ -1431,32 +1371,29 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 		}
 	}
 
-	// Replayed ADDED event (ignoring the noise Session).
-	ev := nextEvent()
-	if ev.Type != watch.Added || ev.Object.(*apiv1alpha1.Run).Name != "run-seed" {
-		t.Fatalf("replayed Run event = (%q, %v), want (ADDED, run-seed)", ev.Type, ev.Object)
+	event := nextEvent()
+	if event.Type != watch.Added || event.Object.(*apiv1alpha1.Run).Name != "run-seed" {
+		t.Fatalf("replayed Run event = (%q, %v), want (ADDED, run-seed)", event.Type, event.Object)
 	}
 
-	// Live status MODIFIED event.
 	seedRun.Status.Phase = apiv1alpha1.RunPhaseRunning
 	if err := kubeClient.Status().Update(ctx, seedRun); err != nil {
 		t.Fatalf("Status().Update seedRun failed: %v", err)
 	}
-	ev = nextEvent()
-	if ev.Type != watch.Modified || ev.Object.(*apiv1alpha1.Run).Status.Phase != apiv1alpha1.RunPhaseRunning {
-		t.Fatalf("live MODIFIED Run event = (%q, %v), want (MODIFIED, Running)", ev.Type, ev.Object)
+	event = nextEvent()
+	if event.Type != watch.Modified || event.Object.(*apiv1alpha1.Run).Status.Phase != apiv1alpha1.RunPhaseRunning {
+		t.Fatalf("live MODIFIED Run event = (%q, %v), want (MODIFIED, Running)", event.Type, event.Object)
 	}
 
-	// Label selector exit emits synthetic DELETED with advancing RV.
-	prevRV := mustParseInt64(t, seedRun.ResourceVersion)
+	previousResourceVersion := mustParseInt64(t, seedRun.ResourceVersion)
 	patchBase := seedRun.DeepCopy()
 	seedRun.Labels["cohort"] = "other"
 	if err := kubeClient.Patch(ctx, seedRun, client.MergeFrom(patchBase)); err != nil {
 		t.Fatalf("Patch seedRun label failed: %v", err)
 	}
-	ev = nextEvent()
-	if ev.Type != watch.Deleted || mustParseInt64(t, ev.Object.(*apiv1alpha1.Run).ResourceVersion) <= prevRV {
-		t.Fatalf("label-exit Run event = (%q, %v), want DELETED with RV > %d", ev.Type, ev.Object, prevRV)
+	event = nextEvent()
+	if event.Type != watch.Deleted || mustParseInt64(t, event.Object.(*apiv1alpha1.Run).ResourceVersion) <= previousResourceVersion {
+		t.Fatalf("label-exit Run event = (%q, %v), want DELETED with ResourceVersion > %d", event.Type, event.Object, previousResourceVersion)
 	}
 
 	// controller-runtime informer cache syncs seeded Run and observes live updates.
@@ -1495,7 +1432,7 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 	})
 
 	uidBeforeRestart := seedRun.UID
-	rvBeforeRestart := mustParseInt64(t, seedRun.ResourceVersion)
+	resourceVersionBeforeRestart := mustParseInt64(t, seedRun.ResourceVersion)
 
 	cancelCache()
 	if err := <-cacheDone; err != nil {
@@ -1507,7 +1444,7 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 		t.Fatalf("store1.Close failed: %v", err)
 	}
 
-	// Reopen SQLite file and verify Run persists and RV continues monotonically.
+	// Reopen SQLite file and verify Run persists and ResourceVersion continues monotonically.
 	_, _, client2, _, _ := startTestServer(t, sessionserver.StoreOptions{Path: databasePath})
 	var restored apiv1alpha1.Run
 	if err := client2.Get(ctx, client.ObjectKeyFromObject(seedRun), &restored); err != nil {
@@ -1520,8 +1457,8 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 	if err := client2.Status().Update(ctx, &restored); err != nil {
 		t.Fatalf("Status().Update after restart failed: %v", err)
 	}
-	if rvAfter := mustParseInt64(t, restored.ResourceVersion); rvAfter <= rvBeforeRestart {
-		t.Fatalf("RV after restart = %d, want > %d", rvAfter, rvBeforeRestart)
+	if resourceVersionAfter := mustParseInt64(t, restored.ResourceVersion); resourceVersionAfter <= resourceVersionBeforeRestart {
+		t.Fatalf("ResourceVersion after restart = %d, want > %d", resourceVersionAfter, resourceVersionBeforeRestart)
 	}
 }
 

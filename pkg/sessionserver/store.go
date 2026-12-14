@@ -761,40 +761,17 @@ func (s *Store) updateObject(
 
 func preserveImmutableFields(existing, updated Object, statusOnly bool) {
 	if updatedRun, ok := updated.(*apiv1alpha1.Run); ok {
-		existingRun, ok := existing.(*apiv1alpha1.Run)
-		if !ok {
-			return
+		if existingRun, ok := existing.(*apiv1alpha1.Run); ok {
+			preserveRunImmutableFields(existingRun, updatedRun, statusOnly)
 		}
-		updatedRun.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
-		updatedRun.Name = existingRun.Name
-		updatedRun.Namespace = existingRun.Namespace
-		updatedRun.UID = existingRun.UID
-		updatedRun.CreationTimestamp = existingRun.CreationTimestamp
-		updatedRun.DeletionTimestamp = existingRun.DeletionTimestamp.DeepCopy()
-		if statusOnly {
-			updatedRun.GenerateName = existingRun.GenerateName
-			updatedRun.Labels = maps.Clone(existingRun.Labels)
-			updatedRun.Annotations = maps.Clone(existingRun.Annotations)
-			updatedRun.OwnerReferences = cloneKubernetesOwnerReferences(existingRun.OwnerReferences)
-			updatedRun.Finalizers = slices.Clone(existingRun.Finalizers)
-			updatedRun.Generation = existingRun.Generation
-			updatedRun.Spec = *existingRun.Spec.DeepCopy()
-			return
-		}
-		updatedRun.Status = *existingRun.Status.DeepCopy()
-		generation := existingRun.Generation
-		if !equality.Semantic.DeepEqual(existingRun.Spec, updatedRun.Spec) {
-			generation++
-		}
-		updatedRun.Generation = generation
 		return
 	}
 
-	existingProto, ok := existing.(protoObject)
+	existingProtobuf, ok := existing.(protoObject)
 	if !ok {
 		return
 	}
-	existingMeta := existingProto.GetMetadata()
+	existingMeta := existingProtobuf.GetMetadata()
 	updatedMeta := ensureMetadata(updated)
 	updatedMeta.Name = existingMeta.GetName()
 	updatedMeta.Namespace = existingMeta.GetNamespace()
@@ -816,6 +793,31 @@ func preserveImmutableFields(existing, updated Object, statusOnly bool) {
 		generation++
 	}
 	updatedMeta.Generation = generation
+}
+
+func preserveRunImmutableFields(existingRun, updatedRun *apiv1alpha1.Run, statusOnly bool) {
+	updatedRun.TypeMeta = metav1.TypeMeta{APIVersion: APIVersion, Kind: KindRun}
+	updatedRun.Name = existingRun.Name
+	updatedRun.GenerateName = existingRun.GenerateName
+	updatedRun.Namespace = existingRun.Namespace
+	updatedRun.UID = existingRun.UID
+	updatedRun.CreationTimestamp = existingRun.CreationTimestamp
+	updatedRun.DeletionTimestamp = existingRun.DeletionTimestamp.DeepCopy()
+	if statusOnly {
+		updatedRun.Labels = maps.Clone(existingRun.Labels)
+		updatedRun.Annotations = maps.Clone(existingRun.Annotations)
+		updatedRun.OwnerReferences = cloneKubernetesOwnerReferences(existingRun.OwnerReferences)
+		updatedRun.Finalizers = slices.Clone(existingRun.Finalizers)
+		updatedRun.Generation = existingRun.Generation
+		updatedRun.Spec = *existingRun.Spec.DeepCopy()
+		return
+	}
+	updatedRun.Status = *existingRun.Status.DeepCopy()
+	generation := existingRun.Generation
+	if !equality.Semantic.DeepEqual(existingRun.Spec, updatedRun.Spec) {
+		generation++
+	}
+	updatedRun.Generation = generation
 }
 
 func (s *Store) persistUpdatedObjectInTx(
@@ -1619,8 +1621,8 @@ func objectOwnerReferences(object Object) []ownerReferenceEntry {
 		}
 		return entries
 	}
-	if protoObj, ok := object.(protoObject); ok {
-		references := protoObj.GetMetadata().GetOwnerReferences()
+	if protobufObject, ok := object.(protoObject); ok {
+		references := protobufObject.GetMetadata().GetOwnerReferences()
 		entries := make([]ownerReferenceEntry, 0, len(references))
 		for _, reference := range references {
 			entries = append(entries, ownerReferenceEntry{
@@ -1678,8 +1680,8 @@ func cloneObject(object Object) Object {
 	if run, ok := object.(*apiv1alpha1.Run); ok {
 		return run.DeepCopy()
 	}
-	if protoObj, ok := object.(protoObject); ok {
-		return proto.CloneOf(protoObj)
+	if protobufObject, ok := object.(protoObject); ok {
+		return proto.CloneOf(protobufObject)
 	}
 	return nil
 }
@@ -1775,8 +1777,8 @@ func marshalObject(object Object) ([]byte, error) {
 		}
 		return data, nil
 	}
-	if protoObj, ok := object.(protoObject); ok {
-		data, err := proto.Marshal(protoObj)
+	if protobufObject, ok := object.(protoObject); ok {
+		data, err := proto.Marshal(protobufObject)
 		if err != nil {
 			return nil, fmt.Errorf("marshaling protobuf %T: %w", object, err)
 		}
