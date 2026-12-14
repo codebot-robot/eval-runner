@@ -859,6 +859,18 @@ const repoOverviewTemplate = `
   gap: 6px;
   flex-wrap: wrap;
 }
+.model-summary-stats, .hero-efficiency-row {
+  display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap;
+  font-size: 12px; color: var(--ink-2);
+}
+.model-summary-stats { padding-top: 6px; border-top: 1px solid var(--line); }
+.hero-efficiency-row { margin-bottom: 14px; color: var(--muted); }
+.score-cost-section { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.score-cost-header { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.cost-bar-cell { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.score-bar-cost { background: var(--indigo); }
+.efficiency-badge { font-size: 10px; padding: 1px 6px; }
+.eval-cost-inline { font-family: var(--mono); font-size: 11px; color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .model-col-header {
   display: inline-flex;
   align-items: center;
@@ -1007,16 +1019,87 @@ const repoOverviewTemplate = `
             {{- if gt .Samples 0 }}
             <span>· n={{ .Samples }}</span>
             {{- end }}
-            {{- if .HasCost }}
-            <span{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>· <span class="mono">{{ .CostStr }}</span></span>
-            {{- end }}
             {{- if .CommitShort }}
             <span>· <span class="mono">{{ .CommitShort }}</span>{{- if .TimeStr }} <span title="{{ .TimeUTC }}">{{ .TimeStr }}</span>{{- end }}</span>
             {{- end }}
           </div>
+          {{- if or .HasCost .HasMedianLatency }}
+          <div class="model-summary-stats">
+            {{- if .HasCost }}
+            <span{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}><strong class="mono">{{ .CostStr }}</strong> ({{ .CostRunsCount }} {{ if eq .CostRunsCount 1 }}run{{ else }}runs{{ end }})</span>
+            {{- end }}
+            {{- if .HasCostPerPass }}
+            <span{{ if .CostPerPassTooltip }} title="{{ .CostPerPassTooltip }}"{{ end }}>· <strong class="mono">{{ .CostPerPassStr }}</strong>/pass</span>
+            {{- end }}
+            {{- if .HasMedianLatency }}
+            <span{{ if .MedianLatencyTooltip }} title="{{ .MedianLatencyTooltip }}"{{ end }}>{{ if .HasCost }}· {{ end }}<span class="mono">{{ .MedianLatencyStr }}</span> median</span>
+            {{- end }}
+          </div>
+          {{- end }}
         </a>
         {{- end }}
       </div>
+      {{- if .HasModelCost }}
+      <div class="score-cost-section">
+        <div class="score-cost-header">
+          <span class="hero-eyebrow">Score vs Cost</span>
+          <span style="font-size:12px;color:var(--muted)">Per-model score, spend, and efficiency on <span class="mono">{{ .Branch }}</span></span>
+        </div>
+        <div style="overflow-x:auto">
+          <table class="ci">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Estimated Score (95% CI)</th>
+                <th style="text-align:right">Spend</th>
+                <th style="text-align:right">Avg / run</th>
+                <th style="text-align:right">Avg / eval</th>
+                <th style="text-align:right">Cost / pass</th>
+                {{- if .HasModelLatency }}<th style="text-align:right">Median latency</th>{{- end }}
+              </tr>
+            </thead>
+            <tbody>
+              {{- range .ModelSummaries }}
+              <tr>
+                <td>
+                  <a href="{{ .FilterLink }}" class="model-col-header mono">
+                    <svg width="8" height="8" aria-hidden="true"><rect width="8" height="8" rx="2" fill="{{ .Color }}"/></svg>
+                    <span>{{ .Model }}</span>
+                  </a>
+                </td>
+                <td>
+                  {{- if .HasScore }}
+                  <div class="score-cell">
+                    <div class="score-bar-track" aria-hidden="true"><div class="score-bar-fill score-bar-{{ .ScoreClass }}" style="width:{{ printf "%.1f" .ScoreWidthPercent }}%"></div></div>
+                    <span class="score-value score-{{ .ScoreClass }}">{{ .ScorePercent }}</span>
+                    <span class="score-ci">{{ .CIPercent }}</span>
+                    {{- if .IsTopScore }}<span class="chip good efficiency-badge">Top score</span>{{- end }}
+                  </div>
+                  {{- else }}<span style="color:var(--muted)">—</span>{{- end }}
+                </td>
+                <td class="num mono" style="white-space:nowrap"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+                <td class="num mono" style="white-space:nowrap">{{ if .HasCost }}{{ .AverageRunCostStr }}{{ else }}—{{ end }}</td>
+                <td class="num mono" style="white-space:nowrap">
+                  {{- if .HasAverageEvalCost }}
+                  <div class="cost-bar-cell">
+                    <div class="score-bar-track" style="width:56px" aria-hidden="true"><div class="score-bar-fill score-bar-cost" style="width:{{ printf "%.1f" .CostBarPercent }}%"></div></div>
+                    <span>{{ .AverageEvalCostStr }}</span>
+                  </div>
+                  {{- else }}—{{- end }}
+                </td>
+                <td class="num mono" style="white-space:nowrap"{{ if .CostPerPassTooltip }} title="{{ .CostPerPassTooltip }}"{{ end }}>
+                  {{- if .HasCostPerPass }}<span>{{ .CostPerPassStr }}</span>{{- if .IsBestValue }} <span class="chip good efficiency-badge">Best value</span>{{- end }}{{- else }}—{{- end }}
+                </td>
+                {{- if $.HasModelLatency }}
+                <td class="num mono" style="color:var(--muted);white-space:nowrap"{{ if .MedianLatencyTooltip }} title="{{ .MedianLatencyTooltip }}"{{ end }}>{{ if .HasMedianLatency }}{{ .MedianLatencyStr }}{{ else }}—{{ end }}</td>
+                {{- end }}
+              </tr>
+              {{- end }}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {{- end }}
       {{- else }}
       <div class="hero-main">
         <div class="hero-score-block">
@@ -1048,6 +1131,22 @@ const repoOverviewTemplate = `
         </div>
         {{- end }}
       </div>
+      {{- if or .HasOverallCost .HasMedianLatency }}
+      <div class="hero-efficiency-row">
+        {{- if .HasOverallCost }}
+        <span>Avg / run: <strong class="mono" style="color:var(--ink)">{{ .AverageRunCostStr }}</strong></span>
+        {{- end }}
+        {{- if .HasAverageEvalCost }}
+        <span>· Avg / eval: <strong class="mono" style="color:var(--ink)">{{ .AverageEvalCostStr }}</strong></span>
+        {{- end }}
+        {{- if .HasCostPerPass }}
+        <span{{ if .CostPerPassTooltip }} title="{{ .CostPerPassTooltip }}"{{ end }}>· Cost / pass: <strong class="mono" style="color:var(--ink)">{{ .CostPerPassStr }}</strong></span>
+        {{- end }}
+        {{- if .HasMedianLatency }}
+        <span{{ if .MedianLatencyTooltip }} title="{{ .MedianLatencyTooltip }}"{{ end }}>{{ if .HasOverallCost }}· {{ end }}Median latency: <strong class="mono" style="color:var(--ink)">{{ .MedianLatencyStr }}</strong></span>
+        {{- end }}
+      </div>
+      {{- end }}
 
       <div class="dist-bar" role="img" aria-label="Score distribution: {{ .FailingCount }} failing, {{ .PartialCount }} partial, {{ .PassingCount }} passing{{ if gt .ErroredCount 0 }}, {{ .ErroredCount }} errored{{ end }}">
         {{- if gt .FailingCount 0 }}
@@ -1212,14 +1311,14 @@ const repoOverviewTemplate = `
                     <span class="score-ci">{{ .CIPercent }}</span>
                     <span class="score-n">n={{ .Samples }}</span>
                     {{- if .HasCost }}
-                    <span class="score-n"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>· {{ .CostStr }}</span>
+                    <span class="eval-cost-inline"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>· {{ .CostStr }}</span>
                     {{- end }}
                   </div>
                 </a>
                 {{- else if .IsErrored }}
                 <span class="chip bad"{{ if .ErrorMessage }} title="{{ .ErrorMessage }}"{{ end }}>Errored</span>
                 {{- if .HasCost }}
-                <span class="score-n" style="margin-left:6px"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ .CostStr }}</span>
+                <span class="eval-cost-inline" style="margin-left:6px"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ .CostStr }}</span>
                 {{- end }}
                 {{- else }}
                 <span style="color:var(--muted)">—</span>

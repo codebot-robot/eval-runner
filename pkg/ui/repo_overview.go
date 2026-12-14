@@ -217,14 +217,17 @@ func buildRepoModelSnapshot(
 	scorePercent := "—"
 	ciPercent := ""
 	scoreClass := "neutral"
+	scoreWidthPercent := 0.0
 	if hasOverall {
 		scorePercent = formatScorePercent(overallEstimate.Point)
 		ciPercent = formatPercentCI(overallEstimate.CI)
 		scoreClass = scoreHealthClass(overallEstimate.Point)
+		scoreWidthPercent = clamp(overallEstimate.Point, 0.0, 1.0) * 100.0
 	}
 
 	var sparkline SparklineSVG
 	var modelSpend overviewSpendSummary
+	var efficiency OverviewEfficiency
 	var costByEvalID map[string]evalCostSummary
 	if includeSparkline {
 		sparklineCommits := modelObs.Commits
@@ -232,7 +235,7 @@ func buildRepoModelSnapshot(
 			sparklineCommits = sparklineCommits[len(sparklineCommits)-20:]
 		}
 		sparkline = BuildSparklineSVGWithOptions(modelObs.OverallSparklineItems(sparklineCommits), 120, 28)
-		modelSpend = resolveOverviewSpend(modelObs)
+		modelSpend, efficiency = resolveModelEfficiency(modelObs)
 		costByEvalID = resolveEvalCosts(modelObs)
 	}
 
@@ -254,22 +257,25 @@ func buildRepoModelSnapshot(
 		hasOverall:      hasOverall,
 		evalCount:       len(modelObs.AllEvalIDs),
 		summary: RepoOverviewModelSummary{
-			Model:             model,
-			Color:             color,
-			FilterLink:        filterLink,
-			HasScore:          hasOverall,
-			ScorePercent:      scorePercent,
-			CIPercent:         ciPercent,
-			ScoreClass:        scoreClass,
-			Samples:           overallEstimate.N,
-			TrackedEvalsCount: len(modelObs.AllEvalIDs),
-			CommitShort:       scores.CommitShort,
-			TimeStr:           timeStr,
-			TimeUTC:           timeUTC,
-			HasCost:           modelSpend.hasCost,
-			CostStr:           modelSpend.costStr,
-			CostTooltip:       modelSpend.tooltip,
-			Sparkline:         sparkline,
+			Model:              model,
+			Color:              color,
+			FilterLink:         filterLink,
+			HasScore:           hasOverall,
+			ScorePoint:         overallEstimate.Point,
+			ScoreWidthPercent:  scoreWidthPercent,
+			ScorePercent:       scorePercent,
+			CIPercent:          ciPercent,
+			ScoreClass:         scoreClass,
+			Samples:            overallEstimate.N,
+			TrackedEvalsCount:  len(modelObs.AllEvalIDs),
+			CommitShort:        scores.CommitShort,
+			TimeStr:            timeStr,
+			TimeUTC:            timeUTC,
+			HasCost:            modelSpend.hasCost,
+			CostStr:            modelSpend.costStr,
+			CostTooltip:        modelSpend.tooltip,
+			Sparkline:          sparkline,
+			OverviewEfficiency: efficiency,
 		},
 	}
 }
@@ -429,41 +435,151 @@ type overviewSpendSummary struct {
 	tooltip   string
 }
 
-func resolveOverviewSpend(obs *RepoObservations) overviewSpendSummary {
-	var totalCostUSD float64
-	var costSource v1alpha1.CostSource
-	costRunsCount := 0
-	for _, seriesRunEntry := range obs.MatchedSeries {
-		if runCost, runSource, ok := resolveRunCost(seriesRunEntry.run); ok {
-			totalCostUSD += runCost
-			costRunsCount++
-			costSource = mergeCostSource(costSource, runSource)
+type modelEfficiencyAccumulator struct {
+	totalCostUSD            float64
+	evalCostSum             float64
+	costedPassSum           float64
+	costSource              v1alpha1.CostSource
+	costRunsCount           int
+	costedEvalCount         int
+	latencyP50Samples       []float64
+	durationFallbackSamples []float64
+}
+
+func accumulateRunEfficiency(run *v1alpha1.Run, accumulator *modelEfficiencyAccumulator) {
+	if run == nil {
+		return
+	}
+	runCost, runSource, hasRunCost := resolveRunCost(run)
+	if hasRunCost {
+		accumulator.totalCostUSD += runCost
+		accumulator.costRunsCount++
+		accumulator.costSource = mergeCostSource(accumulator.costSource, runSource)
+	}
+
+	runHasEvalCost, runTerminalEvals, runPassSum := false, 0, 0.0
+	for _, evalStatus := range run.Status.Evals {
+		samples, successes, meanScore, scored, errored := extractEvalObservationCounts(evalStatus)
+		if !scored && !errored {
+			continue
+		}
+		evalPassScore := 0.0
+		if scored {
+			if meanScore != nil {
+				evalPassScore = *meanScore
+			} else {
+				evalPassScore = float64(successes) / float64(samples)
+			}
+		}
+		runTerminalEvals++
+		runPassSum += evalPassScore
+
+		if evalCost, ok := validCostUSD(evalStatus.CostUSD); ok {
+			runHasEvalCost = true
+			accumulator.evalCostSum += evalCost
+			accumulator.costedEvalCount++
+			accumulator.costedPassSum += evalPassScore
+		}
+		if evalStatus.Latency != nil && evalStatus.Latency.P50 > 0 {
+			accumulator.latencyP50Samples = append(accumulator.latencyP50Samples, evalStatus.Latency.P50)
+		} else if durationSeconds, ok := evalDurationSeconds(evalStatus); ok {
+			accumulator.durationFallbackSamples = append(accumulator.durationFallbackSamples, durationSeconds)
 		}
 	}
+
+	if !runHasEvalCost && hasRunCost && runTerminalEvals > 0 {
+		accumulator.evalCostSum += runCost
+		accumulator.costedEvalCount += runTerminalEvals
+		accumulator.costedPassSum += runPassSum
+	}
+}
+
+func formatOverviewSpend(totalCostUSD float64, costRunsCount, totalRunsCount int, branch string, costSource v1alpha1.CostSource) overviewSpendSummary {
 	if costRunsCount == 0 {
 		return overviewSpendSummary{}
 	}
-
-	totalRunsCount := len(obs.MatchedSeries)
 	var tooltip string
 	switch {
 	case costRunsCount < totalRunsCount:
-		tooltip = fmt.Sprintf("Recorded spend across %d of %d baseline runs on %s", costRunsCount, totalRunsCount, obs.Branch)
+		tooltip = fmt.Sprintf("Recorded spend across %d of %d baseline runs on %s", costRunsCount, totalRunsCount, branch)
 	case costRunsCount == 1:
-		tooltip = fmt.Sprintf("Recorded spend across 1 baseline run on %s", obs.Branch)
+		tooltip = fmt.Sprintf("Recorded spend across 1 baseline run on %s", branch)
 	default:
-		tooltip = fmt.Sprintf("Recorded spend across %d baseline runs on %s", costRunsCount, obs.Branch)
+		tooltip = fmt.Sprintf("Recorded spend across %d baseline runs on %s", costRunsCount, branch)
 	}
 	if sourceTooltip := FormatCostTooltip(costSource); sourceTooltip != "" {
 		tooltip += " (" + sourceTooltip + ")"
 	}
+	return overviewSpendSummary{hasCost: true, costStr: FormatCostUSD(totalCostUSD), runsCount: costRunsCount, tooltip: tooltip}
+}
 
-	return overviewSpendSummary{
-		hasCost:   true,
-		costStr:   FormatCostUSD(totalCostUSD),
-		runsCount: costRunsCount,
-		tooltip:   tooltip,
+func resolveModelEfficiency(obs *RepoObservations) (overviewSpendSummary, OverviewEfficiency) {
+	var accumulator modelEfficiencyAccumulator
+	for _, seriesRunEntry := range obs.MatchedSeries {
+		accumulateRunEfficiency(seriesRunEntry.run, &accumulator)
 	}
+
+	spend := formatOverviewSpend(accumulator.totalCostUSD, accumulator.costRunsCount, len(obs.MatchedSeries), obs.Branch, accumulator.costSource)
+	var efficiency OverviewEfficiency
+	if spend.hasCost {
+		efficiency.CostRunsCount = accumulator.costRunsCount
+		efficiency.AverageRunCostStr = FormatCostUSD(accumulator.totalCostUSD / float64(accumulator.costRunsCount))
+	}
+	if accumulator.costedEvalCount > 0 {
+		efficiency.HasAverageEvalCost = true
+		efficiency.AverageEvalCostUSD = accumulator.evalCostSum / float64(accumulator.costedEvalCount)
+		efficiency.AverageEvalCostStr = FormatCostUSD(efficiency.AverageEvalCostUSD)
+		if accumulator.costedPassSum > 1e-9 {
+			efficiency.HasCostPerPass = true
+			efficiency.CostPerPassUSD = accumulator.evalCostSum / accumulator.costedPassSum
+			efficiency.CostPerPassStr = FormatCostUSD(efficiency.CostPerPassUSD)
+			efficiency.CostPerPassTooltip = fmt.Sprintf("Spend %s across %.1f passing eval equivalents", FormatCostUSD(accumulator.evalCostSum), accumulator.costedPassSum)
+		}
+	}
+	if len(accumulator.latencyP50Samples) > 0 {
+		efficiency.HasMedianLatency = true
+		efficiency.MedianLatencyStr = formatDurationSeconds(stats.Median(accumulator.latencyP50Samples))
+		efficiency.MedianLatencyTooltip = fmt.Sprintf("Median p50 sample latency across %d eval executions", len(accumulator.latencyP50Samples))
+	} else if len(accumulator.durationFallbackSamples) > 0 {
+		efficiency.HasMedianLatency = true
+		efficiency.MedianLatencyStr = formatDurationSeconds(stats.Median(accumulator.durationFallbackSamples))
+		efficiency.MedianLatencyTooltip = fmt.Sprintf("Median execution duration across %d eval executions", len(accumulator.durationFallbackSamples))
+	}
+	return spend, efficiency
+}
+
+func annotateModelCostComparison(summaries []RepoOverviewModelSummary) (bool, bool) {
+	const epsilon = 1e-9
+	hasModelCost, hasModelLatency := false, false
+	maxAverageEvalCost := 0.0
+	scoredCount, costPerPassCount := 0, 0
+	minScore, maxScore := math.Inf(1), math.Inf(-1)
+	minCostPerPass, maxCostPerPass := math.Inf(1), math.Inf(-1)
+
+	for _, summary := range summaries {
+		hasModelCost = hasModelCost || summary.HasCost
+		hasModelLatency = hasModelLatency || summary.HasMedianLatency
+		if summary.HasAverageEvalCost && summary.AverageEvalCostUSD > maxAverageEvalCost {
+			maxAverageEvalCost = summary.AverageEvalCostUSD
+		}
+		if summary.HasScore {
+			minScore, maxScore = math.Min(minScore, summary.ScorePoint), math.Max(maxScore, summary.ScorePoint)
+			scoredCount++
+		}
+		if summary.HasCostPerPass {
+			minCostPerPass, maxCostPerPass = math.Min(minCostPerPass, summary.CostPerPassUSD), math.Max(maxCostPerPass, summary.CostPerPassUSD)
+			costPerPassCount++
+		}
+	}
+
+	for i := range summaries {
+		if summaries[i].HasAverageEvalCost && maxAverageEvalCost > 0 {
+			summaries[i].CostBarPercent = clamp(summaries[i].AverageEvalCostUSD/maxAverageEvalCost, 0.0, 1.0) * 100.0
+		}
+		summaries[i].IsTopScore = scoredCount >= 2 && maxScore-minScore > epsilon && summaries[i].HasScore && math.Abs(summaries[i].ScorePoint-maxScore) <= epsilon
+		summaries[i].IsBestValue = costPerPassCount >= 2 && maxCostPerPass-minCostPerPass > epsilon && summaries[i].HasCostPerPass && math.Abs(summaries[i].CostPerPassUSD-minCostPerPass) <= epsilon
+	}
+	return hasModelCost, hasModelLatency
 }
 
 func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoOverviewQueryParams) RepoOverviewView {
@@ -559,7 +675,7 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 	}
 	summary := buildRepoOverviewRows(targetObs, scores, sparklineCommits, basePath, params)
 	counts := summary.counts
-	overviewSpend := resolveOverviewSpend(targetObs)
+	overviewSpend, overviewEfficiency := resolveModelEfficiency(targetObs)
 
 	overallEstimate := pooledObservationEstimate(summary.scoredNewestObservations, 0.95)
 	hasOverallScore := overallEstimate.N > 0
@@ -651,6 +767,7 @@ func buildRepoOverviewView(obs *RepoObservations, namespace string, params repoO
 		OverallCostTooltip:   overviewSpend.tooltip,
 		InProgressRunsCount:  inProgressRunsCount,
 		InProgressRunsLink:   inProgressRunsLink,
+		OverviewEfficiency:   overviewEfficiency,
 		FailingCount:         counts.failing,
 		PartialCount:         counts.partial,
 		PassingCount:         counts.passing,
@@ -813,7 +930,7 @@ func buildRepoOverviewModelComparisonView(
 ) RepoOverviewView {
 	inProgressRunsCount, inProgressRunsLink := buildInProgressRunsIndicator(obs.Ref, obs.InProgressRuns, obs.LinkNS)
 	preserveBranchOnLink := params.ExplicitBranch != "" || obs.Branch != defaultRepoBranch
-	overviewSpend := resolveOverviewSpend(obs)
+	overviewSpend, _ := resolveModelEfficiency(obs)
 
 	hasPairDelta := len(snapshots) == 2
 	if !hasPairDelta && params.Sort == EvalSortDelta {
@@ -834,6 +951,7 @@ func buildRepoOverviewModelComparisonView(
 			scoredSuites[suiteName] = true
 		}
 	}
+	hasModelCost, hasModelLatency := annotateModelCostComparison(modelSummaries)
 
 	pairDeltaLabel := ""
 	pairDeltaTooltip := ""
@@ -905,6 +1023,8 @@ func buildRepoOverviewModelComparisonView(
 		ModelOptions:         modelOptions,
 		ModelSummaries:       modelSummaries,
 		ComparisonModels:     comparisonColumns,
+		HasModelCost:         hasModelCost,
+		HasModelLatency:      hasModelLatency,
 		HasModelPairDelta:    hasPairDelta,
 		PairDeltaLabel:       pairDeltaLabel,
 		PairDeltaTooltip:     pairDeltaTooltip,
