@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -74,8 +75,11 @@ const (
 	// RepoCheckoutInitContainerName is the init container name that checks out the repository.
 	RepoCheckoutInitContainerName = "checkout-repo"
 
-	// DefaultRepositoryCloneRetrySeconds is the default retry window in seconds for repository clone attempts in eval sandboxes.
+	// DefaultRepositoryCloneRetrySeconds is the default retry window in seconds for repository clone attempts in eval, evalSet, and prebuild sandboxes.
 	DefaultRepositoryCloneRetrySeconds = 60
+
+	// DefaultRepositoryCloneMinAttempts is the minimum number of attempts for transient repository clone failures before giving up.
+	DefaultRepositoryCloneMinAttempts = 3
 
 	// LabelRunName tracks the name of the Run that owns the sandbox.
 	LabelRunName = "evalrunner.gke-labs.dev/run-name"
@@ -223,6 +227,43 @@ const (
 	// SandboxWorkspaceRoot (also mounted at /logs/verifier via SubPath "logs/verifier").
 	SandboxVerifierLogsDirectory = SandboxWorkspaceRoot + "/logs/verifier"
 )
+
+var (
+	// permanentGitCloneErrorPattern matches POSIX ERE patterns for permanent git clone/fetch errors.
+	permanentGitCloneErrorPattern = strings.Join([]string{
+		`authentication failed|could not read username|permission denied`,
+		`repository .* not found|repository not found|does not appear to be a git repository`,
+		`returned error: 40[134]|ssl certificate problem`,
+	}, "|")
+
+	// transientGitCloneErrorPattern matches POSIX ERE patterns for transient DNS, network, or 5xx/429 git errors.
+	transientGitCloneErrorPattern = strings.Join([]string{
+		`could not resolve (host|proxy)|temporary failure in name resolution|unable to look up|name does not resolve|try again`,
+		`failed to connect|timed out|connection refused|connection reset|network is unreachable|no route to host`,
+		`empty reply from server|(recv|send) failure|unexpected disconnect|the remote end hung up unexpectedly|early eof|rpc failed|transfer closed`,
+		`gnutls_handshake|ssl_error_syscall|openssl ssl_read|tls connection was non-properly terminated`,
+		`(returned error:|http) (5[0-9][0-9]|429)|internal server error|bad gateway|service unavailable|gateway timeout|too many requests`,
+	}, "|")
+
+	permanentGitCloneErrorRegexp = regexp.MustCompile("(?i)" + permanentGitCloneErrorPattern)
+	transientGitCloneErrorRegexp = regexp.MustCompile("(?i)" + transientGitCloneErrorPattern)
+)
+
+// IsPermanentGitCloneError reports whether git clone or fetch output indicates a
+// permanent failure (such as authentication failure or missing repository) that
+// should neither fall back to a full clone nor be retried.
+func IsPermanentGitCloneError(output string) bool {
+	return permanentGitCloneErrorRegexp.MatchString(output)
+}
+
+// IsTransientGitCloneError reports whether git clone or fetch output indicates a
+// transient DNS, network, or remote 5xx/429 failure that is safe to retry.
+func IsTransientGitCloneError(output string) bool {
+	if IsPermanentGitCloneError(output) {
+		return false
+	}
+	return transientGitCloneErrorRegexp.MatchString(output)
+}
 
 // PlaceholderModelCredentialEnvironmentVariables is the table of model credential environment
 // variable names injected into sample-runner pods with PlaceholderModelCredential.
@@ -687,6 +728,7 @@ workspace_root="${WORKSPACE_ROOT:-` + SandboxWorkspaceRoot + `}"
 repo_dir="$workspace_root/repo"
 termination_log="${TERMINATION_LOG:-/dev/termination-log}"
 clone_retry_seconds="${CLONE_RETRY_SECONDS:-` + strconv.Itoa(DefaultRepositoryCloneRetrySeconds) + `}"
+min_clone_attempts="${CLONE_MIN_ATTEMPTS:-` + strconv.Itoa(DefaultRepositoryCloneMinAttempts) + `}"
 
 if [ -n "$TIMEOUT_SECONDS" ] && [ "$TIMEOUT_SECONDS" -gt 0 ] 2>/dev/null; then
     timeout_prefix="timeout $TIMEOUT_SECONDS"
@@ -705,9 +747,24 @@ seconds_remaining() {
     echo $((deadline - current_time))
 }
 
+is_permanent_clone_error() {
+    printf '%s\n' "$1" | grep -qiE '` + permanentGitCloneErrorPattern + `'
+}
+
+is_transient_clone_error() {
+    if is_permanent_clone_error "$1"; then
+        return 1
+    fi
+    printf '%s\n' "$1" | grep -qiE '` + transientGitCloneErrorPattern + `'
+}
+
 shallow_fetched=0
+attempt=0
+backoff=1
 while :; do
+    attempt=$((attempt + 1))
     rm -rf "$repo_dir"
+    skip_full_clone=0
     if [ -n "$REPO_COMMIT" ]; then
         output=$($timeout_prefix git init "$repo_dir" 2>&1)
         status=$?
@@ -721,24 +778,43 @@ while :; do
             if [ "$status" -eq 124 ] || [ "$status" -eq 143 ]; then
                 break
             fi
+            if is_permanent_clone_error "$output"; then
+                break
+            fi
+            if is_transient_clone_error "$output"; then
+                skip_full_clone=1
+            fi
         elif [ "$status" -eq 124 ] || [ "$status" -eq 143 ]; then
             break
         fi
         rm -rf "$repo_dir"
     fi
 
-    output=$($timeout_prefix git clone -- "$REPO_URL" "$repo_dir" 2>&1)
-    status=$?
-    if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || [ "$status" -eq 143 ]; then
-        break
+    if [ "$skip_full_clone" -eq 0 ]; then
+        output=$($timeout_prefix git clone -- "$REPO_URL" "$repo_dir" 2>&1)
+        status=$?
+        if [ "$status" -eq 0 ] || [ "$status" -eq 124 ] || [ "$status" -eq 143 ]; then
+            break
+        fi
+        if ! is_transient_clone_error "$output"; then
+            break
+        fi
     fi
 
-    if [ $(seconds_remaining) -le 0 ]; then
+    remaining=$(seconds_remaining)
+    if [ "$remaining" -le 0 ] && [ "$attempt" -ge "$min_clone_attempts" ]; then
         break
     fi
 
     rm -rf "$repo_dir"
-    sleep 1
+    sleep_seconds="$backoff"
+    if [ "$remaining" -gt 0 ] && [ "$sleep_seconds" -gt "$remaining" ]; then
+        sleep_seconds="$remaining"
+    fi
+    sleep "$sleep_seconds"
+    if [ "$backoff" -lt 8 ]; then
+        backoff=$((backoff * 2))
+    fi
 done
 
 if [ "$status" -ne 0 ]; then
