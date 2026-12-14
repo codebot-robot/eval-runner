@@ -99,6 +99,7 @@ func (wp *WorkerPool) getConsumer() *consumer.Consumer {
 		TrackedRepos:             tracked,
 		IsMultiRepo:              wp.cfg.IsMultiRepo(),
 		Store:                    nil,
+		RunClient:                wp.cfg.RunClient,
 	})
 	return wp.consumer
 }

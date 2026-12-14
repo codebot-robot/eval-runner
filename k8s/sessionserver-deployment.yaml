@@ -146,6 +146,12 @@ spec:
       podSelector:
         matchLabels:
           app: eval-runner-ui
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: eval-runner
+      podSelector:
+        matchLabels:
+          app: eval-runner-webhook
     ports:
     - protocol: TCP
       port: 8080
