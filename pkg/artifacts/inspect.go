@@ -681,7 +681,8 @@ func ParseInspectSampleScores(data []byte) ([]stats.SampleScore, error) {
 		return nil, fmt.Errorf("empty log data")
 	}
 
-	if ClassifyArtifact(data) == ArtifactKindResultsFile {
+	switch ClassifyArtifact(data) {
+	case ArtifactKindResultsFile:
 		_, summaries, err := ParseSandboxResults(data)
 		if err != nil {
 			return nil, err
@@ -701,6 +702,12 @@ func ParseInspectSampleScores(data []byte) ([]stats.SampleScore, error) {
 			}
 		}
 		return sampleScores, nil
+	case ArtifactKindDevOpsBench:
+		normalized, err := DevOpsBenchToInspectLog(data, "", "")
+		if err != nil {
+			return nil, err
+		}
+		data = normalized
 	}
 
 	var log InspectLog
