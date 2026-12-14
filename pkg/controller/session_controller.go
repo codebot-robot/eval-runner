@@ -22,21 +22,20 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -44,25 +43,60 @@ import (
 )
 
 const (
-	sessionControllerMaxConcurrentReconciles = 16
+	sessionControllerMaxConcurrentReconciles = 64
 	sessionTimeoutMessage                    = "agent loop stopped: timeout"
 	sessionMaxStepsMessage                   = "agent loop stopped: step bound reached"
 )
 
-const (
-	// SessionEventChannelBufferSize bounds the in-memory wake channels connecting
-	// Run, Session, and SessionMessage reconcilers without informer caches.
-	SessionEventChannelBufferSize = 1024
-)
+// RequestSource is a controller-runtime source.Source that enqueues reconcile requests
+// directly onto the controller workqueue without a bounded intermediate channel.
+type RequestSource struct {
+	mu         sync.Mutex
+	queue      workqueue.TypedRateLimitingInterface[reconcile.Request]
+	pending    []reconcile.Request
+	pendingSet map[reconcile.Request]struct{}
+}
 
-func enqueueGenericEvent(target chan<- event.GenericEvent, object client.Object) {
-	if target == nil || object == nil || object.GetName() == "" {
+// NewRequestSource returns a RequestSource ready to attach via WatchesRawSource and trigger via Enqueue.
+func NewRequestSource() *RequestSource {
+	return &RequestSource{}
+}
+
+// Start captures the controller workqueue and flushes any requests enqueued before Start.
+func (s *RequestSource) Start(_ context.Context, queue workqueue.TypedRateLimitingInterface[reconcile.Request]) error {
+	s.mu.Lock()
+	s.queue = queue
+	pending := s.pending
+	s.pending = nil
+	s.pendingSet = nil
+	s.mu.Unlock()
+	for _, request := range pending {
+		queue.Add(request)
+	}
+	return nil
+}
+
+// Enqueue adds key to the controller workqueue, or buffers it deduplicated until Start is called.
+func (s *RequestSource) Enqueue(key types.NamespacedName) {
+	if s == nil || key.Name == "" {
 		return
 	}
-	select {
-	case target <- event.GenericEvent{Object: object}:
-	default:
+	request := reconcile.Request{NamespacedName: key}
+	s.mu.Lock()
+	queue := s.queue
+	if queue == nil {
+		if s.pendingSet == nil {
+			s.pendingSet = make(map[reconcile.Request]struct{})
+		}
+		if _, exists := s.pendingSet[request]; !exists {
+			s.pendingSet[request] = struct{}{}
+			s.pending = append(s.pending, request)
+		}
+		s.mu.Unlock()
+		return
 	}
+	s.mu.Unlock()
+	queue.Add(request)
 }
 
 // SessionReconciler drives the durable Kubernetes-backed agent state machine over Session
@@ -74,11 +108,15 @@ type SessionReconciler struct {
 	Scheme    *runtime.Scheme
 
 	// SessionEvents wakes SessionReconciler for active Sessions without caching historical Sessions.
-	SessionEvents <-chan event.GenericEvent
-	// SessionMessageEvents wakes SessionMessageReconciler when a non-terminal SessionMessage needs work.
-	SessionMessageEvents chan<- event.GenericEvent
+	SessionEvents *RequestSource
+	// SessionMessageEvents wakes SessionMessageReconciler when a non-assistant SessionMessage needs work.
+	SessionMessageEvents *RequestSource
+	// AssistantMessageEvents wakes the dedicated assistant SessionMessage controller.
+	AssistantMessageEvents *RequestSource
 	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase.
-	RunEvents chan<- event.GenericEvent
+	RunEvents *RequestSource
+	// OnSessionFinalized is invoked after a Session reaches a terminal phase so cached per-session resources can be released.
+	OnSessionFinalized func(types.NamespacedName)
 
 	// Now overrides the current clock for deterministic unit tests.
 	Now func() time.Time
@@ -152,12 +190,12 @@ func (r *SessionReconciler) uncachedReader() client.Reader {
 // It is driven solely by SessionEvents so no informer cache is created for Session or SessionMessage.
 func (r *SessionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SessionEvents == nil {
-		return errors.New("SessionReconciler.SessionEvents channel is required")
+		return errors.New("SessionReconciler.SessionEvents source is required")
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("session").
 		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: sessionControllerMaxConcurrentReconciles}).
-		WatchesRawSource(source.Channel(r.SessionEvents, &handler.EnqueueRequestForObject{})).
+		WatchesRawSource(r.SessionEvents).
 		Complete(r)
 }
 
@@ -223,7 +261,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.waitForMessage(&session, userMessage.Name), nil
+		return r.waitForMessage(&session, userMessage), nil
 	}
 
 	lastMessage := messages[len(messages)-1]
@@ -236,7 +274,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 			if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 				return ctrl.Result{}, err
 			}
-			return r.waitForMessage(&session, lastMessage.Name), nil
+			return r.waitForMessage(&session, &lastMessage), nil
 		default:
 			return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message phase %q", lastMessage.Status.Phase))
 		}
@@ -273,7 +311,7 @@ func (r *SessionReconciler) Reconcile(ctx context.Context, request reconcile.Req
 		if err := r.updateRunningSessionStatus(ctx, &session, messages); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.waitForMessage(&session, toolMessage.Name), nil
+		return r.waitForMessage(&session, toolMessage), nil
 	default:
 		return ctrl.Result{}, r.finalizeSession(ctx, &session, messages, v1alpha1.SessionPhaseFailed, v1alpha1.SessionOutcomeFailed, fmt.Sprintf("unexpected message role %q", lastMessage.Spec.Role))
 	}
@@ -309,7 +347,7 @@ func (r *SessionReconciler) scheduleNextModelTurn(
 	if err := r.updateRunningSessionStatus(ctx, session, messages); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.waitForMessage(session, assistantMessage.Name), nil
+	return r.waitForMessage(session, assistantMessage), nil
 }
 
 func (r *SessionReconciler) ensureSessionMessage(
@@ -355,13 +393,12 @@ func (r *SessionReconciler) failedSessionOutcome(session *v1alpha1.Session, mess
 	return v1alpha1.SessionOutcomeFailed
 }
 
-func (r *SessionReconciler) waitForMessage(session *v1alpha1.Session, messageName string) ctrl.Result {
-	enqueueGenericEvent(r.SessionMessageEvents, &v1alpha1.SessionMessage{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: session.Namespace,
-			Name:      messageName,
-		},
-	})
+func (r *SessionReconciler) waitForMessage(session *v1alpha1.Session, message *v1alpha1.SessionMessage) ctrl.Result {
+	target := r.SessionMessageEvents
+	if message.Spec.Role == v1alpha1.SessionMessageRoleAssistant && r.AssistantMessageEvents != nil {
+		target = r.AssistantMessageEvents
+	}
+	target.Enqueue(types.NamespacedName{Namespace: session.Namespace, Name: message.Name})
 	return r.waitForMessageResult(session)
 }
 
@@ -426,13 +463,11 @@ func (r *SessionReconciler) finalizeSession(
 	if err := r.Status().Update(ctx, session); err != nil {
 		return err
 	}
+	if r.OnSessionFinalized != nil {
+		r.OnSessionFinalized(types.NamespacedName{Namespace: session.Namespace, Name: session.Name})
+	}
 	if session.Spec.RunName != "" {
-		enqueueGenericEvent(r.RunEvents, &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: session.Namespace,
-				Name:      session.Spec.RunName,
-			},
-		})
+		r.RunEvents.Enqueue(types.NamespacedName{Namespace: session.Namespace, Name: session.Spec.RunName})
 	}
 	return nil
 }

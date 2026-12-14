@@ -61,7 +61,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -393,9 +392,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	runEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
-	sessionEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
-	sessionMessageEvents := make(chan event.GenericEvent, controller.SessionEventChannelBufferSize)
+	runEvents := controller.NewRequestSource()
+	sessionEvents := controller.NewRequestSource()
+	sessionMessageEvents := controller.NewRequestSource()
+	assistantMessageEvents := controller.NewRequestSource()
 
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
@@ -431,12 +431,13 @@ func main() {
 		sessionReconcilerAPIReader = dedicatedSessionClient
 	}
 	sessionReconciler := &controller.SessionReconciler{
-		Client:               sessionReconcilerClient,
-		APIReader:            sessionReconcilerAPIReader,
-		Scheme:               mgr.GetScheme(),
-		SessionEvents:        sessionEvents,
-		SessionMessageEvents: sessionMessageEvents,
-		RunEvents:            runEvents,
+		Client:                 sessionReconcilerClient,
+		APIReader:              sessionReconcilerAPIReader,
+		Scheme:                 mgr.GetScheme(),
+		SessionEvents:          sessionEvents,
+		SessionMessageEvents:   sessionMessageEvents,
+		AssistantMessageEvents: assistantMessageEvents,
+		RunEvents:              runEvents,
 	}
 	if err = sessionReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Session")
@@ -446,22 +447,24 @@ func main() {
 	modelCacheStore := modelcache.NewArtifactSinkStore(reloadableSink)
 
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
-		Client:               mgr.GetClient(),
-		APIReader:            mgr.GetAPIReader(),
-		SessionClient:        dedicatedSessionClient,
-		Scheme:               mgr.GetScheme(),
-		SessionMessageEvents: sessionMessageEvents,
-		SessionEvents:        sessionEvents,
-		ClientFactory:        clientFactory,
-		ControllerNamespace:  evalRunnerNamespace,
-		SandboxNamespace:     sandboxNamespace,
-		PKIManager:           pkiManager,
-		NewAgentModel:        controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
-		ModelCacheMode:       clusterConfig.ModelCacheMode,
-		ModelCacheStore:      modelCacheStore,
-		Logger:               setupLog.WithName("session-message"),
-		MaxMessageBytes:      discovery.MaxMessageBytes,
+		Client:                 mgr.GetClient(),
+		APIReader:              mgr.GetAPIReader(),
+		SessionClient:          dedicatedSessionClient,
+		Scheme:                 mgr.GetScheme(),
+		SessionMessageEvents:   sessionMessageEvents,
+		AssistantMessageEvents: assistantMessageEvents,
+		SessionEvents:          sessionEvents,
+		ClientFactory:          clientFactory,
+		ControllerNamespace:    evalRunnerNamespace,
+		SandboxNamespace:       sandboxNamespace,
+		PKIManager:             pkiManager,
+		NewAgentModel:          controller.DefaultSessionModelConstructor(os.Getenv("GEMINI_API_KEY")),
+		ModelCacheMode:         clusterConfig.ModelCacheMode,
+		ModelCacheStore:        modelCacheStore,
+		Logger:                 setupLog.WithName("session-message"),
+		MaxMessageBytes:        discovery.MaxMessageBytes,
 	}
+	sessionReconciler.OnSessionFinalized = sessionMessageReconciler.CloseSandboxClient
 	if err = sessionMessageReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "SessionMessage")
 		os.Exit(1)
