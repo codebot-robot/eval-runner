@@ -36,6 +36,7 @@ import (
 // Consumer processes typed forge events and turns them into Runs and Comparisons.
 type Consumer struct {
 	client             client.Client
+	dedicatedRunClient client.Client
 	store              RepoGetter
 	cfg                Config
 	mu                 sync.Mutex
@@ -54,10 +55,21 @@ func New(cl client.Client, cfg Config) *Consumer {
 		cfg.DefaultMaxSamplesPerEval = DefaultMaxSamplesPerEval
 	}
 	return &Consumer{
-		client: cl,
-		store:  cfg.Store,
-		cfg:    cfg,
+		client:             cl,
+		dedicatedRunClient: cfg.RunClient,
+		store:              cfg.Store,
+		cfg:                cfg,
 	}
+}
+
+func (c *Consumer) runClient() client.Client {
+	c.mu.Lock()
+	dedicated := c.dedicatedRunClient
+	c.mu.Unlock()
+	if dedicated != nil {
+		return dedicated
+	}
+	return c.client
 }
 
 // UpdateConfig updates the consumer's configuration at runtime.
@@ -75,6 +87,9 @@ func (c *Consumer) UpdateConfig(cfg Config) {
 	}
 	if cfg.Store != nil {
 		c.store = cfg.Store
+	}
+	if cfg.RunClient != nil {
+		c.dedicatedRunClient = cfg.RunClient
 	}
 	c.cfg = cfg
 }
@@ -206,7 +221,7 @@ func (c *Consumer) resolveBaselineRunName(ctx context.Context, namespace, repo, 
 	modelName := BaselineRunNameForModel(repo, commitSHA, model, isMultiRepo)
 
 	var existing v1alpha1.Run
-	err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &existing)
+	err := c.runClient().Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &existing)
 	if err == nil {
 		if existing.Spec.Model == model {
 			return defaultName, nil
@@ -466,7 +481,7 @@ func (c *Consumer) processChangeOpenedOrUpdated(ctx context.Context, cfg Config,
 		strings.EqualFold(existingComp.Spec.PullRequest.BaseSHA, baseSHA) &&
 		existingComp.Spec.Baseline.Run != "" {
 		var existingBaseline v1alpha1.Run
-		err := c.client.Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: existingComp.Spec.Baseline.Run}, &existingBaseline)
+		err := c.runClient().Get(ctx, types.NamespacedName{Namespace: cfg.Namespace, Name: existingComp.Spec.Baseline.Run}, &existingBaseline)
 		if err == nil && existingBaseline.Spec.Model == model {
 			defaultBaseRunName = existingComp.Spec.Baseline.Run
 		} else if err != nil && !apierrors.IsNotFound(err) {
@@ -640,7 +655,7 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 		runListOpts = append(runListOpts, client.InNamespace(cfg.Namespace))
 	}
 	var runList v1alpha1.RunList
-	if err := c.client.List(ctx, &runList, runListOpts...); err != nil {
+	if err := c.runClient().List(ctx, &runList, runListOpts...); err != nil {
 		return fmt.Errorf("failed to list runs for PR #%d: %w", prNum, err)
 	}
 
@@ -683,7 +698,7 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 			continue
 		}
 
-		if err := c.client.Delete(ctx, run); err != nil && !apierrors.IsNotFound(err) {
+		if err := c.runClient().Delete(ctx, run); err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("failed to delete seed run %s/%s for PR #%d: %w", run.Namespace, run.Name, prNum, err)
 		}
 		deletedRuns++
@@ -695,13 +710,14 @@ func (c *Consumer) processChangeClosed(ctx context.Context, cfg Config, repo for
 
 // FindCompletedBaselineRun checks the baseline cache for a completed Run matching commit, url, model, and repo.
 func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, commit, expectedURL, model string, repo string, isMultiRepo bool) (string, error) {
-	if c.client == nil || commit == "" {
+	runsClient := c.runClient()
+	if runsClient == nil || commit == "" {
 		return "", nil
 	}
 
 	defaultName := BaselineRunName(repo, commit, isMultiRepo)
 	var directRun v1alpha1.Run
-	err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &directRun)
+	err := runsClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: defaultName}, &directRun)
 	if err == nil {
 		if directRun.Status.Phase == v1alpha1.RunPhaseCompleted &&
 			directRun.Spec.Model == model &&
@@ -715,7 +731,7 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 
 	if modelName := BaselineRunNameForModel(repo, commit, model, isMultiRepo); modelName != defaultName {
 		var modelRun v1alpha1.Run
-		err := c.client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: modelName}, &modelRun)
+		err := runsClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: modelName}, &modelRun)
 		if err == nil {
 			if modelRun.Status.Phase == v1alpha1.RunPhaseCompleted &&
 				modelRun.Spec.Model == model &&
@@ -729,7 +745,7 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 	}
 
 	var runList v1alpha1.RunList
-	if err := c.client.List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{LabelHeadSHA: commit}); err != nil {
+	if err := runsClient.List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{LabelHeadSHA: commit}); err != nil {
 		return "", err
 	}
 
@@ -746,17 +762,18 @@ func (c *Consumer) FindCompletedBaselineRun(ctx context.Context, namespace, comm
 
 // CreateOrUpdateRun creates a Run or idempotently updates its labels and annotations.
 func (c *Consumer) CreateOrUpdateRun(ctx context.Context, run *v1alpha1.Run) error {
+	runsClient := c.runClient()
 	var existing v1alpha1.Run
 	key := types.NamespacedName{
 		Namespace: run.Namespace,
 		Name:      run.Name,
 	}
 
-	if err := c.client.Get(ctx, key, &existing); err != nil {
+	if err := runsClient.Get(ctx, key, &existing); err != nil {
 		if apierrors.IsNotFound(err) {
-			if err := c.client.Create(ctx, run); err != nil {
+			if err := runsClient.Create(ctx, run); err != nil {
 				if apierrors.IsAlreadyExists(err) {
-					if getErr := c.client.Get(ctx, key, &existing); getErr != nil {
+					if getErr := runsClient.Get(ctx, key, &existing); getErr != nil {
 						return getErr
 					}
 				} else {
@@ -793,7 +810,7 @@ func (c *Consumer) CreateOrUpdateRun(ctx context.Context, run *v1alpha1.Run) err
 	}
 
 	if needsUpdate {
-		return c.client.Update(ctx, &existing)
+		return runsClient.Update(ctx, &existing)
 	}
 	return nil
 }
