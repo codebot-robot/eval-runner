@@ -207,45 +207,56 @@ func TestGenerate_ErrorRedactsAPIKey(t *testing.T) {
 
 func TestGenerate_CandidateWithNoPartsReturnsFinishReasonError(t *testing.T) {
 	testCases := []struct {
-		name         string
-		responseJSON string
-		expectedText string
+		name               string
+		responseJSON       string
+		expectedSubstrings []string
 	}{
 		{
-			name:         "safety block without parts",
-			responseJSON: `{"candidates": [{"finishReason": "SAFETY"}]}`,
-			expectedText: "finishReason: SAFETY",
+			name:               "safety block without parts",
+			responseJSON:       `{"candidates": [{"finishReason": "SAFETY"}]}`,
+			expectedSubstrings: []string{"finishReason: SAFETY"},
 		},
 		{
-			name:         "recitation block without parts",
-			responseJSON: `{"candidates": [{"finishReason": "RECITATION"}]}`,
-			expectedText: "finishReason: RECITATION",
+			name: "safety block with finishMessage and safetyRatings",
+			responseJSON: `{"candidates": [{"finishReason": "SAFETY", "finishMessage": "Blocked by safety filter", "safetyRatings": [
+				{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"},
+				{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "HIGH", "blocked": true}
+			]}]}`,
+			expectedSubstrings: []string{"finishReason: SAFETY", "Blocked by safety filter", "HARM_CATEGORY_DANGEROUS_CONTENT=HIGH"},
 		},
 		{
-			name:         "unspecified finish reason without parts",
-			responseJSON: `{"candidates": [{"content": {"parts": []}}]}`,
-			expectedText: "finishReason: UNSPECIFIED",
+			name:               "recitation block without parts",
+			responseJSON:       `{"candidates": [{"finishReason": "RECITATION"}]}`,
+			expectedSubstrings: []string{"finishReason: RECITATION"},
 		},
 		{
-			name:         "stop with empty parts",
-			responseJSON: `{"candidates": [{"finishReason": "STOP", "content": {"parts": []}}]}`,
-			expectedText: "finishReason: STOP",
+			name:               "unspecified finish reason without parts",
+			responseJSON:       `{"candidates": [{"content": {"parts": []}}]}`,
+			expectedSubstrings: []string{"finishReason: UNSPECIFIED"},
+		},
+		{
+			name:               "stop with empty parts",
+			responseJSON:       `{"candidates": [{"finishReason": "STOP", "content": {"parts": []}}]}`,
+			expectedSubstrings: []string{"finishReason: STOP"},
 		},
 	}
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			var attempts int
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, req *http.Request) {
+				attempts++
 				writer.WriteHeader(http.StatusOK)
 				_, _ = writer.Write([]byte(testCase.responseJSON))
 			}))
 			defer server.Close()
 
 			client, err := New(Options{
-				BaseURL:    server.URL,
-				Model:      "gemini-2.5-flash",
-				APIKey:     "test-key",
-				HTTPClient: server.Client(),
+				BaseURL:        server.URL,
+				Model:          "gemini-2.5-flash",
+				APIKey:         "test-key",
+				HTTPClient:     server.Client(),
+				InitialBackoff: time.Microsecond,
 			})
 			if err != nil {
 				t.Fatalf("New() failed: %v", err)
@@ -257,8 +268,13 @@ func TestGenerate_CandidateWithNoPartsReturnsFinishReasonError(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
-			if !strings.Contains(err.Error(), testCase.expectedText) {
-				t.Errorf("error %q does not contain expected %q", err.Error(), testCase.expectedText)
+			if attempts != 1 {
+				t.Errorf("expected 1 attempt without retry, got %d", attempts)
+			}
+			for _, expected := range testCase.expectedSubstrings {
+				if !strings.Contains(err.Error(), expected) {
+					t.Errorf("error %q does not contain expected %q", err.Error(), expected)
+				}
 			}
 		})
 	}
@@ -572,6 +588,91 @@ func TestGenerate_Retry(t *testing.T) {
 			if attempts != 1 || strings.Contains(err.Error(), "attempts") {
 				t.Errorf("status %d: expected 1 attempt and no 'attempts' in error, got attempts=%d, err=%v", statusCode, attempts, err)
 			}
+		}
+	})
+
+	t.Run("promptFeedback blockReason surfaces details and never retries", func(t *testing.T) {
+		var attempts int
+		server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			attempts++
+			responseWriter.WriteHeader(http.StatusOK)
+			_, _ = responseWriter.Write([]byte(`{
+				"promptFeedback": {
+					"blockReason": "SAFETY",
+					"blockReasonMessage": "Prompt violated safety policy",
+					"safetyRatings": [
+						{"category": "HARM_CATEGORY_HARASSMENT", "probability": "NEGLIGIBLE"},
+						{"category": "HARM_CATEGORY_DANGEROUS_CONTENT", "probability": "HIGH"}
+					]
+				}
+			}`))
+		}))
+		defer server.Close()
+
+		_, err := newTestClient(server).Generate(t.Context(), agent.Request{
+			Messages: []agent.Message{{Role: agent.RoleUser, Text: "hello"}},
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if attempts != 1 {
+			t.Errorf("expected 1 attempt for promptFeedback block, got %d", attempts)
+		}
+		errorMessage := err.Error()
+		for _, expected := range []string{"blockReason: SAFETY", "Prompt violated safety policy", "HARM_CATEGORY_DANGEROUS_CONTENT=HIGH"} {
+			if !strings.Contains(errorMessage, expected) {
+				t.Errorf("error %q does not contain expected %q", errorMessage, expected)
+			}
+		}
+		if strings.Contains(errorMessage, "NEGLIGIBLE") {
+			t.Errorf("error %q should not include NEGLIGIBLE safety ratings", errorMessage)
+		}
+	})
+
+	t.Run("unexplained empty candidates retries and succeeds", func(t *testing.T) {
+		var attempts int
+		server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			attempts++
+			responseWriter.WriteHeader(http.StatusOK)
+			if attempts == 1 {
+				_, _ = responseWriter.Write([]byte(`{"candidates": []}`))
+				return
+			}
+			_, _ = responseWriter.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"Recovered from empty candidates"}]}}]}`))
+		}))
+		defer server.Close()
+
+		response, err := newTestClient(server).Generate(t.Context(), agent.Request{
+			Messages: []agent.Message{{Role: agent.RoleUser, Text: "hello"}},
+		})
+		if err != nil {
+			t.Fatalf("Generate() failed: %v", err)
+		}
+		if attempts != 2 || response.Text != "Recovered from empty candidates" {
+			t.Errorf("unexpected attempts=%d or text=%q", attempts, response.Text)
+		}
+	})
+
+	t.Run("unexplained empty candidates exhausts bounded retries", func(t *testing.T) {
+		var attempts int
+		server := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+			attempts++
+			responseWriter.WriteHeader(http.StatusOK)
+			_, _ = responseWriter.Write([]byte(`{}`))
+		}))
+		defer server.Close()
+
+		_, err := newTestClient(server).Generate(t.Context(), agent.Request{
+			Messages: []agent.Message{{Role: agent.RoleUser, Text: "hello"}},
+		})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if attempts != maxEmptyCandidateRetries+1 {
+			t.Errorf("expected %d attempts, got %d", maxEmptyCandidateRetries+1, attempts)
+		}
+		if err.Error() != "after 3 attempts: gemini API returned empty candidates" {
+			t.Errorf("unexpected error message: %q", err.Error())
 		}
 	})
 
