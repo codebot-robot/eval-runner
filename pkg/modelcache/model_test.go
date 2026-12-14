@@ -149,23 +149,19 @@ func TestStore_Backends(t *testing.T) {
 		}
 	})
 
-	t.Run("ReloadableArtifactSinkStore", func(t *testing.T) {
-		sinkA := artifacts.NewInMemorySink()
-		sinkB := artifacts.NewInMemorySink()
-		reloadable := artifacts.NewReloadableSink(sinkA)
-		store := NewArtifactSinkStore(reloadable)
+	t.Run("ArtifactSinkStore", func(t *testing.T) {
+		sink := artifacts.NewInMemorySink()
+		store := NewArtifactSinkStore(sink)
 
 		if err := store.Put(ctx, "model/key1.json", []byte(`{"v":1}`)); err != nil {
-			t.Fatalf("Put sinkA failed: %v", err)
+			t.Fatalf("Put failed: %v", err)
 		}
 		got, ok, err := store.Get(ctx, "model/key1.json")
 		if err != nil || !ok || string(got) != `{"v":1}` {
-			t.Fatalf("Get sinkA = (%q, %v, %v), want ({v:1}, true, nil)", string(got), ok, err)
+			t.Fatalf("Get = (%q, %v, %v), want ({v:1}, true, nil)", string(got), ok, err)
 		}
-
-		reloadable.Swap(sinkB)
-		if _, ok, err := store.Get(ctx, "model/key1.json"); err != nil || ok {
-			t.Fatalf("Get after swap to empty sinkB = (%v, %v), want (false, nil)", ok, err)
+		if _, ok, err := store.Get(ctx, "model/missing.json"); err != nil || ok {
+			t.Fatalf("Get missing = (%v, %v), want (false, nil)", ok, err)
 		}
 	})
 }

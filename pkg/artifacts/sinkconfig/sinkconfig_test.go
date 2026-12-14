@@ -570,11 +570,6 @@ func TestProbeArtifactSink(t *testing.T) {
 		if err := ProbeArtifactSink(ctx, gcsSink); !errors.Is(err, expectedErr) {
 			t.Fatalf("expected %v, got %v", expectedErr, err)
 		}
-
-		reloadable := artifacts.NewReloadableSink(gcsSink)
-		if err := ProbeArtifactSink(ctx, reloadable); !errors.Is(err, expectedErr) {
-			t.Fatalf("expected %v from reloadable, got %v", expectedErr, err)
-		}
 	})
 }
 

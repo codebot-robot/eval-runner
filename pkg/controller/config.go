@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -896,8 +895,6 @@ type ConfigReloaderOptions struct {
 	// environment variables, and explicit CLI flags on each reload.
 	Defaults                 map[string]string
 	Logger                   logr.Logger
-	SinkFactory              sinkconfig.SinkFactory
-	ReloadableSink           *artifacts.ReloadableSink
 	RunReconciler            *RunReconciler
 	SessionMessageReconciler *SessionMessageReconciler
 	ModelCacheHTTPHandler    *modelcache.HTTPHandler
@@ -917,8 +914,6 @@ type ConfigReloader struct {
 	resolveOptions           []options.ResolveOption
 	defaults                 map[string]string
 	logger                   logr.Logger
-	sinkFactory              sinkconfig.SinkFactory
-	reloadableSink           *artifacts.ReloadableSink
 	runReconciler            *RunReconciler
 	sessionMessageReconciler *SessionMessageReconciler
 	modelCacheHTTPHandler    *modelcache.HTTPHandler
@@ -934,10 +929,6 @@ type ConfigReloader struct {
 
 // NewConfigReloader constructs a new ConfigReloader.
 func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
-	sf := opts.SinkFactory
-	if sf == nil {
-		sf = sinkconfig.NewArtifactSink
-	}
 	var resolveOptions []options.ResolveOption
 	if len(opts.ResolveOptions) > 0 {
 		resolveOptions = append([]options.ResolveOption(nil), opts.ResolveOptions...)
@@ -953,8 +944,6 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 		resolveOptions:           resolveOptions,
 		defaults:                 defaults,
 		logger:                   opts.Logger,
-		sinkFactory:              sf,
-		reloadableSink:           opts.ReloadableSink,
 		runReconciler:            opts.RunReconciler,
 		sessionMessageReconciler: opts.SessionMessageReconciler,
 		modelCacheHTTPHandler:    opts.ModelCacheHTTPHandler,
@@ -974,18 +963,9 @@ func NewConfigReloader(opts ConfigReloaderOptions) *ConfigReloader {
 }
 
 // Reload re-resolves and applies configuration from the provided ConfigMap (or nil on deletion).
-// Swaps the artifact sink (closing the old sink after in-flight uploads finish) and updates reconcilers.
+// Dynamic settings are updated on reconcilers; startup-only settings such as artifactBucket and
+// artifactDir log that a pod restart is required to take effect.
 func (r *ConfigReloader) Reload(ctx context.Context, cm *corev1.ConfigMap) error {
-	return r.reloadInternal(ctx, cm, false)
-}
-
-// ReloadWait performs Reload and synchronously waits for any retired artifact sink to finish closing.
-// This is primarily useful in unit tests.
-func (r *ConfigReloader) ReloadWait(ctx context.Context, cm *corev1.ConfigMap) error {
-	return r.reloadInternal(ctx, cm, true)
-}
-
-func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMap, wait bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -1003,45 +983,6 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 
 	if r.lastConfig != nil && reflect.DeepEqual(*r.lastConfig, resolved) {
 		return nil
-	}
-
-	sinkChanged := r.lastConfig == nil || r.lastConfig.Config != resolved.Config
-
-	var sinkErr error
-	if sinkChanged && r.reloadableSink != nil {
-		newSink, err := r.sinkFactory(ctx, resolved.ArtifactConfig())
-		if err == nil && resolved.ArtifactBucket != "" && newSink != nil {
-			probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
-			probeErr := sinkconfig.ProbeArtifactSink(probeCtx, newSink)
-			probeCancel()
-			if probeErr != nil {
-				if closeErr := newSink.Close(); closeErr != nil {
-					r.logger.Error(closeErr, "closing unprobed artifact sink")
-				}
-				err = fmt.Errorf("artifactBucket %q is set but artifact storage is unavailable (ensure workload identity or pod credentials are configured, or set artifactBucket: %q in eval-runner-config to disable): %w", resolved.ArtifactBucket, configkeys.ConfigSentinelDisabled, probeErr)
-			}
-		}
-		if err != nil {
-			r.logger.Error(err, "unable to configure artifact sink; retaining active sink", "bucket", resolved.ArtifactBucket, "dir", resolved.ArtifactDir)
-			sinkErr = err
-			if r.lastConfig != nil {
-				resolved.Config = r.lastConfig.Config
-			} else {
-				resolved.Config = sinkconfig.Config{}
-			}
-		} else {
-			if newSink == nil {
-				r.logger.Info("neither artifactBucket nor artifactDir configured; using default in-memory sink (non-durable: controller restarts reset Runs to Pending to re-discover)")
-				newSink = artifacts.NewInMemorySink()
-			}
-			if wait {
-				if err := r.reloadableSink.SwapWait(newSink); err != nil {
-					r.logger.Error(err, "error closing retired artifact sink")
-				}
-			} else {
-				r.reloadableSink.Swap(newSink)
-			}
-		}
 	}
 
 	if r.runReconciler != nil {
@@ -1109,19 +1050,36 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 		}
 	}
 
-	if r.lastConfig != nil && r.lastConfig.SessionServerURL != resolved.SessionServerURL {
-		r.logger.Info("sessionServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
-			"previous", r.lastConfig.SessionServerURL,
-			"configured", resolved.SessionServerURL)
-	}
-	if r.lastConfig != nil && r.lastConfig.RunServerURL != resolved.RunServerURL {
-		r.logger.Info("runServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
-			"previous", r.lastConfig.RunServerURL,
-			"configured", resolved.RunServerURL)
+	if r.lastConfig != nil {
+		if r.lastConfig.ArtifactBucket != resolved.ArtifactBucket {
+			r.logger.Info("artifactBucket changed in ConfigMap; restart eval-runner-controller to apply artifact storage changes",
+				"previous", r.lastConfig.ArtifactBucket,
+				"configured", resolved.ArtifactBucket)
+		}
+		if r.lastConfig.ArtifactDir != resolved.ArtifactDir {
+			r.logger.Info("artifactDir changed in ConfigMap; restart eval-runner-controller to apply artifact storage changes",
+				"previous", r.lastConfig.ArtifactDir,
+				"configured", resolved.ArtifactDir)
+		}
+		if r.lastConfig.ArtifactBucket == resolved.ArtifactBucket &&
+			r.lastConfig.ArtifactDir == resolved.ArtifactDir &&
+			r.lastConfig.Config != resolved.Config {
+			r.logger.Info("artifact storage configuration changed in ConfigMap; restart eval-runner-controller to apply artifact storage changes")
+		}
+		if r.lastConfig.SessionServerURL != resolved.SessionServerURL {
+			r.logger.Info("sessionServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
+				"previous", r.lastConfig.SessionServerURL,
+				"configured", resolved.SessionServerURL)
+		}
+		if r.lastConfig.RunServerURL != resolved.RunServerURL {
+			r.logger.Info("runServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
+				"previous", r.lastConfig.RunServerURL,
+				"configured", resolved.RunServerURL)
+		}
 	}
 
 	r.lastConfig = &resolved
 
 	LogEffectiveClusterSettings(r.logger, resolved)
-	return sinkErr
+	return nil
 }

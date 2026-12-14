@@ -170,7 +170,7 @@ func (s *Server) loadRunManifest(ctx context.Context, run *v1alpha1.Run, namespa
 		}
 	}
 
-	data, err := s.reloadableSink.Load(ctx, manifestPath)
+	data, err := s.artifactSink.Load(ctx, manifestPath)
 	if err != nil {
 		return mapManifestLoadError(err, namespace, run.Name, manifestPath)
 	}

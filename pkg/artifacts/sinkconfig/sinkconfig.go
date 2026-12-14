@@ -49,9 +49,6 @@ const (
 	DefaultNamespace = "eval-runner"
 )
 
-// SinkFactory is a constructor function for ArtifactSink instances.
-type SinkFactory func(ctx context.Context, config Config) (artifacts.ArtifactSink, error)
-
 // Config holds the artifact storage settings.
 //
 // Field names map deterministically through pkg/options:
@@ -218,9 +215,6 @@ func NewArtifactSink(ctx context.Context, config Config) (artifacts.ArtifactSink
 // ProbeArtifactSink probes credentials and bucket access for sinks that support access checking (such as GCSSink).
 // Sinks that do not implement AccessChecker return nil without error.
 func ProbeArtifactSink(ctx context.Context, sink artifacts.ArtifactSink) error {
-	if rs, ok := sink.(*artifacts.ReloadableSink); ok {
-		sink = rs.Current()
-	}
 	if checker, ok := sink.(artifacts.AccessChecker); ok {
 		return checker.CheckAccess(ctx)
 	}

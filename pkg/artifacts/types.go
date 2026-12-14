@@ -36,6 +36,9 @@ var ErrNotFound = errors.New("artifact not found")
 // ErrHashMismatch indicates that a loaded artifact's SHA-256 hash does not match the expected hash.
 var ErrHashMismatch = errors.New("artifact hash mismatch")
 
+// ErrNoSinkConfigured is returned when an operation is attempted without a configured ArtifactSink.
+var ErrNoSinkConfigured = errors.New("artifact sink is not configured")
+
 // IsNotFound checks if the error indicates a missing artifact.
 func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound)

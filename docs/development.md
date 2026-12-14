@@ -869,14 +869,14 @@ Precedence is: explicit CLI flag > ConfigMap key > built-in default. If the Conf
 
 ### Runtime Configuration Reloading
 
-Both the controller and UI watch `eval-runner-config` and dynamically apply configuration changes at runtime without requiring a deployment restart:
-- **Artifact Sink**: When `artifactBucket`, `artifactDir`, `artifactMaxUploadBytes`, or `gcpWorkloadIdentityProvider` is modified (e.g. setting `artifactBucket` after initial cluster deploy), the controller and UI construct the new artifact sink and safely retire the previous one. In-flight uploads and reads are permitted to complete before the old sink is closed. *(Note: Swapping away from the default in-memory sink discards previously stored in-memory artifacts, so Runs or Comparisons in flight at that moment may encounter unreadable artifacts.)*
+The controller watches `eval-runner-config` and dynamically applies configuration changes at runtime without requiring a deployment restart:
 - **Reloadable Settings**: Changes to deadlines (`discoveryDeadline`, `executionDeadline`), concurrency limits (`maxParallelEvals`, `globalMaxParallelEvals`, `maxParallelKindSandboxes`), progress polling intervals (`pollProgressInterval`), sandbox eval grace periods (`evalGracePeriod`), sandbox images (`sandboxdImage`), token pricing (`modelPrices`), command authorizers (`commandUsers`), GitHub credentials (`githubTokenSecret`, `githubAppSecret`), PR reporting (`uiBaseURL`, `inconclusivePolicy`), head top-up loop (`headTopUpInterval`, `headTargetCIHalfWidth`, `headMaxSamplesPerEval`), completed comparison retention expiry, and eval affinity (`affinityMode`) take effect immediately for subsequent evaluations.
-- **Observability**: When settings reload, the controller logs a single `"effective cluster settings"` line reflecting all active values, and the UI increments its internal `config_generation` value and updates the artifact sink status in page footers (`artifacts: gs://bucket`).
+- **Observability**: When settings reload, the controller logs a single `"effective cluster settings"` line reflecting all active values. If startup-only settings such as `artifactBucket` or `artifactDir` change in `eval-runner-config`, the controller and UI log a notice that a pod restart is required to apply the change.
 
 #### Restart-Only Settings
 
-Settings that bind to host interfaces, define process identity, or configure webhook startup cannot change at runtime and require restarting the corresponding Deployment or pod:
+Settings that bind to host interfaces, configure storage backends, define process identity, or configure webhook startup cannot change at runtime and require restarting the corresponding Deployment or pod:
+- **Artifact Storage**: `artifactBucket`, `artifactDir`, `artifactMaxUploadBytes`, `artifactCacheDirectory`, and `gcpWorkloadIdentityProvider` are configured once at startup; restart `eval-runner-controller` and `eval-runner-ui` after modifying them.
 - **Listen and Probe Addresses**: Controller and UI bind addresses (e.g. `--health-probe-bind-address`, `--listen-addr`).
 - **Namespaces**: Target Kubernetes namespaces (e.g. `--namespace`, `--sandbox-namespace`).
 - **Service Portal Settings**: `servicePortalControllerAddress`, `servicePortalControllerCAFile`, and `servicePortalTokenFile` configure the gRPC client connection at controller startup and require restarting `eval-runner-controller` if modified.
