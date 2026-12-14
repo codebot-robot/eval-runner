@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -894,6 +895,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory(), failedRetry).Build()
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTopUpTimeBudget = 10 * time.Minute
 		cfg.HeadTopUpMaxEvals = 1
 
 		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
@@ -1081,6 +1083,198 @@ func TestHeadTopUp_MultiModelIndependentTopUps(t *testing.T) {
 		}
 		if len(created) != 1 || created[0].Spec.Model != model1 {
 			t.Fatalf("expected only model1 top-up, got %+v", created)
+		}
+	})
+}
+
+func TestHeadTopUp_EvalSubsetSelection(t *testing.T) {
+	now := time.Now().UTC()
+	repo := "gke-labs/terminal-bench"
+	commit := "1111111111111111111111111111111111111111"
+	modelA := "google/gemini-3.8-flash"
+	modelB := "google/gemini-3.7-flash"
+
+	makeSuiteRun := func(name, model string, createdAt time.Time, rates map[string]float64, costUSD float64) *v1alpha1.Run {
+		evals := make([]v1alpha1.EvalStatus, 0, len(rates))
+		for id, rate := range rates {
+			r := rate
+			evals = append(evals, v1alpha1.EvalStatus{
+				ID:          id,
+				Phase:       v1alpha1.EvalPhaseCompleted,
+				Samples:     2,
+				Successes:   int(rate * 2),
+				SuccessRate: &r,
+			})
+		}
+		run := makeBaseRun(name, repo, "main", commit, createdAt, "", v1alpha1.RunPhaseCompleted, evals, &v1alpha1.SampleRange{Start: 1, End: 2})
+		run.Spec.Model = model
+		run.Status.Discovery = &v1alpha1.RunDiscoveryStatus{EvalCount: len(rates)}
+		if costUSD > 0 {
+			cost := costUSD
+			run.Status.CostUSD = &cost
+		}
+		return run
+	}
+
+	buildRates := func() (*v1alpha1.Manifest, map[string]float64, map[string]float64) {
+		manifest := &v1alpha1.Manifest{}
+		ratesA, ratesB := make(map[string]float64), make(map[string]float64)
+		for i := range 2 {
+			id := fmt.Sprintf("divergent/eval-%02d", i)
+			manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+			ratesA[id], ratesB[id] = 1.0, 0.0
+		}
+		for i := range 2 {
+			id := fmt.Sprintf("uncertain/eval-%02d", i)
+			manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+			ratesA[id], ratesB[id] = 0.5, 0.5
+		}
+		for i := range 8 {
+			id := fmt.Sprintf("passing/eval-%02d", i)
+			manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+			ratesA[id], ratesB[id] = 1.0, 1.0
+		}
+		for i := range 8 {
+			id := fmt.Sprintf("zero/eval-%02d", i)
+			manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: id})
+			ratesA[id], ratesB[id] = 0.0, 0.0
+		}
+		return manifest, ratesA, ratesB
+	}
+
+	t.Run("cluster HeadTopUpMaxEvals attaches EvalSubset and bounds projected USD cost", func(t *testing.T) {
+		_, ratesA, _ := buildRates()
+		// Seed cost $20 across 20 evals ($1/eval); budget $28 allows a 6-eval subset (+$6) but not a full 20-eval sweep (+$20).
+		seed := makeSuiteRun("base-1111111", modelA, now.Add(-time.Hour), ratesA, 20.0)
+		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(seed).Build()
+		budget := 28.0
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.DefaultBatchSize = 2
+		cfg.DefaultBudgetUSD = &budget
+		cfg.HeadTopUpMaxEvals = 6
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		if len(created) != 1 || created[0].Spec.EvalSubset == nil || created[0].Spec.EvalSubset.MaxEvals == nil || *created[0].Spec.EvalSubset.MaxEvals != 6 {
+			t.Fatalf("expected 1 top-up Run with EvalSubset.MaxEvals=6, got %+v", created)
+		}
+		if len(created[0].Spec.Evals) != 0 {
+			t.Errorf("expected empty Spec.Evals when EvalSubset is set, got %v", created[0].Spec.Evals)
+		}
+	})
+
+	t.Run("repo EvalSubset overrides cluster config", func(t *testing.T) {
+		_, ratesA, _ := buildRates()
+		seed := makeSuiteRun("base-1111111", modelA, now.Add(-time.Hour), ratesA, 0)
+		fakeClient := fake.NewClientBuilder().WithScheme(setupScheme(t)).WithObjects(seed).Build()
+		repoMax := 8
+		minPass := 0.25
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.HeadTopUpMaxEvals = 15
+		cfg.Repositories = []syncer.RepoConfig{{
+			Name:       "gke-labs/terminal-bench",
+			Ref:        forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "terminal-bench"},
+			Branches:   []string{"main"},
+			Models:     []string{modelA},
+			EvalSubset: &v1alpha1.EvalSubsetSpec{MaxEvals: &repoMax, MinPassingFraction: &minPass},
+		}}
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		if len(created) != 1 || created[0].Spec.EvalSubset == nil || *created[0].Spec.EvalSubset.MaxEvals != 8 || *created[0].Spec.EvalSubset.MinPassingFraction != 0.25 {
+			t.Fatalf("expected repo EvalSubset {8, 0.25}, got %+v", created)
+		}
+	})
+
+	t.Run("multi-model top-up auto-focuses EvalSubset and preserves RunReconciler SuiteEstimate", func(t *testing.T) {
+		manifest, ratesA, ratesB := buildRates()
+		seedA := makeSuiteRun("base-1111111-modela", modelA, now.Add(-time.Hour), ratesA, 0)
+		seedB := makeSuiteRun("base-1111111-modelb", modelB, now.Add(-time.Hour), ratesB, 0)
+		scheme := setupScheme(t)
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(seedA, seedB).Build()
+		cfg := DefaultClusterConfig()
+		cfg.HeadTopUpInterval = 6 * time.Hour
+		cfg.Repositories = []syncer.RepoConfig{{
+			Name:     "gke-labs/terminal-bench",
+			Ref:      forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "terminal-bench"},
+			Branches: []string{"main"},
+			Models:   []string{modelA, modelB},
+		}}
+
+		runner := NewHeadTopUpRunner(HeadTopUpRunnerOptions{
+			Client:    fakeClient,
+			Namespace: "eval-runner",
+			Logger:    logr.Discard(),
+			Config:    cfg,
+		})
+		created, err := runner.RunTopUpPass(t.Context())
+		if err != nil {
+			t.Fatalf("RunTopUpPass: %v", err)
+		}
+		if len(created) != 2 {
+			t.Fatalf("expected 2 model top-up runs, got %d", len(created))
+		}
+		var topUpA *v1alpha1.Run
+		for _, run := range created {
+			if run.Spec.EvalSubset == nil || run.Spec.EvalSubset.MaxEvals == nil || *run.Spec.EvalSubset.MaxEvals >= len(manifest.Evals) {
+				t.Fatalf("expected focused EvalSubset (< %d) on %s, got %+v", len(manifest.Evals), run.Name, run.Spec.EvalSubset)
+			}
+			if run.Spec.Model == modelA {
+				topUpA = run
+			}
+		}
+		if topUpA == nil {
+			t.Fatalf("missing modelA top-up run")
+		}
+		topUpA.CreationTimestamp = metav1.NewTime(now)
+
+		reconciler := &RunReconciler{Client: fakeClient}
+		selected := reconciler.selectStratifiedSubset(t.Context(), topUpA, manifest)
+		if len(selected) != *topUpA.Spec.EvalSubset.MaxEvals {
+			t.Fatalf("selected %d evals, want %d", len(selected), *topUpA.Spec.EvalSubset.MaxEvals)
+		}
+		for _, mustInclude := range []string{"divergent/eval-00", "divergent/eval-01", "uncertain/eval-00", "uncertain/eval-01"} {
+			if !slices.Contains(selected, mustInclude) {
+				t.Errorf("expected high-signal eval %q in selected subset %v", mustInclude, selected)
+			}
+		}
+
+		evalStatuses := make([]v1alpha1.EvalStatus, 0, len(selected))
+		for _, id := range selected {
+			rate := ratesA[id]
+			evalStatuses = append(evalStatuses, v1alpha1.EvalStatus{
+				ID:          id,
+				Phase:       v1alpha1.EvalPhaseCompleted,
+				Samples:     2,
+				Successes:   int(rate * 2),
+				SuccessRate: &rate,
+			})
+		}
+		estimate := reconciler.computeRunSuiteEstimateStatus(t.Context(), topUpA, manifest, evalStatuses)
+		wantScore := (2*1.0 + 2*0.5 + 8*1.0 + 8*0.0) / 20.0
+		if estimate == nil || !estimate.IsSubset || !estimate.HasFullStrataCoverage {
+			t.Fatalf("expected full-strata subset SuiteEstimate, got %+v", estimate)
+		}
+		if estimate.Score < wantScore-1e-6 || estimate.Score > wantScore+1e-6 {
+			t.Errorf("SuiteEstimate.Score = %.5f, want %.5f", estimate.Score, wantScore)
 		}
 	})
 }

@@ -556,6 +556,32 @@ func TestParseRepoConfigList(t *testing.T) {
 			t.Errorf("expected error for non-boolean pullRequests value, got nil")
 		}
 	})
+
+	t.Run("EvalSubsetOption", func(t *testing.T) {
+		yamlInput := `
+- name: gke-labs/terminal-bench
+  branches: [main]
+  evalSubset:
+    maxEvals: 24
+    minPassingFraction: 0.2
+`
+		repos, err := ParseRepoConfigList(yamlInput)
+		if err != nil {
+			t.Fatalf("ParseRepoConfigList failed: %v", err)
+		}
+		if len(repos) != 1 || repos[0].EvalSubset == nil || repos[0].EvalSubset.MaxEvals == nil || *repos[0].EvalSubset.MaxEvals != 24 {
+			t.Fatalf("unexpected evalSubset: %+v", repos[0].EvalSubset)
+		}
+		if repos[0].EvalSubset.MinPassingFraction == nil || *repos[0].EvalSubset.MinPassingFraction != 0.2 {
+			t.Errorf("unexpected minPassingFraction: %+v", repos[0].EvalSubset.MinPassingFraction)
+		}
+		if _, err := ParseRepoConfigList("- name: gke-labs/bad\n  evalSubset:\n    maxEvals: 0\n"); err == nil {
+			t.Errorf("expected error for non-positive maxEvals")
+		}
+		if _, err := ParseRepoConfigList("- name: gke-labs/bad\n  evalSubset:\n    minPassingFraction: 1.5\n"); err == nil {
+			t.Errorf("expected error for out-of-range minPassingFraction")
+		}
+	})
 }
 
 type countingFakeForge struct {

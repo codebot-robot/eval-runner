@@ -76,6 +76,14 @@ func ParseRepoConfigList(raw string) ([]RepoConfig, error) {
 			}
 			list[i].Models = normalized
 		}
+		if subset := list[i].EvalSubset; subset != nil {
+			if subset.MaxEvals != nil && *subset.MaxEvals <= 0 {
+				return nil, fmt.Errorf("invalid evalSubset.maxEvals %d for repository %q: must be positive", *subset.MaxEvals, name)
+			}
+			if subset.MinPassingFraction != nil && (*subset.MinPassingFraction < 0 || *subset.MinPassingFraction > 1) {
+				return nil, fmt.Errorf("invalid evalSubset.minPassingFraction %v for repository %q: must be between 0 and 1", *subset.MinPassingFraction, name)
+			}
+		}
 	}
 
 	return list, nil

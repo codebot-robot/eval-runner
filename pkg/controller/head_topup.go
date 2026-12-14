@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -286,31 +287,11 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			continue
 		}
 
-		// Stop Condition C: USD budget would be exceeded.
-		if cfg.DefaultBudgetUSD != nil && *cfg.DefaultBudgetUSD > 0 {
-			budgetLimit := *cfg.DefaultBudgetUSD
-			if pool.TotalCostUSD >= budgetLimit {
-				r.logger.V(1).Info("skipping head top-up: budget reached",
-					"commit", headCommit, "branch", target.branch, "spent", pool.TotalCostUSD, "budget", budgetLimit)
-				continue
-			}
-			if pool.TotalCostUSD > 0 {
-				avgCostPerSample := pool.TotalCostUSD / float64(pool.TotalSamples)
-				batchSize := cfg.DefaultBatchSize
-				if batchSize <= 0 {
-					batchSize = 8
-				}
-				numTasks := len(pool.SamplesPerEval)
-				if numTasks == 0 {
-					numTasks = 1
-				}
-				projected := pool.TotalCostUSD + float64(batchSize*numTasks)*avgCostPerSample
-				if projected > budgetLimit {
-					r.logger.V(1).Info("skipping head top-up: projected cost exceeds budget",
-						"commit", headCommit, "branch", target.branch, "projected", projected, "budget", budgetLimit)
-					continue
-				}
-			}
+		// Stop Condition C (fast path): USD budget already reached.
+		if cfg.DefaultBudgetUSD != nil && *cfg.DefaultBudgetUSD > 0 && pool.TotalCostUSD >= *cfg.DefaultBudgetUSD {
+			r.logger.V(1).Info("skipping head top-up: budget reached",
+				"commit", headCommit, "branch", target.branch, "spent", pool.TotalCostUSD, "budget", *cfg.DefaultBudgetUSD)
+			continue
 		}
 
 		// Create one more Run at headCommit: name base-<sha7>-<n>.
@@ -324,6 +305,37 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 		batchSize := cfg.DefaultBatchSize
 		if batchSize <= 0 {
 			batchSize = 8
+		}
+
+		model := seedRun.Spec.Model
+		if model == "" {
+			model = cfg.Model.DefaultModel
+		}
+		cohort := seedRun.Spec.Cohort
+		if cohort == "" {
+			cohort = cfg.DefaultCohort
+		}
+		if cohort == "" {
+			cohort = "default"
+		}
+		selectedTasks, evalSubset := r.resolveTopUpSelection(ctx, cfg, target, model, nextIndex, allRuns, matchedRuns, sortedCommitRuns, seedRun)
+
+		// Stop Condition C (projected): USD budget would be exceeded by the next Run.
+		if cfg.DefaultBudgetUSD != nil && *cfg.DefaultBudgetUSD > 0 && pool.TotalCostUSD > 0 {
+			budgetLimit := *cfg.DefaultBudgetUSD
+			avgCostPerSample := pool.TotalCostUSD / float64(pool.TotalSamples)
+			numTasks := max(len(pool.SamplesPerEval), 1)
+			if len(selectedTasks) > 0 {
+				numTasks = len(selectedTasks)
+			} else if evalSubset != nil && evalSubset.MaxEvals != nil && *evalSubset.MaxEvals > 0 {
+				numTasks = min(numTasks, *evalSubset.MaxEvals)
+			}
+			projected := pool.TotalCostUSD + float64(batchSize*numTasks)*avgCostPerSample
+			if projected > budgetLimit {
+				r.logger.V(1).Info("skipping head top-up: projected cost exceeds budget",
+					"commit", headCommit, "branch", target.branch, "projected", projected, "budget", budgetLimit)
+				continue
+			}
 		}
 
 		var progressRuns []*v1alpha1.Run
@@ -347,19 +359,6 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			annotations[k] = v
 		}
 
-		model := seedRun.Spec.Model
-		if model == "" {
-			model = cfg.Model.DefaultModel
-		}
-		cohort := seedRun.Spec.Cohort
-		if cohort == "" {
-			cohort = cfg.DefaultCohort
-		}
-		if cohort == "" {
-			cohort = "default"
-		}
-		selectedTasks := r.selectTasksForTopUp(ctx, cfg, target, model, nextIndex, matchedRuns, sortedCommitRuns, seedRun)
-
 		newRun := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:        nextRunName,
@@ -372,6 +371,7 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 				Model:       model,
 				Cohort:      cohort,
 				Evals:       selectedTasks,
+				EvalSubset:  evalSubset,
 				SampleRange: nextSampleRange,
 			},
 		}
@@ -385,6 +385,10 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 
 		existingRunNames[nextRunName] = true
 		created = append(created, newRun)
+		evalSubsetMaxEvals := 0
+		if evalSubset != nil && evalSubset.MaxEvals != nil {
+			evalSubsetMaxEvals = *evalSubset.MaxEvals
+		}
 		r.logger.Info("created head top-up run",
 			"name", nextRunName,
 			"commit", headCommit,
@@ -393,10 +397,118 @@ func (r *HeadTopUpRunner) RunTopUpPass(ctx context.Context) ([]*v1alpha1.Run, er
 			"topUp", nextIndex,
 			"sampleRange", fmt.Sprintf("%d..%d", nextSampleRange.Start, nextSampleRange.End),
 			"selectedTasks", len(selectedTasks),
+			"evalSubsetMaxEvals", evalSubsetMaxEvals,
 		)
 	}
 
 	return created, nil
+}
+
+// defaultAutoTopUpMinSuiteSize is the minimum discovered suite size before HeadTopUpRunner
+// automatically focuses top-up Runs onto high-signal stratified subsets when no explicit
+// evalSubset or headTopUpMaxEvals is configured.
+const defaultAutoTopUpMinSuiteSize = 12
+
+func (r *HeadTopUpRunner) resolveTopUpSelection(
+	ctx context.Context,
+	cfg ClusterConfig,
+	target repoBranchTarget,
+	model string,
+	round int,
+	allRuns, matchedRuns, commitRuns []*v1alpha1.Run,
+	seedRun *v1alpha1.Run,
+) ([]string, *v1alpha1.EvalSubsetSpec) {
+	if len(seedRun.Spec.Evals) > 0 {
+		if cfg.HeadTopUpTimeBudget > 0 {
+			return r.selectTasksForTopUp(ctx, cfg, target, model, round, matchedRuns, commitRuns, seedRun), nil
+		}
+		return seedRun.Spec.Evals, nil
+	}
+
+	if target.repoConfig != nil && target.repoConfig.EvalSubset != nil &&
+		target.repoConfig.EvalSubset.MaxEvals != nil && *target.repoConfig.EvalSubset.MaxEvals > 0 {
+		return nil, target.repoConfig.EvalSubset.DeepCopy()
+	}
+
+	if cfg.HeadTopUpTimeBudget > 0 {
+		return r.selectTasksForTopUp(ctx, cfg, target, model, round, matchedRuns, commitRuns, seedRun), nil
+	}
+
+	history := estimateTopUpHistory(allRuns, target, seedRun, model)
+	if cfg.HeadTopUpMaxEvals > 0 {
+		if history == nil || history.RunCount == 0 {
+			return nil, nil
+		}
+		maxEvals := cfg.HeadTopUpMaxEvals
+		return nil, &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
+	}
+
+	if seedRun.Spec.EvalSubset != nil {
+		return nil, seedRun.Spec.EvalSubset.DeepCopy()
+	}
+
+	return nil, focusedEvalSubsetFromHistory(history)
+}
+
+func estimateTopUpHistory(allRuns []*v1alpha1.Run, target repoBranchTarget, seedRun *v1alpha1.Run, model string) *pooling.HistoryEstimate {
+	var repository forge.RepoRef
+	if target.repoConfig != nil {
+		repository = target.repoConfig.Ref
+	} else if seedRun != nil {
+		repository, _ = forge.ParseRepoURL(seedRun.Spec.Repo.URL)
+	}
+	runs := allRuns
+	if repository.IsZero() && target.targetRepo != "" {
+		runs = slices.DeleteFunc(slices.Clone(allRuns), func(run *v1alpha1.Run) bool {
+			if run == nil || run.Labels == nil {
+				return true
+			}
+			tRepo := run.Labels[consumer.LabelTargetRepo]
+			if tRepo == "" {
+				tRepo = run.Labels[consumer.LabelRepo]
+			}
+			return tRepo != target.targetRepo
+		})
+	}
+	return pooling.EstimateHistory(runs, pooling.HistoryEstimateOptions{
+		Repository: repository,
+		Branch:     target.branch,
+		Model:      model,
+	})
+}
+
+func focusedEvalSubsetFromHistory(history *pooling.HistoryEstimate) *v1alpha1.EvalSubsetSpec {
+	if history == nil || history.RunCount == 0 || len(history.Evals) < defaultAutoTopUpMinSuiteSize {
+		return nil
+	}
+	highSignal, hasPassing, hasSaturatedFailing := 0, false, false
+	for _, evalEst := range history.Evals {
+		switch pooling.ClassifyEvalEstimateStratum(evalEst) {
+		case pooling.EvalStratumPassing:
+			hasPassing = true
+		case pooling.EvalStratumSaturatedFailing:
+			hasSaturatedFailing = true
+		default:
+			highSignal++
+		}
+	}
+	activeSaturated := 0
+	if hasPassing {
+		activeSaturated++
+	}
+	if hasSaturatedFailing {
+		activeSaturated++
+	}
+	if activeSaturated == 0 {
+		return nil
+	}
+	totalEvals := len(history.Evals)
+	minFloor := max(activeSaturated, int(math.Ceil(float64(totalEvals)*pooling.DefaultStratifiedPassingFraction)))
+	maxEvals := max(minFloor, highSignal+activeSaturated, int(math.Ceil(float64(highSignal)/(1.0-pooling.DefaultStratifiedPassingFraction))))
+	if maxEvals <= 0 || maxEvals >= totalEvals {
+		return nil
+	}
+	return &v1alpha1.EvalSubsetSpec{MaxEvals: &maxEvals}
 }
 
 func (r *HeadTopUpRunner) selectTasksForTopUp(ctx context.Context, cfg ClusterConfig, target repoBranchTarget, model string, round int, historyRuns, commitRuns []*v1alpha1.Run, seedRun *v1alpha1.Run) []string {
