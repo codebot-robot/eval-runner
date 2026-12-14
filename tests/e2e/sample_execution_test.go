@@ -1061,11 +1061,28 @@ spec:
 			}
 		}
 
-		// Verify objects actually exist in fake-gcs-server
-		objectsJSON := harness.GetGCSObjects("eval-runner", bucket)
+		// Verify objects actually exist in fake-gcs-server (poll briefly since run.json is written right after status update).
+		expectedRunObject := fmt.Sprintf("runs/%s/%s/run.json", commit, runName)
+		var objectsJSON string
+		for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+			objectsJSON = harness.GetGCSObjects("eval-runner", bucket)
+			if strings.Contains(objectsJSON, expectedRunObject) || time.Now().After(deadline) {
+				break
+			}
+		}
 		t.Logf("Objects in fake-gcs-server:\n%s", objectsJSON)
 		if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/manifest.json", commit)) {
 			t.Errorf("Expected manifest.json to be stored in fake-gcs-server, but object list was:\n%s", objectsJSON)
+		}
+		if !strings.Contains(objectsJSON, expectedRunObject) {
+			t.Errorf("Expected %s to be stored in fake-gcs-server, but object list was:\n%s", expectedRunObject, objectsJSON)
+		} else {
+			var snapshot v1alpha1.Run
+			if err := json.Unmarshal(harness.GetGCSObject("eval-runner", bucket, expectedRunObject), &snapshot); err != nil {
+				t.Errorf("failed to parse stored %s: %v", expectedRunObject, err)
+			} else if snapshot.Status.Phase != v1alpha1.RunPhaseCompleted {
+				t.Errorf("stored %s status.phase = %q, want %q", expectedRunObject, snapshot.Status.Phase, v1alpha1.RunPhaseCompleted)
+			}
 		}
 		for _, task := range run.Status.Evals {
 			if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/%s/%s/summary.json", commit, runName, task.ID)) {

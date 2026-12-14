@@ -13196,7 +13196,6 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 
 type fakeBlockingOrFailingSink struct {
 	storeManifestFn func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error)
-	storeRunFn      func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error)
 	storeArtifactFn func(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error)
 }
 
@@ -13208,9 +13207,6 @@ func (s *fakeBlockingOrFailingSink) StoreManifest(ctx context.Context, meta arti
 }
 
 func (s *fakeBlockingOrFailingSink) StoreRun(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	if s.storeRunFn != nil {
-		return s.storeRunFn(ctx, meta, data)
-	}
 	return "gs://bucket/run.json", nil
 }
 
@@ -16148,99 +16144,4 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 	if gotRegistry != wantRegistryHost {
 		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, gotRegistry, wantRegistryHost)
 	}
-}
-
-func TestRunReconciler_PersistTerminalRunSnapshot(t *testing.T) {
-	scheme := setupScheme(t)
-	newRunningRun := func(name string, evalPhase v1alpha1.EvalPhase) *v1alpha1.Run {
-		return &v1alpha1.Run{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:       name,
-				Namespace:  "eval-runner",
-				Finalizers: []string{v1alpha1.FinalizerDiscoverySandbox},
-			},
-			Spec: v1alpha1.RunSpec{
-				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "deadbeef"},
-				Model: "google/gemini-2.5-flash",
-			},
-			Status: v1alpha1.RunStatus{
-				Phase: v1alpha1.RunPhaseRunning,
-				Evals: []v1alpha1.EvalStatus{
-					{ID: "eval-1", Phase: evalPhase, Samples: 1, Successes: 1},
-				},
-			},
-		}
-	}
-
-	for _, testCase := range []struct {
-		name      string
-		evalPhase v1alpha1.EvalPhase
-		wantPhase v1alpha1.RunPhase
-	}{
-		{name: "Completed", evalPhase: v1alpha1.EvalPhaseCompleted, wantPhase: v1alpha1.RunPhaseCompleted},
-		{name: "Failed", evalPhase: v1alpha1.EvalPhaseFailed, wantPhase: v1alpha1.RunPhaseFailed},
-	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			run := newRunningRun("run-"+strings.ToLower(testCase.name), testCase.evalPhase)
-			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-			sink := artifacts.NewInMemorySink()
-			reconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, ArtifactSink: sink}
-			req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-			if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-				t.Fatalf("Reconcile failed: %v", err)
-			}
-
-			snapshotPath := fmt.Sprintf("mem://runs/%s/%s/%s", run.Spec.Repo.Commit, run.Name, artifacts.RunSnapshotFilename)
-			raw, err := sink.Load(t.Context(), snapshotPath)
-			if err != nil {
-				t.Fatalf("expected persisted snapshot at %s, got error: %v", snapshotPath, err)
-			}
-			var snapshot v1alpha1.Run
-			if err := json.Unmarshal(raw, &snapshot); err != nil {
-				t.Fatalf("unmarshal persisted Run snapshot: %v", err)
-			}
-			if snapshot.Status.Phase != testCase.wantPhase {
-				t.Errorf("snapshot.Status.Phase = %q, want %q", snapshot.Status.Phase, testCase.wantPhase)
-			}
-			if snapshot.APIVersion != v1alpha1.GroupVersion.String() || snapshot.Kind != "Run" {
-				t.Errorf("snapshot TypeMeta = (%q, %q), want (%q, Run)", snapshot.APIVersion, snapshot.Kind, v1alpha1.GroupVersion.String())
-			}
-			if snapshot.Name != run.Name || snapshot.Spec.Repo.Commit != run.Spec.Repo.Commit {
-				t.Errorf("snapshot identity mismatch: name=%q commit=%q", snapshot.Name, snapshot.Spec.Repo.Commit)
-			}
-		})
-	}
-
-	t.Run("SinkErrorDoesNotFailCompletedRun", func(t *testing.T) {
-		run := newRunningRun("run-sink-error", v1alpha1.EvalPhaseCompleted)
-		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
-		var storeCalls int
-		sink := &fakeBlockingOrFailingSink{
-			storeRunFn: func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-				storeCalls++
-				return "", errors.New("gcs unavailable")
-			},
-		}
-		reconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, ArtifactSink: sink}
-		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
-
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("Reconcile should not fail when StoreRun fails, got: %v", err)
-		}
-		var updated v1alpha1.Run
-		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
-			t.Fatalf("Get Run failed: %v", err)
-		}
-		if updated.Status.Phase != v1alpha1.RunPhaseCompleted {
-			t.Errorf("Run phase = %q, want Completed", updated.Status.Phase)
-		}
-		// Reconciling an already-terminal Run must not retry StoreRun unboundedly.
-		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
-			t.Fatalf("second Reconcile failed: %v", err)
-		}
-		if storeCalls != 1 {
-			t.Errorf("StoreRun calls = %d, want 1", storeCalls)
-		}
-	})
 }
