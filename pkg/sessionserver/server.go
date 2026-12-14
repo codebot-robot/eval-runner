@@ -34,10 +34,9 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
-
-	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
 const (
@@ -45,6 +44,8 @@ const (
 	maxRequestBytes      = 16 << 20 // 16 MiB
 	listStreamBufferSize = 32 << 10 // 32 KiB
 )
+
+var defaultGroupResource = schema.GroupResource{Group: GroupName, Resource: ResourceSessions}
 
 // Server exposes the minimal Kubernetes-style REST, discovery, and watch HTTP API
 // backed by a SQLite Store for Run, Session, and SessionMessage objects.
@@ -64,7 +65,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch path {
 	case "/healthz", "/readyz":
 		if req.Method != http.MethodGet && req.Method != http.MethodHead {
-			writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(KindSession), req.Method))
+			writeStatusError(w, apierrors.NewMethodNotSupported(defaultGroupResource, req.Method))
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -94,7 +95,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	if !strings.HasPrefix(path, apiGroupPathPrefix+"/") {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(KindSession), path))
+		writeStatusError(w, apierrors.NewNotFound(defaultGroupResource, path))
 		return
 	}
 
@@ -105,7 +106,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 
 func (s *Server) handleCoreDiscovery(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(KindSession), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(defaultGroupResource, req.Method))
 		return
 	}
 	writeJSON(w, http.StatusOK, &metav1.APIVersions{
@@ -118,7 +119,7 @@ func (s *Server) handleCoreDiscovery(w http.ResponseWriter, req *http.Request) {
 
 func (s *Server) handleAPIGroupsDiscovery(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(KindSession), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(defaultGroupResource, req.Method))
 		return
 	}
 	writeJSON(w, http.StatusOK, &metav1.APIGroupList{
@@ -132,7 +133,7 @@ func (s *Server) handleAPIGroupsDiscovery(w http.ResponseWriter, req *http.Reque
 
 func (s *Server) handleGroupDiscovery(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(KindSession), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(defaultGroupResource, req.Method))
 		return
 	}
 	group := apiGroupDescriptor()
@@ -145,7 +146,7 @@ func (s *Server) handleGroupDiscovery(w http.ResponseWriter, req *http.Request) 
 
 func (s *Server) handleGroupVersionDiscovery(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet {
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(KindSession), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(defaultGroupResource, req.Method))
 		return
 	}
 	writeJSON(w, http.StatusOK, &metav1.APIResourceList{
@@ -154,53 +155,7 @@ func (s *Server) handleGroupVersionDiscovery(w http.ResponseWriter, req *http.Re
 			APIVersion: "v1",
 		},
 		GroupVersion: APIVersion,
-		APIResources: []metav1.APIResource{
-			{
-				Name:         ResourceSessions,
-				SingularName: "session",
-				Namespaced:   true,
-				Kind:         KindSession,
-				Verbs:        metav1.Verbs{"create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"},
-				ShortNames:   []string{"sess"},
-			},
-			{
-				Name:         ResourceSessions + "/status",
-				SingularName: "",
-				Namespaced:   true,
-				Kind:         KindSession,
-				Verbs:        metav1.Verbs{"get", "patch", "update"},
-			},
-			{
-				Name:         ResourceSessionMessages,
-				SingularName: "sessionmessage",
-				Namespaced:   true,
-				Kind:         KindSessionMessage,
-				Verbs:        metav1.Verbs{"create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"},
-				ShortNames:   []string{"smsg"},
-			},
-			{
-				Name:         ResourceSessionMessages + "/status",
-				SingularName: "",
-				Namespaced:   true,
-				Kind:         KindSessionMessage,
-				Verbs:        metav1.Verbs{"get", "patch", "update"},
-			},
-			{
-				Name:         ResourceRuns,
-				SingularName: "run",
-				Namespaced:   true,
-				Kind:         KindRun,
-				Verbs:        metav1.Verbs{"create", "delete", "deletecollection", "get", "list", "patch", "update", "watch"},
-				ShortNames:   []string{"run"},
-			},
-			{
-				Name:         ResourceRuns + "/status",
-				SingularName: "",
-				Namespaced:   true,
-				Kind:         KindRun,
-				Verbs:        metav1.Verbs{"get", "patch", "update"},
-			},
-		},
+		APIResources: discoveryAPIResources(),
 	})
 }
 
@@ -227,105 +182,105 @@ func (s *Server) routeResource(w http.ResponseWriter, req *http.Request, segment
 	case 5:
 		s.routeStatusSubresource(w, req, segments)
 	default:
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(KindSession), req.URL.Path))
+		writeStatusError(w, apierrors.NewNotFound(defaultGroupResource, req.URL.Path))
 	}
 }
 
 func (s *Server) routeClusterResource(w http.ResponseWriter, req *http.Request, resource string) {
-	kind, ok := kindForResource(resource)
+	adapter, ok := lookupObjectAdapterByResource(resource)
 	if !ok {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(resource), resource))
+		writeStatusError(w, apierrors.NewNotFound(schema.GroupResource{Group: GroupName, Resource: resource}, resource))
 		return
 	}
 	if req.Method != http.MethodGet {
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(kind), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(adapter.GroupResource(), req.Method))
 		return
 	}
-	s.handleListOrWatch(w, req, kind, "")
+	s.handleListOrWatch(w, req, adapter, "")
 }
 
 func (s *Server) routeNamespacedCollection(w http.ResponseWriter, req *http.Request, segments []string) {
 	if segments[0] != "namespaces" || segments[1] == "" {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(KindSession), req.URL.Path))
+		writeStatusError(w, apierrors.NewNotFound(defaultGroupResource, req.URL.Path))
 		return
 	}
 	namespace := segments[1]
-	kind, ok := kindForResource(segments[2])
+	adapter, ok := lookupObjectAdapterByResource(segments[2])
 	if !ok {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(segments[2]), segments[2]))
+		writeStatusError(w, apierrors.NewNotFound(schema.GroupResource{Group: GroupName, Resource: segments[2]}, segments[2]))
 		return
 	}
 	switch req.Method {
 	case http.MethodGet:
-		s.handleListOrWatch(w, req, kind, namespace)
+		s.handleListOrWatch(w, req, adapter, namespace)
 	case http.MethodPost:
-		s.handleCreate(w, req, kind, namespace)
+		s.handleCreate(w, req, adapter, namespace)
 	case http.MethodDelete:
-		s.handleDeleteCollection(w, req, kind, namespace)
+		s.handleDeleteCollection(w, req, adapter, namespace)
 	default:
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(kind), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(adapter.GroupResource(), req.Method))
 	}
 }
 
 func (s *Server) routeSingleObject(w http.ResponseWriter, req *http.Request, segments []string) {
 	if segments[0] != "namespaces" || segments[1] == "" || segments[3] == "" {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(KindSession), req.URL.Path))
+		writeStatusError(w, apierrors.NewNotFound(defaultGroupResource, req.URL.Path))
 		return
 	}
 	namespace := segments[1]
-	kind, ok := kindForResource(segments[2])
+	adapter, ok := lookupObjectAdapterByResource(segments[2])
 	if !ok {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(segments[2]), segments[2]))
+		writeStatusError(w, apierrors.NewNotFound(schema.GroupResource{Group: GroupName, Resource: segments[2]}, segments[2]))
 		return
 	}
 	name := segments[3]
 	switch req.Method {
 	case http.MethodGet:
-		s.handleGet(w, req, kind, namespace, name)
+		s.handleGet(w, req, adapter, namespace, name)
 	case http.MethodPut:
-		s.handleUpdate(w, req, kind, namespace, name, false)
+		s.handleUpdate(w, req, adapter, namespace, name, false)
 	case http.MethodPatch:
-		s.handlePatch(w, req, kind, namespace, name, false)
+		s.handlePatch(w, req, adapter, namespace, name, false)
 	case http.MethodDelete:
-		s.handleDelete(w, req, kind, namespace, name)
+		s.handleDelete(w, req, adapter, namespace, name)
 	default:
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(kind), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(adapter.GroupResource(), req.Method))
 	}
 }
 
 func (s *Server) routeStatusSubresource(w http.ResponseWriter, req *http.Request, segments []string) {
 	if segments[0] != "namespaces" || segments[1] == "" || segments[3] == "" || segments[4] != "status" {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(KindSession), req.URL.Path))
+		writeStatusError(w, apierrors.NewNotFound(defaultGroupResource, req.URL.Path))
 		return
 	}
 	namespace := segments[1]
-	kind, ok := kindForResource(segments[2])
+	adapter, ok := lookupObjectAdapterByResource(segments[2])
 	if !ok {
-		writeStatusError(w, apierrors.NewNotFound(groupResourceForKind(segments[2]), segments[2]))
+		writeStatusError(w, apierrors.NewNotFound(schema.GroupResource{Group: GroupName, Resource: segments[2]}, segments[2]))
 		return
 	}
 	name := segments[3]
 	switch req.Method {
 	case http.MethodGet:
-		s.handleGet(w, req, kind, namespace, name)
+		s.handleGet(w, req, adapter, namespace, name)
 	case http.MethodPut:
-		s.handleUpdate(w, req, kind, namespace, name, true)
+		s.handleUpdate(w, req, adapter, namespace, name, true)
 	case http.MethodPatch:
-		s.handlePatch(w, req, kind, namespace, name, true)
+		s.handlePatch(w, req, adapter, namespace, name, true)
 	default:
-		writeStatusError(w, apierrors.NewMethodNotSupported(groupResourceForKind(kind), req.Method))
+		writeStatusError(w, apierrors.NewMethodNotSupported(adapter.GroupResource(), req.Method))
 	}
 }
 
-func (s *Server) handleCreate(w http.ResponseWriter, req *http.Request, kind, namespace string) {
+func (s *Server) handleCreate(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace string) {
 	body, err := readBody(req)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
-	object := newEmptyObject(kind)
+	object := adapter.NewObject()
 	if err := json.Unmarshal(body, object); err != nil {
-		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s JSON: %v", kind, err)))
+		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s JSON: %v", adapter.Kind(), err)))
 		return
 	}
 	var createMeta struct {
@@ -334,11 +289,11 @@ func (s *Server) handleCreate(w http.ResponseWriter, req *http.Request, kind, na
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(body, &createMeta); err != nil {
-		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s metadata JSON: %v", kind, err)))
+		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s metadata JSON: %v", adapter.Kind(), err)))
 		return
 	}
 
-	created, err := s.store.Create(req.Context(), kind, namespace, createMeta.Metadata.GenerateName, object)
+	created, err := s.store.Create(req.Context(), adapter.Kind(), namespace, createMeta.Metadata.GenerateName, object)
 	if err != nil {
 		writeStatusError(w, err)
 		return
@@ -346,8 +301,8 @@ func (s *Server) handleCreate(w http.ResponseWriter, req *http.Request, kind, na
 	writeJSON(w, http.StatusCreated, created)
 }
 
-func (s *Server) handleGet(w http.ResponseWriter, req *http.Request, kind, namespace, name string) {
-	object, err := s.store.Get(req.Context(), kind, namespace, name)
+func (s *Server) handleGet(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace, name string) {
+	object, err := s.store.Get(req.Context(), adapter.Kind(), namespace, name)
 	if err != nil {
 		writeStatusError(w, err)
 		return
@@ -355,30 +310,30 @@ func (s *Server) handleGet(w http.ResponseWriter, req *http.Request, kind, names
 	writeJSON(w, http.StatusOK, object)
 }
 
-func (s *Server) handleListOrWatch(w http.ResponseWriter, req *http.Request, kind, namespace string) {
+func (s *Server) handleListOrWatch(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace string) {
 	query := req.URL.Query()
 	if isTruthyQuery(query.Get("watch")) {
-		s.handleWatch(w, req, kind, namespace, query)
+		s.handleWatch(w, req, adapter, namespace, query)
 		return
 	}
-	s.handleList(w, req, kind, namespace, query)
+	s.handleList(w, req, adapter, namespace, query)
 }
 
-func (s *Server) handleList(w http.ResponseWriter, req *http.Request, kind, namespace string, query url.Values) {
+func (s *Server) handleList(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace string, query url.Values) {
 	listOptions, err := parseListOptions(namespace, query)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
 
-	stream, err := s.store.OpenList(req.Context(), kind, listOptions)
+	stream, err := s.store.OpenList(req.Context(), adapter.Kind(), listOptions)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
 	defer stream.Close()
 
-	writeStreamedListResponse(w, kind, "list", stream)
+	writeStreamedListResponse(w, adapter, "list", stream)
 }
 
 type listItemStream interface {
@@ -415,18 +370,18 @@ func (s *listResultStream) Continue() string {
 	return s.result.Continue
 }
 
-func writeStreamedListResponse(w http.ResponseWriter, kind, operation string, stream listItemStream) {
-	headerWritten, err := streamListResponse(w, kind, stream)
+func writeStreamedListResponse(w http.ResponseWriter, adapter objectAdapter, operation string, stream listItemStream) {
+	headerWritten, err := streamListResponse(w, adapter, stream)
 	if err != nil {
 		if !headerWritten {
 			writeStatusError(w, err)
 			return
 		}
-		log.Printf("sessionserver: error streaming %s %s response: %v", kind, operation, err)
+		log.Printf("sessionserver: error streaming %s %s response: %v", adapter.Kind(), operation, err)
 	}
 }
 
-func streamListResponse(w http.ResponseWriter, kind string, stream listItemStream) (bool, error) {
+func streamListResponse(w http.ResponseWriter, adapter objectAdapter, stream listItemStream) (bool, error) {
 	buffered := bufio.NewWriterSize(w, listStreamBufferSize)
 	headerWritten := false
 	writeHeader := func() error {
@@ -436,7 +391,7 @@ func streamListResponse(w http.ResponseWriter, kind string, stream listItemStrea
 		headerWritten = true
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, err := fmt.Fprintf(buffered, "{\"apiVersion\":%q,\"kind\":%q,\"items\":[", APIVersion, listKindForKind(kind))
+		_, err := fmt.Fprintf(buffered, "{\"apiVersion\":%q,\"kind\":%q,\"items\":[", APIVersion, adapter.ListKind())
 		return err
 	}
 	abortMidStream := func(streamErr error) (bool, error) {
@@ -460,7 +415,7 @@ func streamListResponse(w http.ResponseWriter, kind string, stream listItemStrea
 
 		encoded, err := json.Marshal(object)
 		if err != nil {
-			return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list item: %w", kind, err)))
+			return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list item: %w", adapter.Kind(), err)))
 		}
 
 		if err := writeHeader(); err != nil {
@@ -477,13 +432,13 @@ func streamListResponse(w http.ResponseWriter, kind string, stream listItemStrea
 		itemCount++
 	}
 
-	listMetadata := &protov1alpha1.ListMeta{
+	listMetadata := metav1.ListMeta{
 		ResourceVersion: stream.ResourceVersion(),
 		Continue:        stream.Continue(),
 	}
-	metadataJSON, err := json.Marshal(listMetadata)
+	metadataJSON, err := json.Marshal(&listMetadata)
 	if err != nil {
-		return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list metadata: %w", kind, err)))
+		return abortMidStream(apierrors.NewInternalError(fmt.Errorf("marshaling %s list metadata: %w", adapter.Kind(), err)))
 	}
 
 	if err := writeHeader(); err != nil {
@@ -501,8 +456,8 @@ func streamListResponse(w http.ResponseWriter, kind string, stream listItemStrea
 	return headerWritten, buffered.Flush()
 }
 
-func (s *Server) handleWatch(w http.ResponseWriter, req *http.Request, kind, namespace string, query url.Values) {
-	watchOptions, timeout, err := parseWatchRequest(kind, namespace, query)
+func (s *Server) handleWatch(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace string, query url.Values) {
+	watchOptions, timeout, err := parseWatchRequest(adapter.Kind(), namespace, query)
 	if err != nil {
 		writeStatusError(w, err)
 		return
@@ -603,23 +558,23 @@ func encodeWatchEvent(encoder *json.Encoder, flusher http.Flusher, eventType wat
 	return nil
 }
 
-func (s *Server) handleUpdate(w http.ResponseWriter, req *http.Request, kind, namespace, name string, statusOnly bool) {
+func (s *Server) handleUpdate(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace, name string, statusOnly bool) {
 	body, err := readBody(req)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
-	object := newEmptyObject(kind)
+	object := adapter.NewObject()
 	if err := json.Unmarshal(body, object); err != nil {
-		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s JSON: %v", kind, err)))
+		writeStatusError(w, apierrors.NewBadRequest(fmt.Sprintf("invalid %s JSON: %v", adapter.Kind(), err)))
 		return
 	}
 
 	var updated Object
 	if statusOnly {
-		updated, err = s.store.UpdateStatus(req.Context(), kind, namespace, name, object)
+		updated, err = s.store.UpdateStatus(req.Context(), adapter.Kind(), namespace, name, object)
 	} else {
-		updated, err = s.store.Update(req.Context(), kind, namespace, name, object)
+		updated, err = s.store.Update(req.Context(), adapter.Kind(), namespace, name, object)
 	}
 	if err != nil {
 		writeStatusError(w, err)
@@ -628,7 +583,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, req *http.Request, kind, na
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (s *Server) handlePatch(w http.ResponseWriter, req *http.Request, kind, namespace, name string, statusOnly bool) {
+func (s *Server) handlePatch(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace, name string, statusOnly bool) {
 	body, err := readBody(req)
 	if err != nil {
 		writeStatusError(w, err)
@@ -638,9 +593,9 @@ func (s *Server) handlePatch(w http.ResponseWriter, req *http.Request, kind, nam
 	patchType := parsePatchType(req.Header.Get("Content-Type"))
 	var updated Object
 	if statusOnly {
-		updated, err = s.store.PatchStatus(req.Context(), kind, namespace, name, patchType, body)
+		updated, err = s.store.PatchStatus(req.Context(), adapter.Kind(), namespace, name, patchType, body)
 	} else {
-		updated, err = s.store.Patch(req.Context(), kind, namespace, name, patchType, body)
+		updated, err = s.store.Patch(req.Context(), adapter.Kind(), namespace, name, patchType, body)
 	}
 	if err != nil {
 		writeStatusError(w, err)
@@ -649,14 +604,14 @@ func (s *Server) handlePatch(w http.ResponseWriter, req *http.Request, kind, nam
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func (s *Server) handleDelete(w http.ResponseWriter, req *http.Request, kind, namespace, name string) {
+func (s *Server) handleDelete(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace, name string) {
 	deleteOptions, err := parseDeleteOptions(req)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
 
-	deleted, err := s.store.Delete(req.Context(), kind, namespace, name, deleteOptions)
+	deleted, err := s.store.Delete(req.Context(), adapter.Kind(), namespace, name, deleteOptions)
 	if err != nil {
 		writeStatusError(w, err)
 		return
@@ -664,7 +619,7 @@ func (s *Server) handleDelete(w http.ResponseWriter, req *http.Request, kind, na
 	writeJSON(w, http.StatusOK, deleted)
 }
 
-func (s *Server) handleDeleteCollection(w http.ResponseWriter, req *http.Request, kind, namespace string) {
+func (s *Server) handleDeleteCollection(w http.ResponseWriter, req *http.Request, adapter objectAdapter, namespace string) {
 	listOptions, err := parseListOptions(namespace, req.URL.Query())
 	if err != nil {
 		writeStatusError(w, err)
@@ -676,12 +631,12 @@ func (s *Server) handleDeleteCollection(w http.ResponseWriter, req *http.Request
 		return
 	}
 
-	result, err := s.store.DeleteCollection(req.Context(), kind, namespace, listOptions, deleteOptions)
+	result, err := s.store.DeleteCollection(req.Context(), adapter.Kind(), namespace, listOptions, deleteOptions)
 	if err != nil {
 		writeStatusError(w, err)
 		return
 	}
-	writeStreamedListResponse(w, kind, "delete collection", &listResultStream{result: result})
+	writeStreamedListResponse(w, adapter, "delete collection", &listResultStream{result: result})
 }
 
 func parseListOptions(namespace string, query url.Values) (ListOptions, error) {
@@ -762,30 +717,6 @@ func parsePatchType(contentType string) types.PatchType {
 		return types.PatchType(strings.TrimSpace(contentType))
 	}
 	return types.PatchType(mediaType)
-}
-
-func kindForResource(resource string) (string, bool) {
-	switch resource {
-	case ResourceSessions:
-		return KindSession, true
-	case ResourceSessionMessages:
-		return KindSessionMessage, true
-	case ResourceRuns:
-		return KindRun, true
-	default:
-		return "", false
-	}
-}
-
-func listKindForKind(kind string) string {
-	switch kind {
-	case KindSession:
-		return KindSessionList
-	case KindRun:
-		return KindRunList
-	default:
-		return KindSessionMessageList
-	}
 }
 
 func isTruthyQuery(value string) bool {
