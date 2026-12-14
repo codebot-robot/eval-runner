@@ -1582,7 +1582,11 @@ const runDetailTemplate = `
           <div class="meta-tile">
             <div class="label">Artifacts</div>
             <div class="value mono" style="font-size:12px">{{ if .ArtifactsPrefix }}{{ if .ArtifactsURL }}<a class="log-path mono" href="{{ .ArtifactsURL }}" target="_blank" rel="noopener noreferrer" title="{{ .ArtifactsPrefix }}">{{ .ArtifactsPrefix }}</a>{{ else }}<span class="log-path" title="{{ .ArtifactsPrefix }}">{{ .ArtifactsPrefix }}</span>{{ end }}{{ else }}—{{ end }}</div>
-          </div>
+          </div>{{- if .ManifestPath }}
+          <div class="meta-tile">
+            <div class="label">Manifest</div>
+            <div class="value mono" style="font-size:12px">{{- if .ManifestLink }}<a class="log-path mono" href="{{ .ManifestLink }}" title="{{ .ManifestPath }}">manifest.json</a>{{- if .RawManifestLink }} <a href="{{ .RawManifestLink }}" style="font-size:12px;margin-left:6px">raw</a>{{- end }}{{- else }}<span class="log-path" title="{{ .ManifestPath }}">manifest.json</span>{{- if .ManifestUnavailable }} <span style="font-size:11px;font-weight:normal;color:var(--muted)">(artifact storage unavailable)</span>{{- end }}{{- end }}</div>
+          </div>{{- end }}
         </div>
 
         {{- with .SuiteEstimate }}{{ template "suite_estimate_banner" . }}{{- end }}
@@ -2797,9 +2801,72 @@ func parseComparisonDetailTemplate(name, text string) *template.Template {
 	return template.Must(t.Parse(text))
 }
 
+const runManifestCSS = `
+.breadcrumb { font-size: 13px; color: var(--muted); padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--canvas); display: flex; align-items: center; gap: 6px; }
+.breadcrumb a { color: var(--indigo); text-decoration: none; }
+.breadcrumb a:hover { text-decoration: underline; }
+.btn-page { font-size: 13px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); text-decoration: none; background: var(--surface); }
+.btn-page:hover { background: var(--canvas); text-decoration: none; }
+.manifest-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.manifest-json { margin: 0; padding: 16px; background: var(--canvas); border: 1px solid var(--line); border-radius: 8px; font-family: var(--mono); font-size: 13px; line-height: 1.5; color: var(--ink); overflow-x: auto; white-space: pre; }
+`
+
+const runManifestTemplate = `
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .RunName }} · Manifest · eval-runner</title>
+  <style>` + baseCSS + runManifestCSS + `</style>
+</head>
+<body>{{ template "repo_header" . }}
+
+  <main class="container">
+    <div class="card">
+      <div class="breadcrumb">
+        <a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">Runs</a> / <a href="{{ .RunLink }}" class="mono">{{ .RunName }}</a> / <span class="mono">manifest.json</span>
+      </div>
+      <div class="card-header">
+        <div>
+          <h1 class="card-title mono" style="font-size:20px">manifest.json</h1>
+          <div class="mono" style="font-size:12px;color:var(--muted);margin-top:6px;display:flex;align-items:center;flex-wrap:wrap;gap:6px">
+            <span>Run {{ .RunName }}</span>{{- if .Commit }}<span>·</span><span>commit {{ .Commit }}</span>{{- end }}{{- if .Model }}<span>·</span><span>{{ .Model }}</span>{{- end }}{{- if .ManifestPath }}<span>·</span><span class="log-path" title="{{ .ManifestPath }}">{{ .ManifestPath }}</span>{{- end }}
+          </div>
+        </div>
+        <div class="manifest-actions">
+          {{- if and .ManifestJSON .RawManifestLink }}
+          <a href="{{ .RawManifestLink }}" class="btn-page">Raw JSON</a>
+          <a href="{{ .RawManifestLink }}" download="manifest.json" class="btn-page">Download</a>
+          {{- end }}
+          <a href="{{ .RunLink }}" style="font-size:13px;color:var(--muted)">← Back to Run</a>
+        </div>
+      </div>
+      <div class="card-body">
+        {{- if .StorageMessage }}
+        <div class="msg-alert" style="margin-top:0">{{ .StorageMessage }}</div>
+        {{- else if .LoadErrorMessage }}
+        <div class="msg-alert" style="margin-top:0">{{ .LoadErrorMessage }}</div>
+        {{- else }}
+        <pre class="manifest-json">{{ .ManifestJSON }}</pre>
+        {{- end }}
+      </div>
+      <div class="card-footer">
+        <span>{{ .ArtifactFooter }}</span>
+        {{- if .Version }}
+        <span>eval-runner {{ .Version }}</span>
+        {{- end }}
+      </div>
+    </div>
+  </main>
+</body>
+</html>
+`
+
 var (
 	tmplRunsList         = parseTemplate("runs_list", runsListTemplate)
 	tmplRunDetail        = parseTemplate("run_detail", runDetailTemplate)
+	tmplRunManifest      = parseTemplate("run_manifest", runManifestTemplate)
 	tmplComparisonsList  = parseComparisonsListTemplate("comparisons_list", comparisonsListTemplate)
 	tmplComparisonTable  = template.Must(template.New("comparison_table").Funcs(funcMap).Parse(ComparisonTableTemplate))
 	tmplComparisonDetail = parseComparisonDetailTemplate("comparison_detail", comparisonDetailTemplate)

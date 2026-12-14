@@ -1,0 +1,252 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package ui
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+func runManifestLinks(ref RepoRef, namespace, linkNamespace, runName string) (manifestLink, rawManifestLink string) {
+	if ref.Host != "" {
+		return repoLink(ref, fmt.Sprintf("/runs/%s/manifest", runName), linkNamespace),
+			repoLink(ref, fmt.Sprintf("/runs/%s/manifest.json", runName), linkNamespace)
+	}
+	return BuildRunManifestLink(namespace, runName), BuildRunManifestRawLink(namespace, runName)
+}
+
+func formatManifestJSON(data []byte) string {
+	var formatted bytes.Buffer
+	if err := json.Indent(&formatted, data, "", "  "); err != nil {
+		return string(data)
+	}
+	return formatted.String()
+}
+
+func (s *Server) handleRunManifest(w http.ResponseWriter, r *http.Request) {
+	s.serveLegacyRunManifest(w, r, false)
+}
+
+func (s *Server) handleRunManifestRaw(w http.ResponseWriter, r *http.Request) {
+	s.serveLegacyRunManifest(w, r, true)
+}
+
+func (s *Server) handleRepoRunManifest(w http.ResponseWriter, r *http.Request) {
+	s.serveRepoRunManifest(w, r, false)
+}
+
+func (s *Server) handleRepoRunManifestRaw(w http.ResponseWriter, r *http.Request) {
+	s.serveRepoRunManifest(w, r, true)
+}
+
+func (s *Server) getRunOrWriteError(w http.ResponseWriter, r *http.Request, namespace, runName string) (*v1alpha1.Run, bool) {
+	var run v1alpha1.Run
+	if err := s.readerFor(namespace).Get(r.Context(), types.NamespacedName{Namespace: namespace, Name: runName}, &run); err != nil {
+		if apierrors.IsNotFound(err) {
+			httpError(w, http.StatusNotFound, "run not found", "", nil)
+			return nil, false
+		}
+		if apierrors.IsForbidden(err) {
+			httpError(w, http.StatusForbidden, "forbidden: access to run denied", fmt.Sprintf("access to run %s/%s denied", namespace, runName), err)
+			return nil, false
+		}
+		httpError(w, http.StatusInternalServerError, "failed to get run", fmt.Sprintf("failed to get run %s/%s", namespace, runName), err)
+		return nil, false
+	}
+	return &run, true
+}
+
+func (s *Server) serveLegacyRunManifest(w http.ResponseWriter, r *http.Request, raw bool) {
+	namespace := r.PathValue("namespace")
+	runName := r.PathValue("name")
+	if !isValidNamespace(namespace) || !isValidResourceName(runName) {
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", namespace, runName), nil)
+		return
+	}
+	run, ok := s.getRunOrWriteError(w, r, namespace, runName)
+	if !ok {
+		return
+	}
+
+	ref, hasRef := targetRepoRef(run)
+	if !hasRef || ref.IsZero() {
+		ref, hasRef = runRepoRef(run)
+	}
+	if hasRef && !ref.IsZero() {
+		suffix := "/manifest"
+		if raw {
+			suffix = "/manifest.json"
+		}
+		http.Redirect(w, r, s.redirectURLWithQuery(ref.Path()+"/runs/"+runName+suffix, r, namespace), http.StatusPermanentRedirect)
+		return
+	}
+
+	s.renderRunManifest(w, r, run, namespace, RepoRef{}, raw)
+}
+
+func (s *Server) serveRepoRunManifest(w http.ResponseWriter, r *http.Request, raw bool) {
+	ref, ok := s.parseRouteRepo(r)
+	if !ok {
+		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
+		return
+	}
+	runName := r.PathValue("name")
+	if !isValidResourceName(runName) {
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid run name: %q", runName), nil)
+		return
+	}
+	namespace, err := s.namespaceFor(r)
+	if err != nil {
+		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
+		return
+	}
+
+	run, ok := s.getRunOrWriteError(w, r, namespace, runName)
+	if !ok {
+		return
+	}
+
+	runBelongs := runBelongsToRepo(run, ref)
+	if !runBelongs {
+		var comparisonList v1alpha1.ComparisonList
+		if err := s.readerFor(namespace).List(r.Context(), &comparisonList, client.InNamespace(namespace)); err != nil {
+			log.Printf("failed to list comparisons in namespace %s for run repo fallback: %v", namespace, err)
+		}
+		runBelongs = runBelongsToRepo(run, ref, comparisonList.Items...)
+	}
+	if !runBelongs {
+		httpError(w, http.StatusNotFound, "run not found", fmt.Sprintf("run %s/%s does not belong to repo %s", namespace, runName, ref), nil)
+		return
+	}
+
+	s.renderRunManifest(w, r, run, namespace, ref, raw)
+}
+
+func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, namespace string, ref RepoRef, raw bool) {
+	if run.Status.Discovery == nil || run.Status.Discovery.ManifestPath == "" {
+		httpError(w, http.StatusNotFound, "manifest not found for run", "", nil)
+		return
+	}
+
+	manifestPath := run.Status.Discovery.ManifestPath
+	linkNamespace := s.linkNamespace(namespace)
+	_, rawManifestLink := runManifestLinks(ref, namespace, linkNamespace, run.Name)
+
+	view := RunManifestView{
+		ActiveTab:       NavTabRuns,
+		Repo:            ref,
+		Namespace:       namespace,
+		LinkNamespace:   linkNamespace,
+		RunName:         run.Name,
+		RunLink:         runLink(ref, run.Name, linkNamespace, namespace),
+		Commit:          ShortCommit(run.Spec.Repo.Commit),
+		Model:           run.Spec.Model,
+		ManifestPath:    manifestPath,
+		RawManifestLink: rawManifestLink,
+		ArtifactFooter:  FormatArtifactFooter(s.ArtifactSink()),
+		Version:         s.cfg.Version,
+	}
+
+	renderHTML := func() {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := tmplRunManifest.Execute(w, view); err != nil {
+			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
+		}
+	}
+	respondFailure := func(rawStatus int, rawMessage, htmlMessage string, storageError bool) {
+		if raw {
+			httpError(w, rawStatus, rawMessage, "", nil)
+			return
+		}
+		if storageError {
+			view.StorageMessage = htmlMessage
+		} else {
+			view.LoadErrorMessage = htmlMessage
+		}
+		renderHTML()
+	}
+
+	if !s.hasArtifactStorage() {
+		respondFailure(http.StatusServiceUnavailable, "artifact storage is not configured",
+			"artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config", true)
+		return
+	}
+	if unavailableErr, unavailable := artifacts.IsUnavailable(s.reloadableSink); unavailable {
+		if unavailableErr != nil {
+			log.Printf("artifact storage unavailable for %s/%s manifest: %v", namespace, run.Name, unavailableErr)
+		}
+		respondFailure(http.StatusServiceUnavailable, "artifact storage is currently unavailable; see UI logs",
+			"artifact storage is currently unavailable; see UI logs", true)
+		return
+	}
+	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, manifestPath, "manifest path"); statusCode != 0 {
+		httpError(w, statusCode, message, "", nil)
+		return
+	}
+
+	data, err := s.reloadableSink.Load(r.Context(), manifestPath)
+	if err != nil {
+		var tooLargeError *artifacts.ArtifactTooLargeError
+		switch {
+		case artifacts.IsNotFound(err):
+			respondFailure(http.StatusNotFound, "manifest not found in artifact storage",
+				"The discovered manifest was not found in artifact storage.", false)
+		case errors.As(err, &tooLargeError) || strings.Contains(err.Error(), "exceeds maximum load size"):
+			respondFailure(http.StatusRequestEntityTooLarge, "manifest exceeds maximum size limit",
+				"The discovered manifest exceeds the maximum display size limit.", false)
+		default:
+			log.Printf("storage error loading manifest %s for %s/%s: %v", manifestPath, namespace, run.Name, err)
+			respondFailure(http.StatusBadGateway, "artifact storage unavailable; see UI logs",
+				"Artifact storage is currently unavailable; see UI logs.", false)
+		}
+		return
+	}
+
+	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
+		respondFailure(http.StatusRequestEntityTooLarge, "manifest exceeds maximum size limit",
+			"The discovered manifest exceeds the maximum display size limit.", false)
+		return
+	}
+
+	if raw {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if disposition := mime.FormatMediaType("inline", map[string]string{"filename": "manifest.json"}); disposition != "" {
+			w.Header().Set("Content-Disposition", disposition)
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		w.WriteHeader(http.StatusOK)
+		if _, writeErr := w.Write(data); writeErr != nil {
+			log.Printf("error writing manifest for %s/%s: %v", namespace, run.Name, writeErr)
+		}
+		return
+	}
+
+	view.ManifestJSON = formatManifestJSON(data)
+	renderHTML()
+}
