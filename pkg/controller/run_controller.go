@@ -1429,13 +1429,6 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		r.readWriteTracker().Record(req.NamespacedName, run.ResourceVersion)
 	}
 
-	// Fail fast if artifact storage is configured but unavailable.
-	if unavailErr, isUnavail := artifacts.IsUnavailable(r.artifactSink()); isUnavail {
-		msg := fmt.Sprintf("artifactBucket is set but artifact storage is unavailable: %v", unavailErr)
-		logger.Error(unavailErr, "artifact storage is unavailable; failing Run", "run", run.Name)
-		return r.failRun(ctx, &run, nil, msg)
-	}
-
 	// If Run is already in Running phase, proceed to task sample execution
 	if run.Status.Phase == v1alpha1.RunPhaseRunning {
 		return r.reconcileRunning(ctx, req, &run)

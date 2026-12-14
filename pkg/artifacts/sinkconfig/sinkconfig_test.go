@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gke-labs/eval-runner/internal/fakes"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -558,14 +559,19 @@ func TestProbeArtifactSink(t *testing.T) {
 		}
 	})
 
-	t.Run("unavailable sink", func(t *testing.T) {
+	t.Run("gcs sink access error", func(t *testing.T) {
 		expectedErr := errors.New("metadata unreachable")
-		unavail := artifacts.NewUnavailableSink("my-bucket", expectedErr)
-		if err := ProbeArtifactSink(ctx, unavail); !errors.Is(err, expectedErr) {
+		fakeStorage := fakes.NewFakeStorageClient()
+		fakeStorage.BucketAccessError = expectedErr
+		gcsSink, err := gcs.New(ctx, "my-bucket", gcs.WithStorageClient(fakeStorage))
+		if err != nil {
+			t.Fatalf("gcs.New failed: %v", err)
+		}
+		if err := ProbeArtifactSink(ctx, gcsSink); !errors.Is(err, expectedErr) {
 			t.Fatalf("expected %v, got %v", expectedErr, err)
 		}
 
-		reloadable := artifacts.NewReloadableSink(unavail)
+		reloadable := artifacts.NewReloadableSink(gcsSink)
 		if err := ProbeArtifactSink(ctx, reloadable); !errors.Is(err, expectedErr) {
 			t.Fatalf("expected %v from reloadable, got %v", expectedErr, err)
 		}

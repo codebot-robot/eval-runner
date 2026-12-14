@@ -266,13 +266,6 @@ func (r *ComparisonReconciler) now() time.Time {
 	return time.Now()
 }
 
-func (r *ComparisonReconciler) artifactSink() artifacts.ArtifactSink {
-	if r.ArtifactSink != nil {
-		return r.ArtifactSink
-	}
-	return &artifacts.NoopSink{}
-}
-
 func (r *ComparisonReconciler) artifactSinkTimeout() time.Duration {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
@@ -1174,7 +1167,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 	comp *v1alpha1.Comparison,
 	baseRun, candRun *v1alpha1.Run,
 ) []forge.CheckRunAnnotation {
-	if candRun == nil || r.artifactSink() == nil {
+	if candRun == nil || r.ArtifactSink == nil {
 		return nil
 	}
 
@@ -1226,7 +1219,7 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		for _, ct := range candRun.Status.Evals {
 			if ct.ID == mt.ID && ct.LogPath != "" && ct.Samples > ct.Successes {
 				loadCtx, loadCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
-				data, err := artifacts.LoadWithTimeout(loadCtx, r.artifactSink(), ct.LogPath)
+				data, err := artifacts.LoadWithTimeout(loadCtx, r.ArtifactSink, ct.LogPath)
 				loadCancel()
 				if err == nil && len(data) > 0 {
 					taskLogs[mt.ID] = data
@@ -1424,7 +1417,10 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 		return nil, fmt.Errorf("failed to list runs by batch-key: %w", err)
 	}
 
-	expectedPrefix := r.artifactSink().ArtifactPrefix(commit)
+	var expectedPrefix string
+	if r.ArtifactSink != nil {
+		expectedPrefix = r.ArtifactSink.ArtifactPrefix(commit)
+	}
 	for i := range runList.Items {
 		run := &runList.Items[i]
 		if run.Status.Phase == v1alpha1.RunPhaseCompleted && run.DeletionTimestamp == nil {
@@ -1831,7 +1827,7 @@ type resolvedAffinity struct {
 }
 
 func (r *ComparisonReconciler) loadManifest(ctx context.Context, candRun, baseRun *v1alpha1.Run) (*v1alpha1.Manifest, error) {
-	sink := r.artifactSink()
+	sink := r.ArtifactSink
 	if sink == nil {
 		return nil, nil
 	}
@@ -2782,8 +2778,11 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 
 			// Verify that log paths match the commit prefixes of the respective runs
-			candPrefix := r.artifactSink().ArtifactPrefix(pair.candRun.Spec.Repo.Commit)
-			basePrefix := r.artifactSink().ArtifactPrefix(pair.baseRun.Spec.Repo.Commit)
+			var candPrefix, basePrefix string
+			if r.ArtifactSink != nil {
+				candPrefix = r.ArtifactSink.ArtifactPrefix(pair.candRun.Spec.Repo.Commit)
+				basePrefix = r.ArtifactSink.ArtifactPrefix(pair.baseRun.Spec.Repo.Commit)
+			}
 
 			candMismatch := candPrefix != "" && !strings.HasPrefix(candTask.LogPath, candPrefix)
 			baseMismatch := basePrefix != "" && !strings.HasPrefix(baseTask.LogPath, basePrefix)
@@ -2825,7 +2824,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 			// Load Inspect log for candidate
 			candCtx, candCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
-			candData, err := artifacts.LoadWithTimeout(candCtx, r.artifactSink(), candTask.LogPath)
+			candData, err := artifacts.LoadWithTimeout(candCtx, r.ArtifactSink, candTask.LogPath)
 			candCancel()
 			if err != nil {
 				if artifacts.IsNotFound(err) {
@@ -2858,7 +2857,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 			// Load Inspect log for baseline
 			baseCtx, baseCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
-			baseData, err := artifacts.LoadWithTimeout(baseCtx, r.artifactSink(), baseTask.LogPath)
+			baseData, err := artifacts.LoadWithTimeout(baseCtx, r.ArtifactSink, baseTask.LogPath)
 			baseCancel()
 			if err != nil {
 				if artifacts.IsNotFound(err) {
@@ -3957,17 +3956,19 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	var summaryPath string
-	artJSON, err := json.MarshalIndent(artifact, "", "  ")
-	if err != nil {
-		logger.Error(err, "failed to marshal comparison artifact", "comparison", comp.Name)
-	} else {
-		storeCtx, storeCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
-		storedPath, storeErr := artifacts.StoreComparisonWithTimeout(storeCtx, r.artifactSink(), comp.Name, artJSON)
-		storeCancel()
-		if storeErr != nil {
-			logger.Error(storeErr, "failed to store comparison artifact in sink", "comparison", comp.Name)
+	if r.ArtifactSink != nil {
+		artJSON, err := json.MarshalIndent(artifact, "", "  ")
+		if err != nil {
+			logger.Error(err, "failed to marshal comparison artifact", "comparison", comp.Name)
 		} else {
-			summaryPath = storedPath
+			storeCtx, storeCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
+			storedPath, storeErr := artifacts.StoreComparisonWithTimeout(storeCtx, r.ArtifactSink, comp.Name, artJSON)
+			storeCancel()
+			if storeErr != nil {
+				logger.Error(storeErr, "failed to store comparison artifact in sink", "comparison", comp.Name)
+			} else {
+				summaryPath = storedPath
+			}
 		}
 	}
 

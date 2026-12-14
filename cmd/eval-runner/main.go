@@ -366,14 +366,15 @@ func main() {
 	}
 	if clusterConfig.ArtifactBucket != "" && sink != nil {
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if probeErr := sinkconfig.ProbeArtifactSink(probeCtx, sink); probeErr != nil {
-			setupLog.Info(fmt.Sprintf("WARN: artifactBucket is set but artifact storage is unavailable: %v; ensure workload identity or pod credentials are configured, or set artifactBucket: %q in eval-runner-config to disable", probeErr, configkeys.ConfigSentinelDisabled))
-			if closeErr := sink.Close(); closeErr != nil {
-				setupLog.Error(closeErr, "closing replaced artifact sink")
-			}
-			sink = artifacts.NewUnavailableSink(clusterConfig.ArtifactBucket, probeErr)
-		}
+		probeErr := sinkconfig.ProbeArtifactSink(probeCtx, sink)
 		probeCancel()
+		if probeErr != nil {
+			setupLog.Error(probeErr, "artifactBucket is set but artifact storage is unavailable; ensure workload identity or pod credentials are configured, or set artifactBucket to disabled in eval-runner-config", "bucket", clusterConfig.ArtifactBucket, "disableValue", configkeys.ConfigSentinelDisabled)
+			if closeErr := sink.Close(); closeErr != nil {
+				setupLog.Error(closeErr, "closing artifact sink")
+			}
+			os.Exit(1)
+		}
 	}
 	if sink == nil {
 		setupLog.Info("neither artifactBucket nor artifactDir configured; using default in-memory sink (non-durable: controller restarts reset Runs to Pending to re-discover)")
