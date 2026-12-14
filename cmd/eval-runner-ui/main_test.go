@@ -544,6 +544,7 @@ func TestUIWithSessionServerRunServerURL(t *testing.T) {
 		Cache:            readers.cache,
 		CacheSyncChecker: readers.cacheSyncChecker,
 		DefaultNamespace: "eval-runner",
+		RunServerURL:     resolvedUIOptions.RunServerURL,
 	})
 
 	getPage := func(path string) *httptest.ResponseRecorder {
@@ -563,6 +564,11 @@ func TestUIWithSessionServerRunServerURL(t *testing.T) {
 		t.Fatalf("GET / = %d, want 200 (body: %s)", indexResp.Code, indexResp.Body.String())
 	} else if !strings.Contains(indexResp.Body.String(), "gke-labs/eval-runner") {
 		t.Errorf("GET / missing repo gke-labs/eval-runner: %s", indexResp.Body.String())
+	}
+
+	// Empty repository overview renders empty state from sessionserver run stats.
+	if emptyOverviewResp := getPage("/github.com/gke-labs/empty-repo"); emptyOverviewResp.Code != http.StatusOK || !strings.Contains(emptyOverviewResp.Body.String(), "No observations recorded") {
+		t.Errorf("GET empty repo overview = %d, unexpected body: %s", emptyOverviewResp.Code, emptyOverviewResp.Body.String())
 	}
 
 	// Runs list page lists seeded Runs from sessionserver.
