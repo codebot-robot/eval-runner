@@ -49,6 +49,7 @@ type EvalEstimate struct {
 	Uncertainty             float64        `json:"uncertainty"`
 	Samples                 int            `json:"samples"`
 	Failures                int            `json:"failures"`
+	CrossModelSpread        float64        `json:"crossModelSpread,omitempty"`
 	InfrastructureErrorRate float64        `json:"infrastructureErrorRate"`
 	ObservationCount        int            `json:"observationCount"`
 	LastObservedAt          *time.Time     `json:"lastObservedAt,omitempty"`
@@ -97,12 +98,22 @@ func (history *HistoryEstimate) Eval(taskID string) EvalEstimate {
 // (repository, branch, model) into per-Task and per-EvalSet estimates.
 // When options.Model is empty, the newest matching Run's model is used.
 func EstimateHistory(runs []*v1alpha1.Run, options HistoryEstimateOptions) *HistoryEstimate {
-	matched, resolvedModel := selectHistoryRuns(runs, options)
+	matched, allModelRuns, resolvedModel := selectHistoryRuns(runs, options)
+	evals := estimateEvals(matched, options.KnownEvals)
+	maxRuns := options.MaxRuns
+	if maxRuns <= 0 {
+		maxRuns = DefaultHistoryMaxRuns
+	}
+	if spreadByID := computeCrossModelSpread(allModelRuns, maxRuns); len(spreadByID) > 0 {
+		for i := range evals {
+			evals[i].CrossModelSpread = spreadByID[evals[i].ID]
+		}
+	}
 	result := &HistoryEstimate{
 		Branch:   options.Branch,
 		Model:    resolvedModel,
 		RunCount: len(matched),
-		Evals:    estimateEvals(matched, options.KnownEvals),
+		Evals:    evals,
 		EvalSets: estimateEvalSets(matched),
 	}
 	if !options.Repository.IsZero() {
@@ -243,7 +254,7 @@ func estimateEvalSets(runs []*v1alpha1.Run) []EvalSetEstimate {
 	return estimates
 }
 
-func selectHistoryRuns(runs []*v1alpha1.Run, options HistoryEstimateOptions) ([]*v1alpha1.Run, string) {
+func selectHistoryRuns(runs []*v1alpha1.Run, options HistoryEstimateOptions) ([]*v1alpha1.Run, []*v1alpha1.Run, string) {
 	maxRuns := options.MaxRuns
 	if maxRuns <= 0 {
 		maxRuns = DefaultHistoryMaxRuns
@@ -273,11 +284,65 @@ func selectHistoryRuns(runs []*v1alpha1.Run, options HistoryEstimateOptions) ([]
 	if model == "" && len(eligible) > 0 {
 		model = eligible[0].Spec.Model
 	}
-	eligible = slices.DeleteFunc(eligible, func(run *v1alpha1.Run) bool { return run.Spec.Model != model })
-	if len(eligible) > maxRuns {
-		eligible = eligible[:maxRuns]
+	var matched []*v1alpha1.Run
+	for _, run := range eligible {
+		if run.Spec.Model == model {
+			matched = append(matched, run)
+			if len(matched) == maxRuns {
+				break
+			}
+		}
 	}
-	return eligible, model
+	return matched, eligible, model
+}
+
+func computeCrossModelSpread(runs []*v1alpha1.Run, maxRunsPerModel int) map[string]float64 {
+	type modelCounts struct{ samples, successes int }
+	runsPerModel := make(map[string]int)
+	perEvalModel := make(map[string]map[string]modelCounts)
+	for _, run := range runs {
+		model := run.Spec.Model
+		if runsPerModel[model] >= maxRunsPerModel {
+			continue
+		}
+		runsPerModel[model]++
+		for _, task := range run.Status.Evals {
+			if task.ID == "" || (task.Phase != v1alpha1.EvalPhaseCompleted && task.Phase != v1alpha1.EvalPhaseFailed) {
+				continue
+			}
+			extracted, ok := ExtractEvalCounts(task)
+			if !ok {
+				continue
+			}
+			scored := max(extracted.Successes, extracted.Samples-max(task.ErrorSamples, 0))
+			if scored <= 0 {
+				continue
+			}
+			if perEvalModel[task.ID] == nil {
+				perEvalModel[task.ID] = make(map[string]modelCounts)
+			}
+			entry := perEvalModel[task.ID][model]
+			entry.samples += scored
+			entry.successes += extracted.Successes
+			perEvalModel[task.ID][model] = entry
+		}
+	}
+	if len(runsPerModel) < 2 {
+		return nil
+	}
+	spread := make(map[string]float64, len(perEvalModel))
+	for evalID, byModel := range perEvalModel {
+		if len(byModel) < 2 {
+			continue
+		}
+		minRate, maxRate := 1.0, 0.0
+		for _, entry := range byModel {
+			rate := float64(entry.successes) / float64(entry.samples)
+			minRate, maxRate = min(minRate, rate), max(maxRate, rate)
+		}
+		spread[evalID] = maxRate - minRate
+	}
+	return spread
 }
 
 func runMatchesRepository(run *v1alpha1.Run, ref forge.RepoRef) bool {
