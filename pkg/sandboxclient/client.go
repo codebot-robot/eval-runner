@@ -100,6 +100,9 @@ type Client interface {
 	// PollAsync inspects the state and captured output of a previously started async task.
 	PollAsync(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
 
+	// CancelAsync terminates the detached process group of an async task and returns any captured partial output.
+	CancelAsync(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
+
 	// ReadFileTo streams a file from the sandbox filesystem via REST into destination,
 	// failing with *discovery.LimitError if the file exceeds limit bytes (or the client's
 	// configured read file limit when limit <= 0).

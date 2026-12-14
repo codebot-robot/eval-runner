@@ -1156,80 +1156,127 @@ func TestSessionMessageReconciler_RestartRecovery(t *testing.T) {
 }
 
 func TestSessionMessageReconciler_AsyncToolCommandTimeout(t *testing.T) {
-	scheme := setupScheme(t)
-	baseTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
-	currentTime := baseTime
-
-	session := &v1alpha1.Session{
-		ObjectMeta: metav1.ObjectMeta{Name: "session-cmd-timeout", Namespace: "eval-runner"},
-		Spec: v1alpha1.SessionSpec{
-			Model:                 "google/gemini-2.5-flash",
-			Instruction:           "run slow command",
-			Sandbox:               v1alpha1.SessionSandboxReference{Name: "sb", Namespace: "eval-runner-sandbox"},
-			CommandTimeoutSeconds: 5,
-		},
-	}
-
-	var secondRequest agent.Request
-	model := &fakeSessionModel{
-		responses: []func(request agent.Request) (*agent.Response, error){
-			func(request agent.Request) (*agent.Response, error) {
-				return &agent.Response{
-					ToolCalls: []agent.ToolCall{{ID: "c1", Command: "sleep 60"}},
+	testCases := []struct {
+		name               string
+		maxOutputBytes     int32
+		cancelFn           func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error)
+		wantOutputContains []string
+	}{
+		{
+			name:           "captures bounded partial output and cancels process group",
+			maxOutputBytes: 120,
+			cancelFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return &sandboxclient.AsyncTaskStatus{
+					State:  sandboxclient.AsyncTaskCompleted,
+					Stdout: "Setting up packages...\n" + strings.Repeat("x", 200) + "\n",
+					Stderr: "debconf: waiting for lock\n",
 				}, nil
 			},
-			func(request agent.Request) (*agent.Response, error) {
-				secondRequest = request
-				return &agent.Response{Text: "handled timeout"}, nil
+			wantOutputContains: []string{
+				"Setting up packages...",
+				"[...",
+				"debconf: waiting for lock",
+				"command timed out after 5s",
 			},
 		},
+		{
+			name: "logs cancel error without aborting turn",
+			cancelFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				return nil, errors.New("sandboxd unreachable")
+			},
+			wantOutputContains: []string{"command timed out after 5s"},
+		},
 	}
 
-	pollCount := 0
-	fakeClient := &sandboxclient.FakeClient{
-		StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
-			return nil
-		},
-		PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
-			pollCount++
-			if pollCount == 1 {
-				currentTime = currentTime.Add(2 * time.Second)
-			} else {
-				currentTime = currentTime.Add(4 * time.Second) // total 6s >= 5s CommandTimeoutSeconds
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := setupScheme(t)
+			baseTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+			currentTime := baseTime
+
+			session := &v1alpha1.Session{
+				ObjectMeta: metav1.ObjectMeta{Name: "session-cmd-timeout", Namespace: "eval-runner"},
+				Spec: v1alpha1.SessionSpec{
+					Model:                 "google/gemini-2.5-flash",
+					Instruction:           "run slow command",
+					Sandbox:               v1alpha1.SessionSandboxReference{Name: "sb", Namespace: "eval-runner-sandbox"},
+					CommandTimeoutSeconds: 5,
+					MaxOutputBytes:        testCase.maxOutputBytes,
+				},
 			}
-			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning}, nil
-		},
-	}
 
-	kubeClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(session).
-		WithStatusSubresource(session, &v1alpha1.SessionMessage{}).
-		Build()
-	nowFn := func() time.Time { return currentTime }
-	sessionReconciler := &SessionReconciler{
-		Client: kubeClient,
-		Scheme: scheme,
-		Now:    nowFn,
-	}
-	messageReconciler := &SessionMessageReconciler{
-		Client:        kubeClient,
-		Scheme:        scheme,
-		SandboxClient: fakeClient,
-		AgentModel:    model,
-		Now:           nowFn,
-	}
+			var secondRequest agent.Request
+			model := &fakeSessionModel{
+				responses: []func(request agent.Request) (*agent.Response, error){
+					func(request agent.Request) (*agent.Response, error) {
+						return &agent.Response{
+							ToolCalls: []agent.ToolCall{{ID: "c1", Command: "sleep 60"}},
+						}, nil
+					},
+					func(request agent.Request) (*agent.Response, error) {
+						secondRequest = request
+						return &agent.Response{Text: "handled timeout"}, nil
+					},
+				},
+			}
 
-	terminal := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, session.Namespace, session.Name, 25)
-	if terminal.Status.Phase != v1alpha1.SessionPhaseSucceeded || terminal.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
-		t.Fatalf("expected Succeeded/Completed after tool command timeout, got %s/%s", terminal.Status.Phase, terminal.Status.Outcome)
-	}
-	if len(secondRequest.Messages) != 3 || len(secondRequest.Messages[2].ToolResults) != 1 {
-		t.Fatalf("expected tool timeout result passed to next model turn, got %+v", secondRequest.Messages)
-	}
-	toolResult := secondRequest.Messages[2].ToolResults[0]
-	if toolResult.ExitCode != 1 || !strings.Contains(toolResult.Output, "context deadline exceeded") {
-		t.Errorf("expected timeout tool result (exitCode=1, context deadline exceeded), got %+v", toolResult)
+			pollCount := 0
+			fakeClient := &sandboxclient.FakeClient{
+				StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+					return nil
+				},
+				PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+					pollCount++
+					if pollCount == 1 {
+						currentTime = currentTime.Add(2 * time.Second)
+					} else {
+						currentTime = currentTime.Add(4 * time.Second) // total 6s >= 5s CommandTimeoutSeconds
+					}
+					return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning}, nil
+				},
+				CancelAsyncFn: testCase.cancelFn,
+			}
+
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(session).
+				WithStatusSubresource(session, &v1alpha1.SessionMessage{}).
+				Build()
+			nowFn := func() time.Time { return currentTime }
+			sessionReconciler := &SessionReconciler{
+				Client: kubeClient,
+				Scheme: scheme,
+				Now:    nowFn,
+			}
+			messageReconciler := &SessionMessageReconciler{
+				Client:        kubeClient,
+				Scheme:        scheme,
+				SandboxClient: fakeClient,
+				AgentModel:    model,
+				Now:           nowFn,
+			}
+
+			terminal := reconcileSessionUntilTerminal(t, sessionReconciler, messageReconciler, session.Namespace, session.Name, 25)
+			if terminal.Status.Phase != v1alpha1.SessionPhaseSucceeded || terminal.Status.Outcome != v1alpha1.SessionOutcomeCompleted {
+				t.Fatalf("expected Succeeded/Completed after tool command timeout, got %s/%s", terminal.Status.Phase, terminal.Status.Outcome)
+			}
+			expectedExecutionID := sessionToolExecutionID(session.Name, 2, 0)
+			if len(fakeClient.CancelAsyncCalls) != 1 || fakeClient.CancelAsyncCalls[0] != expectedExecutionID {
+				t.Errorf("expected 1 CancelAsync call for %q, got %v", expectedExecutionID, fakeClient.CancelAsyncCalls)
+			}
+			if len(secondRequest.Messages) != 3 || len(secondRequest.Messages[2].ToolResults) != 1 {
+				t.Fatalf("expected tool timeout result passed to next model turn, got %+v", secondRequest.Messages)
+			}
+			toolResult := secondRequest.Messages[2].ToolResults[0]
+			if toolResult.ExitCode != 1 {
+				t.Errorf("expected ExitCode 1, got %d", toolResult.ExitCode)
+			}
+			for _, expectedSubstring := range testCase.wantOutputContains {
+				if !strings.Contains(toolResult.Output, expectedSubstring) {
+					t.Errorf("expected tool output to contain %q, got %q", expectedSubstring, toolResult.Output)
+				}
+			}
+		})
 	}
 }
 

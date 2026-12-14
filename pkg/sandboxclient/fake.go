@@ -52,11 +52,13 @@ type FakeClient struct {
 	CloseFn    func() error
 	CloseCalls int
 
-	StartAsyncCalls []AsyncStartCall
-	StartAsyncFn    func(ctx context.Context, executionID string, cfg ProcessConfig) error
-	PollAsyncCalls  []string
-	PollAsyncFn     func(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
-	asyncTasks      map[string]*AsyncTaskStatus
+	StartAsyncCalls  []AsyncStartCall
+	StartAsyncFn     func(ctx context.Context, executionID string, cfg ProcessConfig) error
+	PollAsyncCalls   []string
+	PollAsyncFn      func(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
+	CancelAsyncCalls []string
+	CancelAsyncFn    func(ctx context.Context, executionID string) (*AsyncTaskStatus, error)
+	asyncTasks       map[string]*AsyncTaskStatus
 
 	// Step-based convenience defaults
 	ListExit   int32
@@ -435,6 +437,43 @@ func (f *FakeClient) PollAsync(ctx context.Context, executionID string) (*AsyncT
 	f.mu.Unlock()
 
 	return pollFn(ctx, executionID)
+}
+
+// CancelAsync records the call and delegates to CancelAsyncFn or cancels the in-memory task.
+func (f *FakeClient) CancelAsync(ctx context.Context, executionID string) (*AsyncTaskStatus, error) {
+	if err := validateExecutionID(executionID); err != nil {
+		return nil, err
+	}
+
+	f.mu.Lock()
+	f.CancelAsyncCalls = append(f.CancelAsyncCalls, executionID)
+	cancelFn := f.CancelAsyncFn
+	if cancelFn == nil {
+		taskStatus, exists := f.asyncTasks[executionID]
+		if !exists {
+			f.mu.Unlock()
+			return &AsyncTaskStatus{State: AsyncTaskNotFound}, nil
+		}
+		if taskStatus.State == AsyncTaskRunning {
+			taskStatus.State = AsyncTaskCompleted
+			taskStatus.ExitCode = killedProcessExitCode
+		}
+		statusCopy := *taskStatus
+		stdoutLimit := f.StdoutLimit
+		stderrLimit := f.StderrLimit
+		f.mu.Unlock()
+
+		if stdoutLimit > 0 && int64(len(statusCopy.Stdout)) > stdoutLimit {
+			statusCopy.Stdout = statusCopy.Stdout[int64(len(statusCopy.Stdout))-stdoutLimit:]
+		}
+		if stderrLimit > 0 && int64(len(statusCopy.Stderr)) > stderrLimit {
+			statusCopy.Stderr = statusCopy.Stderr[int64(len(statusCopy.Stderr))-stderrLimit:]
+		}
+		return &statusCopy, nil
+	}
+	f.mu.Unlock()
+
+	return cancelFn(ctx, executionID)
 }
 
 // SetAsyncTaskStatus sets the in-memory status returned by PollAsync for executionID.

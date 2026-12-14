@@ -718,8 +718,11 @@ func (r *SessionMessageReconciler) pollActiveAsyncToolCall(
 
 	switch pollStatus.State {
 	case sandboxclient.AsyncTaskRunning:
-		if startedAtTime != nil && elapsed >= r.commandTimeout(session) {
-			formatted := agent.FormatToolResult(agentCall, agent.ExecuteResult{}, context.DeadlineExceeded, elapsed, maxOutputBytes)
+		commandTimeout := r.commandTimeout(session)
+		if startedAtTime != nil && elapsed >= commandTimeout {
+			partialResult := r.cancelTimedOutAsyncToolCall(ctx, session, toolMessage, sandboxClient, cachedEntry, active.ExecutionID)
+			timeoutErr := fmt.Errorf("command timed out after %s", commandTimeout)
+			formatted := agent.FormatToolResult(agentCall, partialResult, timeoutErr, elapsed, maxOutputBytes)
 			return r.recordToolResultAndAdvance(ctx, toolMessage, assistantMessage, callIndex, formatted)
 		}
 		return ctrl.Result{RequeueAfter: r.effectivePollInterval(session, r.toolPollInterval(), startedAtTime)}, nil
@@ -737,6 +740,37 @@ func (r *SessionMessageReconciler) pollActiveAsyncToolCall(
 
 	default:
 		return ctrl.Result{}, r.failMessage(ctx, toolMessage, fmt.Sprintf("unexpected async tool execution state %q for %q", pollStatus.State, active.ExecutionID), now)
+	}
+}
+
+func (r *SessionMessageReconciler) cancelTimedOutAsyncToolCall(
+	ctx context.Context,
+	session *v1alpha1.Session,
+	toolMessage *v1alpha1.SessionMessage,
+	sandboxClient sandboxclient.Client,
+	cachedEntry *CachedSandboxClient,
+	executionID string,
+) agent.ExecuteResult {
+	cancelCtx, cancel := r.rpcContext(ctx, session)
+	cancelStatus, cancelErr := sandboxClient.CancelAsync(cancelCtx, executionID)
+	cancel()
+
+	if cancelErr != nil {
+		cachedEntry.Invalidate()
+		r.loggerFromContext(ctx).Error(
+			cancelErr,
+			"failed to cancel timed-out async tool execution",
+			"session", session.Name,
+			"sessionMessage", toolMessage.Name,
+			"executionID", executionID,
+		)
+	}
+	if cancelStatus == nil {
+		return agent.ExecuteResult{}
+	}
+	return agent.ExecuteResult{
+		Stdout: cancelStatus.Stdout,
+		Stderr: cancelStatus.Stderr,
 	}
 }
 
