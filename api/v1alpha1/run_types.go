@@ -928,6 +928,13 @@ type ManifestEvalAgent struct {
 	// +kubebuilder:validation:Maximum=7200
 	// +optional
 	TimeoutSeconds *int `json:"timeoutSeconds,omitempty"`
+
+	// MaxSteps is the optional maximum number of assistant model turns the agent may take.
+	// When unset, agent.DefaultMaxSteps is used.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=1000
+	// +optional
+	MaxSteps *int `json:"maxSteps,omitempty"`
 }
 
 const (
@@ -939,6 +946,12 @@ const (
 
 	// MaxEvalTimeoutSeconds is the maximum allowed timeout in seconds for an eval command (2 hours).
 	MaxEvalTimeoutSeconds = 7200
+
+	// MinAgentMaxSteps is the minimum allowed model turn limit for an agent eval.
+	MinAgentMaxSteps = 1
+
+	// MaxAgentMaxSteps is the maximum allowed model turn limit for an agent eval.
+	MaxAgentMaxSteps = 1000
 
 	// DefaultEvalCPULimit is the fallback CPU limit applied to a sandbox eval container when unset.
 	DefaultEvalCPULimit = "500m"
