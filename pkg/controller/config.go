@@ -250,6 +250,7 @@ type ClusterConfig struct {
 	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
 	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (defaults to in-cluster eval-runner-sessionserver when deployed in-cluster; set to none to use kube-apiserver)"`
+	RunServerURL               string               `desc:"Base URL for the dedicated sessionserver storing Run objects (empty or none to use kube-apiserver)"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
@@ -372,6 +373,14 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 		parsedURL, parseErr := url.Parse(controllerOptions.SessionServerURL)
 		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
 			return fmt.Errorf("invalid sessionServerURL %q: must be a valid http:// or https:// URL with a host", controllerOptions.SessionServerURL)
+		}
+	}
+
+	controllerOptions.RunServerURL = strings.TrimRight(normalizeDisableableString(controllerOptions.RunServerURL), "/")
+	if controllerOptions.RunServerURL != "" {
+		parsedURL, parseErr := url.Parse(controllerOptions.RunServerURL)
+		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			return fmt.Errorf("invalid runServerURL %q: must be a valid http:// or https:// URL with a host", controllerOptions.RunServerURL)
 		}
 	}
 
@@ -854,6 +863,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"gkeClusterPool", strings.Join(resolved.GKEClusterPool, ","),
 		"modelCacheMode", resolved.ModelCacheMode,
 		"sessionServerURL", resolved.SessionServerURL,
+		"runServerURL", resolved.RunServerURL,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,
@@ -1092,6 +1102,11 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 		r.logger.Info("sessionServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
 			"previous", r.lastConfig.SessionServerURL,
 			"configured", resolved.SessionServerURL)
+	}
+	if r.lastConfig != nil && r.lastConfig.RunServerURL != resolved.RunServerURL {
+		r.logger.Info("runServerURL changed in ConfigMap; restart eval-runner-controller to take effect",
+			"previous", r.lastConfig.RunServerURL,
+			"configured", resolved.RunServerURL)
 	}
 
 	r.lastConfig = &resolved

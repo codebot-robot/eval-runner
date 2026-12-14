@@ -392,6 +392,28 @@ func main() {
 		os.Exit(1)
 	}
 
+	dedicatedRunClient, dedicatedRunAPIReader, dedicatedRunCache, err := newRunClient(
+		clusterConfig.RunServerURL,
+		evalRunnerNamespace,
+		mgr.GetScheme(),
+		setupLog,
+	)
+	if err != nil {
+		setupLog.Error(err, "unable to create sessionserver Run client", "url", clusterConfig.RunServerURL)
+		os.Exit(1)
+	}
+	if dedicatedRunCache != nil {
+		if err := mgr.Add(dedicatedRunCache); err != nil {
+			setupLog.Error(err, "unable to add sessionserver Run cache")
+			os.Exit(1)
+		}
+	}
+
+	runClient := mgr.GetClient()
+	if dedicatedRunClient != nil {
+		runClient = dedicatedRunClient
+	}
+
 	runEvents := controller.NewRequestSource()
 	sessionEvents := controller.NewRequestSource()
 	sessionMessageEvents := controller.NewRequestSource()
@@ -400,6 +422,9 @@ func main() {
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
+		RunClient:            dedicatedRunClient,
+		RunAPIReader:         dedicatedRunAPIReader,
+		RunCache:             dedicatedRunCache,
 		SessionClient:        dedicatedSessionClient,
 		Scheme:               mgr.GetScheme(),
 		RunEvents:            runEvents,
@@ -482,14 +507,14 @@ func main() {
 			Store:  modelCacheStore,
 			Logger: modelCacheLogger,
 			InjectCredentials: controller.NewModelCacheCredentialInjector(controller.ModelCacheCredentialInjectorOptions{
-				RunReader:           mgr.GetClient(),
+				RunReader:           runClient,
 				SecretReader:        mgr.GetAPIReader(),
 				ControllerNamespace: evalRunnerNamespace,
 				ModelBaseURL:        reconciler.ServicePortalModelBaseURL,
 				Logger:              modelCacheLogger,
 			}),
 			ResolveMode: controller.NewModelCacheModeResolver(
-				mgr.GetClient(),
+				runClient,
 				evalRunnerNamespace,
 				func() modelcache.Mode {
 					if modelCacheHTTPHandler == nil {
@@ -618,6 +643,8 @@ func main() {
 	comparisonReconciler := &controller.ComparisonReconciler{
 		Client:              mgr.GetClient(),
 		APIReader:           mgr.GetAPIReader(),
+		RunClient:           dedicatedRunClient,
+		RunCache:            dedicatedRunCache,
 		Scheme:              mgr.GetScheme(),
 		ArtifactSink:        reloadableSink,
 		ControllerNamespace: evalRunnerNamespace,
@@ -649,6 +676,7 @@ func main() {
 		TrackedRepos:             clusterConfig.Repositories,
 		IsMultiRepo:              consumer.IsMultiRepo(repoNames),
 		Store:                    forgeStore,
+		RunClient:                dedicatedRunClient,
 	})
 
 	forgeSyncer := syncer.New(syncer.SyncerOptions{
@@ -701,7 +729,7 @@ func main() {
 	}
 
 	topUpRunner := controller.NewHeadTopUpRunner(controller.HeadTopUpRunnerOptions{
-		Client:       mgr.GetClient(),
+		Client:       runClient,
 		Namespace:    evalRunnerNamespace,
 		Logger:       setupLog.WithName("head-topup"),
 		Config:       clusterConfig,
@@ -846,6 +874,47 @@ func newSessionClient(sessionServerURL string, scheme *runtime.Scheme, logger lo
 	}
 	logger.Info("using dedicated sessionserver for Session and SessionMessage storage", "url", sessionServerURL)
 	return sessionClient, nil
+}
+
+func newRunClient(runServerURL, namespace string, scheme *runtime.Scheme, logger logr.Logger) (client.Client, client.Reader, cache.Cache, error) {
+	if runServerURL == "" {
+		logger.Info("using kube-apiserver for Run storage")
+		return nil, nil, nil, nil
+	}
+	watchConfig := &rest.Config{
+		Host: runServerURL,
+		QPS:  -1,
+	}
+	runCache, err := cache.New(watchConfig, cache.Options{
+		Scheme:           scheme,
+		DefaultTransform: cache.TransformStripManagedFields(),
+		DefaultNamespaces: map[string]cache.Config{
+			namespace: {},
+		},
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create sessionserver Run cache for %q: %w", runServerURL, err)
+	}
+	requestConfig := &rest.Config{
+		Host:    runServerURL,
+		QPS:     -1,
+		Timeout: 30 * time.Second,
+	}
+	runAPIReader, err := client.New(requestConfig, client.Options{Scheme: scheme})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create sessionserver Run reader for %q: %w", runServerURL, err)
+	}
+	runClient, err := client.New(requestConfig, client.Options{
+		Scheme: scheme,
+		Cache: &client.CacheOptions{
+			Reader: runCache,
+		},
+	})
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("create sessionserver Run client for %q: %w", runServerURL, err)
+	}
+	logger.Info("using dedicated sessionserver for Run storage", "url", runServerURL)
+	return runClient, runAPIReader, runCache, nil
 }
 
 func newManagerOptions(scheme *runtime.Scheme, cacheOptions cache.Options, leaderElect bool, evalRunnerNamespace string, probeAddr string) ctrl.Options {

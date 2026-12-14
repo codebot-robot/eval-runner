@@ -672,7 +672,7 @@ func (r *RunReconciler) ensureTaskSetAuthToken(
 			"token": []byte(token),
 		},
 	}
-	if r.Scheme != nil {
+	if r.Scheme != nil && r.RunClient == nil {
 		if err := controllerutil.SetControllerReference(run, &secret, r.Scheme); err != nil {
 			return "", fmt.Errorf("failed to set controller reference on taskSet auth secret: %w", err)
 		}

@@ -21,6 +21,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
@@ -244,6 +245,9 @@ type Config struct {
 	TrackedRepos             []RepoConfig
 	IsMultiRepo              bool
 	Store                    RepoGetter
+	// RunClient optionally directs Run operations to a dedicated sessionserver.
+	// When nil, Run operations use the primary client passed to New.
+	RunClient client.Client
 }
 
 // IsMultiRepo reports whether a repository allow-list or configuration permits more than one repository.

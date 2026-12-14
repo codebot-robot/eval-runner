@@ -49,10 +49,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 )
 
 const (
@@ -108,7 +110,13 @@ type GitHubCredentials struct {
 // ComparisonReconciler reconciles a Comparison object.
 type ComparisonReconciler struct {
 	client.Client
-	APIReader              client.Reader
+	APIReader client.Reader
+	// RunClient optionally directs Run operations to a dedicated sessionserver.
+	// When nil, Run operations fall back to Client (kube-apiserver).
+	RunClient client.Client
+	// RunCache optionally provides an informer cache watching Runs on a dedicated sessionserver.
+	// When nil, SetupWithManager watches Runs through the manager's default kube-apiserver cache.
+	RunCache               cache.Cache
 	Scheme                 *runtime.Scheme
 	ArtifactSink           artifacts.ArtifactSink
 	ArtifactSinkTimeout    time.Duration
@@ -597,7 +605,7 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 						terminalOutcome = "error: no candidate run configured to rerun"
 					} else {
 						var candRun v1alpha1.Run
-						if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &candRun); err != nil {
+						if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &candRun); err != nil {
 							logger.Info("could not get candidate run to rerun", "run", comp.Spec.Candidate.Run, "err", err)
 							terminalOutcome = fmt.Sprintf("error: candidate run %q not found: %v", comp.Spec.Candidate.Run, err)
 						} else {
@@ -627,7 +635,7 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 									},
 								}
 							}
-							if err := r.Create(ctx, freshRun); err != nil {
+							if err := r.runClient().Create(ctx, freshRun); err != nil {
 								logger.Info("failed to create fresh candidate run for rerun", "name", freshName, "err", err)
 								terminalOutcome = fmt.Sprintf("error: failed creating fresh candidate run: %v", err)
 							} else {
@@ -641,7 +649,7 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 						terminalOutcome = "error: no baseline run configured to rerun"
 					} else {
 						var baseRun v1alpha1.Run
-						if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &baseRun); err != nil {
+						if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &baseRun); err != nil {
 							logger.Info("could not get baseline run to rerun", "run", comp.Spec.Baseline.Run, "err", err)
 							terminalOutcome = fmt.Sprintf("error: baseline run %q not found: %v", comp.Spec.Baseline.Run, err)
 						} else {
@@ -671,7 +679,7 @@ func (r *ComparisonReconciler) processPendingCommands(ctx context.Context, comp 
 									},
 								}
 							}
-							if err := r.Create(ctx, freshRun); err != nil {
+							if err := r.runClient().Create(ctx, freshRun); err != nil {
 								logger.Info("failed to create fresh baseline run for rerun", "name", freshName, "err", err)
 								terminalOutcome = fmt.Sprintf("error: failed creating fresh baseline run: %v", err)
 							} else {
@@ -1321,15 +1329,32 @@ func (r *ComparisonReconciler) postUnserviceableCommandNote(ctx context.Context,
 	return err
 }
 
+func (r *ComparisonReconciler) runClient() client.Client {
+	if r.RunClient != nil {
+		return r.RunClient
+	}
+	return r.Client
+}
+
 // SetupWithManager sets up the controller with the Manager and watches Runs.
 func (r *ComparisonReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.Comparison{}).
-		Watches(
+	controllerBuilder := ctrl.NewControllerManagedBy(mgr).
+		For(&v1alpha1.Comparison{})
+	if r.RunCache != nil {
+		controllerBuilder = controllerBuilder.WatchesRawSource(source.Kind(
+			r.RunCache,
+			&v1alpha1.Run{},
+			handler.TypedEnqueueRequestsFromMapFunc(func(ctx context.Context, run *v1alpha1.Run) []reconcile.Request {
+				return r.findComparisonsForRun(ctx, run)
+			}),
+		))
+	} else {
+		controllerBuilder = controllerBuilder.Watches(
 			&v1alpha1.Run{},
 			handler.EnqueueRequestsFromMapFunc(r.findComparisonsForRun),
-		).
-		Complete(r)
+		)
+	}
+	return controllerBuilder.Complete(r)
 }
 
 func (r *ComparisonReconciler) findComparisonsForRun(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -1393,7 +1418,7 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 	batchKey := ComputeBatchKey(repoURL, commit, model, tasks, window)
 
 	var runList v1alpha1.RunList
-	if err := r.List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{
+	if err := r.runClient().List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{
 		LabelBatchKey: batchKey,
 	}); err != nil {
 		return nil, fmt.Errorf("failed to list runs by batch-key: %w", err)
@@ -1439,7 +1464,7 @@ func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *
 	}
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var latest v1alpha1.Run
-		if err := r.Get(ctx, types.NamespacedName{Namespace: run.Namespace, Name: run.Name}, &latest); err != nil {
+		if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: run.Namespace, Name: run.Name}, &latest); err != nil {
 			return err
 		}
 		for _, ref := range latest.OwnerReferences {
@@ -1455,7 +1480,7 @@ func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *
 			Controller:         ptr.To(false),
 			BlockOwnerDeletion: ptr.To(true),
 		})
-		return r.Update(ctx, &latest)
+		return r.runClient().Update(ctx, &latest)
 	})
 }
 
@@ -1518,12 +1543,12 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	runName := fmt.Sprintf("%s-b%d-%s", comp.Name, batchIndex, roleSuffix)
 
 	var existingRun v1alpha1.Run
-	err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
+	err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
 	if err == nil && role == RoleBaseline && isStaleBatchRun(&existingRun, templateRun) {
 		// Another Comparison may still reference the previous shared baseline batch Run,
 		// so leave it intact and disambiguate the new baseline batch Run name with the batchKey.
 		runName = disambiguatedBaselineBatchRunName(comp.Name, batchIndex, batchKey)
-		err = r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
+		err = r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: runName}, &existingRun)
 	}
 	if apierrors.IsNotFound(err) {
 		spec := templateRun.Spec.DeepCopy()
@@ -1567,7 +1592,7 @@ func (r *ComparisonReconciler) ensureBatchRun(
 			},
 			Spec: *spec,
 		}
-		if err := r.Create(ctx, clone); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := r.runClient().Create(ctx, clone); err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("failed to create %s batch run: %w", role, err)
 		}
 	} else if err != nil {
@@ -2070,13 +2095,13 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 		var bRun, cRun *v1alpha1.Run
 		var bRunObj, cRunObj v1alpha1.Run
-		if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRunObj); err == nil {
+		if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRunObj); err == nil {
 			bRun = &bRunObj
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("failed looking up baseline run %s: %w", comp.Spec.Baseline.Run, err)
 		}
 
-		if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRunObj); err == nil {
+		if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRunObj); err == nil {
 			cRun = &cRunObj
 		} else if !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, fmt.Errorf("failed looking up candidate run %s: %w", comp.Spec.Candidate.Run, err)
@@ -2085,7 +2110,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		// Delete stale candidate extension Runs from previous candidate commits or models before persisting status reset.
 		if cRun != nil || candChanged {
 			var runList v1alpha1.RunList
-			if err := r.List(ctx, &runList, client.InNamespace(comp.Namespace), client.MatchingLabels{LabelComparison: comp.Name}); err != nil {
+			if err := r.runClient().List(ctx, &runList, client.InNamespace(comp.Namespace), client.MatchingLabels{LabelComparison: comp.Name}); err != nil {
 				return ctrl.Result{}, fmt.Errorf("failed listing runs for comparison %s: %w", comp.Name, err)
 			}
 			for i := range runList.Items {
@@ -2099,7 +2124,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				if run.DeletionTimestamp != nil {
 					continue
 				}
-				if err := r.Delete(ctx, run); err != nil {
+				if err := r.runClient().Delete(ctx, run); err != nil {
 					if !apierrors.IsNotFound(err) {
 						return ctrl.Result{}, fmt.Errorf("failed deleting stale run %s: %w", run.Name, err)
 					}
@@ -2122,7 +2147,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		var oldCandRunObj v1alpha1.Run
 		oldHeadSHA := ""
 		if observedCandidate != "" {
-			if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: observedCandidate}, &oldCandRunObj); err == nil {
+			if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: observedCandidate}, &oldCandRunObj); err == nil {
 				oldHeadSHA = oldCandRunObj.Spec.Repo.Commit
 			} else if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed looking up observed candidate run %s: %w", observedCandidate, err)
@@ -2220,8 +2245,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					// Time-gated: not yet eligible for retry; do not consume an attempt.
 				} else {
 					var bRun, cRun v1alpha1.Run
-					baseErr := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRun)
-					candErr := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRun)
+					baseErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRun)
+					candErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRun)
 					if baseErr == nil && candErr == nil {
 						prevReporting := comp.Status.Reporting.DeepCopy()
 						reportErr := r.reportToGitHub(ctx, &comp, &bRun, &cRun)
@@ -2283,10 +2308,10 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	}
 
 	var baselineRun v1alpha1.Run
-	errBase := r.Get(ctx, baselineRunKey, &baselineRun)
+	errBase := r.runClient().Get(ctx, baselineRunKey, &baselineRun)
 
 	var candidateRun v1alpha1.Run
-	errCand := r.Get(ctx, candidateRunKey, &candidateRun)
+	errCand := r.runClient().Get(ctx, candidateRunKey, &candidateRun)
 
 	if apierrors.IsNotFound(errBase) || apierrors.IsNotFound(errCand) {
 		var missing []string
@@ -2345,7 +2370,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		candName := fmt.Sprintf("%s-b%d-cand", comp.Name, k)
 		baseName := fmt.Sprintf("%s-b%d-base", comp.Name, k)
 		var cRun, bRun v1alpha1.Run
-		if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: candName}, &cRun); err != nil {
+		if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: candName}, &cRun); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", candName, err)
 			}
@@ -2359,7 +2384,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 		baseFound := false
 		staleBaseCollision := false
-		if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: baseName}, &bRun); err != nil {
+		if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: baseName}, &bRun); err != nil {
 			if !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", baseName, err)
 			}
@@ -2376,7 +2401,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			// <comp>-b<k>-base) or reused from another Comparison via batch-key.
 			baseBatchKey := ComputeBatchKey(baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
 			disambiguatedBaseName := disambiguatedBaselineBatchRunName(comp.Name, k, baseBatchKey)
-			if err := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: disambiguatedBaseName}, &bRun); err == nil {
+			if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: disambiguatedBaseName}, &bRun); err == nil {
 				if bRun.DeletionTimestamp != nil {
 					break
 				}
@@ -2426,7 +2451,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			bCand = candidateRun
 			bBase = baselineRun
 		} else {
-			cErr := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: batches[i].CandidateRun}, &bCand)
+			cErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: batches[i].CandidateRun}, &bCand)
 			if cErr != nil {
 				if apierrors.IsNotFound(cErr) {
 					// Missing batch Run is treated as Failed (terminal)
@@ -2441,7 +2466,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				}
 			}
 
-			bErr := r.Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: batches[i].BaselineRun}, &bBase)
+			bErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: batches[i].BaselineRun}, &bBase)
 			if bErr != nil {
 				if apierrors.IsNotFound(bErr) {
 					// Missing batch Run is treated as Failed (terminal)
@@ -3340,7 +3365,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				if subsetManifest == nil {
 					subsetManifest = r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
 				}
-				partialSuiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.Client, &comp, &baselineRun, &candidateRun, subsetManifest, partialStatuses)
+				partialSuiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.runClient(), &comp, &baselineRun, &candidateRun, subsetManifest, partialStatuses)
 			}
 
 			return r.updateComparisonStatus(ctx, &comp, &baselineRun, &candidateRun, func(status *v1alpha1.ComparisonStatus) {
@@ -3902,7 +3927,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		if subsetManifest == nil {
 			subsetManifest = r.loadManifestBestEffort(ctx, &candidateRun, &baselineRun)
 		}
-		suiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.Client, &comp, &baselineRun, &candidateRun, subsetManifest, taskStatuses)
+		suiteEstimate = computeComparisonSuiteEstimateStatus(ctx, r.runClient(), &comp, &baselineRun, &candidateRun, subsetManifest, taskStatuses)
 	}
 
 	// Store paired table as comparisons/<name>.json in the artifact sink

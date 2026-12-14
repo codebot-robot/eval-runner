@@ -147,6 +147,10 @@ class MergeAndRestartUnitTests(unittest.TestCase):
             {"eval-runner-controller": ["sessionServerURL"]},
         )
         self.assertEqual(
+            configure.deployments_needing_restart(["runServerURL"]),
+            {"eval-runner-controller": ["runServerURL"]},
+        )
+        self.assertEqual(
             configure.deployments_needing_restart(
                 ["gcpProjectParentFolderID", "gcpProjectBillingAccountID"]
             ),

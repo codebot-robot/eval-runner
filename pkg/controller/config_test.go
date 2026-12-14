@@ -363,6 +363,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			ConfigMapKeyModelPrices:         "{}",
 			ConfigMapKeyRepositories:        "org/repo",
 			"sessionServerURL":              "http://eval-runner-sessionserver.eval-runner.svc:8080",
+			"runServerURL":                  "http://eval-runner-sessionserver.eval-runner.svc:8080",
 			"sandboxdImage":                 "img:tag",
 			"evalGracePeriod":               "30s",
 			"githubTokenSecret":             "gh-token",
@@ -2276,5 +2277,70 @@ func TestResolveWithDefaults_SessionServerURL(t *testing.T) {
 				t.Errorf("SessionServerURL = %q, want %q", resolved.SessionServerURL, testCase.want)
 			}
 		})
+	}
+}
+
+func TestResolve_RunServerURL(t *testing.T) {
+	defaultResolved, err := Resolve(nil, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(nil) failed: %v", err)
+	}
+	if defaultResolved.RunServerURL != "" {
+		t.Errorf("default RunServerURL = %q, want empty", defaultResolved.RunServerURL)
+	}
+
+	resolved, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"runServerURL": " http://eval-runner-sessionserver.eval-runner.svc/ "},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(valid runServerURL) failed: %v", err)
+	}
+	if resolved.RunServerURL != "http://eval-runner-sessionserver.eval-runner.svc" {
+		t.Errorf("RunServerURL = %q, want http://eval-runner-sessionserver.eval-runner.svc", resolved.RunServerURL)
+	}
+
+	disabled, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"runServerURL": "none"},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(none) failed: %v", err)
+	}
+	if disabled.RunServerURL != "" {
+		t.Errorf("RunServerURL = %q, want empty for none sentinel", disabled.RunServerURL)
+	}
+
+	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
+	var flagOptions Options
+	if err := BindFlags(flagSet, &flagOptions); err != nil {
+		t.Fatalf("BindFlags failed: %v", err)
+	}
+	if err := flagSet.Parse([]string{"--run-server-url=https://runs.internal:8443/"}); err != nil {
+		t.Fatalf("flagSet.Parse failed: %v", err)
+	}
+	fromFlag, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data:       map[string]string{"runServerURL": "http://configmap-runs.svc"},
+	}, options.WithoutEnv(), options.WithFlagSet(flagSet))
+	if err != nil {
+		t.Fatalf("Resolve(flag) failed: %v", err)
+	}
+	if fromFlag.RunServerURL != "https://runs.internal:8443" {
+		t.Errorf("RunServerURL from flag = %q, want https://runs.internal:8443", fromFlag.RunServerURL)
+	}
+
+	for _, invalidURL := range []string{
+		"eval-runner-sessionserver:80",
+		"http://",
+		"https://",
+		"ftp://eval-runner-sessionserver",
+	} {
+		if _, err := Resolve(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+			Data:       map[string]string{"runServerURL": invalidURL},
+		}, options.WithoutEnv()); err == nil {
+			t.Errorf("expected error for invalid runServerURL %q", invalidURL)
+		}
 	}
 }
