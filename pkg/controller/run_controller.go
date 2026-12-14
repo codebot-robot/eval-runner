@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -280,6 +281,9 @@ type RunReconciler struct {
 
 	// ServicePortalClient binds egress policies to sandbox pods via the Service Portal Controller.
 	ServicePortalClient ServicePortalClient
+
+	// RegistryHTTPClient overrides the HTTP client used to probe per-repository OCI registry manifests.
+	RegistryHTTPClient *http.Client
 
 	// ServicePortalBindTimeout overrides the per-reconcile timeout for a single ServicePortalClient.Bind or Get RPC.
 	// Defaults to DefaultServicePortalBindTimeout (10s) if <= 0.
@@ -2095,6 +2099,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step stage verification files failed: %v", stageErr))
 	}
 	initialPrebuilds := initializePrebuilds(initialTasks, manifest)
+	r.populateImageBuildContentTags(ctx, &run, initialPrebuilds, manifest, sbClient)
 	dl := metav1.NewTime(r.now().Add(r.executionDeadline()))
 	err = r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 		status.Phase = v1alpha1.RunPhaseRunning

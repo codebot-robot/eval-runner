@@ -185,6 +185,10 @@ spec:
 	if len(completedRun.Status.Prebuilds) != 1 || completedRun.Status.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseCompleted {
 		t.Fatalf("unexpected Prebuilds status: %+v", completedRun.Status.Prebuilds)
 	}
+	imageTag := completedRun.Status.Prebuilds[0].ImageTag
+	if !strings.HasPrefix(imageTag, "src-") {
+		t.Fatalf("expected content-addressed ImageTag with src- prefix, got %q", imageTag)
+	}
 	if len(completedRun.Status.Evals) != 1 {
 		t.Fatalf("expected 1 eval in Run status, got %d", len(completedRun.Status.Evals))
 	}
@@ -227,7 +231,7 @@ spec:
 	if status := checkStatus("GET", fmt.Sprintf("/v2/%s/eval-runner-model-cache/eval-images/test/manifests/latest", registryportal.DefaultNamespace)); status != "404" {
 		t.Errorf("non-registry service GET status = %s, want 404", status)
 	}
-	manifestPath := fmt.Sprintf("/v2/%s/%s/eval-images/%s/prebuilt-env/manifests/%s", registryportal.DefaultNamespace, expectedServiceName, repoKey, commit)
+	manifestPath := fmt.Sprintf("/v2/%s/%s/eval-images/%s/prebuilt-env/manifests/%s", registryportal.DefaultNamespace, expectedServiceName, repoKey, imageTag)
 	manifestStatus := strings.TrimSpace(harness.runCmd(
 		"docker", "exec", nodeContainer,
 		"curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}",

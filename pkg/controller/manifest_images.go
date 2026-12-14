@@ -15,17 +15,22 @@
 package controller
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/registryportal"
+	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 const (
@@ -33,6 +38,7 @@ const (
 	syntheticScopedImagePrebuildPrefix = "image:spec-"
 	scopedImageRepositoryPrefix        = "spec-"
 	defaultImageBuildTimeoutSeconds    = int32(600)
+	defaultRegistryProbeTimeout        = 10 * time.Second
 )
 
 type plannedManifestImageBuild struct {
@@ -485,14 +491,27 @@ func sanitizeOCITag(rawTag string) string {
 	return cleaned
 }
 
-func resolvedManifestImageReference(registry string, run *v1alpha1.Run, imageKey string) string {
-	trimmedRegistry := strings.TrimRight(strings.TrimSpace(registry), "/")
-	if trimmedRegistry == "" {
-		return ""
-	}
+func resolvedManifestImageRepositoryPath(run *v1alpha1.Run, imageKey string) string {
 	rawRepository, _ := splitDeclaredImageName(imageKey)
 	sanitizedRepository := sanitizeOCIRepositoryPath(rawRepository)
 	repositoryKey := strings.Trim(strings.TrimSpace(buildkitcache.RepoKey(run)), "/")
+	if repositoryKey != "" {
+		return fmt.Sprintf("eval-images/%s/%s", repositoryKey, sanitizedRepository)
+	}
+	return fmt.Sprintf("eval-images/%s", sanitizedRepository)
+}
+
+func resolvedManifestImageTag(run *v1alpha1.Run, prebuildName string) string {
+	if run != nil && prebuildName != "" {
+		for _, prebuildStatus := range run.Status.Prebuilds {
+			if prebuildStatus.Name == prebuildName {
+				if imageTag := strings.TrimSpace(prebuildStatus.ImageTag); imageTag != "" {
+					return sanitizeOCITag(imageTag)
+				}
+				break
+			}
+		}
+	}
 	rawTag := ""
 	if run != nil {
 		rawTag = strings.TrimSpace(run.Spec.Repo.Commit)
@@ -500,11 +519,15 @@ func resolvedManifestImageReference(registry string, run *v1alpha1.Run, imageKey
 			rawTag = run.Name
 		}
 	}
-	tag := sanitizeOCITag(rawTag)
-	if repositoryKey != "" {
-		return fmt.Sprintf("%s/eval-images/%s/%s:%s", trimmedRegistry, repositoryKey, sanitizedRepository, tag)
+	return sanitizeOCITag(rawTag)
+}
+
+func resolvedManifestImageReferenceWithTag(registry string, run *v1alpha1.Run, imageKey string, tag string) string {
+	trimmedRegistry := strings.TrimRight(strings.TrimSpace(registry), "/")
+	if trimmedRegistry == "" {
+		return ""
 	}
-	return fmt.Sprintf("%s/eval-images/%s:%s", trimmedRegistry, sanitizedRepository, tag)
+	return fmt.Sprintf("%s/%s:%s", trimmedRegistry, resolvedManifestImageRepositoryPath(run, imageKey), sanitizeOCITag(tag))
 }
 
 func imageRegistryHostname(registry string) string {
@@ -571,7 +594,7 @@ func (r *RunReconciler) resolvedBuildReference(run *v1alpha1.Run, catalog *manif
 	if registry == "" {
 		return ""
 	}
-	return resolvedManifestImageReference(registry, run, build.imageKey)
+	return resolvedManifestImageReferenceWithTag(registry, run, build.imageKey, resolvedManifestImageTag(run, prebuildName))
 }
 
 func (r *RunReconciler) resolvedPullReference(run *v1alpha1.Run, catalog *manifestImageCatalog, prebuildName string) string {
@@ -586,7 +609,97 @@ func (r *RunReconciler) resolvedPullReference(run *v1alpha1.Run, catalog *manife
 	if pullRegistry == "" {
 		return ""
 	}
-	return resolvedManifestImageReference(pullRegistry, run, build.imageKey)
+	return resolvedManifestImageReferenceWithTag(pullRegistry, run, build.imageKey, resolvedManifestImageTag(run, prebuildName))
+}
+
+func (r *RunReconciler) populateImageBuildContentTags(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	prebuilds []v1alpha1.PrebuildStatus,
+	manifest *v1alpha1.Manifest,
+	sandboxClient sandboxclient.Client,
+) {
+	if run == nil || manifest == nil || sandboxClient == nil || len(prebuilds) == 0 {
+		return
+	}
+	if _, isInClusterRepoRegistry := r.resolveImageRegistry(run); !isInClusterRepoRegistry {
+		return
+	}
+
+	catalog := buildManifestImageCatalog(manifest)
+	var inputs []discovery.ImageBuildContentInput
+	prebuildIndices := make(map[string]int, len(prebuilds))
+	for index := range prebuilds {
+		prebuild := prebuilds[index]
+		if prebuild.Phase != v1alpha1.PrebuildPhasePending {
+			continue
+		}
+		plannedBuild, exists := catalog.buildsByPrebuildName[prebuild.Name]
+		if !exists {
+			continue
+		}
+		prebuildIndices[prebuild.Name] = index
+		inputs = append(inputs, discovery.ImageBuildContentInput{
+			Key:        prebuild.Name,
+			Context:    plannedBuild.spec.Context,
+			Dockerfile: plannedBuild.spec.Dockerfile,
+		})
+	}
+	if len(inputs) == 0 {
+		return
+	}
+
+	logger := log.FromContext(ctx).WithValues("run", run.Name)
+	stepContext, stepCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+	executeResult, executeErr := sandboxClient.Execute(stepContext, sandboxclient.ProcessConfig{
+		Command: discovery.BuildImageBuildGitHashCommand(inputs),
+		Cwd:     "repo",
+	})
+	stepCancel()
+	if executeErr != nil || executeResult == nil || executeResult.ExitCode != 0 {
+		logger.Info("Failed to compute image build content hashes during discovery; falling back to commit tags",
+			"error", executeErr,
+		)
+		return
+	}
+
+	hashesByPrebuild := discovery.ParseImageBuildGitHashes(executeResult.Stdout, inputs)
+	for prebuildName, gitHashes := range hashesByPrebuild {
+		plannedBuild := catalog.buildsByPrebuildName[prebuildName]
+		if contentTag := discovery.ImageBuildContentTag(plannedBuild.spec, gitHashes); contentTag != "" {
+			prebuilds[prebuildIndices[prebuildName]].ImageTag = contentTag
+		}
+	}
+}
+
+func (r *RunReconciler) hasContentAddressedRegistryImage(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
+	prebuildStatus v1alpha1.PrebuildStatus,
+) (bool, error) {
+	imageTag := strings.TrimSpace(prebuildStatus.ImageTag)
+	if imageTag == "" || run == nil || manifest == nil {
+		return false, nil
+	}
+	catalog := buildManifestImageCatalog(manifest)
+	plannedBuild, exists := catalog.buildsByPrebuildName[prebuildStatus.Name]
+	if !exists {
+		return false, nil
+	}
+
+	r.cfgMu.RLock()
+	servicePortalOptions := r.Config.ServicePortal
+	r.cfgMu.RUnlock()
+
+	backendURL := registryportal.BackendURL(buildkitcache.RepoKey(run), servicePortalOptions.EffectiveServicePortalsNamespace())
+	if backendURL == "" {
+		return false, nil
+	}
+	repositoryPath := resolvedManifestImageRepositoryPath(run, plannedBuild.imageKey)
+	probeContext, probeCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, defaultRegistryProbeTimeout)
+	defer probeCancel()
+	return registryportal.ManifestExists(probeContext, r.RegistryHTTPClient, backendURL, repositoryPath, sanitizeOCITag(imageTag))
 }
 
 func (r *RunReconciler) resolveEvalSandboxImages(
@@ -695,7 +808,7 @@ func (r *RunReconciler) resolvePrebuildSpec(
 		if registry == "" {
 			return v1alpha1.ManifestPrebuild{}, true, fmt.Errorf("no image registry configured: enable registryServicePortalEnabled or set imageRegistry to build manifest images")
 		}
-		targetImage := resolvedManifestImageReference(registry, run, plannedBuild.imageKey)
+		targetImage := resolvedManifestImageReferenceWithTag(registry, run, plannedBuild.imageKey, resolvedManifestImageTag(run, prebuildName))
 		timeoutSeconds := plannedBuild.spec.TimeoutSeconds
 		if timeoutSeconds == 0 {
 			timeoutSeconds = defaultImageBuildTimeoutSeconds

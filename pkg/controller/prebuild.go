@@ -625,22 +625,44 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	// 2. Check per-commit cache marker in the artifact store before launching a sandbox.
-	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
-	if cacheErr != nil {
-		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
-	} else if cached {
-		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit)
-		return setUpdate(prebuildUpdate{
-			phase:                       v1alpha1.PrebuildPhaseCompleted,
-			finishedAt:                  &statusNow,
-			setFinished:                 true,
-			message:                     "cached (completion marker found)",
-			executionID:                 "",
-			setExecution:                true,
-			servicePortalBoundPodUID:    "",
-			setServicePortalBoundPodUID: true,
-		})
+	// 2. Check per-commit cache marker in the artifact store before launching a sandbox,
+	// except for synthetic image builds using a content-addressed tag in the per-repository
+	// registry (which probes the registry directly as the source of truth).
+	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
+	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
+	hasDockerDaemon := requiresDocker || requiresKindCluster
+
+	var registryHost string
+	var buildKitCacheScope *buildkitcache.Scope
+	needsInClusterRegistry := false
+	if isSyntheticImage {
+		registryHost, needsInClusterRegistry = r.resolveImageRegistry(run)
+		if resolved := buildkitcache.ResolveScope(registryHost, run, prebuildStatus.Name); resolved.IsEnabled() {
+			buildKitCacheScope = &resolved
+		}
+	} else {
+		registryHost, buildKitCacheScope = r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)
+		needsInClusterRegistry = registryHost != ""
+	}
+	useContentAddressedRegistryTag := isSyntheticImage && needsInClusterRegistry && strings.TrimSpace(prebuildStatus.ImageTag) != ""
+
+	if !useContentAddressedRegistryTag {
+		cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
+		if cacheErr != nil {
+			logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
+		} else if cached {
+			logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit)
+			return setUpdate(prebuildUpdate{
+				phase:                       v1alpha1.PrebuildPhaseCompleted,
+				finishedAt:                  &statusNow,
+				setFinished:                 true,
+				message:                     "cached (completion marker found)",
+				executionID:                 "",
+				setExecution:                true,
+				servicePortalBoundPodUID:    "",
+				setServicePortalBoundPodUID: true,
+			})
+		}
 	}
 
 	// 3. Check for an existing sandbox or terminating pod with the same name.
@@ -668,22 +690,6 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
-	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
-	hasDockerDaemon := requiresDocker || requiresKindCluster
-
-	var registryHost string
-	var buildKitCacheScope *buildkitcache.Scope
-	needsInClusterRegistry := false
-	if isSyntheticImage {
-		registryHost, needsInClusterRegistry = r.resolveImageRegistry(run)
-		if resolved := buildkitcache.ResolveScope(registryHost, run, prebuildStatus.Name); resolved.IsEnabled() {
-			buildKitCacheScope = &resolved
-		}
-	} else {
-		registryHost, buildKitCacheScope = r.resolvePrebuildRegistryAndCache(run, prebuildStatus.Name, hasDockerDaemon)
-		needsInClusterRegistry = registryHost != ""
-	}
 	if needsInClusterRegistry {
 		registryReady, err := r.ensureRepoRegistry(ctx, run)
 		if err != nil {
@@ -698,6 +704,29 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		if !registryReady {
 			outcome.result.waitingForPod = true
 			return outcome
+		}
+	}
+
+	if useContentAddressedRegistryTag {
+		exists, probeErr := r.hasContentAddressedRegistryImage(ctx, run, manifest, prebuildStatus)
+		if probeErr != nil {
+			logger.Error(probeErr, "Failed to probe content-addressed image tag in per-repository registry; proceeding to build",
+				"imageTag", prebuildStatus.ImageTag,
+			)
+		} else if exists {
+			logger.Info("Content-addressed image tag already exists in per-repository registry; skipping build sandbox",
+				"imageTag", prebuildStatus.ImageTag,
+			)
+			return setUpdate(prebuildUpdate{
+				phase:                       v1alpha1.PrebuildPhaseCompleted,
+				finishedAt:                  &statusNow,
+				setFinished:                 true,
+				message:                     fmt.Sprintf("cached (reused registry tag %s)", prebuildStatus.ImageTag),
+				executionID:                 "",
+				setExecution:                true,
+				servicePortalBoundPodUID:    "",
+				setServicePortalBoundPodUID: true,
+			})
 		}
 	}
 

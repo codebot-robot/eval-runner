@@ -17,6 +17,7 @@ package discovery
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"hash"
 	"maps"
 	"path"
 	"slices"
@@ -25,6 +26,90 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 )
+
+const imageBuildContentTagPrefix = "src-"
+
+const imageBuildGitHashScript = `
+set -eu
+
+repo_root=$(pwd -P)
+index=0
+while [ "$#" -ge 2 ]; do
+  image_context="$1"
+  image_dockerfile="$2"
+  shift 2
+  index=$((index + 1))
+
+  context_real=$(cd -P -- "$image_context" 2>/dev/null && pwd -P) || continue
+  case "$context_real" in
+    "$repo_root")
+      rel_context="."
+      ;;
+    "$repo_root"/*)
+      rel_context="${context_real#"$repo_root/"}"
+      ;;
+    *)
+      continue
+      ;;
+  esac
+
+  if [ -z "$image_dockerfile" ]; then
+    dockerfile_path="${image_context}/Dockerfile"
+  elif [ -f "${image_context}/${image_dockerfile}" ]; then
+    dockerfile_path="${image_context}/${image_dockerfile}"
+  else
+    dockerfile_path="$image_dockerfile"
+  fi
+  if [ ! -f "$dockerfile_path" ]; then
+    continue
+  fi
+  dockerfile_real=$(readlink -f -- "$dockerfile_path" 2>/dev/null) || continue
+  case "$dockerfile_real" in
+    "$repo_root"/*)
+      rel_dockerfile="${dockerfile_real#"$repo_root/"}"
+      ;;
+    *)
+      continue
+      ;;
+  esac
+
+  if [ "$rel_context" = "." ]; then
+    context_hash=$(git rev-parse --verify "HEAD^{tree}" 2>/dev/null) || continue
+  else
+    context_type=$(git cat-file -t "HEAD:${rel_context}" 2>/dev/null) || continue
+    [ "$context_type" = "tree" ] || continue
+    context_hash=$(git rev-parse --verify "HEAD:${rel_context}" 2>/dev/null) || continue
+  fi
+
+  dockerfile_type=$(git cat-file -t "HEAD:${rel_dockerfile}" 2>/dev/null) || continue
+  [ "$dockerfile_type" = "blob" ] || continue
+  dockerfile_hash=$(git rev-parse --verify "HEAD:${rel_dockerfile}" 2>/dev/null) || continue
+
+  dockerignore_hash=""
+  dockerignore_type=$(git cat-file -t "HEAD:${rel_dockerfile}.dockerignore" 2>/dev/null || true)
+  if [ "$dockerignore_type" = "blob" ]; then
+    dockerignore_hash=$(git rev-parse --verify "HEAD:${rel_dockerfile}.dockerignore" 2>/dev/null || true)
+  fi
+
+  printf '%s\t%s\t%s\t%s\n' "$index" "$context_hash" "$dockerfile_hash" "$dockerignore_hash"
+done
+`
+
+// ImageBuildContentInput identifies a single ManifestImageBuild whose committed git
+// context tree and Dockerfile blob hashes should be resolved in a checked-out repository.
+type ImageBuildContentInput struct {
+	Key        string
+	Context    string
+	Dockerfile string
+}
+
+// ImageBuildGitHashes holds the committed git object IDs for a ManifestImageBuild's
+// build context tree, Dockerfile blob, and optional Dockerfile-specific .dockerignore blob.
+type ImageBuildGitHashes struct {
+	ContextTreeHash      string
+	DockerfileBlobHash   string
+	DockerignoreBlobHash string
+}
 
 const imageBuildScript = `
 set -eu
@@ -138,23 +223,24 @@ func ImageBuildSpecFingerprint(spec v1alpha1.ManifestImageBuild) string {
 	platform := strings.TrimSpace(spec.Platform)
 
 	hasher := sha256.New()
-	writeField := func(label, value string) {
-		hasher.Write([]byte(label))
-		hasher.Write([]byte("="))
-		hasher.Write([]byte(strconv.Itoa(len(value))))
-		hasher.Write([]byte(":"))
-		hasher.Write([]byte(value))
-		hasher.Write([]byte(";"))
-	}
-	writeField("context", contextPath)
-	writeField("dockerfile", dockerfilePath)
-	writeField("target", target)
-	writeField("platform", platform)
+	writeHashField(hasher, "context", contextPath)
+	writeHashField(hasher, "dockerfile", dockerfilePath)
+	writeHashField(hasher, "target", target)
+	writeHashField(hasher, "platform", platform)
 	for _, key := range slices.Sorted(maps.Keys(spec.BuildArgs)) {
-		writeField("argKey", key)
-		writeField("argVal", spec.BuildArgs[key])
+		writeHashField(hasher, "argKey", key)
+		writeHashField(hasher, "argVal", spec.BuildArgs[key])
 	}
 	return hex.EncodeToString(hasher.Sum(nil)[:6])
+}
+
+func writeHashField(hasher hash.Hash, label, value string) {
+	hasher.Write([]byte(label))
+	hasher.Write([]byte("="))
+	hasher.Write([]byte(strconv.Itoa(len(value))))
+	hasher.Write([]byte(":"))
+	hasher.Write([]byte(value))
+	hasher.Write([]byte(";"))
 }
 
 // BuildImageBuildCommand constructs the POSIX sh argv used by a synthetic image prebuild
@@ -179,4 +265,103 @@ func BuildImageBuildCommand(build v1alpha1.ManifestImageBuild, targetImage strin
 		}
 	}
 	return argv
+}
+
+// BuildImageBuildGitHashCommand constructs a POSIX sh argv that resolves the committed
+// git tree hash for each build context and blob hash for each Dockerfile (and optional
+// Dockerfile-specific .dockerignore) in a single command inside the checked-out repository.
+func BuildImageBuildGitHashCommand(inputs []ImageBuildContentInput) []string {
+	argv := make([]string, 0, 4+len(inputs)*2)
+	argv = append(argv, "/bin/sh", "-c", imageBuildGitHashScript, "image-build-hash")
+	for _, input := range inputs {
+		argv = append(argv, strings.TrimSpace(input.Context), strings.TrimSpace(input.Dockerfile))
+	}
+	return argv
+}
+
+// ParseImageBuildGitHashes parses tab-delimited stdout produced by BuildImageBuildGitHashCommand
+// into a map keyed by ImageBuildContentInput.Key, skipping malformed or incomplete entries.
+func ParseImageBuildGitHashes(stdout string, inputs []ImageBuildContentInput) map[string]ImageBuildGitHashes {
+	if len(inputs) == 0 || strings.TrimSpace(stdout) == "" {
+		return nil
+	}
+	results := make(map[string]ImageBuildGitHashes, len(inputs))
+	for _, line := range strings.Split(stdout, "\n") {
+		trimmedLine := strings.TrimRight(line, "\r")
+		if trimmedLine == "" {
+			continue
+		}
+		fields := strings.Split(trimmedLine, "\t")
+		if len(fields) < 3 || len(fields) > 4 {
+			continue
+		}
+		index, err := strconv.Atoi(fields[0])
+		if err != nil || index < 1 || index > len(inputs) {
+			continue
+		}
+		contextHash := strings.TrimSpace(fields[1])
+		dockerfileHash := strings.TrimSpace(fields[2])
+		dockerignoreHash := ""
+		if len(fields) == 4 {
+			dockerignoreHash = strings.TrimSpace(fields[3])
+		}
+		if !isHexDigest(contextHash) || !isHexDigest(dockerfileHash) {
+			continue
+		}
+		if dockerignoreHash != "" && !isHexDigest(dockerignoreHash) {
+			continue
+		}
+		key := inputs[index-1].Key
+		if key == "" {
+			continue
+		}
+		results[key] = ImageBuildGitHashes{
+			ContextTreeHash:      contextHash,
+			DockerfileBlobHash:   dockerfileHash,
+			DockerignoreBlobHash: dockerignoreHash,
+		}
+	}
+	if len(results) == 0 {
+		return nil
+	}
+	return results
+}
+
+// ImageBuildContentTag computes a deterministic content-addressed OCI tag ("src-<32-hex>")
+// from the resolved git tree/blob hashes and normalized build inputs (target, platform,
+// and sorted buildArgs). TimeoutSeconds is excluded because it does not affect image content.
+func ImageBuildContentTag(spec v1alpha1.ManifestImageBuild, hashes ImageBuildGitHashes) string {
+	if !isHexDigest(hashes.ContextTreeHash) || !isHexDigest(hashes.DockerfileBlobHash) {
+		return ""
+	}
+	if hashes.DockerignoreBlobHash != "" && !isHexDigest(hashes.DockerignoreBlobHash) {
+		return ""
+	}
+
+	hasher := sha256.New()
+	writeHashField(hasher, "contextTree", hashes.ContextTreeHash)
+	writeHashField(hasher, "dockerfileBlob", hashes.DockerfileBlobHash)
+	writeHashField(hasher, "dockerignoreBlob", hashes.DockerignoreBlobHash)
+	writeHashField(hasher, "target", strings.TrimSpace(spec.Target))
+	writeHashField(hasher, "platform", strings.TrimSpace(spec.Platform))
+	for _, key := range slices.Sorted(maps.Keys(spec.BuildArgs)) {
+		writeHashField(hasher, "argKey", key)
+		writeHashField(hasher, "argVal", spec.BuildArgs[key])
+	}
+	return imageBuildContentTagPrefix + hex.EncodeToString(hasher.Sum(nil)[:16])
+}
+
+func isHexDigest(value string) bool {
+	if len(value) < 40 || len(value) > 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		char := value[i]
+		isDigit := char >= '0' && char <= '9'
+		isLowerHex := char >= 'a' && char <= 'f'
+		if !isDigit && !isLowerHex {
+			return false
+		}
+	}
+	return true
 }

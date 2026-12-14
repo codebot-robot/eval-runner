@@ -450,3 +450,169 @@ exit 0
 		})
 	}
 }
+
+func TestBuildImageBuildGitHashCommand_RealGitRepoAndContentTags(t *testing.T) {
+	rawRepoDir := t.TempDir()
+	repoDir, err := filepath.EvalSymlinks(rawRepoDir)
+	if err != nil {
+		t.Fatalf("eval symlinks: %v", err)
+	}
+
+	runGit := func(args ...string) {
+		t.Helper()
+		command := exec.Command("git", args...)
+		command.Dir = repoDir
+		command.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if output, cmdErr := command.CombinedOutput(); cmdErr != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, cmdErr, string(output))
+		}
+	}
+
+	writeRepoFile := func(relativePath, content string) {
+		t.Helper()
+		fullPath := filepath.Join(repoDir, relativePath)
+		if mkdirErr := os.MkdirAll(filepath.Dir(fullPath), 0755); mkdirErr != nil {
+			t.Fatalf("mkdir %s: %v", relativePath, mkdirErr)
+		}
+		if writeErr := os.WriteFile(fullPath, []byte(content), 0644); writeErr != nil {
+			t.Fatalf("write %s: %v", relativePath, writeErr)
+		}
+	}
+
+	runGit("init")
+	writeRepoFile("Dockerfile", "FROM alpine:3.20\n")
+	writeRepoFile("hack/env/Dockerfile", "FROM python:3.12-slim\nCOPY run.sh /run.sh\n")
+	writeRepoFile("hack/env/run.sh", "echo v1\n")
+	writeRepoFile("docker/Dockerfile.shared", "FROM python:3.12-slim\n")
+	writeRepoFile("docker/Dockerfile.shared.dockerignore", "*.tmp\n")
+	writeRepoFile("unrelated/readme.txt", "initial\n")
+	runGit("add", ".")
+	runGit("commit", "-m", "commit 1")
+
+	outsideDir := t.TempDir()
+	outsideFile := filepath.Join(outsideDir, "Dockerfile")
+	if err := os.WriteFile(outsideFile, []byte("FROM scratch\n"), 0644); err != nil {
+		t.Fatalf("write outside Dockerfile: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(repoDir, "escaped-context")); err != nil {
+		t.Fatalf("symlink escaped context: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(repoDir, "escaped-dockerfile")); err != nil {
+		t.Fatalf("symlink escaped dockerfile: %v", err)
+	}
+
+	inputs := []ImageBuildContentInput{
+		{Key: "env", Context: "hack/env"},
+		{Key: "shared", Context: "hack/env", Dockerfile: "docker/Dockerfile.shared"},
+		{Key: "root", Context: "."},
+		{Key: "missing", Context: "does-not-exist"},
+		{Key: "escaped-ctx", Context: "escaped-context"},
+		{Key: "escaped-df", Context: "hack/env", Dockerfile: "escaped-dockerfile"},
+	}
+
+	resolveHashes := func() map[string]ImageBuildGitHashes {
+		t.Helper()
+		argv := BuildImageBuildGitHashCommand(inputs)
+		command := exec.Command(argv[0], argv[1:]...)
+		command.Dir = repoDir
+		output, cmdErr := command.CombinedOutput()
+		if cmdErr != nil {
+			t.Fatalf("git hash script failed: %v\n%s", cmdErr, string(output))
+		}
+		return ParseImageBuildGitHashes(string(output), inputs)
+	}
+
+	envSpec := v1alpha1.ManifestImageBuild{
+		Context:        "hack/env",
+		Target:         "runtime",
+		Platform:       "linux/amd64",
+		BuildArgs:      map[string]string{"A": "1", "B": "2"},
+		TimeoutSeconds: 600,
+	}
+	sharedSpec := v1alpha1.ManifestImageBuild{
+		Context:    "hack/env",
+		Dockerfile: "docker/Dockerfile.shared",
+	}
+	rootSpec := v1alpha1.ManifestImageBuild{Context: "."}
+
+	commit1Hashes := resolveHashes()
+	for _, excludedKey := range []string{"missing", "escaped-ctx", "escaped-df"} {
+		if _, exists := commit1Hashes[excludedKey]; exists {
+			t.Errorf("unexpected hash resolved for invalid input %q", excludedKey)
+		}
+	}
+	envTagCommit1 := ImageBuildContentTag(envSpec, commit1Hashes["env"])
+	sharedTagCommit1 := ImageBuildContentTag(sharedSpec, commit1Hashes["shared"])
+	rootTagCommit1 := ImageBuildContentTag(rootSpec, commit1Hashes["root"])
+	if !strings.HasPrefix(envTagCommit1, "src-") || len(envTagCommit1) != 36 {
+		t.Fatalf("envTagCommit1 = %q, want src-<32-hex>", envTagCommit1)
+	}
+	if sharedTagCommit1 == "" || rootTagCommit1 == "" {
+		t.Fatalf("expected non-empty tags for shared (%q) and root (%q)", sharedTagCommit1, rootTagCommit1)
+	}
+
+	// Commit 2: modifying an unrelated file leaves scoped context tags unchanged,
+	// while changing the repo-root context tag.
+	writeRepoFile("unrelated/readme.txt", "updated\n")
+	runGit("add", "unrelated/readme.txt")
+	runGit("commit", "-m", "commit 2 unrelated")
+
+	commit2Hashes := resolveHashes()
+	if got := ImageBuildContentTag(envSpec, commit2Hashes["env"]); got != envTagCommit1 {
+		t.Errorf("unrelated commit changed env tag: got %q, want %q", got, envTagCommit1)
+	}
+	if got := ImageBuildContentTag(sharedSpec, commit2Hashes["shared"]); got != sharedTagCommit1 {
+		t.Errorf("unrelated commit changed shared tag: got %q, want %q", got, sharedTagCommit1)
+	}
+	if got := ImageBuildContentTag(rootSpec, commit2Hashes["root"]); got == rootTagCommit1 {
+		t.Errorf("repo-root context tag did not change after repo commit: still %q", got)
+	}
+
+	// Commit 3: modifying a file inside the build context invalidates the tag.
+	writeRepoFile("hack/env/run.sh", "echo v2\n")
+	runGit("add", "hack/env/run.sh")
+	runGit("commit", "-m", "commit 3 context change")
+
+	commit3Hashes := resolveHashes()
+	if got := ImageBuildContentTag(envSpec, commit3Hashes["env"]); got == envTagCommit1 {
+		t.Errorf("context file change did not invalidate env tag: still %q", got)
+	}
+
+	// Commit 4: modifying <dockerfile>.dockerignore invalidates the shared tag.
+	sharedTagBeforeIgnore := ImageBuildContentTag(sharedSpec, commit3Hashes["shared"])
+	writeRepoFile("docker/Dockerfile.shared.dockerignore", "*.tmp\n*.log\n")
+	runGit("add", "docker/Dockerfile.shared.dockerignore")
+	runGit("commit", "-m", "commit 4 dockerignore change")
+
+	commit4Hashes := resolveHashes()
+	if got := ImageBuildContentTag(sharedSpec, commit4Hashes["shared"]); got == sharedTagBeforeIgnore {
+		t.Errorf("dockerfile.dockerignore change did not invalidate shared tag: still %q", got)
+	}
+
+	// Build options (target, platform, buildArgs) affect the tag; timeoutSeconds does not.
+	sameDifferentTimeout := envSpec
+	sameDifferentTimeout.TimeoutSeconds = 1800
+	if got := ImageBuildContentTag(sameDifferentTimeout, commit1Hashes["env"]); got != envTagCommit1 {
+		t.Errorf("timeoutSeconds changed tag: got %q, want %q", got, envTagCommit1)
+	}
+	differentArg := *envSpec.DeepCopy()
+	differentArg.BuildArgs["B"] = "3"
+	if got := ImageBuildContentTag(differentArg, commit1Hashes["env"]); got == envTagCommit1 {
+		t.Errorf("buildArgs change did not invalidate tag: still %q", got)
+	}
+	differentTarget := envSpec
+	differentTarget.Target = "builder"
+	if got := ImageBuildContentTag(differentTarget, commit1Hashes["env"]); got == envTagCommit1 {
+		t.Errorf("target change did not invalidate tag: still %q", got)
+	}
+	differentPlatform := envSpec
+	differentPlatform.Platform = "linux/arm64"
+	if got := ImageBuildContentTag(differentPlatform, commit1Hashes["env"]); got == envTagCommit1 {
+		t.Errorf("platform change did not invalidate tag: still %q", got)
+	}
+}
