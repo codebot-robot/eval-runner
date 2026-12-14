@@ -147,16 +147,25 @@ const (
 	ArtifactKindInspectLog ArtifactKind = "inspect"
 	// ArtifactKindResultsFile identifies a sandbox task results.json file.
 	ArtifactKindResultsFile ArtifactKind = "results"
+	// ArtifactKindDevOpsBench identifies a devops-bench results.json file.
+	ArtifactKindDevOpsBench ArtifactKind = "devops-bench"
 	// ArtifactKindUnknown identifies an unrecognized or empty artifact format.
 	ArtifactKindUnknown ArtifactKind = "unknown"
 )
 
 // ClassifyArtifact inspects raw artifact data to determine whether it is a sandbox task
 // results.json artifact (top-level numeric schemaVersion > 0), an Inspect AI JSON
-// evaluation log (top-level numeric version > 0), or an unrecognized/empty artifact.
+// evaluation log (top-level numeric version > 0), a devops-bench results.json payload,
+// or an unrecognized/empty artifact.
 func ClassifyArtifact(data []byte) ArtifactKind {
 	trimmed := strings.TrimSpace(string(data))
 	if len(trimmed) == 0 {
+		return ArtifactKindUnknown
+	}
+	if trimmed[0] == '[' {
+		if isDevOpsBenchArtifact(data) {
+			return ArtifactKindDevOpsBench
+		}
 		return ArtifactKindUnknown
 	}
 
@@ -172,6 +181,9 @@ func ClassifyArtifact(data []byte) ArtifactKind {
 	}
 	if header.Version > 0 {
 		return ArtifactKindInspectLog
+	}
+	if isDevOpsBenchArtifact(data) {
+		return ArtifactKindDevOpsBench
 	}
 
 	return ArtifactKindUnknown
