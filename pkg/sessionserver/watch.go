@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/watch"
 
+	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
@@ -258,13 +259,13 @@ func loadSnapshotWatchEvents(
 
 	events := make([]WatchEvent, 0, len(items)+1)
 	for _, item := range items {
-		itemMeta := item.GetMetadata()
+		itemInfo, _ := getObjectInfo(item)
 		events = append(events, WatchEvent{
 			ResourceVersion: currentResourceVersion,
 			Type:            watch.Added,
 			Kind:            options.Kind,
-			Namespace:       itemMeta.GetNamespace(),
-			Name:            itemMeta.GetName(),
+			Namespace:       itemInfo.namespace,
+			Name:            itemInfo.name,
 			Object:          item,
 		})
 	}
@@ -334,13 +335,13 @@ func scanWatchEventRow(rows *sql.Rows, kind string) (WatchEvent, error) {
 	if err := rows.Scan(&eventResourceVersion, &eventTypeRaw, &namespace, &name, &data, &previousData); err != nil {
 		return WatchEvent{}, fmt.Errorf("scanning watch event row: %w", err)
 	}
-	object, err := unmarshalObjectProto(kind, data)
+	object, err := unmarshalObject(kind, data)
 	if err != nil {
 		return WatchEvent{}, err
 	}
 	var previousObject Object
 	if len(previousData) > 0 {
-		previousObject, err = unmarshalObjectProto(kind, previousData)
+		previousObject, err = unmarshalObject(kind, previousData)
 		if err != nil {
 			return WatchEvent{}, err
 		}
@@ -379,7 +380,7 @@ func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool)
 			return event, true
 		case previousMatches && !currentMatches:
 			deletedObject := cloneObject(event.PreviousObject)
-			ensureMetadata(deletedObject).ResourceVersion = strconv.FormatInt(event.ResourceVersion, 10)
+			setObjectResourceVersion(deletedObject, strconv.FormatInt(event.ResourceVersion, 10))
 			event.Type = watch.Deleted
 			event.Object = deletedObject
 			event.PreviousObject = nil
@@ -396,6 +397,23 @@ func filterWatchEvent(event WatchEvent, options WatchOptions) (WatchEvent, bool)
 }
 
 func newBookmarkObject(kind, resourceVersion string, initialEventsEnd bool) Object {
+	if kind == KindRun {
+		run := &apiv1alpha1.Run{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: APIVersion,
+				Kind:       KindRun,
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				ResourceVersion: resourceVersion,
+			},
+		}
+		if initialEventsEnd {
+			run.Annotations = map[string]string{
+				metav1.InitialEventsAnnotationKey: "true",
+			}
+		}
+		return run
+	}
 	metadata := &protov1alpha1.ObjectMeta{
 		ResourceVersion: resourceVersion,
 	}
