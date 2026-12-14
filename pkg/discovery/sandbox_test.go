@@ -974,6 +974,20 @@ if [ "$1" = "-C" ] && [ "$3" = "fetch" ]; then
     if [ "$url" = "timeout-fetch" ]; then
         exit 124
     fi
+    if [ "$url" = "retry-dns-fetch" ]; then
+        attempt_marker="$target.fetch_attempt"
+        if [ ! -f "$attempt_marker" ]; then
+            touch "$attempt_marker"
+            echo "fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com" >&2
+            exit 128
+        fi
+        rm -f "$attempt_marker"
+        exit 0
+    fi
+    if [ "$url" = "auth-fail-fetch" ]; then
+        echo "fatal: Authentication failed for 'https://github.com/org/private.git/'" >&2
+        exit 128
+    fi
     if [ "$url" = "fail-clone" ] || [ "$url" = "fail-clone-retry" ] || [ "$url" = "retry-clone" ] || [ "$url" = "timeout-clone" ]; then
         echo "error: Server does not allow request for unadvertised object $commit" >&2
         exit 128
@@ -1051,6 +1065,7 @@ exit 0
 		expectRepoDirCreated bool
 		expectedCallsContain []string
 		forbiddenCalls       []string
+		expectedCallCounts   map[string]int
 	}{
 		{
 			name:                 "ShallowFetchSuccess",
@@ -1063,6 +1078,30 @@ exit 0
 				"checkout --detach FETCH_HEAD",
 			},
 			forbiddenCalls: []string{"clone --"},
+		},
+		{
+			name:                 "ShallowFetchTransientDNSSucceedsOnRetry",
+			repositoryURL:        "retry-dns-fetch",
+			repositoryCommit:     "0123456789abcdef0123456789abcdef01234567",
+			cloneRetrySeconds:    "5",
+			expectedExitCode:     0,
+			expectRepoDirCreated: true,
+			expectedCallsContain: []string{
+				"fetch --depth 1 -- retry-dns-fetch 0123456789abcdef0123456789abcdef01234567",
+				"checkout --detach FETCH_HEAD",
+			},
+			forbiddenCalls:     []string{"clone --"},
+			expectedCallCounts: map[string]int{"fetch --depth 1": 2},
+		},
+		{
+			name:                "ShallowFetchPermanentAuthFailureDoesNotRetryOrFallback",
+			repositoryURL:       "auth-fail-fetch",
+			repositoryCommit:    "0123456789abcdef0123456789abcdef01234567",
+			cloneRetrySeconds:   "5",
+			expectedExitCode:    128,
+			expectedMessagePart: "Authentication failed",
+			forbiddenCalls:      []string{"clone --"},
+			expectedCallCounts:  map[string]int{"fetch --depth 1": 1},
 		},
 		{
 			name:                 "ShallowFetchFallbackToFullClone",
@@ -1134,14 +1173,16 @@ exit 0
 			cloneRetrySeconds:   "1",
 			expectedExitCode:    128,
 			expectedMessagePart: "step git clone failed with exit code 128",
+			expectedCallCounts:  map[string]int{"clone --": DefaultRepositoryCloneMinAttempts},
 		},
 		{
 			name:                "PlainCloneFailure",
 			repositoryURL:       "fail-clone",
 			repositoryCommit:    "main",
-			cloneRetrySeconds:   "1",
+			cloneRetrySeconds:   "5",
 			expectedExitCode:    128,
 			expectedMessagePart: "step git clone failed with exit code 128",
+			expectedCallCounts:  map[string]int{"clone --": 1},
 		},
 		{
 			name:                "CloneTimeout",
@@ -1230,6 +1271,12 @@ exit 0
 					t.Errorf("did not expect git calls to contain %q, got:\n%s", forbiddenCall, callLog)
 				}
 			}
+			for expectedCall, expectedCount := range tc.expectedCallCounts {
+				actualCount := strings.Count(callLog, expectedCall)
+				if actualCount != expectedCount {
+					t.Errorf("expected %d occurrences of %q in git calls, got %d:\n%s", expectedCount, expectedCall, actualCount, callLog)
+				}
+			}
 
 			if tc.expectRepoDirCreated {
 				repoDirectory := filepath.Join(workspaceDirectory, "repo")
@@ -1240,6 +1287,30 @@ exit 0
 				if _, statErr := os.Stat(partialStatePath); statErr == nil {
 					t.Errorf("expected partial clone to be cleaned up, but %q still exists", partialStatePath)
 				}
+			}
+		})
+	}
+}
+
+func TestIsTransientGitCloneError(t *testing.T) {
+	testCases := []struct {
+		name      string
+		output    string
+		transient bool
+	}{
+		{name: "DNSResolveHost", output: "fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com", transient: true},
+		{name: "HTTP503", output: "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 503", transient: true},
+		{name: "ConnectionReset", output: "fatal: unable to access 'https://github.com/org/repo.git/': Recv failure: Connection reset by peer", transient: true},
+		{name: "EarlyEOF", output: "fatal: early EOF", transient: true},
+		{name: "AuthFailed", output: "fatal: Authentication failed for 'https://github.com/org/repo.git/'", transient: false},
+		{name: "RepositoryNotFound", output: "remote: Repository not found.\nfatal: repository 'https://github.com/org/repo.git/' not found", transient: false},
+		{name: "HTTP403", output: "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403", transient: false},
+		{name: "UnadvertisedObject", output: "error: Server does not allow request for unadvertised object deadbeef", transient: false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := IsTransientGitCloneError(testCase.output); got != testCase.transient {
+				t.Errorf("IsTransientGitCloneError(%q) = %v, want %v", testCase.output, got, testCase.transient)
 			}
 		})
 	}

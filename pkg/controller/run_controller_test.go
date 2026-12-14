@@ -15483,6 +15483,86 @@ func TestFetchOrCloneRepository(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("RetryBehavior", func(t *testing.T) {
+		testCases := []struct {
+			name            string
+			failCount       int
+			stderr          string
+			wantAttempts    int
+			wantExitCode    int32
+			wantSleeps      []time.Duration
+			wantCloneCalled bool
+		}{
+			{
+				name:         "TransientDNSSucceedsOnSecondAttempt",
+				failCount:    1,
+				stderr:       "fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com",
+				wantAttempts: 2,
+				wantExitCode: 0,
+				wantSleeps:   DefaultEvalCloneRetryBackoff[:1],
+			},
+			{
+				name:         "Transient503ExhaustsMaxAttempts",
+				failCount:    DefaultEvalCloneMaxAttempts,
+				stderr:       "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 503",
+				wantAttempts: DefaultEvalCloneMaxAttempts,
+				wantExitCode: 128,
+				wantSleeps:   DefaultEvalCloneRetryBackoff,
+			},
+			{
+				name:         "PermanentAuthFailureDoesNotRetry",
+				failCount:    DefaultEvalCloneMaxAttempts,
+				stderr:       "fatal: Authentication failed for 'https://github.com/org/private.git/'",
+				wantAttempts: 1,
+				wantExitCode: 128,
+			},
+		}
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				var sleeps []time.Duration
+				retryReconciler := &RunReconciler{
+					Sleep: func(ctx context.Context, duration time.Duration) error {
+						sleeps = append(sleeps, duration)
+						return nil
+					},
+				}
+				fetchAttempts := 0
+				cloneCalled := false
+				fakeClient := &sandboxclient.FakeClient{
+					ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+						switch gitCommandSubcommand(cfg.Command) {
+						case "fetch":
+							fetchAttempts++
+							if fetchAttempts <= testCase.failCount {
+								return &sandboxclient.ExecuteResult{ExitCode: 128, Stderr: testCase.stderr}, nil
+							}
+						case "clone":
+							cloneCalled = true
+						}
+						return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+					},
+				}
+
+				result, err := retryReconciler.fetchOrCloneRepositoryWithRetry(t.Context(), fakeClient, nil, time.Second, repositoryURL, commit)
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if result.executeResult == nil || result.executeResult.ExitCode != testCase.wantExitCode {
+					t.Fatalf("got executeResult=%+v, want exitCode=%d", result.executeResult, testCase.wantExitCode)
+				}
+				if fetchAttempts != testCase.wantAttempts {
+					t.Errorf("got %d fetch attempts, want %d", fetchAttempts, testCase.wantAttempts)
+				}
+				if cloneCalled != testCase.wantCloneCalled {
+					t.Errorf("got cloneCalled=%v, want %v", cloneCalled, testCase.wantCloneCalled)
+				}
+				if !slices.Equal(sleeps, testCase.wantSleeps) {
+					t.Errorf("got sleeps=%v, want %v", sleeps, testCase.wantSleeps)
+				}
+			})
+		}
+	})
 }
 
 func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {

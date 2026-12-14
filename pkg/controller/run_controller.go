@@ -75,6 +75,9 @@ const (
 	// DefaultMaxDiscoveryAttempts is the default maximum number of discovery attempts for clone retries.
 	DefaultMaxDiscoveryAttempts = 5
 
+	// DefaultEvalCloneMaxAttempts is the maximum number of attempts for transient git clone failures in eval sandboxes.
+	DefaultEvalCloneMaxAttempts = 3
+
 	// DefaultMaxUncountedRequeuesPerAttempt is the default maximum number of uncounted requeues
 	// for an unchanged endpoint before counting one attempt against MaxDiscoveryAttempts.
 	DefaultMaxUncountedRequeuesPerAttempt = 6
@@ -141,6 +144,12 @@ var DefaultDiscoveryRetryBackoff = []time.Duration{
 	10 * time.Second,
 	20 * time.Second,
 	40 * time.Second,
+}
+
+// DefaultEvalCloneRetryBackoff defines the default exponential backoff intervals between transient eval clone retry attempts.
+var DefaultEvalCloneRetryBackoff = []time.Duration{
+	2 * time.Second,
+	4 * time.Second,
 }
 
 func backoffForAttempt(backoffs []time.Duration, attempt int) time.Duration {
@@ -861,6 +870,9 @@ func (r *RunReconciler) fetchOrCloneRepository(
 			if fetchResult != nil && fetchResult.ExitCode == 0 {
 				return repositoryFetchResult{shallowFetched: true, executeResult: fetchResult}, nil
 			}
+			if fetchResult != nil && (discovery.IsTransientGitCloneError(fetchResult.Stderr) || discovery.IsPermanentGitCloneError(fetchResult.Stderr)) {
+				return repositoryFetchResult{executeResult: fetchResult}, nil
+			}
 			if deadline != nil && !r.now().Before(deadline.Time) {
 				return repositoryFetchResult{executeResult: fetchResult}, nil
 			}
@@ -885,6 +897,70 @@ func (r *RunReconciler) fetchOrCloneRepository(
 		Command: []string{"git", "clone", "--", repositoryURL, "repo"},
 	})
 	return repositoryFetchResult{executeResult: cloneResult, timedOut: cloneTimedOut}, cloneErr
+}
+
+// fetchOrCloneRepositoryWithRetry retries transient git clone/fetch failures (such as DNS,
+// network, or 5xx/429 errors) up to DefaultEvalCloneMaxAttempts with short exponential backoff,
+// while failing immediately on permanent errors, timeouts, or RPC errors.
+func (r *RunReconciler) fetchOrCloneRepositoryWithRetry(
+	ctx context.Context,
+	sandboxClient sandboxclient.Client,
+	deadline *metav1.Time,
+	stepTimeout time.Duration,
+	repositoryURL string,
+	commit string,
+) (repositoryFetchResult, error) {
+	logger := log.FromContext(ctx)
+	sleepFunction := r.Sleep
+	if sleepFunction == nil {
+		sleepFunction = defaultSleep
+	}
+
+	var fetchResult repositoryFetchResult
+	var cloneErr error
+	for attempt := 1; attempt <= DefaultEvalCloneMaxAttempts; attempt++ {
+		fetchResult, cloneErr = r.fetchOrCloneRepository(ctx, sandboxClient, deadline, stepTimeout, repositoryURL, commit)
+		if cloneErr != nil || fetchResult.timedOut {
+			return fetchResult, cloneErr
+		}
+		if fetchResult.executeResult != nil && fetchResult.executeResult.ExitCode == 0 {
+			return fetchResult, nil
+		}
+		if fetchResult.executeResult == nil || !discovery.IsTransientGitCloneError(fetchResult.executeResult.Stderr) {
+			return fetchResult, nil
+		}
+		if attempt >= DefaultEvalCloneMaxAttempts {
+			return fetchResult, nil
+		}
+		if deadline != nil && !r.now().Before(deadline.Time) {
+			return fetchResult, nil
+		}
+
+		backoffDuration := backoffForAttempt(DefaultEvalCloneRetryBackoff, attempt)
+		if deadline != nil {
+			remaining := deadline.Sub(r.now())
+			if remaining <= 0 {
+				return fetchResult, nil
+			}
+			if remaining < backoffDuration {
+				backoffDuration = remaining
+			}
+		}
+
+		logger.Info("Eval git clone failed with transient error; retrying with backoff",
+			"attempt", attempt,
+			"maxAttempts", DefaultEvalCloneMaxAttempts,
+			"backoff", backoffDuration,
+		)
+
+		sleepContext, sleepCancel := r.stepContext(ctx, deadline, backoffDuration)
+		sleepErr := sleepFunction(sleepContext, backoffDuration)
+		sleepCancel()
+		if sleepErr != nil {
+			return fetchResult, nil
+		}
+	}
+	return fetchResult, cloneErr
 }
 
 func readFileWithTimeout(ctx context.Context, client sandboxclient.Client, path string) ([]byte, error) {
@@ -7177,7 +7253,7 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 		mkdirCancel()
 
 		logger.Info("Starting task step 1: git clone", "url", run.Spec.Repo.URL)
-		fetchResult, cloneErr := r.fetchOrCloneRepository(
+		fetchResult, cloneErr := r.fetchOrCloneRepositoryWithRetry(
 			ctx,
 			sandboxClient,
 			run.Status.ExecutionDeadline,
