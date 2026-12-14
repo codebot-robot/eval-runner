@@ -61,12 +61,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
@@ -199,9 +197,9 @@ type RunReconciler struct {
 	ClientFactory sandboxclient.Factory
 
 	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase without a Session informer cache.
-	RunEvents <-chan event.GenericEvent
+	RunEvents *RequestSource
 	// SessionEvents wakes SessionReconciler when a Run creates or observes a non-terminal Session.
-	SessionEvents chan<- event.GenericEvent
+	SessionEvents *RequestSource
 
 	// SandboxClient can be set directly to override ClientFactory (e.g. for unit testing).
 	SandboxClient    sandboxclient.Client
@@ -1012,12 +1010,7 @@ func (r *RunReconciler) nudgeSessionNow(runNamespace, runName, sessionNamespace,
 	}
 	r.sessionNudges[sessionKey] = sessionNudgeRecord{runKey: runKey, nudgedAt: now}
 	r.sessionNudgeLock.Unlock()
-	enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: sessionNamespace,
-			Name:      sessionName,
-		},
-	})
+	r.SessionEvents.Enqueue(sessionKey)
 }
 
 func (r *RunReconciler) nudgeSessionIfDue(runNamespace, runName, sessionNamespace, sessionName string) {
@@ -1034,12 +1027,7 @@ func (r *RunReconciler) nudgeSessionIfDue(runNamespace, runName, sessionNamespac
 	}
 	r.sessionNudges[sessionKey] = sessionNudgeRecord{runKey: runKey, nudgedAt: now}
 	r.sessionNudgeLock.Unlock()
-	enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: sessionNamespace,
-			Name:      sessionName,
-		},
-	})
+	r.SessionEvents.Enqueue(sessionKey)
 }
 
 func (r *RunReconciler) forgetSessionNudge(sessionKey types.NamespacedName) {
@@ -7766,7 +7754,7 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			}),
 		)
 	if r.RunEvents != nil {
-		controllerBuilder = controllerBuilder.WatchesRawSource(source.Channel(r.RunEvents, &handler.EnqueueRequestForObject{}))
+		controllerBuilder = controllerBuilder.WatchesRawSource(r.RunEvents)
 	}
 	return controllerBuilder.Complete(r)
 }

@@ -27,12 +27,13 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -972,6 +973,17 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 	})
 }
 
+func startTestRequestSource(t *testing.T) (*RequestSource, workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+	t.Helper()
+	requestSource := NewRequestSource()
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	t.Cleanup(queue.ShutDown)
+	if err := requestSource.Start(t.Context(), queue); err != nil {
+		t.Fatalf("start RequestSource: %v", err)
+	}
+	return requestSource, queue
+}
+
 func TestSessionControllers_ThrottledNudgesAndDroppedWakeRecovery(t *testing.T) {
 	scheme := setupScheme(t)
 	now := time.Date(2026, 4, 15, 12, 0, 0, 0, time.UTC)
@@ -992,9 +1004,10 @@ func TestSessionControllers_ThrottledNudgesAndDroppedWakeRecovery(t *testing.T) 
 		WithStatusSubresource(session, &v1alpha1.SessionMessage{}).
 		Build()
 
-	runEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
-	sessionEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
-	sessionMessageEvents := make(chan event.GenericEvent, SessionEventChannelBufferSize)
+	runEvents, runQueue := startTestRequestSource(t)
+	sessionEvents, sessionQueue := startTestRequestSource(t)
+	sessionMessageEvents, messageQueue := startTestRequestSource(t)
+	assistantMessageEvents, assistantQueue := startTestRequestSource(t)
 
 	runReconciler := &RunReconciler{
 		SessionEvents: sessionEvents,
@@ -1002,78 +1015,125 @@ func TestSessionControllers_ThrottledNudgesAndDroppedWakeRecovery(t *testing.T) 
 	}
 	sessionReconciler := &SessionReconciler{
 		Client: kubeClient, Scheme: scheme,
-		SessionEvents: sessionEvents, SessionMessageEvents: sessionMessageEvents, RunEvents: runEvents,
+		SessionEvents: sessionEvents, SessionMessageEvents: sessionMessageEvents,
+		AssistantMessageEvents: assistantMessageEvents, RunEvents: runEvents,
 		Now: func() time.Time { return now },
 	}
 	messageReconciler := &SessionMessageReconciler{
 		Client: kubeClient, Scheme: scheme,
-		SessionMessageEvents: sessionMessageEvents, SessionEvents: sessionEvents,
-		AgentModel: agent.NewScriptedModel(),
-		Now:        func() time.Time { return now },
+		SessionMessageEvents: sessionMessageEvents, AssistantMessageEvents: assistantMessageEvents,
+		SessionEvents: sessionEvents,
+		AgentModel:    agent.NewScriptedModel(),
+		Now:           func() time.Time { return now },
 	}
 
 	// First observation after controller restart nudges immediately.
 	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
-	if len(sessionEvents) != 1 {
-		t.Fatalf("expected 1 initial recovery nudge, got %d", len(sessionEvents))
+	if sessionQueue.Len() != 1 {
+		t.Fatalf("expected 1 initial recovery nudge, got %d", sessionQueue.Len())
 	}
 	// Repeated observations within the 30s throttle window are suppressed.
 	now = now.Add(defaultSessionRecoveryNudgeInterval - time.Second)
 	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
-	if len(sessionEvents) != 1 {
-		t.Fatalf("expected nudge within throttle window to be suppressed, got %d", len(sessionEvents))
+	if sessionQueue.Len() != 1 {
+		t.Fatalf("expected nudge within throttle window to be suppressed, got %d", sessionQueue.Len())
 	}
 
 	// Process the initial nudge: SessionReconciler creates message 0 and enqueues it.
-	sessionEvent := <-sessionEvents
-	sessionKey := types.NamespacedName{Namespace: sessionEvent.Object.GetNamespace(), Name: sessionEvent.Object.GetName()}
-	if _, err := sessionReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: sessionKey}); err != nil {
+	sessionRequest, _ := sessionQueue.Get()
+	sessionQueue.Done(sessionRequest)
+	sessionKey := sessionRequest.NamespacedName
+	if _, err := sessionReconciler.Reconcile(t.Context(), sessionRequest); err != nil {
 		t.Fatalf("initial session reconcile error: %v", err)
 	}
-	select {
-	case <-sessionMessageEvents:
-		// Intentionally drop wake event to simulate a lost in-memory wake.
-	default:
-		t.Fatal("expected SessionMessage event after creating message 0")
+	if messageQueue.Len() != 1 {
+		t.Fatalf("expected SessionMessage event after creating message 0, got %d", messageQueue.Len())
 	}
+	// Intentionally drop wake event to simulate a lost in-memory wake.
+	dropped, _ := messageQueue.Get()
+	messageQueue.Done(dropped)
 
 	// Advancing past the throttle interval re-nudges SessionReconciler, which recovers the pending message.
 	now = now.Add(time.Second)
 	runReconciler.nudgeSessionIfDue("eval-runner", "run-recovery", session.Namespace, session.Name)
-	if len(sessionEvents) != 1 {
-		t.Fatalf("expected recovery nudge after throttle interval, got %d", len(sessionEvents))
+	if sessionQueue.Len() != 1 {
+		t.Fatalf("expected recovery nudge after throttle interval, got %d", sessionQueue.Len())
 	}
 
-	// Drive remaining Session -> SessionMessage -> Session -> Run handoffs strictly from channel events.
+	// Drive remaining Session -> SessionMessage (fast + assistant) -> Session -> Run handoffs strictly from workqueues.
 	wokeRun := false
+	sawAssistantRoute := false
 	for step := 0; step < 15 && !wokeRun; step++ {
-		select {
-		case nextSessionEvent := <-sessionEvents:
-			key := types.NamespacedName{Namespace: nextSessionEvent.Object.GetNamespace(), Name: nextSessionEvent.Object.GetName()}
-			if _, err := sessionReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		switch {
+		case sessionQueue.Len() > 0:
+			req, _ := sessionQueue.Get()
+			sessionQueue.Done(req)
+			if _, err := sessionReconciler.Reconcile(t.Context(), req); err != nil {
 				t.Fatalf("session reconcile step %d error: %v", step, err)
 			}
-		case messageEvent := <-sessionMessageEvents:
-			key := types.NamespacedName{Namespace: messageEvent.Object.GetNamespace(), Name: messageEvent.Object.GetName()}
-			if _, err := messageReconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		case messageQueue.Len() > 0:
+			req, _ := messageQueue.Get()
+			messageQueue.Done(req)
+			if _, err := messageReconciler.Reconcile(t.Context(), req); err != nil {
 				t.Fatalf("message reconcile step %d error: %v", step, err)
 			}
-		case runEvent := <-runEvents:
-			if runEvent.Object.GetName() != "run-recovery" {
-				t.Fatalf("expected Run wake for run-recovery, got %q", runEvent.Object.GetName())
+		case assistantQueue.Len() > 0:
+			sawAssistantRoute = true
+			req, _ := assistantQueue.Get()
+			assistantQueue.Done(req)
+			if _, err := messageReconciler.Reconcile(t.Context(), req); err != nil {
+				t.Fatalf("assistant reconcile step %d error: %v", step, err)
+			}
+		case runQueue.Len() > 0:
+			req, _ := runQueue.Get()
+			runQueue.Done(req)
+			if req.Name != "run-recovery" {
+				t.Fatalf("expected Run wake for run-recovery, got %q", req.Name)
 			}
 			wokeRun = true
 		default:
-			t.Fatalf("stalled at step %d with no pending channel events", step)
+			t.Fatalf("stalled at step %d with no pending workqueue items", step)
 		}
 	}
 	if !wokeRun {
 		t.Fatal("did not receive Run completion wake event")
+	}
+	if !sawAssistantRoute {
+		t.Fatal("expected assistant SessionMessage to route through AssistantMessageEvents")
 	}
 
 	// Forgetting a finished Session clears its throttle entry.
 	runReconciler.forgetSessionNudge(sessionKey)
 	if len(runReconciler.sessionNudges) != 0 {
 		t.Errorf("expected sessionNudges map empty after forget, got %d entries", len(runReconciler.sessionNudges))
+	}
+}
+
+func TestRequestSource_BuffersBeforeStartAndNeverDrops(t *testing.T) {
+	requestSource := NewRequestSource()
+	firstKey := types.NamespacedName{Namespace: "eval-runner", Name: "session-a"}
+	secondKey := types.NamespacedName{Namespace: "eval-runner", Name: "session-b"}
+
+	// Enqueues before Start are buffered and deduplicated.
+	requestSource.Enqueue(firstKey)
+	requestSource.Enqueue(firstKey)
+	requestSource.Enqueue(secondKey)
+
+	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	t.Cleanup(queue.ShutDown)
+	if err := requestSource.Start(t.Context(), queue); err != nil {
+		t.Fatalf("start RequestSource: %v", err)
+	}
+	if queue.Len() != 2 {
+		t.Fatalf("expected 2 flushed pre-start requests, got %d", queue.Len())
+	}
+
+	// Enqueuing a large burst after Start adds directly to the unbounded workqueue without blocking or dropping.
+	const burstSize = 5000
+	for i := 0; i < burstSize; i++ {
+		requestSource.Enqueue(types.NamespacedName{Namespace: "eval-runner", Name: fmt.Sprintf("burst-%d", i)})
+	}
+	if queue.Len() != 2+burstSize {
+		t.Fatalf("expected %d queued items, got %d", 2+burstSize, queue.Len())
 	}
 }

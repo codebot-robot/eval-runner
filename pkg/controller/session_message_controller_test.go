@@ -30,11 +30,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/agent"
@@ -1613,5 +1615,229 @@ func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T)
 		if !strings.Contains(allLogs, want) {
 			t.Errorf("expected log substring %q in:\n%s", want, allLogs)
 		}
+	}
+}
+
+func TestSessionMessageReconciler_ToolPollingReusesSandboxClientAndSkipsHistoryList(t *testing.T) {
+	scheme := setupScheme(t)
+	sandbox := &sandboxv1beta1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-cache", Namespace: "eval-runner-sandbox"},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: sandbox.Name, Namespace: sandbox.Namespace},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			PodIP:      "10.244.0.42",
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	authSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sb-cache-auth", Namespace: "eval-runner"},
+		Data:       map[string][]byte{"token": []byte("tok")},
+	}
+	session := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{Name: "session-poll-cache", Namespace: "eval-runner"},
+		Spec: v1alpha1.SessionSpec{
+			Model:       "google/gemini-2.5-flash",
+			Instruction: "run ls",
+			Sandbox: v1alpha1.SessionSandboxReference{
+				Name:           sandbox.Name,
+				Namespace:      sandbox.Namespace,
+				AuthSecretName: authSecret.Name,
+			},
+		},
+		Status: v1alpha1.SessionStatus{Phase: v1alpha1.SessionPhaseRunning},
+	}
+	msg0 := &v1alpha1.SessionMessage{
+		ObjectMeta: metav1.ObjectMeta{Name: SessionMessageName(session.Name, 0), Namespace: session.Namespace, Labels: map[string]string{v1alpha1.LabelSession: session.Name}},
+		Spec:       v1alpha1.SessionMessageSpec{SessionName: session.Name, Sequence: 0, Turn: 0, Role: v1alpha1.SessionMessageRoleUser, Text: "run ls"},
+		Status:     v1alpha1.SessionMessageStatus{Phase: v1alpha1.SessionMessagePhaseCompleted},
+	}
+	msg1 := &v1alpha1.SessionMessage{
+		ObjectMeta: metav1.ObjectMeta{Name: SessionMessageName(session.Name, 1), Namespace: session.Namespace, Labels: map[string]string{v1alpha1.LabelSession: session.Name}},
+		Spec:       v1alpha1.SessionMessageSpec{SessionName: session.Name, Sequence: 1, Turn: 1, Role: v1alpha1.SessionMessageRoleAssistant},
+		Status: v1alpha1.SessionMessageStatus{
+			Phase:     v1alpha1.SessionMessagePhaseCompleted,
+			ToolCalls: []v1alpha1.SessionToolCall{{ID: "c1", Command: "ls -la"}},
+		},
+	}
+	msg2 := &v1alpha1.SessionMessage{
+		ObjectMeta: metav1.ObjectMeta{Name: SessionMessageName(session.Name, 2), Namespace: session.Namespace, Labels: map[string]string{v1alpha1.LabelSession: session.Name}},
+		Spec:       v1alpha1.SessionMessageSpec{SessionName: session.Name, Sequence: 2, Turn: 1, Role: v1alpha1.SessionMessageRoleTool},
+	}
+
+	var listCalls, cachedSandboxGets, cachedPodGets, uncachedSandboxGets, uncachedPodGets, secretGets atomic.Int32
+	baseObjects := []client.Object{sandbox, pod, authSecret, session, msg0, msg1, msg2}
+	cachedClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(baseObjects...).
+		WithStatusSubresource(session, msg0, msg1, msg2).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				switch obj.(type) {
+				case *sandboxv1beta1.Sandbox:
+					cachedSandboxGets.Add(1)
+				case *corev1.Pod:
+					cachedPodGets.Add(1)
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*v1alpha1.SessionMessageList); ok {
+					listCalls.Add(1)
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+	apiReader := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(baseObjects...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				switch obj.(type) {
+				case *sandboxv1beta1.Sandbox:
+					uncachedSandboxGets.Add(1)
+				case *corev1.Pod:
+					uncachedPodGets.Add(1)
+				case *corev1.Secret:
+					secretGets.Add(1)
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+
+	var dials, closes, pollCount atomic.Int32
+	factory := sandboxclient.FactoryFunc(func(podIP string, opts ...sandboxclient.Option) (sandboxclient.Client, error) {
+		dials.Add(1)
+		return &sandboxclient.FakeClient{
+			StartAsyncFn: func(ctx context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+				return nil
+			},
+			PollAsyncFn: func(ctx context.Context, executionID string) (*sandboxclient.AsyncTaskStatus, error) {
+				n := pollCount.Add(1)
+				switch {
+				case n <= 3:
+					return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskRunning}, nil
+				case n == 4:
+					return nil, errors.New("connection reset by peer")
+				default:
+					return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0, Stdout: "ok\n"}, nil
+				}
+			},
+			CloseFn: func() error {
+				closes.Add(1)
+				return nil
+			},
+		}, nil
+	})
+
+	reconciler := &SessionMessageReconciler{
+		Client:           cachedClient,
+		APIReader:        apiReader,
+		SessionClient:    cachedClient,
+		Scheme:           scheme,
+		SandboxNamespace: sandbox.Namespace,
+		ClientFactory:    factory,
+		ToolPollInterval: 10 * time.Millisecond,
+	}
+	msg2Req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: msg2.Namespace, Name: msg2.Name}}
+
+	// StartAsync + 3 Running PollAsync reconciles should dial once and reuse the cached client.
+	for i := 0; i < 4; i++ {
+		if res, err := reconciler.Reconcile(t.Context(), msg2Req); err != nil || res.RequeueAfter == 0 {
+			t.Fatalf("reconcile %d: res=%+v err=%v", i, res, err)
+		}
+	}
+	if dials.Load() != 1 || closes.Load() != 0 {
+		t.Fatalf("expected 1 dial and 0 closes across 4 tool reconciles, got dials=%d closes=%d", dials.Load(), closes.Load())
+	}
+	if cachedSandboxGets.Load() != 1 || cachedPodGets.Load() != 1 || secretGets.Load() != 1 {
+		t.Fatalf("expected 1 cached Sandbox/Pod and 1 Secret Get, got sandbox=%d pod=%d secret=%d",
+			cachedSandboxGets.Load(), cachedPodGets.Load(), secretGets.Load())
+	}
+	if uncachedSandboxGets.Load() != 0 || uncachedPodGets.Load() != 0 {
+		t.Fatalf("expected 0 uncached Sandbox/Pod Gets, got sandbox=%d pod=%d", uncachedSandboxGets.Load(), uncachedPodGets.Load())
+	}
+
+	// Poll 4 returns a transient RPC error -> evicts and closes the cached client.
+	if _, err := reconciler.Reconcile(t.Context(), msg2Req); err == nil {
+		t.Fatal("expected transient poll error on poll 4")
+	}
+	if closes.Load() != 1 {
+		t.Fatalf("expected cached client closed on RPC error, got closes=%d", closes.Load())
+	}
+
+	// Retry re-dials a fresh client and completes the tool message without listing full history.
+	if res, err := reconciler.Reconcile(t.Context(), msg2Req); err != nil || res.RequeueAfter != 0 {
+		t.Fatalf("recovery poll reconcile: res=%+v err=%v", res, err)
+	}
+	if dials.Load() != 2 {
+		t.Fatalf("expected 2 total dials after error recovery, got %d", dials.Load())
+	}
+	if listCalls.Load() != 0 {
+		t.Fatalf("expected 0 full-history SessionMessageList calls during tool polling, got %d", listCalls.Load())
+	}
+
+	// Closing on session finalization releases the second cached client.
+	reconciler.CloseSandboxClient(types.NamespacedName{Namespace: session.Namespace, Name: session.Name})
+	if closes.Load() != 2 {
+		t.Fatalf("expected second cached client closed on finalization, got closes=%d", closes.Load())
+	}
+}
+
+func TestSessionMessageReconciler_FastWorkerRedirectsAssistantMessage(t *testing.T) {
+	scheme := setupScheme(t)
+	session := &v1alpha1.Session{
+		ObjectMeta: metav1.ObjectMeta{Name: "session-redirect", Namespace: "eval-runner"},
+		Spec: v1alpha1.SessionSpec{
+			Model:       "google/gemini-2.5-flash",
+			Instruction: "hi",
+			Sandbox:     v1alpha1.SessionSandboxReference{Name: "sb", Namespace: "eval-runner-sandbox"},
+		},
+		Status: v1alpha1.SessionStatus{Phase: v1alpha1.SessionPhaseRunning},
+	}
+	msg1 := &v1alpha1.SessionMessage{
+		ObjectMeta: metav1.ObjectMeta{Name: SessionMessageName(session.Name, 1), Namespace: session.Namespace, Labels: map[string]string{v1alpha1.LabelSession: session.Name}},
+		Spec:       v1alpha1.SessionMessageSpec{SessionName: session.Name, Sequence: 1, Turn: 1, Role: v1alpha1.SessionMessageRoleAssistant},
+	}
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(session, msg1).
+		WithStatusSubresource(session, msg1).
+		Build()
+
+	var modelCalls atomic.Int32
+	assistantEvents := NewRequestSource()
+	assistantQueue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+	t.Cleanup(assistantQueue.ShutDown)
+	if err := assistantEvents.Start(t.Context(), assistantQueue); err != nil {
+		t.Fatalf("start assistant RequestSource: %v", err)
+	}
+	reconciler := &SessionMessageReconciler{
+		Client:                 kubeClient,
+		Scheme:                 scheme,
+		AssistantMessageEvents: assistantEvents,
+		AgentModel: funcModel(func(ctx context.Context, request agent.Request) (*agent.Response, error) {
+			modelCalls.Add(1)
+			return &agent.Response{Text: "done"}, nil
+		}),
+	}
+
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: msg1.Namespace, Name: msg1.Name}}
+	if _, err := reconciler.reconcile(t.Context(), req, false); err != nil {
+		t.Fatalf("fast reconcile returned error: %v", err)
+	}
+	if modelCalls.Load() != 0 {
+		t.Fatalf("expected fast worker not to invoke model, got %d calls", modelCalls.Load())
+	}
+	if assistantQueue.Len() != 1 {
+		t.Fatalf("expected 1 redirected assistant request, got %d", assistantQueue.Len())
+	}
+	redirected, _ := assistantQueue.Get()
+	assistantQueue.Done(redirected)
+	if redirected.Name != msg1.Name {
+		t.Fatalf("redirected request name = %q, want %q", redirected.Name, msg1.Name)
 	}
 }

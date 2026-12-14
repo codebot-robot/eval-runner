@@ -34,9 +34,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlcontroller "sigs.k8s.io/controller-runtime/pkg/controller"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
@@ -51,10 +50,17 @@ import (
 
 const (
 	sessionMessageControllerMaxConcurrentReconciles = 64
+	sessionMessageAssistantMaxConcurrentReconciles  = 512
 	sessionSandboxPollInterval                      = time.Second
 	sessionToolPollInterval                         = 500 * time.Millisecond
 	sessionDefaultRPCTimeout                        = 30 * time.Second
+	sandboxClientIdleTTL                            = 10 * time.Minute
 )
+
+type cachedSandboxClient struct {
+	client   sandboxclient.Client
+	lastUsed time.Time
+}
 
 // permanentSessionError marks errors that should permanently fail a SessionMessage rather than
 // returning a transient reconcile error for controller-runtime backoff retry.
@@ -97,14 +103,19 @@ type SessionMessageReconciler struct {
 	SessionClient client.Client
 	Scheme        *runtime.Scheme
 
-	// SessionMessageEvents wakes SessionMessageReconciler for active messages without caching historical messages.
-	SessionMessageEvents <-chan event.GenericEvent
+	// SessionMessageEvents wakes SessionMessageReconciler for non-assistant messages without caching historical messages.
+	SessionMessageEvents *RequestSource
+	// AssistantMessageEvents wakes the dedicated assistant SessionMessage controller.
+	AssistantMessageEvents *RequestSource
 	// SessionEvents wakes SessionReconciler when a SessionMessage transitions to a terminal phase.
-	SessionEvents chan<- event.GenericEvent
+	SessionEvents *RequestSource
 
 	ClientFactory sandboxclient.Factory
 	// SandboxClient allows injecting a fake sandbox client directly in unit tests.
 	SandboxClient sandboxclient.Client
+
+	sandboxClientsMu sync.Mutex
+	sandboxClients   map[types.NamespacedName]*cachedSandboxClient
 
 	PKIManager *pki.Manager
 	pkiMutex   sync.Mutex
@@ -355,21 +366,46 @@ func (r *SessionMessageReconciler) rpcContext(ctx context.Context, session *v1al
 	return context.WithTimeout(ctx, timeout)
 }
 
-// SetupWithManager registers the SessionMessage controller with the controller-runtime manager.
-// It is driven solely by SessionMessageEvents so no informer cache is created for SessionMessage.
+// SetupWithManager registers dedicated fast (user/tool) and assistant SessionMessage controllers
+// with the controller-runtime manager so blocking model calls never starve tool polling.
+// Both are driven solely by RequestSource queues so no informer cache is created for SessionMessage.
 func (r *SessionMessageReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.SessionMessageEvents == nil {
-		return errors.New("SessionMessageReconciler.SessionMessageEvents channel is required")
+		return errors.New("SessionMessageReconciler.SessionMessageEvents source is required")
 	}
-	return ctrl.NewControllerManagedBy(mgr).
-		Named("sessionmessage").
-		WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: sessionMessageControllerMaxConcurrentReconciles}).
-		WatchesRawSource(source.Channel(r.SessionMessageEvents, &handler.EnqueueRequestForObject{})).
-		Complete(r)
+	if r.AssistantMessageEvents == nil {
+		r.AssistantMessageEvents = NewRequestSource()
+	}
+
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		<-ctx.Done()
+		r.closeAllSandboxClients()
+		return nil
+	})); err != nil {
+		return err
+	}
+
+	registerController := func(name string, workers int, wakeSource source.Source, allowAssistant bool) error {
+		return ctrl.NewControllerManagedBy(mgr).
+			Named(name).
+			WithOptions(ctrlcontroller.Options{MaxConcurrentReconciles: workers}).
+			WatchesRawSource(wakeSource).
+			Complete(reconcile.Func(func(ctx context.Context, request reconcile.Request) (ctrl.Result, error) {
+				return r.reconcile(ctx, request, allowAssistant)
+			}))
+	}
+	if err := registerController("sessionmessage", sessionMessageControllerMaxConcurrentReconciles, r.SessionMessageEvents, false); err != nil {
+		return err
+	}
+	return registerController("sessionmessage-assistant", sessionMessageAssistantMaxConcurrentReconciles, r.AssistantMessageEvents, true)
 }
 
 // Reconcile advances a single non-terminal SessionMessage through its role-specific lifecycle.
 func (r *SessionMessageReconciler) Reconcile(ctx context.Context, request reconcile.Request) (ctrl.Result, error) {
+	return r.reconcile(ctx, request, true)
+}
+
+func (r *SessionMessageReconciler) reconcile(ctx context.Context, request reconcile.Request, allowAssistant bool) (ctrl.Result, error) {
 	var message v1alpha1.SessionMessage
 	if err := r.sessionReader().Get(ctx, request.NamespacedName, &message); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -390,12 +426,14 @@ func (r *SessionMessageReconciler) Reconcile(ctx context.Context, request reconc
 	sessionKey := types.NamespacedName{Namespace: message.Namespace, Name: message.Spec.SessionName}
 	if err := r.sessionReader().Get(ctx, sessionKey, &session); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.CloseSandboxClient(sessionKey)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, err
 	}
 
 	if !session.DeletionTimestamp.IsZero() || session.Status.Phase.IsTerminal() {
+		r.CloseSandboxClient(sessionKey)
 		return ctrl.Result{}, nil
 	}
 
@@ -403,6 +441,10 @@ func (r *SessionMessageReconciler) Reconcile(ctx context.Context, request reconc
 	case v1alpha1.SessionMessageRoleUser:
 		return r.reconcileUserMessage(ctx, &message)
 	case v1alpha1.SessionMessageRoleAssistant:
+		if !allowAssistant && r.AssistantMessageEvents != nil {
+			r.AssistantMessageEvents.Enqueue(request.NamespacedName)
+			return ctrl.Result{}, nil
+		}
 		return r.reconcileAssistantMessage(ctx, &session, &message)
 	case v1alpha1.SessionMessageRoleTool:
 		return r.reconcileToolMessage(ctx, &session, &message)
@@ -518,6 +560,26 @@ func (r *SessionMessageReconciler) reconcileAssistantMessage(
 	return ctrl.Result{}, err
 }
 
+func (r *SessionMessageReconciler) precedingAssistantMessage(ctx context.Context, session *v1alpha1.Session, toolSequence int32) (v1alpha1.SessionMessage, bool, error) {
+	if toolSequence > 0 {
+		var candidate v1alpha1.SessionMessage
+		key := types.NamespacedName{Namespace: session.Namespace, Name: SessionMessageName(session.Name, toolSequence-1)}
+		if err := r.sessionReader().Get(ctx, key, &candidate); err == nil {
+			if candidate.Spec.Role == v1alpha1.SessionMessageRoleAssistant {
+				return candidate, true, nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return v1alpha1.SessionMessage{}, false, fmt.Errorf("get preceding assistant SessionMessage %s: %w", key.Name, err)
+		}
+	}
+	messages, err := listSessionMessages(ctx, r.sessionReader(), session.Namespace, session.Name)
+	if err != nil {
+		return v1alpha1.SessionMessage{}, false, err
+	}
+	assistantMessage, found := findPrecedingAssistantMessage(messages, toolSequence)
+	return assistantMessage, found, nil
+}
+
 func (r *SessionMessageReconciler) reconcileToolMessage(
 	ctx context.Context,
 	session *v1alpha1.Session,
@@ -525,11 +587,10 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 ) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("session", session.Name, "sessionMessage", toolMessage.Name)
 
-	messages, err := listSessionMessages(ctx, r.sessionReader(), session.Namespace, session.Name)
+	assistantMessage, found, err := r.precedingAssistantMessage(ctx, session, toolMessage.Spec.Sequence)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	assistantMessage, found := findPrecedingAssistantMessage(messages, toolMessage.Spec.Sequence)
 	if !found || len(assistantMessage.Status.ToolCalls) == 0 {
 		return ctrl.Result{}, r.failMessage(ctx, toolMessage, fmt.Sprintf("missing preceding assistant tool calls for sequence %d", toolMessage.Spec.Sequence), r.now())
 	}
@@ -543,7 +604,7 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 		return ctrl.Result{}, r.failMessage(ctx, toolMessage, sessionTimeoutMessage, r.now())
 	}
 
-	sandboxClient, ready, clientErr := r.newSandboxClient(ctx, session)
+	sandboxClient, cachedEntry, ready, clientErr := r.getSandboxClient(ctx, session)
 	if clientErr != nil {
 		if isPermanentSessionError(clientErr) {
 			return ctrl.Result{}, r.failMessage(ctx, toolMessage, truncateMessage(clientErr.Error(), r.maxMessageBytes()), r.now())
@@ -554,17 +615,12 @@ func (r *SessionMessageReconciler) reconcileToolMessage(
 	if !ready {
 		return ctrl.Result{RequeueAfter: r.effectivePollInterval(session, r.sandboxPollInterval(), nil)}, nil
 	}
-	defer func() {
-		if closeErr := sandboxClient.Close(); closeErr != nil {
-			logger.Error(closeErr, "failed to close sandbox client")
-		}
-	}()
 
 	active := toolMessage.Status.ActiveToolExecution
 	if active == nil || int(active.CallIndex) < completedCount {
-		return r.startNextAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient)
+		return r.startNextAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient, cachedEntry)
 	}
-	return r.pollActiveAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient)
+	return r.pollActiveAsyncToolCall(ctx, session, toolMessage, assistantMessage, completedCount, sandboxClient, cachedEntry)
 }
 
 func (r *SessionMessageReconciler) startNextAsyncToolCall(
@@ -574,6 +630,7 @@ func (r *SessionMessageReconciler) startNextAsyncToolCall(
 	assistantMessage v1alpha1.SessionMessage,
 	callIndex int,
 	sandboxClient sandboxclient.Client,
+	cachedEntry *cachedSandboxClient,
 ) (ctrl.Result, error) {
 	call := assistantMessage.Status.ToolCalls[callIndex]
 	executionID := sessionToolExecutionID(session.Name, int(toolMessage.Spec.Sequence), callIndex)
@@ -587,6 +644,7 @@ func (r *SessionMessageReconciler) startNextAsyncToolCall(
 	rpcCancel()
 
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
+		r.invalidateSandboxClient(types.NamespacedName{Namespace: session.Namespace, Name: session.Name}, cachedEntry)
 		if ctx.Err() != nil {
 			return ctrl.Result{}, ctx.Err()
 		}
@@ -626,6 +684,7 @@ func (r *SessionMessageReconciler) pollActiveAsyncToolCall(
 	assistantMessage v1alpha1.SessionMessage,
 	callIndex int,
 	sandboxClient sandboxclient.Client,
+	cachedEntry *cachedSandboxClient,
 ) (ctrl.Result, error) {
 	active := toolMessage.Status.ActiveToolExecution
 	call := assistantMessage.Status.ToolCalls[callIndex]
@@ -636,6 +695,7 @@ func (r *SessionMessageReconciler) pollActiveAsyncToolCall(
 	rpcCancel()
 
 	if pollErr != nil {
+		r.invalidateSandboxClient(types.NamespacedName{Namespace: session.Namespace, Name: session.Name}, cachedEntry)
 		if ctx.Err() != nil {
 			return ctrl.Result{}, ctx.Err()
 		}
@@ -800,15 +860,102 @@ func (r *SessionMessageReconciler) updateMessageStatusWithConflictRetry(
 		}
 		*current = *target
 		if target.Status.Phase.IsTerminal() && target.Spec.SessionName != "" {
-			enqueueGenericEvent(r.SessionEvents, &v1alpha1.Session{
-				ObjectMeta: metav1.ObjectMeta{
-					Namespace: target.Namespace,
-					Name:      target.Spec.SessionName,
-				},
-			})
+			r.SessionEvents.Enqueue(types.NamespacedName{Namespace: target.Namespace, Name: target.Spec.SessionName})
 		}
 		return nil
 	})
+}
+
+func (r *SessionMessageReconciler) getSandboxClient(ctx context.Context, session *v1alpha1.Session) (sandboxclient.Client, *cachedSandboxClient, bool, error) {
+	if r.SandboxClient != nil {
+		return r.SandboxClient, nil, true, nil
+	}
+	sessionKey := types.NamespacedName{Namespace: session.Namespace, Name: session.Name}
+	now := r.now()
+
+	r.sandboxClientsMu.Lock()
+	if entry, ok := r.sandboxClients[sessionKey]; ok {
+		entry.lastUsed = now
+		r.sandboxClientsMu.Unlock()
+		return entry.client, entry, true, nil
+	}
+	r.sandboxClientsMu.Unlock()
+
+	sandboxClient, ready, err := r.newSandboxClient(ctx, session)
+	if err != nil || !ready {
+		return nil, nil, ready, err
+	}
+
+	var toClose []sandboxclient.Client
+	var activeEntry *cachedSandboxClient
+	r.sandboxClientsMu.Lock()
+	if r.sandboxClients == nil {
+		r.sandboxClients = make(map[types.NamespacedName]*cachedSandboxClient)
+	}
+	for key, entry := range r.sandboxClients {
+		if now.Sub(entry.lastUsed) >= sandboxClientIdleTTL {
+			toClose = append(toClose, entry.client)
+			delete(r.sandboxClients, key)
+		}
+	}
+	if existing, ok := r.sandboxClients[sessionKey]; ok {
+		existing.lastUsed = now
+		activeEntry = existing
+		toClose = append(toClose, sandboxClient)
+	} else {
+		activeEntry = &cachedSandboxClient{client: sandboxClient, lastUsed: now}
+		r.sandboxClients[sessionKey] = activeEntry
+	}
+	r.sandboxClientsMu.Unlock()
+
+	for _, stale := range toClose {
+		r.closeCachedSandboxClient(stale)
+	}
+	return activeEntry.client, activeEntry, true, nil
+}
+
+// CloseSandboxClient closes and removes any cached sandbox client for the given Session.
+func (r *SessionMessageReconciler) CloseSandboxClient(sessionKey types.NamespacedName) {
+	r.closeSandboxClientIf(sessionKey, nil)
+}
+
+func (r *SessionMessageReconciler) invalidateSandboxClient(sessionKey types.NamespacedName, entry *cachedSandboxClient) {
+	if entry != nil {
+		r.closeSandboxClientIf(sessionKey, entry)
+	}
+}
+
+func (r *SessionMessageReconciler) closeSandboxClientIf(sessionKey types.NamespacedName, expected *cachedSandboxClient) {
+	r.sandboxClientsMu.Lock()
+	entry, ok := r.sandboxClients[sessionKey]
+	if ok && (expected == nil || entry == expected) {
+		delete(r.sandboxClients, sessionKey)
+	} else {
+		ok = false
+	}
+	r.sandboxClientsMu.Unlock()
+	if ok {
+		r.closeCachedSandboxClient(entry.client)
+	}
+}
+
+func (r *SessionMessageReconciler) closeAllSandboxClients() {
+	r.sandboxClientsMu.Lock()
+	entries := r.sandboxClients
+	r.sandboxClients = nil
+	r.sandboxClientsMu.Unlock()
+	for _, entry := range entries {
+		r.closeCachedSandboxClient(entry.client)
+	}
+}
+
+func (r *SessionMessageReconciler) closeCachedSandboxClient(cached sandboxclient.Client) {
+	if cached == nil {
+		return
+	}
+	if err := cached.Close(); err != nil {
+		r.loggerFromContext(nil).Error(err, "failed to close cached sandbox client")
+	}
 }
 
 func (r *SessionMessageReconciler) newSandboxClient(ctx context.Context, session *v1alpha1.Session) (sandboxclient.Client, bool, error) {
@@ -823,14 +970,23 @@ func (r *SessionMessageReconciler) newSandboxClient(ctx context.Context, session
 	if sandboxNamespace == "" {
 		sandboxNamespace = r.sandboxNamespace()
 	}
+	sandboxReader := r.uncachedReader()
+	if sandboxNamespace == r.sandboxNamespace() && r.Client != nil {
+		sandboxReader = r.Client
+	}
 
 	var sandbox sandboxv1beta1.Sandbox
 	sandboxKey := types.NamespacedName{Namespace: sandboxNamespace, Name: session.Spec.Sandbox.Name}
-	if err := r.uncachedReader().Get(ctx, sandboxKey, &sandbox); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, newPermanentSessionError(fmt.Errorf("target sandbox %s not found", sandboxKey))
+	if err := sandboxReader.Get(ctx, sandboxKey, &sandbox); err != nil {
+		if apierrors.IsNotFound(err) && sandboxReader != r.uncachedReader() {
+			err = r.uncachedReader().Get(ctx, sandboxKey, &sandbox)
 		}
-		return nil, false, fmt.Errorf("get target sandbox %s: %w", sandboxKey, err)
+		if err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, false, newPermanentSessionError(fmt.Errorf("target sandbox %s not found", sandboxKey))
+			}
+			return nil, false, fmt.Errorf("get target sandbox %s: %w", sandboxKey, err)
+		}
 	}
 
 	podName := sandbox.Name
@@ -839,7 +995,7 @@ func (r *SessionMessageReconciler) newSandboxClient(ctx context.Context, session
 	}
 	var pod corev1.Pod
 	podKey := types.NamespacedName{Namespace: sandboxNamespace, Name: podName}
-	if err := r.uncachedReader().Get(ctx, podKey, &pod); err != nil {
+	if err := sandboxReader.Get(ctx, podKey, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, false, nil
 		}
