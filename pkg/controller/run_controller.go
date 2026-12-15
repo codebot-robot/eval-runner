@@ -7639,8 +7639,29 @@ func (r *RunReconciler) deleteSandboxIfMatching(ctx context.Context, sandboxKey 
 	return nil
 }
 
+func (r *RunReconciler) archiveTerminalRun(ctx context.Context, run *v1alpha1.Run) {
+	sink := r.artifactSink()
+	if sink == nil || run == nil {
+		return
+	}
+	sinkContext, sinkCancel := context.WithTimeout(ctx, r.artifactSinkTimeout())
+	defer sinkCancel()
+	if _, err := artifacts.StoreRunWithTimeout(sinkContext, sink, run); err != nil {
+		log.FromContext(ctx).Error(err, "failed to persist terminal Run snapshot",
+			"run", run.Name,
+			"namespace", run.Namespace,
+			"commit", run.Spec.Repo.Commit,
+			"phase", run.Status.Phase,
+		)
+	}
+}
+
 func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.NamespacedName, mutate func(*v1alpha1.RunStatus, int64)) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	var (
+		wasTerminal bool
+		updated     v1alpha1.Run
+	)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var latest v1alpha1.Run
 		reader := client.Reader(r.runClient())
 		if r.RunAPIReader != nil {
@@ -7649,13 +7670,22 @@ func (r *RunReconciler) updateRunStatus(ctx context.Context, key types.Namespace
 		if err := reader.Get(ctx, key, &latest); err != nil {
 			return err
 		}
+		wasTerminal = isTerminalRunPhase(latest.Status.Phase)
 		mutate(&latest.Status, latest.Generation)
 		if err := r.runClient().Status().Update(ctx, &latest); err != nil {
 			return err
 		}
 		r.readWriteTracker().Record(key, latest.ResourceVersion)
+		updated = latest
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	if !wasTerminal && isTerminalRunPhase(updated.Status.Phase) {
+		r.archiveTerminalRun(ctx, &updated)
+	}
+	return nil
 }
 
 func (r *RunReconciler) failRun(ctx context.Context, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, message string) (ctrl.Result, error) {
