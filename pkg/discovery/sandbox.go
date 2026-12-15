@@ -328,80 +328,37 @@ func AuthTokenDigest(token string) string {
 // AuthSecretNameForRun deterministically generates a valid Kubernetes resource name
 // for a Run's discovery auth Secret (DNS-1123 label, max 63 characters).
 func AuthSecretNameForRun(runName string) string {
-	prefix := "discovery-auth-"
+	return truncatedRunResourceName("discovery-auth-", runName)
+}
+
+// SandboxNameForRun deterministically generates a valid Kubernetes resource name
+// for a Run's discovery sandbox (DNS-1123 label, max 63 characters).
+func SandboxNameForRun(runName string) string {
+	return truncatedRunResourceName("discovery-", runName)
+}
+
+func truncatedRunResourceName(prefix, runName string) string {
 	fullName := prefix + runName
 	if len(fullName) <= 63 {
 		return fullName
 	}
 
-	h := sha256.Sum256([]byte(runName))
-	hashSuffix := "-" + hex.EncodeToString(h[:4]) // 9 chars: -12345678
-	maxPrefixLen := 63 - len(hashSuffix)
-	return fullName[:maxPrefixLen] + hashSuffix
+	sum := sha256.Sum256([]byte(runName))
+	hashSuffix := "-" + hex.EncodeToString(sum[:4]) // 9 chars: -12345678
+	maxPrefixLength := 63 - len(hashSuffix)
+	return fullName[:maxPrefixLength] + hashSuffix
 }
 
 // EvalAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
 // for a Run's eval auth Secret (DNS-1123 label, max 63 characters).
 func EvalAuthSecretNameForRun(runName, evalID string) string {
-	prefix := "eval-auth-"
-	sanitized := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			return r
-		}
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return '-'
-	}, evalID)
-	sanitized = strings.Trim(sanitized, "-")
-
-	h := sha256.Sum256([]byte(runName + "/" + evalID))
-	hashSuffix := "-" + hex.EncodeToString(h[:4])
-
-	fullName := prefix + runName + "-" + sanitized + hashSuffix
-	if len(fullName) <= 63 {
-		return fullName
-	}
-
-	maxBaseLen := 63 - len(hashSuffix)
-	base := prefix + runName + "-" + sanitized
-	if len(base) > maxBaseLen {
-		base = base[:maxBaseLen]
-		base = strings.TrimRight(base, "-")
-	}
-	return base + hashSuffix
+	return namedResourceForRun("eval-auth-", runName, evalID, runName+"/"+evalID)
 }
 
 // EvalSandboxNameForRun deterministically generates a valid Kubernetes resource name
 // for a Run's eval execution sandbox (DNS-1123 label, max 63 characters).
 func EvalSandboxNameForRun(runName, evalID string) string {
-	prefix := "eval-"
-	sanitized := strings.Map(func(r rune) rune {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			return r
-		}
-		if r >= 'A' && r <= 'Z' {
-			return r + ('a' - 'A')
-		}
-		return '-'
-	}, evalID)
-	sanitized = strings.Trim(sanitized, "-")
-
-	h := sha256.Sum256([]byte(evalID))
-	hashSuffix := "-" + hex.EncodeToString(h[:4]) // -12345678 (9 chars)
-
-	fullName := prefix + runName + "-" + sanitized + hashSuffix
-	if len(fullName) <= 63 {
-		return fullName
-	}
-
-	maxBaseLen := 63 - len(hashSuffix)
-	base := prefix + runName + "-" + sanitized
-	if len(base) > maxBaseLen {
-		base = base[:maxBaseLen]
-		base = strings.TrimRight(base, "-")
-	}
-	return base + hashSuffix
+	return namedResourceForRun("eval-", runName, evalID, evalID)
 }
 
 // EvalSessionNameForRun deterministically generates a valid Kubernetes resource name
@@ -584,53 +541,6 @@ func buildWorkloadSandbox(
 			corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultEvalMemoryLimit),
 		}
 	}
-	sbName := sandboxName
-	serverCertSecret := cfg.ServerCertSecret
-	if serverCertSecret == "" {
-		serverCertSecret = pki.ServerSecretName(sbName)
-	}
-	caConfigMap := cfg.CAConfigMap
-	if caConfigMap == "" {
-		caConfigMap = pki.DefaultCAConfigMapName
-	}
-	sandboxdImg := cfg.SandboxdImage
-	if sandboxdImg == "" {
-		sandboxdImg = SandboxdImage
-	}
-
-	automountToken := false
-	runAsNonRoot := true
-	runAsUser := int64(1000)
-	runAsGroup := int64(1000)
-	allowPrivilegeEscalation := false
-	seccompProfile := corev1.SeccompProfile{
-		Type: corev1.SeccompProfileTypeRuntimeDefault,
-	}
-
-	podSecurityContext := &corev1.PodSecurityContext{
-		FSGroup:        &runAsGroup,
-		SeccompProfile: &seccompProfile,
-	}
-	var evalSecurityContext *corev1.SecurityContext
-	if cfg.SandboxEval {
-		evalSecurityContext = &corev1.SecurityContext{
-			SeccompProfile: &seccompProfile,
-		}
-	} else {
-		podSecurityContext.RunAsNonRoot = &runAsNonRoot
-		podSecurityContext.RunAsUser = &runAsUser
-		podSecurityContext.RunAsGroup = &runAsGroup
-		evalSecurityContext = &corev1.SecurityContext{
-			AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-			RunAsNonRoot:             &runAsNonRoot,
-			RunAsUser:                &runAsUser,
-			RunAsGroup:               &runAsGroup,
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-			SeccompProfile: &seccompProfile,
-		}
-	}
 
 	labels := map[string]string{
 		LabelRunName:      run.Name,
@@ -653,56 +563,104 @@ func buildWorkloadSandbox(
 		annotations[AnnotationControllerInstance] = cfg.ControllerInstance
 	}
 
-	cmd := []string{
-		"/sandboxd-bin/sandboxd",
-		"--root-dir=" + SandboxWorkspaceRoot,
-		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
-		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
-		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
-		"--auth-token-sha256=" + cfg.AuthTokenDigest,
-		"--tls-cert-file=/sandbox-tls/tls.crt",
-		"--tls-key-file=/sandbox-tls/tls.key",
-		"--tls-client-ca-file=/sandbox-ca/ca.crt",
-		"--require-client-cert",
+	var evalEnvironmentVariables []corev1.EnvVar
+	if !cfg.SandboxEval {
+		evalEnvironmentVariables = SampleRunnerPlaceholderEnvironmentVariables()
+	}
+	if cfg.ServicePortalIntercept {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
+	}
+	hasDocker := cfg.Docker || cfg.KindCluster
+	buildKitCacheEnabled := hasDocker && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
+	if hasDocker {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, DockerInDockerEnvironmentVariables()...)
+		if buildKitCacheEnabled {
+			evalEnvironmentVariables = append(evalEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
+		}
+	}
+	if cfg.KindCluster && cfg.ServicePortalIntercept {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
+	}
+	hasGKECluster := cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != ""
+	if hasGKECluster {
+		evalEnvironmentVariables = append(evalEnvironmentVariables,
+			corev1.EnvVar{Name: "KUBECONFIG", Value: GKEKubeconfigPath},
+			corev1.EnvVar{Name: "GKE_CLUSTER_NAME", Value: strings.TrimSpace(cfg.GKECluster.Name)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_LOCATION", Value: strings.TrimSpace(cfg.GKECluster.Location)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_PROJECT", Value: strings.TrimSpace(cfg.GKECluster.Project)},
+			corev1.EnvVar{Name: "GKE_CLUSTER_ENDPOINT", Value: strings.TrimSpace(cfg.GKECluster.Endpoint)},
+		)
+	}
+	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
+	if imageRegistry != "" {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalImageRegistryEnvironmentVariable,
+			Value: imageRegistry,
+		})
+	}
+	if len(cfg.ResolvedImages) > 0 {
+		encodedImages, err := json.Marshal(cfg.ResolvedImages)
+		if err != nil {
+			panic(fmt.Sprintf("marshal resolved images: %v", err))
+		}
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalImagesEnvironmentVariable,
+			Value: string(encodedImages),
+		})
+	}
+	if role != RolePrebuild {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalOutDirectoryEnvironmentVariable,
+			Value: SandboxOutMountPath,
+		})
+		if run != nil {
+			if model := strings.TrimSpace(run.Spec.Model); model != "" {
+				evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+					Name:  EvalModelEnvironmentVariable,
+					Value: model,
+				})
+			}
+		}
 	}
 
-	initContainers := []corev1.Container{
-		{
-			Name:  SandboxdInitContainerName,
-			Image: sandboxdImg,
-			Command: []string{
-				"/bin/sh",
-				"-c",
-				"cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd",
+	sandbox := buildSandboxdSandbox(sandboxdSandboxSpec{
+		SandboxOptions: SandboxOptions{
+			ServerCertSecret: cfg.ServerCertSecret,
+			CAConfigMap:      cfg.CAConfigMap,
+			SandboxdImage:    cfg.SandboxdImage,
+		},
+		name:                 sandboxName,
+		namespace:            sandboxNamespace,
+		labels:               labels,
+		annotations:          annotations,
+		image:                image,
+		environmentVariables: evalEnvironmentVariables,
+		rootDirectory:        SandboxWorkspaceRoot,
+		dataVolumeName:       "workspace",
+		dataSubPathMounts: []corev1.VolumeMount{
+			{
+				Name:      "workspace",
+				MountPath: SandboxOutMountPath,
+				SubPath:   "out",
 			},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-				RunAsNonRoot:             &runAsNonRoot,
-				RunAsUser:                &runAsUser,
-				RunAsGroup:               &runAsGroup,
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-				SeccompProfile: &seccompProfile,
-			},
-			Resources: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{
-					corev1.ResourceCPU:    resource.MustParse("100m"),
-					corev1.ResourceMemory: resource.MustParse("128Mi"),
-				},
-				Limits: corev1.ResourceList{
-					corev1.ResourceCPU:    resource.MustParse("500m"),
-					corev1.ResourceMemory: resource.MustParse("512Mi"),
-				},
-			},
-			VolumeMounts: []corev1.VolumeMount{
-				{
-					Name:      "sandboxd-bin",
-					MountPath: "/sandboxd-bin",
-				},
+			{
+				Name:      "workspace",
+				MountPath: "/logs/verifier",
+				SubPath:   "logs/verifier",
 			},
 		},
-	}
+		authTokenDigest:    cfg.AuthTokenDigest,
+		restartPolicy:      corev1.RestartPolicyNever,
+		allowRootContainer: cfg.SandboxEval,
+		limits:             limits,
+		dataVolume: &corev1.Volume{
+			Name: "workspace",
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+	})
+	podSpec := &sandbox.Spec.PodTemplate.Spec
 
 	if cfg.CloneRepo && run.Spec.Repo.URL != "" {
 		var checkoutEnv []corev1.EnvVar
@@ -856,21 +814,12 @@ if [ "$shallow_fetched" -eq 1 ] || [ -n "$REPO_COMMIT" ]; then
 fi
 `
 
-		initContainers = append(initContainers, corev1.Container{
-			Name:    RepoCheckoutInitContainerName,
-			Image:   GitCheckoutImage,
-			Command: []string{"/bin/sh", "-c", checkoutScript},
-			Env:     checkoutEnv,
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-				RunAsNonRoot:             &runAsNonRoot,
-				RunAsUser:                &runAsUser,
-				RunAsGroup:               &runAsGroup,
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-				SeccompProfile: &seccompProfile,
-			},
+		podSpec.InitContainers = append(podSpec.InitContainers, corev1.Container{
+			Name:            RepoCheckoutInitContainerName,
+			Image:           GitCheckoutImage,
+			Command:         []string{"/bin/sh", "-c", checkoutScript},
+			Env:             checkoutEnv,
+			SecurityContext: restrictedContainerSecurityContext(),
 			Resources: corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{
 					corev1.ResourceCPU:    resource.MustParse("100m"),
@@ -890,7 +839,7 @@ fi
 		})
 	}
 
-	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
+	if hasGKECluster {
 		clusterName := strings.TrimSpace(cfg.GKECluster.Name)
 		if clusterName == "" {
 			clusterName = "gke-cluster"
@@ -900,227 +849,25 @@ fi
 			caCertificatePath = ServicePortalCACertificatePath
 		}
 		kubeconfigData := RenderGKEKubeconfig(clusterName, strings.TrimSpace(cfg.GKECluster.Endpoint), caCertificatePath)
-		initContainers[0].Command[2] += " && printf '%s' \"$KUBECONFIG_DATA\" > " + GKEKubeconfigPath + " && chmod 0444 " + GKEKubeconfigPath
-		initContainers[0].Env = append(initContainers[0].Env, corev1.EnvVar{
+		podSpec.InitContainers[0].Command[2] += " && printf '%s' \"$KUBECONFIG_DATA\" > " + GKEKubeconfigPath + " && chmod 0444 " + GKEKubeconfigPath
+		podSpec.InitContainers[0].Env = append(podSpec.InitContainers[0].Env, corev1.EnvVar{
 			Name:  "KUBECONFIG_DATA",
 			Value: kubeconfigData,
 		})
-		initContainers[0].VolumeMounts = append(initContainers[0].VolumeMounts, corev1.VolumeMount{
+		podSpec.InitContainers[0].VolumeMounts = append(podSpec.InitContainers[0].VolumeMounts, corev1.VolumeMount{
 			Name:      GKEKubeconfigVolumeName,
 			MountPath: GKEKubeconfigDirectory,
 		})
-	}
-
-	var evalEnvironmentVariables []corev1.EnvVar
-	if !cfg.SandboxEval {
-		evalEnvironmentVariables = SampleRunnerPlaceholderEnvironmentVariables()
-	}
-	if cfg.ServicePortalIntercept {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, ServicePortalCAEnvironmentVariables()...)
-	}
-	hasDocker := cfg.Docker || cfg.KindCluster
-	buildKitCacheEnabled := hasDocker && cfg.BuildKitCache != nil && cfg.BuildKitCache.IsEnabled()
-	if hasDocker {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, DockerInDockerEnvironmentVariables()...)
-		if buildKitCacheEnabled {
-			evalEnvironmentVariables = append(evalEnvironmentVariables, cfg.BuildKitCache.EnvironmentVariables()...)
-		}
-	}
-	if cfg.KindCluster && cfg.ServicePortalIntercept {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, kindbootstrap.EnvironmentVariables()...)
-	}
-	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
-		evalEnvironmentVariables = append(evalEnvironmentVariables,
-			corev1.EnvVar{Name: "KUBECONFIG", Value: GKEKubeconfigPath},
-			corev1.EnvVar{Name: "GKE_CLUSTER_NAME", Value: strings.TrimSpace(cfg.GKECluster.Name)},
-			corev1.EnvVar{Name: "GKE_CLUSTER_LOCATION", Value: strings.TrimSpace(cfg.GKECluster.Location)},
-			corev1.EnvVar{Name: "GKE_CLUSTER_PROJECT", Value: strings.TrimSpace(cfg.GKECluster.Project)},
-			corev1.EnvVar{Name: "GKE_CLUSTER_ENDPOINT", Value: strings.TrimSpace(cfg.GKECluster.Endpoint)},
-		)
-	}
-	imageRegistry := strings.TrimSpace(cfg.ImageRegistry)
-	if imageRegistry != "" {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-			Name:  EvalImageRegistryEnvironmentVariable,
-			Value: imageRegistry,
-		})
-	}
-	if len(cfg.ResolvedImages) > 0 {
-		encodedImages, err := json.Marshal(cfg.ResolvedImages)
-		if err != nil {
-			panic(fmt.Sprintf("marshal resolved images: %v", err))
-		}
-		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-			Name:  EvalImagesEnvironmentVariable,
-			Value: string(encodedImages),
-		})
-	}
-	if role != RolePrebuild {
-		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-			Name:  EvalOutDirectoryEnvironmentVariable,
-			Value: SandboxOutMountPath,
-		})
-		if run != nil {
-			if model := strings.TrimSpace(run.Spec.Model); model != "" {
-				evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
-					Name:  EvalModelEnvironmentVariable,
-					Value: model,
-				})
-			}
-		}
-	}
-
-	sandbox := &sandboxv1beta1.Sandbox{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: sandboxv1beta1.GroupVersion.String(),
-			Kind:       "Sandbox",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        sbName,
-			Namespace:   sandboxNamespace,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: sandboxv1beta1.SandboxSpec{
-			SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
-				PodTemplate: sandboxv1beta1.PodTemplate{
-					ObjectMeta: sandboxv1beta1.PodMetadata{
-						Labels:      labels,
-						Annotations: annotations,
-					},
-					Spec: corev1.PodSpec{
-						AutomountServiceAccountToken: &automountToken,
-						SecurityContext:              podSecurityContext,
-						RestartPolicy:                corev1.RestartPolicyNever,
-						InitContainers:               initContainers,
-						Containers: []corev1.Container{
-							{
-								Name:    EvalContainerName,
-								Image:   image,
-								Env:     evalEnvironmentVariables,
-								Command: cmd,
-								Ports: []corev1.ContainerPort{
-									{
-										Name:          "rest",
-										ContainerPort: SandboxdRESTPort,
-										Protocol:      corev1.ProtocolTCP,
-									},
-									{
-										Name:          "grpc",
-										ContainerPort: SandboxdGRPCPort,
-										Protocol:      corev1.ProtocolTCP,
-									},
-									{
-										Name:          "health",
-										ContainerPort: SandboxdHealthPort,
-										Protocol:      corev1.ProtocolTCP,
-									},
-								},
-								ReadinessProbe: &corev1.Probe{
-									ProbeHandler: corev1.ProbeHandler{
-										HTTPGet: &corev1.HTTPGetAction{
-											Path: "/v1/health",
-											Port: intstr.FromInt(SandboxdHealthPort),
-										},
-									},
-									InitialDelaySeconds: 1,
-									PeriodSeconds:       1,
-									TimeoutSeconds:      2,
-									SuccessThreshold:    1,
-									FailureThreshold:    3,
-								},
-								SecurityContext: evalSecurityContext,
-								Resources: corev1.ResourceRequirements{
-									Requests: corev1.ResourceList{
-										corev1.ResourceCPU:    resource.MustParse("100m"),
-										corev1.ResourceMemory: resource.MustParse("128Mi"),
-									},
-									Limits: limits.DeepCopy(),
-								},
-								VolumeMounts: []corev1.VolumeMount{
-									{
-										Name:      "sandboxd-bin",
-										MountPath: "/sandboxd-bin",
-										ReadOnly:  true,
-									},
-									{
-										Name:      "workspace",
-										MountPath: SandboxWorkspaceRoot,
-									},
-									{
-										Name:      "workspace",
-										MountPath: SandboxOutMountPath,
-										SubPath:   "out",
-									},
-									{
-										Name:      "workspace",
-										MountPath: "/logs/verifier",
-										SubPath:   "logs/verifier",
-									},
-									{
-										Name:      "sandbox-tls",
-										MountPath: "/sandbox-tls",
-										ReadOnly:  true,
-									},
-									{
-										Name:      "sandbox-ca",
-										MountPath: "/sandbox-ca",
-										ReadOnly:  true,
-									},
-								},
-							},
-						},
-						Volumes: []corev1.Volume{
-							{
-								Name: "sandboxd-bin",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{},
-								},
-							},
-							{
-								Name: "workspace",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{},
-								},
-							},
-							{
-								Name: "sandbox-tls",
-								VolumeSource: corev1.VolumeSource{
-									Secret: &corev1.SecretVolumeSource{
-										SecretName:  serverCertSecret,
-										DefaultMode: ptr.To(int32(0400)),
-									},
-								},
-							},
-							{
-								Name: "sandbox-ca",
-								VolumeSource: corev1.VolumeSource{
-									ConfigMap: &corev1.ConfigMapVolumeSource{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: caConfigMap,
-										},
-										DefaultMode: ptr.To(int32(0444)),
-									},
-								},
-							},
-						},
-					},
-				},
-			},
-		},
-	}
-
-	if cfg.GKECluster != nil && strings.TrimSpace(cfg.GKECluster.Endpoint) != "" {
-		sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
-			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+		podSpec.Containers[0].VolumeMounts = append(
+			podSpec.Containers[0].VolumeMounts,
 			corev1.VolumeMount{
 				Name:      GKEKubeconfigVolumeName,
 				MountPath: GKEKubeconfigDirectory,
 				ReadOnly:  true,
 			},
 		)
-		sandbox.Spec.PodTemplate.Spec.Volumes = append(
-			sandbox.Spec.PodTemplate.Spec.Volumes,
+		podSpec.Volumes = append(
+			podSpec.Volumes,
 			corev1.Volume{
 				Name: GKEKubeconfigVolumeName,
 				VolumeSource: corev1.VolumeSource{
@@ -1131,7 +878,7 @@ fi
 	}
 
 	if cfg.KindCluster {
-		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{
+		podSpec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
 		}
 	}
@@ -1140,8 +887,8 @@ fi
 		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
 		var kindBootstrapItems []corev1.KeyToPath
 		if cfg.KindCluster && cfg.ServicePortalIntercept {
-			sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts = append(
-				sandbox.Spec.PodTemplate.Spec.Containers[0].VolumeMounts,
+			podSpec.Containers[0].VolumeMounts = append(
+				podSpec.Containers[0].VolumeMounts,
 				corev1.VolumeMount{
 					Name:      kindbootstrap.VolumeName,
 					MountPath: kindbootstrap.MountPath,
@@ -1185,8 +932,8 @@ fi
 			)
 		}
 		if len(kindBootstrapItems) > 0 {
-			sandbox.Spec.PodTemplate.Spec.Volumes = append(
-				sandbox.Spec.PodTemplate.Spec.Volumes,
+			podSpec.Volumes = append(
+				podSpec.Volumes,
 				corev1.Volume{
 					Name: kindbootstrap.VolumeName,
 					VolumeSource: corev1.VolumeSource{
@@ -1201,10 +948,7 @@ fi
 				},
 			)
 		}
-		sandbox.Spec.PodTemplate.Spec.Containers = append(
-			sandbox.Spec.PodTemplate.Spec.Containers,
-			dindSidecar,
-		)
+		podSpec.Containers = append(podSpec.Containers, dindSidecar)
 	}
 
 	return sandbox
@@ -1281,21 +1025,6 @@ func buildDockerInDockerSidecarContainer(customLimits corev1.ResourceList) corev
 	}
 }
 
-// SandboxNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's discovery sandbox (DNS-1123 label, max 63 characters).
-func SandboxNameForRun(runName string) string {
-	prefix := "discovery-"
-	fullName := prefix + runName
-	if len(fullName) <= 63 {
-		return fullName
-	}
-
-	h := sha256.Sum256([]byte(runName))
-	hashSuffix := "-" + hex.EncodeToString(h[:4]) // 9 chars: -12345678
-	maxPrefixLen := 63 - len(hashSuffix)
-	return fullName[:maxPrefixLen] + hashSuffix
-}
-
 // SandboxOptions configures optional settings for BuildSandbox.
 type SandboxOptions struct {
 	ServerCertSecret string
@@ -1323,9 +1052,9 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 		sandboxNamespace = DefaultSandboxNamespace
 	}
 
-	var opt SandboxOptions
+	var options SandboxOptions
 	if len(opts) > 0 {
-		opt = opts[0]
+		options = opts[0]
 	}
 	labels := map[string]string{
 		LabelRunName:      run.Name,
@@ -1337,7 +1066,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 		labels[LabelRunUID] = string(run.UID)
 	}
 	return buildSandboxdSandbox(sandboxdSandboxSpec{
-		SandboxOptions:  opt,
+		SandboxOptions:  options,
 		name:            SandboxNameForRun(run.Name),
 		namespace:       sandboxNamespace,
 		labels:          labels,
@@ -1387,17 +1116,50 @@ func BuildGitMirrorSandbox(sandboxNamespace, authTokenDigest, storageSize string
 	}), nil
 }
 
+func restrictedPodSecurityContext() *corev1.PodSecurityContext {
+	return &corev1.PodSecurityContext{
+		RunAsNonRoot: ptr.To(true),
+		RunAsUser:    ptr.To(int64(1000)),
+		RunAsGroup:   ptr.To(int64(1000)),
+		FSGroup:      ptr.To(int64(1000)),
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
+}
+
+func restrictedContainerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		RunAsNonRoot:             ptr.To(true),
+		RunAsUser:                ptr.To(int64(1000)),
+		RunAsGroup:               ptr.To(int64(1000)),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
+}
+
 type sandboxdSandboxSpec struct {
 	SandboxOptions
-	name            string
-	namespace       string
-	labels          map[string]string
-	rootDirectory   string
-	dataVolumeName  string
-	authTokenDigest string
-	restartPolicy   corev1.RestartPolicy
-	dataVolume      *corev1.Volume
-	volumeClaims    []sandboxv1beta1.PersistentVolumeClaimTemplate
+	name                 string
+	namespace            string
+	labels               map[string]string
+	annotations          map[string]string
+	image                string
+	environmentVariables []corev1.EnvVar
+	rootDirectory        string
+	dataVolumeName       string
+	dataSubPathMounts    []corev1.VolumeMount
+	authTokenDigest      string
+	restartPolicy        corev1.RestartPolicy
+	allowRootContainer   bool
+	limits               corev1.ResourceList
+	dataVolume           *corev1.Volume
+	volumeClaims         []sandboxv1beta1.PersistentVolumeClaimTemplate
 }
 
 func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
@@ -1409,21 +1171,41 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 	if caConfigMap == "" {
 		caConfigMap = pki.DefaultCAConfigMapName
 	}
-	sandboxdImg := spec.SandboxdImage
-	if sandboxdImg == "" {
-		sandboxdImg = SandboxdImage
+	sandboxdImage := spec.SandboxdImage
+	if sandboxdImage == "" {
+		sandboxdImage = SandboxdImage
+	}
+	containerImage := spec.image
+	if containerImage == "" {
+		containerImage = DiscoveryImage
+	}
+	var limits corev1.ResourceList
+	if spec.limits != nil {
+		limits = spec.limits.DeepCopy()
+	} else {
+		limits = corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("512Mi"),
+		}
 	}
 
-	automountToken := false
-	runAsNonRoot := true
-	runAsUser := int64(1000)
-	runAsGroup := int64(1000)
-	allowPrivilegeEscalation := false
-	seccompProfile := corev1.SeccompProfile{
-		Type: corev1.SeccompProfileTypeRuntimeDefault,
+	podSecurityContext := restrictedPodSecurityContext()
+	containerSecurityContext := restrictedContainerSecurityContext()
+	if spec.allowRootContainer {
+		podSecurityContext = &corev1.PodSecurityContext{
+			FSGroup: ptr.To(int64(1000)),
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		}
+		containerSecurityContext = &corev1.SecurityContext{
+			SeccompProfile: &corev1.SeccompProfile{
+				Type: corev1.SeccompProfileTypeRuntimeDefault,
+			},
+		}
 	}
 
-	cmd := []string{
+	command := []string{
 		"/sandboxd-bin/sandboxd",
 		"--root-dir=" + spec.rootDirectory,
 		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
@@ -1435,6 +1217,31 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 		"--tls-client-ca-file=/sandbox-ca/ca.crt",
 		"--require-client-cert",
 	}
+
+	volumeMounts := []corev1.VolumeMount{
+		{
+			Name:      "sandboxd-bin",
+			MountPath: "/sandboxd-bin",
+			ReadOnly:  true,
+		},
+		{
+			Name:      spec.dataVolumeName,
+			MountPath: spec.rootDirectory,
+		},
+	}
+	volumeMounts = append(volumeMounts, spec.dataSubPathMounts...)
+	volumeMounts = append(volumeMounts,
+		corev1.VolumeMount{
+			Name:      "sandbox-tls",
+			MountPath: "/sandbox-tls",
+			ReadOnly:  true,
+		},
+		corev1.VolumeMount{
+			Name:      "sandbox-ca",
+			MountPath: "/sandbox-ca",
+			ReadOnly:  true,
+		},
+	)
 
 	volumes := []corev1.Volume{{Name: "sandboxd-bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	if spec.dataVolume != nil {
@@ -1464,45 +1271,32 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 			Kind:       "Sandbox",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      spec.name,
-			Namespace: spec.namespace,
-			Labels:    spec.labels,
+			Name:        spec.name,
+			Namespace:   spec.namespace,
+			Labels:      spec.labels,
+			Annotations: spec.annotations,
 		},
 		Spec: sandboxv1beta1.SandboxSpec{
 			SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
 				PodTemplate: sandboxv1beta1.PodTemplate{
 					ObjectMeta: sandboxv1beta1.PodMetadata{
-						Labels: spec.labels,
+						Labels:      spec.labels,
+						Annotations: spec.annotations,
 					},
 					Spec: corev1.PodSpec{
-						AutomountServiceAccountToken: &automountToken,
-						SecurityContext: &corev1.PodSecurityContext{
-							RunAsNonRoot:   &runAsNonRoot,
-							RunAsUser:      &runAsUser,
-							RunAsGroup:     &runAsGroup,
-							FSGroup:        &runAsGroup,
-							SeccompProfile: &seccompProfile,
-						},
-						RestartPolicy: spec.restartPolicy,
+						AutomountServiceAccountToken: ptr.To(false),
+						SecurityContext:              podSecurityContext,
+						RestartPolicy:                spec.restartPolicy,
 						InitContainers: []corev1.Container{
 							{
 								Name:  SandboxdInitContainerName,
-								Image: sandboxdImg,
+								Image: sandboxdImage,
 								Command: []string{
 									"/bin/sh",
 									"-c",
 									"cp /usr/local/bin/sandboxd /sandboxd-bin/sandboxd",
 								},
-								SecurityContext: &corev1.SecurityContext{
-									AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-									RunAsNonRoot:             &runAsNonRoot,
-									RunAsUser:                &runAsUser,
-									RunAsGroup:               &runAsGroup,
-									Capabilities: &corev1.Capabilities{
-										Drop: []corev1.Capability{"ALL"},
-									},
-									SeccompProfile: &seccompProfile,
-								},
+								SecurityContext: restrictedContainerSecurityContext(),
 								Resources: corev1.ResourceRequirements{
 									Requests: corev1.ResourceList{
 										corev1.ResourceCPU:    resource.MustParse("100m"),
@@ -1524,8 +1318,9 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 						Containers: []corev1.Container{
 							{
 								Name:    DiscoveryContainerName,
-								Image:   DiscoveryImage,
-								Command: cmd,
+								Image:   containerImage,
+								Env:     spec.environmentVariables,
+								Command: command,
 								Ports: []corev1.ContainerPort{
 									{
 										Name:          "rest",
@@ -1556,47 +1351,15 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 									SuccessThreshold:    1,
 									FailureThreshold:    3,
 								},
-								SecurityContext: &corev1.SecurityContext{
-									AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-									RunAsNonRoot:             &runAsNonRoot,
-									RunAsUser:                &runAsUser,
-									RunAsGroup:               &runAsGroup,
-									Capabilities: &corev1.Capabilities{
-										Drop: []corev1.Capability{"ALL"},
-									},
-									SeccompProfile: &seccompProfile,
-								},
+								SecurityContext: containerSecurityContext,
 								Resources: corev1.ResourceRequirements{
 									Requests: corev1.ResourceList{
 										corev1.ResourceCPU:    resource.MustParse("100m"),
 										corev1.ResourceMemory: resource.MustParse("128Mi"),
 									},
-									Limits: corev1.ResourceList{
-										corev1.ResourceCPU:    resource.MustParse("2"),
-										corev1.ResourceMemory: resource.MustParse("512Mi"),
-									},
+									Limits: limits,
 								},
-								VolumeMounts: []corev1.VolumeMount{
-									{
-										Name:      "sandboxd-bin",
-										MountPath: "/sandboxd-bin",
-										ReadOnly:  true,
-									},
-									{
-										Name:      spec.dataVolumeName,
-										MountPath: spec.rootDirectory,
-									},
-									{
-										Name:      "sandbox-tls",
-										MountPath: "/sandbox-tls",
-										ReadOnly:  true,
-									},
-									{
-										Name:      "sandbox-ca",
-										MountPath: "/sandbox-ca",
-										ReadOnly:  true,
-									},
-								},
+								VolumeMounts: volumeMounts,
 							},
 						},
 						Volumes: volumes,
