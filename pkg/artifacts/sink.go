@@ -28,6 +28,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
 )
 
 // ArtifactHash returns the sha256 checksum (in sha256:<hex> format) of artifact content.
@@ -327,6 +329,61 @@ func StoreManifest(ctx context.Context, sink ArtifactSink, meta RunMetadata, dat
 			return "", fmt.Errorf("manifest size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
 		}
 		return "", fmt.Errorf("store manifest to %s: %w", target, err)
+	}
+	return location, nil
+}
+
+// StoreRun persists a finalized Run snapshot as runs/<commit>/<runName>/run.json
+// and returns the storage path or URI.
+func StoreRun(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	if run == nil {
+		return "", fmt.Errorf("run must not be nil")
+	}
+	commit := run.Spec.Repo.Commit
+	if err := ValidateSafeComponent("commit", commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("runName", run.Name); err != nil {
+		return "", err
+	}
+
+	snapshot := run.DeepCopy()
+	if snapshot.APIVersion == "" {
+		snapshot.APIVersion = v1alpha1.GroupVersion.String()
+	}
+	if snapshot.Kind == "" {
+		snapshot.Kind = "Run"
+	}
+	snapshot.ManagedFields = nil
+
+	data, err := json.MarshalIndent(snapshot, "", "  ")
+	if err != nil {
+		return "", fmt.Errorf("marshal run snapshot %s/%s: %w", run.Namespace, run.Name, err)
+	}
+	data = append(data, '\n')
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return "", fmt.Errorf("run snapshot size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+
+	key := fmt.Sprintf("runs/%s/%s/%s", commit, run.Name, RunSnapshotFilename)
+	location, err := sink.Put(ctx, key, data, PutOptions{
+		ContentType: "application/json",
+		Metadata: map[string]string{
+			"run":       run.Name,
+			"namespace": run.Namespace,
+			"commit":    commit,
+			"phase":     string(run.Status.Phase),
+		},
+	})
+	if err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return "", fmt.Errorf("run snapshot size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
+		}
+		return "", fmt.Errorf("store run snapshot to %s: %w", RunTarget(sink, commit, run.Name), err)
 	}
 	return location, nil
 }
