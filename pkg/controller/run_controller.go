@@ -1084,10 +1084,14 @@ func (r *RunReconciler) sampleRunnerImage() string {
 }
 
 func (r *RunReconciler) artifactSink() artifacts.ArtifactSink {
-	if r.ArtifactSink != nil {
-		return r.ArtifactSink
+	return r.ArtifactSink
+}
+
+func (r *RunReconciler) artifactPrefix(commit string) string {
+	if r.ArtifactSink == nil {
+		return ""
 	}
-	return artifacts.NewInMemorySink()
+	return r.ArtifactSink.ArtifactPrefix(commit)
 }
 
 func (r *RunReconciler) getCachedManifest(key string) *v1alpha1.Manifest {
@@ -1215,12 +1219,18 @@ func (r *RunReconciler) getOrLoadManifest(ctx context.Context, run *v1alpha1.Run
 	}
 
 	manifestPath := run.Status.Discovery.ManifestPath
-	prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit)
+	sink := r.artifactSink()
+	if sink == nil {
+		return nil, fmt.Errorf("artifact sink not configured: %w", artifacts.ErrNoSinkConfigured)
+	}
+	prefix := sink.ArtifactPrefix(run.Spec.Repo.Commit)
 	if prefix != "" && !strings.HasPrefix(manifestPath, prefix) {
+		if !sink.IsDurable() {
+			return nil, fmt.Errorf("non-durable sink prefix changed (%q not under %q): %w", manifestPath, prefix, ErrNeedsRediscovery)
+		}
 		return nil, fmt.Errorf("security violation: manifest path %q is not confined to commit prefix %q", manifestPath, prefix)
 	}
 
-	sink := r.artifactSink()
 	var deadline *metav1.Time
 	if run.Status.ExecutionDeadline != nil {
 		deadline = run.Status.ExecutionDeadline
@@ -1505,7 +1515,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			status.Phase = v1alpha1.RunPhaseRunning
 			status.Evals = initialTasks
 			status.ExecutionDeadline = &dl
-			if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
+			if prefix := r.artifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 				status.Artifacts = prefix
 			}
 			status.Summary = ComputeRunSummary(status.Evals)
@@ -2196,7 +2206,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			status.Phase = v1alpha1.RunPhaseDiscovered
 			status.Message = successMsg
 			status.Discovery = discoveryStatus
-			if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
+			if prefix := r.artifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 				status.Artifacts = prefix
 			}
 			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
@@ -2232,7 +2242,7 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		status.Prebuilds = initialPrebuilds
 		status.Evals = initialTasks
 		status.ExecutionDeadline = &dl
-		if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
+		if prefix := r.artifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 			status.Artifacts = prefix
 		}
 		status.Summary = ComputeRunSummary(status.Evals)
@@ -3289,7 +3299,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				recordBulkEvalSetPoolTeardowns(status, teardown)
 				clearEvalSetPoolSandboxes(status)
 				if status.Artifacts == "" {
-					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
+					if prefix := r.artifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 						status.Artifacts = prefix
 					}
 				}
@@ -3309,7 +3319,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 				clearEvalSetPoolSandboxes(status)
 				status.Message = msg
 				if status.Artifacts == "" {
-					if prefix := r.artifactSink().ArtifactPrefix(run.Spec.Repo.Commit); prefix != "" {
+					if prefix := r.artifactPrefix(run.Spec.Repo.Commit); prefix != "" {
 						status.Artifacts = prefix
 					}
 				}

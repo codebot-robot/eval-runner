@@ -783,7 +783,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		t.Fatalf("failed to marshal manifest: %v", err)
 	}
 
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	manifestPath, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{Commit: "1111111"}, manifestData)
 	if err != nil {
 		t.Fatalf("failed to store manifest: %v", err)
@@ -891,7 +891,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 		scheme := setupScheme(t)
 		failedRetry := makeBaseRun("base-1111111-2", "gke-labs/eval-runner", "main", "1111111", now.Add(time.Minute), "2",
 			v1alpha1.RunPhaseFailed, nil, &v1alpha1.SampleRange{Start: 17, End: 24})
-		failedRetry.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: "mem://missing/manifest.json"}
+		failedRetry.Status.Discovery = &v1alpha1.RunDiscoveryStatus{ManifestPath: sink.ArtifactPrefix("missing") + "manifest.json"}
 		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makeSeedWithHistory(), failedRetry).Build()
 		cfg := DefaultClusterConfig()
 		cfg.HeadTopUpInterval = 6 * time.Hour

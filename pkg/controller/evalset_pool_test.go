@@ -226,7 +226,7 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 		return slices.Clone(data), nil
 	}
 
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 
 	reconciler := &RunReconciler{
@@ -383,7 +383,7 @@ func TestTaskSetPool_SetupFailureBoundedRetriesAndFailsRemainingTasks(t *testing
 		InstanceID:              "controller-1",
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
-		ArtifactSink:            artifacts.NewInMemorySink(),
+		ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		MaxEvalSetSetupFailures: 2,
 		Now:                     func() time.Time { return now },
 		Config: ClusterConfig{
@@ -498,7 +498,7 @@ func TestTaskSetPool_SetupTimeoutTriggersTeardownAndReplacement(t *testing.T) {
 		InstanceID:              "controller-1",
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
-		ArtifactSink:            artifacts.NewInMemorySink(),
+		ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
 		Config:                  ClusterConfig{MaxParallelEvals: 1},
@@ -645,7 +645,7 @@ func TestTaskSetPool_ResetFailureReplacesUnhealthySandbox(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		ClientFactory:    factory,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
@@ -776,7 +776,7 @@ func TestTaskSetPool_DrainEarlyWhileStandaloneRunningAndParallelPoolScaling(t *t
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    podClient,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 3},
 	}
@@ -883,7 +883,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}
@@ -964,7 +964,7 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}
@@ -1102,7 +1102,7 @@ func TestTaskSetPool_ServicePortalKindBootstrapAndImageRegistry(t *testing.T) {
 		SandboxNamespace:    "eval-runner-sandbox",
 		SandboxClient:       podClient,
 		ServicePortalClient: servicePortalClient,
-		ArtifactSink:        artifacts.NewInMemorySink(),
+		ArtifactSink:        &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
 			MaxParallelEvals: 1,
@@ -1281,7 +1281,7 @@ func TestTaskSetPool_WaitsForPrebuildAndRecoversAfterControllerRestart(t *testin
 		InstanceID:       "new-controller-instance",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    podClient,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
@@ -1418,7 +1418,7 @@ func TestTaskSetPool_BusyPodDeathRetriesTaskOnFreshSandbox(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		ClientFactory:    factory,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
@@ -1555,7 +1555,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			ClientFactory:    factory,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
@@ -1624,7 +1624,7 @@ func TestTaskSetPool_ParallelPoolScalesUpToMaxParallelAndSpecTaskSubset(t *testi
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 4},
 		}
@@ -1731,7 +1731,7 @@ func TestTaskSetPool_TaskTimeoutTearsDownWarmSandboxInsteadOfReusing(t *testing.
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		ClientFactory:    factory,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
@@ -1878,7 +1878,7 @@ func TestTaskSetPool_PersistsPoolStateInRunStatusAcrossLifecycle(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    podClient,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 	}
@@ -2071,7 +2071,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2099,7 +2099,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-2",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2261,7 +2261,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			SandboxNamespace:    "eval-runner-sandbox",
 			SandboxClient:       podClient,
 			ServicePortalClient: servicePortalClient,
-			ArtifactSink:        artifacts.NewInMemorySink(),
+			ArtifactSink:        &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:                 func() time.Time { return now },
 			Config: ClusterConfig{
 				MaxParallelEvals:     1,
@@ -2385,7 +2385,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2417,7 +2417,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-2",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2557,7 +2557,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2587,7 +2587,7 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 			InstanceID:       "controller-instance-2",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    podClient,
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1, PollProgressInterval: 2 * time.Second},
 		}
@@ -2726,7 +2726,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			InstanceID:       "controller-write-ahead",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
@@ -2825,7 +2825,7 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 			InstanceID:       "controller-rollback",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
@@ -2959,7 +2959,7 @@ func TestTaskSetPool_UntrackedSandboxRespectsEvalGracePeriod(t *testing.T) {
 		InstanceID:       "controller-instance-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    &sandboxclient.FakeClient{},
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1, EvalGracePeriod: 30 * time.Second},
 	}
@@ -3293,7 +3293,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			InstanceID:              "controller-1",
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
-			ArtifactSink:            artifacts.NewInMemorySink(),
+			ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
@@ -3534,7 +3534,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			InstanceID:              "controller-1",
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
-			ArtifactSink:            artifacts.NewInMemorySink(),
+			ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
@@ -3737,7 +3737,7 @@ func TestTaskSetPool_ParallelSetupFailuresDoNotExhaustWhileLiveSandboxesRemain(t
 			InstanceID:              "controller-1",
 			SandboxNamespace:        "eval-runner-sandbox",
 			ClientFactory:           factory,
-			ArtifactSink:            artifacts.NewInMemorySink(),
+			ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			MaxEvalSetSetupFailures: 3,
 			Now:                     func() time.Time { return now },
 			Config: ClusterConfig{
@@ -3989,7 +3989,7 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    &sandboxclient.FakeClient{},
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 8, MaxParallelKindSandboxes: 3},
 	}
@@ -4446,7 +4446,7 @@ func TestTaskSetPool_SetupCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		InstanceID:              "controller-1",
 		SandboxNamespace:        "eval-runner-sandbox",
 		SandboxClient:           podClient,
-		ArtifactSink:            artifacts.NewInMemorySink(),
+		ArtifactSink:            &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		MaxEvalSetSetupFailures: 1,
 		Now:                     func() time.Time { return now },
 		Config:                  ClusterConfig{MaxParallelEvals: 1},
@@ -4604,7 +4604,7 @@ func TestTaskSetPool_ResetCommandFailureFallsBackToStdoutAndLogsTail(t *testing.
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		ClientFactory:    factory,
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{MaxParallelEvals: 1},
 	}
@@ -4993,7 +4993,7 @@ func TestTaskSetPool_RoundRobinAcrossTaskSetsWithBoundedSlotsAndPooledResources(
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 2},
 		}
@@ -5120,7 +5120,7 @@ func TestTaskSetPool_RetainsTaskSetMembershipAndTimingSummariesAfterCompletion(t
 		Scheme:           scheme,
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		SandboxClient:    podClient,
 		Now:              getNow,
 		Config:           ClusterConfig{MaxParallelEvals: 2, PollProgressInterval: 2 * time.Second},
@@ -5385,7 +5385,7 @@ func TestTaskSetPool_FailedBulkTeardownAndPreResetPodFailureDoNotFabricateTiming
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    &sandboxclient.FakeClient{},
-			ArtifactSink:     artifacts.NewInMemorySink(),
+			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{MaxParallelEvals: 1},
 		}

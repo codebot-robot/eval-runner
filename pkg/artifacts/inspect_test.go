@@ -1004,7 +1004,7 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 			}
 
 			// Also verify storing into EvalSummary and round-tripping
-			sink := NewInMemorySink()
+			sink := &LocalDirSink{BaseDir: t.TempDir()}
 			meta := RunMetadata{
 				EvalID:      "test/task",
 				Commit:      "testcommit123",

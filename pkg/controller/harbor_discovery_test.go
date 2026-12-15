@@ -50,7 +50,7 @@ func TestReconcileDiscovery_HarborFallbackSynthesizesManifest(t *testing.T) {
 		},
 	}
 
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	fixture := newDiscoveringRunFixture(t, fakeClient)
 	fixture.reconciler.ArtifactSink = sink
 	if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.req); err != nil {

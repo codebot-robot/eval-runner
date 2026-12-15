@@ -246,7 +246,7 @@ The `Run` CRD declares additional printer columns for `kubectl`:
 
 | Field | Type | Description |
 |---|---|---|
-| `manifestPath` | `string` | Storage path or URI in the artifact store (e.g., `gs://bucket/runs/<commit>/manifest.json`, local path, or `mem://...`). |
+| `manifestPath` | `string` | Storage path or URI in the artifact store (e.g., `gs://bucket/runs/<commit>/manifest.json` or local path). |
 | `manifestHash` | `string` | Checksum of the raw manifest JSON stored in the artifact store (`sha256:<hex>`). Verified on load to detect hash drift. |
 | `evalCount` | `int` | Total number of evals declared in the discovered manifest. |
 | `eligibleEvalCount` | `int` | Number of evals in the manifest eligible for execution (evals with empty resources). |
@@ -525,9 +525,9 @@ Limits on exec streams and sandbox file reads are owned exclusively by `pkg/sand
 | Command users | `--command-users` / ConfigMap `commandUsers` | `""` | Comma-separated list of GitHub logins allowed to execute `/eval more <n>` PR comment commands without checking GitHub permissions. |
 | Strict configuration | `--strict-config` | `false` | When true, fails controller startup immediately if `eval-runner-config` contains unrecognised keys. |
 | Sample runner image | `--sample-runner-image` | `""` (derived from controller pod image) | Container image used for sample eval sandboxes (derived from controller pod image when unset). |
-| Artifact bucket | `--artifact-bucket` / ConfigMap `artifactBucket` | `""` (in-memory sink) | GCS bucket URI (`gs://<bucket>`) or name where manifests, Inspect logs, and `summary.json` are stored. |
+| Artifact bucket | `--artifact-bucket` / ConfigMap `artifactBucket` | `""` (temporary local directory) | GCS bucket URI (`gs://<bucket>`) or name where manifests, Inspect logs, and `summary.json` are stored. |
 | GCP Workload Identity provider | ConfigMap `gcpWorkloadIdentityProvider` | `""` (ADC) | Full GCP Workload Identity Federation provider resource name (`//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) for non-GKE clusters. |
-| Artifact directory | `--artifact-dir` | `""` (in-memory sink) | Local filesystem directory for storing manifests, evaluation logs, and comparison artifacts when GCS is not configured. |
+| Artifact directory | `--artifact-dir` | `""` (temporary local directory) | Local filesystem directory for storing manifests, evaluation logs, and comparison artifacts when GCS is not configured. |
 | Artifact cache directory | `--artifact-cache-directory` | `"/tmp/eval-runner-artifacts"` | Directory for local artifact files. Files placed here are never removed yet. |
 | Artifact upload size | `--artifact-max-upload-bytes` / ConfigMap `artifactMaxUploadBytes` | `10485760` (10 MiB) | Maximum size of an uploaded artifact (default 10 MiB, equal to sandbox ReadFile limit); files exceeding the limit are refused and not written to storage. |
 | Artifact load size | `DefaultMaxLoadBytes` | `10485760` (10 MiB) | Maximum size of an artifact loaded from the sink. |

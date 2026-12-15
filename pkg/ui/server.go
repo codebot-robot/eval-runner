@@ -3790,10 +3790,6 @@ func hasComparisonPrefix(path string) bool {
 		parts := strings.SplitN(trimmed, "/", 2)
 		return len(parts) == 2 && strings.HasPrefix(parts[1], "comparisons/")
 	}
-	if strings.HasPrefix(clean, "mem://") {
-		trimmed := strings.TrimPrefix(clean, "mem://")
-		return strings.HasPrefix(strings.TrimPrefix(trimmed, "/"), "comparisons/")
-	}
 	clean = filepath.ToSlash(filepath.Clean(clean))
 	return strings.HasPrefix(clean, "comparisons/") || strings.Contains(clean, "/comparisons/")
 }
@@ -4024,9 +4020,6 @@ func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
 	}
 	if ld, ok := sink.(*artifacts.LocalDirSink); ok {
 		return fmt.Sprintf("artifacts: dir %s", ld.BaseDir)
-	}
-	if _, ok := sink.(*artifacts.InMemorySink); ok {
-		return "artifacts: memory"
 	}
 	prefix := sink.ArtifactPrefix("dummy")
 	if strings.HasPrefix(prefix, "gs://") {

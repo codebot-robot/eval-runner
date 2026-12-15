@@ -381,7 +381,7 @@ func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1
 		return false, nil
 	}
 	sink := r.artifactSink()
-	if sink.ArtifactPrefix(commit) == "" {
+	if sink == nil || sink.ArtifactPrefix(commit) == "" {
 		return false, nil
 	}
 	markerPath := artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)

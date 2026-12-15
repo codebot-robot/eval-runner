@@ -803,7 +803,7 @@ func TestRepoOverview_NamespaceLinks(t *testing.T) {
 	}
 
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner", ArtifactSink: sink})
 
 	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?namespace=custom-ns", nil)

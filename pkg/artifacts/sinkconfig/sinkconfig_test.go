@@ -544,13 +544,6 @@ func TestProbeArtifactSink(t *testing.T) {
 		}
 	})
 
-	t.Run("in-memory sink", func(t *testing.T) {
-		mem := artifacts.NewInMemorySink()
-		if err := ProbeArtifactSink(ctx, mem); err != nil {
-			t.Fatalf("expected nil for in-memory sink, got %v", err)
-		}
-	})
-
 	t.Run("local dir sink", func(t *testing.T) {
 		dir := &artifacts.LocalDirSink{BaseDir: "/tmp"}
 		if err := ProbeArtifactSink(ctx, dir); err != nil {

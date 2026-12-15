@@ -150,7 +150,7 @@ func TestStore_Backends(t *testing.T) {
 	})
 
 	t.Run("ArtifactSinkStore", func(t *testing.T) {
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		store := NewArtifactSinkStore(sink)
 
 		if err := store.Put(ctx, "model/key1.json", []byte(`{"v":1}`)); err != nil {

@@ -20,6 +20,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,7 +99,7 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 	scheme := setupScheme(t)
 
 	commit := "abc1234"
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -187,7 +188,7 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 	scheme := setupScheme(t)
 
 	commit := "abc1234"
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	// Store manifest A
 	manifestA := &v1alpha1.Manifest{
@@ -472,7 +473,7 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 	// First discovery was 15 minutes ago, so old deadline expired 5 minutes ago!
 	pastDeadline := metav1.NewTime(now.Add(-5 * time.Minute))
 
-	sink := artifacts.NewInMemorySink() // non-durable sink, lost on restart
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir(), NonDurable: true} // non-durable temp dir sink, lost on restart
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -490,7 +491,7 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 			Phase:             v1alpha1.RunPhaseRunning,
 			DiscoveryDeadline: &pastDeadline,
 			Discovery: &v1alpha1.RunDiscoveryStatus{
-				ManifestPath: fmt.Sprintf("mem://runs/%s/manifest.json", commit),
+				ManifestPath: filepath.Join(t.TempDir(), "runs", commit, "manifest.json"),
 				ManifestHash: "sha256:123456",
 				EvalCount:    1,
 				EvalIDs:      []string{"task-1"},
@@ -514,7 +515,7 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "test-run-late-restart"}}
 
-	// Turn 1: Reconciler attempts to load manifest from empty in-memory sink -> triggers re-discovery
+	// Turn 1: Reconciler attempts to load manifest from non-durable local temp dir sink -> triggers re-discovery
 	res, err := reconciler.Reconcile(t.Context(), req)
 	if err != nil {
 		t.Fatalf("Turn 1 error: %v", err)

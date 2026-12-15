@@ -291,7 +291,7 @@ type ArtifactSink interface {
 	// disk as received while simultaneously decompressed and hashed, and committed under the
 	// computed content hash.
 	// A hash mismatch, truncated gzip, or failed download returns an error with nothing kept in the cache.
-	// Local-directory and in-memory sinks do not compress on write, so they return their existing
+	// Local-directory sinks do not compress on write, so they return their existing
 	// data directly as a stream and ignore the hash parameter.
 	OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error)
 
