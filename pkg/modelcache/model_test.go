@@ -17,6 +17,8 @@ package modelcache
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -36,17 +38,26 @@ func (model *fakeModel) Generate(ctx context.Context, request agent.Request) (*a
 	return model.fn(ctx, request)
 }
 
-type failingStore struct {
-	getErr error
-	putErr error
-}
-
-func (store *failingStore) Get(_ context.Context, _ string) ([]byte, bool, error) {
-	return nil, false, store.getErr
-}
-
-func (store *failingStore) Put(_ context.Context, _ string, _ []byte) error {
-	return store.putErr
+func readCachedEntries(t *testing.T, baseDir string) map[string][]byte {
+	t.Helper()
+	root := filepath.Join(baseDir, "model-cache")
+	matches, err := filepath.Glob(filepath.Join(root, "*", "*.json"))
+	if err != nil {
+		t.Fatalf("glob model cache entries: %v", err)
+	}
+	entries := make(map[string][]byte, len(matches))
+	for _, path := range matches {
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			t.Fatalf("rel path %q: %v", path, err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read cache entry %q: %v", path, err)
+		}
+		entries[filepath.ToSlash(rel)] = data
+	}
+	return entries
 }
 
 func TestParseMode(t *testing.T) {
@@ -102,72 +113,31 @@ func TestParseMode(t *testing.T) {
 	}
 }
 
-func TestStore_Backends(t *testing.T) {
+func TestDirStore(t *testing.T) {
 	ctx := t.Context()
+	store := NewDirStore(t.TempDir())
 
-	t.Run("MemoryStore", func(t *testing.T) {
-		store := NewMemoryStore()
-		if _, ok, err := store.Get(ctx, "gemini/abc.json"); err != nil || ok {
-			t.Fatalf("empty Get = (%v, %v), want (false, nil)", ok, err)
-		}
-		payload := []byte(`{"text":"hello"}`)
-		if err := store.Put(ctx, "gemini/abc.json", payload); err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-		// Mutate input slice to verify defensive copy.
-		payload[0] = 'X'
-
-		got, ok, err := store.Get(ctx, "gemini/abc.json")
-		if err != nil || !ok {
-			t.Fatalf("Get = (%v, %v), want (true, nil)", ok, err)
-		}
-		if string(got) != `{"text":"hello"}` {
-			t.Fatalf("Get payload = %q, want %q", string(got), `{"text":"hello"}`)
-		}
-		if store.Len() != 1 {
-			t.Fatalf("Len() = %d, want 1", store.Len())
-		}
-	})
-
-	t.Run("DirStore", func(t *testing.T) {
-		store := NewDirStore(t.TempDir())
-		if _, ok, err := store.Get(ctx, "gemini-2.5/abc.json"); err != nil || ok {
-			t.Fatalf("empty Get = (%v, %v), want (false, nil)", ok, err)
-		}
-		if err := store.Put(ctx, "gemini-2.5/abc.json", []byte(`{"text":"disk"}`)); err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-		got, ok, err := store.Get(ctx, "gemini-2.5/abc.json")
-		if err != nil || !ok {
-			t.Fatalf("Get = (%v, %v), want (true, nil)", ok, err)
-		}
-		if string(got) != `{"text":"disk"}` {
-			t.Fatalf("Get payload = %q, want %q", string(got), `{"text":"disk"}`)
-		}
-		if _, _, err := store.Get(ctx, "../escape.json"); err == nil {
-			t.Fatalf("expected error for traversal key")
-		}
-	})
-
-	t.Run("ArtifactSinkStore", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-		store := NewArtifactSinkStore(sink)
-
-		if err := store.Put(ctx, "model/key1.json", []byte(`{"v":1}`)); err != nil {
-			t.Fatalf("Put failed: %v", err)
-		}
-		got, ok, err := store.Get(ctx, "model/key1.json")
-		if err != nil || !ok || string(got) != `{"v":1}` {
-			t.Fatalf("Get = (%q, %v, %v), want ({v:1}, true, nil)", string(got), ok, err)
-		}
-		if _, ok, err := store.Get(ctx, "model/missing.json"); err != nil || ok {
-			t.Fatalf("Get missing = (%v, %v), want (false, nil)", ok, err)
-		}
-	})
+	if _, ok, err := store.Get(ctx, "gemini-2.5/abc.json"); err != nil || ok {
+		t.Fatalf("empty Get = (%v, %v), want (false, nil)", ok, err)
+	}
+	if err := store.Put(ctx, "gemini-2.5/abc.json", []byte(`{"text":"disk"}`)); err != nil {
+		t.Fatalf("Put failed: %v", err)
+	}
+	got, ok, err := store.Get(ctx, "gemini-2.5/abc.json")
+	if err != nil || !ok || string(got) != `{"text":"disk"}` {
+		t.Fatalf("Get = (%q, %v, %v), want ({text:disk}, true, nil)", string(got), ok, err)
+	}
+	if _, ok, err := store.Get(ctx, "gemini-2.5/missing.json"); err != nil || ok {
+		t.Fatalf("Get missing = (%v, %v), want (false, nil)", ok, err)
+	}
+	if _, _, err := store.Get(ctx, "../escape.json"); err == nil {
+		t.Fatalf("expected error for traversal key")
+	}
 }
 
 func TestWrapModel_Off(t *testing.T) {
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 	upstream := &fakeModel{
 		fn: func(_ context.Context, _ agent.Request) (*agent.Response, error) {
 			return &agent.Response{Text: "live"}, nil
@@ -192,14 +162,15 @@ func TestWrapModel_Off(t *testing.T) {
 	if upstream.calls != 1 {
 		t.Fatalf("upstream calls = %d, want 1", upstream.calls)
 	}
-	if store.Len() != 0 {
-		t.Fatalf("store.Len() = %d, want 0 in ModeOff", store.Len())
+	if got := len(readCachedEntries(t, cacheDir)); got != 0 {
+		t.Fatalf("cached entries = %d, want 0 in ModeOff", got)
 	}
 }
 
 func TestWrapModel_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 
 	recordUUID := "550e8400-e29b-41d4-a716-446655440000"
 	recordHexID := "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
@@ -256,12 +227,13 @@ func TestWrapModel_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 	if recordedResp.Text != "Inspecting pod "+recordUUID+" on node "+recordHexID {
 		t.Fatalf("record response text = %q", recordedResp.Text)
 	}
-	if store.Len() != 1 {
-		t.Fatalf("store.Len() = %d, want 1", store.Len())
+	entries := readCachedEntries(t, cacheDir)
+	if len(entries) != 1 {
+		t.Fatalf("cached entries = %d, want 1", len(entries))
 	}
 
 	// Verify stored entry uses normalized placeholders rather than raw volatile IDs.
-	for key, raw := range store.entries {
+	for key, raw := range entries {
 		if !strings.HasPrefix(key, "google_gemini-2.5-flash/") || !strings.HasSuffix(key, ".json") {
 			t.Errorf("unexpected cache key format %q", key)
 		}
@@ -329,7 +301,8 @@ func TestWrapModel_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 
 func TestWrapModel_ReplayMissFallthroughWithoutWriteBack(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 	upstream := &fakeModel{
 		fn: func(_ context.Context, _ agent.Request) (*agent.Response, error) {
 			return &agent.Response{Text: "from-upstream"}, nil
@@ -351,8 +324,8 @@ func TestWrapModel_ReplayMissFallthroughWithoutWriteBack(t *testing.T) {
 		if resp.Text != "from-upstream" {
 			t.Fatalf("call %d text = %q, want from-upstream", i, resp.Text)
 		}
-		if store.Len() != 0 {
-			t.Fatalf("call %d store.Len() = %d, want 0 (replay miss must not write back)", i, store.Len())
+		if got := len(readCachedEntries(t, cacheDir)); got != 0 {
+			t.Fatalf("call %d cached entries = %d, want 0 (replay miss must not write back)", i, got)
 		}
 	}
 	if upstream.calls != 2 {
@@ -366,7 +339,8 @@ func TestWrapModel_UpstreamErrorsPassThroughUnchanged(t *testing.T) {
 
 	for _, mode := range []Mode{ModeRecord, ModeReplay} {
 		t.Run(string(mode), func(t *testing.T) {
-			store := NewMemoryStore()
+			cacheDir := t.TempDir()
+			store := NewDirStore(cacheDir)
 			upstream := &fakeModel{
 				fn: func(_ context.Context, _ agent.Request) (*agent.Response, error) {
 					return nil, sentinel
@@ -386,8 +360,8 @@ func TestWrapModel_UpstreamErrorsPassThroughUnchanged(t *testing.T) {
 			if resp != nil {
 				t.Fatalf("resp = %+v, want nil", resp)
 			}
-			if store.Len() != 0 {
-				t.Fatalf("store.Len() = %d, want 0 after upstream error", store.Len())
+			if got := len(readCachedEntries(t, cacheDir)); got != 0 {
+				t.Fatalf("cached entries = %d, want 0 after upstream error", got)
 			}
 		})
 	}
@@ -395,7 +369,8 @@ func TestWrapModel_UpstreamErrorsPassThroughUnchanged(t *testing.T) {
 
 func TestWrapModel_UnboundPlaceholderFallsThrough(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 
 	// Record a response that introduces a fresh UUID not present in the request.
 	recorder := WrapModel(&fakeModel{
@@ -412,8 +387,8 @@ func TestWrapModel_UnboundPlaceholderFallsThrough(t *testing.T) {
 	if _, err := recorder.Generate(ctx, req); err != nil {
 		t.Fatalf("record Generate failed: %v", err)
 	}
-	if store.Len() != 1 {
-		t.Fatalf("store.Len() = %d, want 1", store.Len())
+	if got := len(readCachedEntries(t, cacheDir)); got != 1 {
+		t.Fatalf("cached entries = %d, want 1", got)
 	}
 
 	// On replay, {{uuid_1}} is unbound in request -> must fall through to upstream.
@@ -449,7 +424,9 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 	recorder := WrapModel(upstream, ModelOptions{
 		Mode:  ModeRecord,
 		Model: "google/gemini-2.5-flash",
-		Store: &failingStore{putErr: errors.New("disk full")},
+		Store: NewArtifactSinkStore(&artifacts.SinkInterceptor{
+			Before: func(context.Context, string) error { return errors.New("disk full") },
+		}),
 	})
 	resp, err := recorder.Generate(ctx, req)
 	if err != nil || resp.Text != "ok" {
@@ -459,7 +436,9 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 	replayer := WrapModel(upstream, ModelOptions{
 		Mode:  ModeReplay,
 		Model: "google/gemini-2.5-flash",
-		Store: &failingStore{getErr: errors.New("gcs timeout")},
+		Store: NewArtifactSinkStore(&artifacts.SinkInterceptor{
+			Before: func(context.Context, string) error { return errors.New("gcs timeout") },
+		}),
 	})
 	resp, err = replayer.Generate(ctx, req)
 	if err != nil || resp.Text != "ok" {
@@ -472,7 +451,7 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 
 func TestWrapModel_StructuredInfoLogs(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemoryStore()
+	store := NewDirStore(t.TempDir())
 
 	var logMu sync.Mutex
 	var logLines []string

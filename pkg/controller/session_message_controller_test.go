@@ -1463,7 +1463,8 @@ func TestSessionMessageReconciler_SessionDeadlineCancelsInFlightModelCall(t *tes
 
 func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 	ctx := t.Context()
-	store := modelcache.NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := modelcache.NewDirStore(cacheDir)
 	var upstreamCalls atomic.Int32
 	baseModel := funcModel(func(_ context.Context, _ agent.Request) (*agent.Response, error) {
 		upstreamCalls.Add(1)
@@ -1487,8 +1488,8 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 	if _, err := offModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
 		t.Fatalf("off Generate: %v", err)
 	}
-	if store.Len() != 0 || upstreamCalls.Load() != 1 {
-		t.Fatalf("off mode: store=%d calls=%d, want 0/1", store.Len(), upstreamCalls.Load())
+	if got := countModelCacheEntries(t, cacheDir); got != 0 || upstreamCalls.Load() != 1 {
+		t.Fatalf("off mode: store=%d calls=%d, want 0/1", got, upstreamCalls.Load())
 	}
 
 	// Record mode: calls upstream and populates cache.
@@ -1500,8 +1501,8 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 	if _, err := recordModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
 		t.Fatalf("record Generate: %v", err)
 	}
-	if store.Len() != 1 || upstreamCalls.Load() != 2 {
-		t.Fatalf("record mode: store=%d calls=%d, want 1/2", store.Len(), upstreamCalls.Load())
+	if got := countModelCacheEntries(t, cacheDir); got != 1 || upstreamCalls.Load() != 2 {
+		t.Fatalf("record mode: store=%d calls=%d, want 1/2", got, upstreamCalls.Load())
 	}
 
 	// Replay mode with fresh UUID: cache hit with restored UUID and no upstream call.
@@ -1525,7 +1526,8 @@ func TestSessionMessageReconciler_ModelCacheIntegration(t *testing.T) {
 
 func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T) {
 	ctx := t.Context()
-	store := modelcache.NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := modelcache.NewDirStore(cacheDir)
 
 	var logMu sync.Mutex
 	var logLines []string
@@ -1568,8 +1570,8 @@ func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T)
 	if _, err := recordModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "pod 550e8400-e29b-41d4-a716-446655440000"}}}); err != nil {
 		t.Fatalf("record override Generate: %v", err)
 	}
-	if store.Len() != 1 || upstreamCalls.Load() != 1 {
-		t.Fatalf("record override: store=%d calls=%d, want 1/1", store.Len(), upstreamCalls.Load())
+	if got := countModelCacheEntries(t, cacheDir); got != 1 || upstreamCalls.Load() != 1 {
+		t.Fatalf("record override: store=%d calls=%d, want 1/1", got, upstreamCalls.Load())
 	}
 
 	replaySession := &v1alpha1.Session{
@@ -1621,8 +1623,8 @@ func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T)
 	if _, err := offModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "uncached prompt"}}}); err != nil {
 		t.Fatalf("off override Generate: %v", err)
 	}
-	if store.Len() != 1 || upstreamCalls.Load() != 2 {
-		t.Fatalf("off override: store=%d calls=%d, want 1/2", store.Len(), upstreamCalls.Load())
+	if got := countModelCacheEntries(t, cacheDir); got != 1 || upstreamCalls.Load() != 2 {
+		t.Fatalf("off override: store=%d calls=%d, want 1/2", got, upstreamCalls.Load())
 	}
 
 	// Invalid annotation logs a warning and falls back to cluster mode (ModeRecord).
@@ -1645,8 +1647,8 @@ func TestSessionMessageReconciler_PerSessionModelCacheModeOverride(t *testing.T)
 	if _, err := invalidModel.Generate(ctx, agent.Request{Messages: []agent.Message{{Role: agent.RoleUser, Text: "prompt for fallback record"}}}); err != nil {
 		t.Fatalf("invalid override fallback Generate: %v", err)
 	}
-	if store.Len() != 2 || upstreamCalls.Load() != 3 {
-		t.Fatalf("invalid override fallback: store=%d calls=%d, want 2/3", store.Len(), upstreamCalls.Load())
+	if got := countModelCacheEntries(t, cacheDir); got != 2 || upstreamCalls.Load() != 3 {
+		t.Fatalf("invalid override fallback: store=%d calls=%d, want 2/3", got, upstreamCalls.Load())
 	}
 
 	logMu.Lock()

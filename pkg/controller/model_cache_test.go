@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,6 +57,15 @@ func newModelCacheTestScheme(t *testing.T) *runtime.Scheme {
 		t.Fatalf("AddToScheme sandboxv1beta1: %v", err)
 	}
 	return scheme
+}
+
+func countModelCacheEntries(t *testing.T, baseDir string) int {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(baseDir, "model-cache", "*", "*.json"))
+	if err != nil {
+		t.Fatalf("glob model cache entries: %v", err)
+	}
+	return len(matches)
 }
 
 func TestNewModelCacheCredentialInjector(t *testing.T) {
@@ -337,7 +347,8 @@ func TestNewModelCacheModeResolver(t *testing.T) {
 // replay hit, and Stats()/log observability.
 func TestModelCacheEndToEnd_HTTPProxyPath(t *testing.T) {
 	scheme := newModelCacheTestScheme(t)
-	store := modelcache.NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := modelcache.NewDirStore(cacheDir)
 
 	const (
 		realGeminiKey = "live-gemini-api-key-e2e"
@@ -464,8 +475,8 @@ func TestModelCacheEndToEnd_HTTPProxyPath(t *testing.T) {
 	if gotRunHeader, _ := lastUpstreamRunHeader.Load().(string); gotRunHeader != "" {
 		t.Errorf("upstream %s leaked: %q", modelcache.HeaderRunName, gotRunHeader)
 	}
-	if store.Len() != 1 {
-		t.Fatalf("store.Len() after Run 1 = %d, want 1", store.Len())
+	if got := countModelCacheEntries(t, cacheDir); got != 1 {
+		t.Fatalf("cached entries after Run 1 = %d, want 1", got)
 	}
 
 	// Run 2 (replay): sends fresh UUID, returns cached response with fresh UUID restored, 0 upstream calls.
@@ -509,7 +520,8 @@ func TestModelCacheEndToEnd_HTTPProxyPath(t *testing.T) {
 // fresh UUID placeholder restoration, 0 upstream Generate() calls on replay, and structured logs.
 func TestModelCacheEndToEnd_SessionPath(t *testing.T) {
 	scheme := newModelCacheTestScheme(t)
-	store := modelcache.NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := modelcache.NewDirStore(cacheDir)
 
 	const (
 		recordUUID = "550e8400-e29b-41d4-a716-446655440000"
@@ -697,8 +709,8 @@ func TestModelCacheEndToEnd_SessionPath(t *testing.T) {
 	if upstreamCalls.Load() != 1 {
 		t.Fatalf("upstream Generate() calls after Run 1 = %d, want 1", upstreamCalls.Load())
 	}
-	if store.Len() != 1 {
-		t.Fatalf("store.Len() after Run 1 = %d, want 1", store.Len())
+	if got := countModelCacheEntries(t, cacheDir); got != 1 {
+		t.Fatalf("cached entries after Run 1 = %d, want 1", got)
 	}
 
 	// Run 2 (replay): serves from cache with restored UUID and 0 upstream Generate() calls.
