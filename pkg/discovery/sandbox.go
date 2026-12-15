@@ -108,6 +108,12 @@ const (
 	// RoleEvalSet is the role value for reusable warm evalSet sandboxes.
 	RoleEvalSet = "evalset"
 
+	// RoleGitMirror is the role value for the controller-managed PVC-backed git-mirror sandbox.
+	RoleGitMirror               = "git-mirror"
+	DefaultGitMirrorSandboxName = "git-mirror"
+	DefaultGitMirrorMountPath   = "/mirrors"
+	DefaultGitMirrorStorageSize = "20Gi"
+
 	// DefaultSampleRunnerImage is the default image used for sample sandboxes.
 	DefaultSampleRunnerImage = "sample-runner:latest"
 
@@ -1321,16 +1327,85 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 	if len(opts) > 0 {
 		opt = opts[0]
 	}
-	sbName := SandboxNameForRun(run.Name)
-	serverCertSecret := opt.ServerCertSecret
-	if serverCertSecret == "" {
-		serverCertSecret = pki.ServerSecretName(sbName)
+	labels := map[string]string{
+		LabelRunName:      run.Name,
+		LabelRunNamespace: run.Namespace,
+		LabelRole:         "discovery",
+		LabelSandbox:      "true",
 	}
-	caConfigMap := opt.CAConfigMap
+	if run.UID != "" {
+		labels[LabelRunUID] = string(run.UID)
+	}
+	return buildSandboxdSandbox(sandboxdSandboxSpec{
+		SandboxOptions:  opt,
+		name:            SandboxNameForRun(run.Name),
+		namespace:       sandboxNamespace,
+		labels:          labels,
+		rootDirectory:   SandboxWorkspaceRoot,
+		dataVolumeName:  "workspace",
+		authTokenDigest: authTokenDigest,
+		restartPolicy:   corev1.RestartPolicyNever,
+		dataVolume:      &corev1.Volume{Name: "workspace", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+	})
+}
+
+// BuildGitMirrorSandbox constructs the PVC-backed Sandbox CR for the controller-managed
+// git-mirror workload mounted at DefaultGitMirrorMountPath.
+func BuildGitMirrorSandbox(sandboxNamespace, authTokenDigest, storageSize string) (*sandboxv1beta1.Sandbox, error) {
+	if authTokenDigest == "" {
+		return nil, fmt.Errorf("authTokenDigest is required")
+	}
+	if sandboxNamespace == "" {
+		sandboxNamespace = DefaultSandboxNamespace
+	}
+	if strings.TrimSpace(storageSize) == "" {
+		storageSize = DefaultGitMirrorStorageSize
+	}
+	storageQuantity, err := resource.ParseQuantity(strings.TrimSpace(storageSize))
+	if err != nil || storageQuantity.Sign() <= 0 {
+		return nil, fmt.Errorf("invalid git-mirror storage size %q: must be a positive Kubernetes quantity", storageSize)
+	}
+	return buildSandboxdSandbox(sandboxdSandboxSpec{
+		name:            DefaultGitMirrorSandboxName,
+		namespace:       sandboxNamespace,
+		labels:          map[string]string{LabelRole: RoleGitMirror, LabelSandbox: "true"},
+		rootDirectory:   DefaultGitMirrorMountPath,
+		dataVolumeName:  "mirrors",
+		authTokenDigest: authTokenDigest,
+		restartPolicy:   corev1.RestartPolicyAlways,
+		volumeClaims: []sandboxv1beta1.PersistentVolumeClaimTemplate{{
+			EmbeddedObjectMetadata: sandboxv1beta1.EmbeddedObjectMetadata{Name: "mirrors"},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: storageQuantity}},
+			},
+		}},
+	}), nil
+}
+
+type sandboxdSandboxSpec struct {
+	SandboxOptions
+	name            string
+	namespace       string
+	labels          map[string]string
+	rootDirectory   string
+	dataVolumeName  string
+	authTokenDigest string
+	restartPolicy   corev1.RestartPolicy
+	dataVolume      *corev1.Volume
+	volumeClaims    []sandboxv1beta1.PersistentVolumeClaimTemplate
+}
+
+func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
+	serverCertSecret := spec.ServerCertSecret
+	if serverCertSecret == "" {
+		serverCertSecret = pki.ServerSecretName(spec.name)
+	}
+	caConfigMap := spec.CAConfigMap
 	if caConfigMap == "" {
 		caConfigMap = pki.DefaultCAConfigMapName
 	}
-	sandboxdImg := opt.SandboxdImage
+	sandboxdImg := spec.SandboxdImage
 	if sandboxdImg == "" {
 		sandboxdImg = SandboxdImage
 	}
@@ -1344,28 +1419,40 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 		Type: corev1.SeccompProfileTypeRuntimeDefault,
 	}
 
-	labels := map[string]string{
-		LabelRunName:      run.Name,
-		LabelRunNamespace: run.Namespace,
-		LabelRole:         "discovery",
-		LabelSandbox:      "true",
-	}
-	if run.UID != "" {
-		labels[LabelRunUID] = string(run.UID)
-	}
-
 	cmd := []string{
 		"/sandboxd-bin/sandboxd",
-		"--root-dir=" + SandboxWorkspaceRoot,
+		"--root-dir=" + spec.rootDirectory,
 		fmt.Sprintf("--rest-port=%d", SandboxdRESTPort),
 		fmt.Sprintf("--grpc-port=%d", SandboxdGRPCPort),
 		fmt.Sprintf("--health-port=%d", SandboxdHealthPort),
-		"--auth-token-sha256=" + authTokenDigest,
+		"--auth-token-sha256=" + spec.authTokenDigest,
 		"--tls-cert-file=/sandbox-tls/tls.crt",
 		"--tls-key-file=/sandbox-tls/tls.key",
 		"--tls-client-ca-file=/sandbox-ca/ca.crt",
 		"--require-client-cert",
 	}
+
+	volumes := []corev1.Volume{{Name: "sandboxd-bin", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+	if spec.dataVolume != nil {
+		volumes = append(volumes, *spec.dataVolume)
+	}
+	volumes = append(volumes,
+		corev1.Volume{
+			Name: "sandbox-tls",
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{SecretName: serverCertSecret, DefaultMode: ptr.To(int32(0400))},
+			},
+		},
+		corev1.Volume{
+			Name: "sandbox-ca",
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMap},
+					DefaultMode:          ptr.To(int32(0444)),
+				},
+			},
+		},
+	)
 
 	return &sandboxv1beta1.Sandbox{
 		TypeMeta: metav1.TypeMeta{
@@ -1373,15 +1460,15 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 			Kind:       "Sandbox",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      SandboxNameForRun(run.Name),
-			Namespace: sandboxNamespace,
-			Labels:    labels,
+			Name:      spec.name,
+			Namespace: spec.namespace,
+			Labels:    spec.labels,
 		},
 		Spec: sandboxv1beta1.SandboxSpec{
 			SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
 				PodTemplate: sandboxv1beta1.PodTemplate{
 					ObjectMeta: sandboxv1beta1.PodMetadata{
-						Labels: labels,
+						Labels: spec.labels,
 					},
 					Spec: corev1.PodSpec{
 						AutomountServiceAccountToken: &automountToken,
@@ -1392,7 +1479,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 							FSGroup:        &runAsGroup,
 							SeccompProfile: &seccompProfile,
 						},
-						RestartPolicy: corev1.RestartPolicyNever,
+						RestartPolicy: spec.restartPolicy,
 						InitContainers: []corev1.Container{
 							{
 								Name:  SandboxdInitContainerName,
@@ -1492,8 +1579,8 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 										ReadOnly:  true,
 									},
 									{
-										Name:      "workspace",
-										MountPath: SandboxWorkspaceRoot,
+										Name:      spec.dataVolumeName,
+										MountPath: spec.rootDirectory,
 									},
 									{
 										Name:      "sandbox-tls",
@@ -1508,42 +1595,10 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 								},
 							},
 						},
-						Volumes: []corev1.Volume{
-							{
-								Name: "sandboxd-bin",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{},
-								},
-							},
-							{
-								Name: "workspace",
-								VolumeSource: corev1.VolumeSource{
-									EmptyDir: &corev1.EmptyDirVolumeSource{},
-								},
-							},
-							{
-								Name: "sandbox-tls",
-								VolumeSource: corev1.VolumeSource{
-									Secret: &corev1.SecretVolumeSource{
-										SecretName:  serverCertSecret,
-										DefaultMode: ptr.To(int32(0400)),
-									},
-								},
-							},
-							{
-								Name: "sandbox-ca",
-								VolumeSource: corev1.VolumeSource{
-									ConfigMap: &corev1.ConfigMapVolumeSource{
-										LocalObjectReference: corev1.LocalObjectReference{
-											Name: caConfigMap,
-										},
-										DefaultMode: ptr.To(int32(0444)),
-									},
-								},
-							},
-						},
+						Volumes: volumes,
 					},
 				},
+				VolumeClaimTemplates: spec.volumeClaims,
 			},
 		},
 	}

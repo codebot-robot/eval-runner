@@ -2843,3 +2843,23 @@ func TestSandboxWorkspaceRootForPod(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildGitMirrorSandbox(t *testing.T) {
+	sandbox, err := BuildGitMirrorSandbox("", AuthTokenDigest("secret"), "32Gi")
+	if err != nil {
+		t.Fatalf("BuildGitMirrorSandbox failed: %v", err)
+	}
+	if sandbox.Labels[LabelRole] != RoleGitMirror || sandbox.Labels[LabelSandbox] != "true" {
+		t.Errorf("unexpected labels: %+v", sandbox.Labels)
+	}
+	wantStorage := resource.MustParse("32Gi")
+	if len(sandbox.Spec.VolumeClaimTemplates) != 1 || sandbox.Spec.VolumeClaimTemplates[0].Spec.Resources.Requests[corev1.ResourceStorage].Equal(wantStorage) == false {
+		t.Fatalf("unexpected VolumeClaimTemplates: %+v", sandbox.Spec.VolumeClaimTemplates)
+	}
+	if !slices.Contains(sandbox.Spec.PodTemplate.Spec.Containers[0].Command, "--root-dir="+DefaultGitMirrorMountPath) {
+		t.Errorf("expected --root-dir=%s in sandboxd command: %v", DefaultGitMirrorMountPath, sandbox.Spec.PodTemplate.Spec.Containers[0].Command)
+	}
+	if _, err := BuildGitMirrorSandbox("", AuthTokenDigest("secret"), "-5Gi"); err == nil {
+		t.Errorf("expected error for negative storage size")
+	}
+}

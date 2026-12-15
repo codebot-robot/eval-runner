@@ -496,17 +496,34 @@ func (r *RunReconciler) ensureAuthToken(ctx context.Context, run *v1alpha1.Run, 
 	secretName := discovery.AuthSecretNameForRun(run.Name)
 	secretKey := types.NamespacedName{Namespace: secretNamespace, Name: secretName}
 
-	reader := client.Reader(r.Client)
-	if r.APIReader != nil {
-		reader = r.APIReader
+	var setOwner func(*corev1.Secret) error
+	if r.Scheme != nil && r.RunClient == nil {
+		setOwner = func(secret *corev1.Secret) error {
+			if err := controllerutil.SetControllerReference(run, secret, r.Scheme); err != nil {
+				return fmt.Errorf("failed to set controller reference on auth secret: %w", err)
+			}
+			return nil
+		}
+	}
+
+	token, err := ensureAuthTokenSecret(ctx, r.Client, r.APIReader, secretKey, setOwner)
+	if err != nil {
+		return "", err
+	}
+	r.setAuthToken(sandboxKey.String(), token)
+	return token, nil
+}
+
+func ensureAuthTokenSecret(ctx context.Context, kubeClient client.Client, apiReader client.Reader, secretKey types.NamespacedName, setOwner func(*corev1.Secret) error) (string, error) {
+	reader := client.Reader(kubeClient)
+	if apiReader != nil {
+		reader = apiReader
 	}
 
 	var secret corev1.Secret
 	if err := reader.Get(ctx, secretKey, &secret); err == nil {
 		if tokenBytes, ok := secret.Data["token"]; ok && len(tokenBytes) > 0 {
-			token := string(tokenBytes)
-			r.setAuthToken(sandboxKey.String(), token)
-			return token, nil
+			return string(tokenBytes), nil
 		}
 	} else if !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("failed to get auth secret: %w", err)
@@ -519,21 +536,21 @@ func (r *RunReconciler) ensureAuthToken(ctx context.Context, run *v1alpha1.Run, 
 
 	secret = corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: secretNamespace,
+			Name:      secretKey.Name,
+			Namespace: secretKey.Namespace,
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			"token": []byte(token),
 		},
 	}
-	if r.Scheme != nil && r.RunClient == nil {
-		if err := controllerutil.SetControllerReference(run, &secret, r.Scheme); err != nil {
-			return "", fmt.Errorf("failed to set controller reference on auth secret: %w", err)
+	if setOwner != nil {
+		if err := setOwner(&secret); err != nil {
+			return "", err
 		}
 	}
 
-	if err := r.Create(ctx, &secret); err != nil {
+	if err := kubeClient.Create(ctx, &secret); err != nil {
 		if !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("failed to create auth secret: %w", err)
 		}
@@ -547,7 +564,6 @@ func (r *RunReconciler) ensureAuthToken(ctx context.Context, run *v1alpha1.Run, 
 		token = string(tokenBytes)
 	}
 
-	r.setAuthToken(sandboxKey.String(), token)
 	return token, nil
 }
 
