@@ -51,10 +51,12 @@ type GitMirrorOptions struct {
 
 // GitMirror manages a dedicated PVC-backed Sandbox holding bare git mirrors accessed over sandboxd.
 type GitMirror struct {
-	options      GitMirrorOptions
-	stateMu      sync.Mutex
-	authToken    string
-	activePodKey types.NamespacedName
+	options           GitMirrorOptions
+	stateMu           sync.Mutex
+	authToken         string
+	activePodKey      types.NamespacedName
+	repositoryLocksMu sync.Mutex
+	repositoryLocks   map[string]*sync.RWMutex
 }
 
 // NewGitMirror returns a GitMirror configured with options and defaults for unset fields.
