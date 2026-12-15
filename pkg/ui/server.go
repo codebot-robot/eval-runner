@@ -35,6 +35,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
+	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -129,18 +130,21 @@ type Config struct {
 	Cache            client.Reader
 	CacheSyncChecker func() bool
 	DefaultNamespace string
+	RunServerURL     string
 	ArtifactSink     artifacts.ArtifactSink
 	Version          string
 }
 
 // Server serves read-only web views of Runs and Comparisons.
 type Server struct {
-	cfg          Config
-	mux          *http.ServeMux
-	repoMux      *http.ServeMux
-	cache        *logLRUCache
-	compCache    *comparisonLRUCache
-	artifactSink artifacts.ArtifactSink
+	cfg            Config
+	mux            *http.ServeMux
+	repoMux        *http.ServeMux
+	cache          *logLRUCache
+	compCache      *comparisonLRUCache
+	artifactSink   artifacts.ArtifactSink
+	runStatsURL    string
+	runStatsClient *http.Client
 }
 
 // readerFor returns the cache reader for the default namespace when available,
@@ -162,13 +166,21 @@ func NewServer(cfg Config) *Server {
 		cfg.DefaultNamespace = "eval-runner"
 	}
 
+	runStatsURL := strings.TrimRight(strings.TrimSpace(cfg.RunServerURL), "/")
+	var runStatsClient *http.Client
+	if runStatsURL != "" {
+		runStatsClient = &http.Client{Timeout: 15 * time.Second}
+	}
+
 	s := &Server{
-		cfg:          cfg,
-		mux:          http.NewServeMux(),
-		repoMux:      http.NewServeMux(),
-		cache:        newLogLRUCache(64*1024*1024, 1*time.Hour),
-		compCache:    newComparisonLRUCache(32*1024*1024, 1*time.Hour),
-		artifactSink: cfg.ArtifactSink,
+		cfg:            cfg,
+		mux:            http.NewServeMux(),
+		repoMux:        http.NewServeMux(),
+		cache:          newLogLRUCache(64*1024*1024, 1*time.Hour),
+		compCache:      newComparisonLRUCache(32*1024*1024, 1*time.Hour),
+		artifactSink:   cfg.ArtifactSink,
+		runStatsURL:    runStatsURL,
+		runStatsClient: runStatsClient,
 	}
 
 	s.routes()
@@ -369,6 +381,44 @@ func (s *Server) parseRouteRepo(r *http.Request) (RepoRef, bool) {
 	return ref, true
 }
 
+func (s *Server) collectRepoIndexRunRefs(ctx context.Context, namespace string, reader client.Reader) ([]RepoRef, error) {
+	if s.hasRunStats() {
+		statsResponse, statsErr := s.queryRunStats(ctx, sessionserver.RunStatsFilter{Namespace: namespace})
+		if statsErr == nil {
+			refs := make([]RepoRef, 0, len(statsResponse.Runs))
+			allParsed := true
+			for _, summary := range statsResponse.Runs {
+				ref, ok := repoRefFromURL(summary.RepositoryURL)
+				if !ok {
+					allParsed = false
+					break
+				}
+				refs = append(refs, ref)
+			}
+			if allParsed {
+				return refs, nil
+			}
+		} else {
+			log.Printf("warning: failed to query run stats for namespace %q, falling back to Run list: %v", namespace, statsErr)
+		}
+	}
+
+	if reader == nil {
+		return nil, fmt.Errorf("no kubernetes reader configured for namespace %q", namespace)
+	}
+	var runList v1alpha1.RunList
+	if err := reader.List(ctx, &runList, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	refs := make([]RepoRef, 0, len(runList.Items))
+	for i := range runList.Items {
+		if ref, ok := runRepoRef(&runList.Items[i]); ok {
+			refs = append(refs, ref)
+		}
+	}
+	return refs, nil
+}
+
 func (s *Server) handleRepoIndex(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ns, err := s.namespaceFor(r)
@@ -378,9 +428,8 @@ func (s *Server) handleRepoIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reader := s.readerFor(ns)
-
-	var runList v1alpha1.RunList
-	if err := reader.List(ctx, &runList, client.InNamespace(ns)); err != nil {
+	runRefs, err := s.collectRepoIndexRunRefs(ctx, ns, reader)
+	if err != nil {
 		if apierrors.IsForbidden(err) {
 			httpError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("access to namespace %q denied", ns), err)
 			return
@@ -390,13 +439,15 @@ func (s *Server) handleRepoIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var compList v1alpha1.ComparisonList
-	if err := reader.List(ctx, &compList, client.InNamespace(ns)); err != nil {
-		if apierrors.IsForbidden(err) {
-			httpError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("access to namespace %q denied", ns), err)
+	if reader != nil {
+		if err := reader.List(ctx, &compList, client.InNamespace(ns)); err != nil {
+			if apierrors.IsForbidden(err) {
+				httpError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("access to namespace %q denied", ns), err)
+				return
+			}
+			httpError(w, http.StatusInternalServerError, "failed to list comparisons", "", err)
 			return
 		}
-		httpError(w, http.StatusInternalServerError, "failed to list comparisons", "", err)
-		return
 	}
 
 	type repoCounts struct {
@@ -405,34 +456,26 @@ func (s *Server) handleRepoIndex(w http.ResponseWriter, r *http.Request) {
 		comparisons int
 	}
 	repoMap := make(map[string]*repoCounts)
-
-	for i := range runList.Items {
-		run := &runList.Items[i]
-		if ref, ok := runRepoRef(run); ok {
-			key := strings.ToLower(ref.String())
-			if rc, exists := repoMap[key]; exists {
-				rc.runs++
-			} else {
-				repoMap[key] = &repoCounts{
-					ref:  ref,
-					runs: 1,
-				}
-			}
+	recordRepo := func(ref RepoRef, isRun bool) {
+		key := strings.ToLower(ref.String())
+		counts, exists := repoMap[key]
+		if !exists {
+			counts = &repoCounts{ref: ref}
+			repoMap[key] = counts
+		}
+		if isRun {
+			counts.runs++
+		} else {
+			counts.comparisons++
 		}
 	}
 
+	for _, ref := range runRefs {
+		recordRepo(ref, true)
+	}
 	for i := range compList.Items {
-		comp := &compList.Items[i]
-		if ref, ok := comparisonRepoRef(ctx, comp, reader); ok {
-			key := strings.ToLower(ref.String())
-			if rc, exists := repoMap[key]; exists {
-				rc.comparisons++
-			} else {
-				repoMap[key] = &repoCounts{
-					ref:         ref,
-					comparisons: 1,
-				}
-			}
+		if ref, ok := comparisonRepoRef(ctx, &compList.Items[i], reader); ok {
+			recordRepo(ref, false)
 		}
 	}
 
@@ -716,16 +759,6 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 	explicitBranch := strings.TrimSpace(query.Get("branch"))
 	cohortFilter := strings.TrimSpace(query.Get("cohort"))
 
-	obs, err := s.collectRepoObservations(ctx, ns, ref, explicitBranch, cohortFilter)
-	if err != nil {
-		if apierrors.IsForbidden(err) {
-			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
-			return
-		}
-		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
-		return
-	}
-
 	params := repoOverviewQueryParams{
 		LinkNamespace:  linkNS,
 		ExplicitBranch: explicitBranch,
@@ -737,6 +770,30 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 		SearchQuery:    strings.TrimSpace(query.Get("q")),
 		Sort:           parseEvalSortOrder(query.Get("sort")),
 	}
+
+	if s.hasRunStats() {
+		statsResponse, statsErr := s.queryRunStats(ctx, sessionserver.RunStatsFilter{Namespace: ns})
+		if statsErr != nil {
+			log.Printf("warning: failed to query run stats for %s in namespace %q, falling back to Run list: %v", ref.String(), ns, statsErr)
+		} else if repoHasNoBaselineRuns(statsResponse.Runs, ref) {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			if err := RenderRepoOverview(w, buildEmptyRepoOverviewView(ref, ns, linkNS, params)); err != nil {
+				httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
+			}
+			return
+		}
+	}
+
+	obs, err := s.collectRepoObservations(ctx, ns, ref, explicitBranch, cohortFilter)
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
+			return
+		}
+		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
+		return
+	}
+
 	view := buildRepoOverviewView(obs, ns, params)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

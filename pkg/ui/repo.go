@@ -86,13 +86,8 @@ func RunRepoRef(run *v1alpha1.Run) (RepoRef, bool) {
 	if run == nil {
 		return RepoRef{}, false
 	}
-	if run.Spec.Repo.URL != "" {
-		if ref, ok := forge.ParseRepoURL(run.Spec.Repo.URL); ok {
-			return ref, true
-		}
-		if ref, ok := forge.RepoRefFromOwnerName(run.Spec.Repo.URL); ok {
-			return ref, true
-		}
+	if ref, ok := repoRefFromURL(run.Spec.Repo.URL); ok {
+		return ref, true
 	}
 	if labelVal, ok := run.Labels["evalrunner.gke-labs.dev/repo"]; ok && labelVal != "" {
 		ownerName := strings.ReplaceAll(labelVal, "_", "/")

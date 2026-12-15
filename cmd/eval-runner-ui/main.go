@@ -323,6 +323,7 @@ func main() {
 		Cache:            readers.cache,
 		CacheSyncChecker: readers.cacheSyncChecker,
 		DefaultNamespace: namespace,
+		RunServerURL:     resolvedUIOptions.RunServerURL,
 		ArtifactSink:     sink,
 		Version:          version.String(),
 	})
