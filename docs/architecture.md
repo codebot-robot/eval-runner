@@ -307,7 +307,7 @@ To prevent orphaned sandboxes:
 
 The discovery sandbox pod implements deployment topology B and concept §3.2 ("empty resources = zero privilege"):
 - **InitContainer injection (Topology B)**: `install-sandboxd` initContainer copies `/usr/local/bin/sandboxd` from the pinned image `us-central1-docker.pkg.dev/k8s-staging-images/agent-sandbox/sandboxd:v20261015-v1.0.7` into a shared `/sandboxd-bin` emptyDir volume.
-- **Agent Container**: Runs `alpine/git:v2.47.2` invoking `/sandboxd-bin/sandboxd --root-dir=/var/lib/eval-runner --rest-port=28080 --grpc-port=9090 --health-port=8081`. All commands execute in the base image's rootfs where `git` is available.
+- **Agent Container**: Runs the configured `sample-runner` image (falling back to `alpine/git:v2.47.2` when unset) invoking `/sandboxd-bin/sandboxd --root-dir=/var/lib/eval-runner --rest-port=28080 --grpc-port=9090 --health-port=8081`. All commands execute in the base image's rootfs where `git`, `sh`, `bash`, `python3`, and `pyyaml` are available.
 - **Ports & Readiness**: Exposes port `:28080` (REST FilesystemService), `:9090` (gRPC ProcessService), and `:8081` (plaintext health probe). Readiness probe checks HTTP GET `/v1/health` on port `:8081`.
 - **No ServiceAccount token**: `automountServiceAccountToken: false`. No token volume is projected.
 - **Non-root**: `runAsNonRoot: true`, `runAsUser: 1000`, `runAsGroup: 1000`, `fsGroup: 1000`.

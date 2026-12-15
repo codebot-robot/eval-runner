@@ -165,6 +165,82 @@ spec:
 			}
 		})
 
+		t.Run("PythonYAMLEvalsList", func(t *testing.T) {
+			t.Parallel()
+			harness := harness.WithT(t)
+
+			const gitDirectory = "/git/support-agent.git"
+			const branchName = "python-yaml-discovery-e2e"
+			harness.runCmd("kubectl", "exec", "-n", "eval-runner-sandbox", "deployment/git-server", "--", "sh", "-c", fmt.Sprintf(`
+				rm -rf /tmp/python-yaml-discovery-work &&
+				git clone %s /tmp/python-yaml-discovery-work &&
+				cd /tmp/python-yaml-discovery-work &&
+				mkdir -p tasks/yaml_demo .evals &&
+				cat <<'YAMLEOF' > tasks/yaml_demo/task.yaml
+id: yaml-demo/sample_task
+spec: evals/demo.py@demo
+YAMLEOF
+				cat <<'LISTEOF' > .evals/list
+#!/usr/bin/env python3
+import json
+import pathlib
+import subprocess
+import yaml
+
+subprocess.run(["bash", "-c", 'test -n "$BASH_VERSION"'], check=True)
+subprocess.run(["git", "--version"], check=True, stdout=subprocess.DEVNULL)
+
+task = yaml.safe_load(pathlib.Path("tasks/yaml_demo/task.yaml").read_text(encoding="utf-8"))
+print(json.dumps({"evals": [{"id": task["id"], "spec": task["spec"], "resources": []}]}))
+LISTEOF
+				chmod +x .evals/list &&
+				git add tasks/yaml_demo/task.yaml .evals/list &&
+				git -c user.name=eval-runner-e2e -c user.email=e2e@example.com commit -m "add python yaml discovery script" &&
+				git push origin HEAD:%s &&
+				rm -rf /tmp/python-yaml-discovery-work
+			`, gitDirectory, branchName))
+
+			t.Cleanup(func() {
+				output, err := exec.Command("kubectl", "exec", "-n", "eval-runner-sandbox", "deployment/git-server", "--",
+					"git", "--git-dir="+gitDirectory, "branch", "-D", branchName).CombinedOutput()
+				if err != nil {
+					t.Logf("failed to delete temporary branch %s in %s: %v\n%s", branchName, gitDirectory, err, string(output))
+				}
+			})
+
+			yamlCommit := strings.TrimSpace(harness.runCmd("kubectl", "exec", "-n", "eval-runner-sandbox", "deployment/git-server", "--",
+				"git", "--git-dir="+gitDirectory, "rev-parse", "refs/heads/"+branchName))
+
+			runName := "python-yaml-discovery"
+			manifest := fmt.Sprintf(`
+apiVersion: evalrunner.gke-labs.dev/v1alpha1
+kind: Run
+metadata:
+  name: %s
+  namespace: eval-runner
+spec:
+  repo:
+    url: http://git-server.eval-runner-sandbox.svc/support-agent.git
+    commit: %s
+`, runName, yamlCommit)
+
+			harness.KubectlApplyContent(manifest)
+			t.Cleanup(func() {
+				harness.runCmd("kubectl", "delete", "run", runName, "-n", "eval-runner", "--ignore-not-found")
+			})
+
+			run := harness.WaitForRunPhase("eval-runner", runName, "Discovered", 90*time.Second)
+			if run.Status.Discovery == nil {
+				t.Fatalf("Expected status.discovery to be populated")
+			}
+			if run.Status.Discovery.EvalCount != 1 {
+				t.Fatalf("Expected 1 eval discovered from python+pyyaml .evals/list, got %d (%+v)", run.Status.Discovery.EvalCount, run.Status.Discovery.EvalIDs)
+			}
+			if len(run.Status.Discovery.EvalIDs) != 1 || run.Status.Discovery.EvalIDs[0] != "yaml-demo/sample_task" {
+				t.Errorf("Expected EvalIDs [yaml-demo/sample_task], got %v", run.Status.Discovery.EvalIDs)
+			}
+		})
+
 		t.Run("BadCommitFails", func(t *testing.T) {
 			t.Parallel()
 			harness := harness.WithT(t)

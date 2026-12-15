@@ -30,8 +30,8 @@ fi
 echo "=== Building sample-runner image ==="
 docker build -t sample-runner-test:latest -f images/sample-runner/Dockerfile images/sample-runner
 
-echo "=== Verifying provider deps import ==="
-docker run --rm sample-runner-test:latest python -c "import google.genai, openai, anthropic"
+echo "=== Verifying provider and discovery deps import ==="
+docker run --rm sample-runner-test:latest python -c "import yaml, google.genai, openai, anthropic"
 
 echo "=== Verifying inspect eval --help ==="
 docker run --rm sample-runner-test:latest inspect eval --help >/dev/null

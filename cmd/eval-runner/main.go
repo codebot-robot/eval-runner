@@ -111,7 +111,7 @@ type startupOptions struct {
 	MaxStdoutBytes         int64  `desc:"Maximum stdout bytes buffered from discovery execution"`
 	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
 	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
-	SampleRunnerImage      string `desc:"Container image used for sample execution sandboxes (derived from controller pod image if unset)"`
+	SampleRunnerImage      string `desc:"Container image used for sample execution and discovery sandboxes (derived from controller pod image if unset)"`
 	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
 	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
 	ModelCacheBindAddress  string `desc:"Optional HTTP listen address for the model cache reverse proxy (empty = disabled)"`

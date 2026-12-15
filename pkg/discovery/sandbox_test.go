@@ -198,6 +198,63 @@ func TestBuildSandbox(t *testing.T) {
 	}
 }
 
+func TestBuildSandbox_ImageSelection(t *testing.T) {
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "test-run-image-selection",
+			Namespace: "eval-runner",
+			UID:       types.UID("1111-2222-3333"),
+		},
+	}
+	digest := AuthTokenDigest("test-secret-token-image-selection")
+
+	testCases := []struct {
+		name      string
+		options   SandboxOptions
+		wantImage string
+	}{
+		{
+			name:      "empty options falls back to DiscoveryImage",
+			options:   SandboxOptions{},
+			wantImage: DiscoveryImage,
+		},
+		{
+			name:      "whitespace image falls back to DiscoveryImage",
+			options:   SandboxOptions{Image: "   "},
+			wantImage: DiscoveryImage,
+		},
+		{
+			name:      "configured image overrides DiscoveryImage",
+			options:   SandboxOptions{Image: "images.local/sample-runner:dev"},
+			wantImage: "images.local/sample-runner:dev",
+		},
+		{
+			name:      "configured image is trimmed",
+			options:   SandboxOptions{Image: "  images.local/sample-runner:v1.2.3  "},
+			wantImage: "images.local/sample-runner:v1.2.3",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sandbox := BuildSandbox(run, "eval-runner-sandbox", digest, testCase.options)
+			podSpec := sandbox.Spec.PodTemplate.Spec
+			if len(podSpec.Containers) != 1 {
+				t.Fatalf("expected 1 container, got %d", len(podSpec.Containers))
+			}
+			container := podSpec.Containers[0]
+			if container.Image != testCase.wantImage {
+				t.Errorf("container.Image = %q, want %q", container.Image, testCase.wantImage)
+			}
+			assertRestrictedPodSecurityContext(t, podSpec.SecurityContext)
+			assertRestrictedContainerSecurityContext(t, container.Name, container.SecurityContext)
+			if len(podSpec.InitContainers) != 1 || podSpec.InitContainers[0].Image != SandboxdImage {
+				t.Errorf("unexpected initContainers: %+v", podSpec.InitContainers)
+			}
+		})
+	}
+}
+
 func TestAuthSecretNameForRun(t *testing.T) {
 	name := AuthSecretNameForRun("short-name")
 	if name != "discovery-auth-short-name" {
