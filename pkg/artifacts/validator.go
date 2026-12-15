@@ -77,6 +77,20 @@ func ValidateRelativeKey(key string) error {
 	return nil
 }
 
+// ValidateRelativePrefix validates a relative artifact key prefix under runs/, comparisons/, or model-cache/,
+// allowing a single trailing slash while disallowing traversal, backslashes, control characters, leading slashes,
+// or empty/dot segments.
+func ValidateRelativePrefix(prefix string) error {
+	trimmed := strings.TrimSuffix(prefix, "/")
+	if err := validateSlashSeparatedPath("artifact prefix", trimmed); err != nil {
+		return err
+	}
+	if !hasAllowedRelativePrefix(trimmed + "/") {
+		return fmt.Errorf("artifact prefix %q must start with 'runs/', 'comparisons/', or 'model-cache/'", prefix)
+	}
+	return nil
+}
+
 func hasAllowedRelativePrefix(key string) bool {
 	return strings.HasPrefix(key, "runs/") ||
 		strings.HasPrefix(key, "comparisons/") ||

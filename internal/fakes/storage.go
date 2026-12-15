@@ -19,6 +19,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
+	"strings"
 	"sync"
 
 	"cloud.google.com/go/storage"
@@ -162,6 +164,33 @@ func (f *FakeStorageClient) CheckAccess(ctx context.Context, bucket string) erro
 		return err
 	}
 	return nil
+}
+
+// ListObjects returns object names in bucket matching prefix.
+func (f *FakeStorageClient) ListObjects(ctx context.Context, bucket, prefix string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if err, ok := f.Errors[bucket+"/"+prefix]; ok {
+		return nil, err
+	}
+	if err, ok := f.Errors[bucket+"/*"]; ok {
+		return nil, err
+	}
+
+	bucketPrefix := bucket + "/"
+	fullPrefix := bucketPrefix + prefix
+	objects := []string{}
+	for key := range f.Objects {
+		if strings.HasPrefix(key, fullPrefix) {
+			objects = append(objects, strings.TrimPrefix(key, bucketPrefix))
+		}
+	}
+	slices.Sort(objects)
+	return objects, nil
 }
 
 // Close marks the client as closed.

@@ -1294,3 +1294,61 @@ func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *test
 	}
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }
+
+func TestGCSSink_List(t *testing.T) {
+	ctx := t.Context()
+
+	var receivedPrefix string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/b/eval-bucket/o" {
+			http.NotFound(writer, request)
+			return
+		}
+		receivedPrefix = request.URL.Query().Get("prefix")
+		writer.Header().Set("Content-Type", "application/json")
+		if _, writeError := writer.Write([]byte(`{"kind":"storage#objects","items":[{"name":"runs/c2/r2/run.json"},{"name":"runs/c1/"},{"name":"runs/c1/r1/run.json"}]}`)); writeError != nil {
+			t.Errorf("write mock GCS response: %v", writeError)
+		}
+	}))
+	defer server.Close()
+
+	gcsClient, err := storage.NewClient(ctx, option.WithEndpoint(server.URL), option.WithoutAuthentication())
+	if err != nil {
+		t.Fatalf("storage.NewClient failed: %v", err)
+	}
+	t.Cleanup(func() {
+		if closeError := gcsClient.Close(); closeError != nil {
+			t.Errorf("error closing gcsClient: %v", closeError)
+		}
+	})
+
+	realSink, err := New(ctx, "eval-bucket", WithStorageClient(&realStorageClient{client: gcsClient}))
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	got, err := realSink.List(ctx, "runs/")
+	want := []string{"gs://eval-bucket/runs/c1/r1/run.json", "gs://eval-bucket/runs/c2/r2/run.json"}
+	if err != nil || receivedPrefix != "runs/" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("List(runs/) = (%v, %v, prefix=%q), want (%v, nil, prefix=runs/)", got, err, receivedPrefix, want)
+	}
+
+	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakes.NewFakeStorageClient()))
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := sink.Put(ctx, "runs/c1/r1/run.json", []byte(`{"ok":true}`), artifacts.PutOptions{}); err != nil {
+		t.Fatalf("Put failed: %v", err)
+	}
+	uris, err := sink.List(ctx, "runs/c1/")
+	if err != nil || !reflect.DeepEqual(uris, []string{"gs://eval-bucket/runs/c1/r1/run.json"}) {
+		t.Fatalf("List(runs/c1/) = (%v, %v), want ([gs://eval-bucket/runs/c1/r1/run.json], nil)", uris, err)
+	}
+	if data, err := sink.Load(ctx, uris[0]); err != nil || string(data) != `{"ok":true}` {
+		t.Errorf("Load(%q) = (%q, %v), want (%q, nil)", uris[0], string(data), err, `{"ok":true}`)
+	}
+	for _, invalidPrefix := range []string{"", "/runs/", "runs/../escape", "runs//c1"} {
+		if _, err := sink.List(ctx, invalidPrefix); err == nil {
+			t.Errorf("List(%q) = nil, want error", invalidPrefix)
+		}
+	}
+}

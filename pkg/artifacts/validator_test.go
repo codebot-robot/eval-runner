@@ -106,6 +106,19 @@ func TestValidateRelativeKey(t *testing.T) {
 	}
 }
 
+func TestValidateRelativePrefix(t *testing.T) {
+	for _, valid := range []string{"runs/", "runs", "runs/abc123/", "runs/abc123", "comparisons/", "comparisons/comp-", "model-cache/"} {
+		if err := ValidateRelativePrefix(valid); err != nil {
+			t.Errorf("ValidateRelativePrefix(%q) unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", " ", "/", "/runs/", "runs//", "runs//abc", "runs/./abc", "runs/../etc", "../runs", "other/"} {
+		if err := ValidateRelativePrefix(invalid); err == nil {
+			t.Errorf("ValidateRelativePrefix(%q) = nil, want error", invalid)
+		}
+	}
+}
+
 func TestValidateArtifact_Valid(t *testing.T) {
 	meta := RunMetadata{
 		Commit: "1234567890ab",

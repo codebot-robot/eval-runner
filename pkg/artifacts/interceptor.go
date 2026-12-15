@@ -30,6 +30,7 @@ type SinkInterceptor struct {
 
 	OnPut        func(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
 	OnLoad       func(ctx context.Context, path string) ([]byte, error)
+	OnList       func(ctx context.Context, prefix string) ([]string, error)
 	OnOpenStream func(ctx context.Context, path string, hash string) (io.ReadCloser, error)
 }
 
@@ -68,6 +69,20 @@ func (interceptor *SinkInterceptor) Load(ctx context.Context, path string) ([]by
 		return nil, ErrNoSinkConfigured
 	}
 	return interceptor.Sink.Load(ctx, path)
+}
+
+// List implements ArtifactSink.
+func (interceptor *SinkInterceptor) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := interceptor.runBefore(ctx, "List"); err != nil {
+		return nil, err
+	}
+	if interceptor.OnList != nil {
+		return interceptor.OnList(ctx, prefix)
+	}
+	if interceptor.Sink == nil {
+		return nil, ErrNoSinkConfigured
+	}
+	return interceptor.Sink.List(ctx, prefix)
 }
 
 // OpenStream implements ArtifactSink.

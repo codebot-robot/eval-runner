@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -716,5 +717,84 @@ func TestLocalDirSink_ModelCache(t *testing.T) {
 	}
 	if err := artifacts.StoreModelCache(ctx, sink, key, make([]byte, artifacts.DefaultMaxLoadBytes+1)); err == nil {
 		t.Errorf("expected error for oversized model cache entry")
+	}
+}
+
+func TestLocalDirSink_List(t *testing.T) {
+	ctx := t.Context()
+	baseDirectory := t.TempDir()
+	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+
+	if empty, err := sink.List(ctx, "runs/"); err != nil || len(empty) != 0 {
+		t.Fatalf("List missing prefix = (%v, %v), want ([], nil)", empty, err)
+	}
+
+	storedPaths := make(map[string]string)
+	for key, content := range map[string]string{
+		"runs/commit-a/run-2/run.json":   `{"run":"2"}`,
+		"runs/commit-a/run-1/run.json":   `{"run":"1"}`,
+		"runs/commit-a-2/run-3/run.json": `{"run":"3"}`,
+		"runs/commit-b/manifest.json":    `{"evals":[]}`,
+		"comparisons/comp-1.json":        `{"comparison":"comp-1"}`,
+	} {
+		stored, err := sink.Put(ctx, key, []byte(content), artifacts.PutOptions{})
+		if err != nil {
+			t.Fatalf("Put(%q) failed: %v", key, err)
+		}
+		storedPaths[key] = stored
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(outsideFile, []byte(`{"secret":true}`), 0644); err != nil {
+		t.Fatalf("WriteFile outside file failed: %v", err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(baseDirectory, "runs", "commit-a", "escape.json")); err != nil {
+		t.Fatalf("Symlink failed: %v", err)
+	}
+
+	gotCommitA, err := sink.List(ctx, "runs/commit-a/")
+	wantCommitA := []string{storedPaths["runs/commit-a/run-1/run.json"], storedPaths["runs/commit-a/run-2/run.json"]}
+	if err != nil || !slices.Equal(gotCommitA, wantCommitA) {
+		t.Fatalf("List(runs/commit-a/) = (%v, %v), want (%v, nil)", gotCommitA, err, wantCommitA)
+	}
+	for _, path := range gotCommitA {
+		if _, err := sink.Load(ctx, path); err != nil {
+			t.Errorf("Load(%q) failed: %v", path, err)
+		}
+	}
+
+	gotPartial, err := sink.List(ctx, "runs/commit-a")
+	wantPartial := []string{
+		storedPaths["runs/commit-a-2/run-3/run.json"],
+		storedPaths["runs/commit-a/run-1/run.json"],
+		storedPaths["runs/commit-a/run-2/run.json"],
+	}
+	if err != nil || !slices.Equal(gotPartial, wantPartial) {
+		t.Fatalf("List(runs/commit-a) = (%v, %v), want (%v, nil)", gotPartial, err, wantPartial)
+	}
+
+	for _, invalidPrefix := range []string{"", "/runs/", "runs/../etc", "runs//a"} {
+		if _, err := sink.List(ctx, invalidPrefix); err == nil {
+			t.Errorf("List(%q) = nil, want error", invalidPrefix)
+		}
+	}
+
+	canceledContext, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := sink.List(canceledContext, "runs/"); !errors.Is(err, context.Canceled) {
+		t.Errorf("List with canceled context error = %v, want context.Canceled", err)
+	}
+
+	var sawOperation string
+	intercepted := &artifacts.SinkInterceptor{
+		Sink: sink,
+		Before: func(_ context.Context, operation string) error {
+			sawOperation = operation
+			return nil
+		},
+	}
+	gotIntercepted, err := intercepted.List(ctx, "comparisons/")
+	if err != nil || sawOperation != "List" || !slices.Equal(gotIntercepted, []string{storedPaths["comparisons/comp-1.json"]}) {
+		t.Fatalf("SinkInterceptor.List = (%v, %v, operation=%q), want ([%s], nil, operation=List)", gotIntercepted, err, sawOperation, storedPaths["comparisons/comp-1.json"])
 	}
 }
