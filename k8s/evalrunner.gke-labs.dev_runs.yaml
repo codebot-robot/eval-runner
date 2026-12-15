@@ -259,6 +259,13 @@ spec:
                     description: ManifestPath is the URI or path where the discovered
                       manifest is stored in the artifact store.
                     type: string
+                  prebuildInputHashes:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      PrebuildInputHashes maps named manifest prebuilds with non-empty paths to the
+                      deterministic SHA-256 tree hash of matching files at the Run's commit.
+                    type: object
                 type: object
               discoveryDeadline:
                 description: DiscoveryDeadline is the deadline by which discovery
