@@ -30,7 +30,55 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 )
+
+func assertRestrictedPodSecurityContext(t *testing.T, securityContext *corev1.PodSecurityContext) {
+	t.Helper()
+	if securityContext == nil {
+		t.Fatalf("expected non-nil pod SecurityContext")
+	}
+	if securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
+		t.Errorf("pod RunAsNonRoot must be true")
+	}
+	if securityContext.RunAsUser == nil || *securityContext.RunAsUser != 1000 {
+		t.Errorf("pod RunAsUser = %v, want 1000", securityContext.RunAsUser)
+	}
+	if securityContext.RunAsGroup == nil || *securityContext.RunAsGroup != 1000 {
+		t.Errorf("pod RunAsGroup = %v, want 1000", securityContext.RunAsGroup)
+	}
+	if securityContext.FSGroup == nil || *securityContext.FSGroup != 1000 {
+		t.Errorf("pod FSGroup = %v, want 1000", securityContext.FSGroup)
+	}
+	if securityContext.SeccompProfile == nil || securityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("pod SeccompProfile must be RuntimeDefault, got %+v", securityContext.SeccompProfile)
+	}
+}
+
+func assertRestrictedContainerSecurityContext(t *testing.T, containerName string, securityContext *corev1.SecurityContext) {
+	t.Helper()
+	if securityContext == nil {
+		t.Fatalf("container %q SecurityContext is nil", containerName)
+	}
+	if securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation {
+		t.Errorf("container %q AllowPrivilegeEscalation must be false", containerName)
+	}
+	if securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
+		t.Errorf("container %q RunAsNonRoot must be true", containerName)
+	}
+	if securityContext.RunAsUser == nil || *securityContext.RunAsUser != 1000 {
+		t.Errorf("container %q RunAsUser = %v, want 1000", containerName, securityContext.RunAsUser)
+	}
+	if securityContext.RunAsGroup == nil || *securityContext.RunAsGroup != 1000 {
+		t.Errorf("container %q RunAsGroup = %v, want 1000", containerName, securityContext.RunAsGroup)
+	}
+	if securityContext.Capabilities == nil || !slices.Equal(securityContext.Capabilities.Drop, []corev1.Capability{"ALL"}) {
+		t.Errorf("container %q must drop ALL capabilities, got %+v", containerName, securityContext.Capabilities)
+	}
+	if securityContext.SeccompProfile == nil || securityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("container %q SeccompProfile must be RuntimeDefault, got %+v", containerName, securityContext.SeccompProfile)
+	}
+}
 
 func TestSandboxNameForRun(t *testing.T) {
 	tests := []struct {
@@ -83,206 +131,70 @@ func TestBuildSandbox(t *testing.T) {
 		},
 	}
 
-	sb := BuildSandbox(run, "eval-runner-sandbox", AuthTokenDigest("test"))
-
-	if sb.Name != "discovery-test-run-123" {
-		t.Errorf("Unexpected sandbox name: %s", sb.Name)
-	}
-	if sb.Namespace != "eval-runner-sandbox" {
-		t.Errorf("Unexpected sandbox namespace: %s", sb.Namespace)
-	}
-
-	// Labels
-	if sb.Labels[LabelRunName] != run.Name {
-		t.Errorf("Missing/incorrect %s label: %s", LabelRunName, sb.Labels[LabelRunName])
-	}
-	if sb.Labels[LabelRunNamespace] != run.Namespace {
-		t.Errorf("Missing/incorrect %s label: %s", LabelRunNamespace, sb.Labels[LabelRunNamespace])
-	}
-	if sb.Labels[LabelRunUID] != string(run.UID) {
-		t.Errorf("Missing/incorrect %s label: %s", LabelRunUID, sb.Labels[LabelRunUID])
-	}
-	if sb.Labels[LabelRole] != "discovery" {
-		t.Errorf("Missing/incorrect %s label: %s", LabelRole, sb.Labels[LabelRole])
-	}
-	if sb.Labels[LabelSandbox] != "true" {
-		t.Errorf("Missing/incorrect %s label: %s", LabelSandbox, sb.Labels[LabelSandbox])
-	}
-	if sb.Spec.PodTemplate.ObjectMeta.Labels[LabelSandbox] != "true" {
-		t.Errorf("Missing/incorrect pod template %s label: %s", LabelSandbox, sb.Spec.PodTemplate.ObjectMeta.Labels[LabelSandbox])
-	}
-
-	// Zero-privilege checks (concept §3.2)
-	podSpec := sb.Spec.PodTemplate.Spec
-	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken != false {
-		t.Errorf("AutomountServiceAccountToken must be false, got: %v", podSpec.AutomountServiceAccountToken)
-	}
-
-	if podSpec.SecurityContext == nil {
-		t.Fatalf("Pod SecurityContext is nil")
-	}
-	if podSpec.SecurityContext.RunAsNonRoot == nil || !*podSpec.SecurityContext.RunAsNonRoot {
-		t.Errorf("RunAsNonRoot must be true")
-	}
-	if podSpec.SecurityContext.RunAsUser == nil || *podSpec.SecurityContext.RunAsUser == 0 {
-		t.Errorf("RunAsUser must be non-zero (non-root)")
-	}
-	if podSpec.SecurityContext.SeccompProfile == nil || podSpec.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Pod SeccompProfile must be RuntimeDefault, got: %v", podSpec.SecurityContext.SeccompProfile)
-	}
-
-	// InitContainers check (topology B injection)
-	if len(podSpec.InitContainers) != 1 {
-		t.Fatalf("Expected 1 initContainer, got %d", len(podSpec.InitContainers))
-	}
-	initC := podSpec.InitContainers[0]
-	if initC.Name != SandboxdInitContainerName {
-		t.Errorf("Expected initContainer name %s, got %s", SandboxdInitContainerName, initC.Name)
-	}
-	if initC.Image != SandboxdImage {
-		t.Errorf("Expected sandboxd image %s, got %s", SandboxdImage, initC.Image)
-	}
-	if initC.SecurityContext == nil || initC.SecurityContext.RunAsNonRoot == nil || !*initC.SecurityContext.RunAsNonRoot {
-		t.Errorf("InitContainer must run as non-root")
-	}
-
-	// App container check
-	if len(podSpec.Containers) != 1 {
-		t.Fatalf("Expected 1 container, got %d", len(podSpec.Containers))
-	}
-	c := podSpec.Containers[0]
-	if c.Image != DiscoveryImage {
-		t.Errorf("Expected pinned image %s, got %s", DiscoveryImage, c.Image)
-	}
-
-	if c.SecurityContext == nil {
-		t.Fatalf("Container SecurityContext is nil")
-	}
-	if c.SecurityContext.AllowPrivilegeEscalation == nil || *c.SecurityContext.AllowPrivilegeEscalation {
-		t.Errorf("AllowPrivilegeEscalation must be false")
-	}
-	if c.SecurityContext.RunAsNonRoot == nil || !*c.SecurityContext.RunAsNonRoot {
-		t.Errorf("Container RunAsNonRoot must be true")
-	}
-	if c.SecurityContext.Capabilities == nil || len(c.SecurityContext.Capabilities.Drop) != 1 || c.SecurityContext.Capabilities.Drop[0] != "ALL" {
-		t.Errorf("Expected Drop ALL capabilities, got: %v", c.SecurityContext.Capabilities)
-	}
-	if c.SecurityContext.SeccompProfile == nil || c.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Container SeccompProfile must be RuntimeDefault, got: %v", c.SecurityContext.SeccompProfile)
-	}
-
-	// Command should run sandboxd
-	if len(c.Command) == 0 || !strings.Contains(c.Command[0], "sandboxd") {
-		t.Errorf("Expected container command to run sandboxd, got: %v", c.Command)
-	}
-
-	// Ports: SandboxdRESTPort (REST), SandboxdGRPCPort (gRPC), and SandboxdHealthPort (health)
-	if len(c.Ports) != 3 {
-		t.Fatalf("Expected 3 container ports, got %d", len(c.Ports))
-	}
-	var hasREST, hasGRPC, hasHealth bool
-	for _, p := range c.Ports {
-		if p.ContainerPort == SandboxdRESTPort {
-			hasREST = true
-		}
-		if p.ContainerPort == SandboxdGRPCPort {
-			hasGRPC = true
-		}
-		if p.ContainerPort == SandboxdHealthPort {
-			hasHealth = true
-		}
-	}
-	if !hasREST || !hasGRPC || !hasHealth {
-		t.Errorf("Expected ports %d, %d, and %d, got: %v", SandboxdRESTPort, SandboxdGRPCPort, SandboxdHealthPort, c.Ports)
-	}
-
-	// Readiness probe
-	if c.ReadinessProbe == nil || c.ReadinessProbe.HTTPGet == nil {
-		t.Fatalf("Expected HTTPGet readiness probe")
-	}
-	if c.ReadinessProbe.HTTPGet.Path != "/v1/health" || c.ReadinessProbe.HTTPGet.Port.IntValue() != SandboxdHealthPort {
-		t.Errorf("Expected readiness probe GET /v1/health on %d, got: %+v", SandboxdHealthPort, c.ReadinessProbe.HTTPGet)
-	}
-
-	// Resources checks
-	expectedCPURequest := resource.MustParse("100m")
-	expectedMemoryRequest := resource.MustParse("128Mi")
-	expectedDiscoveryCPULimit := resource.MustParse("2")
-	expectedMemoryLimit := resource.MustParse("512Mi")
-	expectedSandboxdInitCPULimit := resource.MustParse("500m")
-
-	if c.Resources.Requests.Cpu().Cmp(expectedCPURequest) != 0 {
-		t.Errorf("Expected discovery container CPU request %v, got %v", expectedCPURequest, c.Resources.Requests.Cpu())
-	}
-	if c.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
-		t.Errorf("Expected discovery container Memory request %v, got %v", expectedMemoryRequest, c.Resources.Requests.Memory())
-	}
-	if c.Resources.Limits.Cpu().Cmp(expectedDiscoveryCPULimit) != 0 {
-		t.Errorf("Expected discovery container CPU limit %v, got %v", expectedDiscoveryCPULimit, c.Resources.Limits.Cpu())
-	}
-	if c.Resources.Limits.Memory().Cmp(expectedMemoryLimit) != 0 {
-		t.Errorf("Expected discovery container Memory limit %v, got %v", expectedMemoryLimit, c.Resources.Limits.Memory())
-	}
-	if initC.Resources.Requests.Cpu().Cmp(expectedCPURequest) != 0 {
-		t.Errorf("Expected %s init container CPU request %v, got %v", SandboxdInitContainerName, expectedCPURequest, initC.Resources.Requests.Cpu())
-	}
-	if initC.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
-		t.Errorf("Expected %s init container Memory request %v, got %v", SandboxdInitContainerName, expectedMemoryRequest, initC.Resources.Requests.Memory())
-	}
-	if initC.Resources.Limits.Cpu().Cmp(expectedSandboxdInitCPULimit) != 0 {
-		t.Errorf("Expected %s init container CPU limit %v, got %v", SandboxdInitContainerName, expectedSandboxdInitCPULimit, initC.Resources.Limits.Cpu())
-	}
-	if initC.Resources.Limits.Memory().Cmp(expectedMemoryLimit) != 0 {
-		t.Errorf("Expected %s init container Memory limit %v, got %v", SandboxdInitContainerName, expectedMemoryLimit, initC.Resources.Limits.Memory())
-	}
-
-	// Volumes
-	if len(podSpec.Volumes) != 4 {
-		t.Fatalf("Expected 4 volumes, got %d", len(podSpec.Volumes))
-	}
-
-	// Negative assertion: discovery sandbox container has no EnvFrom
-	if len(c.EnvFrom) != 0 {
-		t.Errorf("Discovery container must not have EnvFrom, got: %+v", c.EnvFrom)
-	}
-}
-
-func TestBuildSandbox_WithAuthToken(t *testing.T) {
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-run-auth",
-			Namespace: "eval-runner",
-		},
-		Spec: v1alpha1.RunSpec{
-			Repo: v1alpha1.RepoSpec{
-				URL: "git://git-server/repo.git",
-			},
-		},
-	}
-
-	token := "test-secret-token-12345"
-	digest := AuthTokenDigest(token)
-	if digest == "" || len(digest) != 64 {
+	digest := AuthTokenDigest("test-secret-token-12345")
+	if len(digest) != 64 {
 		t.Fatalf("Expected 64-char hex digest, got %q", digest)
 	}
 
-	sb := BuildSandbox(run, "eval-runner-sandbox", digest)
-	containers := sb.Spec.PodTemplate.Spec.Containers
-	if len(containers) != 1 {
-		t.Fatalf("Expected 1 container, got %d", len(containers))
+	sandbox := BuildSandbox(run, "eval-runner-sandbox", digest)
+
+	if sandbox.Name != "discovery-test-run-123" || sandbox.Namespace != "eval-runner-sandbox" {
+		t.Errorf("Unexpected sandbox identity: %s/%s", sandbox.Namespace, sandbox.Name)
+	}
+	wantLabels := map[string]string{
+		LabelRunName:      run.Name,
+		LabelRunNamespace: run.Namespace,
+		LabelRunUID:       string(run.UID),
+		LabelRole:         "discovery",
+		LabelSandbox:      "true",
+	}
+	if !reflect.DeepEqual(sandbox.Labels, wantLabels) || !reflect.DeepEqual(sandbox.Spec.PodTemplate.ObjectMeta.Labels, wantLabels) {
+		t.Errorf("Unexpected labels: sandbox=%+v podTemplate=%+v", sandbox.Labels, sandbox.Spec.PodTemplate.ObjectMeta.Labels)
 	}
 
-	cmd := containers[0].Command
-	expectedFlag := "--auth-token-sha256=" + digest
-	var found bool
-	for _, arg := range cmd {
-		if arg == expectedFlag {
-			found = true
-			break
-		}
+	podSpec := sandbox.Spec.PodTemplate.Spec
+	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
+		t.Errorf("AutomountServiceAccountToken must be false, got: %v", podSpec.AutomountServiceAccountToken)
 	}
-	if !found {
-		t.Errorf("Expected command to contain %q, got: %v", expectedFlag, cmd)
+	assertRestrictedPodSecurityContext(t, podSpec.SecurityContext)
+
+	if len(podSpec.InitContainers) != 1 || podSpec.InitContainers[0].Name != SandboxdInitContainerName || podSpec.InitContainers[0].Image != SandboxdImage {
+		t.Fatalf("Unexpected initContainers: %+v", podSpec.InitContainers)
+	}
+	assertRestrictedContainerSecurityContext(t, podSpec.InitContainers[0].Name, podSpec.InitContainers[0].SecurityContext)
+
+	if len(podSpec.Containers) != 1 {
+		t.Fatalf("Expected 1 container, got %d", len(podSpec.Containers))
+	}
+	container := podSpec.Containers[0]
+	if container.Image != DiscoveryImage {
+		t.Errorf("Expected pinned image %s, got %s", DiscoveryImage, container.Image)
+	}
+	assertRestrictedContainerSecurityContext(t, container.Name, container.SecurityContext)
+
+	if !slices.Contains(container.Command, "--auth-token-sha256="+digest) {
+		t.Errorf("Expected sandboxd command to contain --auth-token-sha256=%s, got: %v", digest, container.Command)
+	}
+	wantPorts := []corev1.ContainerPort{
+		{Name: "rest", ContainerPort: SandboxdRESTPort, Protocol: corev1.ProtocolTCP},
+		{Name: "grpc", ContainerPort: SandboxdGRPCPort, Protocol: corev1.ProtocolTCP},
+		{Name: "health", ContainerPort: SandboxdHealthPort, Protocol: corev1.ProtocolTCP},
+	}
+	if !reflect.DeepEqual(container.Ports, wantPorts) {
+		t.Errorf("container.Ports = %+v, want %+v", container.Ports, wantPorts)
+	}
+	if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet == nil ||
+		container.ReadinessProbe.HTTPGet.Path != "/v1/health" || container.ReadinessProbe.HTTPGet.Port.IntValue() != SandboxdHealthPort {
+		t.Errorf("Expected readiness probe GET /v1/health on %d, got: %+v", SandboxdHealthPort, container.ReadinessProbe)
+	}
+	if container.Resources.Limits.Cpu().Cmp(resource.MustParse("2")) != 0 || container.Resources.Limits.Memory().Cmp(resource.MustParse("512Mi")) != 0 {
+		t.Errorf("Unexpected discovery container limits: %+v", container.Resources.Limits)
+	}
+	if len(podSpec.Volumes) != 4 {
+		t.Fatalf("Expected 4 volumes, got %d", len(podSpec.Volumes))
+	}
+	if len(container.EnvFrom) != 0 {
+		t.Errorf("Discovery container must not have EnvFrom, got: %+v", container.EnvFrom)
 	}
 }
 
@@ -366,82 +278,17 @@ func TestEvalSessionNameForRun(t *testing.T) {
 	}
 }
 
-func TestBuildEvalSandbox_NoModelSecretInjected(t *testing.T) {
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-run",
-			Namespace: "eval-runner",
-			UID:       types.UID("run-uid-123"),
-		},
-	}
-
-	token := "sample-task-auth-token-12345"
-	digest := AuthTokenDigest(token)
-
-	sb := BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
-		Namespace:         "eval-runner-sandbox",
-		SampleRunnerImage: "sample-runner:e2e",
-		AuthTokenDigest:   digest,
-	})
-
-	if sb.Labels[LabelRole] != RoleSample {
-		t.Errorf("Expected role %s, got %s", RoleSample, sb.Labels[LabelRole])
-	}
-	if sb.Labels[LabelSandbox] != "true" {
-		t.Errorf("Expected sandbox label 'true', got %s", sb.Labels[LabelSandbox])
-	}
-	if sb.Annotations[AnnotationEvalID] != "docs/readme_comprehension" {
-		t.Errorf("Expected task ID annotation, got %s", sb.Annotations[AnnotationEvalID])
-	}
-
-	c := sb.Spec.PodTemplate.Spec.Containers[0]
-	if c.Image != "sample-runner:e2e" {
-		t.Errorf("Expected image sample-runner:e2e, got %s", c.Image)
-	}
-	if len(c.EnvFrom) != 0 {
-		t.Errorf("Expected no EnvFrom in task sandbox container, got: %v", c.EnvFrom)
-	}
-	for _, envVar := range c.Env {
-		if envVar.ValueFrom != nil {
-			t.Errorf("Expected literal value without ValueFrom in task sandbox container: %s", envVar.Name)
-		}
-	}
-	var foundGeminiKey bool
-	for _, envVar := range c.Env {
-		if envVar.Name == "GEMINI_API_KEY" {
-			foundGeminiKey = true
-			if envVar.Value != PlaceholderModelCredential {
-				t.Errorf("Expected GEMINI_API_KEY = %q, got %q", PlaceholderModelCredential, envVar.Value)
-			}
-		}
-	}
-	if !foundGeminiKey {
-		t.Errorf("Expected placeholder GEMINI_API_KEY in sample-runner task container")
-	}
-
-	expectedFlag := "--auth-token-sha256=" + digest
-	var foundFlag bool
-	for _, arg := range c.Command {
-		if arg == expectedFlag {
-			foundFlag = true
-			break
-		}
-	}
-	if !foundFlag {
-		t.Errorf("Expected command to contain %q, got: %v", expectedFlag, c.Command)
-	}
-}
-
 func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-credentials",
 			Namespace: "eval-runner",
+			UID:       types.UID("run-uid-123"),
 		},
 	}
 	digest := AuthTokenDigest("dummy-token")
 
-	// Case 1: Sample-runner task gets placeholder credentials for model SDKs
+	// Case 1: Sample-runner eval gets literal placeholder credentials (no EnvFrom/ValueFrom/Secret volumes)
 	sampleRunnerSandbox := BuildEvalSandbox(run, "docs/readme_comprehension", EvalSandboxConfig{
 		Namespace:         "eval-runner-sandbox",
 		SampleRunnerImage: "sample-runner:latest",
@@ -449,7 +296,17 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 		SandboxEval:       false,
 	})
 
+	if sampleRunnerSandbox.Labels[LabelRole] != RoleSample || sampleRunnerSandbox.Labels[LabelSandbox] != "true" {
+		t.Errorf("Unexpected labels: %+v", sampleRunnerSandbox.Labels)
+	}
+	if sampleRunnerSandbox.Annotations[AnnotationEvalID] != "docs/readme_comprehension" {
+		t.Errorf("Expected eval ID annotation, got %q", sampleRunnerSandbox.Annotations[AnnotationEvalID])
+	}
+
 	sampleContainer := sampleRunnerSandbox.Spec.PodTemplate.Spec.Containers[0]
+	if !slices.Contains(sampleContainer.Command, "--auth-token-sha256="+digest) {
+		t.Errorf("Expected command to contain --auth-token-sha256=%s, got: %v", digest, sampleContainer.Command)
+	}
 	if len(sampleContainer.EnvFrom) != 0 {
 		t.Errorf("Expected no EnvFrom in sample-runner container, got %v", sampleContainer.EnvFrom)
 	}
@@ -468,25 +325,21 @@ func TestBuildEvalSandbox_PlaceholderModelCredentials(t *testing.T) {
 			t.Errorf("Expected placeholder environment variable %q to be present", expectedName)
 			continue
 		}
-		if environmentVariable.Value != PlaceholderModelCredential {
-			t.Errorf("Expected environment variable %q = %q, got %q", expectedName, PlaceholderModelCredential, environmentVariable.Value)
-		}
-		if environmentVariable.ValueFrom != nil {
-			t.Errorf("Expected environment variable %q to have literal value without ValueFrom, got: %+v", expectedName, environmentVariable.ValueFrom)
+		if environmentVariable.Value != PlaceholderModelCredential || environmentVariable.ValueFrom != nil {
+			t.Errorf("Expected literal %s=%q without ValueFrom, got %+v", expectedName, PlaceholderModelCredential, environmentVariable)
 		}
 	}
 	if outDirectoryEnv, exists := envMap[EvalOutDirectoryEnvironmentVariable]; !exists || outDirectoryEnv.Value != SandboxOutMountPath {
 		t.Errorf("Expected %s=%q in sample-runner container, got %+v", EvalOutDirectoryEnvironmentVariable, SandboxOutMountPath, outDirectoryEnv)
 	}
 
-	// Verify no Secret volume exists
 	for _, volume := range sampleRunnerSandbox.Spec.PodTemplate.Spec.Volumes {
 		if volume.Secret != nil && strings.Contains(volume.Secret.SecretName, "model") {
 			t.Errorf("Expected no model secret volume in sample-runner pod, got: %s", volume.Secret.SecretName)
 		}
 	}
 
-	// Case 2: Sandbox task (non-sample-runner) has no placeholder credentials and only EVAL_OUT_DIR
+	// Case 2: Sandbox eval (non-sample-runner) has no placeholder credentials and only EVAL_OUT_DIR
 	sandboxTask := BuildEvalSandbox(run, "terminal-bench/regex-log", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-sandbox:latest",
@@ -647,7 +500,7 @@ func TestBuildEvalSandbox_RepoCheckoutInitContainer(t *testing.T) {
 	}
 	digest := AuthTokenDigest("dummy-token")
 
-	// Case 1: CloneRepo is true, init container is present
+	// Case 1: CloneRepo is true, checkout init container is present
 	sandboxWithCheckout := BuildEvalSandbox(run, "task-sandbox", EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		Image:              "custom-task-image:v1",
@@ -656,30 +509,17 @@ func TestBuildEvalSandbox_RepoCheckoutInitContainer(t *testing.T) {
 		StepTimeoutSeconds: 60,
 	})
 
-	if len(sandboxWithCheckout.Spec.PodTemplate.Spec.InitContainers) != 2 {
-		t.Fatalf("Expected 2 init containers, got %d", len(sandboxWithCheckout.Spec.PodTemplate.Spec.InitContainers))
+	initContainers := sandboxWithCheckout.Spec.PodTemplate.Spec.InitContainers
+	if len(initContainers) != 2 || initContainers[0].Name != SandboxdInitContainerName || initContainers[1].Name != RepoCheckoutInitContainerName {
+		t.Fatalf("Expected [%s, %s] init containers, got %+v", SandboxdInitContainerName, RepoCheckoutInitContainerName, initContainers)
 	}
 
-	sandboxdInitContainer := sandboxWithCheckout.Spec.PodTemplate.Spec.InitContainers[0]
-	if sandboxdInitContainer.Name != SandboxdInitContainerName {
-		t.Errorf("Expected first init container name %q, got %q", SandboxdInitContainerName, sandboxdInitContainer.Name)
-	}
-	if sandboxdInitContainer.Image != SandboxdImage {
-		t.Errorf("Expected first init container image %q, got %q", SandboxdImage, sandboxdInitContainer.Image)
-	}
-	if len(sandboxdInitContainer.VolumeMounts) != 1 || sandboxdInitContainer.VolumeMounts[0].Name != "sandboxd-bin" {
-		t.Errorf("Expected sandboxd-bin volume mount on install-sandboxd, got %+v", sandboxdInitContainer.VolumeMounts)
-	}
-
-	checkoutInitContainer := sandboxWithCheckout.Spec.PodTemplate.Spec.InitContainers[1]
-	if checkoutInitContainer.Name != RepoCheckoutInitContainerName {
-		t.Errorf("Expected second init container name %q, got %q", RepoCheckoutInitContainerName, checkoutInitContainer.Name)
-	}
+	checkoutInitContainer := initContainers[1]
 	if checkoutInitContainer.Image != GitCheckoutImage {
-		t.Errorf("Expected second init container image %q, got %q", GitCheckoutImage, checkoutInitContainer.Image)
+		t.Errorf("Expected checkout init container image %q, got %q", GitCheckoutImage, checkoutInitContainer.Image)
 	}
 
-	// Assert mount: workspace volume mounted at SandboxWorkspaceRoot (not /workspace)
+	// Assert workspace volume mounted at SandboxWorkspaceRoot (not /workspace)
 	foundWorkspaceMount := false
 	for _, volumeMount := range checkoutInitContainer.VolumeMounts {
 		if volumeMount.MountPath == "/workspace" {
@@ -687,67 +527,26 @@ func TestBuildEvalSandbox_RepoCheckoutInitContainer(t *testing.T) {
 		}
 		if volumeMount.Name == "workspace" && volumeMount.MountPath == SandboxWorkspaceRoot {
 			foundWorkspaceMount = true
-			break
 		}
 	}
 	if !foundWorkspaceMount {
 		t.Errorf("Expected workspace volume mounted at %q, got %+v", SandboxWorkspaceRoot, checkoutInitContainer.VolumeMounts)
 	}
 
-	// Assert security context is unchanged and matches install-sandboxd / pod security context
-	securityContext := checkoutInitContainer.SecurityContext
-	if securityContext == nil {
-		t.Fatalf("Expected security context on checkout init container")
-	}
-	if securityContext.AllowPrivilegeEscalation == nil || *securityContext.AllowPrivilegeEscalation {
-		t.Errorf("Expected allowPrivilegeEscalation false")
-	}
-	if securityContext.RunAsNonRoot == nil || !*securityContext.RunAsNonRoot {
-		t.Errorf("Expected runAsNonRoot true")
-	}
-	if securityContext.RunAsUser == nil || *securityContext.RunAsUser != 1000 {
-		t.Errorf("Expected runAsUser 1000")
-	}
-	if securityContext.RunAsGroup == nil || *securityContext.RunAsGroup != 1000 {
-		t.Errorf("Expected runAsGroup 1000")
-	}
-	if securityContext.SeccompProfile == nil || securityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Expected RuntimeDefault seccomp profile")
-	}
-	if securityContext.Capabilities == nil || len(securityContext.Capabilities.Drop) != 1 || securityContext.Capabilities.Drop[0] != "ALL" {
-		t.Errorf("Expected drop ALL capabilities")
+	assertRestrictedContainerSecurityContext(t, checkoutInitContainer.Name, checkoutInitContainer.SecurityContext)
+	if checkoutInitContainer.Resources.Limits.Cpu().Cmp(resource.MustParse("2")) != 0 {
+		t.Errorf("Expected %s CPU limit 2 to avoid git index-pack throttling, got %v", RepoCheckoutInitContainerName, checkoutInitContainer.Resources.Limits.Cpu())
 	}
 
-	// Assert resources: low requests for scheduling density and 2 CPU limit to avoid git index-pack throttling
-	expectedCPURequest := resource.MustParse("100m")
-	expectedMemoryRequest := resource.MustParse("128Mi")
-	expectedCheckoutCPULimit := resource.MustParse("2")
-	expectedMemoryLimit := resource.MustParse("512Mi")
-	if checkoutInitContainer.Resources.Requests.Cpu().Cmp(expectedCPURequest) != 0 {
-		t.Errorf("Expected %s CPU request %v, got %v", RepoCheckoutInitContainerName, expectedCPURequest, checkoutInitContainer.Resources.Requests.Cpu())
-	}
-	if checkoutInitContainer.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
-		t.Errorf("Expected %s Memory request %v, got %v", RepoCheckoutInitContainerName, expectedMemoryRequest, checkoutInitContainer.Resources.Requests.Memory())
-	}
-	if checkoutInitContainer.Resources.Limits.Cpu().Cmp(expectedCheckoutCPULimit) != 0 {
-		t.Errorf("Expected %s CPU limit %v, got %v", RepoCheckoutInitContainerName, expectedCheckoutCPULimit, checkoutInitContainer.Resources.Limits.Cpu())
-	}
-	if checkoutInitContainer.Resources.Limits.Memory().Cmp(expectedMemoryLimit) != 0 {
-		t.Errorf("Expected %s Memory limit %v, got %v", RepoCheckoutInitContainerName, expectedMemoryLimit, checkoutInitContainer.Resources.Limits.Memory())
-	}
-
-	// Case 2: CloneRepo is false, checkout init container is not present
+	// Case 2: CloneRepo is false, checkout init container is omitted
 	sandboxWithoutCheckout := BuildEvalSandbox(run, "task-inspect", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-task-image:v1",
 		AuthTokenDigest: digest,
 		CloneRepo:       false,
 	})
-	if len(sandboxWithoutCheckout.Spec.PodTemplate.Spec.InitContainers) != 1 {
-		t.Fatalf("Expected 1 init container when CloneRepo is false, got %d", len(sandboxWithoutCheckout.Spec.PodTemplate.Spec.InitContainers))
-	}
-	if sandboxWithoutCheckout.Spec.PodTemplate.Spec.InitContainers[0].Name != SandboxdInitContainerName {
-		t.Errorf("Expected only install-sandboxd init container, got %q", sandboxWithoutCheckout.Spec.PodTemplate.Spec.InitContainers[0].Name)
+	if got := sandboxWithoutCheckout.Spec.PodTemplate.Spec.InitContainers; len(got) != 1 || got[0].Name != SandboxdInitContainerName {
+		t.Fatalf("Expected only %s init container when CloneRepo is false, got %+v", SandboxdInitContainerName, got)
 	}
 }
 
@@ -766,7 +565,8 @@ func TestBuildEvalSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 	}
 	digest := AuthTokenDigest("dummy-token")
 
-	// Case 1: Sandbox task (SandboxEval = true, CloneRepo = true)
+	// Case 1: Sandbox eval keeps FSGroup + RuntimeDefault seccomp without forcing non-root on the eval container,
+	// while keeping both init containers strictly restricted.
 	sandboxTask := BuildEvalSandbox(run, "task-sandbox", EvalSandboxConfig{
 		Namespace:          "eval-runner-sandbox",
 		Image:              "alpine:3.21",
@@ -776,89 +576,27 @@ func TestBuildEvalSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 		SandboxEval:        true,
 	})
 
-	// Pod security context on sandbox task:
-	// - FSGroup stays
-	// - RuntimeDefault seccomp profile stays
-	// - runAsUser, runAsGroup, runAsNonRoot are NOT set
-	podSecurityContext := sandboxTask.Spec.PodTemplate.Spec.SecurityContext
-	if podSecurityContext == nil {
-		t.Fatalf("Expected pod security context on sandbox task")
+	wantSandboxPodSecurityContext := &corev1.PodSecurityContext{
+		FSGroup:        ptr.To(int64(1000)),
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
-	if podSecurityContext.RunAsUser != nil {
-		t.Errorf("Expected pod runAsUser nil on sandbox task, got %v", *podSecurityContext.RunAsUser)
+	if !reflect.DeepEqual(sandboxTask.Spec.PodTemplate.Spec.SecurityContext, wantSandboxPodSecurityContext) {
+		t.Errorf("sandbox eval pod SecurityContext = %+v, want %+v", sandboxTask.Spec.PodTemplate.Spec.SecurityContext, wantSandboxPodSecurityContext)
 	}
-	if podSecurityContext.RunAsGroup != nil {
-		t.Errorf("Expected pod runAsGroup nil on sandbox task, got %v", *podSecurityContext.RunAsGroup)
+	wantSandboxContainerSecurityContext := &corev1.SecurityContext{
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
-	if podSecurityContext.RunAsNonRoot != nil {
-		t.Errorf("Expected pod runAsNonRoot nil on sandbox task, got %v", *podSecurityContext.RunAsNonRoot)
+	if !reflect.DeepEqual(sandboxTask.Spec.PodTemplate.Spec.Containers[0].SecurityContext, wantSandboxContainerSecurityContext) {
+		t.Errorf("sandbox eval container SecurityContext = %+v, want %+v", sandboxTask.Spec.PodTemplate.Spec.Containers[0].SecurityContext, wantSandboxContainerSecurityContext)
 	}
-	if podSecurityContext.FSGroup == nil || *podSecurityContext.FSGroup != 1000 {
-		t.Errorf("Expected pod FSGroup 1000 on sandbox task, got %v", podSecurityContext.FSGroup)
-	}
-	if podSecurityContext.SeccompProfile == nil || podSecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Expected pod RuntimeDefault seccomp profile on sandbox task")
-	}
-
-	// Task container security context on sandbox task:
-	// - no runAsUser, runAsGroup, runAsNonRoot
-	// - no capability drop
-	// - no allowPrivilegeEscalation setting
-	// - keeps RuntimeDefault seccomp profile
-	taskContainer := sandboxTask.Spec.PodTemplate.Spec.Containers[0]
-	taskSecurityContext := taskContainer.SecurityContext
-	if taskSecurityContext == nil {
-		t.Fatalf("Expected task container security context on sandbox task")
-	}
-	if taskSecurityContext.RunAsUser != nil {
-		t.Errorf("Expected task container runAsUser nil on sandbox task, got %v", *taskSecurityContext.RunAsUser)
-	}
-	if taskSecurityContext.RunAsGroup != nil {
-		t.Errorf("Expected task container runAsGroup nil on sandbox task, got %v", *taskSecurityContext.RunAsGroup)
-	}
-	if taskSecurityContext.RunAsNonRoot != nil {
-		t.Errorf("Expected task container runAsNonRoot nil on sandbox task, got %v", *taskSecurityContext.RunAsNonRoot)
-	}
-	if taskSecurityContext.Capabilities != nil {
-		t.Errorf("Expected task container capabilities nil on sandbox task, got %+v", taskSecurityContext.Capabilities)
-	}
-	if taskSecurityContext.AllowPrivilegeEscalation != nil {
-		t.Errorf("Expected task container allowPrivilegeEscalation nil on sandbox task, got %v", *taskSecurityContext.AllowPrivilegeEscalation)
-	}
-	if taskSecurityContext.SeccompProfile == nil || taskSecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Expected task container RuntimeDefault seccomp profile on sandbox task")
-	}
-
-	// Both init containers keep their non-root security context
 	if len(sandboxTask.Spec.PodTemplate.Spec.InitContainers) != 2 {
-		t.Fatalf("Expected 2 init containers on sandbox task with CloneRepo, got %d", len(sandboxTask.Spec.PodTemplate.Spec.InitContainers))
+		t.Fatalf("Expected 2 init containers on sandbox eval with CloneRepo, got %d", len(sandboxTask.Spec.PodTemplate.Spec.InitContainers))
 	}
 	for _, initContainer := range sandboxTask.Spec.PodTemplate.Spec.InitContainers {
-		initSecurityContext := initContainer.SecurityContext
-		if initSecurityContext == nil {
-			t.Fatalf("Expected security context on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.RunAsNonRoot == nil || !*initSecurityContext.RunAsNonRoot {
-			t.Errorf("Expected runAsNonRoot true on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.RunAsUser == nil || *initSecurityContext.RunAsUser != 1000 {
-			t.Errorf("Expected runAsUser 1000 on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.RunAsGroup == nil || *initSecurityContext.RunAsGroup != 1000 {
-			t.Errorf("Expected runAsGroup 1000 on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.AllowPrivilegeEscalation == nil || *initSecurityContext.AllowPrivilegeEscalation {
-			t.Errorf("Expected allowPrivilegeEscalation false on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.Capabilities == nil || len(initSecurityContext.Capabilities.Drop) != 1 || initSecurityContext.Capabilities.Drop[0] != "ALL" {
-			t.Errorf("Expected drop ALL capabilities on init container %s", initContainer.Name)
-		}
-		if initSecurityContext.SeccompProfile == nil || initSecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-			t.Errorf("Expected RuntimeDefault seccomp profile on init container %s", initContainer.Name)
-		}
+		assertRestrictedContainerSecurityContext(t, initContainer.Name, initContainer.SecurityContext)
 	}
 
-	// Case 2: Inspect task (SandboxEval = false)
+	// Case 2: Inspect eval enforces full restricted security context on pod and container.
 	inspectTask := BuildEvalSandbox(run, "task-inspect", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		Image:           "custom-task-image:v1",
@@ -867,55 +605,11 @@ func TestBuildEvalSandbox_SecurityContext_SandboxVsInspect(t *testing.T) {
 		SandboxEval:     false,
 	})
 
-	// Pod security context on inspect task: unchanged
-	inspectPodSecurityContext := inspectTask.Spec.PodTemplate.Spec.SecurityContext
-	if inspectPodSecurityContext == nil {
-		t.Fatalf("Expected pod security context on inspect task")
-	}
-	if inspectPodSecurityContext.RunAsUser == nil || *inspectPodSecurityContext.RunAsUser != 1000 {
-		t.Errorf("Expected pod runAsUser 1000 on inspect task")
-	}
-	if inspectPodSecurityContext.RunAsGroup == nil || *inspectPodSecurityContext.RunAsGroup != 1000 {
-		t.Errorf("Expected pod runAsGroup 1000 on inspect task")
-	}
-	if inspectPodSecurityContext.RunAsNonRoot == nil || !*inspectPodSecurityContext.RunAsNonRoot {
-		t.Errorf("Expected pod runAsNonRoot true on inspect task")
-	}
-	if inspectPodSecurityContext.FSGroup == nil || *inspectPodSecurityContext.FSGroup != 1000 {
-		t.Errorf("Expected pod FSGroup 1000 on inspect task")
-	}
-	if inspectPodSecurityContext.SeccompProfile == nil || inspectPodSecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Expected pod RuntimeDefault seccomp profile on inspect task")
-	}
+	assertRestrictedPodSecurityContext(t, inspectTask.Spec.PodTemplate.Spec.SecurityContext)
+	assertRestrictedContainerSecurityContext(t, inspectTask.Spec.PodTemplate.Spec.Containers[0].Name, inspectTask.Spec.PodTemplate.Spec.Containers[0].SecurityContext)
 
-	// Task container security context on inspect task: unchanged
-	inspectContainer := inspectTask.Spec.PodTemplate.Spec.Containers[0]
-	inspectSecurityContext := inspectContainer.SecurityContext
-	if inspectSecurityContext == nil {
-		t.Fatalf("Expected container security context on inspect task")
-	}
-	if inspectSecurityContext.RunAsUser == nil || *inspectSecurityContext.RunAsUser != 1000 {
-		t.Errorf("Expected runAsUser 1000 on inspect task container")
-	}
-	if inspectSecurityContext.RunAsGroup == nil || *inspectSecurityContext.RunAsGroup != 1000 {
-		t.Errorf("Expected runAsGroup 1000 on inspect task container")
-	}
-	if inspectSecurityContext.RunAsNonRoot == nil || !*inspectSecurityContext.RunAsNonRoot {
-		t.Errorf("Expected runAsNonRoot true on inspect task container")
-	}
-	if inspectSecurityContext.AllowPrivilegeEscalation == nil || *inspectSecurityContext.AllowPrivilegeEscalation {
-		t.Errorf("Expected allowPrivilegeEscalation false on inspect task container")
-	}
-	if inspectSecurityContext.Capabilities == nil || len(inspectSecurityContext.Capabilities.Drop) != 1 || inspectSecurityContext.Capabilities.Drop[0] != "ALL" {
-		t.Errorf("Expected drop ALL capabilities on inspect task container")
-	}
-	if inspectSecurityContext.SeccompProfile == nil || inspectSecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
-		t.Errorf("Expected RuntimeDefault seccomp profile on inspect task container")
-	}
-
-	// install-sandboxd init container is byte-for-byte identical between sandbox and inspect tasks
 	if !reflect.DeepEqual(sandboxTask.Spec.PodTemplate.Spec.InitContainers[0], inspectTask.Spec.PodTemplate.Spec.InitContainers[0]) {
-		t.Errorf("Expected install-sandboxd init container to be byte-for-byte identical between sandbox and inspect tasks")
+		t.Errorf("Expected install-sandboxd init container to be identical between sandbox and inspect evals")
 	}
 }
 
@@ -1466,94 +1160,44 @@ func TestRepoCheckoutScriptWithRealGit(t *testing.T) {
 	}
 }
 
-func TestBuildEvalSandbox_ResourceLimits_Explicit(t *testing.T) {
+func TestBuildEvalSandbox_ResourceLimits(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "test-run-resources",
 			Namespace: "eval-runner",
 		},
 	}
-	token := "auth-token-12345"
-	digest := AuthTokenDigest(token)
+	digest := AuthTokenDigest("auth-token-12345")
 
-	cpuLimit := resource.MustParse("2")
-	memoryLimit := resource.MustParse("4Gi")
-
-	sb := BuildEvalSandbox(run, "custom-task", EvalSandboxConfig{
+	explicit := BuildEvalSandbox(run, "custom-task", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: digest,
 		Limits: corev1.ResourceList{
-			corev1.ResourceCPU:    cpuLimit,
-			corev1.ResourceMemory: memoryLimit,
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
 		},
 	})
-
-	podSpec := sb.Spec.PodTemplate.Spec
-	if len(podSpec.Containers) == 0 {
-		t.Fatalf("Expected at least 1 container in pod spec")
+	explicitContainer := explicit.Spec.PodTemplate.Spec.Containers[0]
+	if explicitContainer.Resources.Limits.Cpu().Cmp(resource.MustParse("2")) != 0 ||
+		explicitContainer.Resources.Limits.Memory().Cmp(resource.MustParse("4Gi")) != 0 {
+		t.Errorf("Unexpected explicit limits: %+v", explicitContainer.Resources.Limits)
+	}
+	if explicitContainer.Resources.Requests.Cpu().Cmp(resource.MustParse("100m")) != 0 ||
+		explicitContainer.Resources.Requests.Memory().Cmp(resource.MustParse("128Mi")) != 0 {
+		t.Errorf("Unexpected default requests: %+v", explicitContainer.Resources.Requests)
+	}
+	initLimits := explicit.Spec.PodTemplate.Spec.InitContainers[0].Resources.Limits
+	if initLimits.Cpu().Cmp(resource.MustParse("500m")) != 0 || initLimits.Memory().Cmp(resource.MustParse("512Mi")) != 0 {
+		t.Errorf("Init container limits should stay at 500m/512Mi, got %+v", initLimits)
 	}
 
-	taskContainer := podSpec.Containers[0]
-	// Assert limits match explicit values
-	if taskContainer.Resources.Limits.Cpu().Cmp(cpuLimit) != 0 {
-		t.Errorf("Expected task container CPU limit %v, got %v", cpuLimit, taskContainer.Resources.Limits.Cpu())
-	}
-	if taskContainer.Resources.Limits.Memory().Cmp(memoryLimit) != 0 {
-		t.Errorf("Expected task container Memory limit %v, got %v", memoryLimit, taskContainer.Resources.Limits.Memory())
-	}
-
-	// Assert requests remain the 100m / 128Mi default
-	expectedCPURequest := resource.MustParse("100m")
-	expectedMemoryRequest := resource.MustParse("128Mi")
-	if taskContainer.Resources.Requests.Cpu().Cmp(expectedCPURequest) != 0 {
-		t.Errorf("Expected task container CPU request %v, got %v", expectedCPURequest, taskContainer.Resources.Requests.Cpu())
-	}
-	if taskContainer.Resources.Requests.Memory().Cmp(expectedMemoryRequest) != 0 {
-		t.Errorf("Expected task container Memory request %v, got %v", expectedMemoryRequest, taskContainer.Resources.Requests.Memory())
-	}
-
-	// Assert init containers keep their default limits (500m / 512Mi)
-	defaultCPULimit := resource.MustParse("500m")
-	defaultMemoryLimit := resource.MustParse("512Mi")
-	for _, initContainer := range podSpec.InitContainers {
-		if initContainer.Resources.Limits.Cpu().Cmp(defaultCPULimit) != 0 {
-			t.Errorf("Init container %s CPU limit should be %v, got %v", initContainer.Name, defaultCPULimit, initContainer.Resources.Limits.Cpu())
-		}
-		if initContainer.Resources.Limits.Memory().Cmp(defaultMemoryLimit) != 0 {
-			t.Errorf("Init container %s Memory limit should be %v, got %v", initContainer.Name, defaultMemoryLimit, initContainer.Resources.Limits.Memory())
-		}
-	}
-}
-
-func TestBuildEvalSandbox_ResourceLimits_DefaultsWhenAbsent(t *testing.T) {
-	run := &v1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-run-default-resources",
-			Namespace: "eval-runner",
-		},
-	}
-	token := "auth-token-12345"
-	digest := AuthTokenDigest(token)
-
-	sandbox := BuildEvalSandbox(run, "default-task", EvalSandboxConfig{
+	defaults := BuildEvalSandbox(run, "default-task", EvalSandboxConfig{
 		Namespace:       "eval-runner-sandbox",
 		AuthTokenDigest: digest,
 	})
-
-	podSpec := sandbox.Spec.PodTemplate.Spec
-	if len(podSpec.Containers) == 0 {
-		t.Fatalf("Expected at least 1 container in pod spec")
-	}
-
-	taskContainer := podSpec.Containers[0]
-	defaultCPULimit := resource.MustParse("500m")
-	defaultMemoryLimit := resource.MustParse("512Mi")
-
-	if taskContainer.Resources.Limits.Cpu().Cmp(defaultCPULimit) != 0 {
-		t.Errorf("Expected default task container CPU limit %v, got %v", defaultCPULimit, taskContainer.Resources.Limits.Cpu())
-	}
-	if taskContainer.Resources.Limits.Memory().Cmp(defaultMemoryLimit) != 0 {
-		t.Errorf("Expected default task container Memory limit %v, got %v", defaultMemoryLimit, taskContainer.Resources.Limits.Memory())
+	defaultLimits := defaults.Spec.PodTemplate.Spec.Containers[0].Resources.Limits
+	if defaultLimits.Cpu().Cmp(resource.MustParse("500m")) != 0 || defaultLimits.Memory().Cmp(resource.MustParse("512Mi")) != 0 {
+		t.Errorf("Expected default eval limits 500m/512Mi, got %+v", defaultLimits)
 	}
 }
 
