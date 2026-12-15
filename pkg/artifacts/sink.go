@@ -23,11 +23,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 )
@@ -157,6 +160,85 @@ func (s *LocalDirSink) Load(ctx context.Context, path string) ([]byte, error) {
 	}
 
 	return data, nil
+}
+
+func (s *LocalDirSink) resolveListWalkRoot(cleanBase, prefix string) (string, error) {
+	walkRelativePath := strings.TrimSuffix(prefix, "/")
+	if !strings.HasSuffix(prefix, "/") {
+		if lastSlash := strings.LastIndex(prefix, "/"); lastSlash >= 0 {
+			walkRelativePath = prefix[:lastSlash]
+		}
+	}
+	walkRoot := filepath.Join(cleanBase, filepath.FromSlash(walkRelativePath))
+	relativeRoot, err := filepath.Rel(cleanBase, walkRoot)
+	if err != nil || strings.HasPrefix(relativeRoot, "..") || relativeRoot == "." {
+		return "", fmt.Errorf("artifact prefix %q escapes base directory %q", prefix, s.BaseDir)
+	}
+	return walkRoot, nil
+}
+
+// List implements ArtifactSink for LocalDirSink, walking under BaseDir for regular files
+// whose relative key starts with prefix and returning sorted full local paths.
+func (s *LocalDirSink) List(ctx context.Context, prefix string) ([]string, error) {
+	if strings.TrimSpace(s.BaseDir) == "" {
+		return nil, fmt.Errorf("base directory must not be empty")
+	}
+	if err := ValidateRelativePrefix(prefix); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	cleanBase := filepath.Clean(s.BaseDir)
+	walkRoot, err := s.resolveListWalkRoot(cleanBase, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if fileInfo, statError := os.Lstat(walkRoot); statError != nil {
+		if errors.Is(statError, os.ErrNotExist) || errors.Is(statError, syscall.ENOTDIR) {
+			return []string{}, nil
+		}
+		return nil, statError
+	} else if !fileInfo.IsDir() {
+		return []string{}, nil
+	}
+
+	paths := []string{}
+	err = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, walkError error) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if walkError != nil {
+			if errors.Is(walkError, os.ErrNotExist) {
+				return nil
+			}
+			return walkError
+		}
+		relativePath, err := filepath.Rel(cleanBase, path)
+		if err != nil {
+			return err
+		}
+		relativeSlash := filepath.ToSlash(relativePath)
+		if entry.IsDir() {
+			if path != walkRoot && !strings.HasPrefix(relativeSlash, prefix) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".artifact-") {
+			return nil
+		}
+		if strings.HasPrefix(relativeSlash, prefix) {
+			paths = append(paths, filepath.Clean(path))
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(paths)
+	return paths, nil
 }
 
 // OpenStream implements ArtifactSink for LocalDirSink, opening the local artifact file as a stream.

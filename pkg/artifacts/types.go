@@ -286,6 +286,10 @@ type ArtifactSink interface {
 	// Load retrieves raw artifact bytes from the given relative key, storage path, or URI, bounded by the maximum allowed artifact size.
 	Load(ctx context.Context, path string) ([]byte, error)
 
+	// List returns storage paths or URIs for objects whose relative key starts with prefix,
+	// sorted lexicographically. Every returned path can be passed directly to Load.
+	List(ctx context.Context, prefix string) ([]string, error)
+
 	// OpenStream opens a task artifact for reading as a stream without size limits.
 	// The returned stream is for reading and closing (io.ReadCloser), not a seekable file.
 	// Content is returned decompressed as produced.
