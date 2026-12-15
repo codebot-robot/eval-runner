@@ -2567,3 +2567,25 @@ func TestBuildGitMirrorSandbox(t *testing.T) {
 		t.Errorf("expected error for negative storage size")
 	}
 }
+
+func TestBuildWorkloadSandbox_PrebuildInputHashEnv(t *testing.T) {
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-hash", Namespace: "eval-runner"}}
+	digest := AuthTokenDigest("secret")
+	wantHash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+	withHash := BuildPrebuildSandbox(run, "images", EvalSandboxConfig{
+		Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, SandboxEval: true, PrebuildInputHash: wantHash,
+	})
+	if !slices.Contains(withHash.Spec.PodTemplate.Spec.Containers[0].Env, corev1.EnvVar{Name: EvalPrebuildInputHashEnvironmentVariable, Value: wantHash}) {
+		t.Errorf("expected %s=%q in container env, got %+v", EvalPrebuildInputHashEnvironmentVariable, wantHash, withHash.Spec.PodTemplate.Spec.Containers[0].Env)
+	}
+
+	withoutHash := BuildPrebuildSandbox(run, "images", EvalSandboxConfig{
+		Namespace: "eval-runner-sandbox", Image: "builder:v1", AuthTokenDigest: digest, SandboxEval: true,
+	})
+	for _, envVar := range withoutHash.Spec.PodTemplate.Spec.Containers[0].Env {
+		if envVar.Name == EvalPrebuildInputHashEnvironmentVariable {
+			t.Errorf("expected %s to be omitted when empty, got %q", EvalPrebuildInputHashEnvironmentVariable, envVar.Value)
+		}
+	}
+}

@@ -116,6 +116,21 @@ func (mirror *GitMirror) ReadFile(ctx context.Context, repositoryURL, commit, fi
 	return []byte(result.Stdout), nil
 }
 
+// ListTree returns the raw NUL-delimited `git ls-tree -r -z` output for commit from the mirrored repository.
+func (mirror *GitMirror) ListTree(ctx context.Context, repositoryURL, commit string) ([]byte, error) {
+	target, cached, unlock, err := mirror.prepareMirrorCall(ctx, repositoryURL, commit, false)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+
+	stdout, err := mirror.runGit(ctx, cached, "list tree "+target.commit+" from "+target.key, "--git-dir="+target.directory, "ls-tree", "-r", "-z", target.commit)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(stdout), nil
+}
+
 // Archive streams a git archive tarball for commit (optionally scoped to archivePaths) to writer.
 func (mirror *GitMirror) Archive(ctx context.Context, repositoryURL, commit string, archivePaths []string, writer io.Writer) error {
 	if writer == nil {

@@ -65,19 +65,19 @@ func ValidateModelCacheKey(key string) error {
 	return validateSlashSeparatedPath("model cache key", key)
 }
 
-// ValidateRelativeKey validates a relative artifact storage key under runs/, comparisons/, or model-cache/,
+// ValidateRelativeKey validates a relative artifact storage key under runs/, comparisons/, model-cache/, or prebuilds/,
 // disallowing traversal, backslashes, control characters, leading/trailing slashes, or empty/dot segments.
 func ValidateRelativeKey(key string) error {
 	if err := validateSlashSeparatedPath("artifact key", key); err != nil {
 		return err
 	}
 	if !hasAllowedRelativePrefix(key) {
-		return fmt.Errorf("artifact key %q must start with 'runs/', 'comparisons/', or 'model-cache/'", key)
+		return fmt.Errorf("artifact key %q must start with 'runs/', 'comparisons/', 'model-cache/', or 'prebuilds/'", key)
 	}
 	return nil
 }
 
-// ValidateRelativePrefix validates a relative artifact key prefix under runs/, comparisons/, or model-cache/,
+// ValidateRelativePrefix validates a relative artifact key prefix under runs/, comparisons/, model-cache/, or prebuilds/,
 // allowing a single trailing slash while disallowing traversal, backslashes, control characters, leading slashes,
 // or empty/dot segments.
 func ValidateRelativePrefix(prefix string) error {
@@ -86,7 +86,7 @@ func ValidateRelativePrefix(prefix string) error {
 		return err
 	}
 	if !hasAllowedRelativePrefix(trimmed + "/") {
-		return fmt.Errorf("artifact prefix %q must start with 'runs/', 'comparisons/', or 'model-cache/'", prefix)
+		return fmt.Errorf("artifact prefix %q must start with 'runs/', 'comparisons/', 'model-cache/', or 'prebuilds/'", prefix)
 	}
 	return nil
 }
@@ -94,7 +94,8 @@ func ValidateRelativePrefix(prefix string) error {
 func hasAllowedRelativePrefix(key string) bool {
 	return strings.HasPrefix(key, "runs/") ||
 		strings.HasPrefix(key, "comparisons/") ||
-		strings.HasPrefix(key, "model-cache/")
+		strings.HasPrefix(key, "model-cache/") ||
+		strings.HasPrefix(key, "prebuilds/")
 }
 
 func validateSlashSeparatedPath(label, value string) error {

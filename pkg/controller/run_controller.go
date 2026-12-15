@@ -2149,6 +2149,18 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	manifestBytes = normalizedManifestBytes
 
+	prebuildInputHashes, hashErr := r.computeDiscoveryPrebuildInputHashes(ctx, &run, manifest, sbClient)
+	if hashErr != nil {
+		if errors.Is(hashErr, ErrGitMirrorNotReady) {
+			logger.Info("Git-mirror sandbox not ready yet; waiting to compute prebuild input hashes")
+			return ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
+		}
+		if ctx.Err() != nil && errors.Is(hashErr, context.Canceled) {
+			return ctrl.Result{}, ctx.Err()
+		}
+		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step compute prebuild input hashes failed: %v", hashErr))
+	}
+
 	// Store manifest in artifact store
 	sinkCtx, sinkCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.artifactSinkTimeout())
 	manifestURI, storeErr := artifacts.StoreManifestWithTimeout(sinkCtx, r.artifactSink(), artifacts.RunMetadata{
@@ -2191,11 +2203,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 
 	discoveryStatus := &v1alpha1.RunDiscoveryStatus{
-		ManifestPath:      manifestURI,
-		ManifestHash:      manifestHash,
-		EvalCount:         taskCount,
-		EligibleEvalCount: eligibleCount,
-		EvalIDs:           taskIDs,
+		ManifestPath:        manifestURI,
+		ManifestHash:        manifestHash,
+		EvalCount:           taskCount,
+		EligibleEvalCount:   eligibleCount,
+		EvalIDs:             taskIDs,
+		PrebuildInputHashes: prebuildInputHashes,
 	}
 
 	// Populate in-memory cache
@@ -3207,6 +3220,7 @@ type evalProcessEnvOptions struct {
 	gcpProject         string
 	gkeCluster         string
 	gkeClusterEndpoint string
+	prebuildInputHash  string
 }
 
 func evalProcessEnv(options evalProcessEnvOptions) map[string]string {
@@ -3215,6 +3229,7 @@ func evalProcessEnv(options evalProcessEnvOptions) map[string]string {
 		evalModelEnv(options.model),
 		gcpProjectTaskEnv(options.gcpProject),
 		gkeClusterTaskEnv(options.gkeCluster, options.gkeClusterEndpoint),
+		prebuildInputHashEnv(options.prebuildInputHash),
 	)
 }
 
@@ -4454,8 +4469,10 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	}
 
 	var repoCheckout v1alpha1.ManifestRepoCheckoutMode
+	var evalPrebuildInputHash string
 	if manifestTask != nil {
 		repoCheckout = manifestTask.RepoCheckout
+		evalPrebuildInputHash = prebuildInputHash(run, manifestTask.Prebuild)
 	}
 
 	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
@@ -4479,6 +4496,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          imageRegistry,
 		ResolvedImages:         evalResolvedImages,
+		PrebuildInputHash:      evalPrebuildInputHash,
 	})
 }
 
@@ -6406,6 +6424,7 @@ func (r *RunReconciler) executeSandboxTask(
 			gcpProject:         taskGCPProject(run, taskID),
 			gkeCluster:         gkeClusterResourceName,
 			gkeClusterEndpoint: gkeClusterEndpoint,
+			prebuildInputHash:  prebuildInputHash(run, targetTask.Prebuild),
 		}),
 	})
 	commandCancel()
@@ -6606,6 +6625,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		gcpProject:         taskGCPProject(run, task.ID),
 		gkeCluster:         gkeClusterResourceName,
 		gkeClusterEndpoint: gkeClusterEndpoint,
+		prebuildInputHash:  prebuildInputHash(run, targetTask.Prebuild),
 	})
 	isolateRepo := needsAgentRepoIsolation(run, targetTask)
 
@@ -7424,6 +7444,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 				gcpProject:         task.GCPProject,
 				gkeCluster:         task.GKECluster,
 				gkeClusterEndpoint: task.GKEClusterEndpoint,
+				prebuildInputHash:  prebuildInputHash(run, targetTask.Prebuild),
 			}),
 		})
 		startCancel()
@@ -7585,6 +7606,7 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 				gcpProject:         task.GCPProject,
 				gkeCluster:         task.GKECluster,
 				gkeClusterEndpoint: task.GKEClusterEndpoint,
+				prebuildInputHash:  prebuildInputHash(run, targetTask.Prebuild),
 			}),
 		})
 		startCancel()

@@ -101,7 +101,7 @@ func (s *LocalDirSink) IsDurable() bool {
 	return !s.NonDurable
 }
 
-// validatePath checks that path resolves within s.BaseDir under runs/, comparisons/, or model-cache/.
+// validatePath checks that path resolves within s.BaseDir under runs/, comparisons/, model-cache/, or prebuilds/.
 func (s *LocalDirSink) validatePath(path string) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
@@ -116,7 +116,7 @@ func (s *LocalDirSink) validatePath(path string) (string, error) {
 	withinBase := err == nil && !strings.HasPrefix(rel, "..") && rel != "."
 	if withinBase {
 		slashRel := filepath.ToSlash(rel)
-		if hasAllowedRelativePrefix(slashRel) || slashRel == "runs" || slashRel == "comparisons" || slashRel == "model-cache" {
+		if hasAllowedRelativePrefix(slashRel) || slashRel == "runs" || slashRel == "comparisons" || slashRel == "model-cache" || slashRel == "prebuilds" {
 			return cleanPath, nil
 		}
 	}
@@ -126,7 +126,7 @@ func (s *LocalDirSink) validatePath(path string) (string, error) {
 	}
 
 	if withinBase {
-		return "", fmt.Errorf("artifact path %q does not have required 'runs/', 'comparisons/', or 'model-cache/' prefix", path)
+		return "", fmt.Errorf("artifact path %q does not have required 'runs/', 'comparisons/', 'model-cache/', or 'prebuilds/' prefix", path)
 	}
 	return "", fmt.Errorf("artifact path %q escapes base directory %q", path, s.BaseDir)
 }
@@ -429,33 +429,58 @@ func StoreRun(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string
 // StorePrebuildMarker persists a per-commit prebuild completion marker at
 // runs/<commit>/prebuilds/<prebuildName>/done.json and returns its path or URI.
 func StorePrebuildMarker(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
-	if sink == nil {
-		return "", ErrNoSinkConfigured
-	}
 	if err := ValidateSafeComponent("commit", commit); err != nil {
 		return "", err
 	}
 	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
 		return "", err
 	}
+	key := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, PrebuildMarkerFilename)
+	metadata := map[string]string{
+		"commit":       commit,
+		"prebuildName": prebuildName,
+	}
+	return storePrebuildMarker(ctx, sink, key, PrebuildMarkerTarget(sink, commit, prebuildName), metadata, data)
+}
+
+// StorePrebuildInputMarker persists a path-hash keyed prebuild completion marker at
+// prebuilds/<repoKey>/<prebuildName>/<inputHash>/done.json and returns its path or URI.
+func StorePrebuildInputMarker(ctx context.Context, sink ArtifactSink, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
+	if err := ValidateSafeComponent("repoKey", repoKey); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("inputHash", inputHash); err != nil {
+		return "", err
+	}
+	key := fmt.Sprintf("prebuilds/%s/%s/%s/%s", repoKey, prebuildName, inputHash, PrebuildMarkerFilename)
+	metadata := map[string]string{
+		"repo":         repoKey,
+		"prebuildName": prebuildName,
+		"inputHash":    inputHash,
+	}
+	return storePrebuildMarker(ctx, sink, key, PrebuildInputMarkerTarget(sink, repoKey, prebuildName, inputHash), metadata, data)
+}
+
+func storePrebuildMarker(ctx context.Context, sink ArtifactSink, key, target string, metadata map[string]string, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
 	if int64(len(data)) > DefaultMaxLoadBytes {
 		return "", fmt.Errorf("prebuild marker size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
 	}
-
-	key := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, PrebuildMarkerFilename)
 	location, err := sink.Put(ctx, key, data, PutOptions{
 		ContentType: "application/json",
-		Metadata: map[string]string{
-			"commit":       commit,
-			"prebuildName": prebuildName,
-		},
+		Metadata:    metadata,
 	})
 	if err != nil {
 		var tooLarge *ArtifactTooLargeError
 		if errors.As(err, &tooLarge) {
 			return "", fmt.Errorf("prebuild marker size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
 		}
-		return "", fmt.Errorf("store prebuild marker to %s: %w", PrebuildMarkerTarget(sink, commit, prebuildName), err)
+		return "", fmt.Errorf("store prebuild marker to %s: %w", target, err)
 	}
 	return location, nil
 }
