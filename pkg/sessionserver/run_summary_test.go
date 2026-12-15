@@ -15,8 +15,10 @@
 package sessionserver_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"net/http"
 	"net/url"
@@ -28,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
@@ -180,5 +183,130 @@ func TestRunStatsBackfillOnOpen(t *testing.T) {
 		backfilled.Totals.WeightedPassRate == nil || math.Abs(*backfilled.Totals.WeightedPassRate-0.9) > 1e-9 ||
 		backfilled.Runs[0].Name != "run-backfill" || backfilled.Runs[0].Phase != "Completed" {
 		t.Fatalf("unexpected backfilled stats: %+v", backfilled)
+	}
+}
+
+func TestBackfillRunSummariesFromSink(t *testing.T) {
+	ctx := t.Context()
+	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	finishedAt := metav1.NewTime(baseTime.Add(5 * time.Minute))
+
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+
+	completedRun := newTestRun("eval-runner", "run-completed", "https://example.com/alpha.git", "aaaa111", "gemini-2.5-pro")
+	completedRun.CreationTimestamp = metav1.NewTime(baseTime)
+	completedRun.Status = apiv1alpha1.RunStatus{
+		Phase:   apiv1alpha1.RunPhaseCompleted,
+		CostUSD: floatPointer(2.0),
+		Summary: &apiv1alpha1.RunSummary{EvalsTotal: 4, EvalsCompleted: 3, EvalsFailed: 1, MeanSuccessRate: floatPointer(0.75)},
+		Evals:   []apiv1alpha1.EvalStatus{{ID: "eval-1", Phase: apiv1alpha1.EvalPhaseCompleted, FinishedAt: &finishedAt}},
+	}
+	_, err := artifacts.StoreRun(ctx, sink, completedRun)
+	must(t, err)
+
+	failedRun := newTestRun("other", "run-failed", "https://example.com/beta.git", "bbbb222", "gemini-2.5-flash")
+	failedRun.CreationTimestamp = metav1.NewTime(baseTime.Add(10 * time.Minute))
+	failedRun.Status = apiv1alpha1.RunStatus{
+		Phase: apiv1alpha1.RunPhaseFailed,
+		Evals: []apiv1alpha1.EvalStatus{
+			{ID: "eval-a", Phase: apiv1alpha1.EvalPhaseCompleted, SuccessRate: floatPointer(0.5), CostUSD: floatPointer(1.0)},
+			{ID: "eval-b", Phase: apiv1alpha1.EvalPhaseFailed},
+		},
+	}
+	_, err = artifacts.StoreRun(ctx, sink, failedRun)
+	must(t, err)
+
+	// Older archived snapshot for a Run that is currently live in SQLite must not overwrite live state.
+	staleLiveSnapshot := newTestRun("eval-runner", "run-live", "https://example.com/alpha.git", "cccc333", "gemini-2.5-pro")
+	staleLiveSnapshot.CreationTimestamp = metav1.NewTime(baseTime)
+	staleLiveSnapshot.Status = apiv1alpha1.RunStatus{Phase: apiv1alpha1.RunPhaseFailed, CostUSD: floatPointer(99.0)}
+	_, err = artifacts.StoreRun(ctx, sink, staleLiveSnapshot)
+	must(t, err)
+
+	// Non-run.json files are ignored; corrupt run.json files are logged and skipped.
+	_, err = sink.Put(ctx, "runs/aaaa111/manifest.json", []byte(`{"evals":[]}`), artifacts.PutOptions{})
+	must(t, err)
+	_, err = sink.Put(ctx, "runs/dddd444/corrupt/run.json", []byte(`{not valid json`), artifacts.PutOptions{})
+	must(t, err)
+
+	currentTime := baseTime.Add(20 * time.Minute)
+	store, err := sessionserver.OpenStore(sessionserver.StoreOptions{
+		Path: filepath.Join(t.TempDir(), "fresh.db"),
+		Now:  func() time.Time { return currentTime },
+	})
+	must(t, err)
+	defer func() { _ = store.Close() }()
+
+	createdLive, err := store.Create(ctx, sessionserver.KindRun, "eval-runner", "", newTestRun("eval-runner", "run-live", "https://example.com/alpha.git", "cccc333", "gemini-2.5-pro"))
+	must(t, err)
+	liveRun := createdLive.(*apiv1alpha1.Run)
+	liveRun.Status = apiv1alpha1.RunStatus{Phase: apiv1alpha1.RunPhaseRunning}
+	_, err = store.UpdateStatus(ctx, sessionserver.KindRun, "eval-runner", "run-live", liveRun)
+	must(t, err)
+
+	count, err := store.BackfillRunSummariesFromSink(ctx, sink)
+	must(t, err)
+	if count != 2 {
+		t.Fatalf("BackfillRunSummariesFromSink count = %d, want 2", count)
+	}
+
+	// Archived snapshots must not be inserted into the live Kubernetes API objects table.
+	listedRuns, err := store.List(ctx, sessionserver.KindRun, sessionserver.ListOptions{})
+	must(t, err)
+	if len(listedRuns.Items) != 1 || listedRuns.Items[0].(*apiv1alpha1.Run).Name != "run-live" {
+		t.Fatalf("live Runs = %d items, want only run-live", len(listedRuns.Items))
+	}
+
+	// Weighted pass rate = (0.75*3 + 0.5*1) / 4 = 0.6875; total cost = 3.0; live Running row preserved.
+	stats, err := store.QueryRunStats(ctx, sessionserver.RunStatsFilter{})
+	must(t, err)
+	if stats.Totals.RunCount != 3 || math.Abs(stats.Totals.TotalCostUSD-3.0) > 1e-9 ||
+		stats.Totals.WeightedPassRate == nil || math.Abs(*stats.Totals.WeightedPassRate-0.6875) > 1e-9 {
+		t.Fatalf("unexpected rebuilt stats: %+v", stats)
+	}
+	if stats.Runs[0].Name != "run-live" || stats.Runs[0].Phase != "Running" || stats.Runs[0].TotalCostUSD != nil {
+		t.Fatalf("live run summary was overwritten: %+v", stats.Runs[0])
+	}
+	if stats.Runs[1].Name != "run-failed" || stats.Runs[1].EvalsTotal != 2 || stats.Runs[1].EvalsCompleted != 1 || stats.Runs[1].EvalsFailed != 1 {
+		t.Fatalf("unexpected failed run summary: %+v", stats.Runs[1])
+	}
+	if stats.Runs[2].Name != "run-completed" || !stats.Runs[2].UpdatedAt.Equal(finishedAt.Time) {
+		t.Fatalf("unexpected completed run summary: %+v", stats.Runs[2])
+	}
+
+	// Re-running backfill is idempotent and does not re-upsert unchanged rows.
+	count, err = store.BackfillRunSummariesFromSink(ctx, sink)
+	must(t, err)
+	if count != 0 {
+		t.Fatalf("second BackfillRunSummariesFromSink count = %d, want 0", count)
+	}
+
+	// A newer snapshot for an archived (non-live) Run replaces the older summary row.
+	laterFinishedAt := metav1.NewTime(baseTime.Add(15 * time.Minute))
+	completedRun.Status.CostUSD = floatPointer(3.5)
+	completedRun.Status.Evals[0].FinishedAt = &laterFinishedAt
+	_, err = artifacts.StoreRun(ctx, sink, completedRun)
+	must(t, err)
+	count, err = store.BackfillRunSummariesFromSink(ctx, sink)
+	must(t, err)
+	if count != 1 {
+		t.Fatalf("updated snapshot BackfillRunSummariesFromSink count = %d, want 1", count)
+	}
+	updatedStats, err := store.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "aaaa111"})
+	must(t, err)
+	if updatedStats.Totals.RunCount != 1 || math.Abs(updatedStats.Totals.TotalCostUSD-3.5) > 1e-9 {
+		t.Fatalf("expected updated archived summary cost 3.5, got %+v", updatedStats)
+	}
+
+	// Storage-level List errors must be returned to the caller.
+	listFailure := errors.New("bucket unreachable")
+	failingSink := &artifacts.SinkInterceptor{
+		Sink: sink,
+		OnList: func(_ context.Context, _ string) ([]string, error) {
+			return nil, listFailure
+		},
+	}
+	if _, err := store.BackfillRunSummariesFromSink(ctx, failingSink); !errors.Is(err, listFailure) {
+		t.Fatalf("BackfillRunSummariesFromSink list error = %v, want %v", err, listFailure)
 	}
 }
