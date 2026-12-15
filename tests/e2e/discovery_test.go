@@ -809,14 +809,16 @@ spec:
 		var found bool
 		for time.Now().Before(deadline) {
 			logs := harness.runCmd("kubectl", "logs", "-n", "eval-runner", "deployment/eval-runner-controller", "--since=60s")
-			if strings.Contains(logs, "effective cluster settings") && strings.Contains(logs, newDir) {
+			if strings.Contains(logs, "effective cluster settings") &&
+				strings.Contains(logs, "artifactDir changed in ConfigMap; restart eval-runner-controller") &&
+				strings.Contains(logs, newDir) {
 				found = true
 				break
 			}
 			time.Sleep(1 * time.Second)
 		}
 		if !found {
-			t.Fatalf("expected controller logs to show effective cluster settings with artifactDir=%q within 30s", newDir)
+			t.Fatalf("expected controller logs to show restart notice and effective cluster settings with artifactDir=%q within 30s", newDir)
 		}
 
 		restartsAfter := harness.runCmd("kubectl", "get", "pods", "-n", "eval-runner", "-l", "app=eval-runner-controller", "-o", "jsonpath={.items[0].status.containerStatuses[0].restartCount}")

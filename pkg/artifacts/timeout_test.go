@@ -399,16 +399,6 @@ func TestArtifactTarget(t *testing.T) {
 		t.Errorf("ArtifactTarget(localSink, legacy) = %q, want %q", gotLocalLegacy, wantLocalLegacy)
 	}
 
-	reloadable := artifacts.NewReloadableSink(localSink)
-	gotReloadable := artifacts.ArtifactTarget(reloadable, "c0ffee1", "run-a", "docs/readme_comprehension", "summary.json")
-	if gotReloadable != wantLocal {
-		t.Errorf("ArtifactTarget(reloadable, run-a) = %q, want %q", gotReloadable, wantLocal)
-	}
-	gotReloadableLegacy := artifacts.ArtifactTarget(reloadable, "c0ffee1", "", "docs/readme_comprehension", "summary.json")
-	if gotReloadableLegacy != wantLocalLegacy {
-		t.Errorf("ArtifactTarget(reloadable, legacy) = %q, want %q", gotReloadableLegacy, wantLocalLegacy)
-	}
-
 	gotNil := artifacts.ArtifactTarget(nil, "c0ffee1", "run-a", "task-1", "summary.json")
 	wantNil := "c0ffee1/run-a/task-1/summary.json"
 	if gotNil != wantNil {

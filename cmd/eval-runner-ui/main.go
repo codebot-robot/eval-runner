@@ -324,24 +324,28 @@ func main() {
 		CacheSyncChecker: readers.cacheSyncChecker,
 		DefaultNamespace: namespace,
 		ArtifactSink:     sink,
-		InitialBucket:    resolvedArtifactConfig.ArtifactBucket,
-		InitialDir:       resolvedArtifactConfig.ArtifactDir,
 		Version:          version.String(),
 	})
-	defer func() {
-		if err := server.ArtifactSink().Close(); err != nil {
-			log.Printf("error closing artifact sink on shutdown: %v", err)
-		}
-	}()
+	if sink != nil {
+		defer func() {
+			if err := sink.Close(); err != nil {
+				log.Printf("error closing artifact sink on shutdown: %v", err)
+			}
+		}()
+	}
 
 	kubeClient, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		log.Printf("warning: unable to create kubernetes client for configmap watch: %v", err)
 	} else {
+		lastArtifactConfig := resolvedArtifactConfig
 		go func() {
 			if watchErr := sinkconfig.WatchConfigMap(ctx, kubeClient, namespace, sinkconfig.DefaultConfigMapName, func(updatedConfigMap *corev1.ConfigMap) {
-				if reloadErr := server.ReloadConfigMap(ctx, updatedConfigMap, nil, options.WithFlagSet(flag.CommandLine)); reloadErr != nil {
-					log.Printf("warning: error reloading configmap: %v", reloadErr)
+				if updatedArtifactConfig, resolveErr := sinkconfig.Resolve(updatedConfigMap, options.WithFlagSet(flag.CommandLine)); resolveErr != nil {
+					log.Printf("warning: invalid artifact configuration in configmap: %v", resolveErr)
+				} else {
+					logArtifactConfigChanges(lastArtifactConfig, updatedArtifactConfig)
+					lastArtifactConfig = updatedArtifactConfig
 				}
 				if updatedUIOptions, resolveErr := ui.ResolveOptions(updatedConfigMap, options.WithFlagSet(flag.CommandLine)); resolveErr != nil {
 					log.Printf("warning: invalid UI configuration in configmap: %v", resolveErr)
@@ -381,4 +385,20 @@ func main() {
 		log.Printf("HTTP server shutdown error: %v", err)
 	}
 	fmt.Println("eval-runner-ui stopped")
+}
+
+func logArtifactConfigChanges(previous, updated sinkconfig.Config) {
+	if previous.ArtifactBucket != updated.ArtifactBucket {
+		log.Printf("warning: artifactBucket changed in configmap (previous=%q, configured=%q); restart eval-runner-ui to apply artifact storage changes",
+			previous.ArtifactBucket, updated.ArtifactBucket)
+	}
+	if previous.ArtifactDir != updated.ArtifactDir {
+		log.Printf("warning: artifactDir changed in configmap (previous=%q, configured=%q); restart eval-runner-ui to apply artifact storage changes",
+			previous.ArtifactDir, updated.ArtifactDir)
+	}
+	if previous.ArtifactBucket == updated.ArtifactBucket &&
+		previous.ArtifactDir == updated.ArtifactDir &&
+		previous != updated {
+		log.Printf("warning: artifact storage configuration changed in configmap; restart eval-runner-ui to apply artifact storage changes")
+	}
 }

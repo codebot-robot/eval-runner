@@ -20,19 +20,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/internal/fakes"
-	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
@@ -789,250 +784,7 @@ func TestIsUserAllowed(t *testing.T) {
 	}
 }
 
-type trackingTestSink struct {
-	artifacts.ArtifactSink
-	bucket        string
-	dir           string
-	closed        atomic.Bool
-	blockUpload   chan struct{}
-	uploadStarted chan struct{}
-}
-
-func (s *trackingTestSink) Close() error {
-	s.closed.Store(true)
-	return nil
-}
-
-func (s *trackingTestSink) Bucket() string {
-	return s.bucket
-}
-
-func (s *trackingTestSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	if s.uploadStarted != nil {
-		close(s.uploadStarted)
-	}
-	if s.blockUpload != nil {
-		<-s.blockUpload
-	}
-	return artifacts.StoredArtifact{Location: "stored", Hash: "sha256:mock"}, nil
-}
-
-func (s *trackingTestSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return []byte("data"), nil
-}
-
-func (s *trackingTestSink) ArtifactPrefix(commit string) string {
-	if s.bucket != "" {
-		return "gs://" + s.bucket + "/" + commit
-	}
-	return ""
-}
-
-func TestConfigReloader_UpdatesConfigMap_SinkFactoryCalledAndOldSinkClosed(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	const ns = "eval-runner"
-	const cmName = DefaultConfigMapName
-
-	initialCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       ns,
-			Name:            cmName,
-			ResourceVersion: "100",
-		},
-		Data: map[string]string{
-			"artifactBucket":    "initial-bucket",
-			"discoveryDeadline": "5m",
-			"maxParallelEvals":  "6",
-		},
-	}
-
-	clientset := k8sfake.NewSimpleClientset(initialCM)
-
-	watchReady := make(chan struct{})
-	var watchOnce sync.Once
-	clientset.PrependWatchReactor("configmaps", func(action k8stesting.Action) (bool, watch.Interface, error) {
-		w, err := clientset.Tracker().Watch(action.GetResource(), action.GetNamespace())
-		watchOnce.Do(func() { close(watchReady) })
-		return true, w, err
-	})
-
-	var factoryCalls []string
-	var createdSinks []*trackingTestSink
-
-	mockFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		factoryCalls = append(factoryCalls, config.ArtifactBucket)
-		sink := &trackingTestSink{bucket: config.ArtifactBucket, dir: config.ArtifactDir}
-		createdSinks = append(createdSinks, sink)
-		return sink, nil
-	}
-
-	resolveOpts := []options.ResolveOption{options.WithoutEnv()}
-	initialCfg, err := Resolve(initialCM, resolveOpts...)
-	if err != nil {
-		t.Fatalf("failed to resolve initial config: %v", err)
-	}
-
-	initialSink, err := mockFactory(ctx, initialCfg.ArtifactConfig())
-	if err != nil {
-		t.Fatalf("failed to construct initial sink: %v", err)
-	}
-	reloadableSink := artifacts.NewReloadableSink(initialSink)
-	defer reloadableSink.Close()
-
-	runReconciler := &RunReconciler{
-		ArtifactSink: reloadableSink,
-		Config:       initialCfg,
-	}
-	compReconciler := &ComparisonReconciler{
-		ArtifactSink: reloadableSink,
-	}
-
-	reloader := NewConfigReloader(ConfigReloaderOptions{
-		ResolveOptions: resolveOpts,
-		Logger:         logr.Discard(),
-		SinkFactory:    mockFactory,
-		ReloadableSink: reloadableSink,
-		RunReconciler:  runReconciler,
-		CompReconciler: compReconciler,
-		InitialConfig:  &initialCfg,
-	})
-
-	reloadDone := make(chan struct{}, 10)
-	go func() {
-		_ = sinkconfig.WatchConfigMap(ctx, clientset, ns, cmName, func(cm *corev1.ConfigMap) {
-			_ = reloader.Reload(ctx, cm)
-			reloadDone <- struct{}{}
-		})
-	}()
-
-	// Wait for initial watch event
-	select {
-	case <-reloadDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for initial watch callback")
-	}
-
-	select {
-	case <-watchReady:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for watch registration")
-	}
-
-	if len(factoryCalls) != 1 || factoryCalls[0] != "initial-bucket" {
-		t.Fatalf("expected 1 factory call for initial-bucket, got %v", factoryCalls)
-	}
-	if createdSinks[0].closed.Load() {
-		t.Fatal("initial sink should not be closed")
-	}
-
-	// Update ConfigMap to new bucket and new discoveryDeadline
-	updatedCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       ns,
-			Name:            cmName,
-			ResourceVersion: "101",
-		},
-		Data: map[string]string{
-			"artifactBucket":    "new-bucket",
-			"discoveryDeadline": "15m",
-			"maxParallelEvals":  "8",
-		},
-	}
-	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, updatedCM, metav1.UpdateOptions{})
-	if err != nil {
-		t.Fatalf("failed to update ConfigMap: %v", err)
-	}
-
-	select {
-	case <-reloadDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for update reload callback")
-	}
-
-	// Assert factory was called with the new bucket
-	if len(factoryCalls) != 2 || factoryCalls[1] != "new-bucket" {
-		t.Fatalf("expected sink factory called with new-bucket, got %v", factoryCalls)
-	}
-
-	// Assert the old sink is closed
-	deadline := time.Now().Add(2 * time.Second)
-	for !createdSinks[0].closed.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !createdSinks[0].closed.Load() {
-		t.Fatal("expected old sink (createdSinks[0]) to be closed after ConfigMap update")
-	}
-
-	// Assert new sink is not closed
-	if createdSinks[1].closed.Load() {
-		t.Fatal("new sink (createdSinks[1]) should not be closed")
-	}
-
-	// Assert reloadable keys updated on reconcilers
-	if runReconciler.discoveryDeadline() != 15*time.Minute {
-		t.Errorf("expected discoveryDeadline 15m, got %v", runReconciler.discoveryDeadline())
-	}
-	if runReconciler.maxParallelEvals() != 8 {
-		t.Errorf("expected maxParallelEvals 8, got %d", runReconciler.maxParallelEvals())
-	}
-
-	// Verify in-flight safety on next swap:
-	// Start an in-flight upload on createdSinks[1]
-	createdSinks[1].blockUpload = make(chan struct{})
-	createdSinks[1].uploadStarted = make(chan struct{})
-
-	uploadDone := make(chan struct{})
-	go func() {
-		_, _ = reloadableSink.StoreArtifact(ctx, artifacts.RunMetadata{}, "test.json", []byte("in-flight"))
-		close(uploadDone)
-	}()
-
-	<-createdSinks[1].uploadStarted
-	time.Sleep(20 * time.Millisecond)
-
-	// Update ConfigMap again to third-bucket
-	thirdCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       ns,
-			Name:            cmName,
-			ResourceVersion: "102",
-		},
-		Data: map[string]string{
-			"artifactBucket": "third-bucket",
-		},
-	}
-	_, err = clientset.CoreV1().ConfigMaps(ns).Update(ctx, thirdCM, metav1.UpdateOptions{})
-	if err != nil {
-		t.Fatalf("failed to update ConfigMap to third-bucket: %v", err)
-	}
-
-	select {
-	case <-reloadDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for third reload callback")
-	}
-
-	// Assert createdSinks[1] is NOT closed yet while upload is in-flight
-	if createdSinks[1].closed.Load() {
-		t.Fatal("expected createdSinks[1] to NOT be closed while in-flight upload is active")
-	}
-
-	// Unblock in-flight upload
-	close(createdSinks[1].blockUpload)
-	<-uploadDone
-
-	deadline = time.Now().Add(2 * time.Second)
-	for !createdSinks[1].closed.Load() && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !createdSinks[1].closed.Load() {
-		t.Fatal("expected createdSinks[1] to be closed after in-flight upload completes")
-	}
-}
-
-func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.T) {
+func TestConfigReloader_ArtifactStorageChangeLogsRestartRequired(t *testing.T) {
 	ctx := t.Context()
 
 	initialCM := &corev1.ConfigMap{
@@ -1041,16 +793,11 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 			Name:      DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			"artifactBucket": "my-bucket",
+			"artifactBucket":    "initial-bucket",
+			"artifactDir":       "/initial/dir",
+			"discoveryDeadline": "5m",
+			"maxParallelEvals":  "6",
 		},
-	}
-
-	var factoryCalls int
-	var capturedProvider string
-	mockFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		factoryCalls++
-		capturedProvider = config.GCPWorkloadIdentityProvider
-		return &trackingTestSink{bucket: config.ArtifactBucket, dir: config.ArtifactDir}, nil
 	}
 
 	resolveOpts := []options.ResolveOption{options.WithoutEnv()}
@@ -1059,50 +806,81 @@ func TestConfigReloader_UpdatesWorkloadIdentityProvider_SinkReloaded(t *testing.
 		t.Fatalf("failed to resolve initial config: %v", err)
 	}
 
-	initialSink, err := mockFactory(ctx, initialCfg.ArtifactConfig())
-	if err != nil {
-		t.Fatalf("failed to construct initial sink: %v", err)
+	runReconciler := &RunReconciler{
+		Config: initialCfg,
 	}
-	reloadableSink := artifacts.NewReloadableSink(initialSink)
-	defer reloadableSink.Close()
-
+	logSink := &testLogSink{}
 	reloader := NewConfigReloader(ConfigReloaderOptions{
 		ResolveOptions: resolveOpts,
-		Logger:         logr.Discard(),
-		SinkFactory:    mockFactory,
-		ReloadableSink: reloadableSink,
+		Logger:         logr.New(logSink),
+		RunReconciler:  runReconciler,
 		InitialConfig:  &initialCfg,
 	})
 
-	// Reload with same config: no reload
-	if err := reloader.Reload(ctx, initialCM); err != nil {
-		t.Fatalf("Reload failed: %v", err)
-	}
-	if factoryCalls != 1 {
-		t.Fatalf("expected factoryCalls=1, got %d", factoryCalls)
-	}
-
-	// Reload with gcpWorkloadIdentityProvider added: sink should be reloaded
-	const provider = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/pr"
+	// Changing artifactBucket and artifactDir logs restart-required notices while dynamic settings still hot-reload.
 	updatedCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: "eval-runner",
 			Name:      DefaultConfigMapName,
 		},
 		Data: map[string]string{
-			"artifactBucket":              "my-bucket",
-			"gcpWorkloadIdentityProvider": provider,
+			"artifactBucket":    "new-bucket",
+			"artifactDir":       "/new/dir",
+			"discoveryDeadline": "15m",
+			"maxParallelEvals":  "8",
 		},
 	}
-
 	if err := reloader.Reload(ctx, updatedCM); err != nil {
-		t.Fatalf("Reload with provider failed: %v", err)
+		t.Fatalf("Reload failed: %v", err)
 	}
-	if factoryCalls != 2 {
-		t.Fatalf("expected factoryCalls=2 after adding provider, got %d", factoryCalls)
+
+	if runReconciler.discoveryDeadline() != 15*time.Minute {
+		t.Errorf("discoveryDeadline = %v, want 15m", runReconciler.discoveryDeadline())
 	}
-	if capturedProvider != provider {
-		t.Fatalf("expected provider %q passed on reload, got %q", provider, capturedProvider)
+	if runReconciler.maxParallelEvals() != 8 {
+		t.Errorf("maxParallelEvals = %d, want 8", runReconciler.maxParallelEvals())
+	}
+
+	var loggedBucketRestart, loggedDirRestart bool
+	for _, entry := range logSink.entries {
+		if strings.Contains(entry, "artifactBucket changed in ConfigMap; restart eval-runner-controller") && strings.Contains(entry, "new-bucket") {
+			loggedBucketRestart = true
+		}
+		if strings.Contains(entry, "artifactDir changed in ConfigMap; restart eval-runner-controller") && strings.Contains(entry, "/new/dir") {
+			loggedDirRestart = true
+		}
+	}
+	if !loggedBucketRestart {
+		t.Errorf("expected restart-required log for artifactBucket change, got entries: %v", logSink.entries)
+	}
+	if !loggedDirRestart {
+		t.Errorf("expected restart-required log for artifactDir change, got entries: %v", logSink.entries)
+	}
+
+	// Changing only dynamic settings does not log artifact restart notices.
+	logSink.entries = nil
+	dynamicOnlyCM := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "eval-runner",
+			Name:      DefaultConfigMapName,
+		},
+		Data: map[string]string{
+			"artifactBucket":    "new-bucket",
+			"artifactDir":       "/new/dir",
+			"discoveryDeadline": "20m",
+			"maxParallelEvals":  "8",
+		},
+	}
+	if err := reloader.Reload(ctx, dynamicOnlyCM); err != nil {
+		t.Fatalf("Reload dynamic-only failed: %v", err)
+	}
+	if runReconciler.discoveryDeadline() != 20*time.Minute {
+		t.Errorf("discoveryDeadline = %v, want 20m", runReconciler.discoveryDeadline())
+	}
+	for _, entry := range logSink.entries {
+		if strings.Contains(entry, "restart eval-runner-controller") {
+			t.Errorf("unexpected restart-required log on dynamic-only change: %s", entry)
+		}
 	}
 }
 
@@ -1276,7 +1054,7 @@ func TestConfigReloader_UpdatesModelPrices_LookupAndDisabledFlipsDynamically(t *
 }
 
 // TestResolveConfig_Repositories_InvalidEntryRejected verifies that invalid entries in the
-// repositories ConfigMap key are rejected with a clear error, and ReloadWait retains active settings.
+// repositories ConfigMap key are rejected with a clear error, and Reload retains active settings.
 func TestResolveConfig_Repositories_InvalidEntryRejected(t *testing.T) {
 	cm := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1298,13 +1076,13 @@ func TestResolveConfig_Repositories_InvalidEntryRejected(t *testing.T) {
 		t.Errorf("expected error message to contain %q, got %q", expectedSubstr, err.Error())
 	}
 
-	// Test with ReloadWait: ensures reload fails and retains previous configuration
+	// Test with Reload: ensures reload fails and retains previous configuration
 	reloader := NewConfigReloader(ConfigReloaderOptions{
 		Logger: logr.Discard(),
 	})
-	reloadErr := reloader.ReloadWait(t.Context(), cm)
+	reloadErr := reloader.Reload(t.Context(), cm)
 	if reloadErr == nil {
-		t.Fatalf("expected ReloadWait to return error on invalid repository configuration")
+		t.Fatalf("expected Reload to return error on invalid repository configuration")
 	}
 }
 
@@ -1374,8 +1152,8 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 		},
 	}
 
-	if err := reloader.ReloadWait(ctx, updatedCM); err != nil {
-		t.Fatalf("ReloadWait failed: %v", err)
+	if err := reloader.Reload(ctx, updatedCM); err != nil {
+		t.Fatalf("Reload failed: %v", err)
 	}
 
 	// Verify that 'syncing newly added repository' was logged
@@ -1411,66 +1189,6 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 	}
 	if len(runs.Items) != 1 {
 		t.Fatalf("expected consumer to create 1 baseline run immediately upon reload sync, got %d", len(runs.Items))
-	}
-}
-
-func TestConfigReloader_ProbeCredentials_RetainsActiveSinkOnFailure(t *testing.T) {
-	ctx := t.Context()
-	const ns = "eval-runner"
-	const cmName = DefaultConfigMapName
-
-	initialSink := artifacts.NewInMemorySink()
-	reloadableSink := artifacts.NewReloadableSink(initialSink)
-
-	probeErr := errors.New("dial tcp 169.254.169.254:80: connect: connection refused")
-	fakeStorage := fakes.NewFakeStorageClient()
-	fakeStorage.BucketAccessError = probeErr
-
-	mockFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		if config.ArtifactBucket == "failing-bucket" {
-			return gcs.New(ctx, config.ArtifactBucket, gcs.WithStorageClient(fakeStorage))
-		}
-		if config.ArtifactBucket == "working-bucket" {
-			workingStorage := fakes.NewFakeStorageClient()
-			return gcs.New(ctx, config.ArtifactBucket, gcs.WithStorageClient(workingStorage))
-		}
-		return artifacts.NewInMemorySink(), nil
-	}
-
-	reloader := NewConfigReloader(ConfigReloaderOptions{
-		ReloadableSink: reloadableSink,
-		SinkFactory:    mockFactory,
-		Logger:         logr.Discard(),
-	})
-
-	// 1. Reload with failing-bucket: probe fails, error returned, active sink retained
-	failingCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "1"},
-		Data: map[string]string{
-			"artifactBucket": "failing-bucket",
-		},
-	}
-	err := reloader.ReloadWait(ctx, failingCM)
-	if !errors.Is(err, probeErr) {
-		t.Fatalf("ReloadWait error = %v, want %v", err, probeErr)
-	}
-	if reloadableSink.Current() != initialSink {
-		t.Fatalf("expected active sink to be retained after failed probe, got %T", reloadableSink.Current())
-	}
-
-	// 2. Subsequent reload with working-bucket: probe succeeds, sink swapped
-	workingCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "2"},
-		Data: map[string]string{
-			"artifactBucket": "working-bucket",
-		},
-	}
-	if err := reloader.ReloadWait(ctx, workingCM); err != nil {
-		t.Fatalf("ReloadWait failed: %v", err)
-	}
-
-	if reloadableSink.Bucket() != "working-bucket" {
-		t.Fatalf("expected active sink bucket working-bucket, got %q", reloadableSink.Bucket())
 	}
 }
 
@@ -1666,71 +1384,6 @@ func TestDefaultGitHubConfig(t *testing.T) {
 	}
 	if cfg.RateLimitFloorPercent != syncer.DefaultRateFloorPercent {
 		t.Errorf("RateLimitFloorPercent = %d, want %d", cfg.RateLimitFloorPercent, syncer.DefaultRateFloorPercent)
-	}
-}
-
-func TestConfigReloader_GCSRebuiltOnReloadRetainsCacheDirectory(t *testing.T) {
-	emulator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/o") {
-			w.Header().Set("Content-Type", "application/json")
-			if _, err := w.Write([]byte(`{"items": []}`)); err != nil {
-				t.Errorf("failed to write emulator response: %v", err)
-			}
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	defer emulator.Close()
-	t.Setenv("STORAGE_EMULATOR_HOST", strings.TrimPrefix(emulator.URL, "http://"))
-
-	ctx := t.Context()
-	resolveOpts := []options.ResolveOption{
-		options.WithFlagSet(mustFlagSet(t, "--artifact-cache-directory=/tmp/custom-artifact-cache")),
-		options.WithoutEnv(),
-	}
-	initialCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-	}
-	initialConfig, err := Resolve(initialCM, resolveOpts...)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-
-	initialSink, err := sinkconfig.NewArtifactSink(ctx, initialConfig.ArtifactConfig())
-	if err != nil {
-		t.Fatalf("NewArtifactSink: %v", err)
-	}
-	reloadableSink := artifacts.NewReloadableSink(initialSink)
-	defer func() {
-		if closeError := reloadableSink.Close(); closeError != nil {
-			t.Errorf("error closing reloadableSink: %v", closeError)
-		}
-	}()
-
-	reloader := NewConfigReloader(ConfigReloaderOptions{
-		ResolveOptions: resolveOpts,
-		Logger:         logr.Discard(),
-		ReloadableSink: reloadableSink,
-		InitialConfig:  &initialConfig,
-	})
-
-	updatedCM := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName, ResourceVersion: "2"},
-		Data: map[string]string{
-			"artifactBucket": "reloaded-eval-bucket",
-		},
-	}
-	if err := reloader.ReloadWait(ctx, updatedCM); err != nil {
-		t.Fatalf("ReloadWait: %v", err)
-	}
-
-	currentSink := reloadableSink.Current()
-	gcsSink, ok := currentSink.(*gcs.GCSSink)
-	if !ok {
-		t.Fatalf("expected *gcs.GCSSink, got %T", currentSink)
-	}
-	if gcsSink.CacheDirectory() != "/tmp/custom-artifact-cache" {
-		t.Errorf("expected CacheDirectory %q, got %q", "/tmp/custom-artifact-cache", gcsSink.CacheDirectory())
 	}
 }
 
@@ -1995,13 +1648,10 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 		ComparisonTTL: initialConfig.ComparisonTTL,
 		AffinityMode:  initialConfig.AffinityMode,
 	}
-	reloadableSink := artifacts.NewReloadableSink(artifacts.NewInMemorySink())
-	defer func() { _ = reloadableSink.Close() }()
 
 	reloader := NewConfigReloader(ConfigReloaderOptions{
 		ResolveOptions: resolveOpts,
 		Logger:         logr.Discard(),
-		ReloadableSink: reloadableSink,
 		RunReconciler:  runReconciler,
 		CompReconciler: compReconciler,
 		InitialConfig:  &initialConfig,
@@ -2016,8 +1666,8 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 			"comparisonTTL":    "12h",
 		},
 	}
-	if err := reloader.ReloadWait(ctx, updatedConfigMap); err != nil {
-		t.Fatalf("ReloadWait (valid update) failed: %v", err)
+	if err := reloader.Reload(ctx, updatedConfigMap); err != nil {
+		t.Fatalf("Reload (valid update) failed: %v", err)
 	}
 
 	runConfig := runReconciler.Config
@@ -2054,7 +1704,7 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 			"comparisonTTL":    "24h",
 		},
 	}
-	if err := reloader.ReloadWait(ctx, malformedConfigMap); err == nil {
+	if err := reloader.Reload(ctx, malformedConfigMap); err == nil {
 		t.Fatalf("expected error on malformed ConfigMap update, got nil")
 	}
 	afterMalformed := runReconciler.Config
@@ -2064,8 +1714,8 @@ func TestConfigReloader_WithOptions_AtomicReloadRollbackAndDeletion(t *testing.T
 	}
 
 	// 3. ConfigMap deletion (nil): ConfigMap-only keys revert to defaults while CLI flag and env var stay active.
-	if err := reloader.ReloadWait(ctx, nil); err != nil {
-		t.Fatalf("ReloadWait (ConfigMap deletion) failed: %v", err)
+	if err := reloader.Reload(ctx, nil); err != nil {
+		t.Fatalf("Reload (ConfigMap deletion) failed: %v", err)
 	}
 	afterDelete := runReconciler.Config
 	if afterDelete.MaxParallelEvals != DefaultMaxParallelEvals {
@@ -2130,11 +1780,11 @@ func TestResolveAndReload_ModelCacheOptions(t *testing.T) {
 		InitialConfig:            &defaults,
 	})
 
-	if err := reloader.ReloadWait(ctx, &corev1.ConfigMap{
+	if err := reloader.Reload(ctx, &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data:       map[string]string{"modelCacheMode": "replay"},
 	}); err != nil {
-		t.Fatalf("ReloadWait failed: %v", err)
+		t.Fatalf("Reload failed: %v", err)
 	}
 	if sessionMessageReconciler.modelCacheMode() != modelcache.ModeReplay {
 		t.Errorf("SessionMessageReconciler mode = %q, want replay", sessionMessageReconciler.modelCacheMode())

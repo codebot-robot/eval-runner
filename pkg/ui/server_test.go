@@ -32,25 +32,19 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
-	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/stats"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/watch"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -437,340 +431,50 @@ func (m *mockFooterSink) Close() error {
 	return nil
 }
 
-func TestServer_ReloadConfigMap_FooterReflectsNewValueWithoutRestart(t *testing.T) {
+func TestServer_ArtifactFooter(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseRun, candRun, comp := sampleFixtures()
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
 
-	// 1. Initial server without sink
-	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
-
-	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8", nil)
-	w1 := httptest.NewRecorder()
-	server.ServeHTTP(w1, req)
-
-	if w1.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d", w1.Code)
-	}
-	body1 := w1.Body.String()
-	if !strings.Contains(body1, "artifacts: none") {
-		t.Errorf("expected 'artifacts: none' in initial footer, got: %s", body1)
-	}
-	if server.ConfigGeneration() != 1 {
-		t.Errorf("expected initial config generation 1, got %d", server.ConfigGeneration())
-	}
-
-	// 2. Reload with GCS bucket without restarting server
-	cmBucket := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
+	testCases := []struct {
+		name       string
+		sink       artifacts.ArtifactSink
+		wantFooter string
+	}{
+		{
+			name:       "unconfigured sink",
+			sink:       nil,
+			wantFooter: "artifacts: none",
 		},
-		Data: map[string]string{
-			"artifactBucket": "gs://reloaded-eval-bucket",
+		{
+			name:       "GCS bucket sink",
+			sink:       &mockFooterSink{bucket: "eval-bucket"},
+			wantFooter: "artifacts: gs://eval-bucket",
+		},
+		{
+			name:       "local dir sink",
+			sink:       &artifacts.LocalDirSink{BaseDir: "/var/log/artifacts"},
+			wantFooter: "artifacts: dir /var/log/artifacts",
 		},
 	}
-	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		if config.ArtifactBucket != "" {
-			return &mockFooterSink{bucket: strings.TrimPrefix(config.ArtifactBucket, "gs://")}, nil
-		}
-		if config.ArtifactDir != "" {
-			return &artifacts.LocalDirSink{BaseDir: config.ArtifactDir}, nil
-		}
-		return nil, nil
-	}
 
-	if err := server.ReloadConfigMap(t.Context(), cmBucket, mockSinkFactory); err != nil {
-		t.Fatalf("ReloadConfigMap failed: %v", err)
-	}
-
-	if server.ConfigGeneration() != 2 {
-		t.Errorf("expected config generation 2 after bucket reload, got %d", server.ConfigGeneration())
-	}
-
-	// 3. Make HTTP request again without restarting server - footer reflects new value
-	w2 := httptest.NewRecorder()
-	server.ServeHTTP(w2, req)
-	if w2.Code != http.StatusOK {
-		t.Fatalf("expected 200 OK, got %d", w2.Code)
-	}
-	body2 := w2.Body.String()
-	if !strings.Contains(body2, "artifacts: gs://reloaded-eval-bucket") {
-		t.Errorf("expected 'artifacts: gs://reloaded-eval-bucket' in footer without restart, got: %s", body2)
-	}
-	if strings.Contains(body2, "artifacts: none") {
-		t.Errorf("expected footer to no longer contain 'artifacts: none', got: %s", body2)
-	}
-
-	// 4. Reload with local directory
-	cmDir := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			"artifactDir": "/var/log/artifacts",
-		},
-	}
-	if err := server.ReloadConfigMap(t.Context(), cmDir, mockSinkFactory); err != nil {
-		t.Fatalf("ReloadConfigMap failed: %v", err)
-	}
-	if server.ConfigGeneration() != 3 {
-		t.Errorf("expected config generation 3 after dir reload, got %d", server.ConfigGeneration())
-	}
-
-	w3 := httptest.NewRecorder()
-	server.ServeHTTP(w3, req)
-	body3 := w3.Body.String()
-	if !strings.Contains(body3, "artifacts: dir /var/log/artifacts") {
-		t.Errorf("expected 'artifacts: dir /var/log/artifacts' in footer without restart, got: %s", body3)
-	}
-
-	// 5. WatchConfigMap integration with fake clientset
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-
-	cmWatch := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       "eval-runner",
-			Name:            sinkconfig.DefaultConfigMapName,
-			ResourceVersion: "100",
-		},
-		Data: map[string]string{
-			"artifactBucket": "gs://watch-eval-bucket",
-		},
-	}
-	clientset := k8sfake.NewSimpleClientset(cmWatch)
-
-	watchReady := make(chan struct{})
-	var watchOnce sync.Once
-	clientset.PrependWatchReactor("configmaps", func(action k8stesting.Action) (bool, watch.Interface, error) {
-		w, err := clientset.Tracker().Watch(action.GetResource(), action.GetNamespace())
-		watchOnce.Do(func() { close(watchReady) })
-		return true, w, err
-	})
-
-	serverWatch := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
-
-	watchDone := make(chan struct{}, 10)
-	go func() {
-		_ = sinkconfig.WatchConfigMap(ctx, clientset, "eval-runner", sinkconfig.DefaultConfigMapName, func(cm *corev1.ConfigMap) {
-			_ = serverWatch.ReloadConfigMap(ctx, cm, mockSinkFactory)
-			watchDone <- struct{}{}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := NewServer(Config{
+				Client:           fakeClient,
+				DefaultNamespace: "eval-runner",
+				ArtifactSink:     testCase.sink,
+			})
+			req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/docs-eval-cand-05ce4d8", nil)
+			recorder := httptest.NewRecorder()
+			server.ServeHTTP(recorder, req)
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("expected 200 OK, got %d", recorder.Code)
+			}
+			if !strings.Contains(recorder.Body.String(), testCase.wantFooter) {
+				t.Errorf("expected footer to contain %q, got: %s", testCase.wantFooter, recorder.Body.String())
+			}
 		})
-	}()
-
-	select {
-	case <-watchDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for initial watch callback")
-	}
-
-	wWatch1 := httptest.NewRecorder()
-	serverWatch.ServeHTTP(wWatch1, req)
-	if !strings.Contains(wWatch1.Body.String(), "artifacts: gs://watch-eval-bucket") {
-		t.Errorf("expected footer to reflect gs://watch-eval-bucket, got: %s", wWatch1.Body.String())
-	}
-
-	select {
-	case <-watchReady:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for watch registration")
-	}
-
-	// Update ConfigMap via fake clientset
-	cmWatchUpdated := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace:       "eval-runner",
-			Name:            sinkconfig.DefaultConfigMapName,
-			ResourceVersion: "101",
-		},
-		Data: map[string]string{
-			"artifactBucket": "gs://hot-reloaded-bucket",
-		},
-	}
-	_, err := clientset.CoreV1().ConfigMaps("eval-runner").Update(ctx, cmWatchUpdated, metav1.UpdateOptions{})
-	if err != nil {
-		t.Fatalf("failed to update configmap: %v", err)
-	}
-
-	select {
-	case <-watchDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for update watch callback")
-	}
-
-	wWatch2 := httptest.NewRecorder()
-	serverWatch.ServeHTTP(wWatch2, req)
-	if !strings.Contains(wWatch2.Body.String(), "artifacts: gs://hot-reloaded-bucket") {
-		t.Errorf("expected footer to reflect gs://hot-reloaded-bucket without restart, got: %s", wWatch2.Body.String())
-	}
-}
-
-func TestServer_InitialBucketDir_DoesNotDuplicateOnStartup(t *testing.T) {
-	scheme := newTestScheme(t)
-	baseRun, candRun, comp := sampleFixtures()
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
-
-	var factoryCalls int
-	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		factoryCalls++
-		return &mockFooterSink{bucket: config.ArtifactBucket}, nil
-	}
-
-	initialSink, _ := mockSinkFactory(t.Context(), sinkconfig.Config{ArtifactBucket: "initial-bucket"})
-	server := NewServer(Config{
-		Client:           fakeClient,
-		DefaultNamespace: "eval-runner",
-		ArtifactSink:     initialSink,
-		InitialBucket:    "initial-bucket",
-	})
-
-	if server.ConfigGeneration() != 1 {
-		t.Fatalf("expected initial config generation 1, got %d", server.ConfigGeneration())
-	}
-
-	cmInitial := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			"artifactBucket": "initial-bucket",
-		},
-	}
-
-	// First watch callback with matching ConfigMap should be a no-op
-	if err := server.ReloadConfigMap(t.Context(), cmInitial, mockSinkFactory); err != nil {
-		t.Fatalf("ReloadConfigMap failed: %v", err)
-	}
-
-	if server.ConfigGeneration() != 1 {
-		t.Errorf("expected config generation to remain 1 on matching initial watch event, got %d", server.ConfigGeneration())
-	}
-	if factoryCalls != 1 {
-		t.Errorf("expected factory calls to remain 1 (no duplicate creation), got %d", factoryCalls)
-	}
-}
-
-func TestServer_ReloadConfigMap_FactoryErrorDoesNotAdvanceState(t *testing.T) {
-	scheme := newTestScheme(t)
-	baseRun, candRun, comp := sampleFixtures()
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
-
-	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
-
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			"artifactBucket": "transient-bucket",
-		},
-	}
-
-	failNext := true
-	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		if failNext {
-			return nil, errors.New("simulated transient network failure")
-		}
-		return &mockFooterSink{bucket: config.ArtifactBucket}, nil
-	}
-
-	// First attempt fails
-	err := server.ReloadConfigMap(t.Context(), cm, mockSinkFactory)
-	if err == nil {
-		t.Fatal("expected error on first attempt, got nil")
-	}
-
-	// State should not have advanced, so re-running with the same ConfigMap retries construction
-	failNext = false
-	err = server.ReloadConfigMap(t.Context(), cm, mockSinkFactory)
-	if err != nil {
-		t.Fatalf("expected retry to succeed, got %v", err)
-	}
-	if server.ConfigGeneration() != 2 {
-		t.Errorf("expected config generation 2 after successful retry, got %d", server.ConfigGeneration())
-	}
-}
-
-func TestServer_ReloadConfigMap_MalformedConfigMapDoesNotAdvanceState(t *testing.T) {
-	scheme := newTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-	factoryCalls := 0
-	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		factoryCalls++
-		return &mockFooterSink{bucket: config.ArtifactBucket}, nil
-	}
-
-	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
-
-	malformedConfigMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			"artifactBucket":         "should-not-apply",
-			"artifactMaxUploadBytes": "not-a-number",
-		},
-	}
-
-	if err := server.ReloadConfigMap(t.Context(), malformedConfigMap, mockSinkFactory); err == nil {
-		t.Fatal("expected error for malformed ConfigMap, got nil")
-	}
-	if factoryCalls != 0 {
-		t.Errorf("expected 0 sinkFactory calls on malformed ConfigMap, got %d", factoryCalls)
-	}
-	if server.ConfigGeneration() != 1 {
-		t.Errorf("expected config generation to remain 1, got %d", server.ConfigGeneration())
-	}
-}
-
-func TestServer_ReloadConfigMap_WorkloadIdentityProvider(t *testing.T) {
-	scheme := newTestScheme(t)
-	fakeClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-	var callCount int
-	var capturedProvider string
-	mockSinkFactory := func(ctx context.Context, config sinkconfig.Config) (artifacts.ArtifactSink, error) {
-		callCount++
-		capturedProvider = config.GCPWorkloadIdentityProvider
-		return &mockFooterSink{bucket: config.ArtifactBucket}, nil
-	}
-
-	server := NewServer(Config{
-		Client:           fakeClient,
-		DefaultNamespace: "eval-runner",
-		InitialBucket:    "initial-bucket",
-	})
-
-	const provider = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/pr"
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "eval-runner",
-			Name:      sinkconfig.DefaultConfigMapName,
-		},
-		Data: map[string]string{
-			"artifactBucket":              "initial-bucket",
-			"gcpWorkloadIdentityProvider": provider,
-		},
-	}
-
-	if err := server.ReloadConfigMap(t.Context(), cm, mockSinkFactory); err != nil {
-		t.Fatalf("ReloadConfigMap failed: %v", err)
-	}
-
-	if callCount != 1 {
-		t.Fatalf("expected 1 sinkFactory call, got %d", callCount)
-	}
-	if capturedProvider != provider {
-		t.Fatalf("expected provider %q passed to factory, got %q", provider, capturedProvider)
-	}
-	if server.ConfigGeneration() != 2 {
-		t.Errorf("expected config generation 2, got %d", server.ConfigGeneration())
 	}
 }
 

@@ -29,18 +29,13 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
-	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
-	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -135,25 +130,17 @@ type Config struct {
 	CacheSyncChecker func() bool
 	DefaultNamespace string
 	ArtifactSink     artifacts.ArtifactSink
-	InitialBucket    string
-	InitialDir       string
 	Version          string
 }
 
 // Server serves read-only web views of Runs and Comparisons.
 type Server struct {
-	cfg              Config
-	mux              *http.ServeMux
-	repoMux          *http.ServeMux
-	cache            *logLRUCache
-	compCache        *comparisonLRUCache
-	reloadableSink   *artifacts.ReloadableSink
-	configGeneration atomic.Int64
-	sinkMu           sync.RWMutex
-	lastBucket       string
-	lastDir          string
-	lastProvider     string
-	configuredOnce   bool
+	cfg          Config
+	mux          *http.ServeMux
+	repoMux      *http.ServeMux
+	cache        *logLRUCache
+	compCache    *comparisonLRUCache
+	artifactSink artifacts.ArtifactSink
 }
 
 // readerFor returns the cache reader for the default namespace when available,
@@ -175,108 +162,27 @@ func NewServer(cfg Config) *Server {
 		cfg.DefaultNamespace = "eval-runner"
 	}
 
-	var relSink *artifacts.ReloadableSink
-	if rs, ok := cfg.ArtifactSink.(*artifacts.ReloadableSink); ok {
-		relSink = rs
-	} else if cfg.ArtifactSink != nil {
-		relSink = artifacts.NewReloadableSink(cfg.ArtifactSink)
-	} else {
-		relSink = artifacts.NewReloadableSink(nil)
-	}
-
 	s := &Server{
-		cfg:            cfg,
-		mux:            http.NewServeMux(),
-		repoMux:        http.NewServeMux(),
-		cache:          newLogLRUCache(64*1024*1024, 1*time.Hour),
-		compCache:      newComparisonLRUCache(32*1024*1024, 1*time.Hour),
-		reloadableSink: relSink,
-		lastBucket:     cfg.InitialBucket,
-		lastDir:        cfg.InitialDir,
-		configuredOnce: cfg.InitialBucket != "" || cfg.InitialDir != "" || cfg.ArtifactSink != nil,
+		cfg:          cfg,
+		mux:          http.NewServeMux(),
+		repoMux:      http.NewServeMux(),
+		cache:        newLogLRUCache(64*1024*1024, 1*time.Hour),
+		compCache:    newComparisonLRUCache(32*1024*1024, 1*time.Hour),
+		artifactSink: cfg.ArtifactSink,
 	}
-	s.configGeneration.Store(1)
 
 	s.routes()
 	return s
 }
 
-// ArtifactSink returns the ReloadableSink wrapping the active artifact storage.
+// ArtifactSink returns the configured artifact storage sink, or nil if unconfigured.
 func (s *Server) ArtifactSink() artifacts.ArtifactSink {
-	return s.reloadableSink
+	return s.artifactSink
 }
 
-// hasArtifactStorage reports whether a persistent or local artifact sink is currently configured.
+// hasArtifactStorage reports whether a persistent or local artifact sink is configured.
 func (s *Server) hasArtifactStorage() bool {
-	return s.reloadableSink.Current() != nil
-}
-
-// SetArtifactSink updates the underlying artifact sink on Server.
-// It swaps the sink so in-flight reads complete safely.
-func (s *Server) SetArtifactSink(sink artifacts.ArtifactSink) {
-	s.reloadableSink.Swap(sink)
-}
-
-// ConfigGeneration returns the current configuration generation counter.
-func (s *Server) ConfigGeneration() int64 {
-	return s.configGeneration.Load()
-}
-
-// BumpConfigGeneration increments and returns the configuration generation counter.
-func (s *Server) BumpConfigGeneration() int64 {
-	return s.configGeneration.Add(1)
-}
-
-// ReloadConfigMap updates the server's artifact sink and bumps config_generation
-// based on changes to the eval-runner-config ConfigMap.
-func (s *Server) ReloadConfigMap(ctx context.Context, configMap *corev1.ConfigMap, sinkFactory sinkconfig.SinkFactory, resolveOptions ...options.ResolveOption) error {
-	resolvedConfig, err := sinkconfig.Resolve(configMap, resolveOptions...)
-	if err != nil {
-		return fmt.Errorf("unable to resolve artifact configuration: %w", err)
-	}
-	return s.ReloadArtifactConfig(ctx, resolvedConfig, sinkFactory)
-}
-
-// ReloadArtifactConfig updates the server's artifact sink and bumps config_generation
-// when the resolved artifact configuration changes.
-func (s *Server) ReloadArtifactConfig(ctx context.Context, resolvedConfig sinkconfig.Config, sinkFactory sinkconfig.SinkFactory) error {
-	if sinkFactory == nil {
-		sinkFactory = sinkconfig.NewArtifactSink
-	}
-
-	s.sinkMu.Lock()
-	if resolvedConfig.ArtifactBucket == s.lastBucket &&
-		resolvedConfig.ArtifactDir == s.lastDir &&
-		resolvedConfig.GCPWorkloadIdentityProvider == s.lastProvider &&
-		s.configuredOnce {
-		s.sinkMu.Unlock()
-		return nil
-	}
-	s.sinkMu.Unlock()
-
-	var newSink artifacts.ArtifactSink
-	if resolvedConfig.ArtifactBucket != "" || resolvedConfig.ArtifactDir != "" {
-		s, err := sinkFactory(ctx, resolvedConfig)
-		if err != nil {
-			return fmt.Errorf("unable to configure artifact sink (bucket=%q, dir=%q): %w", resolvedConfig.ArtifactBucket, resolvedConfig.ArtifactDir, err)
-		}
-		newSink = s
-		log.Printf("configured artifact sink for UI (bucket=%q, dir=%q)", resolvedConfig.ArtifactBucket, resolvedConfig.ArtifactDir)
-	} else {
-		log.Printf("no artifact storage configured; sample trajectories will show configuration guidance")
-	}
-
-	s.SetArtifactSink(newSink)
-	s.BumpConfigGeneration()
-
-	s.sinkMu.Lock()
-	s.lastBucket = resolvedConfig.ArtifactBucket
-	s.lastDir = resolvedConfig.ArtifactDir
-	s.lastProvider = resolvedConfig.GCPWorkloadIdentityProvider
-	s.configuredOnce = true
-	s.sinkMu.Unlock()
-
-	return nil
+	return s.artifactSink != nil
 }
 
 // ServeHTTP delegates to the internal mux.
@@ -1575,7 +1481,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
 		evalIDs := run.Status.Discovery.EvalIDs
 		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) && run.Status.Discovery.ManifestPath != "" {
-			manifestBytes, loadErr := s.reloadableSink.Load(r.Context(), run.Status.Discovery.ManifestPath)
+			manifestBytes, loadErr := s.artifactSink.Load(r.Context(), run.Status.Discovery.ManifestPath)
 			if loadErr != nil {
 				// Fall back to capped evalIDs
 			} else {
@@ -3700,7 +3606,10 @@ func (s *Server) loadInspectSamples(ctx context.Context, logPath, logHash string
 		}
 	}
 
-	stream, err := s.reloadableSink.OpenStream(ctx, logPath, logHash)
+	if s.artifactSink == nil {
+		return nil, inspectFailureUnavailable, artifacts.ErrNoSinkConfigured
+	}
+	stream, err := s.artifactSink.OpenStream(ctx, logPath, logHash)
 	if err != nil {
 		return nil, inspectFailureUnavailable, err
 	}
@@ -3750,7 +3659,7 @@ func (s *Server) loadTaskSamplesFromSummary(ctx context.Context, logPath, runNam
 		}
 	}
 
-	summary, err := artifacts.ReadEvalSummary(ctx, s.reloadableSink, summaryURI)
+	summary, err := artifacts.ReadEvalSummary(ctx, s.artifactSink, summaryURI)
 	if err != nil {
 		if s.cache != nil {
 			s.cache.setSummary(summaryURI, 0, nil, cachedSummaryMetadata{}, err)
@@ -3842,7 +3751,10 @@ func (s *Server) loadComparisonArtifact(ctx context.Context, summaryPath string,
 		}
 	}
 
-	data, err := s.reloadableSink.Load(ctx, summaryPath)
+	if s.artifactSink == nil {
+		return nil, false, artifacts.ErrNoSinkConfigured
+	}
+	data, err := s.artifactSink.Load(ctx, summaryPath)
 	if err != nil {
 		if strings.Contains(err.Error(), "exceeds maximum") {
 			if isCompleted && s.compCache != nil {
@@ -4047,15 +3959,6 @@ func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
 	if sink == nil {
 		return "artifacts: none"
 	}
-	type currentGetter interface {
-		Current() artifacts.ArtifactSink
-	}
-	if cg, ok := sink.(currentGetter); ok {
-		sink = cg.Current()
-		if sink == nil {
-			return "artifacts: none"
-		}
-	}
 	type bucketGetter interface {
 		Bucket() string
 	}
@@ -4254,7 +4157,10 @@ func buildEvalArtifactRows(
 }
 
 func (s *Server) validateRunArtifactPath(runName, commit, artifactPath, kindLabel string) (int, string) {
-	expectedPrefix := s.reloadableSink.ArtifactPrefix(commit)
+	if s.artifactSink == nil {
+		return 0, ""
+	}
+	expectedPrefix := s.artifactSink.ArtifactPrefix(commit)
 	if expectedPrefix == "" {
 		return 0, ""
 	}
@@ -4423,7 +4329,7 @@ func (s *Server) serveEvalArtifact(w http.ResponseWriter, r *http.Request, run *
 		return
 	}
 
-	data, err := s.reloadableSink.Load(r.Context(), matchedArtifact.Path)
+	data, err := s.artifactSink.Load(r.Context(), matchedArtifact.Path)
 	if err != nil {
 		if errors.Is(err, artifacts.ErrNotFound) {
 			httpError(w, http.StatusNotFound, "eval artifact not found on storage", "", nil)

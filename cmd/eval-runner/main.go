@@ -380,9 +380,8 @@ func main() {
 		setupLog.Info("neither artifactBucket nor artifactDir configured; using default in-memory sink (non-durable: controller restarts reset Runs to Pending to re-discover)")
 		sink = artifacts.NewInMemorySink()
 	}
-	reloadableSink := artifacts.NewReloadableSink(sink)
 	defer func() {
-		if err := reloadableSink.Close(); err != nil {
+		if err := sink.Close(); err != nil {
 			setupLog.Error(err, "error closing artifact sink on shutdown")
 		}
 	}()
@@ -439,7 +438,7 @@ func main() {
 		MaxMessageBytes:      discovery.MaxMessageBytes,
 		MaxDiscoveryAttempts: maxDiscoveryAttempts,
 		SampleRunnerImage:    sampleRunnerImage,
-		ArtifactSink:         reloadableSink,
+		ArtifactSink:         sink,
 		ControllerVersion:    version.String(),
 		ServicePortalClient:  servicePortalClient,
 		InstanceID:           controller.NewProcessInstanceID(),
@@ -470,7 +469,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	modelCacheStore := modelcache.NewArtifactSinkStore(reloadableSink)
+	modelCacheStore := modelcache.NewArtifactSinkStore(sink)
 	sandboxClientCache := controller.NewSandboxClientCache(controller.SandboxClientCacheOptions{
 		Logger: setupLog.WithName("sandbox-client-cache"),
 	})
@@ -647,7 +646,7 @@ func main() {
 		RunClient:           dedicatedRunClient,
 		RunCache:            dedicatedRunCache,
 		Scheme:              mgr.GetScheme(),
-		ArtifactSink:        reloadableSink,
+		ArtifactSink:        sink,
 		ControllerNamespace: evalRunnerNamespace,
 		GitHub:              clusterConfig.GitHub,
 		Model:               clusterConfig.Model,
@@ -734,7 +733,7 @@ func main() {
 		Namespace:    evalRunnerNamespace,
 		Logger:       setupLog.WithName("head-topup"),
 		Config:       clusterConfig,
-		ArtifactSink: reloadableSink,
+		ArtifactSink: sink,
 	})
 
 	if err := mgr.Add(topUpRunner); err != nil {
@@ -746,7 +745,6 @@ func main() {
 		ResolveOptions:           []options.ResolveOption{options.WithFlagSet(flag.CommandLine)},
 		Defaults:                 clusterDefaults,
 		Logger:                   setupLog,
-		ReloadableSink:           reloadableSink,
 		RunReconciler:            reconciler,
 		SessionMessageReconciler: sessionMessageReconciler,
 		ModelCacheHTTPHandler:    modelCacheHTTPHandler,

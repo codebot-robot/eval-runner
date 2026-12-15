@@ -781,11 +781,6 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 			sink:           artifacts.NewInMemorySink(),
 			expectedTarget: "mem://runs/abcdef123456/prebuilds/kind-images/done.json",
 		},
-		{
-			name:           "ReloadableSink",
-			sink:           artifacts.NewReloadableSink(artifacts.NewInMemorySink()),
-			expectedTarget: "mem://runs/abcdef123456/prebuilds/kind-images/done.json",
-		},
 	}
 
 	for _, testCase := range testCases {
