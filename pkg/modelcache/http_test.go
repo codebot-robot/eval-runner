@@ -32,7 +32,8 @@ import (
 )
 
 func TestHTTPHandler_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 
 	recordUUID := "550e8400-e29b-41d4-a716-446655440000"
 	recordHex := "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"
@@ -93,12 +94,13 @@ func TestHTTPHandler_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 	if upstreamCalls.Load() != 1 {
 		t.Fatalf("upstream calls after record = %d, want 1", upstreamCalls.Load())
 	}
-	if store.Len() != 1 {
-		t.Fatalf("store.Len() = %d, want 1", store.Len())
+	entries := readCachedEntries(t, cacheDir)
+	if len(entries) != 1 {
+		t.Fatalf("cached entries = %d, want 1", len(entries))
 	}
 
 	// Verify stored entry contains normalized placeholders and excludes X-Request-Id.
-	for key, raw := range store.entries {
+	for key, raw := range entries {
 		if !strings.HasPrefix(key, "gemini-2.5-flash/") {
 			t.Errorf("cache key = %q, want gemini-2.5-flash/ prefix", key)
 		}
@@ -158,7 +160,8 @@ func TestHTTPHandler_RecordAndReplayWithPlaceholderRestoration(t *testing.T) {
 }
 
 func TestHTTPHandler_ReplayMissFallthroughWithoutWriteBack(t *testing.T) {
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		upstreamCalls.Add(1)
@@ -191,8 +194,8 @@ func TestHTTPHandler_ReplayMissFallthroughWithoutWriteBack(t *testing.T) {
 		if !strings.Contains(string(respBytes), "live-miss") {
 			t.Fatalf("call %d body = %s, want live-miss", i, string(respBytes))
 		}
-		if store.Len() != 0 {
-			t.Fatalf("call %d store.Len() = %d, want 0", i, store.Len())
+		if got := len(readCachedEntries(t, cacheDir)); got != 0 {
+			t.Fatalf("call %d cached entries = %d, want 0", i, got)
 		}
 	}
 	if upstreamCalls.Load() != 2 {
@@ -202,7 +205,8 @@ func TestHTTPHandler_ReplayMissFallthroughWithoutWriteBack(t *testing.T) {
 
 func TestHTTPHandler_OffAndNonRecordableResponses(t *testing.T) {
 	t.Run("ModeOff passthrough", func(t *testing.T) {
-		store := NewMemoryStore()
+		cacheDir := t.TempDir()
+		store := NewDirStore(cacheDir)
 		var upstreamCalls atomic.Int32
 		upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 			upstreamCalls.Add(1)
@@ -224,13 +228,14 @@ func TestHTTPHandler_OffAndNonRecordableResponses(t *testing.T) {
 			t.Fatalf("post failed: %v", err)
 		}
 		_ = resp.Body.Close()
-		if upstreamCalls.Load() != 1 || store.Len() != 0 {
-			t.Fatalf("calls=%d store=%d, want calls=1 store=0", upstreamCalls.Load(), store.Len())
+		if got := len(readCachedEntries(t, cacheDir)); upstreamCalls.Load() != 1 || got != 0 {
+			t.Fatalf("calls=%d store=%d, want calls=1 store=0", upstreamCalls.Load(), got)
 		}
 	})
 
 	t.Run("Record skips non-200 and streaming", func(t *testing.T) {
-		store := NewMemoryStore()
+		cacheDir := t.TempDir()
+		store := NewDirStore(cacheDir)
 		upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			if request.URL.Path == "/error" {
 				writer.Header().Set("Content-Type", "application/json")
@@ -272,14 +277,15 @@ func TestHTTPHandler_OffAndNonRecordableResponses(t *testing.T) {
 			t.Fatalf("got (%d, %s), want (200, data: hello)", streamResp.StatusCode, string(streamBody))
 		}
 
-		if store.Len() != 0 {
-			t.Fatalf("store.Len() = %d, want 0 for non-200 and streaming responses", store.Len())
+		if got := len(readCachedEntries(t, cacheDir)); got != 0 {
+			t.Fatalf("cached entries = %d, want 0 for non-200 and streaming responses", got)
 		}
 	})
 }
 
 func TestHTTPHandler_HostDerivedUpstreamForServicePortals(t *testing.T) {
-	store := NewMemoryStore()
+	cacheDir := t.TempDir()
+	store := NewDirStore(cacheDir)
 	var upstreamCalls atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		upstreamCalls.Add(1)
@@ -306,8 +312,8 @@ func TestHTTPHandler_HostDerivedUpstreamForServicePortals(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "via-host") {
 		t.Fatalf("record response = (%d, %s), want (200, via-host)", recorder.Code, recorder.Body.String())
 	}
-	if upstreamCalls.Load() != 1 || store.Len() != 1 {
-		t.Fatalf("after record: calls=%d store=%d, want 1/1", upstreamCalls.Load(), store.Len())
+	if got := len(readCachedEntries(t, cacheDir)); upstreamCalls.Load() != 1 || got != 1 {
+		t.Fatalf("after record: calls=%d store=%d, want 1/1", upstreamCalls.Load(), got)
 	}
 
 	handler.SetMode(ModeReplay)
@@ -327,7 +333,7 @@ func TestHTTPHandler_HostDerivedUpstreamForServicePortals(t *testing.T) {
 }
 
 func TestHTTPHandler_InjectCredentials(t *testing.T) {
-	store := NewMemoryStore()
+	store := NewDirStore(t.TempDir())
 
 	recordUUID := "550e8400-e29b-41d4-a716-446655440000"
 	replayUUID := "11111111-2222-3333-4444-555555555555"
@@ -513,7 +519,7 @@ func TestExtractRunNameAndStripInternalHeaders(t *testing.T) {
 }
 
 func TestHTTPHandler_ResolveModeStatsLogsAndTokenStripping(t *testing.T) {
-	store := NewMemoryStore()
+	store := NewDirStore(t.TempDir())
 	recordUUID := "550e8400-e29b-41d4-a716-446655440000"
 	replayUUID := "11111111-2222-3333-4444-555555555555"
 

@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/replay"
@@ -83,45 +82,6 @@ func (mode Mode) MarshalText() ([]byte, error) {
 type Store interface {
 	Get(ctx context.Context, key string) ([]byte, bool, error)
 	Put(ctx context.Context, key string, value []byte) error
-}
-
-// MemoryStore is a concurrency-safe in-memory Store intended for unit tests.
-type MemoryStore struct {
-	mu      sync.RWMutex
-	entries map[string][]byte
-}
-
-var _ Store = (*MemoryStore)(nil)
-
-// NewMemoryStore creates an empty MemoryStore.
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{entries: make(map[string][]byte)}
-}
-
-// Get returns a defensive copy of the cached bytes for key, or ok=false on miss.
-func (store *MemoryStore) Get(_ context.Context, key string) ([]byte, bool, error) {
-	store.mu.RLock()
-	value, ok := store.entries[key]
-	store.mu.RUnlock()
-	if !ok {
-		return nil, false, nil
-	}
-	return append([]byte(nil), value...), true, nil
-}
-
-// Put stores a defensive copy of value under key.
-func (store *MemoryStore) Put(_ context.Context, key string, value []byte) error {
-	store.mu.Lock()
-	store.entries[key] = append([]byte(nil), value...)
-	store.mu.Unlock()
-	return nil
-}
-
-// Len returns the number of entries stored in memory.
-func (store *MemoryStore) Len() int {
-	store.mu.RLock()
-	defer store.mu.RUnlock()
-	return len(store.entries)
 }
 
 // ArtifactSinkStore backs a Store with an artifacts.ArtifactSink implementing
