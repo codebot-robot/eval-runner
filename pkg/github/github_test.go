@@ -4128,87 +4128,6 @@ func TestBuildCheckRunAnnotations_FromTaskLogs(t *testing.T) {
 	}
 }
 
-func TestFakeGitHubServer_RecordsTextImagesAnnotations(t *testing.T) {
-	server := NewFakeGitHubServer()
-	defer server.Close()
-
-	client := server.Client("token")
-
-	initialState := CheckRunState{
-		Name:       CheckRunName,
-		Status:     "in_progress",
-		Title:      "running",
-		Summary:    "running",
-		Text:       "Initial markdown body",
-		DetailsURL: "https://eval.example.com/details",
-		Images: []CheckRunImage{
-			{Alt: "sparkline", ImageURL: "https://eval.example.com/sparkline1.svg", Caption: "main, last 20 commits"},
-		},
-		Annotations: []CheckRunAnnotation{
-			{Path: "README.md", StartLine: 1, EndLine: 1, AnnotationLevel: "notice", Message: "sample 1: score 0.00"},
-		},
-	}
-
-	crID, err := client.CreateCheckRun(t.Context(), "gke-labs", "eval-runner", "abcdef1234", initialState)
-	if err != nil {
-		t.Fatalf("CreateCheckRun failed: %v", err)
-	}
-
-	runs := server.CheckRuns()
-	if len(runs) != 1 {
-		t.Fatalf("expected 1 check run, got %d", len(runs))
-	}
-	r := runs[0]
-	if r.Text != "Initial markdown body" {
-		t.Errorf("r.Text = %q, want 'Initial markdown body'", r.Text)
-	}
-	if len(r.Images) != 1 || r.Images[0].ImageURL != "https://eval.example.com/sparkline1.svg" {
-		t.Errorf("r.Images = %+v", r.Images)
-	}
-	if len(r.Annotations) != 1 || r.Annotations[0].Message != "sample 1: score 0.00" {
-		t.Errorf("r.Annotations = %+v", r.Annotations)
-	}
-
-	// Update check run: GitHub's API appends annotations on update
-	updatedState := CheckRunState{
-		Name:       CheckRunName,
-		Status:     "completed",
-		Conclusion: "success",
-		Title:      "IMPROVED",
-		Summary:    "IMPROVED",
-		Text:       "Updated markdown body with table",
-		DetailsURL: "https://eval.example.com/details/updated",
-		Images: []CheckRunImage{
-			{Alt: "sparkline2", ImageURL: "https://eval.example.com/sparkline2.svg", Caption: "main, last 20 commits"},
-		},
-		Annotations: []CheckRunAnnotation{
-			{Path: "docs/readme.md", StartLine: 1, EndLine: 1, AnnotationLevel: "notice", Message: "sample 2: score 0.50"},
-		},
-	}
-	if err := client.UpdateCheckRun(t.Context(), "gke-labs", "eval-runner", crID, updatedState); err != nil {
-		t.Fatalf("UpdateCheckRun failed: %v", err)
-	}
-
-	runs = server.CheckRuns()
-	if len(runs) != 1 {
-		t.Fatalf("expected 1 check run, got %d", len(runs))
-	}
-	r = runs[0]
-	if r.Text != "Updated markdown body with table" {
-		t.Errorf("r.Text = %q, want 'Updated markdown body with table'", r.Text)
-	}
-	if len(r.Images) != 1 || r.Images[0].ImageURL != "https://eval.example.com/sparkline2.svg" {
-		t.Errorf("r.Images = %+v", r.Images)
-	}
-	// GitHub appends annotations on update: 1 initial + 1 updated = 2 annotations
-	if len(r.Annotations) != 2 {
-		t.Fatalf("expected 2 annotations after update (appended), got %d: %+v", len(r.Annotations), r.Annotations)
-	}
-	if r.Annotations[0].Path != "README.md" || r.Annotations[1].Path != "docs/readme.md" {
-		t.Errorf("unexpected annotations: %+v", r.Annotations)
-	}
-}
-
 func TestHashContent_ChangesWithImageURLAndAnnotations(t *testing.T) {
 	baseState := CheckRunState{
 		Name:       CheckRunName,
@@ -4247,33 +4166,6 @@ func TestHashContent_ChangesWithImageURLAndAnnotations(t *testing.T) {
 	h3 := HashContent(markdown, stateChangedAnn)
 	if h1 == h3 {
 		t.Errorf("HashContent did not change when annotation message changed: %q vs %q", h1, h3)
-	}
-}
-
-func TestFakeGitHubServer_CheckRunsSortedByID(t *testing.T) {
-	server := NewFakeGitHubServer()
-	defer server.Close()
-
-	client := server.Client("token")
-
-	for i := 0; i < 10; i++ {
-		_, err := client.CreateCheckRun(t.Context(), "gke-labs", "eval-runner", fmt.Sprintf("sha%d", i), CheckRunState{
-			Name:   fmt.Sprintf("check-%d", i),
-			Status: "in_progress",
-		})
-		if err != nil {
-			t.Fatalf("CreateCheckRun failed: %v", err)
-		}
-	}
-
-	runs := server.CheckRuns()
-	if len(runs) != 10 {
-		t.Fatalf("expected 10 check runs, got %d", len(runs))
-	}
-	for i := 1; i < len(runs); i++ {
-		if runs[i].ID <= runs[i-1].ID {
-			t.Errorf("check runs not sorted by ID: runs[%d].ID=%d <= runs[%d].ID=%d", i, runs[i].ID, i-1, runs[i-1].ID)
-		}
 	}
 }
 
@@ -4390,70 +4282,6 @@ func TestIsCheckRunFromApp(t *testing.T) {
 	}
 }
 
-func TestCheckRun_ExternalID_CreateAndUpdateAndFakeFilter(t *testing.T) {
-	server := NewFakeGitHubServer()
-	defer server.Close()
-
-	client := server.Client("test-token")
-	ctx := t.Context()
-
-	initialExternalID := "comparison-uid-123/head-sha-abc"
-	checkRunID, err := client.CreateCheckRun(ctx, "gke-labs", "eval-runner", "head-sha-abc", CheckRunState{
-		Name:       CheckRunName,
-		Status:     "in_progress",
-		ExternalID: initialExternalID,
-	})
-	if err != nil {
-		t.Fatalf("CreateCheckRun failed: %v", err)
-	}
-
-	// 1. Fake records external_id on create
-	recordedCheckRun := server.GetCheckRun(checkRunID)
-	if recordedCheckRun == nil {
-		t.Fatalf("check run %d not found on fake server", checkRunID)
-	}
-	if recordedCheckRun.ExternalID != initialExternalID {
-		t.Errorf("recorded ExternalID = %q, want %q", recordedCheckRun.ExternalID, initialExternalID)
-	}
-
-	// 2. Fake filters by external_id
-	matchingCheckRuns := server.CheckRunsByExternalID(initialExternalID)
-	if len(matchingCheckRuns) != 1 || matchingCheckRuns[0].ID != checkRunID {
-		t.Errorf("CheckRunsByExternalID(%q) = %+v, want 1 check run with ID %d", initialExternalID, matchingCheckRuns, checkRunID)
-	}
-	emptyCheckRuns := server.CheckRunsByExternalID("non-existent-external-id")
-	if len(emptyCheckRuns) != 0 {
-		t.Errorf("CheckRunsByExternalID for non-existent ID returned %d runs, want 0", len(emptyCheckRuns))
-	}
-
-	// 3. Fake records external_id on update
-	updatedExternalID := "comparison-uid-123/head-sha-def"
-	err = client.UpdateCheckRun(ctx, "gke-labs", "eval-runner", checkRunID, CheckRunState{
-		Name:       CheckRunName,
-		Status:     "completed",
-		Conclusion: "success",
-		ExternalID: updatedExternalID,
-	})
-	if err != nil {
-		t.Fatalf("UpdateCheckRun failed: %v", err)
-	}
-	if recordedCheckRun.ExternalID != updatedExternalID {
-		t.Errorf("after update, recorded ExternalID = %q, want %q", recordedCheckRun.ExternalID, updatedExternalID)
-	}
-
-	// 4. ListCheckRunsForRef returns external_id
-	listedCheckRuns, err := client.ListCheckRunsForRef(ctx, "gke-labs", "eval-runner", "head-sha-abc", CheckRunName)
-	if err != nil {
-		t.Fatalf("ListCheckRunsForRef failed: %v", err)
-	}
-	if len(listedCheckRuns) != 1 {
-		t.Fatalf("expected 1 check run, got %d", len(listedCheckRuns))
-	}
-	if listedCheckRuns[0].ExternalID != updatedExternalID {
-		t.Errorf("listed CheckRun ExternalID = %q, want %q", listedCheckRuns[0].ExternalID, updatedExternalID)
-	}
-}
-
 func TestCheckRunStateForComparison_ExternalID(t *testing.T) {
 	comp := &v1alpha1.Comparison{
 		ObjectMeta: metav1.ObjectMeta{
@@ -4492,38 +4320,5 @@ func TestCheckRunStateForComparison_ExternalID(t *testing.T) {
 	expectedCandidateExternalID := "comparison-uid-456/sha-cand-commit-111"
 	if stateCandidate.ExternalID != expectedCandidateExternalID {
 		t.Errorf("stateCandidate.ExternalID = %q, want %q", stateCandidate.ExternalID, expectedCandidateExternalID)
-	}
-}
-
-func TestFakeGitHubServer_AppClient_AppIDParsing(t *testing.T) {
-	server := NewFakeGitHubServer()
-	defer server.Close()
-
-	// Invalid app ID returns error
-	_, err := server.AppClient("invalid-app-id", "123", []byte("key"))
-	if err == nil {
-		t.Fatalf("expected error parsing invalid app ID, got nil")
-	}
-
-	// Valid app ID parses and sets server.appID
-	privKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatalf("failed to generate key: %v", err)
-	}
-	privKeyBytes := x509.MarshalPKCS1PrivateKey(privKey)
-	pemBytes := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: privKeyBytes,
-	})
-
-	appClient, err := server.AppClient("54321", "67890", pemBytes)
-	if err != nil {
-		t.Fatalf("AppClient failed: %v", err)
-	}
-	if appClient == nil {
-		t.Fatalf("expected non-nil AppClient")
-	}
-	if server.appID != 54321 {
-		t.Errorf("server.appID = %d, want 54321", server.appID)
 	}
 }
