@@ -230,8 +230,4 @@ func TestDeltaFormatting(t *testing.T) {
 			t.Errorf("signedUSD(%v) = %q, want %q", in, got, want)
 		}
 	}
-
-	if text, sign := signedFixed(-0.04, 1); text != "0.0" || sign != 0 {
-		t.Errorf("signedFixed(-0.04, 1) = %q, %d; want unsigned zero", text, sign)
-	}
 }

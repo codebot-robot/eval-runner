@@ -192,3 +192,26 @@ func TestComputeSeriesLastMove(t *testing.T) {
 		t.Errorf("unexpected empty return values: str=%q chip=%q tooltip=%q", str, chip, tooltip)
 	}
 }
+
+func TestSignedFixed(t *testing.T) {
+	if text, sign := SignedFixed(-0.04, 1); text != "0.0" || sign != 0 {
+		t.Errorf("SignedFixed(-0.04, 1) = %q, %d; want unsigned zero", text, sign)
+	}
+	if text, sign := SignedFixed(0.25, 2); text != "+0.25" || sign != 1 {
+		t.Errorf("SignedFixed(0.25, 2) = %q, %d; want +0.25, 1", text, sign)
+	}
+	if text, sign := SignedFixed(-0.25, 2); text != "\u22120.25" || sign != -1 {
+		t.Errorf("SignedFixed(-0.25, 2) = %q, %d; want −0.25, -1", text, sign)
+	}
+}
+
+func TestFormatMethodTooltip(t *testing.T) {
+	if got := FormatMethodTooltip("pooled-wilson"); got != "Pooled Wilson score interval over summed successes and samples across cohort evals" {
+		t.Errorf("FormatMethodTooltip(pooled-wilson) = %q", got)
+	}
+	for _, method := range []string{"paired-t", "unpaired-welch", "bootstrap"} {
+		if got := FormatMethodTooltip(method); got == method {
+			t.Errorf("FormatMethodTooltip(%q) returned raw method name", method)
+		}
+	}
+}

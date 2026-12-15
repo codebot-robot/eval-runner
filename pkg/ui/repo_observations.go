@@ -784,9 +784,9 @@ func suiteScores(obs *RepoObservations) RepoScores {
 				previousEstimate := pooledObservationEstimate(previousObservations, 0.95)
 				delta := stats.DifferenceUnpaired(evalEst, previousEstimate, 0.95)
 				evalDelta = &delta
-				evalDeltaStr = FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
+				evalDeltaStr = pooling.FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
 				evalDeltaPercentStr = formatDeltaPercentCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
-				evalDeltaClass = DeltaChipClass(delta.CI)
+				evalDeltaClass = pooling.DeltaChipClass(delta.CI)
 				evalHasDelta = true
 			}
 
@@ -906,8 +906,8 @@ func suiteScores(obs *RepoObservations) RepoScores {
 				}
 				delta := stats.DifferenceUnpaired(currentSuiteEstimate, previousSuiteEstimate, 0.95)
 				suiteDelta = &delta
-				suiteDeltaStr = FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
-				suiteDeltaClass = DeltaChipClass(delta.CI)
+				suiteDeltaStr = pooling.FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
+				suiteDeltaClass = pooling.DeltaChipClass(delta.CI)
 				suiteHasDelta = true
 			}
 		}
