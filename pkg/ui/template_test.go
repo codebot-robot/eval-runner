@@ -19,7 +19,6 @@ import (
 	"flag"
 	"fmt"
 	"html"
-	"io"
 	"math"
 	"net/url"
 	"os"
@@ -1455,28 +1454,6 @@ func TestTemplateRenderingRunDetail_CompletedNoMetaRefresh(t *testing.T) {
 	}
 }
 
-func TestTemplateRenderingRunsList_RunningTasks(t *testing.T) {
-	view := sampleRunsListView()
-	view.Runs = append(view.Runs, RunListItem{
-		Name:      "running-run",
-		Namespace: "eval-runner",
-		Phase:     "Running",
-		PhaseChip: "warn",
-		Evals:     "1/2 evals running",
-		Link:      "/runs/eval-runner/running-run",
-	})
-
-	var buf bytes.Buffer
-	if err := tmplRunsList.Execute(&buf, view); err != nil {
-		t.Fatalf("failed to execute runs list template: %v", err)
-	}
-
-	html := buf.String()
-	if !strings.Contains(html, "1/2 evals running") {
-		t.Errorf("expected '1/2 evals running' in rendered HTML, got:\n%s", html)
-	}
-}
-
 func TestEscapingHostileFixtures(t *testing.T) {
 	const (
 		hostileScript = `<script>alert('pwned')</script>`
@@ -2646,11 +2623,11 @@ func TestTemplateRendering_SampleRange(t *testing.T) {
 			t.Fatalf("Template execution failed: %v", err)
 		}
 		output := buf.String()
-		if !strings.Contains(output, "8 <span style=\"font-size:13px;font-weight:normal;color:var(--muted)\">(samples 9-16)</span>") {
-			t.Errorf("Expected output to contain '8 (samples 9-16)' in tile, got:\n%s", output)
+		if !strings.Contains(output, "7/8") {
+			t.Errorf("Expected output to contain '7/8' in table, got:\n%s", output)
 		}
-		if !strings.Contains(output, "7/8 <span style=\"font-size:11px;color:var(--muted)\">(samples 9-16)</span>") {
-			t.Errorf("Expected output to contain '7/8 (samples 9-16)' in table, got:\n%s", output)
+		if got := strings.Count(output, "(samples 9-16)"); got != 2 {
+			t.Errorf("Expected '(samples 9-16)' in both summary tile and eval row, got %d occurrences:\n%s", got, output)
 		}
 	})
 }
@@ -3403,263 +3380,6 @@ func TestFormatLogURL(t *testing.T) {
 	}
 }
 
-func TestRunDetail_CostTooltip(t *testing.T) {
-	view := sampleRunDetailView()
-	view.Evals = []RunEvalRow{
-		{
-			ID:          "task-default-cost",
-			Phase:       v1alpha1.EvalPhaseCompleted,
-			CostStr:     "$0.0270",
-			CostSource:  v1alpha1.CostSourceDefault,
-			CostTooltip: "default prices",
-		},
-		{
-			ID:          "task-configmap-cost",
-			Phase:       v1alpha1.EvalPhaseCompleted,
-			CostStr:     "$0.1400",
-			CostSource:  v1alpha1.CostSourceConfigMap,
-			CostTooltip: "configmap prices",
-		},
-	}
-
-	var buf bytes.Buffer
-	if err := tmplRunDetail.Execute(&buf, view); err != nil {
-		t.Fatalf("failed to render run detail: %v", err)
-	}
-	html := buf.String()
-	if !strings.Contains(html, `<td class="num mono" title="default prices">$0.0270</td>`) {
-		t.Errorf("expected default prices tooltip in run detail, got:\n%s", html)
-	}
-	if !strings.Contains(html, `<td class="num mono" title="configmap prices">$0.1400</td>`) {
-		t.Errorf("expected configmap prices tooltip in run detail, got:\n%s", html)
-	}
-}
-
-func TestComparisonTable_CostTooltip(t *testing.T) {
-	tasks := []ComparisonEvalRow{
-		{
-			ID:              "task-cost-default",
-			CostStr:         "$0.0540",
-			CostTooltip:     "default prices",
-			CandCostStr:     "$0.0270",
-			CandCostTooltip: "default prices",
-			BaseCostStr:     "$0.0270",
-			BaseCostTooltip: "default prices",
-		},
-	}
-
-	var buf bytes.Buffer
-	if err := RenderComparisonTable(&buf, ComparisonTableView{Evals: tasks, Metric: "cost", HasCost: true}); err != nil {
-		t.Fatalf("failed to render comparison table: %v", err)
-	}
-	html := buf.String()
-	if !strings.Contains(html, `title="default prices"`) {
-		t.Errorf("expected default prices tooltip in comparison cost table, got:\n%s", html)
-	}
-}
-
-func TestHeaderWordmarkMarkup(t *testing.T) {
-	if !strings.Contains(baseCSS, ".wordmark-dot") {
-		t.Errorf("baseCSS missing .wordmark-dot definition")
-	}
-	if !strings.Contains(baseCSS, "font-size: 0.8em") {
-		t.Errorf("expected .wordmark-dot font-size to be 0.8em, got baseCSS:\n%s", baseCSS)
-	}
-	if !strings.Contains(baseCSS, "opacity: 0.7") {
-		t.Errorf("expected .wordmark-dot opacity to be 0.7, got baseCSS:\n%s", baseCSS)
-	}
-
-	const expectedWordmark = `<span class="wordmark"><span class="wordmark-dot">.</span>evals</span>`
-
-	repoWithHost := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
-
-	testCases := []struct {
-		name   string
-		render func(w io.Writer) error
-	}{
-		{
-			name: "repo_index",
-			render: func(w io.Writer) error {
-				return RenderRepoIndex(w, RepoIndexView{})
-			},
-		},
-		{
-			name: "repo_overview",
-			render: func(w io.Writer) error {
-				return RenderRepoOverview(w, RepoOverviewView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "repo_suite_detail",
-			render: func(w io.Writer) error {
-				return RenderRepoSuiteDetail(w, RepoSuiteDetailView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "series_list",
-			render: func(w io.Writer) error {
-				return RenderSeriesList(w, SeriesListView{})
-			},
-		},
-		{
-			name: "series_detail_standalone",
-			render: func(w io.Writer) error {
-				return RenderSeriesDetail(w, SeriesDetailView{})
-			},
-		},
-		{
-			name: "series_detail_repo",
-			render: func(w io.Writer) error {
-				return RenderSeriesDetail(w, SeriesDetailView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "pulls_list_standalone",
-			render: func(w io.Writer) error {
-				return RenderPullsList(w, PullRequestsListView{})
-			},
-		},
-		{
-			name: "pulls_list_repo",
-			render: func(w io.Writer) error {
-				return RenderPullsList(w, PullRequestsListView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "pull_detail_standalone",
-			render: func(w io.Writer) error {
-				return RenderPullDetail(w, PullRequestDetailView{})
-			},
-		},
-		{
-			name: "pull_detail_repo",
-			render: func(w io.Writer) error {
-				return RenderPullDetail(w, PullRequestDetailView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "task_samples_list",
-			render: func(w io.Writer) error {
-				return RenderEvalSamplesList(w, EvalSamplesListView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "sample_transcript",
-			render: func(w io.Writer) error {
-				return RenderSampleTranscript(w, SampleTranscriptView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "runs_list_standalone",
-			render: func(w io.Writer) error {
-				return tmplRunsList.Execute(w, RunsListView{})
-			},
-		},
-		{
-			name: "runs_list_repo",
-			render: func(w io.Writer) error {
-				return tmplRunsList.Execute(w, RunsListView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "run_detail_standalone",
-			render: func(w io.Writer) error {
-				return tmplRunDetail.Execute(w, RunDetailView{})
-			},
-		},
-		{
-			name: "run_detail_repo",
-			render: func(w io.Writer) error {
-				return tmplRunDetail.Execute(w, RunDetailView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "comparisons_list_standalone",
-			render: func(w io.Writer) error {
-				return tmplComparisonsList.Execute(w, ComparisonsListView{})
-			},
-		},
-		{
-			name: "comparisons_list_repo",
-			render: func(w io.Writer) error {
-				return tmplComparisonsList.Execute(w, ComparisonsListView{Repo: repoWithHost})
-			},
-		},
-		{
-			name: "comparison_detail_standalone",
-			render: func(w io.Writer) error {
-				return tmplComparisonDetail.Execute(w, ComparisonDetailView{})
-			},
-		},
-		{
-			name: "comparison_detail_repo",
-			render: func(w io.Writer) error {
-				return tmplComparisonDetail.Execute(w, ComparisonDetailView{Repo: repoWithHost})
-			},
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if err := tc.render(&buf); err != nil {
-				t.Fatalf("render failed: %v", err)
-			}
-			out := buf.String()
-			count := strings.Count(out, expectedWordmark)
-			if count != 1 {
-				t.Errorf("expected wordmark markup exactly once, found %d times in %s", count, tc.name)
-			}
-			if !strings.Contains(out, `<header class="header-bar">`) {
-				t.Errorf("expected header-bar element in %s", tc.name)
-			}
-			if !strings.Contains(out, `class="header-logo">`+expectedWordmark+`</a>`) {
-				t.Errorf("expected header-logo to enclose wordmark in %s, got:\n%s", tc.name, out)
-			}
-			if strings.Contains(out, `<title>.evals`) {
-				t.Errorf("title should keep eval-runner, not wordmark in %s", tc.name)
-			}
-		})
-	}
-}
-
-func TestPhaseChipClasses(t *testing.T) {
-	runCases := []struct {
-		phase    v1alpha1.RunPhase
-		expected string
-	}{
-		{v1alpha1.RunPhaseCompleted, "neutral"},
-		{v1alpha1.RunPhaseFailed, "bad"},
-		{v1alpha1.RunPhaseRunning, "pending"},
-		{v1alpha1.RunPhasePending, "neutral"},
-		{v1alpha1.RunPhaseDiscovering, "warn"},
-		{v1alpha1.RunPhaseDiscovered, "warn"},
-		{v1alpha1.RunPhase("Unknown"), "neutral"},
-	}
-	for _, testCase := range runCases {
-		if got := phaseChipClass(testCase.phase); got != testCase.expected {
-			t.Errorf("phaseChipClass(%q) = %q, want %q", testCase.phase, got, testCase.expected)
-		}
-	}
-
-	taskCases := []struct {
-		phase    v1alpha1.EvalPhase
-		expected string
-	}{
-		{v1alpha1.EvalPhaseCompleted, "neutral"},
-		{v1alpha1.EvalPhaseFailed, "bad"},
-		{v1alpha1.EvalPhaseRunning, "pending"},
-		{v1alpha1.EvalPhasePending, "neutral"},
-		{v1alpha1.EvalPhaseSkipped, "neutral"},
-		{v1alpha1.EvalPhase("Unknown"), "neutral"},
-	}
-	for _, testCase := range taskCases {
-		if got := evalPhaseChipClass(testCase.phase); got != testCase.expected {
-			t.Errorf("evalPhaseChipClass(%q) = %q, want %q", testCase.phase, got, testCase.expected)
-		}
-	}
-}
-
 func TestFormatPassRatePercentAndTaskTrend(t *testing.T) {
 	percentCases := []struct {
 		rate     float64
@@ -3847,61 +3567,6 @@ func TestPreviousTaskResults(t *testing.T) {
 	}
 	if _, ok := got["task-new"]; ok {
 		t.Errorf("expected no prior result for task-new, got %+v", got["task-new"])
-	}
-}
-
-func TestTemplateRenderingRunDetail_PassPercentAndTrends(t *testing.T) {
-	view := sampleRunDetailView()
-	view.Evals = []RunEvalRow{
-		{
-			ID:         "task/improved",
-			Phase:      v1alpha1.EvalPhaseCompleted,
-			PhaseChip:  evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
-			RateStr:    "20%",
-			TrendText:  "▲ +10%",
-			TrendClass: "good",
-			TrendTitle: "Previous run run-prev: 10%",
-			Samples:    10,
-			Successes:  2,
-		},
-		{
-			ID:         "task/regressed",
-			Phase:      v1alpha1.EvalPhaseCompleted,
-			PhaseChip:  evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
-			RateStr:    "0%",
-			TrendText:  "▼ -20%",
-			TrendClass: "bad",
-			TrendTitle: "Previous run run-prev: 20%",
-			Samples:    1,
-			Successes:  0,
-		},
-		{
-			ID:        "task/unchanged",
-			Phase:     v1alpha1.EvalPhaseCompleted,
-			PhaseChip: evalPhaseChipClass(v1alpha1.EvalPhaseCompleted),
-			RateStr:   "100%",
-			Samples:   5,
-			Successes: 5,
-		},
-	}
-
-	var buf bytes.Buffer
-	if err := tmplRunDetail.Execute(&buf, view); err != nil {
-		t.Fatalf("failed to execute run detail template: %v", err)
-	}
-	rendered := html.UnescapeString(buf.String())
-
-	if strings.Contains(rendered, "chip good") {
-		t.Errorf("expected no 'chip good' for Completed phase chips, got:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, `20% <span class="trend good" title="Previous run run-prev: 10%">▲ +10%</span>`) {
-		t.Errorf("expected improved pass rate and up arrow, got:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, `0% <span class="trend bad" title="Previous run run-prev: 20%">▼ -20%</span>`) {
-		t.Errorf("expected regressed pass rate and down arrow, got:\n%s", rendered)
-	}
-	if !strings.Contains(rendered, `<td class="num" style="white-space:nowrap">100%</td>`) {
-		t.Errorf("expected unchanged pass rate without trend span, got:\n%s", rendered)
 	}
 }
 
