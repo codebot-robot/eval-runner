@@ -1247,24 +1247,22 @@ func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
 func TestGCSSink_ModelCacheStore(t *testing.T) {
 	ctx := t.Context()
 	fakeClient := fakes.NewFakeStorageClient()
-	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient))
+	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient), WithMaxUploadBytes(64))
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
 
-	var _ artifacts.ModelCacheStore = sink
-
 	key := "gemini-2.5-flash/deadbeef.json"
-	if _, found, err := sink.LoadModelCache(ctx, key); err != nil || found {
+	if _, found, err := artifacts.LoadModelCache(ctx, sink, key); err != nil || found {
 		t.Fatalf("LoadModelCache miss = (%v, %v), want (false, nil)", found, err)
 	}
 
 	payload := []byte(`{"statusCode":200,"text":"cached"}`)
-	if err := sink.StoreModelCache(ctx, key, payload); err != nil {
+	if err := artifacts.StoreModelCache(ctx, sink, key, payload); err != nil {
 		t.Fatalf("StoreModelCache failed: %v", err)
 	}
 
-	got, found, err := sink.LoadModelCache(ctx, key)
+	got, found, err := artifacts.LoadModelCache(ctx, sink, key)
 	if err != nil || !found {
 		t.Fatalf("LoadModelCache hit = (%v, %v), want (true, nil)", found, err)
 	}
@@ -1274,8 +1272,17 @@ func TestGCSSink_ModelCacheStore(t *testing.T) {
 	if _, ok := fakeClient.Objects["eval-bucket/model-cache/"+key]; !ok {
 		t.Errorf("expected object at eval-bucket/model-cache/%s", key)
 	}
-	if err := sink.StoreModelCache(ctx, "../escape.json", payload); err == nil {
+	if loadedURI, err := sink.Load(ctx, "gs://eval-bucket/model-cache/"+key); err != nil || string(loadedURI) != string(payload) {
+		t.Errorf("Load gs:// model-cache URI = (%q, %v), want (%q, nil)", string(loadedURI), err, string(payload))
+	}
+	if err := artifacts.StoreModelCache(ctx, sink, "../escape.json", payload); err == nil {
 		t.Errorf("expected error for invalid traversal key")
+	}
+	if _, err := sink.Load(ctx, "model-cache/../escape.json"); err == nil {
+		t.Errorf("expected error for traversal key in Load")
+	}
+	if err := artifacts.StoreModelCache(ctx, sink, key, make([]byte, 65)); err == nil {
+		t.Errorf("expected error for oversized model cache entry")
 	}
 }
 

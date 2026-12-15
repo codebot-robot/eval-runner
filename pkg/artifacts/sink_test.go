@@ -686,3 +686,35 @@ func TestStoreRun(t *testing.T) {
 		t.Errorf("StoreRunWithTimeout error = %v, want context.DeadlineExceeded", err)
 	}
 }
+
+func TestLocalDirSink_ModelCache(t *testing.T) {
+	ctx := t.Context()
+	baseDir := t.TempDir()
+	sink := &artifacts.LocalDirSink{BaseDir: baseDir}
+	intercepted := &artifacts.SinkInterceptor{Sink: sink}
+	key := "gemini-2.5-flash/deadbeef.json"
+	payload := []byte(`{"statusCode":200,"text":"cached"}`)
+
+	if _, found, err := artifacts.LoadModelCache(ctx, intercepted, key); err != nil || found {
+		t.Fatalf("LoadModelCache miss = (%v, %v), want (false, nil)", found, err)
+	}
+	if err := artifacts.StoreModelCache(ctx, intercepted, key, payload); err != nil {
+		t.Fatalf("StoreModelCache failed: %v", err)
+	}
+	if got, found, err := artifacts.LoadModelCache(ctx, intercepted, key); err != nil || !found || string(got) != string(payload) {
+		t.Fatalf("LoadModelCache hit = (%q, %v, %v), want (%q, true, nil)", string(got), found, err, string(payload))
+	}
+	fullPath := filepath.Join(baseDir, "model-cache", filepath.FromSlash(key))
+	if got, err := sink.Load(ctx, fullPath); err != nil || string(got) != string(payload) {
+		t.Fatalf("Load full path = (%q, %v), want (%q, nil)", string(got), err, string(payload))
+	}
+	if err := artifacts.StoreModelCache(ctx, sink, "../escape.json", payload); err == nil {
+		t.Errorf("expected error for traversal key")
+	}
+	if _, err := sink.Load(ctx, "model-cache/../escape.json"); err == nil {
+		t.Errorf("expected error for traversal key in Load")
+	}
+	if err := artifacts.StoreModelCache(ctx, sink, key, make([]byte, artifacts.DefaultMaxLoadBytes+1)); err == nil {
+		t.Errorf("expected error for oversized model cache entry")
+	}
+}

@@ -51,74 +51,8 @@ type LocalDirSink struct {
 }
 
 var _ ArtifactSink = (*LocalDirSink)(nil)
-var _ ModelCacheStore = (*LocalDirSink)(nil)
 
-func (s *LocalDirSink) resolveModelCachePath(key string) (string, error) {
-	if strings.TrimSpace(s.BaseDir) == "" {
-		return "", fmt.Errorf("base directory must not be empty")
-	}
-	if err := ValidateModelCacheKey(key); err != nil {
-		return "", err
-	}
-	targetPath := filepath.Join(s.BaseDir, "model-cache", filepath.FromSlash(key))
-	cleanTarget := filepath.Clean(targetPath)
-	rel, err := filepath.Rel(filepath.Clean(s.BaseDir), cleanTarget)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
-		return "", fmt.Errorf("model cache path %q escapes base directory %q", targetPath, s.BaseDir)
-	}
-	return cleanTarget, nil
-}
-
-// LoadModelCache implements ModelCacheStore for LocalDirSink, reading model-cache/<key>.
-func (s *LocalDirSink) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
-	cleanTarget, err := s.resolveModelCachePath(key)
-	if err != nil {
-		return nil, false, err
-	}
-	data, err := os.ReadFile(cleanTarget)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if int64(len(data)) > DefaultMaxLoadBytes {
-		return nil, false, fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
-	}
-	return data, true, nil
-}
-
-// StoreModelCache implements ModelCacheStore for LocalDirSink, writing model-cache/<key>.
-func (s *LocalDirSink) StoreModelCache(ctx context.Context, key string, data []byte) error {
-	cleanTarget, err := s.resolveModelCachePath(key)
-	if err != nil {
-		return err
-	}
-	if int64(len(data)) > DefaultMaxLoadBytes {
-		return fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
-	}
-	targetDir := filepath.Dir(cleanTarget)
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return err
-	}
-	tempFile, err := os.CreateTemp(targetDir, ".modelcache-*")
-	if err != nil {
-		return err
-	}
-	tempName := tempFile.Name()
-	if _, err := tempFile.Write(data); err != nil {
-		return errors.Join(err, tempFile.Close(), os.Remove(tempName))
-	}
-	if err := tempFile.Close(); err != nil {
-		return errors.Join(err, os.Remove(tempName))
-	}
-	if err := os.Rename(tempName, cleanTarget); err != nil {
-		return errors.Join(err, os.Remove(tempName))
-	}
-	return nil
-}
-
-// Put implements ArtifactSink for LocalDirSink, writing raw bytes under BaseDir/<key>.
+// Put implements ArtifactSink for LocalDirSink, writing raw bytes atomically under BaseDir/<key>.
 func (s *LocalDirSink) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
@@ -135,11 +69,26 @@ func (s *LocalDirSink) Put(ctx context.Context, key string, data []byte, opts Pu
 		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0755); err != nil {
+	targetDir := filepath.Dir(cleanTarget)
+	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(cleanTarget, data, 0644); err != nil {
+	tempFile, err := os.CreateTemp(targetDir, ".artifact-*")
+	if err != nil {
 		return "", err
+	}
+	tempName := tempFile.Name()
+	if _, err := tempFile.Write(data); err != nil {
+		return "", errors.Join(err, tempFile.Close(), os.Remove(tempName))
+	}
+	if err := tempFile.Chmod(0644); err != nil {
+		return "", errors.Join(err, tempFile.Close(), os.Remove(tempName))
+	}
+	if err := tempFile.Close(); err != nil {
+		return "", errors.Join(err, os.Remove(tempName))
+	}
+	if err := os.Rename(tempName, cleanTarget); err != nil {
+		return "", errors.Join(err, os.Remove(tempName))
 	}
 	return cleanTarget, nil
 }
@@ -149,7 +98,7 @@ func (s *LocalDirSink) IsDurable() bool {
 	return !s.NonDurable
 }
 
-// validatePath checks that path does not escape s.BaseDir and has a valid runs/ or comparisons/ prefix.
+// validatePath checks that path resolves within s.BaseDir under runs/, comparisons/, or model-cache/.
 func (s *LocalDirSink) validatePath(path string) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
@@ -161,15 +110,22 @@ func (s *LocalDirSink) validatePath(path string) (string, error) {
 	cleanBase := filepath.Clean(s.BaseDir)
 	cleanPath := filepath.Clean(path)
 	rel, err := filepath.Rel(cleanBase, cleanPath)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
-		return "", fmt.Errorf("artifact path %q escapes base directory %q", path, s.BaseDir)
-	}
-	if !strings.HasPrefix(rel, "runs"+string(filepath.Separator)) && rel != "runs" &&
-		!strings.HasPrefix(rel, "comparisons"+string(filepath.Separator)) && rel != "comparisons" {
-		return "", fmt.Errorf("artifact path %q does not have required 'runs/' or 'comparisons/' prefix", path)
+	withinBase := err == nil && !strings.HasPrefix(rel, "..") && rel != "."
+	if withinBase {
+		slashRel := filepath.ToSlash(rel)
+		if hasAllowedRelativePrefix(slashRel) || slashRel == "runs" || slashRel == "comparisons" || slashRel == "model-cache" {
+			return cleanPath, nil
+		}
 	}
 
-	return cleanPath, nil
+	if !filepath.IsAbs(path) && ValidateRelativeKey(path) == nil {
+		return filepath.Join(cleanBase, filepath.FromSlash(path)), nil
+	}
+
+	if withinBase {
+		return "", fmt.Errorf("artifact path %q does not have required 'runs/', 'comparisons/', or 'model-cache/' prefix", path)
+	}
+	return "", fmt.Errorf("artifact path %q escapes base directory %q", path, s.BaseDir)
 }
 
 // Load implements ArtifactSink for LocalDirSink.
@@ -525,4 +481,43 @@ func StoreArtifact(ctx context.Context, sink ArtifactSink, meta RunMetadata, fil
 	}
 
 	return stored, nil
+}
+
+// LoadModelCache reads model-cache/<key> from sink, returning (nil, false, nil) on miss.
+func LoadModelCache(ctx context.Context, sink ArtifactSink, key string) ([]byte, bool, error) {
+	if sink == nil {
+		return nil, false, ErrNoSinkConfigured
+	}
+	if err := ValidateModelCacheKey(key); err != nil {
+		return nil, false, err
+	}
+	data, err := sink.Load(ctx, "model-cache/"+key)
+	if err != nil {
+		if IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+// StoreModelCache persists model-cache/<key> to sink, enforcing DefaultMaxLoadBytes.
+func StoreModelCache(ctx context.Context, sink ArtifactSink, key string, data []byte) error {
+	if sink == nil {
+		return ErrNoSinkConfigured
+	}
+	if err := ValidateModelCacheKey(key); err != nil {
+		return err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return fmt.Errorf("model cache entry size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+	if _, err := sink.Put(ctx, "model-cache/"+key, data, PutOptions{ContentType: "application/json"}); err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return fmt.Errorf("model cache entry size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
+		}
+		return err
+	}
+	return nil
 }
