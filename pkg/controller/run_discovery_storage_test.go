@@ -111,7 +111,7 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 	h := sha256.Sum256(manifestBytes)
 	manifestHash := "sha256:" + hex.EncodeToString(h[:])
 
-	uri, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{
+	uri, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{
 		RunName:      "test-run",
 		RunNamespace: "eval-runner",
 		Commit:       commit,
@@ -197,7 +197,7 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 		},
 	}
 	manifestABytes, _ := json.Marshal(manifestA)
-	uri, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{
+	uri, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{
 		RunName:      "test-run-drift",
 		RunNamespace: "eval-runner",
 		Commit:       commit,

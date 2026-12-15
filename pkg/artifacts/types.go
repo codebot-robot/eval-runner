@@ -265,16 +265,23 @@ type StoredArtifact struct {
 	Hash     string
 }
 
-// ArtifactSink defines the interface for storing Inspect evaluation logs and artifacts.
+// PutOptions configures an ArtifactSink.Put write operation.
+type PutOptions struct {
+	// ContentType is the MIME type for the stored object (defaults to "application/json" when empty).
+	ContentType string
+	// Compress requests compression on write when supported by the sink (for example, gzip in GCSSink).
+	Compress bool
+	// SkipSizeCap skips the sink's per-upload size cap (used for controller-generated summary.json).
+	SkipSizeCap bool
+	// Metadata attaches optional key-value metadata to the stored object when supported by the sink.
+	Metadata map[string]string
+}
+
+// ArtifactSink defines the storage primitive interface for evaluation artifacts.
 type ArtifactSink interface {
-	// StoreArtifact persists the raw log bytes for a task and returns the stored location and content hash.
-	StoreArtifact(ctx context.Context, meta RunMetadata, filename string, data []byte) (StoredArtifact, error)
-
-	// StoreComparison persists comparison summary data as comparisons/<comparisonName>.json and returns the storage path or URI.
-	StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error)
-
-	// StoreManifest persists the discovered manifest JSON as runs/<commit>/manifest.json and returns the storage path or URI.
-	StoreManifest(ctx context.Context, meta RunMetadata, data []byte) (string, error)
+	// Put writes raw bytes at the given relative key (under runs/ or comparisons/)
+	// and returns the stored path or URI.
+	Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
 
 	// Load retrieves raw artifact bytes from the given storage path or URI, bounded by the maximum allowed artifact size.
 	Load(ctx context.Context, path string) ([]byte, error)
@@ -310,11 +317,6 @@ type AccessChecker interface {
 	CheckAccess(ctx context.Context) error
 }
 
-// EvalFileStorer is implemented by sinks that support storing task files next to task artifacts without modifying summary.json.
-type EvalFileStorer interface {
-	StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error)
-}
-
 // PrebuildMarkerFilename is the filename used for per-commit prebuild completion markers.
 const PrebuildMarkerFilename = "done.json"
 
@@ -323,12 +325,6 @@ type PrebuildCompletionMarker struct {
 	Commit       string    `json:"commit"`
 	PrebuildName string    `json:"prebuildName"`
 	CompletedAt  time.Time `json:"completedAt"`
-}
-
-// PrebuildMarkerStorer is implemented by sinks that support persisting per-commit
-// prebuild completion markers at runs/<commit>/prebuilds/<prebuildName>/done.json.
-type PrebuildMarkerStorer interface {
-	StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error)
 }
 
 // ModelCacheStore is an optional interface implemented by ArtifactSink backends

@@ -343,7 +343,7 @@ func TestManifestImages_ExternalRegistrySkipsInClusterRegistryAndReusesCommitMar
 	if err != nil {
 		t.Fatalf("marshal marker: %v", err)
 	}
-	if _, err := sink.StorePrebuildMarker(t.Context(), run.Spec.Repo.Commit, prebuildName, markerBytes); err != nil {
+	if _, err := artifacts.StorePrebuildMarker(t.Context(), sink, run.Spec.Repo.Commit, prebuildName, markerBytes); err != nil {
 		t.Fatalf("store marker: %v", err)
 	}
 

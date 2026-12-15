@@ -78,7 +78,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	logFilename := "2026-10-17_readme_eval.json"
 	logContent := []byte(`{"results": {"score": 0.85}}`)
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, logFilename, logContent)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, logFilename, logContent)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -210,7 +210,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	largeLog := []byte(strings.Repeat("A", 100)) // 100 bytes > 30 byte cap
 
 	// 1. StoreArtifact over limit is refused: error names task, file, size, and limit
-	_, err = sink.StoreArtifact(t.Context(), meta, "large.json", largeLog)
+	_, err = artifacts.StoreArtifact(t.Context(), sink, meta, "large.json", largeLog)
 	if err == nil {
 		t.Fatalf("Expected StoreArtifact to fail when file exceeds cap limit, got nil")
 	}
@@ -249,7 +249,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	}
 
 	// 2. StoreEvalFile over limit is refused
-	_, err = sink.StoreEvalFile(t.Context(), meta, "agent.json", largeLog)
+	_, err = artifacts.StoreEvalFile(t.Context(), sink, meta, "agent.json", largeLog)
 	if err == nil {
 		t.Fatalf("Expected StoreEvalFile to fail when file exceeds cap limit, got nil")
 	}
@@ -265,7 +265,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	}
 
 	// 3. StoreComparison over limit is refused
-	_, err = sink.StoreComparison(t.Context(), "comp-1", largeLog)
+	_, err = artifacts.StoreComparison(t.Context(), sink, "comp-1", largeLog)
 	if err == nil {
 		t.Fatalf("Expected StoreComparison to fail when comparison exceeds cap limit, got nil")
 	}
@@ -306,7 +306,7 @@ func TestGCSSink_PathValidationAndTraversal(t *testing.T) {
 
 	for _, tt := range fakes.ArtifactPathValidationTestCases() {
 		t.Run(tt.Name, func(t *testing.T) {
-			_, err := sink.StoreArtifact(t.Context(), tt.Meta, tt.Filename, []byte("data"))
+			_, err := artifacts.StoreArtifact(t.Context(), sink, tt.Meta, tt.Filename, []byte("data"))
 			if err == nil {
 				t.Errorf("Expected error for %s, got nil", tt.Name)
 			}
@@ -370,7 +370,7 @@ func TestGCSSink_ErrorPropagation(t *testing.T) {
 
 	// 1. Injected error on log file upload
 	fakeClient.Errors["eval-bucket/runs/1234567890ab/docs/readme_comprehension/log.json"] = errors.New("permission denied")
-	_, err = sink.StoreArtifact(t.Context(), meta, "log.json", []byte("data"))
+	_, err = artifacts.StoreArtifact(t.Context(), sink, meta, "log.json", []byte("data"))
 	if err == nil || !strings.Contains(err.Error(), "permission denied") {
 		t.Errorf("Expected permission denied error, got %v", err)
 	}
@@ -378,7 +378,7 @@ func TestGCSSink_ErrorPropagation(t *testing.T) {
 	// 2. Injected error on summary.json upload
 	delete(fakeClient.Errors, "eval-bucket/runs/1234567890ab/docs/readme_comprehension/log.json")
 	fakeClient.Errors["eval-bucket/runs/1234567890ab/docs/readme_comprehension/summary.json"] = errors.New("quota exceeded")
-	_, err = sink.StoreArtifact(t.Context(), meta, "log.json", []byte("data"))
+	_, err = artifacts.StoreArtifact(t.Context(), sink, meta, "log.json", []byte("data"))
 	if err == nil || !strings.Contains(err.Error(), "quota exceeded") {
 		t.Errorf("Expected quota exceeded error, got %v", err)
 	}
@@ -420,7 +420,7 @@ func TestGCSSink_StoreComparisonAndLoad(t *testing.T) {
 	}
 
 	payload := []byte(`{"comparison": "comp-1", "verdict": "UNCHANGED"}`)
-	uri, err := sink.StoreComparison(t.Context(), "comp-1", payload)
+	uri, err := artifacts.StoreComparison(t.Context(), sink, "comp-1", payload)
 	if err != nil {
 		t.Fatalf("StoreComparison failed: %v", err)
 	}
@@ -512,7 +512,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 	manifestData := []byte(`{"evals":[{"id":"t1"}]}`)
 
 	// 1. Object absent: first write succeeds and records write
-	uri, err := sink.StoreManifest(t.Context(), meta, manifestData)
+	uri, err := artifacts.StoreManifest(t.Context(), sink, meta, manifestData)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
 	}
@@ -539,7 +539,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 	}
 
 	// 2. Object present with the same hash/content: no-op (no write occurs)
-	uri2, err := sink.StoreManifest(t.Context(), meta, manifestData)
+	uri2, err := artifacts.StoreManifest(t.Context(), sink, meta, manifestData)
 	if err != nil {
 		t.Fatalf("Second StoreManifest failed: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 
 	// 3. Object present with different hash/content: overwrites existing object
 	differentData := []byte(`{"evals":[{"id":"t2"}]}`)
-	uri3, err := sink.StoreManifest(t.Context(), meta, differentData)
+	uri3, err := artifacts.StoreManifest(t.Context(), sink, meta, differentData)
 	if err != nil {
 		t.Fatalf("StoreManifest with different content failed: %v", err)
 	}
@@ -569,7 +569,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 
 	// 4. Other error during existence check propagates failure
 	fakeClient.Errors["eval-bucket/runs/abcdef12/manifest.json"] = errors.New("storage: 500 internal server error")
-	_, err = sink.StoreManifest(t.Context(), meta, manifestData)
+	_, err = artifacts.StoreManifest(t.Context(), sink, meta, manifestData)
 	if err == nil || !strings.Contains(err.Error(), "failed to check existing manifest") {
 		t.Errorf("Expected error checking manifest when storage fails, got: %v", err)
 	}
@@ -577,7 +577,7 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 
 	// 5. Error above cap (must error, NOT truncate)
 	oversized := make([]byte, 100)
-	_, err = sink.StoreManifest(t.Context(), meta, oversized)
+	_, err = artifacts.StoreManifest(t.Context(), sink, meta, oversized)
 	if err == nil {
 		t.Fatalf("Expected error when storing manifest above cap, got nil")
 	}
@@ -610,7 +610,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 
 	// 1. Manifest first write against empty bucket succeeds
 	manifestData := []byte(`{"evals":[{"id":"task-1"}]}`)
-	manifestURI, err := sink.StoreManifest(t.Context(), meta, manifestData)
+	manifestURI, err := artifacts.StoreManifest(t.Context(), sink, meta, manifestData)
 	if err != nil {
 		t.Fatalf("First write of StoreManifest against empty bucket failed: %v", err)
 	}
@@ -621,7 +621,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 
 	// 2. Artifact first write against empty bucket succeeds
 	logData := []byte(`{"results":{"score":1.0}}`)
-	stored, err := sink.StoreArtifact(t.Context(), meta, "eval.json", logData)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "eval.json", logData)
 	if err != nil {
 		t.Fatalf("First write of StoreArtifact against empty bucket failed: %v", err)
 	}
@@ -632,7 +632,7 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 
 	// 3. Comparison first write against empty bucket succeeds
 	compData := []byte(`{"verdict":"IMPROVED"}`)
-	compURI, err := sink.StoreComparison(t.Context(), "comp-123", compData)
+	compURI, err := artifacts.StoreComparison(t.Context(), sink, "comp-123", compData)
 	if err != nil {
 		t.Fatalf("First write of StoreComparison against empty bucket failed: %v", err)
 	}
@@ -727,7 +727,7 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 		Successes:         1,
 	}
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(`{}`))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -784,7 +784,7 @@ func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	}
 	meta.Samples = largeSamples
 	meta.SampleCount = len(largeSamples)
-	storedLarge, err := sink.StoreArtifact(t.Context(), meta, "inspect-large.json", []byte(`{}`))
+	storedLarge, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect-large.json", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -891,7 +891,7 @@ func TestStoreManifest_ErrorNamesSinkOperation(t *testing.T) {
 
 	// Make write fail
 	fakeClient.Errors["eval-bucket/runs/abcdef12/manifest.json"] = errors.New("connection refused")
-	_, err = sink.StoreManifest(ctx, meta, []byte(`{"evals":[]}`))
+	_, err = artifacts.StoreManifest(ctx, sink, meta, []byte(`{"evals":[]}`))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1019,7 +1019,7 @@ func TestStoreEvalFile_SetsMetadataSHA256(t *testing.T) {
 		Commit:  "c123456",
 	}
 	agentData := []byte(`{"steps":[{"duration":123}]}`)
-	uri, err := sink.StoreEvalFile(t.Context(), meta, "agent.json", agentData)
+	uri, err := artifacts.StoreEvalFile(t.Context(), sink, meta, "agent.json", agentData)
 	if err != nil {
 		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
@@ -1138,7 +1138,7 @@ func TestGCSSink_OpenStream(t *testing.T) {
 		EvalID: "benchmarks/math",
 	}
 
-	stored, err := sink.StoreArtifact(t.Context(), metadata, "eval.json", rawContent)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, metadata, "eval.json", rawContent)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -1219,8 +1219,6 @@ func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
 		t.Fatalf("New failed: %v", err)
 	}
 
-	var _ artifacts.PrebuildMarkerStorer = sink
-
 	marker := []byte(`{"commit":"abcdef12","prebuildName":"kind-images","completedAt":"2026-11-28T12:00:00Z"}`)
 	expectedURI := "gs://eval-bucket/runs/abcdef12/prebuilds/kind-images/done.json"
 
@@ -1229,7 +1227,7 @@ func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
 		t.Fatalf("PrebuildMarkerTarget = %q, want %q", target, expectedURI)
 	}
 
-	storedURI, err := sink.StorePrebuildMarker(ctx, "abcdef12", "kind-images", marker)
+	storedURI, err := artifacts.StorePrebuildMarker(ctx, sink, "abcdef12", "kind-images", marker)
 	if err != nil {
 		t.Fatalf("StorePrebuildMarker failed: %v", err)
 	}
@@ -1287,5 +1285,5 @@ func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *test
 	if err != nil {
 		t.Fatalf("New GCSSink failed: %v", err)
 	}
-	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
+	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }

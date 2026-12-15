@@ -49,7 +49,7 @@ func TestLocalDirSink(t *testing.T) {
 	}
 
 	payload := []byte(`{"version": 2}`)
-	saved, err := sink.StoreArtifact(t.Context(), meta, "result.json", payload)
+	saved, err := artifacts.StoreArtifact(t.Context(), sink, meta, "result.json", payload)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestLocalDirSink_DirectoryTraversalRejected(t *testing.T) {
 
 	for _, tt := range fakes.ArtifactPathValidationTestCases() {
 		t.Run(tt.Name, func(t *testing.T) {
-			_, err := sink.StoreArtifact(t.Context(), tt.Meta, tt.Filename, []byte("data"))
+			_, err := artifacts.StoreArtifact(t.Context(), sink, tt.Meta, tt.Filename, []byte("data"))
 			if err == nil {
 				t.Errorf("Expected error for %s, got nil", tt.Name)
 			}
@@ -122,7 +122,7 @@ func TestLocalDirSink_StoreComparisonAndLoad(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
 	payload := []byte(`{"comparison": "comp-1"}`)
 
-	savedPath, err := sink.StoreComparison(t.Context(), "comp-1", payload)
+	savedPath, err := artifacts.StoreComparison(t.Context(), sink, "comp-1", payload)
 	if err != nil {
 		t.Fatalf("StoreComparison failed: %v", err)
 	}
@@ -180,7 +180,7 @@ func TestLocalDirSink_StoreComparisonAndLoad(t *testing.T) {
 	}
 
 	// Test traversal in StoreComparison
-	if _, err := sink.StoreComparison(t.Context(), "../escape", payload); err == nil {
+	if _, err := artifacts.StoreComparison(t.Context(), sink, "../escape", payload); err == nil {
 		t.Errorf("Expected error on directory traversal in comparison name")
 	}
 
@@ -213,7 +213,7 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	}
 
 	payload := []byte(`{"evals":[{"id":"t1","spec":"s1"}]}`)
-	uri, err := sink.StoreManifest(t.Context(), meta, payload)
+	uri, err := artifacts.StoreManifest(t.Context(), sink, meta, payload)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
 	}
@@ -233,7 +233,7 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	}
 
 	// Idempotency: second write with same content returns same path
-	uri2, err := sink.StoreManifest(t.Context(), meta, payload)
+	uri2, err := artifacts.StoreManifest(t.Context(), sink, meta, payload)
 	if err != nil {
 		t.Fatalf("Second StoreManifest failed: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestLocalDirSink_StoreEvalFile(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
 	meta := artifacts.RunMetadata{Commit: "c123456", EvalID: "bench/task-1"}
 	payload := []byte(`{"steps":[]}`)
-	path, err := sink.StoreEvalFile(t.Context(), meta, "agent.json", payload)
+	path, err := artifacts.StoreEvalFile(t.Context(), sink, meta, "agent.json", payload)
 	if err != nil {
 		t.Fatalf("StoreEvalFile failed: %v", err)
 	}
@@ -366,7 +366,7 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 		Successes:         1,
 	}
 
-	saved, err := sink.StoreArtifact(t.Context(), meta, "result.json", []byte(`{}`))
+	saved, err := artifacts.StoreArtifact(t.Context(), sink, meta, "result.json", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -430,7 +430,7 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	}
 	meta.Samples = largeSamples
 	meta.SampleCount = len(largeSamples)
-	savedLarge, err := sink.StoreArtifact(t.Context(), meta, "result-large.json", []byte(`{}`))
+	savedLarge, err := artifacts.StoreArtifact(t.Context(), sink, meta, "result-large.json", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestLocalDirSink_OpenStream(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	content := []byte(`{"stream": "data"}`)
 	metadata := artifacts.RunMetadata{Commit: "commit123", EvalID: "task1"}
-	stored, err := sink.StoreArtifact(t.Context(), metadata, "output.json", content)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, metadata, "output.json", content)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -591,5 +591,5 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 
 func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
+	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }

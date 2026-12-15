@@ -415,7 +415,7 @@ func TestPrebuild_CacheHitSkipsSandboxAndUnblocksTasksImmediately(t *testing.T) 
 	if err != nil {
 		t.Fatalf("marshal marker: %v", err)
 	}
-	if _, err := sink.StorePrebuildMarker(t.Context(), "commit-cached-999", "kind-images", markerData); err != nil {
+	if _, err := artifacts.StorePrebuildMarker(t.Context(), sink, "commit-cached-999", "kind-images", markerData); err != nil {
 		t.Fatalf("StorePrebuildMarker: %v", err)
 	}
 

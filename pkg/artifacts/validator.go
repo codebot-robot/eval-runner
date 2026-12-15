@@ -65,6 +65,18 @@ func ValidateModelCacheKey(key string) error {
 	return validateSlashSeparatedPath("model cache key", key)
 }
 
+// ValidateRelativeKey validates a relative artifact storage key under runs/ or comparisons/,
+// disallowing traversal, backslashes, control characters, leading/trailing slashes, or empty/dot segments.
+func ValidateRelativeKey(key string) error {
+	if err := validateSlashSeparatedPath("artifact key", key); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(key, "runs/") && !strings.HasPrefix(key, "comparisons/") {
+		return fmt.Errorf("artifact key %q must start with 'runs/' or 'comparisons/'", key)
+	}
+	return nil
+}
+
 func validateSlashSeparatedPath(label, value string) error {
 	if strings.TrimSpace(value) == "" {
 		return fmt.Errorf("%s must not be empty", label)

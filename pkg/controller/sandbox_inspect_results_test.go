@@ -875,7 +875,7 @@ func TestUI_BackwardsCompatibility_LegacySchemaVersion1Artifact(t *testing.T) {
 		]
 	}`)
 
-	stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		RunName:      "run-legacy-v1",
 		RunNamespace: "eval-runner",
 		EvalID:       "sandbox/legacy",

@@ -38,33 +38,28 @@ type evalArtifactFixture struct {
 // commit-shared artifacts under runs/<commit>/, isolates per-eval artifacts by
 // RunName for multiple Runs on the same commit and eval ID, and preserves
 // backward-compatible reads of legacy runs/<commit>/<evalID>/... paths.
-func AssertPerEvalArtifactIsolationByRunName(
-	t *testing.T,
-	sink artifacts.ArtifactSink,
-	evalFileStorer artifacts.EvalFileStorer,
-	prebuildStorer artifacts.PrebuildMarkerStorer,
-) {
+func AssertPerEvalArtifactIsolationByRunName(t *testing.T, sink artifacts.ArtifactSink) {
 	t.Helper()
 	ctx := t.Context()
 	commit := "deadbeef1234"
 	evalID := "docs/readme_comprehension"
 
-	assertCommitSharedArtifacts(t, ctx, sink, prebuildStorer, commit)
+	assertCommitSharedArtifacts(t, ctx, sink, commit)
 
-	legacy := storeEvalArtifactFixture(t, ctx, sink, evalFileStorer, evalArtifactFixture{
+	legacy := storeEvalArtifactFixture(t, ctx, sink, evalArtifactFixture{
 		label:    "legacy",
 		metadata: makeRunMetadata(commit, "", evalID, "google/legacy-model", 2, 0, 0.25),
 		results:  []byte(`{"run":"legacy","score":0.25}`),
 		verifier: []byte("legacy verifier output\n"),
 	})
-	runA := storeEvalArtifactFixture(t, ctx, sink, evalFileStorer, evalArtifactFixture{
+	runA := storeEvalArtifactFixture(t, ctx, sink, evalArtifactFixture{
 		label:    "runA",
 		metadata: makeRunMetadata(commit, "run-gemini-4-neon", evalID, "google/gemini-4-neon", 4, 4, 1.0),
 		results:  []byte(`{"run":"run-gemini-4-neon","score":1.0}`),
 		agent:    []byte(`{"model":"gemini-4-neon","steps":3}`),
 		verifier: []byte("verifier pass for gemini-4-neon\n"),
 	})
-	runB := storeEvalArtifactFixture(t, ctx, sink, evalFileStorer, evalArtifactFixture{
+	runB := storeEvalArtifactFixture(t, ctx, sink, evalArtifactFixture{
 		label:    "runB",
 		metadata: makeRunMetadata(commit, "run-gemini-3-7-flash", evalID, "google/gemini-3.7-flash", 6, 3, 0.5),
 		results:  []byte(`{"run":"run-gemini-3-7-flash","score":0.5}`),
@@ -96,13 +91,12 @@ func assertCommitSharedArtifacts(
 	t *testing.T,
 	ctx context.Context,
 	sink artifacts.ArtifactSink,
-	prebuildStorer artifacts.PrebuildMarkerStorer,
 	commit string,
 ) {
 	t.Helper()
 	prefix := sink.ArtifactPrefix(commit)
 
-	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
+	manifestURI, err := artifacts.StoreManifest(ctx, sink, artifacts.RunMetadata{
 		Commit:  commit,
 		RunName: "run-gemini-4-neon",
 	}, []byte(`{"evals":[{"id":"docs/readme_comprehension"}]}`))
@@ -113,8 +107,9 @@ func assertCommitSharedArtifacts(
 		t.Errorf("manifest URI = %q, want %q", manifestURI, want)
 	}
 
-	prebuildURI, err := prebuildStorer.StorePrebuildMarker(
+	prebuildURI, err := artifacts.StorePrebuildMarker(
 		ctx,
+		sink,
 		commit,
 		"base-env",
 		[]byte(`{"commit":"deadbeef1234","prebuildName":"base-env"}`),
@@ -131,23 +126,22 @@ func storeEvalArtifactFixture(
 	t *testing.T,
 	ctx context.Context,
 	sink artifacts.ArtifactSink,
-	evalFileStorer artifacts.EvalFileStorer,
 	fixture evalArtifactFixture,
 ) evalArtifactFixture {
 	t.Helper()
 	var err error
-	fixture.storedResults, err = sink.StoreArtifact(ctx, fixture.metadata, "results.json", fixture.results)
+	fixture.storedResults, err = artifacts.StoreArtifact(ctx, sink, fixture.metadata, "results.json", fixture.results)
 	if err != nil {
 		t.Fatalf("StoreArtifact %s failed: %v", fixture.label, err)
 	}
 	if len(fixture.agent) > 0 {
-		fixture.agentLocation, err = evalFileStorer.StoreEvalFile(ctx, fixture.metadata, "agent.json", fixture.agent)
+		fixture.agentLocation, err = artifacts.StoreEvalFile(ctx, sink, fixture.metadata, "agent.json", fixture.agent)
 		if err != nil {
 			t.Fatalf("StoreEvalFile agent.json %s failed: %v", fixture.label, err)
 		}
 	}
 	if len(fixture.verifier) > 0 {
-		fixture.verifierLocation, err = evalFileStorer.StoreEvalFile(ctx, fixture.metadata, "logs-verifier.log", fixture.verifier)
+		fixture.verifierLocation, err = artifacts.StoreEvalFile(ctx, sink, fixture.metadata, "logs-verifier.log", fixture.verifier)
 		if err != nil {
 			t.Fatalf("StoreEvalFile logs-verifier.log %s failed: %v", fixture.label, err)
 		}
