@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -170,5 +171,51 @@ func TestReconcileDiscovery_HarborFallbackFailsOnInvalidTask(t *testing.T) {
 	}
 	if !strings.Contains(updatedRun.Status.Message, "step harbor discovery failed") || !strings.Contains(updatedRun.Status.Message, "no environment.docker_image") {
 		t.Errorf("unexpected failure message: %q", updatedRun.Status.Message)
+	}
+}
+
+func TestReconcileDiscovery_YAMLManifestStoredAsNormalizedJSON(t *testing.T) {
+	yamlManifest := `
+evalSets:
+  - name: yaml-suite
+    image: python:3.12-slim
+    resources:
+      - type: sandbox
+    evals:
+      - id: yaml/eval-one
+        spec: suite.py@one
+        command: ["pytest"]
+`
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	fixture := newDiscoveringRunFixture(t, &sandboxclient.FakeClient{
+		ListStdout: yamlManifest,
+	})
+	fixture.reconciler.ArtifactSink = sink
+
+	if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.req); err != nil {
+		t.Fatalf("Reconcile error: %v", err)
+	}
+
+	var updatedRun v1alpha1.Run
+	if err := fixture.client.Get(t.Context(), fixture.req.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get Run: %v", err)
+	}
+	if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered {
+		t.Fatalf("phase = %s, want Discovered (message: %s)", updatedRun.Status.Phase, updatedRun.Status.Message)
+	}
+
+	storedBytes, err := sink.Load(t.Context(), updatedRun.Status.Discovery.ManifestPath)
+	if err != nil {
+		t.Fatalf("Load manifest: %v", err)
+	}
+	var storedManifest v1alpha1.Manifest
+	if err := json.Unmarshal(storedBytes, &storedManifest); err != nil {
+		t.Fatalf("stored manifest.json is not valid JSON: %v\ncontent:\n%s", err, string(storedBytes))
+	}
+	if len(storedManifest.Evals) != 1 || storedManifest.Evals[0].ID != "yaml/eval-one" || storedManifest.Evals[0].EvalSet != "yaml-suite" {
+		t.Fatalf("unexpected normalized stored manifest: %+v", storedManifest)
+	}
+	if len(storedManifest.EvalSets) != 1 || len(storedManifest.EvalSets[0].Evals) != 0 {
+		t.Errorf("expected normalized evalSet with empty nested evals, got: %+v", storedManifest.EvalSets)
 	}
 }

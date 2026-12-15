@@ -15,6 +15,7 @@
 package discovery
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -31,11 +32,22 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/yaml"
 )
 
 var (
 	validCohortRegex      = regexp.MustCompile(`^[a-zA-Z0-9]([-_a-zA-Z0-9.]*[a-zA-Z0-9])?$`)
 	validBuildArgKeyRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+	// StaticManifestPaths lists static manifest files checked in precedence order when .evals/list is absent.
+	StaticManifestPaths = []string{
+		".evals/manifest.yaml",
+		".evals/manifest.yml",
+		".evals/manifest.json",
+	}
+
+	// DiscoveryCommand is the shell command used to discover evals and write the manifest file.
+	DiscoveryCommand = discoveryCommand(SandboxOutDirectory, DiscoveryManifestWritePath)
 
 	maxEvalResourceLimits = map[corev1.ResourceName]struct {
 		capQuantity resource.Quantity
@@ -57,21 +69,40 @@ const (
 	DiscoveryManifestFilename = "manifest.json"
 
 	// DiscoveryManifestWritePath is the absolute path inside the sandbox where discovery writes manifest.json.
-	// The discovery step executes: mkdir -p /var/lib/eval-runner/out && ./.evals/list > /var/lib/eval-runner/out/manifest.json
+	// The discovery step executes .evals/list or copies a static manifest into /var/lib/eval-runner/out/manifest.json.
 	DiscoveryManifestWritePath = SandboxOutDirectory + "/" + DiscoveryManifestFilename
 
 	// DiscoveryManifestReadPath is the relative path from sandboxd's root-dir (/var/lib/eval-runner) used by REST ReadFile.
 	// Since sandboxd runs with --root-dir=/var/lib/eval-runner, requesting /out/manifest.json resolves to /var/lib/eval-runner/out/manifest.json.
 	DiscoveryManifestReadPath = "/out/manifest.json"
-
-	// DiscoveryCommand is the shell command used to discover evals and write the manifest file.
-	DiscoveryCommand = "mkdir -p " + SandboxOutDirectory + " && ./.evals/list > " + DiscoveryManifestWritePath
 )
 
-// ParseManifest unmarshals raw JSON bytes into a Manifest and normalizes any evalSets.
+func discoveryCommand(outDirectory, writePath string) string {
+	return fmt.Sprintf(`mkdir -p %s || exit $?
+out=%s
+if [ -e .evals/list ] || [ -L .evals/list ]; then ./.evals/list > "$out"; exit $?; fi
+for f in %s; do
+  if [ -e "$f" ] || [ -L "$f" ]; then cat "$f" > "$out"; exit $?; fi
+done
+./.evals/list > "$out"`,
+		shellSingleQuote(outDirectory),
+		shellSingleQuote(writePath),
+		strings.Join(StaticManifestPaths, " "),
+	)
+}
+
+// ParseManifest unmarshals raw JSON or YAML bytes into a Manifest and normalizes any evalSets.
 func ParseManifest(data []byte) (*v1alpha1.Manifest, error) {
+	jsonData, err := yaml.YAMLToJSON(data)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse manifest JSON: %w", err)
+	}
+	trimmed := bytes.TrimSpace(jsonData)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, fmt.Errorf("failed to parse manifest JSON: empty manifest")
+	}
 	var manifest v1alpha1.Manifest
-	if err := json.Unmarshal(data, &manifest); err != nil {
+	if err := json.Unmarshal(jsonData, &manifest); err != nil {
 		return nil, fmt.Errorf("failed to parse manifest JSON: %w", err)
 	}
 	NormalizeManifest(&manifest)

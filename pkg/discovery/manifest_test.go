@@ -16,6 +16,7 @@ package discovery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -68,8 +69,8 @@ func TestParseManifest(t *testing.T) {
 		t.Errorf("Unexpected task 1 ID: %s", m.Evals[1].ID)
 	}
 
-	// Invalid JSON test
-	_, err = ParseManifest([]byte(`{ not valid json }`))
+	// Invalid JSON/YAML test
+	_, err = ParseManifest([]byte(`{ not valid json`))
 	if err == nil {
 		t.Error("ParseManifest should have failed on invalid JSON")
 	}
@@ -670,7 +671,7 @@ func TestDiscoveryPathsAgreement(t *testing.T) {
 	}
 
 	// Verify that DiscoveryCommand creates the parent directory and writes to DiscoveryManifestWritePath
-	expectedCmd := "mkdir -p " + DiscoveryManifestWorkspaceDir + " && ./.evals/list > " + DiscoveryManifestWritePath
+	expectedCmd := discoveryCommand(DiscoveryManifestWorkspaceDir, DiscoveryManifestWritePath)
 	if DiscoveryCommand != expectedCmd {
 		t.Errorf("DiscoveryCommand mismatch: got %q, want %q", DiscoveryCommand, expectedCmd)
 	}
@@ -3657,4 +3658,139 @@ func TestValidateManifest_RepoCheckoutVerifyPathsAndSandboxWorkdir(t *testing.T)
 			t.Errorf("unexpected overridden eval: %+v", second)
 		}
 	})
+}
+
+func TestParseManifest_YAML(t *testing.T) {
+	yamlManifest := []byte(`
+# Static YAML manifest with prebuilds, evalSets, and top-level evals
+prebuilds:
+  deps:
+    image: golang:1.25
+    command: ["go", "test", "-c", "./..."]
+    timeoutSeconds: 300
+evalSets:
+  - name: unit-suite
+    image: python:3.12-slim
+    prebuild: deps
+    workdir: evals
+    resources:
+      - type: sandbox
+        limits:
+          cpu: 2
+          memory: 4Gi
+    evals:
+      - id: suite/first
+        spec: suite.py@first
+        command: ["pytest", "test_first.py"]
+evals:
+  - id: standalone/docs
+    workdir: evals
+    spec: docs.py@docs
+`)
+
+	manifest, err := ParseManifest(yamlManifest)
+	if err != nil {
+		t.Fatalf("ParseManifest(YAML) failed: %v", err)
+	}
+	if err := ValidateManifest(manifest); err != nil {
+		t.Fatalf("ValidateManifest(YAML) failed: %v", err)
+	}
+	if prebuild, ok := manifest.Prebuilds["deps"]; !ok || prebuild.Image != "golang:1.25" || prebuild.TimeoutSeconds != 300 {
+		t.Fatalf("unexpected prebuild: %+v", manifest.Prebuilds)
+	}
+	if len(manifest.EvalSets) != 1 || manifest.EvalSets[0].Name != "unit-suite" || len(manifest.EvalSets[0].Evals) != 0 {
+		t.Fatalf("unexpected normalized evalSets: %+v", manifest.EvalSets)
+	}
+	if len(manifest.Evals) != 2 || manifest.Evals[0].ID != "standalone/docs" {
+		t.Fatalf("unexpected evals: %+v", manifest.Evals)
+	}
+	inherited := manifest.Evals[1]
+	if inherited.ID != "suite/first" || inherited.EvalSet != "unit-suite" || inherited.Image != "python:3.12-slim" || inherited.Prebuild != "deps" {
+		t.Errorf("unexpected inherited eval: %+v", inherited)
+	}
+
+	for _, testCase := range []struct{ name, input string }{
+		{"empty", ""},
+		{"comment only", "# just a comment\n"},
+		{"unclosed sequence", "evals:\n  - id: [unclosed\n"},
+		{"tab indentation", "evals:\n\t- id: bad\n"},
+		{"top-level sequence", "- id: not-an-object\n"},
+		{"top-level scalar", "just a string\n"},
+	} {
+		t.Run("invalid/"+testCase.name, func(t *testing.T) {
+			if _, err := ParseManifest([]byte(testCase.input)); err == nil {
+				t.Errorf("ParseManifest(%q) succeeded, want error", testCase.input)
+			}
+		})
+	}
+}
+
+func TestDiscoveryCommand_StaticManifestPrecedence(t *testing.T) {
+	listScript := "#!/bin/sh\nprintf 'evals:\\n  - id: from-list\\n    spec: a.py@t\\n'\n"
+	yamlBody := "evals:\n  - id: from-yaml\n    spec: a.py@t\n"
+	ymlBody := "evals:\n  - id: from-yml\n    spec: a.py@t\n"
+	jsonBody := `{"evals":[{"id":"from-json","spec":"a.py@t"}]}`
+
+	type repoFile struct {
+		path, content string
+		executable    bool
+	}
+	cases := []struct {
+		name     string
+		files    []repoFile
+		wantID   string
+		wantExit int
+	}{
+		{"list beats static manifests", []repoFile{{".evals/list", listScript, true}, {".evals/manifest.yaml", yamlBody, false}, {".evals/manifest.yml", ymlBody, false}, {".evals/manifest.json", jsonBody, false}}, "from-list", 0},
+		{"manifest.yaml beats yml and json", []repoFile{{".evals/manifest.yaml", yamlBody, false}, {".evals/manifest.yml", ymlBody, false}, {".evals/manifest.json", jsonBody, false}}, "from-yaml", 0},
+		{"manifest.yml beats json", []repoFile{{".evals/manifest.yml", ymlBody, false}, {".evals/manifest.json", jsonBody, false}}, "from-yml", 0},
+		{"manifest.json used when others absent", []repoFile{{".evals/manifest.json", jsonBody, false}}, "from-json", 0},
+		{"non-executable list does not fall back", []repoFile{{".evals/list", listScript, false}, {".evals/manifest.yaml", yamlBody, false}}, "", 126},
+		{"absent manifests exit 127 for harbor fallback", nil, "", 127},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			repoDir := t.TempDir()
+			for _, file := range testCase.files {
+				fullPath := filepath.Join(repoDir, file.path)
+				writeTestFile(t, fullPath, file.content)
+				if file.executable {
+					if err := os.Chmod(fullPath, 0o755); err != nil {
+						t.Fatalf("chmod %s: %v", fullPath, err)
+					}
+				}
+			}
+
+			outDir := filepath.Join(t.TempDir(), "out")
+			outFile := filepath.Join(outDir, DiscoveryManifestFilename)
+			command := exec.Command("sh", "-c", discoveryCommand(outDir, outFile))
+			command.Dir = repoDir
+			err := command.Run()
+			if testCase.wantExit != 0 {
+				var exitErr *exec.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitCode() != testCase.wantExit {
+					t.Fatalf("got err=%v, want exit code %d", err, testCase.wantExit)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("discoveryCommand failed: %v", err)
+			}
+			data, err := os.ReadFile(outFile)
+			if err != nil {
+				t.Fatalf("read manifest: %v", err)
+			}
+			manifest, err := ParseManifest(data)
+			if err != nil {
+				t.Fatalf("ParseManifest: %v", err)
+			}
+			if err := ValidateManifest(manifest); err != nil {
+				t.Fatalf("ValidateManifest: %v", err)
+			}
+			if manifest.Evals[0].ID != testCase.wantID {
+				t.Errorf("eval[0].ID = %q, want %q", manifest.Evals[0].ID, testCase.wantID)
+			}
+		})
+	}
 }
