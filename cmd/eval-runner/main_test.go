@@ -524,6 +524,7 @@ func TestBindRunnerFlags(t *testing.T) {
 		"--sandbox-namespace= ",
 		"--health-probe-bind-address= ",
 		"--forge-db= ",
+		"--controller-image=  example.com/eval-runner:v1  ",
 		"--sample-runner-image=  example.com/runner:v1  ",
 	}); err != nil {
 		t.Fatalf("flagSet.Parse failed: %v", err)
@@ -545,8 +546,49 @@ func TestBindRunnerFlags(t *testing.T) {
 	if resolvedStartup.ForgeDB != "/tmp/forge.db" {
 		t.Errorf("ForgeDB = %q, want /tmp/forge.db", resolvedStartup.ForgeDB)
 	}
+	if resolvedStartup.ControllerImage != "example.com/eval-runner:v1" {
+		t.Errorf("ControllerImage = %q, want example.com/eval-runner:v1", resolvedStartup.ControllerImage)
+	}
 	if resolvedStartup.SampleRunnerImage != "example.com/runner:v1" {
 		t.Errorf("SampleRunnerImage = %q, want example.com/runner:v1", resolvedStartup.SampleRunnerImage)
+	}
+}
+
+func TestResolveControllerImages(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "eval-runner-controller-0", Namespace: "eval-runner"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "controller", Image: "gcr.io/example/eval-runner:v2"}}},
+	}
+	fakeClient := k8sfake.NewSimpleClientset(pod)
+	backoff := wait.Backoff{Duration: time.Millisecond, Factor: 1.0, Steps: 1}
+
+	testCases := []struct {
+		name, controllerImage, sampleRunnerImage, podName, podNamespace string
+		wantController, wantSampleRunner, wantErrorSubstring            string
+	}{
+		{"from-pod", "", "", pod.Name, pod.Namespace, "gcr.io/example/eval-runner:v2", "gcr.io/example/sample-runner:v2", ""},
+		{"from-pod-with-sample-override", "", "custom/sample-runner:dev", pod.Name, pod.Namespace, "gcr.io/example/eval-runner:v2", "custom/sample-runner:dev", ""},
+		{"explicit-controller-image", "gcr.io/example/eval-runner:v3", "", "", "", "gcr.io/example/eval-runner:v3", "gcr.io/example/sample-runner:v3", ""},
+		{"sample-override-no-pod", "", "custom/sample-runner:dev", "", "", "", "custom/sample-runner:dev", ""},
+		{"missing-pod-env", "", "", "", "", "", "", "POD_NAME and POD_NAMESPACE"},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			gotController, gotSampleRunner, err := resolveControllerImages(t.Context(), fakeClient, backoff, logr.Discard(), testCase.controllerImage, testCase.sampleRunnerImage, testCase.podName, testCase.podNamespace)
+			if testCase.wantErrorSubstring != "" {
+				if err == nil || !strings.Contains(err.Error(), testCase.wantErrorSubstring) {
+					t.Fatalf("err = %v, want substring %q", err, testCase.wantErrorSubstring)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if gotController != testCase.wantController || gotSampleRunner != testCase.wantSampleRunner {
+				t.Errorf("got (%q, %q), want (%q, %q)", gotController, gotSampleRunner, testCase.wantController, testCase.wantSampleRunner)
+			}
+		})
 	}
 }
 

@@ -766,6 +766,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
+		ControllerImage:        r.ControllerImage,
 		Image:                  resolvedEvalSetImage,
 		AuthTokenDigest:        discovery.AuthTokenDigest(authToken),
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),

@@ -253,6 +253,9 @@ type RunReconciler struct {
 	// MinProgressWriteInterval overrides the minimum interval between progress status writes (default: 10s).
 	MinProgressWriteInterval time.Duration
 
+	// ControllerImage is the eval-runner controller image used for sandbox helper init containers such as dind-runc.
+	ControllerImage string
+
 	// SampleRunnerImage is the image used for sample execution and discovery sandboxes.
 	SampleRunnerImage string
 
@@ -4478,6 +4481,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
+		ControllerImage:        r.ControllerImage,
 		EvalAttempt:            task.Restarts,
 		SampleRunnerImage:      r.sampleRunnerImage(),
 		Image:                  taskImage,
