@@ -1091,6 +1091,16 @@ func (r *ConfigReloader) Reload(ctx context.Context, cm *corev1.ConfigMap) error
 				"previous", r.lastConfig.RunServerURL,
 				"configured", resolved.RunServerURL)
 		}
+		if r.lastConfig.GitMirrorEnabled != resolved.GitMirrorEnabled {
+			r.logger.Info("gitMirrorEnabled changed in ConfigMap; restart eval-runner-controller to take effect",
+				"previous", r.lastConfig.GitMirrorEnabled,
+				"configured", resolved.GitMirrorEnabled)
+		}
+		if r.lastConfig.GitMirrorStorageSize != resolved.GitMirrorStorageSize {
+			r.logger.Info("gitMirrorStorageSize changed in ConfigMap; restart eval-runner-controller to take effect",
+				"previous", r.lastConfig.GitMirrorStorageSize,
+				"configured", resolved.GitMirrorStorageSize)
+		}
 	}
 
 	r.lastConfig = &resolved

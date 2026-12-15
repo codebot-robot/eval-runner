@@ -163,6 +163,85 @@ func (mirror *GitMirror) Archive(ctx context.Context, repositoryURL, commit stri
 	return nil
 }
 
+// ExtractArchiveToSandbox streams a git archive tarball for commit (optionally scoped to archivePaths)
+// from the mirror into targetClient and extracts it into targetDirectory, removing the temporary archive.
+func (mirror *GitMirror) ExtractArchiveToSandbox(ctx context.Context, targetClient sandboxclient.Client, repositoryURL, commit string, archivePaths []string, targetDirectory string) error {
+	if targetClient == nil {
+		return errors.New("target sandbox client is required")
+	}
+	cleanTargetDirectory, err := validateSandboxExtractDirectory(targetDirectory)
+	if err != nil {
+		return err
+	}
+	randomBytes := make([]byte, 12)
+	if _, err := rand.Read(randomBytes); err != nil {
+		return fmt.Errorf("generate temporary sandbox archive name: %w", err)
+	}
+	tempArchiveName := ".git-mirror-" + hex.EncodeToString(randomBytes) + ".tar"
+
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	defer cancelStream()
+
+	pipeReader, pipeWriter := io.Pipe()
+	archiveErrCh := make(chan error, 1)
+	go func() {
+		archiveErr := mirror.Archive(streamCtx, repositoryURL, commit, archivePaths, pipeWriter)
+		if closeErr := pipeWriter.CloseWithError(archiveErr); closeErr != nil {
+			log.FromContext(ctx).V(1).Info("failed to close git-mirror archive pipe writer", "error", closeErr)
+		}
+		archiveErrCh <- archiveErr
+	}()
+
+	writeErr := targetClient.WriteFileFrom(streamCtx, tempArchiveName, pipeReader, 0o600)
+	if closeErr := pipeReader.CloseWithError(writeErr); closeErr != nil {
+		log.FromContext(ctx).V(1).Info("failed to close git-mirror archive pipe reader", "error", closeErr)
+	}
+	if writeErr != nil {
+		cancelStream()
+	}
+	archiveErr := <-archiveErrCh
+	if archiveErr != nil && (writeErr == nil || errors.Is(writeErr, archiveErr) || (!errors.Is(archiveErr, writeErr) && !errors.Is(archiveErr, context.Canceled))) {
+		if writeErr == nil {
+			cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
+		}
+		return archiveErr
+	}
+	if writeErr != nil {
+		return fmt.Errorf("upload git-mirror archive to sandbox: %w", writeErr)
+	}
+
+	extractResult, extractErr := targetClient.Execute(ctx, sandboxclient.ProcessConfig{
+		Command: []string{
+			"/bin/sh", "-c",
+			`rm -rf -- "$2" && mkdir -p -- "$2" && tar -xf "$1" -C "$2"; status=$?; rm -f -- "$1"; exit "$status"`,
+			"_", tempArchiveName, cleanTargetDirectory,
+		},
+	})
+	if extractErr != nil {
+		if !isUnavailableOrDialTimeout(extractErr) {
+			cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
+		}
+		return fmt.Errorf("extract git-mirror archive into %s: %w", cleanTargetDirectory, extractErr)
+	}
+	if extractResult == nil {
+		return fmt.Errorf("extract git-mirror archive into %s: sandboxd execute returned nil result", cleanTargetDirectory)
+	}
+	if extractResult.ExitCode != 0 {
+		return fmt.Errorf("extract git-mirror archive into %s failed (exit %d): %s", cleanTargetDirectory, extractResult.ExitCode, strings.TrimSpace(extractResult.Stderr))
+	}
+	return nil
+}
+
+func cleanupTargetSandboxFile(ctx context.Context, targetClient sandboxclient.Client, filePath string) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if _, removeErr := targetClient.Execute(cleanupCtx, sandboxclient.ProcessConfig{
+		Command: []string{"rm", "-f", "--", filePath},
+	}); removeErr != nil {
+		log.FromContext(ctx).V(1).Info("failed to remove temporary sandbox archive", "path", filePath, "error", removeErr)
+	}
+}
+
 func (mirror *GitMirror) cleanupArchiveFile(ctx context.Context, liveClient sandboxclient.Client, archiveAbsolutePath string) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
@@ -295,6 +374,18 @@ func validateGitMirrorRelativePath(rawPath string) (string, error) {
 	cleaned := path.Clean(trimmed)
 	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
 		return "", fmt.Errorf("invalid repository path %q: escapes repository root", rawPath)
+	}
+	return cleaned, nil
+}
+
+func validateSandboxExtractDirectory(rawDirectory string) (string, error) {
+	trimmed := strings.TrimSpace(rawDirectory)
+	if trimmed == "" || strings.IndexFunc(rawDirectory, isControlRune) >= 0 || strings.HasPrefix(trimmed, "-") {
+		return "", fmt.Errorf("invalid target directory %q", rawDirectory)
+	}
+	cleaned := path.Clean(trimmed)
+	if cleaned == "." || cleaned == ".." || cleaned == "/" || strings.HasPrefix(cleaned, "../") {
+		return "", fmt.Errorf("invalid target directory %q", rawDirectory)
 	}
 	return cleaned, nil
 }

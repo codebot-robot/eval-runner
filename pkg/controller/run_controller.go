@@ -216,6 +216,9 @@ type RunReconciler struct {
 	Scheme        *runtime.Scheme
 	ClientFactory sandboxclient.Factory
 
+	// GitMirror optionally populates discovery sandboxes from the controller-managed PVC-backed git-mirror sandbox.
+	GitMirror *GitMirror
+
 	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase without a Session informer cache.
 	RunEvents *RequestSource
 	// SessionEvents wakes SessionReconciler when a Run creates or observes a non-terminal Session.
@@ -1705,295 +1708,303 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 	}
 
-	maxAttempts := r.maxDiscoveryAttempts()
-	backoffs := r.DiscoveryRetryBackoff
-	if len(backoffs) == 0 {
-		backoffs = DefaultDiscoveryRetryBackoff
-	}
-
-	sleepFn := r.Sleep
-	if sleepFn == nil {
-		sleepFn = defaultSleep
-	}
-
-	// -------------------------------------------------------------------------
-	// Step 1: git clone -- <url> repo (retry up to N times on failure)
-	// -------------------------------------------------------------------------
-	logger.Info("Sandbox pod is ready; starting step 1: git clone", "pod", podKey)
-	var fetchResult repositoryFetchResult
-	var cloneErr error
 	var cloneAttempts int
-	var uncountedRetried bool
-
-	handleUnavailable := func(dialErr error) (retried bool, handled bool, res ctrl.Result, err error) {
-		logger.Info("Discovery step failed with Unavailable; checking sandbox status", "error", dialErr, "run", run.Name, "endpoint", currentEndpoint)
-
-		foundSB, sbErr := r.findDiscoverySandbox(ctx, &run)
-		if sbErr != nil {
-			return false, true, ctrl.Result{}, sbErr
+	if r.GitMirror != nil {
+		handled, mirrorResult, mirrorErr := r.populateDiscoveryRepoFromGitMirror(ctx, req, &run, &sandbox, currentPod, sbClient)
+		if handled {
+			return mirrorResult, mirrorErr
 		}
-		if foundSB == nil {
-			logger.Info(logMsgRecreatingSandbox, "run", run.Name, "sandbox", sandboxName)
-			if err := r.recreateDiscoverySandbox(ctx, &run); err != nil {
-				return false, true, ctrl.Result{}, err
+		cloneAttempts = 1
+	} else {
+		maxAttempts := r.maxDiscoveryAttempts()
+		backoffs := r.DiscoveryRetryBackoff
+		if len(backoffs) == 0 {
+			backoffs = DefaultDiscoveryRetryBackoff
+		}
+
+		sleepFn := r.Sleep
+		if sleepFn == nil {
+			sleepFn = defaultSleep
+		}
+
+		// -------------------------------------------------------------------------
+		// Step 1: git clone -- <url> repo (retry up to N times on failure)
+		// -------------------------------------------------------------------------
+		logger.Info("Sandbox pod is ready; starting step 1: git clone", "pod", podKey)
+		var fetchResult repositoryFetchResult
+		var cloneErr error
+		var uncountedRetried bool
+
+		handleUnavailable := func(dialErr error) (retried bool, handled bool, res ctrl.Result, err error) {
+			logger.Info("Discovery step failed with Unavailable; checking sandbox status", "error", dialErr, "run", run.Name, "endpoint", currentEndpoint)
+
+			foundSB, sbErr := r.findDiscoverySandbox(ctx, &run)
+			if sbErr != nil {
+				return false, true, ctrl.Result{}, sbErr
 			}
+			if foundSB == nil {
+				logger.Info(logMsgRecreatingSandbox, "run", run.Name, "sandbox", sandboxName)
+				if err := r.recreateDiscoverySandbox(ctx, &run); err != nil {
+					return false, true, ctrl.Result{}, err
+				}
+				if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
+					status.Phase = v1alpha1.RunPhaseDiscovering
+					status.Message = ""
+					meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+						Type:               v1alpha1.ConditionTypeDiscovered,
+						Status:             metav1.ConditionFalse,
+						Reason:             "Discovering",
+						Message:            "Running discovery in sandbox",
+						ObservedGeneration: gen,
+					})
+				}); updateErr != nil {
+					logger.Error(updateErr, "failed to update run status after recreating sandbox")
+				}
+				return false, true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
+			}
+
+			newEndpoint, newPod := r.resolveFreshSandboxEndpoint(ctx, foundSB)
+			if newEndpoint == "" || newEndpoint == currentEndpoint {
+				tracker := r.getDiscoveryTracker(req.NamespacedName)
+				tracker.uncountedRequeues++
+
+				// Carry the last dial error into status.message on each requeue
+				boundedErr := truncateMessage(dialErr.Error(), r.maxMessageBytes())
+				if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
+					status.Message = boundedErr
+				}); updateErr != nil {
+					logger.Error(updateErr, "failed to update run status message on unavailable requeue")
+				}
+
+				if tracker.uncountedRequeues >= r.maxUncountedRequeuesPerAttempt() {
+					tracker.uncountedRequeues = 0
+					tracker.countedAttempts++
+					maxAttempts := r.maxDiscoveryAttempts()
+					logger.Info("Uncounted requeue cap reached; counting attempt",
+						"run", run.Name, "countedAttempts", tracker.countedAttempts, "maxAttempts", maxAttempts)
+
+					if tracker.countedAttempts >= maxAttempts {
+						r.clearDiscoveryTracker(req.NamespacedName)
+						msg := fmt.Sprintf("step git clone failed after %s: %v", formatAttemptCount(maxAttempts), dialErr)
+						failRes, failErr := r.failRun(ctx, &run, foundSB, msg)
+						return false, true, failRes, failErr
+					}
+				}
+
+				logger.Info("Sandbox endpoint unchanged or not yet ready after Unavailable failure; requeuing without counting attempt",
+					"run", run.Name, "endpoint", currentEndpoint, "resolved", newEndpoint,
+					"uncountedRequeues", tracker.uncountedRequeues, "countedAttempts", tracker.countedAttempts)
+				return false, true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
+			}
+
+			// Reset uncounted requeues on endpoint change
+			tracker := r.getDiscoveryTracker(req.NamespacedName)
+			tracker.uncountedRequeues = 0
+
+			newClient, clientErr := r.createSandboxClient(ctx, &run, foundSB.Name, foundSB.Namespace, newEndpoint, newPod)
+			if clientErr != nil {
+				return false, true, ctrl.Result{}, fmt.Errorf("failed to create sandbox client for recovered endpoint %s: %w", newEndpoint, clientErr)
+			}
+			if sbClient != nil && sbClient != r.SandboxClient {
+				if closeErr := sbClient.Close(); closeErr != nil {
+					logger.Error(closeErr, "failed to close sandbox client during endpoint recovery")
+				}
+			}
+			sbClient = newClient
+			currentEndpoint = newEndpoint
+			return true, false, ctrl.Result{}, nil
+		}
+
+		executeCleanAndClone := func() (repositoryFetchResult, error) {
+			return r.fetchOrCloneRepository(
+				ctx,
+				sbClient,
+				run.Status.DiscoveryDeadline,
+				r.discoveryStepTimeout(),
+				run.Spec.Repo.URL,
+				run.Spec.Repo.Commit,
+			)
+		}
+
+		for cloneAttempts = 1; cloneAttempts <= maxAttempts; cloneAttempts++ {
+			if run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time) {
+				break
+			}
+
+			// Re-resolve the sandbox pod IP (informer Get, falling back to Sandbox.status) before every attempt
+			latestEndpoint, latestPod := r.resolveSandboxEndpoint(ctx, &sandbox)
+			if latestEndpoint != "" && latestEndpoint != currentEndpoint {
+				newClient, clientErr := r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, latestEndpoint, latestPod)
+				if clientErr != nil {
+					logger.Error(clientErr, "failed to recreate sandbox client on endpoint change", "endpoint", latestEndpoint)
+				} else {
+					if sbClient != nil && sbClient != r.SandboxClient {
+						if closeErr := sbClient.Close(); closeErr != nil {
+							logger.Error(closeErr, "failed to close old sandbox client on endpoint change")
+						}
+					}
+					sbClient = newClient
+					currentEndpoint = latestEndpoint
+				}
+			}
+
+			fetchResult, cloneErr = executeCleanAndClone()
+
+			if fetchResult.timedOut {
+				return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
+			}
+
+			if isUnavailableOrDialTimeout(cloneErr) && !uncountedRetried {
+				uncountedRetried = true
+				recovered, handled, res, err := handleUnavailable(cloneErr)
+				if handled {
+					return res, err
+				}
+				if recovered {
+					fetchResult, cloneErr = executeCleanAndClone()
+					if fetchResult.timedOut {
+						return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
+					}
+				}
+			} else if isUnavailableOrDialTimeout(cloneErr) {
+				_, handled, res, err := handleUnavailable(cloneErr)
+				if handled {
+					return res, err
+				}
+			}
+
+			if cloneErr == nil && fetchResult.executeResult != nil && fetchResult.executeResult.ExitCode == 0 {
+				break
+			}
+
+			if status.Code(cloneErr) == codes.Unauthenticated {
+				break
+			}
+
+			if cloneAttempts >= maxAttempts {
+				break
+			}
+
+			if run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time) {
+				break
+			}
+
+			backoffDuration := backoffForAttempt(backoffs, cloneAttempts)
+			if run.Status.DiscoveryDeadline != nil {
+				rem := run.Status.DiscoveryDeadline.Sub(r.now())
+				if rem <= 0 {
+					break
+				}
+				if rem < backoffDuration {
+					backoffDuration = rem
+				}
+			}
+
+			logger.Info("Clone step failed; retrying with backoff",
+				"attempt", cloneAttempts,
+				"maxAttempts", maxAttempts,
+				"error", cloneErr,
+				"backoff", backoffDuration,
+			)
+
+			attemptMsg := fmt.Sprintf("Running discovery in sandbox (step git clone attempt %d of %d failed; retrying)", cloneAttempts, maxAttempts)
+			retryMsg := fmt.Sprintf("step git clone attempt %d of %d failed; retrying", cloneAttempts, maxAttempts)
 			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
-				status.Phase = v1alpha1.RunPhaseDiscovering
-				status.Message = ""
 				meta.SetStatusCondition(&status.Conditions, metav1.Condition{
 					Type:               v1alpha1.ConditionTypeDiscovered,
 					Status:             metav1.ConditionFalse,
 					Reason:             "Discovering",
-					Message:            "Running discovery in sandbox",
+					Message:            attemptMsg,
 					ObservedGeneration: gen,
 				})
+				status.Message = retryMsg
 			}); updateErr != nil {
-				logger.Error(updateErr, "failed to update run status after recreating sandbox")
-			}
-			return false, true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
-		}
-
-		newEndpoint, newPod := r.resolveFreshSandboxEndpoint(ctx, foundSB)
-		if newEndpoint == "" || newEndpoint == currentEndpoint {
-			tracker := r.getDiscoveryTracker(req.NamespacedName)
-			tracker.uncountedRequeues++
-
-			// Carry the last dial error into status.message on each requeue
-			boundedErr := truncateMessage(dialErr.Error(), r.maxMessageBytes())
-			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
-				status.Message = boundedErr
-			}); updateErr != nil {
-				logger.Error(updateErr, "failed to update run status message on unavailable requeue")
+				logger.Error(updateErr, "failed to update run status during retry", "attempt", cloneAttempts)
 			}
 
-			if tracker.uncountedRequeues >= r.maxUncountedRequeuesPerAttempt() {
-				tracker.uncountedRequeues = 0
-				tracker.countedAttempts++
-				maxAttempts := r.maxDiscoveryAttempts()
-				logger.Info("Uncounted requeue cap reached; counting attempt",
-					"run", run.Name, "countedAttempts", tracker.countedAttempts, "maxAttempts", maxAttempts)
-
-				if tracker.countedAttempts >= maxAttempts {
-					r.clearDiscoveryTracker(req.NamespacedName)
-					msg := fmt.Sprintf("step git clone failed after %s: %v", formatAttemptCount(maxAttempts), dialErr)
-					failRes, failErr := r.failRun(ctx, &run, foundSB, msg)
-					return false, true, failRes, failErr
-				}
-			}
-
-			logger.Info("Sandbox endpoint unchanged or not yet ready after Unavailable failure; requeuing without counting attempt",
-				"run", run.Name, "endpoint", currentEndpoint, "resolved", newEndpoint,
-				"uncountedRequeues", tracker.uncountedRequeues, "countedAttempts", tracker.countedAttempts)
-			return false, true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
-		}
-
-		// Reset uncounted requeues on endpoint change
-		tracker := r.getDiscoveryTracker(req.NamespacedName)
-		tracker.uncountedRequeues = 0
-
-		newClient, clientErr := r.createSandboxClient(ctx, &run, foundSB.Name, foundSB.Namespace, newEndpoint, newPod)
-		if clientErr != nil {
-			return false, true, ctrl.Result{}, fmt.Errorf("failed to create sandbox client for recovered endpoint %s: %w", newEndpoint, clientErr)
-		}
-		if sbClient != nil && sbClient != r.SandboxClient {
-			if closeErr := sbClient.Close(); closeErr != nil {
-				logger.Error(closeErr, "failed to close sandbox client during endpoint recovery")
-			}
-		}
-		sbClient = newClient
-		currentEndpoint = newEndpoint
-		return true, false, ctrl.Result{}, nil
-	}
-
-	executeCleanAndClone := func() (repositoryFetchResult, error) {
-		return r.fetchOrCloneRepository(
-			ctx,
-			sbClient,
-			run.Status.DiscoveryDeadline,
-			r.discoveryStepTimeout(),
-			run.Spec.Repo.URL,
-			run.Spec.Repo.Commit,
-		)
-	}
-
-	for cloneAttempts = 1; cloneAttempts <= maxAttempts; cloneAttempts++ {
-		if run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time) {
-			break
-		}
-
-		// Re-resolve the sandbox pod IP (informer Get, falling back to Sandbox.status) before every attempt
-		latestEndpoint, latestPod := r.resolveSandboxEndpoint(ctx, &sandbox)
-		if latestEndpoint != "" && latestEndpoint != currentEndpoint {
-			newClient, clientErr := r.createSandboxClient(ctx, &run, sandbox.Name, sandbox.Namespace, latestEndpoint, latestPod)
-			if clientErr != nil {
-				logger.Error(clientErr, "failed to recreate sandbox client on endpoint change", "endpoint", latestEndpoint)
-			} else {
-				if sbClient != nil && sbClient != r.SandboxClient {
-					if closeErr := sbClient.Close(); closeErr != nil {
-						logger.Error(closeErr, "failed to close old sandbox client on endpoint change")
-					}
-				}
-				sbClient = newClient
-				currentEndpoint = latestEndpoint
-			}
-		}
-
-		fetchResult, cloneErr = executeCleanAndClone()
-
-		if fetchResult.timedOut {
-			return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
-		}
-
-		if isUnavailableOrDialTimeout(cloneErr) && !uncountedRetried {
-			uncountedRetried = true
-			recovered, handled, res, err := handleUnavailable(cloneErr)
-			if handled {
-				return res, err
-			}
-			if recovered {
-				fetchResult, cloneErr = executeCleanAndClone()
-				if fetchResult.timedOut {
-					return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
-				}
-			}
-		} else if isUnavailableOrDialTimeout(cloneErr) {
-			_, handled, res, err := handleUnavailable(cloneErr)
-			if handled {
-				return res, err
-			}
-		}
-
-		if cloneErr == nil && fetchResult.executeResult != nil && fetchResult.executeResult.ExitCode == 0 {
-			break
-		}
-
-		if status.Code(cloneErr) == codes.Unauthenticated {
-			break
-		}
-
-		if cloneAttempts >= maxAttempts {
-			break
-		}
-
-		if run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time) {
-			break
-		}
-
-		backoffDuration := backoffForAttempt(backoffs, cloneAttempts)
-		if run.Status.DiscoveryDeadline != nil {
-			rem := run.Status.DiscoveryDeadline.Sub(r.now())
-			if rem <= 0 {
+			sleepCtx, sleepCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, backoffDuration)
+			sleepErr := sleepFn(sleepCtx, backoffDuration)
+			sleepCancel()
+			if sleepErr != nil {
+				logger.Info("Context done while waiting to retry clone", "error", sleepErr)
 				break
 			}
-			if rem < backoffDuration {
-				backoffDuration = rem
+		}
+
+		// Evaluate git clone outcome
+		if cloneErr != nil || fetchResult.executeResult == nil || fetchResult.executeResult.ExitCode != 0 {
+			if fetchResult.timedOut {
+				return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
 			}
-		}
+			var cloneStderr string
+			var exitCode int32
+			if fetchResult.executeResult != nil {
+				cloneStderr = fetchResult.executeResult.Stderr
+				exitCode = fetchResult.executeResult.ExitCode
+			}
+			tail := extractStderrTail(cloneStderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			isDeadlineExceeded := (run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time))
+			if isDeadlineExceeded {
+				msg := formatPodDeadlineMessage(&pod)
+				if tail != "" {
+					msg += "\n" + tail
+				}
+				return r.failRun(ctx, &run, &sandbox, msg)
+			}
 
-		logger.Info("Clone step failed; retrying with backoff",
-			"attempt", cloneAttempts,
-			"maxAttempts", maxAttempts,
-			"error", cloneErr,
-			"backoff", backoffDuration,
-		)
-
-		attemptMsg := fmt.Sprintf("Running discovery in sandbox (step git clone attempt %d of %d failed; retrying)", cloneAttempts, maxAttempts)
-		retryMsg := fmt.Sprintf("step git clone attempt %d of %d failed; retrying", cloneAttempts, maxAttempts)
-		if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
-			meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-				Type:               v1alpha1.ConditionTypeDiscovered,
-				Status:             metav1.ConditionFalse,
-				Reason:             "Discovering",
-				Message:            attemptMsg,
-				ObservedGeneration: gen,
-			})
-			status.Message = retryMsg
-		}); updateErr != nil {
-			logger.Error(updateErr, "failed to update run status during retry", "attempt", cloneAttempts)
-		}
-
-		sleepCtx, sleepCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, backoffDuration)
-		sleepErr := sleepFn(sleepCtx, backoffDuration)
-		sleepCancel()
-		if sleepErr != nil {
-			logger.Info("Context done while waiting to retry clone", "error", sleepErr)
-			break
-		}
-	}
-
-	// Evaluate git clone outcome
-	if cloneErr != nil || fetchResult.executeResult == nil || fetchResult.executeResult.ExitCode != 0 {
-		if fetchResult.timedOut {
-			return r.failRun(ctx, &run, &sandbox, "step git clone failed: sandbox did not report completion")
-		}
-		var cloneStderr string
-		var exitCode int32
-		if fetchResult.executeResult != nil {
-			cloneStderr = fetchResult.executeResult.Stderr
-			exitCode = fetchResult.executeResult.ExitCode
-		}
-		tail := extractStderrTail(cloneStderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
-		isDeadlineExceeded := (run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time))
-		if isDeadlineExceeded {
-			msg := formatPodDeadlineMessage(&pod)
-			if tail != "" {
-				msg += "\n" + tail
+			var msg string
+			if status.Code(cloneErr) == codes.Unauthenticated {
+				msg = fmt.Sprintf("step git clone failed: unauthenticated: %v", cloneErr)
+			} else if tail != "" {
+				msg = fmt.Sprintf("step git clone failed after %s: exit code %d: %s", formatAttemptCount(cloneAttempts), exitCode, tail)
+			} else if cloneErr != nil {
+				msg = fmt.Sprintf("step git clone failed after %s: %v", formatAttemptCount(cloneAttempts), cloneErr)
+			} else {
+				msg = fmt.Sprintf("step git clone failed after %s: exit code %d", formatAttemptCount(cloneAttempts), exitCode)
 			}
 			return r.failRun(ctx, &run, &sandbox, msg)
 		}
 
-		var msg string
-		if status.Code(cloneErr) == codes.Unauthenticated {
-			msg = fmt.Sprintf("step git clone failed: unauthenticated: %v", cloneErr)
-		} else if tail != "" {
-			msg = fmt.Sprintf("step git clone failed after %s: exit code %d: %s", formatAttemptCount(cloneAttempts), exitCode, tail)
-		} else if cloneErr != nil {
-			msg = fmt.Sprintf("step git clone failed after %s: %v", formatAttemptCount(cloneAttempts), cloneErr)
-		} else {
-			msg = fmt.Sprintf("step git clone failed after %s: exit code %d", formatAttemptCount(cloneAttempts), exitCode)
-		}
-		return r.failRun(ctx, &run, &sandbox, msg)
-	}
+		// -------------------------------------------------------------------------
+		// Step 2: git checkout <commit> (or FETCH_HEAD after shallow fetch; no retry)
+		// -------------------------------------------------------------------------
+		logger.Info("Step 1 succeeded; starting step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
+		checkoutCtx, checkoutCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+		checkoutRes, checkoutErr := executeSandboxWithTimeout(checkoutCtx, sbClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
+		checkoutCancel()
+		if checkoutErr != nil || checkoutRes == nil || checkoutRes.ExitCode != 0 {
+			if isStepTimeout(checkoutCtx, checkoutErr) {
+				return r.failRun(ctx, &run, &sandbox, "step git checkout failed: sandbox did not report completion")
+			}
+			if status.Code(checkoutErr) == codes.Unauthenticated {
+				return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step git checkout failed: unauthenticated: %v", checkoutErr))
+			}
+			var checkoutStderr string
+			var exitCode int32
+			if checkoutRes != nil {
+				checkoutStderr = checkoutRes.Stderr
+				exitCode = checkoutRes.ExitCode
+			}
+			tail := extractStderrTail(checkoutStderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
+			isDeadlineExceeded := (run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time))
+			if isDeadlineExceeded {
+				msg := formatPodDeadlineMessage(&pod)
+				if tail != "" {
+					msg += "\n" + tail
+				}
+				return r.failRun(ctx, &run, &sandbox, msg)
+			}
 
-	// -------------------------------------------------------------------------
-	// Step 2: git checkout <commit> (or FETCH_HEAD after shallow fetch; no retry)
-	// -------------------------------------------------------------------------
-	logger.Info("Step 1 succeeded; starting step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
-	checkoutCtx, checkoutCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
-	checkoutRes, checkoutErr := executeSandboxWithTimeout(checkoutCtx, sbClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
-	checkoutCancel()
-	if checkoutErr != nil || checkoutRes == nil || checkoutRes.ExitCode != 0 {
-		if isStepTimeout(checkoutCtx, checkoutErr) {
-			return r.failRun(ctx, &run, &sandbox, "step git checkout failed: sandbox did not report completion")
-		}
-		if status.Code(checkoutErr) == codes.Unauthenticated {
-			return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step git checkout failed: unauthenticated: %v", checkoutErr))
-		}
-		var checkoutStderr string
-		var exitCode int32
-		if checkoutRes != nil {
-			checkoutStderr = checkoutRes.Stderr
-			exitCode = checkoutRes.ExitCode
-		}
-		tail := extractStderrTail(checkoutStderr, r.maxStderrLines(), discovery.MaxStderrTailBytes)
-		isDeadlineExceeded := (run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time))
-		if isDeadlineExceeded {
-			msg := formatPodDeadlineMessage(&pod)
+			var msg string
 			if tail != "" {
-				msg += "\n" + tail
+				msg = fmt.Sprintf("step git checkout failed: exit code %d: %s", exitCode, tail)
+			} else if checkoutErr != nil {
+				msg = fmt.Sprintf("step git checkout failed: %v", checkoutErr)
+			} else {
+				msg = fmt.Sprintf("step git checkout failed: exit code %d", exitCode)
 			}
 			return r.failRun(ctx, &run, &sandbox, msg)
 		}
-
-		var msg string
-		if tail != "" {
-			msg = fmt.Sprintf("step git checkout failed: exit code %d: %s", exitCode, tail)
-		} else if checkoutErr != nil {
-			msg = fmt.Sprintf("step git checkout failed: %v", checkoutErr)
-		} else {
-			msg = fmt.Sprintf("step git checkout failed: exit code %d", exitCode)
-		}
-		return r.failRun(ctx, &run, &sandbox, msg)
 	}
 
 	// -------------------------------------------------------------------------
@@ -2264,6 +2275,83 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	r.cleanupAuthToken(ctx, run.Namespace, run.Name, sandboxKey)
 
 	return ctrl.Result{Requeue: true}, nil
+}
+
+func (r *RunReconciler) populateDiscoveryRepoFromGitMirror(ctx context.Context, req ctrl.Request, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, sandboxClient sandboxclient.Client) (bool, ctrl.Result, error) {
+	log.FromContext(ctx).Info("Sandbox pod is ready; populating repository from git-mirror", "run", run.Name, "commit", run.Spec.Repo.Commit)
+
+	ensureCtx, ensureCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+	ensureErr := r.GitMirror.EnsureCommit(ensureCtx, run.Spec.Repo.URL, run.Spec.Repo.Commit)
+	ensureCancel()
+	if ensureErr != nil {
+		return r.handleGitMirrorDiscoveryError(ctx, req, run, sandbox, pod, "git-mirror ensure", ensureCtx, ensureErr)
+	}
+
+	targetDirectory := path.Join(discovery.SandboxWorkspaceRootForPod(pod), "repo")
+	extractCtx, extractCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+	extractErr := r.GitMirror.ExtractArchiveToSandbox(extractCtx, sandboxClient, run.Spec.Repo.URL, run.Spec.Repo.Commit, nil, targetDirectory)
+	extractCancel()
+	if extractErr != nil {
+		return r.handleGitMirrorDiscoveryError(ctx, req, run, sandbox, pod, "git-mirror archive", extractCtx, extractErr)
+	}
+	return false, ctrl.Result{}, nil
+}
+
+func (r *RunReconciler) handleGitMirrorDiscoveryError(ctx context.Context, req ctrl.Request, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, stepName string, stepCtx context.Context, stepErr error) (bool, ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	if ctx.Err() != nil && errors.Is(stepErr, context.Canceled) {
+		return true, ctrl.Result{}, ctx.Err()
+	}
+	if errors.Is(stepErr, ErrGitMirrorNotReady) {
+		logger.Info("Git-mirror sandbox not ready yet; requeuing discovery", "run", run.Name, "step", stepName)
+		return true, ctrl.Result{RequeueAfter: r.requeueDelay(run.Status.DiscoveryDeadline)}, nil
+	}
+	if run.Status.DiscoveryDeadline != nil && !r.now().Before(run.Status.DiscoveryDeadline.Time) {
+		result, err := r.failRun(ctx, run, sandbox, formatPodDeadlineMessage(pod))
+		return true, result, err
+	}
+	if status.Code(stepErr) == codes.Unauthenticated {
+		result, err := r.failRun(ctx, run, sandbox, fmt.Sprintf("step %s failed: unauthenticated: %v", stepName, stepErr))
+		return true, result, err
+	}
+	if isStepTimeout(stepCtx, stepErr) {
+		result, err := r.failRun(ctx, run, sandbox, fmt.Sprintf("step %s failed: sandbox did not report completion", stepName))
+		return true, result, err
+	}
+	if isUnavailableOrDialTimeout(stepErr) || discovery.IsTransientGitCloneError(stepErr.Error()) {
+		tracker := r.getDiscoveryTracker(req.NamespacedName)
+		tracker.countedAttempts++
+		maxAttempts := r.maxDiscoveryAttempts()
+		if tracker.countedAttempts < maxAttempts {
+			backoffs := r.DiscoveryRetryBackoff
+			if len(backoffs) == 0 {
+				backoffs = DefaultDiscoveryRetryBackoff
+			}
+			requeueAfter := backoffForAttempt(backoffs, tracker.countedAttempts)
+			if run.Status.DiscoveryDeadline != nil {
+				if remaining := run.Status.DiscoveryDeadline.Sub(r.now()); remaining < requeueAfter {
+					requeueAfter = remaining
+				}
+			}
+			retryMessage := fmt.Sprintf("step %s attempt %d of %d failed; retrying", stepName, tracker.countedAttempts, maxAttempts)
+			logger.Info("Git-mirror discovery step failed transiently; requeuing", "run", run.Name, "step", stepName, "attempt", tracker.countedAttempts, "maxAttempts", maxAttempts, "error", stepErr, "requeueAfter", requeueAfter)
+			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
+				meta.SetStatusCondition(&status.Conditions, metav1.Condition{
+					Type: v1alpha1.ConditionTypeDiscovered, Status: metav1.ConditionFalse, Reason: "Discovering",
+					Message: fmt.Sprintf("Running discovery in sandbox (%s)", retryMessage), ObservedGeneration: gen,
+				})
+				status.Message = retryMessage
+			}); updateErr != nil {
+				logger.Error(updateErr, "failed to update run status during git-mirror retry", "attempt", tracker.countedAttempts)
+			}
+			return true, ctrl.Result{RequeueAfter: requeueAfter}, nil
+		}
+		r.clearDiscoveryTracker(req.NamespacedName)
+		result, err := r.failRun(ctx, run, sandbox, fmt.Sprintf("step %s failed after %s: %v", stepName, formatAttemptCount(tracker.countedAttempts), stepErr))
+		return true, result, err
+	}
+	result, err := r.failRun(ctx, run, sandbox, fmt.Sprintf("step %s failed: %v", stepName, stepErr))
+	return true, result, err
 }
 
 func (r *RunReconciler) discoverHarborManifest(
