@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	"github.com/gke-labs/eval-runner/pkg/webhook"
@@ -200,7 +201,7 @@ func TestRunServerURL_WebhookCreatesAndReadsRunsInSessionServer(t *testing.T) {
 	var firstComparison v1alpha1.Comparison
 	if err := kubeClient.Get(ctx, types.NamespacedName{
 		Namespace: namespace,
-		Name:      webhook.ComparisonName("gke-labs/eval-runner", 42, false),
+		Name:      consumer.ComparisonName("gke-labs/eval-runner", 42, false),
 	}, &firstComparison); err != nil {
 		t.Fatalf("Comparison for PR #42 not found in kube-apiserver: %v", err)
 	}
@@ -224,7 +225,7 @@ func TestRunServerURL_WebhookCreatesAndReadsRunsInSessionServer(t *testing.T) {
 	var secondComparison v1alpha1.Comparison
 	if err := kubeClient.Get(ctx, types.NamespacedName{
 		Namespace: namespace,
-		Name:      webhook.ComparisonName("gke-labs/eval-runner", 43, false),
+		Name:      consumer.ComparisonName("gke-labs/eval-runner", 43, false),
 	}, &secondComparison); err != nil {
 		t.Fatalf("Comparison for PR #43 not found in kube-apiserver: %v", err)
 	}
