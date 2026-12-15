@@ -208,6 +208,16 @@ spec:
 				t.Errorf("Expected sandbox %s to be deleted on failure, but found:\n%s", sandboxName, out)
 			}
 
+			// Assert failed Run snapshot was persisted under runs/<commit>/<runName>/run.json
+			runSnapshotContent := harness.ReadControllerArtifact(fmt.Sprintf("artifacts/runs/0000000000000000000000000000000000000000/%s/run.json", runName))
+			var persistedRun v1alpha1.Run
+			if err := json.Unmarshal([]byte(runSnapshotContent), &persistedRun); err != nil {
+				t.Fatalf("Failed to parse persisted failed Run snapshot JSON: %v", err)
+			}
+			if persistedRun.Name != runName || persistedRun.Status.Phase != v1alpha1.RunPhaseFailed {
+				t.Errorf("persisted failed Run = %s (%s), want %s (Failed)", persistedRun.Name, persistedRun.Status.Phase, runName)
+			}
+
 			// Delete Run and assert no sandbox remains
 			harness.runCmd("kubectl", "delete", "run", runName, "-n", "eval-runner")
 			harness.WaitForRunDeleted("eval-runner", runName, 30*time.Second)

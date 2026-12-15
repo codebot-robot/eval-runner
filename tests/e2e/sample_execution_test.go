@@ -1061,12 +1061,39 @@ spec:
 			}
 		}
 
-		// Verify objects actually exist in fake-gcs-server
-		objectsJSON := harness.GetGCSObjects("eval-runner", bucket)
+		// Verify objects actually exist in fake-gcs-server (poll briefly for terminal run.json snapshot)
+		runSnapshotPath := fmt.Sprintf("runs/%s/%s/run.json", commit, runName)
+		var objectsJSON string
+		snapshotDeadline := time.Now().Add(15 * time.Second)
+		for {
+			objectsJSON = harness.GetGCSObjects("eval-runner", bucket)
+			if strings.Contains(objectsJSON, runSnapshotPath) || time.Now().After(snapshotDeadline) {
+				break
+			}
+			time.Sleep(250 * time.Millisecond)
+		}
 		t.Logf("Objects in fake-gcs-server:\n%s", objectsJSON)
 		if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/manifest.json", commit)) {
 			t.Errorf("Expected manifest.json to be stored in fake-gcs-server, but object list was:\n%s", objectsJSON)
 		}
+		if !strings.Contains(objectsJSON, runSnapshotPath) {
+			t.Fatalf("Expected %s to be stored in fake-gcs-server, but object list was:\n%s", runSnapshotPath, objectsJSON)
+		}
+
+		var persistedRun v1alpha1.Run
+		if err := json.Unmarshal(harness.GetGCSObject("eval-runner", bucket, runSnapshotPath), &persistedRun); err != nil {
+			t.Fatalf("failed to unmarshal persisted Run snapshot %s: %v", runSnapshotPath, err)
+		}
+		if persistedRun.APIVersion != v1alpha1.GroupVersion.String() || persistedRun.Kind != "Run" {
+			t.Errorf("persisted Run TypeMeta = %s/%s, want %s/Run", persistedRun.APIVersion, persistedRun.Kind, v1alpha1.GroupVersion.String())
+		}
+		if persistedRun.Name != runName || persistedRun.Status.Phase != v1alpha1.RunPhaseCompleted {
+			t.Errorf("persisted Run = %s (%s), want %s (Completed)", persistedRun.Name, persistedRun.Status.Phase, runName)
+		}
+		if len(persistedRun.Status.Evals) != len(run.Status.Evals) || persistedRun.Status.Summary == nil {
+			t.Errorf("persisted Run missing evals/summary: evals=%d summary=%+v", len(persistedRun.Status.Evals), persistedRun.Status.Summary)
+		}
+
 		for _, task := range run.Status.Evals {
 			if !strings.Contains(objectsJSON, fmt.Sprintf("runs/%s/%s/%s/summary.json", commit, runName, task.ID)) {
 				t.Errorf("Expected summary.json for task %s to be stored in fake-gcs-server", task.ID)

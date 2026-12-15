@@ -15,6 +15,7 @@
 package artifacts_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/internal/fakes"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestLocalDirSink(t *testing.T) {
@@ -592,4 +594,95 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
+}
+
+func TestStoreRun(t *testing.T) {
+	baseDirectory := t.TempDir()
+	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "sample-run-1",
+			Namespace: "eval-runner",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				{Manager: "eval-runner-controller"},
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{
+				URL:    "https://github.com/gke-labs/eval-runner",
+				Commit: "abcdef123456",
+			},
+			Model: "mockllm/model",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Summary: &v1alpha1.RunSummary{
+				EvalsTotal:     1,
+				EvalsCompleted: 1,
+			},
+		},
+	}
+
+	expectedTarget := filepath.Join(baseDirectory, "runs", "abcdef123456", "sample-run-1", "run.json")
+	if target := artifacts.RunTarget(sink, run.Spec.Repo.Commit, run.Name); target != expectedTarget {
+		t.Fatalf("RunTarget = %q, want %q", target, expectedTarget)
+	}
+
+	storedPath, err := artifacts.StoreRunWithTimeout(t.Context(), sink, run)
+	if err != nil {
+		t.Fatalf("StoreRunWithTimeout failed: %v", err)
+	}
+	if storedPath != expectedTarget {
+		t.Errorf("storedPath = %q, want %q", storedPath, expectedTarget)
+	}
+
+	loadedBytes, err := artifacts.LoadWithTimeout(t.Context(), sink, storedPath)
+	if err != nil {
+		t.Fatalf("LoadWithTimeout failed: %v", err)
+	}
+	var loaded v1alpha1.Run
+	if err := json.Unmarshal(loadedBytes, &loaded); err != nil {
+		t.Fatalf("unmarshal loaded run: %v", err)
+	}
+	if loaded.APIVersion != v1alpha1.GroupVersion.String() || loaded.Kind != "Run" {
+		t.Errorf("loaded TypeMeta = %s/%s, want %s/Run", loaded.APIVersion, loaded.Kind, v1alpha1.GroupVersion.String())
+	}
+	if loaded.Name != run.Name || loaded.Namespace != run.Namespace {
+		t.Errorf("loaded metadata = %s/%s, want %s/%s", loaded.Namespace, loaded.Name, run.Namespace, run.Name)
+	}
+	if len(loaded.ManagedFields) != 0 {
+		t.Errorf("expected ManagedFields to be stripped, got %d entries", len(loaded.ManagedFields))
+	}
+	if loaded.Status.Phase != v1alpha1.RunPhaseCompleted || loaded.Status.Summary == nil || loaded.Status.Summary.EvalsCompleted != 1 {
+		t.Errorf("loaded status = %+v, want Completed with 1 eval completed", loaded.Status)
+	}
+
+	if _, err := artifacts.StoreRun(t.Context(), nil, run); !errors.Is(err, artifacts.ErrNoSinkConfigured) {
+		t.Errorf("nil sink error = %v, want ErrNoSinkConfigured", err)
+	}
+	if _, err := artifacts.StoreRun(t.Context(), sink, nil); err == nil {
+		t.Errorf("expected error for nil run")
+	}
+
+	unsafeRun := run.DeepCopy()
+	unsafeRun.Spec.Repo.Commit = "../escape"
+	if _, err := artifacts.StoreRun(t.Context(), sink, unsafeRun); err == nil {
+		t.Errorf("expected error for unsafe commit")
+	}
+
+	hung := make(chan struct{})
+	defer close(hung)
+	hangingSink := &artifacts.SinkInterceptor{
+		Sink: sink,
+		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
+			<-hung
+			return "", nil
+		},
+	}
+	timeoutContext, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := artifacts.StoreRunWithTimeout(timeoutContext, hangingSink, run); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StoreRunWithTimeout error = %v, want context.DeadlineExceeded", err)
+	}
 }

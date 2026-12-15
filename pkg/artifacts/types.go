@@ -320,6 +320,9 @@ type AccessChecker interface {
 // PrebuildMarkerFilename is the filename used for per-commit prebuild completion markers.
 const PrebuildMarkerFilename = "done.json"
 
+// RunSnapshotFilename is the filename used for persisted terminal Run snapshots.
+const RunSnapshotFilename = "run.json"
+
 // PrebuildCompletionMarker records that a named prebuild completed for a commit.
 type PrebuildCompletionMarker struct {
 	Commit       string    `json:"commit"`

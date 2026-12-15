@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/gke-labs/eval-runner/api/v1alpha1"
 )
 
 const defaultGraceWindow = 250 * time.Millisecond
@@ -86,6 +88,22 @@ func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string
 		}
 	}
 	return fmt.Sprintf("runs/%s/prebuilds/%s/%s", trimmedCommit, trimmedPrebuildName, PrebuildMarkerFilename)
+}
+
+// RunTarget resolves the storage target or URI for a persisted Run snapshot
+// (runs/<commit>/<runName>/run.json).
+func RunTarget(sink ArtifactSink, commit, runName string) string {
+	trimmedCommit := strings.TrimSpace(commit)
+	trimmedRunName := strings.TrimSpace(runName)
+	if trimmedCommit == "" || trimmedRunName == "" {
+		return ""
+	}
+	if sink != nil {
+		if prefix := sink.ArtifactPrefix(trimmedCommit); prefix != "" {
+			return fmt.Sprintf("%s%s/%s", prefix, trimmedRunName, RunSnapshotFilename)
+		}
+	}
+	return fmt.Sprintf("runs/%s/%s/%s", trimmedCommit, trimmedRunName, RunSnapshotFilename)
 }
 
 func storeWithTimeout[T any](ctx context.Context, op, target string, fn func() (T, error)) (T, error) {
@@ -166,6 +184,20 @@ func StoreComparisonWithTimeout(ctx context.Context, sink ArtifactSink, compName
 	target := comparisonTarget(sink, compName)
 	return storeWithTimeout(ctx, "store comparison", target, func() (string, error) {
 		return StoreComparison(ctx, sink, compName, data)
+	})
+}
+
+// StoreRunWithTimeout executes StoreRun concurrently, returning immediately if ctx expires.
+func StoreRunWithTimeout(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	if run == nil {
+		return "", fmt.Errorf("run must not be nil")
+	}
+	target := RunTarget(sink, run.Spec.Repo.Commit, run.Name)
+	return storeWithTimeout(ctx, "store run snapshot", target, func() (string, error) {
+		return StoreRun(ctx, sink, run)
 	})
 }
 
