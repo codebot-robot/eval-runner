@@ -14,7 +14,11 @@
 
 package controller
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/gke-labs/eval-runner/pkg/discovery"
+)
 
 func TestGitMirrorRepoKey(t *testing.T) {
 	keyA, err := GitMirrorRepoKey("https://github.com/gke-labs/eval-runner")
@@ -48,5 +52,13 @@ func TestGitMirrorValidation(t *testing.T) {
 	}
 	if got, err := validateGitMirrorRelativePath("./sub/file.txt"); err != nil || got != "sub/file.txt" {
 		t.Errorf("validateGitMirrorRelativePath = (%q, %v), want (%q, nil)", got, err, "sub/file.txt")
+	}
+	for _, invalidDirectory := range []string{"", " ", ".", "..", "/", "../repo", "-rf", "/repo\n"} {
+		if _, err := validateSandboxExtractDirectory(invalidDirectory); err == nil {
+			t.Errorf("expected error for invalid target directory %q", invalidDirectory)
+		}
+	}
+	if got, err := validateSandboxExtractDirectory(discovery.SandboxRepoDirectory + "/"); err != nil || got != discovery.SandboxRepoDirectory {
+		t.Errorf("validateSandboxExtractDirectory = (%q, %v), want (%q, nil)", got, err, discovery.SandboxRepoDirectory)
 	}
 }

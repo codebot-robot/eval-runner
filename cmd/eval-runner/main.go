@@ -429,6 +429,31 @@ func main() {
 	sessionMessageEvents := controller.NewRequestSource()
 	assistantMessageEvents := controller.NewRequestSource()
 
+	sandboxClientCache := controller.NewSandboxClientCache(controller.SandboxClientCacheOptions{
+		Logger: setupLog.WithName("sandbox-client-cache"),
+	})
+
+	var gitMirror *controller.GitMirror
+	if clusterConfig.GitMirrorEnabled {
+		gitMirror = controller.NewGitMirror(controller.GitMirrorOptions{
+			Client:              mgr.GetClient(),
+			APIReader:           mgr.GetAPIReader(),
+			PKIManager:          pkiManager,
+			ClientFactory:       clientFactory,
+			ClientCache:         sandboxClientCache,
+			ControllerNamespace: evalRunnerNamespace,
+			SandboxNamespace:    sandboxNamespace,
+			StorageSize:         clusterConfig.GitMirrorStorageSize,
+			SandboxOptions: discovery.SandboxOptions{
+				ServerCertSecret: pki.ServerSecretName(discovery.DefaultGitMirrorSandboxName),
+				CAConfigMap:      pki.DefaultCAConfigMapName,
+				SandboxdImage:    clusterConfig.SandboxdImage,
+			},
+		})
+		defer gitMirror.Close()
+		setupLog.Info("git-mirror enabled", "sandboxNamespace", sandboxNamespace, "storageSize", clusterConfig.GitMirrorStorageSize)
+	}
+
 	reconciler := &controller.RunReconciler{
 		Client:               mgr.GetClient(),
 		APIReader:            mgr.GetAPIReader(),
@@ -440,6 +465,7 @@ func main() {
 		RunEvents:            runEvents,
 		SessionEvents:        sessionEvents,
 		ClientFactory:        clientFactory,
+		GitMirror:            gitMirror,
 		ControllerNamespace:  evalRunnerNamespace,
 		SandboxNamespace:     sandboxNamespace,
 		PKIManager:           pkiManager,
@@ -480,9 +506,6 @@ func main() {
 	}
 
 	modelCacheStore := modelcache.NewArtifactSinkStore(sink)
-	sandboxClientCache := controller.NewSandboxClientCache(controller.SandboxClientCacheOptions{
-		Logger: setupLog.WithName("sandbox-client-cache"),
-	})
 
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:                 mgr.GetClient(),
