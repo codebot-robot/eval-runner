@@ -32,26 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-type oversizedArtifactSink struct {
-	artifacts.ArtifactSink
-	data []byte
-	err  error
-}
-
-func (s *oversizedArtifactSink) Load(ctx context.Context, path string) ([]byte, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return s.data, nil
-}
-
-func (s *oversizedArtifactSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	if s.err != nil {
-		return nil, s.err
-	}
-	return io.NopCloser(bytes.NewReader(s.data)), nil
-}
-
 func TestFormatByteSize64(t *testing.T) {
 	testCases := []struct {
 		name      string
@@ -633,12 +613,18 @@ func TestServerTaskArtifacts(t *testing.T) {
 	})
 
 	t.Run("BoundedReadSize_ExceedsDefaultMaxLoadBytes_413", func(t *testing.T) {
+		oversizedData := make([]byte, artifacts.DefaultMaxLoadBytes+1)
 		oversizedServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &oversizedArtifactSink{
-				ArtifactSink: sink,
-				data:         make([]byte, artifacts.DefaultMaxLoadBytes+1),
+			ArtifactSink: &artifacts.SinkInterceptor{
+				Sink: sink,
+				OnLoad: func(ctx context.Context, path string) ([]byte, error) {
+					return oversizedData, nil
+				},
+				OnOpenStream: func(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
+					return io.NopCloser(bytes.NewReader(oversizedData)), nil
+				},
 			},
 		})
 		req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
@@ -652,12 +638,14 @@ func TestServerTaskArtifacts(t *testing.T) {
 		tooLargeErrServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &oversizedArtifactSink{
-				ArtifactSink: sink,
-				err: &artifacts.ArtifactTooLargeError{
-					File:  "logs-litellm.log",
-					Size:  artifacts.DefaultMaxLoadBytes + 100,
-					Limit: artifacts.DefaultMaxLoadBytes,
+			ArtifactSink: &artifacts.SinkInterceptor{
+				Sink: sink,
+				Before: func(context.Context, string) error {
+					return &artifacts.ArtifactTooLargeError{
+						File:  "logs-litellm.log",
+						Size:  artifacts.DefaultMaxLoadBytes + 100,
+						Limit: artifacts.DefaultMaxLoadBytes,
+					}
 				},
 			},
 		})
@@ -674,7 +662,12 @@ func TestServerTaskArtifacts(t *testing.T) {
 		errorServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink:     &errorSink{err: errors.New("gs://secret-bucket permission denied")},
+			ArtifactSink: &artifacts.SinkInterceptor{
+				Sink: sink,
+				Before: func(context.Context, string) error {
+					return errors.New("gs://secret-bucket permission denied")
+				},
+			},
 		})
 		reqErr := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/artifact-run/evals/triage%2Frunbook_lookup/artifacts/litellm.log", nil)
 		respErr := httptest.NewRecorder()

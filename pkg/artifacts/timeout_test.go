@@ -17,6 +17,7 @@ package artifacts_test
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,149 +25,13 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 )
 
-type blockingSink struct {
-	artifacts.ArtifactSink
-	blockStoreManifest   chan struct{}
-	blockStoreArtifact   chan struct{}
-	blockStoreComparison chan struct{}
-	blockLoad            chan struct{}
-}
-
-func (b *blockingSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	if b.blockStoreManifest != nil {
-		select {
-		case <-b.blockStoreManifest:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	return "gs://bucket/manifest.json", nil
-}
-
-func (b *blockingSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	if b.blockStoreArtifact != nil {
-		select {
-		case <-b.blockStoreArtifact:
-		case <-ctx.Done():
-			return artifacts.StoredArtifact{}, ctx.Err()
-		}
-	}
-	return artifacts.StoredArtifact{Location: "gs://bucket/artifact.json", Hash: "sha256:blocking"}, nil
-}
-
-func (b *blockingSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	if b.blockStoreComparison != nil {
-		select {
-		case <-b.blockStoreComparison:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		}
-	}
-	return "gs://bucket/comparison.json", nil
-}
-
-func (b *blockingSink) Load(ctx context.Context, path string) ([]byte, error) {
-	if b.blockLoad != nil {
-		select {
-		case <-b.blockLoad:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-	return []byte("data"), nil
-}
-
-func (b *blockingSink) ArtifactPrefix(commit string) string {
-	return "gs://bucket/runs/" + commit + "/"
-}
-
-type unyieldingSink struct {
-	artifacts.ArtifactSink
-}
-
-func (u *unyieldingSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	ch := make(chan struct{})
-	<-ch // Never returns, completely hung
-	return "", nil
-}
-
-func (u *unyieldingSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	ch := make(chan struct{})
-	<-ch
-	return artifacts.StoredArtifact{}, nil
-}
-
-func (u *unyieldingSink) StoreComparison(ctx context.Context, compName string, data []byte) (string, error) {
-	ch := make(chan struct{})
-	<-ch
-	return "", nil
-}
-
-func (u *unyieldingSink) Load(ctx context.Context, path string) ([]byte, error) {
-	ch := make(chan struct{})
-	<-ch
-	return nil, nil
-}
-
-func (u *unyieldingSink) ArtifactPrefix(commit string) string {
-	return "gs://bucket/runs/" + commit + "/"
-}
-
-func (u *unyieldingSink) IsDurable() bool {
-	return true
-}
-
-func (u *unyieldingSink) Close() error {
-	return nil
-}
-
-type graceWindowSink struct {
-	artifacts.ArtifactSink
-	errToReturn error
-}
-
-func (g *graceWindowSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
-	return "", g.errToReturn
-}
-
-func (g *graceWindowSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
-	return artifacts.StoredArtifact{}, g.errToReturn
-}
-
-func (g *graceWindowSink) StoreComparison(ctx context.Context, compName string, data []byte) (string, error) {
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
-	return "", g.errToReturn
-}
-
-func (g *graceWindowSink) Load(ctx context.Context, path string) ([]byte, error) {
-	<-ctx.Done()
-	time.Sleep(10 * time.Millisecond)
-	return nil, g.errToReturn
-}
-
-func (g *graceWindowSink) ArtifactPrefix(commit string) string {
-	return "gs://bucket/runs/" + commit + "/"
-}
-
-func (g *graceWindowSink) IsDurable() bool {
-	return true
-}
-
-func (g *graceWindowSink) Close() error {
-	return nil
-}
-
 func TestTimeoutWrappers_CancelPromptly(t *testing.T) {
-	sink := &blockingSink{
-		blockStoreManifest:   make(chan struct{}),
-		blockStoreArtifact:   make(chan struct{}),
-		blockStoreComparison: make(chan struct{}),
-		blockLoad:            make(chan struct{}),
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		Before: func(ctx context.Context, _ string) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
 	}
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
@@ -243,7 +108,16 @@ func TestTimeoutWrappers_CancelPromptly(t *testing.T) {
 }
 
 func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
-	sink := &unyieldingSink{}
+	baseDir := t.TempDir()
+	hung := make(chan struct{})
+	defer close(hung)
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: baseDir},
+		Before: func(context.Context, string) error {
+			<-hung
+			return errors.New("test finished")
+		},
+	}
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "abcdef12",
@@ -258,8 +132,9 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 		errMsg := err.Error()
-		if !strings.HasPrefix(errMsg, "store manifest for gs://bucket/runs/abcdef12/manifest.json:") {
-			t.Errorf("expected error to name operation and manifest target URI, got: %v", errMsg)
+		wantPrefix := "store manifest for " + filepath.Join(baseDir, "runs", "abcdef12", "manifest.json") + ":"
+		if !strings.HasPrefix(errMsg, wantPrefix) {
+			t.Errorf("expected error to start with %q, got: %v", wantPrefix, errMsg)
 		}
 		if !strings.Contains(errMsg, "sink did not report completion within deadline") {
 			t.Errorf("expected error to indicate sink completion deadline, got: %v", errMsg)
@@ -277,8 +152,9 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 		errMsg := err.Error()
-		if !strings.HasPrefix(errMsg, "store artifact for gs://bucket/runs/abcdef12/test-run/task-abc/eval.json:") {
-			t.Errorf("expected error to name operation and artifact target URI, got: %v", errMsg)
+		wantPrefix := "store artifact for " + filepath.Join(baseDir, "runs", "abcdef12", "test-run", "task-abc", "eval.json") + ":"
+		if !strings.HasPrefix(errMsg, wantPrefix) {
+			t.Errorf("expected error to start with %q, got: %v", wantPrefix, errMsg)
 		}
 		if !strings.Contains(errMsg, "sink did not report completion within deadline") {
 			t.Errorf("expected error to indicate sink completion deadline, got: %v", errMsg)
@@ -296,8 +172,9 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 			t.Fatal("expected error, got nil")
 		}
 		errMsg := err.Error()
-		if !strings.HasPrefix(errMsg, "store comparison for gs://bucket/comparisons/comp-xyz.json:") {
-			t.Errorf("expected error to name operation and comparison target URI, got: %v", errMsg)
+		wantPrefix := "store comparison for " + filepath.Join(baseDir, "comparisons", "comp-xyz.json") + ":"
+		if !strings.HasPrefix(errMsg, wantPrefix) {
+			t.Errorf("expected error to start with %q, got: %v", wantPrefix, errMsg)
 		}
 		if !strings.Contains(errMsg, "sink did not report completion within deadline") {
 			t.Errorf("expected error to indicate sink completion deadline, got: %v", errMsg)
@@ -310,14 +187,15 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 	t.Run("LoadWithTimeout names operation and target", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
-		loadPath := "gs://bucket/runs/abcdef12/manifest.json"
+		loadPath := filepath.Join(baseDir, "runs", "abcdef12", "manifest.json")
 		_, err := artifacts.LoadWithTimeout(ctx, sink, loadPath)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
 		errMsg := err.Error()
-		if !strings.HasPrefix(errMsg, "load artifact from gs://bucket/runs/abcdef12/manifest.json:") {
-			t.Errorf("expected error to name operation and target path, got: %v", errMsg)
+		wantPrefix := "load artifact from " + loadPath + ":"
+		if !strings.HasPrefix(errMsg, wantPrefix) {
+			t.Errorf("expected error to start with %q, got: %v", wantPrefix, errMsg)
 		}
 		if !strings.Contains(errMsg, "sink did not report completion within deadline") {
 			t.Errorf("expected error to indicate sink completion deadline, got: %v", errMsg)
@@ -330,7 +208,14 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 
 func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 	sinkErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &graceWindowSink{errToReturn: sinkErr}
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		Before: func(ctx context.Context, _ string) error {
+			<-ctx.Done()
+			time.Sleep(10 * time.Millisecond)
+			return sinkErr
+		},
+	}
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "abcdef12",

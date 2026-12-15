@@ -37,7 +37,9 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/internal/fakes"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -414,27 +416,15 @@ func TestServer_FooterExposesVersion(t *testing.T) {
 	}
 }
 
-type mockFooterSink struct {
-	artifacts.ArtifactSink
-	bucket string
-}
-
-func (m *mockFooterSink) Bucket() string {
-	return m.bucket
-}
-
-func (m *mockFooterSink) ArtifactPrefix(commit string) string {
-	return "gs://" + m.bucket + "/" + commit
-}
-
-func (m *mockFooterSink) Close() error {
-	return nil
-}
-
 func TestServer_ArtifactFooter(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseRun, candRun, comp := sampleFixtures()
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseRun, candRun, comp).Build()
+
+	gcsSink, err := gcs.New(t.Context(), "gs://eval-bucket", gcs.WithStorageClient(fakes.NewFakeStorageClient()))
+	if err != nil {
+		t.Fatalf("gcs.New failed: %v", err)
+	}
 
 	testCases := []struct {
 		name       string
@@ -448,7 +438,7 @@ func TestServer_ArtifactFooter(t *testing.T) {
 		},
 		{
 			name:       "GCS bucket sink",
-			sink:       &mockFooterSink{bucket: "eval-bucket"},
+			sink:       gcsSink,
 			wantFooter: "artifacts: gs://eval-bucket",
 		},
 		{
@@ -2031,35 +2021,6 @@ func TestServerRunDetail_SampleRange(t *testing.T) {
 	}
 }
 
-type errorSink struct {
-	err error
-}
-
-func (s *errorSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	return artifacts.StoredArtifact{}, nil
-}
-func (s *errorSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "", nil
-}
-func (s *errorSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	return "", nil
-}
-func (s *errorSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return nil, s.err
-}
-func (s *errorSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, s.err
-}
-func (s *errorSink) ArtifactPrefix(commit string) string {
-	return ""
-}
-func (s *errorSink) IsDurable() bool {
-	return false
-}
-func (s *errorSink) Close() error {
-	return nil
-}
-
 func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseDir := t.TempDir()
@@ -2572,7 +2533,12 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		serverWithErrSink := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink:     &errorSink{err: wrappedErr},
+			ArtifactSink: &artifacts.SinkInterceptor{
+				Sink: sink,
+				Before: func(context.Context, string) error {
+					return wrappedErr
+				},
+			},
 		})
 
 		paths := []string{
@@ -3270,36 +3236,33 @@ func (reader *failingMidStreamReader) Read(buffer []byte) (int, error) {
 	return 0, reader.err
 }
 
-type trackingStreamSink struct {
-	artifacts.ArtifactSink
-	openCount      atomic.Int32
-	closeCount     atomic.Int32
-	lastHash       string
-	overrideStream func(path string, hash string) (io.ReadCloser, error)
-}
-
-func (sink *trackingStreamSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	sink.openCount.Add(1)
-	sink.lastHash = hash
-	var stream io.ReadCloser
-	var err error
-	if sink.overrideStream != nil {
-		stream, err = sink.overrideStream(path, hash)
-	} else {
-		stream, err = sink.ArtifactSink.OpenStream(ctx, path, hash)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &trackingReadCloser{
-		inner:   stream,
-		onClose: func() { sink.closeCount.Add(1) },
-	}, nil
-}
-
 func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
-	baseSink := artifacts.NewInMemorySink()
-	trackedSink := &trackingStreamSink{ArtifactSink: baseSink}
+	baseSink := &artifacts.LocalDirSink{BaseDir: testingT.TempDir()}
+	var openCount atomic.Int32
+	var closeCount atomic.Int32
+	var lastHash string
+	var overrideStream func(path string, hash string) (io.ReadCloser, error)
+	trackedSink := &artifacts.SinkInterceptor{
+		Sink: baseSink,
+		OnOpenStream: func(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
+			openCount.Add(1)
+			lastHash = hash
+			var stream io.ReadCloser
+			var err error
+			if overrideStream != nil {
+				stream, err = overrideStream(path, hash)
+			} else {
+				stream, err = baseSink.OpenStream(ctx, path, hash)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return &trackingReadCloser{
+				inner:   stream,
+				onClose: func() { closeCount.Add(1) },
+			}, nil
+		},
+	}
 	commit := "commitlarge1234"
 	taskID := "task/large"
 
@@ -3382,8 +3345,8 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	if strings.Contains(listBody, "transcripts unavailable") || !strings.Contains(listBody, expectedSampleLink) {
 		testingT.Errorf("unexpected >10 MiB samples body:\n%s", listBody)
 	}
-	if trackedSink.openCount.Load() != 1 || trackedSink.closeCount.Load() != 1 || trackedSink.lastHash != largeStored.Hash {
-		testingT.Errorf("expected 1 open/close with hash %q, got open=%d close=%d hash=%q", largeStored.Hash, trackedSink.openCount.Load(), trackedSink.closeCount.Load(), trackedSink.lastHash)
+	if openCount.Load() != 1 || closeCount.Load() != 1 || lastHash != largeStored.Hash {
+		testingT.Errorf("expected 1 open/close with hash %q, got open=%d close=%d hash=%q", largeStored.Hash, openCount.Load(), closeCount.Load(), lastHash)
 	}
 
 	// Second view and transcript page hit in-memory cache without re-opening stream.
@@ -3394,8 +3357,8 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 	secondResponse := httptest.NewRecorder()
 	server.ServeHTTP(secondResponse, requestList)
-	if secondResponse.Code != http.StatusOK || trackedSink.openCount.Load() != 1 {
-		testingT.Fatalf("expected second view to hit cache (openCount=1), got code=%d openCount=%d", secondResponse.Code, trackedSink.openCount.Load())
+	if secondResponse.Code != http.StatusOK || openCount.Load() != 1 {
+		testingT.Fatalf("expected second view to hit cache (openCount=1), got code=%d openCount=%d", secondResponse.Code, openCount.Load())
 	}
 
 	// 2. Legacy run without LogHash loads cleanly.
@@ -3403,12 +3366,12 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	legacyServer := NewServer(Config{Client: legacyClient, ArtifactSink: trackedSink})
 	legacyResponse := httptest.NewRecorder()
 	legacyServer.ServeHTTP(legacyResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/legacy-run/evals/task%2Flarge/samples", nil))
-	if legacyResponse.Code != http.StatusOK || trackedSink.lastHash != "" || trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
-		testingT.Fatalf("legacy run failed: code=%d hash=%q open=%d close=%d", legacyResponse.Code, trackedSink.lastHash, trackedSink.openCount.Load(), trackedSink.closeCount.Load())
+	if legacyResponse.Code != http.StatusOK || lastHash != "" || closeCount.Load() != openCount.Load() {
+		testingT.Fatalf("legacy run failed: code=%d hash=%q open=%d close=%d", legacyResponse.Code, lastHash, openCount.Load(), closeCount.Load())
 	}
 
 	// 3. Sandbox results.json log renders samples and transcript and hits cache on second view.
-	opensBeforeResults := trackedSink.openCount.Load()
+	opensBeforeResults := openCount.Load()
 	resultsResponse := httptest.NewRecorder()
 	server.ServeHTTP(resultsResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/evals/task%2Fresults/samples", nil))
 	if resultsResponse.Code != http.StatusOK || !strings.Contains(resultsResponse.Body.String(), "sample-results-1") || !strings.Contains(resultsResponse.Body.String(), "all checks passed") {
@@ -3416,8 +3379,8 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 	resultsTranscript := httptest.NewRecorder()
 	server.ServeHTTP(resultsTranscript, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/results-run/evals/task%2Fresults/samples/sample-results-1", nil))
-	if resultsTranscript.Code != http.StatusOK || trackedSink.openCount.Load() != opensBeforeResults+1 || trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
-		testingT.Fatalf("unexpected results.json transcript/cache counts: code=%d open=%d close=%d", resultsTranscript.Code, trackedSink.openCount.Load(), trackedSink.closeCount.Load())
+	if resultsTranscript.Code != http.StatusOK || openCount.Load() != opensBeforeResults+1 || closeCount.Load() != openCount.Load() {
+		testingT.Fatalf("unexpected results.json transcript/cache counts: code=%d open=%d close=%d", resultsTranscript.Code, openCount.Load(), closeCount.Load())
 	}
 
 	// 4. Parse error closes stream and renders updated unparsable message (no size-limit text).
@@ -3426,57 +3389,46 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	if badResponse.Code != http.StatusOK || !strings.Contains(badResponse.Body.String(), "The evaluation log could not be parsed.") || strings.Contains(badResponse.Body.String(), "exceeded the size limit") {
 		testingT.Errorf("unexpected unparsable page: code=%d body=%s", badResponse.Code, badResponse.Body.String())
 	}
-	if trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
-		testingT.Errorf("stream not closed on parse error: open=%d close=%d", trackedSink.openCount.Load(), trackedSink.closeCount.Load())
+	if closeCount.Load() != openCount.Load() {
+		testingT.Errorf("stream not closed on parse error: open=%d close=%d", openCount.Load(), closeCount.Load())
 	}
 
 	// 5. Mid-stream read error is treated as unavailable (not unparsable), closes stream, and is NOT cached.
 	var failedOnce atomic.Bool
-	trackedSink.overrideStream = func(path string, hash string) (io.ReadCloser, error) {
+	overrideStream = func(path string, hash string) (io.ReadCloser, error) {
 		if path == readErrorStored.Location && failedOnce.CompareAndSwap(false, true) {
 			return io.NopCloser(&failingMidStreamReader{prefix: []byte(`{"version": 2, `), err: io.ErrUnexpectedEOF}), nil
 		}
 		return baseSink.OpenStream(testingT.Context(), path, hash)
 	}
-	opensBeforeReadError := trackedSink.openCount.Load()
+	opensBeforeReadError := openCount.Load()
 	readErrorResponse := httptest.NewRecorder()
 	server.ServeHTTP(readErrorResponse, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/evals/task%2Fread-error/samples", nil))
 	if readErrorResponse.Code != http.StatusOK || !strings.Contains(readErrorResponse.Body.String(), "the evaluation log could not be loaded") || strings.Contains(readErrorResponse.Body.String(), "could not be parsed") {
 		testingT.Fatalf("expected unavailable fallback for mid-stream read error, got code=%d body=%s", readErrorResponse.Code, readErrorResponse.Body.String())
 	}
-	if trackedSink.closeCount.Load() != trackedSink.openCount.Load() {
-		testingT.Errorf("stream not closed on mid-stream read error: open=%d close=%d", trackedSink.openCount.Load(), trackedSink.closeCount.Load())
+	if closeCount.Load() != openCount.Load() {
+		testingT.Errorf("stream not closed on mid-stream read error: open=%d close=%d", openCount.Load(), closeCount.Load())
 	}
 	// Retry after transient read error must re-open stream (not cached) and load full samples.
 	readErrorRetry := httptest.NewRecorder()
 	server.ServeHTTP(readErrorRetry, httptest.NewRequest(http.MethodGet, "/runs/eval-runner/read-error-run/evals/task%2Fread-error/samples", nil))
-	if readErrorRetry.Code != http.StatusOK || strings.Contains(readErrorRetry.Body.String(), "transcripts unavailable") || trackedSink.openCount.Load() != opensBeforeReadError+2 {
-		testingT.Fatalf("expected retry after mid-stream error to re-open and succeed, got code=%d opens=%d body=%s", readErrorRetry.Code, trackedSink.openCount.Load()-opensBeforeReadError, readErrorRetry.Body.String())
+	if readErrorRetry.Code != http.StatusOK || strings.Contains(readErrorRetry.Body.String(), "transcripts unavailable") || openCount.Load() != opensBeforeReadError+2 {
+		testingT.Fatalf("expected retry after mid-stream error to re-open and succeed, got code=%d opens=%d body=%s", readErrorRetry.Code, openCount.Load()-opensBeforeReadError, readErrorRetry.Body.String())
 	}
 }
 
-type mockGCSTaskSink struct {
-	artifacts.ArtifactSink
-	bucket string
-}
-
-func (m *mockGCSTaskSink) ArtifactPrefix(commit string) string {
-	return fmt.Sprintf("gs://%s/runs/%s/", m.bucket, commit)
-}
-
-func (m *mockGCSTaskSink) Load(ctx context.Context, path string) ([]byte, error) {
-	memPath := "mem://" + strings.TrimPrefix(path, fmt.Sprintf("gs://%s/", m.bucket))
-	return m.ArtifactSink.Load(ctx, memPath)
-}
-
-func (m *mockGCSTaskSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	memPath := "mem://" + strings.TrimPrefix(path, fmt.Sprintf("gs://%s/", m.bucket))
-	return m.ArtifactSink.OpenStream(ctx, memPath, hash)
-}
-
 func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) {
-	inMem := artifacts.NewInMemorySink()
 	bucket := "my-eval-bucket"
+	gcsSink, err := gcs.New(
+		t.Context(),
+		"gs://"+bucket,
+		gcs.WithStorageClient(fakes.NewFakeStorageClient()),
+		gcs.WithCacheDirectory(t.TempDir()),
+	)
+	if err != nil {
+		t.Fatalf("gcs.New failed: %v", err)
+	}
 	commit := "commitgcs1234"
 	taskID := "task/gcs"
 
@@ -3502,18 +3454,11 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 	}
 
 	unparsableLog := []byte("{invalid json")
-	stored, err := inMem.StoreArtifact(t.Context(), meta, "inspect.json", unparsableLog)
+	stored, err := gcsSink.StoreArtifact(t.Context(), meta, "inspect.json", unparsableLog)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
-	rawPath := stored.Location
-
-	gcsSink := &mockGCSTaskSink{
-		ArtifactSink: inMem,
-		bucket:       bucket,
-	}
-
-	gcsLogPath := fmt.Sprintf("gs://%s/%s", bucket, strings.TrimPrefix(rawPath, "mem://"))
+	gcsLogPath := stored.Location
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -3669,7 +3614,8 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	commit := "commitcollide1234"
 	evalID := "docs/readme"
-	sharedLogPath := "mem://runs/" + commit + "/docs/readme/results.json"
+	baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sharedLogPath := baseSink.ArtifactPrefix(commit) + "docs/readme/results.json"
 
 	firstLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-first", "passed": true, "score": 1.0, "message": "first run transcript body"}]}`)
 	secondLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-second", "passed": false, "score": 0.0, "message": "second run transcript body"}]}`)
@@ -3677,10 +3623,11 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	secondHash := "sha256:2222222222222222222222222222222222222222222222222222222222222222"
 	mismatchedHash := "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 
-	baseSink := artifacts.NewInMemorySink()
-	trackedSink := &trackingStreamSink{
-		ArtifactSink: baseSink,
-		overrideStream: func(path string, hash string) (io.ReadCloser, error) {
+	var openCount atomic.Int32
+	trackedSink := &artifacts.SinkInterceptor{
+		Sink: baseSink,
+		OnOpenStream: func(_ context.Context, path string, hash string) (io.ReadCloser, error) {
+			openCount.Add(1)
 			if path != sharedLogPath {
 				return nil, fmt.Errorf("%s: %w", path, artifacts.ErrNotFound)
 			}
@@ -3738,8 +3685,8 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	if secondTranscript.Code != http.StatusOK || !strings.Contains(secondTranscript.Body.String(), "second run transcript body") || strings.Contains(secondTranscript.Body.String(), "first run transcript body") {
 		t.Errorf("expected run-second transcript, got code=%d body=%s", secondTranscript.Code, secondTranscript.Body.String())
 	}
-	if trackedSink.openCount.Load() != 2 {
-		t.Errorf("expected 2 OpenStream calls (one per logHash), got %d", trackedSink.openCount.Load())
+	if openCount.Load() != 2 {
+		t.Errorf("expected 2 OpenStream calls (one per logHash), got %d", openCount.Load())
 	}
 
 	// 3. Repeat run-first transcript request: hits run-first's cache entry without re-opening storage.
@@ -3748,8 +3695,8 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	if firstTranscript.Code != http.StatusOK || !strings.Contains(firstTranscript.Body.String(), "first run transcript body") {
 		t.Errorf("expected run-first cached transcript, got code=%d body=%s", firstTranscript.Code, firstTranscript.Body.String())
 	}
-	if trackedSink.openCount.Load() != 2 {
-		t.Errorf("expected cache hit for run-first (openCount=2), got %d", trackedSink.openCount.Load())
+	if openCount.Load() != 2 {
+		t.Errorf("expected cache hit for run-first (openCount=2), got %d", openCount.Load())
 	}
 
 	// 4. Request run-mismatched after cache is warm: must not serve run-first or run-second samples.
@@ -3769,7 +3716,7 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 
 func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	t.Run("HashMismatchAndMismatchedSummary_RefusesFallbackAndLogsError", func(t *testing.T) {
-		baseSink := artifacts.NewInMemorySink()
+		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		commit := "commitmismatch1234"
 		evalID := "triage/check"
 		passScore := 1.0
@@ -3790,13 +3737,13 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		}
 
 		failingHash := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		trackedSink := &trackingStreamSink{
-			ArtifactSink: baseSink,
-			overrideStream: func(path string, hash string) (io.ReadCloser, error) {
+		trackedSink := &artifacts.SinkInterceptor{
+			Sink: baseSink,
+			OnOpenStream: func(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 				if hash != "" && hash != storedPassing.Hash {
 					return nil, fmt.Errorf("expected %s, got %s: %w", hash, storedPassing.Hash, artifacts.ErrHashMismatch)
 				}
-				return baseSink.OpenStream(t.Context(), path, hash)
+				return baseSink.OpenStream(ctx, path, hash)
 			},
 		}
 

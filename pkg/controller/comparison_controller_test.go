@@ -23,7 +23,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"os"
@@ -18065,6 +18064,7 @@ func TestEnsureBatchRun_InheritsLabels(t *testing.T) {
 
 func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 	scheme := setupScheme(t)
+	baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	candRun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -18087,7 +18087,7 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 				{
 					ID:      "task-1",
 					Phase:   v1alpha1.EvalPhaseCompleted,
-					LogPath: "gs://bucket/runs/c123456/task-1/eval.json",
+					LogPath: baseSink.ArtifactPrefix("c123456") + "task-1/eval.json",
 				},
 			},
 		},
@@ -18114,7 +18114,7 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 				{
 					ID:      "task-1",
 					Phase:   v1alpha1.EvalPhaseCompleted,
-					LogPath: "gs://bucket/runs/b123456/task-1/eval.json",
+					LogPath: baseSink.ArtifactPrefix("b123456") + "task-1/eval.json",
 				},
 			},
 		},
@@ -18136,17 +18136,13 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	sink := &fakeBlockingOrFailingSink{
-		storeManifestFn: nil,
-	}
-	// override Load on fakeBlockingOrFailingSink
-	blockingSink := &blockingSinkComparison{
-		loadFn: func(ctx context.Context, path string) ([]byte, error) {
+	blockingSink := &artifacts.SinkInterceptor{
+		Sink: baseSink,
+		OnLoad: func(ctx context.Context, path string) ([]byte, error) {
 			<-hungCh
 			return []byte("{}"), nil
 		},
 	}
-	_ = sink
 
 	cl := fake.NewClientBuilder().
 		WithScheme(scheme).
@@ -18181,45 +18177,6 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 	if !strings.Contains(updated.Status.Message, "sink did not report completion within deadline") {
 		t.Errorf("expected status message to contain 'sink did not report completion within deadline', got: %s", updated.Status.Message)
 	}
-}
-
-type blockingSinkComparison struct {
-	loadFn func(ctx context.Context, path string) ([]byte, error)
-}
-
-func (b *blockingSinkComparison) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	return artifacts.StoredArtifact{}, nil
-}
-
-func (b *blockingSinkComparison) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "", nil
-}
-
-func (b *blockingSinkComparison) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	return "", nil
-}
-
-func (b *blockingSinkComparison) Load(ctx context.Context, path string) ([]byte, error) {
-	if b.loadFn != nil {
-		return b.loadFn(ctx, path)
-	}
-	return []byte("{}"), nil
-}
-
-func (b *blockingSinkComparison) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (b *blockingSinkComparison) ArtifactPrefix(commit string) string {
-	return "gs://bucket/runs/" + commit + "/"
-}
-
-func (b *blockingSinkComparison) IsDurable() bool {
-	return true
-}
-
-func (b *blockingSinkComparison) Close() error {
-	return nil
 }
 
 type headMoveFixture struct {

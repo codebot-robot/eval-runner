@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -7615,42 +7614,6 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 	})
 }
 
-type transientErrorSink struct {
-	err error
-}
-
-func (s *transientErrorSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	return artifacts.StoredArtifact{}, s.err
-}
-
-func (s *transientErrorSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "", s.err
-}
-
-func (s *transientErrorSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	return "", s.err
-}
-
-func (s *transientErrorSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return nil, s.err
-}
-
-func (s *transientErrorSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, s.err
-}
-
-func (s *transientErrorSink) ArtifactPrefix(commit string) string {
-	return "mem://runs/" + commit + "/"
-}
-
-func (s *transientErrorSink) IsDurable() bool {
-	return false
-}
-
-func (s *transientErrorSink) Close() error {
-	return nil
-}
-
 func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	scheme := setupScheme(t)
 
@@ -8055,8 +8018,11 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Running task with no Samples/LogPath and probe error other than not-found returns error", func(t *testing.T) {
-		transientErrSink := &transientErrorSink{
-			err: errors.New("storage network timeout"),
+		transientErrSink := &artifacts.SinkInterceptor{
+			Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			Before: func(context.Context, string) error {
+				return errors.New("storage network timeout")
+			},
 		}
 
 		limit := 2
@@ -13190,49 +13156,6 @@ func TestReconcile_HungExecuteInTaskExecutionTimesOut(t *testing.T) {
 	}
 }
 
-type fakeBlockingOrFailingSink struct {
-	storeManifestFn func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error)
-	storeArtifactFn func(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error)
-}
-
-func (s *fakeBlockingOrFailingSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	if s.storeManifestFn != nil {
-		return s.storeManifestFn(ctx, meta, data)
-	}
-	return "gs://bucket/manifest.json", nil
-}
-
-func (s *fakeBlockingOrFailingSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	if s.storeArtifactFn != nil {
-		return s.storeArtifactFn(ctx, meta, filename, data)
-	}
-	return artifacts.StoredArtifact{Location: "gs://bucket/artifact.json", Hash: "sha256:fake"}, nil
-}
-
-func (s *fakeBlockingOrFailingSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "gs://bucket/comparison.json", nil
-}
-
-func (s *fakeBlockingOrFailingSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
-}
-
-func (s *fakeBlockingOrFailingSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (s *fakeBlockingOrFailingSink) ArtifactPrefix(commit string) string {
-	return "gs://bucket/runs/" + commit + "/"
-}
-
-func (s *fakeBlockingOrFailingSink) IsDurable() bool {
-	return true
-}
-
-func (s *fakeBlockingOrFailingSink) Close() error {
-	return nil
-}
-
 func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 	scheme := setupScheme(t)
 
@@ -13284,10 +13207,11 @@ func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	sink := &fakeBlockingOrFailingSink{
-		storeManifestFn: func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
 			<-hungCh
-			return "gs://bucket/manifest.json", nil
+			return "", nil
 		},
 	}
 
@@ -13398,8 +13322,9 @@ func TestReconcile_StoreManifestErrorSurfacedVerbatim(t *testing.T) {
 	}
 
 	fakeErr := errors.New("credentials: cannot fetch token: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &fakeBlockingOrFailingSink{
-		storeManifestFn: func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
 			return "", fakeErr
 		},
 	}
@@ -13475,10 +13400,11 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	sink := &fakeBlockingOrFailingSink{
-		storeArtifactFn: func(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		OnStoreArtifact: func(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
 			<-hungCh
-			return artifacts.StoredArtifact{Location: "gs://bucket/artifact.json", Hash: "sha256:fake"}, nil
+			return artifacts.StoredArtifact{}, nil
 		},
 	}
 
@@ -13623,8 +13549,9 @@ func TestReconcile_StoreManifestGraceWindowSurfacesSinkError(t *testing.T) {
 	}
 
 	graceErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &fakeBlockingOrFailingSink{
-		storeManifestFn: func(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
+	sink := &artifacts.SinkInterceptor{
+		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond)
 			return "", graceErr
