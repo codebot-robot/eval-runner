@@ -28,7 +28,7 @@ Where [docs/concept/functionality.md](concept/functionality.md) describes the ta
 - Automated webhook integration (`eval-runner-webhook`) handling `pull_request`, `push`, and `issue_comment` (`/eval more <n>`) events with baseline cache reuse and adaptive paired sampling
 - Web dashboard UI (`eval-runner-ui`) serving Runs and Comparisons
 - Read-only trajectory viewer UI (§6) serving per-eval sample lists and sample transcripts from the artifact sink
-- Zero-trust artifact persistence (`ArtifactSink`: GCS, local directory, or in-memory) for manifests, Inspect logs, summaries, and comparison tables
+- Zero-trust artifact persistence (`ArtifactSink`: GCS or local directory) for manifests, Inspect logs, summaries, and comparison tables
 - Series and Cohorts UI (§9.2) tracking mean scores over commits with unpaired differences and pooled Wilson multi-cohort series
 
 Future target functionality not yet started includes trajectory mining (§7), live streaming trajectory viewer (§6), fine-tune training loops (§8), and declared resources/image builds (§2.2/§3). For the concept proposal establishing observations (not runs) as the central product and navigation unit, see [docs/concept/observations.md](concept/observations.md) (ADR-032).
@@ -65,7 +65,7 @@ The system consists of the following components running inside a Kubernetes clus
 |                       | writes artifacts                                                 |
 |                       v                                                                  |
 |             +-------------------+                                                        |
-|             | ArtifactSink      | (GCS / LocalDir / InMemory)                            |
+|             | ArtifactSink      | (GCS / LocalDir)                                       |
 |             +-------------------+                                                        |
 +------------------------------------------------------------------------------------------+
 ```
@@ -338,7 +338,7 @@ The `Comparison` reconciler pairs candidate and baseline Runs across batches (AD
 
 ### Artifact Layout
 
-All artifacts are persisted to the configured `ArtifactSink` (Google Cloud Storage, local directory in Kind, or in-memory) under a deterministic layout (ADR-018, ADR-022, ADR-025, ADR-026):
+All artifacts are persisted to the configured `ArtifactSink` (Google Cloud Storage or local directory) under a deterministic layout (ADR-018, ADR-022, ADR-025, ADR-026):
 - `runs/<commit>/manifest.json`: Discovered eval manifest produced by `.evals/list`.
 - `runs/<commit>/<eval>/<inspect-log>.json`: Full Inspect evaluation log containing sample outputs and trajectories.
 - `runs/<commit>/<eval>/summary.json`: Eval execution summary with sample window, scores, and token breakdown.

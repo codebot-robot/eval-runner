@@ -179,7 +179,6 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 		name            string
 		exitCode        int32
 		stderr          string
-		useLocalDirSink bool
 		wantPhase       v1alpha1.EvalPhase
 		wantMessagePart string
 	}{
@@ -187,12 +186,6 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 			name:      "CompletedTaskCapturesSortedLogs",
 			exitCode:  0,
 			wantPhase: v1alpha1.EvalPhaseCompleted,
-		},
-		{
-			name:            "CompletedTaskCapturesLogsToLocalDirSink",
-			exitCode:        0,
-			useLocalDirSink: true,
-			wantPhase:       v1alpha1.EvalPhaseCompleted,
 		},
 		{
 			name:            "FailedTaskCapturesLogsAndPreservesFailureMessage",
@@ -248,12 +241,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnCompletedAndFailed(t *test
 				},
 			}
 
-			var sink artifacts.ArtifactSink
-			if testCase.useLocalDirSink {
-				sink = &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-			} else {
-				sink = artifacts.NewInMemorySink()
-			}
+			sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 			reconciler := &RunReconciler{
@@ -376,7 +364,7 @@ func TestReconcileAsyncSandboxTask_CapturesExtraLogsOnTimeout(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	}
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	reconciler := &RunReconciler{
 		Client:           kubeClient,
@@ -455,7 +443,7 @@ func TestExecuteTask_CapturesExtraLogsOnInspectTaskFailure(t *testing.T) {
 			return nil, os.ErrNotExist
 		},
 	}
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	reconciler := &RunReconciler{
 		Client:           kubeClient,
@@ -500,7 +488,7 @@ func TestCaptureTaskExtraArtifacts_MissingOrEmptyLogsDirIsNoOp(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "run-empty", Namespace: "eval-runner"},
 		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "git://repo", Commit: "abc1234"}},
 	}
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	fakeClient := &sandboxclient.FakeClient{
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0, Stdout: ""}, nil
@@ -536,7 +524,7 @@ func TestCaptureTaskExtraArtifacts_BoundsAndUnsafeFilenames(t *testing.T) {
 				return []byte("content:" + filePath), nil
 			},
 		}
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{ArtifactSink: sink}
 
 		captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-cap", fakeClient)
@@ -575,7 +563,7 @@ func TestCaptureTaskExtraArtifacts_BoundsAndUnsafeFilenames(t *testing.T) {
 				}
 			},
 		}
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{ArtifactSink: sink}
 
 		captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-oversize", fakeClient)
@@ -596,7 +584,7 @@ func TestCaptureTaskExtraArtifacts_BoundsAndUnsafeFilenames(t *testing.T) {
 				return []byte("tiny"), nil
 			},
 		}
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{
 			ArtifactSink: sink,
 			Config: ClusterConfig{
@@ -625,7 +613,7 @@ func TestCaptureTaskExtraArtifacts_BoundsAndUnsafeFilenames(t *testing.T) {
 				return nil, fmt.Errorf("unexpected read of %q", filePath)
 			},
 		}
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{ArtifactSink: sink}
 
 		captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-unsafe", fakeClient)
@@ -741,7 +729,7 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 				return nil, errors.New("sandbox rpc error")
 			},
 		}
-		reconciler := &RunReconciler{ArtifactSink: artifacts.NewInMemorySink()}
+		reconciler := &RunReconciler{ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()}}
 		if captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-list-err", fakeClient); captured != nil {
 			t.Fatalf("expected nil artifacts on list error, got %+v", captured)
 		}
@@ -769,7 +757,7 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 				}
 			},
 		}
-		reconciler := &RunReconciler{ArtifactSink: artifacts.NewInMemorySink()}
+		reconciler := &RunReconciler{ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()}}
 		captured := reconciler.captureTaskExtraArtifacts(t.Context(), run, "task-read-err", fakeClient)
 		var gotNames []string
 		for _, artifact := range captured {

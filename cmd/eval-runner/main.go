@@ -377,8 +377,18 @@ func main() {
 		}
 	}
 	if sink == nil {
-		setupLog.Info("neither artifactBucket nor artifactDir configured; using default in-memory sink (non-durable: controller restarts reset Runs to Pending to re-discover)")
-		sink = artifacts.NewInMemorySink()
+		tempArtifactDir, err := os.MkdirTemp("", "eval-runner-artifacts-*")
+		if err != nil {
+			setupLog.Error(err, "unable to create temporary artifact directory")
+			os.Exit(1)
+		}
+		setupLog.Info("neither artifactBucket nor artifactDir configured; using temporary local artifact directory (non-durable across restarts: controller restarts reset Runs to Pending to re-discover)", "dir", tempArtifactDir)
+		sink = &artifacts.LocalDirSink{BaseDir: tempArtifactDir, NonDurable: true}
+		defer func() {
+			if err := os.RemoveAll(tempArtifactDir); err != nil {
+				setupLog.Error(err, "error removing temporary artifact directory on shutdown", "dir", tempArtifactDir)
+			}
+		}()
 	}
 	defer func() {
 		if err := sink.Close(); err != nil {

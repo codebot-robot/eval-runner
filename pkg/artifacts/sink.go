@@ -40,8 +40,10 @@ const (
 )
 
 // LocalDirSink is an ArtifactSink that writes artifacts to a local directory hierarchy.
+// Set NonDurable to true when backed by a temporary directory that does not persist across restarts.
 type LocalDirSink struct {
-	BaseDir string
+	BaseDir    string
+	NonDurable bool
 }
 
 var _ ArtifactSink = (*LocalDirSink)(nil)
@@ -228,7 +230,7 @@ func (s *LocalDirSink) StoreManifest(ctx context.Context, meta RunMetadata, data
 
 // IsDurable implements ArtifactSink for LocalDirSink.
 func (s *LocalDirSink) IsDurable() bool {
-	return true
+	return !s.NonDurable
 }
 
 // validatePath checks that path does not escape s.BaseDir and has a valid runs/ or comparisons/ prefix.

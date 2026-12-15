@@ -260,18 +260,6 @@ func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 }
 
 func TestArtifactTarget(t *testing.T) {
-	memSink := artifacts.NewInMemorySink()
-	gotMem := artifacts.ArtifactTarget(memSink, "c0ffee1", "run-a", "task-1", "summary.json")
-	wantMem := "mem://runs/c0ffee1/run-a/task-1/summary.json"
-	if gotMem != wantMem {
-		t.Errorf("ArtifactTarget(memSink, run-a) = %q, want %q", gotMem, wantMem)
-	}
-	gotMemLegacy := artifacts.ArtifactTarget(memSink, "c0ffee1", "", "task-1", "summary.json")
-	wantMemLegacy := "mem://runs/c0ffee1/task-1/summary.json"
-	if gotMemLegacy != wantMemLegacy {
-		t.Errorf("ArtifactTarget(memSink, legacy) = %q, want %q", gotMemLegacy, wantMemLegacy)
-	}
-
 	localSink := &artifacts.LocalDirSink{BaseDir: "/tmp/eval-artifacts"}
 	gotLocal := artifacts.ArtifactTarget(localSink, "c0ffee1", "run-a", "docs/readme_comprehension", "summary.json")
 	wantLocal := "/tmp/eval-artifacts/runs/c0ffee1/run-a/docs%2Freadme_comprehension/summary.json"

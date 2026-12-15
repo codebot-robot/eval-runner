@@ -880,22 +880,22 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 	})
 
-	t.Run("CustomNamespaceAndInMemorySink_PreservesNamespaceInLinksAndFetches", func(t *testing.T) {
-		memorySink := artifacts.NewInMemorySink()
+	t.Run("CustomNamespaceAndLocalDirSink_PreservesNamespaceInLinksAndFetches", func(t *testing.T) {
+		localSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		customMeta := artifacts.RunMetadata{
 			RunName:      "custom-ns-run",
 			RunNamespace: "custom-ns",
 			Commit:       commit,
 			EvalID:       "bench/custom",
 		}
-		customResults, err := memorySink.StoreArtifact(t.Context(), customMeta, "results.json", resultsJSON)
+		customResults, err := localSink.StoreArtifact(t.Context(), customMeta, "results.json", resultsJSON)
 		if err != nil {
-			t.Fatalf("failed to store results.json in memory sink: %v", err)
+			t.Fatalf("failed to store results.json in local sink: %v", err)
 		}
 		customLogContent := []byte("custom namespace diagnostic log\n")
-		customLogPath, err := memorySink.StoreEvalFile(t.Context(), customMeta, "logs-litellm.log", customLogContent)
+		customLogPath, err := localSink.StoreEvalFile(t.Context(), customMeta, "logs-litellm.log", customLogContent)
 		if err != nil {
-			t.Fatalf("failed to store litellm.log in memory sink: %v", err)
+			t.Fatalf("failed to store litellm.log in local sink: %v", err)
 		}
 
 		customRun := &v1alpha1.Run{
@@ -934,7 +934,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		customServer := NewServer(Config{
 			Client:           customClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink:     memorySink,
+			ArtifactSink:     localSink,
 		})
 
 		reqTask := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/custom-ns-run/evals/bench%2Fcustom/samples?namespace=custom-ns", nil)

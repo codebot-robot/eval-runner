@@ -54,7 +54,7 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		Client:           kubeClient,
 		Scheme:           scheme,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     artifacts.NewInMemorySink(),
+		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 		Config: ClusterConfig{
 			MaxParallelEvals: 2,
 			ServicePortal: ServicePortalOptions{

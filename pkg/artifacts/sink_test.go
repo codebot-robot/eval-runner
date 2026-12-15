@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -102,19 +101,6 @@ func TestLocalDirSink(t *testing.T) {
 func TestLocalDirSink_DirectoryTraversalRejected(t *testing.T) {
 	tempDir := t.TempDir()
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
-
-	for _, tt := range fakes.ArtifactPathValidationTestCases() {
-		t.Run(tt.Name, func(t *testing.T) {
-			_, err := sink.StoreArtifact(t.Context(), tt.Meta, tt.Filename, []byte("data"))
-			if err == nil {
-				t.Errorf("Expected error for %s, got nil", tt.Name)
-			}
-		})
-	}
-}
-
-func TestInMemorySink_DirectoryTraversalRejected(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
 
 	for _, tt := range fakes.ArtifactPathValidationTestCases() {
 		t.Run(tt.Name, func(t *testing.T) {
@@ -215,6 +201,10 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	if !sink.IsDurable() {
 		t.Errorf("Expected LocalDirSink to be durable")
 	}
+	nonDurableSink := &artifacts.LocalDirSink{BaseDir: tempDir, NonDurable: true}
+	if nonDurableSink.IsDurable() {
+		t.Errorf("Expected NonDurable LocalDirSink to report IsDurable() == false")
+	}
 
 	meta := artifacts.RunMetadata{
 		RunName:   "run-1",
@@ -282,122 +272,6 @@ func TestLocalDirSink_StoreEvalFile(t *testing.T) {
 	}
 }
 
-func TestInMemorySink(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
-	if sink.IsDurable() {
-		t.Errorf("Expected InMemorySink to be non-durable")
-	}
-
-	commit := "abcde123"
-	prefix := sink.ArtifactPrefix(commit)
-	if prefix != "mem://runs/abcde123/" {
-		t.Errorf("Expected prefix mem://runs/abcde123/, got %q", prefix)
-	}
-
-	meta := artifacts.RunMetadata{
-		RunName:      "run-inmem",
-		RunNamespace: "eval-runner",
-		Commit:       commit,
-		EvalCount:    5,
-		EvalID:       "task-1",
-	}
-
-	manifestData := []byte(`{"evals":[{"id":"task-1","spec":"spec-1"}]}`)
-	uri, err := sink.StoreManifest(t.Context(), meta, manifestData)
-	if err != nil {
-		t.Fatalf("StoreManifest failed: %v", err)
-	}
-	if uri != "mem://runs/abcde123/manifest.json" {
-		t.Errorf("Expected URI mem://runs/abcde123/manifest.json, got %q", uri)
-	}
-
-	// Load manifest
-	loaded, err := sink.Load(t.Context(), uri)
-	if err != nil {
-		t.Fatalf("Load failed: %v", err)
-	}
-	if string(loaded) != string(manifestData) {
-		t.Errorf("Expected content %s, got %s", manifestData, loaded)
-	}
-
-	// Verify metadata
-	metaMap, ok := sink.GetMetadata(uri)
-	if !ok {
-		t.Fatalf("Expected metadata for %s", uri)
-	}
-	if metaMap["run"] != "run-inmem" || metaMap["commit"] != commit || metaMap["eval-count"] != "5" {
-		t.Errorf("Unexpected metadata: %+v", metaMap)
-	}
-
-	// Idempotency: writing again with same data is no-op
-	uri2, err := sink.StoreManifest(t.Context(), meta, manifestData)
-	if err != nil {
-		t.Fatalf("Second StoreManifest failed: %v", err)
-	}
-	if uri2 != uri {
-		t.Errorf("Expected matching URI on idempotent write: %q vs %q", uri2, uri)
-	}
-
-	// Missing object returns ErrNotFound
-	_, err = sink.Load(t.Context(), "mem://runs/abcde123/notfound.json")
-	if !artifacts.IsNotFound(err) {
-		t.Errorf("Expected IsNotFound(err) to be true for missing object, got: %v", err)
-	}
-
-	// Store and load task artifact
-	artifactData := []byte("log data")
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", artifactData)
-	if err != nil {
-		t.Fatalf("StoreArtifact failed: %v", err)
-	}
-	expectedArtifactHash := artifacts.ArtifactHash(artifactData)
-	if stored.Hash != expectedArtifactHash {
-		t.Errorf("Expected hash %q, got %q", expectedArtifactHash, stored.Hash)
-	}
-	loadedArtifact, err := sink.Load(t.Context(), stored.Location)
-	if err != nil {
-		t.Fatalf("Load artifact failed: %v", err)
-	}
-	if string(loadedArtifact) != "log data" {
-		t.Errorf("Expected 'log data', got %s", loadedArtifact)
-	}
-	artifactMetadata, ok := sink.GetMetadata(stored.Location)
-	if !ok || artifactMetadata["sha256"] != expectedArtifactHash {
-		t.Errorf("Expected metadata sha256=%q, got %+v", expectedArtifactHash, artifactMetadata)
-	}
-
-	// Store and load comparison
-	compURI, err := sink.StoreComparison(t.Context(), "comp-1", []byte("comp data"))
-	if err != nil {
-		t.Fatalf("StoreComparison failed: %v", err)
-	}
-	compLoaded, err := sink.Load(t.Context(), compURI)
-	if err != nil {
-		t.Fatalf("Load comparison failed: %v", err)
-	}
-	if string(compLoaded) != "comp data" {
-		t.Errorf("Expected 'comp data', got %s", compLoaded)
-	}
-}
-
-func TestInMemorySink_ConcurrentStore(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
-	var wg sync.WaitGroup
-	for i := range 8 {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			meta := artifacts.RunMetadata{
-				Commit: "c1",
-				EvalID: fmt.Sprintf("task-%d", id),
-			}
-			_, _ = sink.StoreArtifact(t.Context(), meta, "results.json", []byte(`{}`))
-			_, _ = sink.StoreEvalFile(t.Context(), meta, "agent.json", []byte(`{}`))
-		}(i)
-	}
-	wg.Wait()
-}
-
 func TestIsNotFound_ErrorsIsOnly(t *testing.T) {
 	if artifacts.IsNotFound(nil) {
 		t.Errorf("Expected IsNotFound(nil) to be false")
@@ -426,20 +300,9 @@ func TestIsNotFound_ErrorsIsOnly(t *testing.T) {
 }
 
 func TestSinkClose(t *testing.T) {
-	sinks := []struct {
-		name string
-		sink artifacts.ArtifactSink
-	}{
-		{"LocalDirSink", &artifacts.LocalDirSink{BaseDir: t.TempDir()}},
-		{"InMemorySink", artifacts.NewInMemorySink()},
-	}
-
-	for _, tc := range sinks {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.sink.Close(); err != nil {
-				t.Errorf("%s Close returned unexpected error: %v", tc.name, err)
-			}
-		})
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	if err := sink.Close(); err != nil {
+		t.Errorf("LocalDirSink Close returned unexpected error: %v", err)
 	}
 }
 
@@ -586,67 +449,6 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	}
 }
 
-func TestInMemorySink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
-
-	rate := 0.75
-	ci := &v1alpha1.ConfidenceInterval{
-		Lower:      0.50,
-		Upper:      0.90,
-		Confidence: 0.95,
-		Method:     "t",
-	}
-
-	samples := []artifacts.EvalSampleSummary{
-		{
-			ID:     "s1",
-			Status: "pass",
-		},
-	}
-
-	meta := artifacts.RunMetadata{
-		RunName:           "mem-run",
-		RunNamespace:      "eval-runner",
-		EvalID:            "docs/readme",
-		Commit:            "111122223333",
-		ControllerVersion: "v1.0.0",
-		Scorer:            "exact",
-		SampleCount:       len(samples),
-		SuccessRate:       &rate,
-		SuccessRateCI:     ci,
-		Samples:           samples,
-	}
-
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(`{}`))
-	if err != nil {
-		t.Fatalf("StoreArtifact failed: %v", err)
-	}
-
-	summary, err := artifacts.ReadEvalSummary(t.Context(), sink, stored.Location)
-	if err != nil {
-		t.Fatalf("ReadEvalSummary failed: %v", err)
-	}
-
-	if summary.SchemaVersion != 1 {
-		t.Errorf("Expected SchemaVersion=1, got %d", summary.SchemaVersion)
-	}
-	if summary.ControllerVersion != "v1.0.0" {
-		t.Errorf("Expected ControllerVersion=v1.0.0, got %s", summary.ControllerVersion)
-	}
-	if summary.Scorer != "exact" {
-		t.Errorf("Expected Scorer=exact, got %s", summary.Scorer)
-	}
-	if summary.SuccessRateCI == nil || summary.SuccessRateCI.Method != "t" {
-		t.Errorf("Expected SuccessRateCI.Method=t, got %+v", summary.SuccessRateCI)
-	}
-	if summary.SampleCount != 1 {
-		t.Errorf("Expected SampleCount=1, got %d", summary.SampleCount)
-	}
-	if len(summary.Samples) != 1 {
-		t.Fatalf("Expected 1 sample, got %d", len(summary.Samples))
-	}
-}
-
 func TestReadEvalSummary_ValidationAndLegacyShape(t *testing.T) {
 	tempDir := t.TempDir()
 	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
@@ -711,46 +513,34 @@ func TestReadEvalSummary_ValidationAndLegacyShape(t *testing.T) {
 	}
 }
 
-func TestLocalAndInMemorySink_OpenStream(t *testing.T) {
-	baseDirectory := t.TempDir()
-	testCases := []struct {
-		name string
-		sink artifacts.ArtifactSink
-	}{
-		{name: "LocalDirSink", sink: &artifacts.LocalDirSink{BaseDir: baseDirectory}},
-		{name: "InMemorySink", sink: artifacts.NewInMemorySink()},
+func TestLocalDirSink_OpenStream(t *testing.T) {
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	content := []byte(`{"stream": "data"}`)
+	metadata := artifacts.RunMetadata{Commit: "commit123", EvalID: "task1"}
+	stored, err := sink.StoreArtifact(t.Context(), metadata, "output.json", content)
+	if err != nil {
+		t.Fatalf("StoreArtifact failed: %v", err)
 	}
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			content := []byte(`{"stream": "data"}`)
-			metadata := artifacts.RunMetadata{Commit: "commit123", EvalID: "task1"}
-			stored, err := testCase.sink.StoreArtifact(t.Context(), metadata, "output.json", content)
-			if err != nil {
-				t.Fatalf("StoreArtifact failed: %v", err)
-			}
+	stream, err := sink.OpenStream(t.Context(), stored.Location, stored.Hash)
+	if err != nil {
+		t.Fatalf("OpenStream failed: %v", err)
+	}
+	retrievedContent, err := io.ReadAll(stream)
+	if err != nil {
+		t.Fatalf("ReadAll failed: %v", err)
+	}
+	if closeError := stream.Close(); closeError != nil {
+		t.Fatalf("Close failed: %v", closeError)
+	}
+	if string(retrievedContent) != string(content) {
+		t.Errorf("got %q, want %q", retrievedContent, content)
+	}
 
-			stream, err := testCase.sink.OpenStream(t.Context(), stored.Location, stored.Hash)
-			if err != nil {
-				t.Fatalf("OpenStream failed: %v", err)
-			}
-			retrievedContent, err := io.ReadAll(stream)
-			if err != nil {
-				t.Fatalf("ReadAll failed: %v", err)
-			}
-			if closeError := stream.Close(); closeError != nil {
-				t.Fatalf("Close failed: %v", closeError)
-			}
-			if string(retrievedContent) != string(content) {
-				t.Errorf("got %q, want %q", retrievedContent, content)
-			}
-
-			// Not found
-			_, err = testCase.sink.OpenStream(t.Context(), stored.Location+"-missing", "")
-			if !artifacts.IsNotFound(err) {
-				t.Errorf("expected IsNotFound, got %v", err)
-			}
-		})
+	// Not found
+	_, err = sink.OpenStream(t.Context(), stored.Location+"-missing", "")
+	if !artifacts.IsNotFound(err) {
+		t.Errorf("expected IsNotFound, got %v", err)
 	}
 }
 
@@ -766,64 +556,40 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 		t.Fatalf("marshal marker: %v", err)
 	}
 
-	testCases := []struct {
-		name           string
-		sink           artifacts.ArtifactSink
-		expectedTarget string
-	}{
-		{
-			name:           "LocalDirSink",
-			sink:           &artifacts.LocalDirSink{BaseDir: baseDirectory},
-			expectedTarget: filepath.Join(baseDirectory, "runs", "abcdef123456", "prebuilds", "kind-images", "done.json"),
-		},
-		{
-			name:           "InMemorySink",
-			sink:           artifacts.NewInMemorySink(),
-			expectedTarget: "mem://runs/abcdef123456/prebuilds/kind-images/done.json",
-		},
+	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+	expectedTarget := filepath.Join(baseDirectory, "runs", "abcdef123456", "prebuilds", "kind-images", "done.json")
+
+	target := artifacts.PrebuildMarkerTarget(sink, marker.Commit, marker.PrebuildName)
+	if target != expectedTarget {
+		t.Fatalf("PrebuildMarkerTarget = %q, want %q", target, expectedTarget)
 	}
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			target := artifacts.PrebuildMarkerTarget(testCase.sink, marker.Commit, marker.PrebuildName)
-			if target != testCase.expectedTarget {
-				t.Fatalf("PrebuildMarkerTarget = %q, want %q", target, testCase.expectedTarget)
-			}
+	if _, err := artifacts.LoadWithTimeout(t.Context(), sink, target); !artifacts.IsNotFound(err) {
+		t.Fatalf("expected IsNotFound before store, got %v", err)
+	}
 
-			if _, err := artifacts.LoadWithTimeout(t.Context(), testCase.sink, target); !artifacts.IsNotFound(err) {
-				t.Fatalf("expected IsNotFound before store, got %v", err)
-			}
+	storedPath, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), sink, marker.Commit, marker.PrebuildName, markerBytes)
+	if err != nil {
+		t.Fatalf("StorePrebuildMarkerWithTimeout failed: %v", err)
+	}
+	if storedPath != expectedTarget {
+		t.Errorf("storedPath = %q, want %q", storedPath, expectedTarget)
+	}
 
-			storedPath, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), testCase.sink, marker.Commit, marker.PrebuildName, markerBytes)
-			if err != nil {
-				t.Fatalf("StorePrebuildMarkerWithTimeout failed: %v", err)
-			}
-			if storedPath != testCase.expectedTarget {
-				t.Errorf("storedPath = %q, want %q", storedPath, testCase.expectedTarget)
-			}
-
-			loadedBytes, err := artifacts.LoadWithTimeout(t.Context(), testCase.sink, target)
-			if err != nil {
-				t.Fatalf("LoadWithTimeout failed: %v", err)
-			}
-			var loaded artifacts.PrebuildCompletionMarker
-			if err := json.Unmarshal(loadedBytes, &loaded); err != nil {
-				t.Fatalf("unmarshal loaded marker: %v", err)
-			}
-			if loaded.Commit != marker.Commit || loaded.PrebuildName != marker.PrebuildName || !loaded.CompletedAt.Equal(marker.CompletedAt) {
-				t.Errorf("loaded marker = %+v, want %+v", loaded, marker)
-			}
-		})
+	loadedBytes, err := artifacts.LoadWithTimeout(t.Context(), sink, target)
+	if err != nil {
+		t.Fatalf("LoadWithTimeout failed: %v", err)
+	}
+	var loaded artifacts.PrebuildCompletionMarker
+	if err := json.Unmarshal(loadedBytes, &loaded); err != nil {
+		t.Fatalf("unmarshal loaded marker: %v", err)
+	}
+	if loaded.Commit != marker.Commit || loaded.PrebuildName != marker.PrebuildName || !loaded.CompletedAt.Equal(marker.CompletedAt) {
+		t.Errorf("loaded marker = %+v, want %+v", loaded, marker)
 	}
 }
 
 func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
-	t.Run("LocalDirSink", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-		fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
-	})
-	t.Run("InMemorySink", func(t *testing.T) {
-		sink := artifacts.NewInMemorySink()
-		fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
-	})
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink, sink, sink)
 }

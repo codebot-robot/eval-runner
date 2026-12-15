@@ -125,7 +125,7 @@ func (store *MemoryStore) Len() int {
 }
 
 // ArtifactSinkStore backs a Store with an artifacts.ArtifactSink implementing
-// artifacts.ModelCacheStore (GCSSink, LocalDirSink, or InMemorySink).
+// artifacts.ModelCacheStore (GCSSink or LocalDirSink).
 type ArtifactSinkStore struct {
 	sink artifacts.ArtifactSink
 }

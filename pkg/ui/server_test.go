@@ -2731,9 +2731,9 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 }
 
-func TestServerTaskSamples_InMemorySink_Drilldown(t *testing.T) {
+func TestServerTaskSamples_LocalDirSink_Drilldown(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	commit := "05ce4d8222222222222222222222222222222222"
 	taskID := "docs/readme_comprehension"
@@ -3096,8 +3096,8 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 }
 
-func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_InMemorySink(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
+func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_LocalDirSink(t *testing.T) {
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	commit := "commitunparsable1234"
 	taskID := "task/unparsable"
 
@@ -3515,7 +3515,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 }
 
 func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	commit := "commitmissing1234"
 	taskID := "task/missing"
 
@@ -3805,7 +3805,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	})
 
 	t.Run("WarmSummaryCacheDoesNotLeakAcrossRuns", func(t *testing.T) {
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		commit := "commitcacheiso1234"
 		evalID := "triage/corrupt"
 		passScore := 1.0
@@ -3877,7 +3877,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	})
 
 	t.Run("LogHashMismatchWithEmptySummaryRunName", func(t *testing.T) {
-		sink := artifacts.NewInMemorySink()
+		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		commit := "commitlegacyhash12"
 		evalID := "triage/legacy-hash"
 		passScore := 1.0
@@ -4197,7 +4197,7 @@ func TestTruncateFieldBytes(t *testing.T) {
 
 func TestServerSampleTranscript_Truncation(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	commit := "abcdef1234567890"
 	taskID := "triage/runbook_lookup"
@@ -4249,7 +4249,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 
 	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
-		t.Fatalf("failed to store artifact in InMemorySink: %v", err)
+		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
 	}
 	logURI := stored.Location
 
@@ -4332,7 +4332,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 
 func TestServerTaskSamplesList_Truncation(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	commit := "abcdef1234567890"
 	taskID := "triage/runbook_lookup"
@@ -4384,7 +4384,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 
 	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
-		t.Fatalf("failed to store artifact in InMemorySink: %v", err)
+		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
 	}
 	logURI := stored.Location
 
@@ -9126,7 +9126,7 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 
 func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	inspectLog := []byte(`{
 		"version": 2,

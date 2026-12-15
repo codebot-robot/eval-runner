@@ -121,7 +121,7 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 		t.Fatalf("marshal manifest: %v", err)
 	}
 
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
 		RunNamespace: namespace,
 		RunName:      "candidate-new-model",
@@ -277,7 +277,7 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 		t.Fatalf("marshal manifest: %v", err)
 	}
 
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
 		RunNamespace: namespace,
 		RunName:      "candidate-subset",

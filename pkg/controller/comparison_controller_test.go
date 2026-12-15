@@ -13624,7 +13624,7 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 
 func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testing.T) {
 	scheme := setupScheme(t)
-	sink := artifacts.NewInMemorySink() // prefix: mem://runs/<commit>/
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	taskID := "docs/readme_comprehension"
 	candRun := &v1alpha1.Run{
@@ -13718,7 +13718,7 @@ func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testin
 
 func TestComparisonReconciler_CompletedComparisonWithPendingCommands(t *testing.T) {
 	scheme := setupScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	baseRun := &v1alpha1.Run{
@@ -19530,7 +19530,7 @@ type sameCommitModelFixture struct {
 	t          *testing.T
 	client     client.Client
 	reconciler *ComparisonReconciler
-	sink       *artifacts.InMemorySink
+	sink       *artifacts.LocalDirSink
 	request    ctrl.Request
 	comparison *v1alpha1.Comparison
 	repoURL    string
@@ -19541,7 +19541,7 @@ type sameCommitModelFixture struct {
 func newSameCommitModelFixture(t *testing.T, comparison *v1alpha1.Comparison, runs ...*v1alpha1.Run) *sameCommitModelFixture {
 	t.Helper()
 	scheme := setupScheme(t)
-	sink := artifacts.NewInMemorySink()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 	objects := make([]client.Object, 0, len(runs)+1)
 	objects = append(objects, comparison)
@@ -19567,7 +19567,7 @@ func newSameCommitModelFixture(t *testing.T, comparison *v1alpha1.Comparison, ru
 	}
 }
 
-func storeSameCommitScores(t *testing.T, sink *artifacts.InMemorySink, commit, evalID, runName string, startID int, scores []float64) string {
+func storeSameCommitScores(t *testing.T, sink *artifacts.LocalDirSink, commit, evalID, runName string, startID int, scores []float64) string {
 	t.Helper()
 	samples := make([]stats.SampleScore, len(scores))
 	for i, score := range scores {

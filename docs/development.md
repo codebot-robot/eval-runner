@@ -702,7 +702,7 @@ The node agent requires containerd with NRI enabled (configured via `containerdC
 
 ## Results in GCS
 
-By default, the controller runs with an in-memory no-op artifact sink. When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-eval aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<eval-id>/`.
+By default, when neither `artifactBucket` nor `artifactDir` is configured, the controller falls back to a temporary local directory artifact sink (non-durable across restarts). When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-eval aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<eval-id>/`.
 
 Writes happen exclusively from the controller pod using Application Default Credentials (ADC). Sandboxes never hold bucket credentials or cloud service account tokens (zero-trust architecture).
 

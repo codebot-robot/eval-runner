@@ -915,7 +915,7 @@ func TestConfigReloader_TriggersPooledResourceSyncOnPoolChange(t *testing.T) {
 		Scheme:              scheme,
 		ControllerNamespace: "eval-runner",
 		Config:              initial,
-		ArtifactSink:        artifacts.NewInMemorySink(),
+		ArtifactSink:        &artifacts.LocalDirSink{BaseDir: t.TempDir()},
 	}
 
 	syncCalls := 0
