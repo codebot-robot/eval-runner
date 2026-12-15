@@ -25,7 +25,6 @@ import (
 	"strings"
 
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
-	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 )
 
 const (
@@ -303,37 +302,6 @@ func ParseOwnerAndName(repo *GitHubRepository) (string, string, error) {
 		return "", "", fmt.Errorf("invalid repository name: %w", err)
 	}
 	return owner, name, nil
-}
-
-// ShortSHA returns the first 7 characters of a git commit SHA in lowercase.
-func ShortSHA(sha string) string {
-	return consumer.ShortSHA(sha)
-}
-
-// RepoHash returns a deterministic 7-character lowercase hexadecimal SHA-256 hash
-// of the normalized repository name.
-func RepoHash(repo string) string {
-	return consumer.RepoHash(repo)
-}
-
-// ComparisonName returns the deterministic Comparison resource name for a PR.
-func ComparisonName(repo string, prNum int, isMultiRepo bool) string {
-	return consumer.ComparisonName(repo, prNum, isMultiRepo)
-}
-
-// CandidateRunName returns the deterministic candidate Run resource name for a PR and head commit.
-func CandidateRunName(repo string, prNum int, headSHA string, isMultiRepo bool) string {
-	return consumer.CandidateRunName(repo, prNum, headSHA, isMultiRepo)
-}
-
-// BaselineRunName returns the deterministic baseline Run resource name for a repository and commit SHA.
-func BaselineRunName(repo string, commitSHA string, isMultiRepo bool) string {
-	return consumer.BaselineRunName(repo, commitSHA, isMultiRepo)
-}
-
-// SanitizeLabelValue converts an arbitrary string into a valid Kubernetes label value.
-func SanitizeLabelValue(val string) string {
-	return consumer.SanitizeLabelValue(val)
 }
 
 // ComputeSignature computes the GitHub X-Hub-Signature-256 HMAC-SHA256 header value

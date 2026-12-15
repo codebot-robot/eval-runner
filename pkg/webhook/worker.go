@@ -22,10 +22,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // WorkItem represents a pre-validated event enqueued for asynchronous background processing.
@@ -262,7 +260,7 @@ func (wp *WorkerPool) ProcessPush(ctx context.Context, item *PushWorkItem) error
 		Commit: &forge.Commit{
 			SHA:   item.CommitSHA,
 			Time:  t,
-			Title: fmt.Sprintf("Commit %s", ShortSHA(item.CommitSHA)),
+			Title: fmt.Sprintf("Commit %s", consumer.ShortSHA(item.CommitSHA)),
 		},
 		CloneURL: item.CloneURL,
 	}
@@ -276,16 +274,6 @@ func (wp *WorkerPool) FindCompletedBaselineRun(ctx context.Context, namespace, c
 		repoStr = repo[0]
 	}
 	return wp.getConsumer().FindCompletedBaselineRun(ctx, namespace, commit, expectedURL, model, repoStr, wp.cfg.IsMultiRepo())
-}
-
-// FindComparisonsForPR returns all Comparisons matching the given PR number and repository.
-func FindComparisonsForPR(ctx context.Context, cl client.Reader, namespace, repo string, prNum int) ([]v1alpha1.Comparison, error) {
-	return consumer.FindComparisonsForPR(ctx, cl, namespace, repo, prNum)
-}
-
-// FindComparisonForPR returns the primary Comparison matching the given PR number and repository.
-func FindComparisonForPR(ctx context.Context, cl client.Reader, namespace, repo string, prNum int) (*v1alpha1.Comparison, error) {
-	return consumer.FindComparisonForPR(ctx, cl, namespace, repo, prNum)
 }
 
 func parseRepoRef(repoStr string) (forge.RepoRef, bool) {

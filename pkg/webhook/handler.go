@@ -27,6 +27,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -367,9 +368,9 @@ func (s *Server) findComparisonForHeadSHA(ctx context.Context, targetRepo, headS
 		targetRepoWithHost = "github.com/" + targetRepo
 	}
 
-	sanitizedRepo := SanitizeLabelValue(targetRepo)
-	sanitizedNoHost := SanitizeLabelValue(targetRepoNoHost)
-	sanitizedWithHost := SanitizeLabelValue(targetRepoWithHost)
+	sanitizedRepo := consumer.SanitizeLabelValue(targetRepo)
+	sanitizedNoHost := consumer.SanitizeLabelValue(targetRepoNoHost)
+	sanitizedWithHost := consumer.SanitizeLabelValue(targetRepoWithHost)
 
 	var best *v1alpha1.Comparison
 	for i := range compList.Items {
@@ -778,7 +779,7 @@ func (s *Server) handleIssueCommentEvent(w http.ResponseWriter, r *http.Request,
 
 	err = retry.OnError(backoff, apierrors.IsConflict, func() error {
 		var getErr error
-		comp, getErr = FindComparisonForPR(r.Context(), s.cfg.Client, s.cfg.Namespace, repoFullName, prNum)
+		comp, getErr = consumer.FindComparisonForPR(r.Context(), s.cfg.Client, s.cfg.Namespace, repoFullName, prNum)
 		if getErr != nil {
 			return getErr
 		}

@@ -156,29 +156,6 @@ func TestSignatureVerification(t *testing.T) {
 	}
 }
 
-func TestSanitizeLabelValue(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"gke-labs/eval-runner", "gke-labs_eval-runner"},
-		{"eval-runner", "eval-runner"},
-		{"--test..value--", "test..value"},
-		{"org/sub/repo", "org_sub_repo"},
-		{"", ""},
-		{"a" + string(bytes.Repeat([]byte("x"), 100)) + "z", "a" + string(bytes.Repeat([]byte("x"), 61)) + "x"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
-			actual := SanitizeLabelValue(tc.input)
-			if actual != tc.expected {
-				t.Errorf("SanitizeLabelValue(%q) = %q, expected %q", tc.input, actual, tc.expected)
-			}
-		})
-	}
-}
-
 func TestValidationHelpers(t *testing.T) {
 	// 1. Repo component validation
 	if err := ValidateRepoComponent("gke-labs"); err != nil {
@@ -3204,76 +3181,6 @@ func TestProcessPullRequestClosed_PreservesSeedRunReusedBySurvivingComparison(t 
 	}
 }
 
-func TestRepoHashAndNaming(t *testing.T) {
-	// 1. RepoHash
-	h1 := RepoHash("gke-labs/eval-runner")
-	h2 := RepoHash("GKE-LABS/eval-runner")
-	h3 := RepoHash(" other-org/other-repo  ")
-	if len(h1) != 7 {
-		t.Errorf("expected RepoHash length 7, got %d (%s)", len(h1), h1)
-	}
-	if h1 != h2 {
-		t.Errorf("expected case-insensitive hash equality: %s vs %s", h1, h2)
-	}
-	if h1 == h3 {
-		t.Errorf("expected different hashes for different repos: %s vs %s", h1, h3)
-	}
-
-	// 2. IsMultiRepo
-	if consumer.IsMultiRepo(nil) {
-		t.Errorf("expected IsMultiRepo(nil) to be false")
-	}
-	if consumer.IsMultiRepo([]string{"gke-labs/eval-runner"}) {
-		t.Errorf("expected single-repo allow-list to not be multi-repo")
-	}
-	if consumer.IsMultiRepo([]string{"gke-labs/eval-runner", "gke-labs/eval-runner"}) {
-		t.Errorf("expected duplicate single-repo to not be multi-repo")
-	}
-	if !consumer.IsMultiRepo([]string{"gke-labs/eval-runner", "other/repo"}) {
-		t.Errorf("expected multiple repos to be multi-repo")
-	}
-	if !consumer.IsMultiRepo([]string{"*"}) {
-		t.Errorf("expected wildcard '*' to be multi-repo")
-	}
-
-	// 3. ComparisonName
-	singleComp := ComparisonName("gke-labs/eval-runner", 50, false)
-	if singleComp != "pr-50" {
-		t.Errorf("expected single-repo Comparison name 'pr-50', got %q", singleComp)
-	}
-	multiComp := ComparisonName("gke-labs/eval-runner", 50, true)
-	expectedMultiComp := fmt.Sprintf("pr-%s-50", h1)
-	if multiComp != expectedMultiComp {
-		t.Errorf("expected multi-repo Comparison name %q, got %q", expectedMultiComp, multiComp)
-	}
-
-	// 4. CandidateRunName
-	singleCand := CandidateRunName("gke-labs/eval-runner", 50, "1234567890abcdef", false)
-	if singleCand != "pr-50-1234567" {
-		t.Errorf("expected single-repo CandidateRun name 'pr-50-1234567', got %q", singleCand)
-	}
-	multiCand := CandidateRunName("gke-labs/eval-runner", 50, "1234567890abcdef", true)
-	expectedMultiCand := fmt.Sprintf("pr-%s-50-1234567", h1)
-	if multiCand != expectedMultiCand {
-		t.Errorf("expected multi-repo CandidateRun name %q, got %q", expectedMultiCand, multiCand)
-	}
-
-	// 5. BaselineRunName
-	singleBase := BaselineRunName("gke-labs/eval-runner", "1234567890abcdef", false)
-	if singleBase != "base-1234567" {
-		t.Errorf("expected single-repo BaselineRun name 'base-1234567', got %q", singleBase)
-	}
-	multiBase := BaselineRunName("gke-labs/eval-runner", "1234567890abcdef", true)
-	expectedMultiBase := fmt.Sprintf("base-%s-1234567", h1)
-	if multiBase != expectedMultiBase {
-		t.Errorf("expected multi-repo BaselineRun name %q, got %q", expectedMultiBase, multiBase)
-	}
-	emptyRepoBase := BaselineRunName("", "1234567890abcdef", true)
-	if emptyRepoBase != "base-1234567" {
-		t.Errorf("expected empty-repo BaselineRun name 'base-1234567', got %q", emptyRepoBase)
-	}
-}
-
 func TestMultiRepo_SamePRNumber_DistinctObjectsAndCommentIsolation(t *testing.T) {
 	secretKey := []byte("multi-repo-secret")
 	scheme := newTestScheme()
@@ -3325,7 +3232,7 @@ func TestMultiRepo_SamePRNumber_DistinctObjectsAndCommentIsolation(t *testing.T)
 		t.Fatalf("expected 200 OK for PR1, got %d: %s", rr1.Code, rr1.Body.String())
 	}
 
-	hash1 := RepoHash("org1/repo1")
+	hash1 := consumer.RepoHash("org1/repo1")
 	expectedComp1Name := fmt.Sprintf("pr-%s-50", hash1)
 	expectedCand1Name := fmt.Sprintf("pr-%s-50-aaaaaaa", hash1)
 	expectedBase1Name := fmt.Sprintf("base-%s-ccccccc", hash1)
@@ -3377,7 +3284,7 @@ func TestMultiRepo_SamePRNumber_DistinctObjectsAndCommentIsolation(t *testing.T)
 		t.Fatalf("expected 200 OK for PR2, got %d: %s", rr2.Code, rr2.Body.String())
 	}
 
-	hash2 := RepoHash("org2/repo2")
+	hash2 := consumer.RepoHash("org2/repo2")
 	expectedComp2Name := fmt.Sprintf("pr-%s-50", hash2)
 	expectedCand2Name := fmt.Sprintf("pr-%s-50-bbbbbbb", hash2)
 	expectedBase2Name := fmt.Sprintf("base-%s-ccccccc", hash2)
@@ -3733,8 +3640,8 @@ func TestBaselineRuns_CollisionAndReuse(t *testing.T) {
 		}
 		worker := NewWorkerPool(cfg)
 
-		hash1 := RepoHash("org1/repo1")
-		hash2 := RepoHash("org2/repo2")
+		hash1 := consumer.RepoHash("org1/repo1")
+		hash2 := consumer.RepoHash("org2/repo2")
 		expectedBase1Name := fmt.Sprintf("base-%s-abcdef1", hash1)
 		expectedBase2Name := fmt.Sprintf("base-%s-abcdef1", hash2)
 		if expectedBase1Name == expectedBase2Name {
@@ -3936,7 +3843,7 @@ func TestBaselineRuns_CollisionAndReuse(t *testing.T) {
 		}
 		worker := NewWorkerPool(cfg)
 
-		hashWild := RepoHash("any-org/any-repo")
+		hashWild := consumer.RepoHash("any-org/any-repo")
 		expectedBaseName := fmt.Sprintf("base-%s-abcdef1", hashWild)
 
 		pr := &PullRequestWorkItem{
@@ -4190,7 +4097,7 @@ func TestHandler_CheckRun_RequestedAction(t *testing.T) {
 			Name:      "arbitrary-comp-name-999",
 			Namespace: "eval-runner",
 			Labels: map[string]string{
-				LabelTargetRepo: SanitizeLabelValue(repoFullName),
+				LabelTargetRepo: consumer.SanitizeLabelValue(repoFullName),
 				LabelHeadSHA:    headSHA,
 			},
 		},

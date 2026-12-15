@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/webhook"
 )
 
@@ -455,7 +456,7 @@ func runWebhookSmoke(t *testing.T, harness *Harness) {
 	harness.runCmd("kubectl", "patch", "run", push1RunName, "-n", "eval-runner", "--subresource=status", "--type=merge", "-p", patchStatus)
 	harness.runCmd("kubectl", "patch", "run", push2RunName, "-n", "eval-runner", "--subresource=status", "--type=merge", "-p", patchStatus)
 
-	repoHash := webhook.RepoHash("gke-labs/eval-runner")
+	repoHash := consumer.RepoHash("gke-labs/eval-runner")
 	seriesURL := fmt.Sprintf("%s/series/%s/main?eval=smoke/task1", uiBaseURL, repoHash)
 	seriesResp, err := http.Get(seriesURL)
 	if err != nil {

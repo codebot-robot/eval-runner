@@ -97,6 +97,29 @@ func TestConsumer_IsMultiRepo(t *testing.T) {
 	}
 }
 
+func TestSanitizeLabelValue(t *testing.T) {
+	tests := []struct {
+		input    string
+		expected string
+	}{
+		{"gke-labs/eval-runner", "gke-labs_eval-runner"},
+		{"eval-runner", "eval-runner"},
+		{"--test..value--", "test..value"},
+		{"org/sub/repo", "org_sub_repo"},
+		{"", ""},
+		{"a" + string(bytes.Repeat([]byte("x"), 100)) + "z", "a" + string(bytes.Repeat([]byte("x"), 61)) + "x"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			actual := SanitizeLabelValue(tc.input)
+			if actual != tc.expected {
+				t.Errorf("SanitizeLabelValue(%q) = %q, expected %q", tc.input, actual, tc.expected)
+			}
+		})
+	}
+}
+
 // TestConsumer_EmptyDefaultModel_SkipsCreation verifies that when defaultModel is unset,
 // the consumer logs once and creates nothing (0 Runs, 0 Comparisons).
 func TestConsumer_EmptyDefaultModel_SkipsCreation(t *testing.T) {
