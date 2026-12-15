@@ -155,13 +155,19 @@ func TestRunStatsBackfillOnOpen(t *testing.T) {
 		Metadata: &protov1alpha1.ObjectMeta{Name: "session-1", Namespace: "eval-runner"},
 	})
 	must(t, err)
-	created, err := store1.Create(ctx, sessionserver.KindRun, "eval-runner", "", newTestRun("eval-runner", "run-backfill", "https://example.com/repo.git", "deadbeef", "gemini-2.5-pro"))
+	created, err := store1.Create(ctx, sessionserver.KindRun, "eval-runner", "", &protov1alpha1.Run{
+		Metadata: &protov1alpha1.ObjectMeta{Name: "run-backfill", Namespace: "eval-runner"},
+		Spec: &protov1alpha1.RunSpec{
+			Repo:  &protov1alpha1.RepoSpec{Url: "https://example.com/repo.git", Commit: "deadbeef"},
+			Model: "gemini-2.5-pro",
+		},
+	})
 	must(t, err)
-	run := created.(*apiv1alpha1.Run)
-	run.Status = apiv1alpha1.RunStatus{
-		Phase:   apiv1alpha1.RunPhaseCompleted,
-		CostUSD: floatPointer(1.5),
-		Summary: &apiv1alpha1.RunSummary{EvalsTotal: 3, EvalsCompleted: 3, MeanSuccessRate: floatPointer(0.9)},
+	run := created.(*protov1alpha1.Run)
+	run.Status = &protov1alpha1.RunStatus{
+		Phase:   protov1alpha1.RunPhase_RUN_PHASE_COMPLETED,
+		CostUsd: floatPointer(1.5),
+		Summary: &protov1alpha1.RunSummary{EvalsTotal: 3, EvalsCompleted: 3, MeanSuccessRate: floatPointer(0.9)},
 	}
 	_, err = store1.UpdateStatus(ctx, sessionserver.KindRun, "eval-runner", "run-backfill", run)
 	must(t, err)
@@ -237,10 +243,16 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 	must(t, err)
 	defer func() { _ = store.Close() }()
 
-	createdLive, err := store.Create(ctx, sessionserver.KindRun, "eval-runner", "", newTestRun("eval-runner", "run-live", "https://example.com/alpha.git", "cccc333", "gemini-2.5-pro"))
+	createdLive, err := store.Create(ctx, sessionserver.KindRun, "eval-runner", "", &protov1alpha1.Run{
+		Metadata: &protov1alpha1.ObjectMeta{Name: "run-live", Namespace: "eval-runner"},
+		Spec: &protov1alpha1.RunSpec{
+			Repo:  &protov1alpha1.RepoSpec{Url: "https://example.com/alpha.git", Commit: "cccc333"},
+			Model: "gemini-2.5-pro",
+		},
+	})
 	must(t, err)
-	liveRun := createdLive.(*apiv1alpha1.Run)
-	liveRun.Status = apiv1alpha1.RunStatus{Phase: apiv1alpha1.RunPhaseRunning}
+	liveRun := createdLive.(*protov1alpha1.Run)
+	liveRun.Status = &protov1alpha1.RunStatus{Phase: protov1alpha1.RunPhase_RUN_PHASE_RUNNING}
 	_, err = store.UpdateStatus(ctx, sessionserver.KindRun, "eval-runner", "run-live", liveRun)
 	must(t, err)
 
@@ -253,7 +265,7 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 	// Archived snapshots must not be inserted into the live Kubernetes API objects table.
 	listedRuns, err := store.List(ctx, sessionserver.KindRun, sessionserver.ListOptions{})
 	must(t, err)
-	if len(listedRuns.Items) != 1 || listedRuns.Items[0].(*apiv1alpha1.Run).Name != "run-live" {
+	if len(listedRuns.Items) != 1 || listedRuns.Items[0].(*protov1alpha1.Run).GetMetadata().GetName() != "run-live" {
 		t.Fatalf("live Runs = %d items, want only run-live", len(listedRuns.Items))
 	}
 

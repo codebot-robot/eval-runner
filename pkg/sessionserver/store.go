@@ -86,7 +86,7 @@ const (
 )
 
 // Object represents a resource stored by Store
-// (*protov1alpha1.Session, *protov1alpha1.SessionMessage, or *apiv1alpha1.Run).
+// (*protov1alpha1.Session, *protov1alpha1.SessionMessage, or *protov1alpha1.Run).
 type Object any
 
 // StoreOptions configures a SQLite-backed Store.

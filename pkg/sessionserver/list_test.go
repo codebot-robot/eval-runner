@@ -583,14 +583,14 @@ func TestStreamDeleteCollectionListFormatAndErrors(t *testing.T) {
 	}
 
 	// Run DeleteCollection returns RunList with TypeMeta, ListMeta, and deleted items.
-	if _, err := store.Create(t.Context(), KindRun, "eval-runner", "", &apiv1alpha1.Run{
-		ObjectMeta: metav1.ObjectMeta{
+	if _, err := store.Create(t.Context(), KindRun, "eval-runner", "", &protov1alpha1.Run{
+		Metadata: &protov1alpha1.ObjectMeta{
 			Name:      "run-1",
 			Namespace: "eval-runner",
 			Labels:    map[string]string{"cohort": "baseline"},
 		},
-		Spec: apiv1alpha1.RunSpec{
-			Repo:  apiv1alpha1.RepoSpec{URL: "https://example.com/repo.git", Commit: "abc123"},
+		Spec: &protov1alpha1.RunSpec{
+			Repo:  &protov1alpha1.RepoSpec{Url: "https://example.com/repo.git", Commit: "abc123"},
 			Model: "gemini-2.5-pro",
 		},
 	}); err != nil {

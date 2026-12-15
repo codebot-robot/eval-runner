@@ -16,6 +16,7 @@ package sessionserver_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -1459,6 +1460,155 @@ func TestControllerRuntimeRunWatchInformerAndRestart(t *testing.T) {
 	}
 	if resourceVersionAfter := mustParseInt64(t, restored.ResourceVersion); resourceVersionAfter <= resourceVersionBeforeRestart {
 		t.Fatalf("ResourceVersion after restart = %d, want > %d", resourceVersionAfter, resourceVersionBeforeRestart)
+	}
+}
+
+func seedLegacyJSONRunDB(t *testing.T, databasePath string, run *apiv1alpha1.Run) {
+	t.Helper()
+	initialStore, err := sessionserver.OpenStore(sessionserver.StoreOptions{Path: databasePath})
+	if err != nil {
+		t.Fatalf("initial OpenStore failed: %v", err)
+	}
+	if err := initialStore.Close(); err != nil {
+		t.Fatalf("initialStore.Close failed: %v", err)
+	}
+
+	legacyJSON, err := json.Marshal(run)
+	if err != nil {
+		t.Fatalf("json.Marshal legacy run failed: %v", err)
+	}
+
+	database, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatalf("sql.Open failed: %v", err)
+	}
+	if _, err := database.Exec(`UPDATE meta SET value = 5 WHERE key = 'resource_version'`); err != nil {
+		t.Fatalf("updating resource_version meta failed: %v", err)
+	}
+	if _, err := database.Exec(
+		`INSERT INTO objects (kind, namespace, name, uid, resource_version, generation, data) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		sessionserver.KindRun, run.Namespace, run.Name, string(run.UID), 5, run.Generation, legacyJSON,
+	); err != nil {
+		t.Fatalf("inserting legacy JSON Run row failed: %v", err)
+	}
+	for key, value := range run.Labels {
+		if _, err := database.Exec(
+			`INSERT INTO object_labels (kind, namespace, name, label_key, label_value) VALUES (?, ?, ?, ?, ?)`,
+			sessionserver.KindRun, run.Namespace, run.Name, key, value,
+		); err != nil {
+			t.Fatalf("inserting legacy Run label failed: %v", err)
+		}
+	}
+	if _, err := database.Exec(
+		`INSERT INTO watch_events (rv, event_type, kind, namespace, name, data, prev_data) VALUES (?, ?, ?, ?, ?, ?, NULL)`,
+		5, string(watch.Added), sessionserver.KindRun, run.Namespace, run.Name, legacyJSON,
+	); err != nil {
+		t.Fatalf("inserting legacy JSON watch event failed: %v", err)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatalf("database.Close failed: %v", err)
+	}
+}
+
+func assertStoredRunIsProtobuf(t *testing.T, databasePath, namespace, name, wantGenerateName string) {
+	t.Helper()
+	database, err := sql.Open("sqlite", databasePath)
+	if err != nil {
+		t.Fatalf("sql.Open for verification failed: %v", err)
+	}
+	var storedData []byte
+	queryErr := database.QueryRow(
+		`SELECT data FROM objects WHERE kind = ? AND namespace = ? AND name = ?`,
+		sessionserver.KindRun, namespace, name,
+	).Scan(&storedData)
+	closeErr := database.Close()
+	if queryErr != nil {
+		t.Fatalf("reading rewritten Run blob failed: %v", queryErr)
+	}
+	if closeErr != nil {
+		t.Fatalf("database.Close failed: %v", closeErr)
+	}
+	if len(storedData) == 0 || storedData[0] == '{' {
+		t.Fatalf("expected rewritten Run blob to be protobuf binary, got %q", string(storedData))
+	}
+	var storedProto protov1alpha1.Run
+	if err := proto.Unmarshal(storedData, &storedProto); err != nil {
+		t.Fatalf("proto.Unmarshal rewritten Run blob failed: %v", err)
+	}
+	if storedProto.GetMetadata().GetName() != name || storedProto.GetMetadata().GetGenerateName() != wantGenerateName {
+		t.Fatalf("unexpected rewritten protobuf Run metadata: %+v", storedProto.GetMetadata())
+	}
+}
+
+func TestLegacyJSONRunUpgradeAndProtobufStorage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	databasePath := filepath.Join(t.TempDir(), "legacy-upgrade.db")
+	costUSD, meanSuccess := 1.75, 0.85
+	legacyRun := &apiv1alpha1.Run{
+		TypeMeta: metav1.TypeMeta{APIVersion: sessionserver.APIVersion, Kind: sessionserver.KindRun},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "run-legacy-1", GenerateName: "run-legacy-", Namespace: "eval-runner",
+			UID: "uid-legacy-run-1", ResourceVersion: "5", Generation: 2,
+			CreationTimestamp: metav1.NewTime(time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)),
+			Labels:            map[string]string{"cohort": "legacy"},
+		},
+		Spec: apiv1alpha1.RunSpec{
+			Repo:  apiv1alpha1.RepoSpec{URL: "https://example.com/legacy.git", Commit: "1234567"},
+			Model: "gemini-2.5-pro",
+		},
+		Status: apiv1alpha1.RunStatus{
+			Phase: apiv1alpha1.RunPhaseRunning, CostUSD: &costUSD,
+			Summary: &apiv1alpha1.RunSummary{EvalsTotal: 2, EvalsCompleted: 1, MeanSuccessRate: &meanSuccess},
+		},
+	}
+	seedLegacyJSONRunDB(t, databasePath, legacyRun)
+
+	// OpenStore backfills run_summaries from the legacy JSON row.
+	store, _, kubeClient, _, _ := startTestServer(t, sessionserver.StoreOptions{Path: databasePath})
+	stats, err := store.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "1234567"})
+	if err != nil {
+		t.Fatalf("QueryRunStats failed: %v", err)
+	}
+	if stats.Totals.RunCount != 1 || stats.Runs[0].Name != "run-legacy-1" || stats.Runs[0].Phase != "Running" || stats.Runs[0].EvalsCompleted != 1 {
+		t.Fatalf("unexpected backfilled stats: %+v", stats)
+	}
+
+	// Get decodes the legacy JSON row and Update rewrites objects.data as protobuf binary.
+	var fetched apiv1alpha1.Run
+	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(legacyRun), &fetched); err != nil {
+		t.Fatalf("Get legacy Run failed: %v", err)
+	}
+	fetched.Labels["cohort"] = "migrated"
+	if err := kubeClient.Update(ctx, &fetched); err != nil {
+		t.Fatalf("Update legacy Run failed: %v", err)
+	}
+	if fetched.GenerateName != "run-legacy-" || fetched.Spec.Model != "gemini-2.5-pro" || fetched.Status.Phase != apiv1alpha1.RunPhaseRunning {
+		t.Fatalf("unexpected Run after Update: %+v", fetched)
+	}
+	assertStoredRunIsProtobuf(t, databasePath, legacyRun.Namespace, legacyRun.Name, "run-legacy-")
+
+	// Watch replay decodes both the legacy JSON ADDED event and the mixed JSON/protobuf label-exit DELETED event.
+	watcher, err := kubeClient.Watch(ctx, &apiv1alpha1.RunList{},
+		client.InNamespace("eval-runner"),
+		client.MatchingLabels{"cohort": "legacy"},
+		&client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: "4"}},
+	)
+	if err != nil {
+		t.Fatalf("Watch replay failed: %v", err)
+	}
+	defer watcher.Stop()
+
+	for _, wantType := range []watch.EventType{watch.Added, watch.Deleted} {
+		select {
+		case event, ok := <-watcher.ResultChan():
+			if !ok || event.Type != wantType || event.Object.(*apiv1alpha1.Run).Name != "run-legacy-1" {
+				t.Fatalf("replayed event = (ok=%v, %q, %v), want (%q, run-legacy-1)", ok, event.Type, event.Object, wantType)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timed out waiting for %q replayed watch event", wantType)
+		}
 	}
 }
 

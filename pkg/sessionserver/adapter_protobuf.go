@@ -15,6 +15,9 @@
 package sessionserver
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -94,6 +97,61 @@ var sessionMessageAdapter = &protobufObjectAdapter[*protov1alpha1.SessionMessage
 	},
 }
 
+type runObjectAdapter struct {
+	*protobufObjectAdapter[*protov1alpha1.Run, *protov1alpha1.RunSpec, *protov1alpha1.RunStatus]
+}
+
+var runAdapter = &runObjectAdapter{
+	protobufObjectAdapter: &protobufObjectAdapter[*protov1alpha1.Run, *protov1alpha1.RunSpec, *protov1alpha1.RunStatus]{
+		resourceDescriptor: resourceDescriptor{
+			kind:         KindRun,
+			listKind:     KindRunList,
+			resource:     ResourceRuns,
+			singularName: "run",
+			shortNames:   []string{"run"},
+		},
+		newObject: func() *protov1alpha1.Run { return &protov1alpha1.Run{} },
+		ensureMetadata: func(run *protov1alpha1.Run) *protov1alpha1.ObjectMeta {
+			if run.Metadata == nil {
+				run.Metadata = &protov1alpha1.ObjectMeta{}
+			}
+			return run.Metadata
+		},
+		getSpec:   func(run *protov1alpha1.Run) *protov1alpha1.RunSpec { return run.GetSpec() },
+		setSpec:   func(run *protov1alpha1.Run, spec *protov1alpha1.RunSpec) { run.Spec = spec },
+		getStatus: func(run *protov1alpha1.Run) *protov1alpha1.RunStatus { return run.GetStatus() },
+		setStatus: func(run *protov1alpha1.Run, status *protov1alpha1.RunStatus) { run.Status = status },
+	},
+}
+
+// Unmarshal decodes Run payloads stored as protobuf binary, transparently falling
+// back to Kubernetes JSON so existing JSON-encoded Run rows in SQLite remain readable.
+func (a *runObjectAdapter) Unmarshal(data []byte) (Object, error) {
+	if len(data) > 0 && data[0] == '{' {
+		return a.unmarshalLegacyJSON(data)
+	}
+	object, err := a.protobufObjectAdapter.Unmarshal(data)
+	if err == nil {
+		return object, nil
+	}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '{' {
+		legacyObject, jsonErr := a.unmarshalLegacyJSON(trimmed)
+		if jsonErr == nil {
+			return legacyObject, nil
+		}
+		return nil, errors.Join(err, jsonErr)
+	}
+	return nil, err
+}
+
+func (a *runObjectAdapter) unmarshalLegacyJSON(data []byte) (Object, error) {
+	run := &protov1alpha1.Run{}
+	if err := json.Unmarshal(data, run); err != nil {
+		return nil, fmt.Errorf("unmarshaling legacy %s JSON: %w", a.kind, err)
+	}
+	return run, nil
+}
+
 func (a *protobufObjectAdapter[T, Spec, Status]) asTyped(object Object) (T, bool) {
 	var zero T
 	typed, ok := object.(T)
@@ -143,6 +201,7 @@ func (a *protobufObjectAdapter[T, Spec, Status]) Info(object Object) (objectInfo
 	return objectInfo{
 		namespace:       metadata.GetNamespace(),
 		name:            metadata.GetName(),
+		generateName:    metadata.GetGenerateName(),
 		uid:             metadata.GetUid(),
 		resourceVersion: metadata.GetResourceVersion(),
 		generation:      metadata.GetGeneration(),
@@ -152,7 +211,7 @@ func (a *protobufObjectAdapter[T, Spec, Status]) Info(object Object) (objectInfo
 	}, true
 }
 
-func (a *protobufObjectAdapter[T, Spec, Status]) InitializeNew(object Object, namespace, name, _ string, uid string, now time.Time) {
+func (a *protobufObjectAdapter[T, Spec, Status]) InitializeNew(object Object, namespace, name, generateName string, uid string, now time.Time) {
 	typed, ok := a.asTyped(object)
 	if !ok {
 		return
@@ -162,6 +221,9 @@ func (a *protobufObjectAdapter[T, Spec, Status]) InitializeNew(object Object, na
 	metadata := a.ensureMetadata(typed)
 	metadata.Namespace = namespace
 	metadata.Name = name
+	if generateName != "" && metadata.GenerateName == "" {
+		metadata.GenerateName = generateName
+	}
 	metadata.Uid = uid
 	metadata.Generation = 1
 	metadata.CreationTimestamp = timestamppb.New(now)
@@ -214,6 +276,7 @@ func (a *protobufObjectAdapter[T, Spec, Status]) PreserveImmutableFields(existin
 	existingMetadata := existingTyped.GetMetadata()
 	updatedMetadata := a.ensureMetadata(updatedTyped)
 	updatedMetadata.Name = existingMetadata.GetName()
+	updatedMetadata.GenerateName = existingMetadata.GetGenerateName()
 	updatedMetadata.Namespace = existingMetadata.GetNamespace()
 	updatedMetadata.Uid = existingMetadata.GetUid()
 	updatedMetadata.CreationTimestamp = cloneTimestamp(existingMetadata.GetCreationTimestamp())

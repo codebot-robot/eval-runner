@@ -25,8 +25,10 @@ import (
 	"strings"
 	"time"
 
-	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
 // RunStatsFilter filters materialized Run summaries queried from SQLite.
@@ -69,7 +71,7 @@ type RunStatsResponse struct {
 }
 
 func (a *runObjectAdapter) UpsertSummary(ctx context.Context, tx *sql.Tx, object Object, updatedAt time.Time) error {
-	run, ok := asRun(object)
+	run, ok := a.asTyped(object)
 	if !ok {
 		return fmt.Errorf("unexpected object type %T for kind %q", object, a.kind)
 	}
@@ -103,53 +105,93 @@ func nullFloat64(value *float64) sql.NullFloat64 {
 	return sql.NullFloat64{Float64: *value, Valid: true}
 }
 
-func extractRunSummary(run *apiv1alpha1.Run, updatedAt time.Time) RunSummary {
-	createdAt := run.CreationTimestamp.Time.UTC()
+func runCreationTime(run *protov1alpha1.Run) time.Time {
+	if timestamp := run.GetMetadata().GetCreationTimestamp(); timestamp != nil {
+		return timestamp.AsTime().UTC()
+	}
+	return time.Time{}
+}
+
+func runPhaseString(phase protov1alpha1.RunPhase) string {
+	switch phase {
+	case protov1alpha1.RunPhase_RUN_PHASE_PENDING:
+		return "Pending"
+	case protov1alpha1.RunPhase_RUN_PHASE_DISCOVERING:
+		return "Discovering"
+	case protov1alpha1.RunPhase_RUN_PHASE_DISCOVERED:
+		return "Discovered"
+	case protov1alpha1.RunPhase_RUN_PHASE_RUNNING:
+		return "Running"
+	case protov1alpha1.RunPhase_RUN_PHASE_COMPLETED:
+		return "Completed"
+	case protov1alpha1.RunPhase_RUN_PHASE_FAILED:
+		return "Failed"
+	default:
+		return ""
+	}
+}
+
+func extractRunSummary(run *protov1alpha1.Run, updatedAt time.Time) RunSummary {
+	createdAt := runCreationTime(run)
 	if createdAt.IsZero() {
 		createdAt = updatedAt.UTC()
 	}
 	if updatedAt.IsZero() {
 		updatedAt = createdAt
 	}
+	status := run.GetStatus()
+	var totalCostUSD *float64
+	if status != nil {
+		totalCostUSD = status.CostUsd
+	}
 	summary := RunSummary{
-		Namespace: run.Namespace, Name: run.Name,
-		RepositoryURL: run.Spec.Repo.URL, Commit: run.Spec.Repo.Commit, Model: run.Spec.Model,
-		Phase: string(run.Status.Phase), TotalCostUSD: run.Status.CostUSD,
-		CreatedAt: createdAt, UpdatedAt: updatedAt.UTC(),
+		Namespace:     run.GetMetadata().GetNamespace(),
+		Name:          run.GetMetadata().GetName(),
+		RepositoryURL: run.GetSpec().GetRepo().GetUrl(),
+		Commit:        run.GetSpec().GetRepo().GetCommit(),
+		Model:         run.GetSpec().GetModel(),
+		Phase:         runPhaseString(status.GetPhase()),
+		TotalCostUSD:  totalCostUSD,
+		CreatedAt:     createdAt,
+		UpdatedAt:     updatedAt.UTC(),
 	}
-	if run.Status.Summary != nil {
-		summary.EvalsTotal = run.Status.Summary.EvalsTotal
-		summary.EvalsCompleted = run.Status.Summary.EvalsCompleted
-		summary.EvalsFailed = run.Status.Summary.EvalsFailed
-		summary.MeanSuccessRate = run.Status.Summary.MeanSuccessRate
+	runSummary := status.GetSummary()
+	if runSummary != nil {
+		summary.EvalsTotal = int(runSummary.EvalsTotal)
+		summary.EvalsCompleted = int(runSummary.EvalsCompleted)
+		summary.EvalsFailed = int(runSummary.EvalsFailed)
+		summary.MeanSuccessRate = runSummary.MeanSuccessRate
 	}
-	if len(run.Status.Evals) > 0 && (run.Status.Summary == nil || run.Status.CostUSD == nil) {
-		applyEvalFallbacks(&summary, run.Status.Evals, run.Status.Summary == nil, run.Status.CostUSD == nil)
+	if evals := status.GetEvals(); len(evals) > 0 && (runSummary == nil || totalCostUSD == nil) {
+		applyEvalFallbacks(&summary, evals, runSummary == nil, totalCostUSD == nil)
 	}
 	return summary
 }
 
-func applyEvalFallbacks(summary *RunSummary, evals []apiv1alpha1.EvalStatus, fillCounts, fillCost bool) {
+func applyEvalFallbacks(summary *RunSummary, evals []*protov1alpha1.EvalStatus, fillCounts, fillCost bool) {
 	var rateSum, costSum float64
 	rateCount, hasCost := 0, false
 	if fillCounts {
 		summary.EvalsTotal = len(evals)
 	}
 	for _, evalStatus := range evals {
+		if evalStatus == nil {
+			continue
+		}
 		if fillCounts {
-			switch evalStatus.Phase {
-			case apiv1alpha1.EvalPhaseCompleted:
+			switch evalStatus.GetPhase() {
+			case protov1alpha1.EvalPhase_EVAL_PHASE_COMPLETED:
 				summary.EvalsCompleted++
 				if evalStatus.SuccessRate != nil {
 					rateSum += *evalStatus.SuccessRate
 					rateCount++
 				}
-			case apiv1alpha1.EvalPhaseFailed:
+			case protov1alpha1.EvalPhase_EVAL_PHASE_FAILED:
 				summary.EvalsFailed++
 			}
 		}
-		if fillCost && evalStatus.CostUSD != nil {
-			costSum += *evalStatus.CostUSD
+		if fillCost && evalStatus.CostUsd != nil {
+			costSum += *evalStatus.CostUsd
 			hasCost = true
 		}
 	}
@@ -204,8 +246,11 @@ func backfillRunSummaries(ctx context.Context, db *sql.DB, nowFunc func() time.T
 		if unmarshalErr != nil {
 			return fmt.Errorf("unmarshaling Run for summary backfill: %w", unmarshalErr)
 		}
-		run, _ := asRun(object)
-		updatedAt := run.CreationTimestamp.Time.UTC()
+		run, ok := runAdapter.asTyped(object)
+		if !ok {
+			return fmt.Errorf("unexpected object type %T for kind %q", object, KindRun)
+		}
+		updatedAt := runCreationTime(run)
 		if updatedAt.IsZero() {
 			updatedAt = fallbackNow
 		}
@@ -253,13 +298,24 @@ func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts
 			log.Printf("sessionserver: skipping unreadable run snapshot %q: %v", path, loadErr)
 			continue
 		}
-		var run apiv1alpha1.Run
+		var header struct {
+			Kind string `json:"kind"`
+		}
+		if unmarshalErr := json.Unmarshal(data, &header); unmarshalErr != nil {
+			log.Printf("sessionserver: skipping invalid run snapshot %q: %v", path, unmarshalErr)
+			continue
+		}
+		if header.Kind != "" && header.Kind != KindRun {
+			log.Printf("sessionserver: skipping invalid run snapshot %q: unexpected kind %q", path, header.Kind)
+			continue
+		}
+		var run protov1alpha1.Run
 		if unmarshalErr := json.Unmarshal(data, &run); unmarshalErr != nil {
 			log.Printf("sessionserver: skipping invalid run snapshot %q: %v", path, unmarshalErr)
 			continue
 		}
-		if strings.TrimSpace(run.Name) == "" || (run.Kind != "" && run.Kind != KindRun) {
-			log.Printf("sessionserver: skipping invalid run snapshot %q: missing name or unexpected kind %q", path, run.Kind)
+		if strings.TrimSpace(run.GetMetadata().GetName()) == "" {
+			log.Printf("sessionserver: skipping invalid run snapshot %q: missing name", path)
 			continue
 		}
 		updatedAt, hasTimestamp := snapshotUpdatedAt(&run, fallbackNow)
@@ -274,7 +330,7 @@ func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts
 	return upserted, nil
 }
 
-func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *apiv1alpha1.Run, updatedAt time.Time, hasTimestamp bool) (bool, error) {
+func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *protov1alpha1.Run, updatedAt time.Time, hasTimestamp bool) (bool, error) {
 	s.writeMutex.Lock()
 	defer s.writeMutex.Unlock()
 
@@ -284,22 +340,25 @@ func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *apiv1alpha1.R
 	}
 	defer rollbackTx(tx)
 
+	namespace := run.GetMetadata().GetNamespace()
+	name := run.GetMetadata().GetName()
+
 	var liveExists int
 	err = tx.QueryRowContext(ctx,
 		`SELECT 1 FROM objects WHERE kind = ? AND namespace = ? AND name = ?`,
-		KindRun, run.Namespace, run.Name,
+		KindRun, namespace, name,
 	).Scan(&liveExists)
 	if err == nil {
 		return false, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("checking live Run %s/%s during summary backfill: %w", run.Namespace, run.Name, err)
+		return false, fmt.Errorf("checking live Run %s/%s during summary backfill: %w", namespace, name, err)
 	}
 
 	var existingUpdatedAtRaw string
 	err = tx.QueryRowContext(ctx,
 		`SELECT updated_at FROM run_summaries WHERE namespace = ? AND name = ?`,
-		run.Namespace, run.Name,
+		namespace, name,
 	).Scan(&existingUpdatedAtRaw)
 	if err == nil {
 		if !hasTimestamp {
@@ -307,50 +366,47 @@ func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *apiv1alpha1.R
 		}
 		existingUpdatedAt, parseErr := time.Parse(time.RFC3339, existingUpdatedAtRaw)
 		if parseErr != nil {
-			return false, fmt.Errorf("parsing existing updated_at %q for %s/%s: %w", existingUpdatedAtRaw, run.Namespace, run.Name, parseErr)
+			return false, fmt.Errorf("parsing existing updated_at %q for %s/%s: %w", existingUpdatedAtRaw, namespace, name, parseErr)
 		}
 		if !updatedAt.After(existingUpdatedAt) {
 			return false, nil
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("checking existing run summary %s/%s during backfill: %w", run.Namespace, run.Name, err)
+		return false, fmt.Errorf("checking existing run summary %s/%s during backfill: %w", namespace, name, err)
 	}
 
 	if err := runAdapter.UpsertSummary(ctx, tx, run, updatedAt); err != nil {
 		return false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("committing run summary backfill for %s/%s: %w", run.Namespace, run.Name, err)
+		return false, fmt.Errorf("committing run summary backfill for %s/%s: %w", namespace, name, err)
 	}
 	return true, nil
 }
 
-func snapshotUpdatedAt(run *apiv1alpha1.Run, fallback time.Time) (time.Time, bool) {
+func snapshotUpdatedAt(run *protov1alpha1.Run, fallback time.Time) (time.Time, bool) {
 	var latest time.Time
-	consider := func(candidate time.Time) {
+	consider := func(timestamp *timestamppb.Timestamp) {
+		if timestamp == nil {
+			return
+		}
+		candidate := timestamp.AsTime().UTC()
 		if !candidate.IsZero() && candidate.After(latest) {
 			latest = candidate
 		}
 	}
-	consider(run.CreationTimestamp.Time.UTC())
-	for _, condition := range run.Status.Conditions {
-		consider(condition.LastTransitionTime.Time.UTC())
+	consider(run.GetMetadata().GetCreationTimestamp())
+	status := run.GetStatus()
+	for _, condition := range status.GetConditions() {
+		consider(condition.GetLastTransitionTime())
 	}
-	for _, evalStatus := range run.Status.Evals {
-		if evalStatus.StartedAt != nil {
-			consider(evalStatus.StartedAt.Time.UTC())
-		}
-		if evalStatus.FinishedAt != nil {
-			consider(evalStatus.FinishedAt.Time.UTC())
-		}
+	for _, evalStatus := range status.GetEvals() {
+		consider(evalStatus.GetStartedAt())
+		consider(evalStatus.GetFinishedAt())
 	}
-	for _, prebuildStatus := range run.Status.Prebuilds {
-		if prebuildStatus.StartedAt != nil {
-			consider(prebuildStatus.StartedAt.Time.UTC())
-		}
-		if prebuildStatus.FinishedAt != nil {
-			consider(prebuildStatus.FinishedAt.Time.UTC())
-		}
+	for _, prebuildStatus := range status.GetPrebuilds() {
+		consider(prebuildStatus.GetStartedAt())
+		consider(prebuildStatus.GetFinishedAt())
 	}
 	if latest.IsZero() {
 		return fallback.UTC().Truncate(time.Second), false
