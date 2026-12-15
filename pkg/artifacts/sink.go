@@ -39,62 +39,6 @@ const (
 	DefaultMaxLoadBytes int64 = 10 * 1024 * 1024
 )
 
-// NoopSink is an ArtifactSink that does not store artifacts and returns an empty log path.
-type NoopSink struct{}
-
-var _ ArtifactSink = (*NoopSink)(nil)
-var _ PrebuildMarkerStorer = (*NoopSink)(nil)
-
-// StoreArtifact implements ArtifactSink for NoopSink.
-func (s *NoopSink) StoreArtifact(ctx context.Context, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
-	return StoredArtifact{}, nil
-}
-
-// StoreEvalFile implements EvalFileStorer for NoopSink.
-func (s *NoopSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
-	return "", nil
-}
-
-// StorePrebuildMarker implements PrebuildMarkerStorer for NoopSink.
-func (s *NoopSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
-	return "", nil
-}
-
-// StoreComparison implements ArtifactSink for NoopSink.
-func (s *NoopSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "", nil
-}
-
-// StoreManifest implements ArtifactSink for NoopSink.
-func (s *NoopSink) StoreManifest(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
-	return "", nil
-}
-
-// Load implements ArtifactSink for NoopSink.
-func (s *NoopSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return nil, fmt.Errorf("noop sink cannot load artifacts: %w", ErrNotFound)
-}
-
-// OpenStream implements ArtifactSink for NoopSink.
-func (s *NoopSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, fmt.Errorf("noop sink cannot open artifacts: %w", ErrNotFound)
-}
-
-// ArtifactPrefix implements ArtifactSink for NoopSink.
-func (s *NoopSink) ArtifactPrefix(commit string) string {
-	return ""
-}
-
-// IsDurable implements ArtifactSink for NoopSink.
-func (s *NoopSink) IsDurable() bool {
-	return false
-}
-
-// Close implements ArtifactSink for NoopSink.
-func (s *NoopSink) Close() error {
-	return nil
-}
-
 // LocalDirSink is an ArtifactSink that writes artifacts to a local directory hierarchy.
 type LocalDirSink struct {
 	BaseDir string

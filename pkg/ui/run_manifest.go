@@ -49,11 +49,6 @@ func formatManifestJSON(data []byte) string {
 	return formatted.String()
 }
 
-func (s *Server) isArtifactStorageUnavailable() bool {
-	_, unavailable := s.reloadableSink.Current().(*artifacts.UnavailableSink)
-	return unavailable
-}
-
 func (s *Server) legacyRunManifestHandler(raw bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		s.serveLegacyRunManifest(w, r, raw)
@@ -164,17 +159,6 @@ func (s *Server) loadRunManifest(ctx context.Context, run *v1alpha1.Run, namespa
 			httpStatus:     http.StatusServiceUnavailable,
 			rawMessage:     "artifact storage is not configured",
 			htmlMessage:    "artifact storage is not configured for the UI; set artifactBucket or artifactDir in eval-runner-config",
-			isStorageError: true,
-		}
-	}
-	if unavailableErr, unavailable := artifacts.IsUnavailable(s.reloadableSink); unavailable {
-		if unavailableErr != nil {
-			log.Printf("artifact storage unavailable for %s/%s manifest: %v", namespace, run.Name, unavailableErr)
-		}
-		return manifestLoadResult{
-			httpStatus:     http.StatusServiceUnavailable,
-			rawMessage:     "artifact storage is currently unavailable; see UI logs",
-			htmlMessage:    "artifact storage is currently unavailable; see UI logs",
 			isStorageError: true,
 		}
 	}

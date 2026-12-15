@@ -1414,7 +1414,7 @@ func TestConfigReloader_Repositories_ReloadTriggersImmediateSync(t *testing.T) {
 	}
 }
 
-func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
+func TestConfigReloader_ProbeCredentials_RetainsActiveSinkOnFailure(t *testing.T) {
 	ctx := t.Context()
 	const ns = "eval-runner"
 	const cmName = DefaultConfigMapName
@@ -1443,26 +1443,22 @@ func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 		Logger:         logr.Discard(),
 	})
 
-	// 1. Reload with failing-bucket: probe fails, sink marked unavailable
+	// 1. Reload with failing-bucket: probe fails, error returned, active sink retained
 	failingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "1"},
 		Data: map[string]string{
 			"artifactBucket": "failing-bucket",
 		},
 	}
-	if err := reloader.ReloadWait(ctx, failingCM); err != nil {
-		t.Fatalf("ReloadWait failed: %v", err)
-	}
-
-	err, isUnavail := artifacts.IsUnavailable(reloadableSink)
-	if !isUnavail {
-		t.Fatalf("expected sink to be marked unavailable after failed probe")
-	}
+	err := reloader.ReloadWait(ctx, failingCM)
 	if !errors.Is(err, probeErr) {
-		t.Errorf("expected probe error %v, got %v", probeErr, err)
+		t.Fatalf("ReloadWait error = %v, want %v", err, probeErr)
+	}
+	if reloadableSink.Current() != initialSink {
+		t.Fatalf("expected active sink to be retained after failed probe, got %T", reloadableSink.Current())
 	}
 
-	// 2. Subsequent reload with working-bucket: probe succeeds, sink becomes available
+	// 2. Subsequent reload with working-bucket: probe succeeds, sink swapped
 	workingCM := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cmName, ResourceVersion: "2"},
 		Data: map[string]string{
@@ -1473,9 +1469,8 @@ func TestConfigReloader_ProbeCredentials_UnavailableOnFailure(t *testing.T) {
 		t.Fatalf("ReloadWait failed: %v", err)
 	}
 
-	_, isUnavail = artifacts.IsUnavailable(reloadableSink)
-	if isUnavail {
-		t.Fatalf("expected sink to be available after working probe")
+	if reloadableSink.Bucket() != "working-bucket" {
+		t.Fatalf("expected active sink bucket working-bucket, got %q", reloadableSink.Bucket())
 	}
 }
 

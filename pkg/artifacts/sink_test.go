@@ -31,26 +31,6 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 )
 
-func TestNoopSink(t *testing.T) {
-	sink := &artifacts.NoopSink{}
-	meta := artifacts.RunMetadata{
-		RunName:      "test-run",
-		RunNamespace: "eval-runner",
-		EvalID:       "docs/readme_comprehension",
-	}
-
-	stored, err := sink.StoreArtifact(t.Context(), meta, "eval.json", []byte("data"))
-	if err != nil {
-		t.Fatalf("NoopSink returned error: %v", err)
-	}
-	if stored.Location != "" {
-		t.Errorf("Expected empty location from NoopSink, got %q", stored.Location)
-	}
-	if stored.Hash != "" {
-		t.Errorf("Expected empty hash from NoopSink, got %q", stored.Hash)
-	}
-}
-
 func TestLocalDirSink(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-test-*")
 	if err != nil {
@@ -143,21 +123,6 @@ func TestInMemorySink_DirectoryTraversalRejected(t *testing.T) {
 				t.Errorf("Expected error for %s, got nil", tt.Name)
 			}
 		})
-	}
-}
-
-func TestNoopSink_StoreComparisonAndLoad(t *testing.T) {
-	sink := &artifacts.NoopSink{}
-	path, err := sink.StoreComparison(t.Context(), "my-comp", []byte("{}"))
-	if err != nil {
-		t.Fatalf("StoreComparison returned error: %v", err)
-	}
-	if path != "" {
-		t.Errorf("Expected empty path, got %q", path)
-	}
-
-	if _, err := sink.Load(t.Context(), "any-path"); err == nil {
-		t.Errorf("Expected error from NoopSink.Load, got nil")
 	}
 }
 
@@ -465,7 +430,6 @@ func TestSinkClose(t *testing.T) {
 		name string
 		sink artifacts.ArtifactSink
 	}{
-		{"NoopSink", &artifacts.NoopSink{}},
 		{"LocalDirSink", &artifacts.LocalDirSink{BaseDir: t.TempDir()}},
 		{"InMemorySink", artifacts.NewInMemorySink()},
 	}
@@ -856,21 +820,6 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("NoopSink", func(t *testing.T) {
-		noop := &artifacts.NoopSink{}
-		location, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), noop, marker.Commit, marker.PrebuildName, markerBytes)
-		if err != nil || location != "" {
-			t.Errorf("NoopSink StorePrebuildMarker = (%q, %v), want (\"\", nil)", location, err)
-		}
-	})
-
-	t.Run("UnavailableSink", func(t *testing.T) {
-		unavailable := artifacts.NewUnavailableSink("eval-bucket", errors.New("no credentials"))
-		if _, err := artifacts.StorePrebuildMarkerWithTimeout(t.Context(), unavailable, marker.Commit, marker.PrebuildName, markerBytes); err == nil {
-			t.Fatal("expected error from UnavailableSink, got nil")
-		}
-	})
 }
 
 func TestPerEvalArtifactIsolationByRunName(t *testing.T) {

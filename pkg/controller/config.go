@@ -1007,27 +1007,29 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 
 	sinkChanged := r.lastConfig == nil || r.lastConfig.Config != resolved.Config
 
+	var sinkErr error
 	if sinkChanged && r.reloadableSink != nil {
 		newSink, err := r.sinkFactory(ctx, resolved.ArtifactConfig())
+		if err == nil && resolved.ArtifactBucket != "" && newSink != nil {
+			probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
+			probeErr := sinkconfig.ProbeArtifactSink(probeCtx, newSink)
+			probeCancel()
+			if probeErr != nil {
+				if closeErr := newSink.Close(); closeErr != nil {
+					r.logger.Error(closeErr, "closing unprobed artifact sink")
+				}
+				err = fmt.Errorf("artifactBucket %q is set but artifact storage is unavailable (ensure workload identity or pod credentials are configured, or set artifactBucket: %q in eval-runner-config to disable): %w", resolved.ArtifactBucket, configkeys.ConfigSentinelDisabled, probeErr)
+			}
+		}
 		if err != nil {
 			r.logger.Error(err, "unable to configure artifact sink; retaining active sink", "bucket", resolved.ArtifactBucket, "dir", resolved.ArtifactDir)
+			sinkErr = err
 			if r.lastConfig != nil {
 				resolved.Config = r.lastConfig.Config
 			} else {
 				resolved.Config = sinkconfig.Config{}
 			}
 		} else {
-			if resolved.ArtifactBucket != "" && newSink != nil {
-				probeCtx, probeCancel := context.WithTimeout(ctx, 10*time.Second)
-				if probeErr := sinkconfig.ProbeArtifactSink(probeCtx, newSink); probeErr != nil {
-					r.logger.Info(fmt.Sprintf("WARN: artifactBucket is set but artifact storage is unavailable: %v; ensure workload identity or pod credentials are configured, or set artifactBucket: %q in eval-runner-config to disable", probeErr, configkeys.ConfigSentinelDisabled))
-					if closeErr := newSink.Close(); closeErr != nil {
-						r.logger.Error(closeErr, "closing replaced artifact sink")
-					}
-					newSink = artifacts.NewUnavailableSink(resolved.ArtifactBucket, probeErr)
-				}
-				probeCancel()
-			}
 			if newSink == nil {
 				r.logger.Info("neither artifactBucket nor artifactDir configured; using default in-memory sink (non-durable: controller restarts reset Runs to Pending to re-discover)")
 				newSink = artifacts.NewInMemorySink()
@@ -1121,5 +1123,5 @@ func (r *ConfigReloader) reloadInternal(ctx context.Context, cm *corev1.ConfigMa
 	r.lastConfig = &resolved
 
 	LogEffectiveClusterSettings(r.logger, resolved)
-	return nil
+	return sinkErr
 }

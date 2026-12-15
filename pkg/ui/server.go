@@ -1670,7 +1670,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	var manifestUnavailable bool
 	if run.Status.Discovery != nil && run.Status.Discovery.ManifestPath != "" {
 		manifestPath = run.Status.Discovery.ManifestPath
-		if s.hasArtifactStorage() && !s.isArtifactStorageUnavailable() {
+		if s.hasArtifactStorage() {
 			manifestLink, rawManifestLink = runManifestLinks(ref, ns, linkNS, name)
 		} else {
 			manifestUnavailable = true
