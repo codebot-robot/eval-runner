@@ -45,8 +45,10 @@ func RunCommitTime(run *v1alpha1.Run) (time.Time, bool) {
 	return run.CreationTimestamp.Time, true
 }
 
-// signedFixed formats v with decimals and an explicit + or unicode minus sign.
-func signedFixed(v float64, decimals int) (string, int) {
+// SignedFixed formats v with the given number of decimals and an explicit + or unicode minus sign.
+// Values that round to zero are formatted without a sign. It returns the formatted text and the
+// sign of the rounded value (-1, 0, or 1).
+func SignedFixed(v float64, decimals int) (string, int) {
 	s := strconv.FormatFloat(math.Abs(v), 'f', decimals, 64)
 	if f, err := strconv.ParseFloat(s, 64); err == nil && f == 0 {
 		return s, 0
@@ -71,9 +73,9 @@ func DeltaChipClass(ci stats.Interval) string {
 // FormatDeltaCI formats a delta point estimate and confidence interval,
 // e.g. "Δ −0.05 [−0.21, +0.11]".
 func FormatDeltaCI(delta, lower, upper float64) string {
-	dStr, _ := signedFixed(delta, 2)
-	lStr, _ := signedFixed(lower, 2)
-	uStr, _ := signedFixed(upper, 2)
+	dStr, _ := SignedFixed(delta, 2)
+	lStr, _ := SignedFixed(lower, 2)
+	uStr, _ := SignedFixed(upper, 2)
 	return fmt.Sprintf("Δ %s [%s, %s]", dStr, lStr, uStr)
 }
 
@@ -85,7 +87,7 @@ func FormatMethodTooltip(method string) string {
 	case "welch":
 		return "Welch t interval from (mean, sd, n) (unpaired)"
 	case "pooled-wilson", "pooled_wilson":
-		return "Pooled Wilson score interval over summed successes and samples across cohort tasks"
+		return "Pooled Wilson score interval over summed successes and samples across cohort evals"
 	case "paired-t":
 		return "Paired Student t-interval (95%)"
 	case "unpaired-welch":

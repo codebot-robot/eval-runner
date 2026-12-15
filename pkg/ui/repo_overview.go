@@ -897,7 +897,7 @@ func buildComparisonEvalRow(
 			hasDelta = true
 			deltaValue = delta.Delta
 			deltaStr = formatDeltaPercentCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
-			deltaClass = DeltaChipClass(delta.CI)
+			deltaClass = pooling.DeltaChipClass(delta.CI)
 		}
 	}
 

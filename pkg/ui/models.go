@@ -15,8 +15,6 @@
 package ui
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"net/url"
@@ -27,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -432,9 +431,9 @@ func formatPercentCI(interval stats.Interval) string {
 // formatDeltaPercentCI formats a delta point estimate and confidence interval in percentage points,
 // e.g. "+30.0% [+1.2%, +54.1%]".
 func formatDeltaPercentCI(delta, lower, upper float64) string {
-	deltaText, _ := signedFixed(delta*100.0, 1)
-	lowerText, _ := signedFixed(lower*100.0, 1)
-	upperText, _ := signedFixed(upper*100.0, 1)
+	deltaText, _ := pooling.SignedFixed(delta*100.0, 1)
+	lowerText, _ := pooling.SignedFixed(lower*100.0, 1)
+	upperText, _ := pooling.SignedFixed(upper*100.0, 1)
 	return fmt.Sprintf("%s%% [%s%%, %s%%]", deltaText, lowerText, upperText)
 }
 
@@ -590,7 +589,7 @@ func NewSuiteEstimateView(estimate *v1alpha1.SuiteEstimateStatus) *SuiteEstimate
 	view := &SuiteEstimateView{
 		Score:                 fmt.Sprintf("%.1f%%", estimate.Score*100.0),
 		ScoreCI:               fmt.Sprintf("[%.1f%%, %.1f%%]", estimate.ScoreCI.Lower*100.0, estimate.ScoreCI.Upper*100.0),
-		ScoreMethodTooltip:    FormatMethodTooltip(estimate.ScoreCI.Method),
+		ScoreMethodTooltip:    pooling.FormatMethodTooltip(estimate.ScoreCI.Method),
 		Delta:                 deltaText,
 		DeltaCI:               deltaCI,
 		DeltaMethodTooltip:    deltaMethodTooltip,
@@ -611,14 +610,14 @@ func formatSuiteEstimateDelta(estimate *v1alpha1.SuiteEstimateStatus) (string, s
 	if estimate == nil || estimate.Delta == nil {
 		return "", "", ""
 	}
-	deltaText, _ := signedFixed(*estimate.Delta*100.0, 1)
+	deltaText, _ := pooling.SignedFixed(*estimate.Delta*100.0, 1)
 	deltaCI := ""
 	if estimate.DeltaCI != nil {
-		lowerText, _ := signedFixed(estimate.DeltaCI.Lower*100.0, 1)
-		upperText, _ := signedFixed(estimate.DeltaCI.Upper*100.0, 1)
+		lowerText, _ := pooling.SignedFixed(estimate.DeltaCI.Lower*100.0, 1)
+		upperText, _ := pooling.SignedFixed(estimate.DeltaCI.Upper*100.0, 1)
 		deltaCI = fmt.Sprintf("[%s pp, %s pp]", lowerText, upperText)
 	}
-	return deltaText + " pp", deltaCI, FormatMethodTooltip(estimate.DeltaMethod)
+	return deltaText + " pp", deltaCI, pooling.FormatMethodTooltip(estimate.DeltaMethod)
 }
 
 func formatSuiteStrataViews(strata []v1alpha1.SuiteStratumStatus) []SuiteStratumView {
@@ -637,7 +636,7 @@ func formatSuiteStrataViews(strata []v1alpha1.SuiteStratumStatus) []SuiteStratum
 			row.CandidateScore = fmt.Sprintf("%.1f%%", *stratum.CandidateScore*100.0)
 		}
 		if stratum.Delta != nil {
-			deltaText, _ := signedFixed(*stratum.Delta*100.0, 1)
+			deltaText, _ := pooling.SignedFixed(*stratum.Delta*100.0, 1)
 			row.Delta = deltaText + " pp"
 		}
 		views = append(views, row)
@@ -840,14 +839,6 @@ type PullRequestDetailView struct {
 	Comparisons   []PullRequestHistoryItem
 	TotalCount    int
 	Version       string
-}
-
-// RepoHash returns a deterministic 7-character lowercase hexadecimal SHA-256 hash
-// of the normalized repository name (e.g. "owner/repo").
-func RepoHash(repo string) string {
-	norm := strings.ToLower(strings.TrimSpace(repo))
-	h := sha256.Sum256([]byte(norm))
-	return hex.EncodeToString(h[:])[:7]
 }
 
 // BuildGitHubPRURL builds a link to the GitHub pull request.
@@ -1562,7 +1553,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		basePerSample := baseCost / float64(baseSamples)
 		if basePerSample > 0 {
 			diffPct := (candPerSample - basePerSample) / basePerSample * 100
-			pctStr, _ := signedFixed(diffPct, 0)
+			pctStr, _ := pooling.SignedFixed(diffPct, 0)
 			costDeltaStr = fmt.Sprintf("cost per sample %s%%", pctStr)
 		}
 	}
@@ -1592,7 +1583,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 			baseMeanP50 := sumBase / float64(count)
 			if baseMeanP50 > 0 {
 				diffPct := (candMeanP50 - baseMeanP50) / baseMeanP50 * 100
-				pctStr, _ := signedFixed(diffPct, 0)
+				pctStr, _ := pooling.SignedFixed(diffPct, 0)
 				latDeltaStr = fmt.Sprintf("p50 latency %s%%", pctStr)
 			}
 		}
@@ -2354,26 +2345,6 @@ func BuildSparklineSVGWithOptions(items []SeriesItem, width, height int) Sparkli
 	}
 }
 
-// FormatMethodTooltip returns a human-readable tooltip describing the estimation method.
-func FormatMethodTooltip(method string) string {
-	switch method {
-	case "newcombe":
-		return "Newcombe hybrid Wilson interval (unpaired; different sample windows)"
-	case "welch":
-		return "Welch t interval from (mean, sd, n) (unpaired)"
-	case "pooled-wilson", "pooled_wilson":
-		return "Pooled Wilson score interval over summed successes and samples across cohort evals"
-	case "stratified-difference":
-		return "Stratified finite-population difference estimator with baseline history and two-stage MOVER Wilson interval (95%)"
-	case "stratified-wilson":
-		return "Stratified finite-population estimator with two-stage MOVER Wilson interval (95%)"
-	case "stratified-paired":
-		return "Stratified finite-population paired delta estimator with two-stage MOVER interval (95%)"
-	default:
-		return method
-	}
-}
-
 // CohortPoint represents a data point for a cohort at a specific commit.
 type CohortPoint struct {
 	HasPoint bool
@@ -2602,27 +2573,6 @@ func formatEvalsAdded(count int) string {
 		return "1 eval added"
 	}
 	return fmt.Sprintf("%d evals added", count)
-}
-
-// FormatDeltaCI formats a delta point estimate and confidence interval,
-// e.g. "Δ −0.05 [−0.21, +0.11]".
-func FormatDeltaCI(delta, lower, upper float64) string {
-	dStr, _ := signedFixed(delta, 2)
-	lStr, _ := signedFixed(lower, 2)
-	uStr, _ := signedFixed(upper, 2)
-	return fmt.Sprintf("Δ %s [%s, %s]", dStr, lStr, uStr)
-}
-
-// DeltaChipClass returns "good", "bad", or "neutral" based on whether
-// the confidence interval excludes zero.
-func DeltaChipClass(ci stats.Interval) string {
-	if ci.Lower > 0 {
-		return "good"
-	}
-	if ci.Upper < 0 {
-		return "bad"
-	}
-	return "neutral"
 }
 
 // NewComparisonDetailView constructs a ComparisonDetailView from a Comparison and optional Runs.

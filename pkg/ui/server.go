@@ -2123,7 +2123,7 @@ func groupPullRequests(comps []v1alpha1.Comparison, filter *RepoRef) []prGroup {
 			grp = &prGroup{
 				repoRef:    compRef,
 				repository: repo,
-				repoHash:   RepoHash(repo),
+				repoHash:   consumer.RepoHash(repo),
 				number:     prNum,
 			}
 			groupsMap[key] = grp
@@ -2472,7 +2472,7 @@ func (s *Server) handleRepoPullsList(w http.ResponseWriter, r *http.Request) {
 
 		items = append(items, PullRequestListItem{
 			Repository:     ref.Owner + "/" + ref.Name,
-			RepoHash:       RepoHash(ref.Owner + "/" + ref.Name),
+			RepoHash:       consumer.RepoHash(ref.Owner + "/" + ref.Name),
 			Number:         grp.number,
 			State:          st,
 			StateChip:      chip,
@@ -2580,7 +2580,7 @@ func (s *Server) handlePullDetail(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		repo := comp.Spec.PullRequest.Repository
-		hash := RepoHash(repo)
+		hash := consumer.RepoHash(repo)
 		if strings.EqualFold(hash, repohash) || strings.EqualFold(repo, repohash) {
 			if ref, ok := pullRequestRepoRef(repo); ok {
 				target := repoLink(ref, fmt.Sprintf("/pulls/%d", num), linkNS)
@@ -2664,7 +2664,7 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 			}
 		} else {
 			repo := comp.Spec.PullRequest.Repository
-			hash := RepoHash(repo)
+			hash := consumer.RepoHash(repo)
 			if strings.EqualFold(hash, repoOrHash) || strings.EqualFold(repo, repoOrHash) {
 				matched = append(matched, comp)
 				if repoDisplay == "" {
@@ -2772,7 +2772,7 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 		Namespace:     ns,
 		LinkNamespace: linkNS,
 		Repository:    repoDisplay,
-		RepoHash:      RepoHash(repoDisplay),
+		RepoHash:      consumer.RepoHash(repoDisplay),
 		Number:        num,
 		GitHubURL:     BuildGitHubPRURL(repoDisplay, num),
 		BackLink:      backLink,
@@ -2865,7 +2865,7 @@ func (s *Server) handleSeriesList(w http.ResponseWriter, r *http.Request) {
 
 		gk := groupKey{repo: repo, branch: branch}
 		groupedRuns[gk] = append(groupedRuns[gk], run)
-		repoHashes[repo] = RepoHash(repo)
+		repoHashes[repo] = consumer.RepoHash(repo)
 	}
 
 	var seriesRows []SeriesListRow
@@ -2927,9 +2927,9 @@ func (s *Server) handleSeriesList(w http.ResponseWriter, r *http.Request) {
 // no-runs 404 path when no runs are present in the namespace to resolve from.
 func repoRefToHash(ref RepoRef) string {
 	if ref.Owner == "-" {
-		return RepoHash(ref.Name)
+		return consumer.RepoHash(ref.Name)
 	}
-	return RepoHash(ref.Owner + "/" + ref.Name)
+	return consumer.RepoHash(ref.Owner + "/" + ref.Name)
 }
 
 func resolveRepoHash(ref RepoRef, runs []v1alpha1.Run) string {
@@ -2938,7 +2938,7 @@ func resolveRepoHash(ref RepoRef, runs []v1alpha1.Run) string {
 		if rRef, ok := runRepoRef(run); ok && rRef.Equal(ref) {
 			repo := runRepository(run)
 			if repo != "" {
-				return RepoHash(repo)
+				return consumer.RepoHash(repo)
 			}
 		}
 	}
@@ -2993,7 +2993,7 @@ func (s *Server) handleSeriesDetail(w http.ResponseWriter, r *http.Request) {
 	for i := range runList.Items {
 		run := &runList.Items[i]
 		repo := runRepository(run)
-		h := RepoHash(repo)
+		h := consumer.RepoHash(repo)
 		if strings.EqualFold(h, repoOrHash) || strings.EqualFold(repo, repoOrHash) {
 			if rRef, ok := runRepoRef(run); ok && !rRef.IsZero() {
 				found := false
@@ -3085,7 +3085,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 		}
 
 		repo := runRepository(run)
-		h := RepoHash(repo)
+		h := consumer.RepoHash(repo)
 		if !ref.IsZero() {
 			if !strings.EqualFold(h, targetRepoHash) {
 				continue
@@ -3399,7 +3399,7 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 				LatestMean:      latestMean,
 				CIStr:           ciStr,
 				Method:          "pooled-wilson",
-				MethodTooltip:   FormatMethodTooltip("pooled-wilson"),
+				MethodTooltip:   pooling.FormatMethodTooltip("pooled-wilson"),
 			})
 		}
 	} else {
@@ -3513,9 +3513,9 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 				estPrev := prevPointItem.Estimate()
 				delta := stats.DifferenceUnpaired(estCur, estPrev, 0.95)
 				it.DeltaPrev = &delta
-				it.DeltaPrevMethod = FormatMethodTooltip(delta.Method)
-				it.DeltaPrevChip = DeltaChipClass(delta.CI)
-				it.DeltaPrevStr = FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
+				it.DeltaPrevMethod = pooling.FormatMethodTooltip(delta.Method)
+				it.DeltaPrevChip = pooling.DeltaChipClass(delta.CI)
+				it.DeltaPrevStr = pooling.FormatDeltaCI(delta.Delta, delta.CI.Lower, delta.CI.Upper)
 			} else {
 				it.DeltaPrevStr = "—"
 			}

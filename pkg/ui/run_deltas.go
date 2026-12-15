@@ -21,6 +21,7 @@ import (
 	"strconv"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 )
 
 // CSS classes for run deltas. They encode the direction of a change only. Statistical
@@ -171,7 +172,7 @@ func qualityDelta(comp *v1alpha1.Comparison, ids []string, base, cand map[string
 	}
 	meanBase := sumBase / float64(n) * 100
 	meanCand := sumCand / float64(n) * 100
-	text, sign := signedFixed(meanCand-meanBase, 1)
+	text, sign := pooling.SignedFixed(meanCand-meanBase, 1)
 	return MetricDelta{
 		Text:  text + " pp",
 		Title: fmt.Sprintf("Mean success rate %.1f%% → %.1f%% over %s (%s)", meanBase, meanCand, pluralEvals(n), source),
@@ -211,7 +212,7 @@ func tokensDelta(ids []string, base, cand map[string]v1alpha1.EvalStatus) Metric
 		}
 		return MetricDelta{Text: absText, Title: title, Class: directionClass(sign, false)}
 	}
-	text, sign := signedFixed(float64(diff)/float64(sumBase)*100, 1)
+	text, sign := pooling.SignedFixed(float64(diff)/float64(sumBase)*100, 1)
 	return MetricDelta{Text: text + "%", Title: title, Class: directionClass(sign, false)}
 }
 
@@ -238,7 +239,7 @@ func costDelta(ids []string, base, cand map[string]v1alpha1.EvalStatus, baseRun,
 	diff := sumCand - sumBase
 	text, sign := signedUSD(diff)
 	if sumBase > 0 {
-		pct, _ := signedFixed(diff/sumBase*100, 1)
+		pct, _ := pooling.SignedFixed(diff/sumBase*100, 1)
 		text += " (" + pct + "%)"
 	}
 	return MetricDelta{
@@ -261,20 +262,6 @@ func directionClass(sign int, higherIsBetter bool) string {
 	}
 }
 
-// signedFixed formats v with the given number of decimals and an explicit sign. Values that
-// round to zero are formatted without a sign. It returns the text and the sign of the
-// rounded value (-1, 0 or 1).
-func signedFixed(v float64, decimals int) (string, int) {
-	s := strconv.FormatFloat(math.Abs(v), 'f', decimals, 64)
-	if f, err := strconv.ParseFloat(s, 64); err == nil && f == 0 {
-		return s, 0
-	}
-	if v > 0 {
-		return "+" + s, 1
-	}
-	return minusSign + s, -1
-}
-
 // signedUSD formats a dollar difference with an explicit sign, using cents for differences
 // of at least $0.01 and four decimals below that. Differences that round to zero format as
 // "$0.00".
@@ -283,7 +270,7 @@ func signedUSD(d float64) (string, int) {
 	if math.Abs(d) < 0.01 {
 		decimals = 4
 	}
-	s, sign := signedFixed(d, decimals)
+	s, sign := pooling.SignedFixed(d, decimals)
 	switch sign {
 	case 0:
 		return "$0.00", 0

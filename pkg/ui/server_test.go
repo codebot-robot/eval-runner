@@ -41,6 +41,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1061,7 +1062,7 @@ func TestServerPullDetail(t *testing.T) {
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(comp1, comp2).Build()
 	server := NewServer(Config{Client: fakeClient})
-	hash := RepoHash("gke-labs/eval-runner")
+	hash := consumer.RepoHash("gke-labs/eval-runner")
 
 	t.Run("ByRepoHashAndNumberPath", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/pulls/%s/42", hash), nil)
@@ -1411,7 +1412,7 @@ func TestServerPullsEscaping(t *testing.T) {
 	})
 
 	t.Run("PullDetailEscaping", func(t *testing.T) {
-		hash := RepoHash("evil/repo" + hostile)
+		hash := consumer.RepoHash("evil/repo" + hostile)
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/pulls/%s/13", hash), nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
@@ -1464,7 +1465,7 @@ func TestServerWebhookE2EFixture(t *testing.T) {
 
 	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(comp).Build()
 	server := NewServer(Config{Client: fakeClient})
-	hash := RepoHash("gke-labs/eval-runner")
+	hash := consumer.RepoHash("gke-labs/eval-runner")
 
 	// Both pages render for Comparisons created by the webhook e2e fixture
 	t.Run("PullsListRendersWebhookFixture", func(t *testing.T) {
@@ -5530,7 +5531,7 @@ func TestServerSeries_ThreeRunGoldenWithSignificantMoveAndGap(t *testing.T) {
 		unescaped := html.UnescapeString(body)
 
 		// Significant move chip: good class, human-readable Newcombe method tooltip
-		newcombeTooltip := FormatMethodTooltip("newcombe")
+		newcombeTooltip := pooling.FormatMethodTooltip("newcombe")
 		if !strings.Contains(body, fmt.Sprintf(`class="chip good" title="%s"`, newcombeTooltip)) {
 			t.Errorf("expected chip good with newcombe tooltip in body:\n%s", body)
 		}
@@ -5568,7 +5569,7 @@ func TestServerSeries_ThreeRunGoldenWithSignificantMoveAndGap(t *testing.T) {
 
 		body := w.Body.String()
 		unescaped := html.UnescapeString(body)
-		expectedTooltip := fmt.Sprintf("docs/readme_comprehension · %s", FormatMethodTooltip("newcombe"))
+		expectedTooltip := fmt.Sprintf("docs/readme_comprehension · %s", pooling.FormatMethodTooltip("newcombe"))
 		// Last Move shows the significant move from run2 vs run1 with task name and method tooltip
 		if !strings.Contains(body, fmt.Sprintf(`class="chip good" title="%s"`, expectedTooltip)) || !strings.Contains(unescaped, `Δ +0.60 [+0.47, +0.69]`) {
 			t.Errorf("expected Last Move with chip good and Δ +0.60 [+0.47, +0.69] in series list, got body:\n%s", body)
@@ -5880,7 +5881,7 @@ func TestServerSeries_CohortsView(t *testing.T) {
 		}
 
 		// Table contains cohorts and method tooltip
-		expectedTooltip := FormatMethodTooltip("pooled-wilson")
+		expectedTooltip := pooling.FormatMethodTooltip("pooled-wilson")
 		if !strings.Contains(body, expectedTooltip) {
 			t.Errorf("expected pooled-wilson tooltip in cohort table")
 		}
@@ -6778,7 +6779,7 @@ func TestServerServesListsFromInjectedReaderWithoutDirectClient(t *testing.T) {
 	}{
 		{"/runs/eval-runner/base-cached-run-default", "/github.com/org/repo/runs/base-cached-run-default"},
 		{"/comparisons/eval-runner/cached-comp-default", "/github.com/org/repo/comparisons/cached-comp-default"},
-		{"/series/" + RepoHash("org/repo") + "/main", "/github.com/org/repo/series/main"},
+		{"/series/" + consumer.RepoHash("org/repo") + "/main", "/github.com/org/repo/series/main"},
 	}
 	for _, ep := range legacyRedirectEndpoints {
 		t.Run("default_ns_legacy_redirect_"+ep.url, func(t *testing.T) {
@@ -8317,7 +8318,7 @@ func TestServerLegacyRedirects(t *testing.T) {
 		DefaultNamespace: "eval-runner",
 	})
 
-	hash := RepoHash("gke-labs/eval-runner")
+	hash := consumer.RepoHash("gke-labs/eval-runner")
 
 	tests := []struct {
 		name         string
@@ -8559,8 +8560,8 @@ func TestServerLegacyUnresolvableRepo(t *testing.T) {
 
 	t.Run("Series_HashCollidesTwoRepositories_Returns200Legacy", func(t *testing.T) {
 		// org/repo3403 and org/repo15792 both hash to 6f878fa
-		h1 := RepoHash("org/repo3403")
-		h2 := RepoHash("org/repo15792")
+		h1 := consumer.RepoHash("org/repo3403")
+		h2 := consumer.RepoHash("org/repo15792")
 		if h1 != h2 {
 			t.Fatalf("expected hash collision, got %s and %s", h1, h2)
 		}
