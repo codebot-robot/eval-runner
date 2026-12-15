@@ -216,7 +216,7 @@ type RunReconciler struct {
 	Scheme        *runtime.Scheme
 	ClientFactory sandboxclient.Factory
 
-	// GitMirror optionally populates discovery sandboxes from the controller-managed PVC-backed git-mirror sandbox.
+	// GitMirror optionally populates discovery, eval, evalSet, and prebuild sandboxes from the controller-managed PVC-backed git-mirror sandbox.
 	GitMirror *GitMirror
 
 	// RunEvents wakes RunReconciler when a Session transitions to a terminal phase without a Session informer cache.
@@ -2275,6 +2275,55 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	r.cleanupAuthToken(ctx, run.Namespace, run.Name, sandboxKey)
 
 	return ctrl.Result{Requeue: true}, nil
+}
+
+func (r *RunReconciler) shouldCloneRepoInInitContainer(run *v1alpha1.Run, mode v1alpha1.ManifestRepoCheckoutMode) bool {
+	return r.GitMirror == nil && shouldCloneRepo(run, mode)
+}
+
+func (r *RunReconciler) shouldPopulateRepoFromGitMirror(run *v1alpha1.Run, mode v1alpha1.ManifestRepoCheckoutMode, pod *corev1.Pod) bool {
+	return r.GitMirror != nil && shouldCloneRepo(run, mode) && !podHasInitContainer(pod, discovery.RepoCheckoutInitContainerName)
+}
+
+func podHasInitContainer(pod *corev1.Pod, containerName string) bool {
+	if pod == nil {
+		return false
+	}
+	for _, initContainer := range pod.Spec.InitContainers {
+		if initContainer.Name == containerName {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *RunReconciler) populateSandboxRepoFromGitMirror(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	pod *corev1.Pod,
+	sandboxClient sandboxclient.Client,
+) error {
+	ensureContext, ensureCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	ensureErr := r.GitMirror.EnsureCommit(ensureContext, run.Spec.Repo.URL, run.Spec.Repo.Commit)
+	ensureCancel()
+	if ensureErr != nil {
+		if isStepTimeout(ensureContext, ensureErr) && !isStepTimeout(nil, ensureErr) {
+			return fmt.Errorf("git-mirror ensure: %w", context.DeadlineExceeded)
+		}
+		return fmt.Errorf("git-mirror ensure: %w", ensureErr)
+	}
+
+	targetDirectory := path.Join(discovery.SandboxWorkspaceRootForPod(pod), "repo")
+	extractContext, extractCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+	extractErr := r.GitMirror.ExtractArchiveToSandbox(extractContext, sandboxClient, run.Spec.Repo.URL, run.Spec.Repo.Commit, nil, targetDirectory)
+	extractCancel()
+	if extractErr != nil {
+		if isStepTimeout(extractContext, extractErr) && !isStepTimeout(nil, extractErr) {
+			return fmt.Errorf("git-mirror archive: %w", context.DeadlineExceeded)
+		}
+		return fmt.Errorf("git-mirror archive: %w", extractErr)
+	}
+	return nil
 }
 
 func (r *RunReconciler) populateDiscoveryRepoFromGitMirror(ctx context.Context, req ctrl.Request, run *v1alpha1.Run, sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, sandboxClient sandboxclient.Client) (bool, ctrl.Result, error) {
@@ -4409,7 +4458,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
-		CloneRepo:              sandboxTask && shouldCloneRepo(run, repoCheckout),
+		CloneRepo:              sandboxTask && r.shouldCloneRepoInInitContainer(run, repoCheckout),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            sandboxTask,
 		Docker:                 docker,
@@ -6588,6 +6637,15 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 		prepareExecutionID := asyncAgentPrepareExecutionID(run.Name, task)
 		if len(targetTask.Agent.PrepareCommand) == 0 || task.ExecutionID != prepareExecutionID {
 			r.ensureWorkspaceOutDir(ctx, logger, run, sandboxClient)
+			if r.shouldPopulateRepoFromGitMirror(run, targetTask.RepoCheckout, pod) {
+				if populateErr := r.populateSandboxRepoFromGitMirror(ctx, run, pod, sandboxClient); populateErr != nil {
+					if errors.Is(populateErr, ErrGitMirrorNotReady) {
+						logger.Info("Git-mirror sandbox not ready yet; waiting to populate agent eval sandbox")
+						return nil, nil
+					}
+					return handleRPCError("failed to populate repository from git-mirror", populateErr)
+				}
+			}
 		}
 
 		if len(targetTask.Agent.PrepareCommand) > 0 {
@@ -7333,6 +7391,16 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 		}
 		mkdirCancel()
 
+		if r.shouldPopulateRepoFromGitMirror(run, targetTask.RepoCheckout, pod) {
+			if populateErr := r.populateSandboxRepoFromGitMirror(ctx, run, pod, sandboxClient); populateErr != nil {
+				if errors.Is(populateErr, ErrGitMirrorNotReady) {
+					logger.Info("Git-mirror sandbox not ready yet; waiting to populate eval sandbox")
+					return nil, nil
+				}
+				return handleRPCError("failed to populate repository from git-mirror", populateErr)
+			}
+		}
+
 		cwdContext, cwdCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 		cwd := resolveSandboxWorkingDir(cwdContext, run, targetTask.RepoCheckout, targetTask.Workdir, evalPhaseCommand, sandboxClient)
 		cwdCancel()
@@ -7450,31 +7518,42 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 		}
 		mkdirCancel()
 
-		logger.Info("Starting task step 1: git clone", "url", run.Spec.Repo.URL)
-		fetchResult, cloneErr := r.fetchOrCloneRepositoryWithRetry(
-			ctx,
-			sandboxClient,
-			run.Status.ExecutionDeadline,
-			r.executionStepTimeout(),
-			run.Spec.Repo.URL,
-			run.Spec.Repo.Commit,
-		)
-		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git clone", fetchResult.timedOut, fetchResult.executeResult, cloneErr, task.ID, effectiveRange); failed {
-			if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-				failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+		if r.shouldPopulateRepoFromGitMirror(run, targetTask.RepoCheckout, pod) {
+			logger.Info("Starting eval step 1: populate repository from git-mirror", "commit", run.Spec.Repo.Commit)
+			if populateErr := r.populateSandboxRepoFromGitMirror(ctx, run, pod, sandboxClient); populateErr != nil {
+				if errors.Is(populateErr, ErrGitMirrorNotReady) {
+					logger.Info("Git-mirror sandbox not ready yet; waiting to populate inspect eval sandbox")
+					return nil, nil
+				}
+				return handleRPCError("failed to populate repository from git-mirror", populateErr)
 			}
-			return finishResult(failedResult)
-		}
+		} else {
+			logger.Info("Starting task step 1: git clone", "url", run.Spec.Repo.URL)
+			fetchResult, cloneErr := r.fetchOrCloneRepositoryWithRetry(
+				ctx,
+				sandboxClient,
+				run.Status.ExecutionDeadline,
+				r.executionStepTimeout(),
+				run.Spec.Repo.URL,
+				run.Spec.Repo.Commit,
+			)
+			if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git clone", fetchResult.timedOut, fetchResult.executeResult, cloneErr, task.ID, effectiveRange); failed {
+				if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+					failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+				}
+				return finishResult(failedResult)
+			}
 
-		logger.Info("Starting task step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
-		checkoutContext, checkoutCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
-		checkoutResult, checkoutErr := executeSandboxWithTimeout(checkoutContext, sandboxClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
-		checkoutCancel()
-		if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git checkout", isStepTimeout(checkoutContext, checkoutErr), checkoutResult, checkoutErr, task.ID, effectiveRange); failed {
-			if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-				failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+			logger.Info("Starting task step 2: git checkout", "commit", run.Spec.Repo.Commit, "shallowFetched", fetchResult.shallowFetched)
+			checkoutContext, checkoutCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+			checkoutResult, checkoutErr := executeSandboxWithTimeout(checkoutContext, sandboxClient, checkoutRepositoryProcessConfig(run.Spec.Repo.Commit, fetchResult.shallowFetched))
+			checkoutCancel()
+			if failedResult, failed := r.handleStepExecutionFailure(ctx, run.Name, "git checkout", isStepTimeout(checkoutContext, checkoutErr), checkoutResult, checkoutErr, task.ID, effectiveRange); failed {
+				if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+					failedResult.artifacts = r.captureTaskExtraArtifacts(ctx, run, task.ID, sandboxClient)
+				}
+				return finishResult(failedResult)
 			}
-			return finishResult(failedResult)
 		}
 
 		cwd := "repo"
