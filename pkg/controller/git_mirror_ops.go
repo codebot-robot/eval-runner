@@ -179,6 +179,33 @@ func (mirror *GitMirror) ExtractArchiveToSandbox(ctx context.Context, targetClie
 	}
 	tempArchiveName := ".git-mirror-" + hex.EncodeToString(randomBytes) + ".tar"
 
+	if err := mirror.streamArchiveToSandbox(ctx, targetClient, repositoryURL, commit, archivePaths, tempArchiveName); err != nil {
+		return err
+	}
+
+	extractResult, extractErr := targetClient.Execute(ctx, sandboxclient.ProcessConfig{
+		Command: []string{
+			"/bin/sh", "-c",
+			`rm -rf -- "$2" && mkdir -p -- "$2" && tar -xf "$1" -C "$2"; status=$?; rm -f -- "$1"; exit "$status"`,
+			"_", tempArchiveName, cleanTargetDirectory,
+		},
+	})
+	if extractErr != nil {
+		if !isUnavailableOrDialTimeout(extractErr) {
+			cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
+		}
+		return fmt.Errorf("extract git-mirror archive into %s: %w", cleanTargetDirectory, extractErr)
+	}
+	if extractResult == nil {
+		return fmt.Errorf("extract git-mirror archive into %s: sandboxd execute returned nil result", cleanTargetDirectory)
+	}
+	if extractResult.ExitCode != 0 {
+		return fmt.Errorf("extract git-mirror archive into %s failed (exit %d): %s", cleanTargetDirectory, extractResult.ExitCode, strings.TrimSpace(extractResult.Stderr))
+	}
+	return nil
+}
+
+func (mirror *GitMirror) streamArchiveToSandbox(ctx context.Context, targetClient sandboxclient.Client, repositoryURL, commit string, archivePaths []string, tempArchiveName string) error {
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
 
@@ -200,34 +227,14 @@ func (mirror *GitMirror) ExtractArchiveToSandbox(ctx context.Context, targetClie
 		cancelStream()
 	}
 	archiveErr := <-archiveErrCh
+	if (archiveErr != nil || writeErr != nil) && (writeErr == nil || !isUnavailableOrDialTimeout(writeErr)) {
+		cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
+	}
 	if archiveErr != nil && (writeErr == nil || errors.Is(writeErr, archiveErr) || (!errors.Is(archiveErr, writeErr) && !errors.Is(archiveErr, context.Canceled))) {
-		if writeErr == nil {
-			cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
-		}
 		return archiveErr
 	}
 	if writeErr != nil {
 		return fmt.Errorf("upload git-mirror archive to sandbox: %w", writeErr)
-	}
-
-	extractResult, extractErr := targetClient.Execute(ctx, sandboxclient.ProcessConfig{
-		Command: []string{
-			"/bin/sh", "-c",
-			`rm -rf -- "$2" && mkdir -p -- "$2" && tar -xf "$1" -C "$2"; status=$?; rm -f -- "$1"; exit "$status"`,
-			"_", tempArchiveName, cleanTargetDirectory,
-		},
-	})
-	if extractErr != nil {
-		if !isUnavailableOrDialTimeout(extractErr) {
-			cleanupTargetSandboxFile(ctx, targetClient, tempArchiveName)
-		}
-		return fmt.Errorf("extract git-mirror archive into %s: %w", cleanTargetDirectory, extractErr)
-	}
-	if extractResult == nil {
-		return fmt.Errorf("extract git-mirror archive into %s: sandboxd execute returned nil result", cleanTargetDirectory)
-	}
-	if extractResult.ExitCode != 0 {
-		return fmt.Errorf("extract git-mirror archive into %s failed (exit %d): %s", cleanTargetDirectory, extractResult.ExitCode, strings.TrimSpace(extractResult.Stderr))
 	}
 	return nil
 }
