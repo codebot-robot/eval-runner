@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	// HarborDiscoveryExitListExists is returned when .evals/list exists on disk.
+	// HarborDiscoveryExitListExists is returned when .evals/list or a static .evals/manifest.* file exists on disk.
 	HarborDiscoveryExitListExists int32 = 2
 	// HarborDiscoveryExitNoTasks is returned when no */task.toml or tasks/*/task.toml files exist.
 	HarborDiscoveryExitNoTasks int32 = 3
@@ -38,8 +38,10 @@ const (
 )
 
 // HarborDiscoveryCommand probes the repository for Harbor tasks (*/task.toml and tasks/*/task.toml)
-// when .evals/list is absent, emitting NUL-delimited metadata and task.toml pairs on stdout.
-var HarborDiscoveryCommand = fmt.Sprintf(`if [ -e .evals/list ] || [ -L .evals/list ]; then exit %d; fi
+// when .evals/list and static manifest files are absent, emitting NUL-delimited metadata and task.toml pairs on stdout.
+var HarborDiscoveryCommand = fmt.Sprintf(`for f in .evals/list %s; do
+  if [ -e "$f" ] || [ -L "$f" ]; then exit %d; fi
+done
 found=0
 for toml in */task.toml tasks/*/task.toml; do
   [ -f "$toml" ] && [ ! -L "$toml" ] || continue
@@ -56,7 +58,7 @@ for toml in */task.toml tasks/*/task.toml; do
   printf '\0'
 done
 [ "$found" -eq 1 ] || exit %d`,
-	HarborDiscoveryExitListExists, HarborDiscoveryExitNoTasks,
+	strings.Join(StaticManifestPaths, " "), HarborDiscoveryExitListExists, HarborDiscoveryExitNoTasks,
 )
 
 var harborVerifyCommandScript = harborVerifyScript(SandboxRepoDirectory, "/tests", "/logs/verifier", "/out", "/proc/1/cwd")

@@ -2140,6 +2140,15 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("Manifest validation failed: %v", err))
 	}
 
+	normalizedManifestBytes, marshalErr := json.Marshal(manifest)
+	if marshalErr != nil {
+		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: marshal manifest: %v", marshalErr))
+	}
+	if int64(len(normalizedManifestBytes)) > discovery.MaxManifestBytes {
+		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("step ./.evals/list failed: manifest size %d exceeds 1 MiB limit", len(normalizedManifestBytes)))
+	}
+	manifestBytes = normalizedManifestBytes
+
 	// Store manifest in artifact store
 	sinkCtx, sinkCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.artifactSinkTimeout())
 	manifestURI, storeErr := artifacts.StoreManifestWithTimeout(sinkCtx, r.artifactSink(), artifacts.RunMetadata{

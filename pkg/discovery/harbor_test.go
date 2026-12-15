@@ -239,19 +239,21 @@ func assertSandboxResourceLimits(t *testing.T, eval v1alpha1.ManifestEval, wantC
 }
 
 func TestHarborDiscoveryCommand_ExitCodesAndSymlinkedTasksDir(t *testing.T) {
-	t.Run("exits with HarborDiscoveryExitListExists when .evals/list is present", func(t *testing.T) {
-		repoDir := t.TempDir()
-		writeTestFile(t, filepath.Join(repoDir, ".evals", "list"), "#!/bin/sh\n")
-		writeTestFile(t, filepath.Join(repoDir, "task-a", "task.toml"), "[environment]\ndocker_image = \"ubuntu:24.04\"\n")
+	for _, manifestPath := range append([]string{".evals/list"}, StaticManifestPaths...) {
+		t.Run("exits with HarborDiscoveryExitListExists when "+manifestPath+" is present", func(t *testing.T) {
+			repoDir := t.TempDir()
+			writeTestFile(t, filepath.Join(repoDir, manifestPath), "#!/bin/sh\n")
+			writeTestFile(t, filepath.Join(repoDir, "task-a", "task.toml"), "[environment]\ndocker_image = \"ubuntu:24.04\"\n")
 
-		command := exec.Command("sh", "-c", HarborDiscoveryCommand)
-		command.Dir = repoDir
-		err := command.Run()
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) || int32(exitErr.ExitCode()) != HarborDiscoveryExitListExists {
-			t.Fatalf("got err=%v, want exit code %d", err, HarborDiscoveryExitListExists)
-		}
-	})
+			command := exec.Command("sh", "-c", HarborDiscoveryCommand)
+			command.Dir = repoDir
+			err := command.Run()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || int32(exitErr.ExitCode()) != HarborDiscoveryExitListExists {
+				t.Fatalf("got err=%v, want exit code %d", err, HarborDiscoveryExitListExists)
+			}
+		})
+	}
 
 	t.Run("exits with HarborDiscoveryExitNoTasks when no task.toml files exist", func(t *testing.T) {
 		repoDir := t.TempDir()
