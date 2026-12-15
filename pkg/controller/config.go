@@ -22,6 +22,7 @@ import (
 	"math"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -166,11 +167,11 @@ func (gitHubOptions *GitHubOptions) InitDefaults() {
 
 // NormalizeAndValidate normalizes and validates GitHub options.
 func (gitHubOptions *GitHubOptions) NormalizeAndValidate() error {
-	gitHubOptions.GithubTokenSecret = normalizeDisableableString(gitHubOptions.GithubTokenSecret)
-	gitHubOptions.GithubAppSecret = normalizeDisableableString(gitHubOptions.GithubAppSecret)
-	gitHubOptions.UIBaseURL = strings.TrimRight(normalizeDisableableString(gitHubOptions.UIBaseURL), "/")
+	gitHubOptions.GithubTokenSecret = options.NormalizeDisableableString(gitHubOptions.GithubTokenSecret)
+	gitHubOptions.GithubAppSecret = options.NormalizeDisableableString(gitHubOptions.GithubAppSecret)
+	gitHubOptions.UIBaseURL = strings.TrimRight(options.NormalizeDisableableString(gitHubOptions.UIBaseURL), "/")
 	gitHubOptions.InconclusivePolicy = strings.ToLower(strings.TrimSpace(gitHubOptions.InconclusivePolicy))
-	gitHubOptions.CommandUsers = normalizeStringList(gitHubOptions.CommandUsers)
+	gitHubOptions.CommandUsers = options.NormalizeStringList(gitHubOptions.CommandUsers)
 
 	if gitHubOptions.GithubTokenSecret != "" {
 		if errs := validation.IsDNS1123Subdomain(gitHubOptions.GithubTokenSecret); len(errs) > 0 {
@@ -199,7 +200,7 @@ func (gitHubOptions *GitHubOptions) NormalizeAndValidate() error {
 
 // Clone returns an independent copy of GitHubOptions.
 func (gitHubOptions GitHubOptions) Clone() GitHubOptions {
-	gitHubOptions.CommandUsers = cloneStringSlice(gitHubOptions.CommandUsers)
+	gitHubOptions.CommandUsers = slices.Clone(gitHubOptions.CommandUsers)
 	return gitHubOptions
 }
 
@@ -343,7 +344,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.CachingServicePortalOptions.Normalize()
 
 	controllerOptions.SandboxdImage = strings.TrimSpace(controllerOptions.SandboxdImage)
-	controllerOptions.ImageRegistry = strings.TrimRight(normalizeDisableableString(controllerOptions.ImageRegistry), "/")
+	controllerOptions.ImageRegistry = strings.TrimRight(options.NormalizeDisableableString(controllerOptions.ImageRegistry), "/")
 	if controllerOptions.ImageRegistry != "" {
 		if strings.Contains(controllerOptions.ImageRegistry, "://") {
 			return fmt.Errorf("invalid imageRegistry %q: must not include a URL scheme", controllerOptions.ImageRegistry)
@@ -359,9 +360,9 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	}
 	controllerOptions.AffinityMode = strings.ToLower(strings.TrimSpace(controllerOptions.AffinityMode))
 	controllerOptions.SandboxEgressHosts = normalizeHostList(controllerOptions.SandboxEgressHosts)
-	controllerOptions.DefaultCohort = normalizeRequiredString(controllerOptions.DefaultCohort, DefaultCohort)
-	controllerOptions.GCPProjectParentFolderID = normalizeDisableableString(controllerOptions.GCPProjectParentFolderID)
-	controllerOptions.GCPProjectBillingAccountID = normalizeDisableableString(controllerOptions.GCPProjectBillingAccountID)
+	controllerOptions.DefaultCohort = options.NormalizeRequiredString(controllerOptions.DefaultCohort, DefaultCohort)
+	controllerOptions.GCPProjectParentFolderID = options.NormalizeDisableableString(controllerOptions.GCPProjectParentFolderID)
+	controllerOptions.GCPProjectBillingAccountID = options.NormalizeDisableableString(controllerOptions.GCPProjectBillingAccountID)
 	controllerOptions.GCPProjectPool = normalizeDeduplicatedList(controllerOptions.GCPProjectPool)
 	controllerOptions.GCPProjectEvalRoles = normalizeDeduplicatedList(controllerOptions.GCPProjectEvalRoles)
 	controllerOptions.GKEClusterPool = normalizeDeduplicatedList(controllerOptions.GKEClusterPool)
@@ -375,7 +376,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	}
 	controllerOptions.ModelCacheMode = parsedModelCacheMode
 
-	controllerOptions.SessionServerURL = strings.TrimRight(normalizeDisableableString(controllerOptions.SessionServerURL), "/")
+	controllerOptions.SessionServerURL = strings.TrimRight(options.NormalizeDisableableString(controllerOptions.SessionServerURL), "/")
 	if controllerOptions.SessionServerURL != "" {
 		parsedURL, parseErr := url.Parse(controllerOptions.SessionServerURL)
 		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
@@ -383,7 +384,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 		}
 	}
 
-	controllerOptions.RunServerURL = strings.TrimRight(normalizeDisableableString(controllerOptions.RunServerURL), "/")
+	controllerOptions.RunServerURL = strings.TrimRight(options.NormalizeDisableableString(controllerOptions.RunServerURL), "/")
 	if controllerOptions.RunServerURL != "" {
 		parsedURL, parseErr := url.Parse(controllerOptions.RunServerURL)
 		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
@@ -391,7 +392,7 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 		}
 	}
 
-	controllerOptions.GitMirrorStorageSize = normalizeRequiredString(controllerOptions.GitMirrorStorageSize, discovery.DefaultGitMirrorStorageSize)
+	controllerOptions.GitMirrorStorageSize = options.NormalizeRequiredString(controllerOptions.GitMirrorStorageSize, discovery.DefaultGitMirrorStorageSize)
 	storageQuantity, storageQuantityErr := resource.ParseQuantity(controllerOptions.GitMirrorStorageSize)
 	if storageQuantityErr != nil {
 		return fmt.Errorf("invalid gitMirrorStorageSize %q: %w", controllerOptions.GitMirrorStorageSize, storageQuantityErr)
@@ -469,10 +470,10 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 // ToClusterConfig converts normalized and validated Options into a runtime ClusterConfig.
 func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg := controllerOptions.ClusterConfig
-	cfg.SandboxEgressHosts = cloneStringSlice(cfg.SandboxEgressHosts)
-	cfg.GCPProjectPool = cloneStringSlice(cfg.GCPProjectPool)
-	cfg.GCPProjectEvalRoles = cloneStringSlice(cfg.GCPProjectEvalRoles)
-	cfg.GKEClusterPool = cloneStringSlice(cfg.GKEClusterPool)
+	cfg.SandboxEgressHosts = slices.Clone(cfg.SandboxEgressHosts)
+	cfg.GCPProjectPool = slices.Clone(cfg.GCPProjectPool)
+	cfg.GCPProjectEvalRoles = slices.Clone(cfg.GCPProjectEvalRoles)
+	cfg.GKEClusterPool = slices.Clone(cfg.GKEClusterPool)
 	cfg.Repositories = nil
 
 	cfg.GlobalMaxParallelEvals = 0
@@ -682,39 +683,12 @@ func applyStructuredConfigMapKeys(cfg *ClusterConfig, configMap *corev1.ConfigMa
 	return nil
 }
 
-func normalizeRequiredString(value, defaultValue string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return defaultValue
-	}
-	return trimmed
-}
-
-func normalizeDisableableString(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		return ""
-	}
-	return trimmed
-}
-
 func normalizeServicePortalString(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || strings.EqualFold(trimmed, "disabled") || strings.EqualFold(trimmed, ConfigSentinelDisabled) {
 		return ""
 	}
 	return trimmed
-}
-
-func normalizeStringList(values []string) []string {
-	var normalized []string
-	for _, entry := range values {
-		trimmed := strings.TrimSpace(entry)
-		if trimmed != "" {
-			normalized = append(normalized, trimmed)
-		}
-	}
-	return normalized
 }
 
 func normalizeDeduplicatedList(values []string) []string {
@@ -745,15 +719,6 @@ func normalizeHostList(values []string) []string {
 		}
 	}
 	return discovery.ParseHostList(strings.Join(values, ","))
-}
-
-func cloneStringSlice(values []string) []string {
-	if values == nil {
-		return nil
-	}
-	cloned := make([]string, len(values))
-	copy(cloned, values)
-	return cloned
 }
 
 // ParseUserList parses a comma-separated list of GitHub usernames.

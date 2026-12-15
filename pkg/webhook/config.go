@@ -19,6 +19,7 @@ import (
 	"flag"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -135,15 +136,15 @@ func (webhookOptions *Options) InitDefaults() {
 // deduplicates AllowedCloneHosts, and restores built-in defaults for required non-empty strings
 // and empty AllowedCloneHosts.
 func (webhookOptions *Options) Normalize() {
-	webhookOptions.Namespace = normalizeRequiredString(webhookOptions.Namespace, DefaultNamespace)
-	webhookOptions.ConfigmapName = normalizeRequiredString(webhookOptions.ConfigmapName, DefaultConfigMapName)
-	webhookOptions.ListenAddr = normalizeRequiredString(webhookOptions.ListenAddr, DefaultListenAddr)
-	webhookOptions.GithubWebhookSecret = normalizeRequiredString(webhookOptions.GithubWebhookSecret, DefaultGitHubWebhookSecret)
-	webhookOptions.GithubAppSecret = normalizeRequiredString(webhookOptions.GithubAppSecret, DefaultGitHubAppSecret)
-	webhookOptions.DefaultModel = normalizeDisableableString(webhookOptions.DefaultModel)
-	webhookOptions.DefaultCohort = normalizeDisableableString(webhookOptions.DefaultCohort)
-	webhookOptions.WebhookRepositories = normalizeStringList(webhookOptions.WebhookRepositories)
-	webhookOptions.RunServerURL = strings.TrimRight(normalizeDisableableString(webhookOptions.RunServerURL), "/")
+	webhookOptions.Namespace = options.NormalizeRequiredString(webhookOptions.Namespace, DefaultNamespace)
+	webhookOptions.ConfigmapName = options.NormalizeRequiredString(webhookOptions.ConfigmapName, DefaultConfigMapName)
+	webhookOptions.ListenAddr = options.NormalizeRequiredString(webhookOptions.ListenAddr, DefaultListenAddr)
+	webhookOptions.GithubWebhookSecret = options.NormalizeRequiredString(webhookOptions.GithubWebhookSecret, DefaultGitHubWebhookSecret)
+	webhookOptions.GithubAppSecret = options.NormalizeRequiredString(webhookOptions.GithubAppSecret, DefaultGitHubAppSecret)
+	webhookOptions.DefaultModel = options.NormalizeDisableableString(webhookOptions.DefaultModel)
+	webhookOptions.DefaultCohort = options.NormalizeDisableableString(webhookOptions.DefaultCohort)
+	webhookOptions.WebhookRepositories = options.NormalizeStringList(webhookOptions.WebhookRepositories)
+	webhookOptions.RunServerURL = strings.TrimRight(options.NormalizeDisableableString(webhookOptions.RunServerURL), "/")
 
 	hosts := discovery.ParseHostList(strings.Join(webhookOptions.AllowedCloneHosts, ","))
 	if len(hosts) > 0 {
@@ -181,42 +182,6 @@ func (webhookOptions Options) ToConfig() Config {
 	var cfg Config
 	cfg.applyOptions(webhookOptions)
 	return cfg
-}
-
-func normalizeRequiredString(value, fallback string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return fallback
-	}
-	return trimmed
-}
-
-func normalizeDisableableString(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if strings.EqualFold(trimmed, ConfigSentinelDisabled) {
-		return ""
-	}
-	return trimmed
-}
-
-func normalizeStringList(entries []string) []string {
-	var normalized []string
-	for _, entry := range entries {
-		trimmed := strings.TrimSpace(entry)
-		if trimmed != "" {
-			normalized = append(normalized, trimmed)
-		}
-	}
-	return normalized
-}
-
-func cloneStringSlice(entries []string) []string {
-	if entries == nil {
-		return nil
-	}
-	copied := make([]string, len(entries))
-	copy(copied, entries)
-	return copied
 }
 
 // Config holds settings for the eval-runner-webhook service.
@@ -283,8 +248,8 @@ func (cfg *Config) applyOptions(webhookOptions Options) {
 	cfg.DefaultBatchSize = webhookOptions.DefaultBatchSize
 	cfg.DefaultMaxSamplesPerEval = webhookOptions.DefaultMaxSamplesPerEval
 	cfg.DefaultBudgetUSD = webhookOptions.DefaultBudgetUSD.Clone()
-	cfg.WebhookRepositories = cloneStringSlice(webhookOptions.WebhookRepositories)
-	cfg.AllowedCloneHosts = cloneStringSlice(webhookOptions.AllowedCloneHosts)
+	cfg.WebhookRepositories = slices.Clone(webhookOptions.WebhookRepositories)
+	cfg.AllowedCloneHosts = slices.Clone(webhookOptions.AllowedCloneHosts)
 	cfg.Workers = webhookOptions.Workers
 	cfg.QueueSize = webhookOptions.QueueSize
 	cfg.RunServerURL = webhookOptions.RunServerURL
