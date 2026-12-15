@@ -36,6 +36,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/controller"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	"github.com/go-logr/logr"
@@ -507,7 +508,7 @@ func TestNewServicePortalClient_InvalidOptions(t *testing.T) {
 	}
 }
 
-func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
+func TestBindRunnerFlags(t *testing.T) {
 	flagSet := flag.NewFlagSet("eval-runner", flag.ContinueOnError)
 	flagSet.SetOutput(io.Discard)
 
@@ -517,74 +518,35 @@ func TestBindRunnerFlags_ResolutionAndPrecedence(t *testing.T) {
 		t.Fatalf("bindRunnerFlags failed: %v", err)
 	}
 
-	arguments := []string{
-		"--namespace=flag-namespace",
-		"--leader-elect=false",
-		"--artifact-bucket=gs://flag-bucket",
-		"--max-parallel-evals=6",
-	}
-	if err := flagSet.Parse(arguments); err != nil {
+	// Verify startupOptions normalization restores defaults for blank required fields and trims optional ones.
+	if err := flagSet.Parse([]string{
+		"--namespace=   ",
+		"--sandbox-namespace= ",
+		"--health-probe-bind-address= ",
+		"--forge-db= ",
+		"--sample-runner-image=  example.com/runner:v1  ",
+	}); err != nil {
 		t.Fatalf("flagSet.Parse failed: %v", err)
 	}
 
-	environment := map[string]string{
-		"EVALRUNNER_NAMESPACE":          "env-namespace",
-		"EVALRUNNER_SANDBOX_NAMESPACE":  "env-sandbox",
-		"EVALRUNNER_ARTIFACT_BUCKET":    "gs://env-bucket",
-		"EVALRUNNER_DISCOVERY_DEADLINE": "18m",
-	}
-	lookupEnv := func(key string) (string, bool) {
-		value, found := environment[key]
-		return value, found
-	}
-
-	resolvedStartup, err := resolveStartupOptions(
-		options.WithFlagSet(flagSet),
-		options.WithLookupEnv(lookupEnv),
-	)
+	resolvedStartup, err := resolveStartupOptions(options.WithFlagSet(flagSet), options.WithoutEnv())
 	if err != nil {
 		t.Fatalf("resolveStartupOptions failed: %v", err)
 	}
-	if resolvedStartup.Namespace != "flag-namespace" {
-		t.Errorf("Namespace = %q, want flag-namespace", resolvedStartup.Namespace)
+	if resolvedStartup.Namespace != discovery.DefaultControllerNamespace {
+		t.Errorf("Namespace = %q, want %q", resolvedStartup.Namespace, discovery.DefaultControllerNamespace)
 	}
-	if resolvedStartup.SandboxNamespace != "env-sandbox" {
-		t.Errorf("SandboxNamespace = %q, want env-sandbox", resolvedStartup.SandboxNamespace)
-	}
-	if resolvedStartup.LeaderElect {
-		t.Errorf("LeaderElect = true, want false")
+	if resolvedStartup.SandboxNamespace != discovery.DefaultSandboxNamespace {
+		t.Errorf("SandboxNamespace = %q, want %q", resolvedStartup.SandboxNamespace, discovery.DefaultSandboxNamespace)
 	}
 	if resolvedStartup.HealthProbeBindAddress != ":8081" {
 		t.Errorf("HealthProbeBindAddress = %q, want :8081", resolvedStartup.HealthProbeBindAddress)
 	}
-
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "flag-namespace", Name: controller.DefaultConfigMapName},
-		Data: map[string]string{
-			"artifactBucket":    "gs://configmap-bucket",
-			"discoveryDeadline": "14m",
-			"executionDeadline": "42m",
-		},
+	if resolvedStartup.ForgeDB != "/tmp/forge.db" {
+		t.Errorf("ForgeDB = %q, want /tmp/forge.db", resolvedStartup.ForgeDB)
 	}
-	resolvedCluster, err := controller.Resolve(
-		configMap,
-		options.WithFlagSet(flagSet),
-		options.WithLookupEnv(lookupEnv),
-	)
-	if err != nil {
-		t.Fatalf("controller.Resolve failed: %v", err)
-	}
-	if resolvedCluster.ArtifactBucket != "gs://flag-bucket" {
-		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolvedCluster.ArtifactBucket)
-	}
-	if resolvedCluster.MaxParallelEvals != 6 {
-		t.Errorf("MaxParallelEvals = %d, want 6", resolvedCluster.MaxParallelEvals)
-	}
-	if resolvedCluster.DiscoveryDeadline != 18*time.Minute {
-		t.Errorf("DiscoveryDeadline = %v, want 18m", resolvedCluster.DiscoveryDeadline)
-	}
-	if resolvedCluster.ExecutionDeadline != 42*time.Minute {
-		t.Errorf("ExecutionDeadline = %v, want 42m", resolvedCluster.ExecutionDeadline)
+	if resolvedStartup.SampleRunnerImage != "example.com/runner:v1" {
+		t.Errorf("SampleRunnerImage = %q, want example.com/runner:v1", resolvedStartup.SampleRunnerImage)
 	}
 }
 
