@@ -22,6 +22,7 @@ RUN apt-get update && \
 RUN pip install --no-cache-dir \
     agent-client-protocol==0.12.1 \
     inspect-ai==0.3.281 \
+    pyyaml==6.0.5 \
     google-genai==2.31.0 \
     openai==3.33.0 \
     anthropic==1.15.0

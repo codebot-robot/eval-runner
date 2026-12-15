@@ -16107,3 +16107,71 @@ func TestDockerEvalEligibilityAndSandboxConstruction(t *testing.T) {
 		t.Errorf("%s = %q, want %q", discovery.EvalImageRegistryEnvironmentVariable, gotRegistry, wantRegistryHost)
 	}
 }
+
+func TestRecreateDiscoverySandbox_ImageSelection(t *testing.T) {
+	testCases := []struct {
+		name              string
+		sampleRunnerImage string
+		wantImage         string
+	}{
+		{
+			name:              "uses SampleRunnerImage when configured",
+			sampleRunnerImage: "gcr.io/example/sample-runner:v1",
+			wantImage:         "gcr.io/example/sample-runner:v1",
+		},
+		{
+			name:              "falls back to DiscoveryImage when unset",
+			sampleRunnerImage: "",
+			wantImage:         discovery.DiscoveryImage,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			scheme := setupScheme(t)
+			run := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      "discovery-image-run",
+					Namespace: "eval-runner",
+				},
+				Spec: v1alpha1.RunSpec{
+					Repo: v1alpha1.RepoSpec{
+						URL:    "git://git-server/repo.git",
+						Commit: "abc1234",
+					},
+				},
+			}
+			kubeClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(run).
+				Build()
+
+			reconciler := &RunReconciler{
+				Client:            kubeClient,
+				Scheme:            scheme,
+				SandboxNamespace:  "eval-runner-sandbox",
+				SampleRunnerImage: testCase.sampleRunnerImage,
+			}
+
+			if err := reconciler.recreateDiscoverySandbox(t.Context(), run); err != nil {
+				t.Fatalf("recreateDiscoverySandbox() error = %v", err)
+			}
+
+			var sandbox sandboxv1beta1.Sandbox
+			sandboxKey := types.NamespacedName{
+				Namespace: "eval-runner-sandbox",
+				Name:      discovery.SandboxNameForRun(run.Name),
+			}
+			if err := kubeClient.Get(t.Context(), sandboxKey, &sandbox); err != nil {
+				t.Fatalf("get discovery sandbox: %v", err)
+			}
+			if len(sandbox.Spec.PodTemplate.Spec.Containers) != 1 {
+				t.Fatalf("expected 1 container, got %d", len(sandbox.Spec.PodTemplate.Spec.Containers))
+			}
+			gotImage := sandbox.Spec.PodTemplate.Spec.Containers[0].Image
+			if gotImage != testCase.wantImage {
+				t.Errorf("discovery sandbox image = %q, want %q", gotImage, testCase.wantImage)
+			}
+		})
+	}
+}

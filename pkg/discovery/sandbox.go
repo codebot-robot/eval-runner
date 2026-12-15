@@ -60,7 +60,7 @@ const (
 	// GitCheckoutImage is the pinned image used to checkout repositories in sandbox evals.
 	GitCheckoutImage = "alpine/git:v2.47.2"
 
-	// DiscoveryImage is the pinned image used for discovery sandboxes.
+	// DiscoveryImage is the pinned fallback image used for discovery sandboxes when no override image is configured.
 	DiscoveryImage = "alpine/git:v2.47.2"
 
 	// DiscoveryContainerName is the container name in the discovery sandbox.
@@ -1030,6 +1030,8 @@ type SandboxOptions struct {
 	ServerCertSecret string
 	CAConfigMap      string
 	SandboxdImage    string
+	// Image overrides DiscoveryImage for BuildSandbox; ignored by BuildGitMirrorSandbox, which intentionally stays on DiscoveryImage.
+	Image string
 }
 
 // BuildSandbox constructs the Sandbox CR for discovering tasks for a Run.
@@ -1070,6 +1072,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 		name:            SandboxNameForRun(run.Name),
 		namespace:       sandboxNamespace,
 		labels:          labels,
+		image:           strings.TrimSpace(options.Image),
 		rootDirectory:   SandboxWorkspaceRoot,
 		dataVolumeName:  "workspace",
 		authTokenDigest: authTokenDigest,

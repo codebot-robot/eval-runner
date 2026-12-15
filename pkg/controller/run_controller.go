@@ -253,7 +253,7 @@ type RunReconciler struct {
 	// MinProgressWriteInterval overrides the minimum interval between progress status writes (default: 10s).
 	MinProgressWriteInterval time.Duration
 
-	// SampleRunnerImage is the image used for sample execution sandboxes.
+	// SampleRunnerImage is the image used for sample execution and discovery sandboxes.
 	SampleRunnerImage string
 
 	// ArtifactSink stores raw Inspect logs and returns their storage path.
@@ -2480,6 +2480,7 @@ func (r *RunReconciler) recreateDiscoverySandbox(ctx context.Context, run *v1alp
 		ServerCertSecret: pki.ServerSecretName(sandboxName),
 		CAConfigMap:      pki.DefaultCAConfigMapName,
 		SandboxdImage:    r.sandboxdImage(),
+		Image:            strings.TrimSpace(r.SampleRunnerImage),
 	})
 
 	if err := r.Create(ctx, desiredSandbox); err != nil {
