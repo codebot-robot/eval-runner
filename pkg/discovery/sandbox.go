@@ -1351,7 +1351,7 @@ func BuildSandbox(run *v1alpha1.Run, sandboxNamespace string, authTokenDigest st
 
 // BuildGitMirrorSandbox constructs the PVC-backed Sandbox CR for the controller-managed
 // git-mirror workload mounted at DefaultGitMirrorMountPath.
-func BuildGitMirrorSandbox(sandboxNamespace, authTokenDigest, storageSize string) (*sandboxv1beta1.Sandbox, error) {
+func BuildGitMirrorSandbox(sandboxNamespace, authTokenDigest, storageSize string, options SandboxOptions) (*sandboxv1beta1.Sandbox, error) {
 	if authTokenDigest == "" {
 		return nil, fmt.Errorf("authTokenDigest is required")
 	}
@@ -1362,10 +1362,14 @@ func BuildGitMirrorSandbox(sandboxNamespace, authTokenDigest, storageSize string
 		storageSize = DefaultGitMirrorStorageSize
 	}
 	storageQuantity, err := resource.ParseQuantity(strings.TrimSpace(storageSize))
-	if err != nil || storageQuantity.Sign() <= 0 {
+	if err != nil {
+		return nil, fmt.Errorf("invalid git-mirror storage size %q: %w", storageSize, err)
+	}
+	if storageQuantity.Sign() <= 0 {
 		return nil, fmt.Errorf("invalid git-mirror storage size %q: must be a positive Kubernetes quantity", storageSize)
 	}
 	return buildSandboxdSandbox(sandboxdSandboxSpec{
+		SandboxOptions:  options,
 		name:            DefaultGitMirrorSandboxName,
 		namespace:       sandboxNamespace,
 		labels:          map[string]string{LabelRole: RoleGitMirror, LabelSandbox: "true"},

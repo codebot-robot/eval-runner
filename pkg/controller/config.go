@@ -41,6 +41,7 @@ import (
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -253,6 +254,8 @@ type ClusterConfig struct {
 	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
 	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (defaults to in-cluster eval-runner-sessionserver when deployed in-cluster; set to none to use kube-apiserver)"`
 	RunServerURL               string               `desc:"Base URL for the dedicated sessionserver storing Run objects (empty or none to use kube-apiserver)"`
+	GitMirrorEnabled           bool                 `desc:"Enable the PVC-backed git-mirror sandbox for incremental repository fetches"`
+	GitMirrorStorageSize       string               `desc:"PersistentVolumeClaim storage size for the git-mirror sandbox (e.g. 20Gi)"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
@@ -280,6 +283,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.FullReconcileInterval = syncer.DefaultFullReconcileInterval
 	clusterConfig.GCPProjectEvalRoles = append([]string(nil), DefaultGCPProjectEvalRoles...)
 	clusterConfig.ModelCacheMode = modelcache.ModeOff
+	clusterConfig.GitMirrorStorageSize = discovery.DefaultGitMirrorStorageSize
 	clusterConfig.ServicePortal.InitDefaults()
 }
 
@@ -385,6 +389,15 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 		if parseErr != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
 			return fmt.Errorf("invalid runServerURL %q: must be a valid http:// or https:// URL with a host", controllerOptions.RunServerURL)
 		}
+	}
+
+	controllerOptions.GitMirrorStorageSize = normalizeRequiredString(controllerOptions.GitMirrorStorageSize, discovery.DefaultGitMirrorStorageSize)
+	storageQuantity, storageQuantityErr := resource.ParseQuantity(controllerOptions.GitMirrorStorageSize)
+	if storageQuantityErr != nil {
+		return fmt.Errorf("invalid gitMirrorStorageSize %q: %w", controllerOptions.GitMirrorStorageSize, storageQuantityErr)
+	}
+	if storageQuantity.Sign() <= 0 {
+		return fmt.Errorf("invalid gitMirrorStorageSize %q: must be a positive Kubernetes storage quantity", controllerOptions.GitMirrorStorageSize)
 	}
 
 	if controllerOptions.ArtifactBucket != "" {
@@ -872,6 +885,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"modelCacheMode", resolved.ModelCacheMode,
 		"sessionServerURL", resolved.SessionServerURL,
 		"runServerURL", resolved.RunServerURL,
+		"gitMirrorEnabled", resolved.GitMirrorEnabled,
+		"gitMirrorStorageSize", resolved.GitMirrorStorageSize,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,

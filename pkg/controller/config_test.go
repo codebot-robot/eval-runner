@@ -386,6 +386,8 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"httpCacheServicePortalEnabled": "true",
 			"ociCacheServicePortalEnabled":  "true",
 			"servicePortalsNamespace":       "eval-runner-service-portals",
+			"gitMirrorEnabled":              "true",
+			"gitMirrorStorageSize":          "50Gi",
 		},
 	}
 	if unknown := UnknownConfigMapKeys(cmRecognized); unknown != nil {
