@@ -326,7 +326,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
-		CloneRepo:              run.Spec.Repo.URL != "",
+		CloneRepo:              r.shouldCloneRepoInInitContainer(run, v1alpha1.RepoCheckoutAlways),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
 		Docker:                 requiresDocker,
@@ -949,6 +949,16 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 	}()
 
 	if prebuildStatus.ExecutionID == "" {
+		if r.shouldPopulateRepoFromGitMirror(run, v1alpha1.RepoCheckoutAlways, &pod) {
+			if populateErr := r.populateSandboxRepoFromGitMirror(ctx, run, &pod, sandboxClient); populateErr != nil {
+				if errors.Is(populateErr, ErrGitMirrorNotReady) {
+					logger.Info("Git-mirror sandbox not ready yet; waiting to populate prebuild sandbox")
+					outcome.result.waitingForPod = true
+					return withBoundUpdate()
+				}
+				return failPrebuild(fmt.Sprintf("failed to populate prebuild %q repository from git-mirror: %v", prebuildStatus.Name, populateErr), sandboxPointer)
+			}
+		}
 		executionID := prebuildExecutionID(run.Name, prebuildStatus.Name)
 		workingDirectory := discovery.SandboxWorkspaceRoot
 		if run.Spec.Repo.URL != "" {

@@ -767,7 +767,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
-		CloneRepo:              shouldCloneRepo(run, taskSet.RepoCheckout),
+		CloneRepo:              r.shouldCloneRepoInInitContainer(run, taskSet.RepoCheckout),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
 		Docker:                 requiresDocker,
@@ -1627,7 +1627,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	}
 
 	// Pod is Ready with a PodIP.
-	if len(taskSet.SetupCommand) == 0 {
+	markIdle := func() warmSandboxAdvanceOutcome {
 		outcome.setupTiming = &evalSetStepTimingObservation{duration: warmSandboxSetupDuration(warm, now)}
 		warm.state = v1alpha1.EvalSetSandboxStateIdle
 		warm.executionID = ""
@@ -1635,6 +1635,11 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 		outcome.resetSetupFailures = true
 		outcome.result.stateChanged = true
 		return outcome
+	}
+
+	needsGitMirrorRepo := r.shouldPopulateRepoFromGitMirror(run, taskSet.RepoCheckout, pod)
+	if !needsGitMirrorRepo && len(taskSet.SetupCommand) == 0 {
+		return markIdle()
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -1649,6 +1654,22 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 			logger.V(1).Info("Failed to close taskSet sandbox client after starting setup", "error", closeErr)
 		}
 	}()
+
+	if needsGitMirrorRepo {
+		if populateErr := r.populateSandboxRepoFromGitMirror(ctx, run, pod, sandboxClient); populateErr != nil {
+			if errors.Is(populateErr, ErrGitMirrorNotReady) {
+				logger.Info("Git-mirror sandbox not ready yet; waiting to populate warm evalSet sandbox")
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+			logger.Error(populateErr, "Failed to populate warm evalSet sandbox repository from git-mirror")
+			return failSetup(kubernetesSandbox, fmt.Sprintf("failed to populate evalSet %q repository from git-mirror: %v", taskSet.Name, populateErr))
+		}
+	}
+
+	if len(taskSet.SetupCommand) == 0 {
+		return markIdle()
+	}
 
 	setupExecutionID := fmt.Sprintf("%s-setup", warm.sandboxName)
 	startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
