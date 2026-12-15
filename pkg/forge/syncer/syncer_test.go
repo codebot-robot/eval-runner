@@ -584,122 +584,56 @@ func TestParseRepoConfigList(t *testing.T) {
 	})
 }
 
-type countingFakeForge struct {
+type endpointSyncFakeForge struct {
+	*forge.FakeForge
 	mu           sync.Mutex
-	calls        []string
-	branches     []forge.Branch
-	changes      []forge.ChangeRequest
-	pullRequests map[int]*forge.ChangeRequest
-	commits      map[string]*forge.Commit
-	rateLimit    gh.RateLimitInfo
 	pendingSyncs map[string]*store.EndpointSync
 	clearedSyncs int
 }
 
-func (f *countingFakeForge) recordCall(name string) {
-	f.calls = append(f.calls, name)
+func (f *endpointSyncFakeForge) ChangeRequests(ctx context.Context, ref forge.RepoRef) ([]forge.ChangeRequest, error) {
+	f.mu.Lock()
+	if f.pendingSyncs == nil {
+		f.pendingSyncs = make(map[string]*store.EndpointSync)
+	}
+	f.pendingSyncs["/repos/"+ref.Owner+"/"+ref.Name+"/pulls?state=open&per_page=100"] = &store.EndpointSync{
+		ETag: `"pulls-etag"`,
+	}
+	f.mu.Unlock()
+	return f.FakeForge.ChangeRequests(ctx, ref)
 }
 
-func (f *countingFakeForge) getAndClearCalls() []string {
+func (f *endpointSyncFakeForge) PopPendingEndpointSyncs(ref forge.RepoRef) map[string]*store.EndpointSync {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	res := make([]string, len(f.calls))
-	copy(res, f.calls)
-	f.calls = nil
-	return res
+	syncs := f.pendingSyncs
+	f.pendingSyncs = nil
+	return syncs
 }
 
-func (f *countingFakeForge) Kind() string { return "github.com" }
-
-func (f *countingFakeForge) Repository(ctx context.Context, ref forge.RepoRef) (*forge.Repository, error) {
+func (f *endpointSyncFakeForge) ClearPendingEndpointSyncs(ref forge.RepoRef) {
 	f.mu.Lock()
-	f.recordCall("Repository")
-	f.stageSyncLocked(ref, "/repos/"+ref.Owner+"/"+ref.Name, `"repo-etag"`)
-	f.mu.Unlock()
-	return &forge.Repository{Ref: ref, DefaultBranch: "main", CloneURL: "https://github.com/" + ref.Owner + "/" + ref.Name + ".git"}, nil
-}
-
-func (f *countingFakeForge) Branches(ctx context.Context, ref forge.RepoRef) ([]forge.Branch, error) {
-	f.mu.Lock()
-	f.recordCall("Branches")
-	f.stageSyncLocked(ref, "/repos/"+ref.Owner+"/"+ref.Name+"/branches?per_page=100", `"branches-etag"`)
-	branches := f.branches
-	f.mu.Unlock()
-	return branches, nil
-}
-
-func (f *countingFakeForge) ChangeRequests(ctx context.Context, ref forge.RepoRef) ([]forge.ChangeRequest, error) {
-	f.mu.Lock()
-	f.recordCall("ChangeRequests")
-	f.stageSyncLocked(ref, "/repos/"+ref.Owner+"/"+ref.Name+"/pulls?state=open&per_page=100", `"pulls-etag"`)
-	crs := f.changes
-	f.mu.Unlock()
-	return crs, nil
-}
-
-func (f *countingFakeForge) Commit(ctx context.Context, ref forge.RepoRef, sha string) (*forge.Commit, error) {
-	f.mu.Lock()
-	short := sha
-	if len(short) > 7 {
-		short = short[:7]
-	}
-	f.recordCall(fmt.Sprintf("Commit(%s)", short))
-	f.stageSyncLocked(ref, "/repos/"+ref.Owner+"/"+ref.Name+"/commits/"+sha, fmt.Sprintf(`"commit-%s"`, short))
-	c := f.commits[sha]
-	f.mu.Unlock()
-	if c != nil {
-		return c, nil
-	}
-	return &forge.Commit{SHA: sha, Title: "commit " + short}, nil
-}
-
-func (f *countingFakeForge) PullRequest(ctx context.Context, ref forge.RepoRef, number int) (*forge.ChangeRequest, error) {
-	f.mu.Lock()
-	f.recordCall(fmt.Sprintf("PullRequest(%d)", number))
-	f.stageSyncLocked(ref, fmt.Sprintf("/repos/%s/%s/pulls/%d", ref.Owner, ref.Name, number), fmt.Sprintf(`"pr-%d-etag"`, number))
 	defer f.mu.Unlock()
-	if f.pullRequests != nil {
-		if cr, ok := f.pullRequests[number]; ok && cr != nil {
-			crCopy := *cr
-			return &crCopy, nil
-		}
-	}
-	for _, cr := range f.changes {
-		if cr.Number == number {
-			return &cr, nil
-		}
-	}
-	return nil, forge.ErrNotFound
+	f.pendingSyncs = nil
+	f.clearedSyncs++
 }
 
-func (f *countingFakeForge) RateLimit() gh.RateLimitInfo {
+type rateLimitedFakeForge struct {
+	*forge.FakeForge
+	mu        sync.Mutex
+	rateLimit gh.RateLimitInfo
+}
+
+func (f *rateLimitedFakeForge) RateLimit() gh.RateLimitInfo {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.rateLimit
 }
 
-func (f *countingFakeForge) stageSyncLocked(ref forge.RepoRef, endpoint, etag string) {
-	if f.pendingSyncs == nil {
-		f.pendingSyncs = make(map[string]*store.EndpointSync)
-	}
-	f.pendingSyncs[endpoint] = &store.EndpointSync{
-		ETag: etag,
-	}
-}
-
-func (f *countingFakeForge) PopPendingEndpointSyncs(ref forge.RepoRef) map[string]*store.EndpointSync {
+func (f *rateLimitedFakeForge) setRateLimit(info gh.RateLimitInfo) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	s := f.pendingSyncs
-	f.pendingSyncs = nil
-	return s
-}
-
-func (f *countingFakeForge) ClearPendingEndpointSyncs(ref forge.RepoRef) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.pendingSyncs = nil
-	f.clearedSyncs++
+	f.rateLimit = info
 }
 
 // TestSyncer_ZeroCalls_FakeReturnsOpenPRsOnly verifies requirement 1:
@@ -731,25 +665,22 @@ func TestSyncer_ZeroCalls_FakeReturnsOpenPRsOnly(t *testing.T) {
 	}))
 
 	// Fake returns OPEN PRs ONLY (PR #10). Closed PRs #20, #30, #40 are NOT returned!
-	fake := &countingFakeForge{
-		branches: []forge.Branch{
-			{Name: "main", SHA: "1111111111111111111111111111111111111111"},
-		},
-		changes: []forge.ChangeRequest{
-			{
-				Number: 10,
-				State:  "open",
-				Head: forge.ChangeRequestHead{
-					Ref: "feat-10",
-					SHA: "aaaa101010101010101010101010101010101010",
-				},
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{
+		{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	})
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{
+		{
+			Number: 10,
+			State:  "open",
+			Head: forge.ChangeRequestHead{
+				Ref: "feat-10",
+				SHA: "aaaa101010101010101010101010101010101010",
 			},
 		},
-		commits: map[string]*forge.Commit{
-			"1111111111111111111111111111111111111111": {SHA: "1111111111111111111111111111111111111111"},
-			"aaaa101010101010101010101010101010101010": {SHA: "aaaa101010101010101010101010101010101010"},
-		},
-	}
+	})
+	fake.SetCommit(ref, &forge.Commit{SHA: "1111111111111111111111111111111111111111"})
+	fake.SetCommit(ref, &forge.Commit{SHA: "aaaa101010101010101010101010101010101010"})
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -769,7 +700,7 @@ func TestSyncer_ZeroCalls_FakeReturnsOpenPRsOnly(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("first sync failed: %v", err)
 	}
-	callsTick1 := fake.getAndClearCalls()
+	callsTick1 := fake.PopCalls()
 	if len(callsTick1) == 0 {
 		t.Fatalf("expected initial sync to make seeding calls, got 0")
 	}
@@ -787,7 +718,7 @@ func TestSyncer_ZeroCalls_FakeReturnsOpenPRsOnly(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("second sync failed: %v", err)
 	}
-	callsTick2 := fake.getAndClearCalls()
+	callsTick2 := fake.PopCalls()
 	if len(callsTick2) != 0 {
 		t.Errorf("expected ZERO API calls on tick after seeding, got: %v", callsTick2)
 	}
@@ -797,7 +728,7 @@ func TestSyncer_ZeroCalls_FakeReturnsOpenPRsOnly(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("third sync failed: %v", err)
 	}
-	callsTick3 := fake.getAndClearCalls()
+	callsTick3 := fake.PopCalls()
 	if len(callsTick3) != 0 {
 		t.Errorf("expected ZERO API calls when tags added, got: %v", callsTick3)
 	}
@@ -826,13 +757,20 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		return currentRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{
-			{Name: "main", SHA: "1111111111111111111111111111111111111111"},
-		},
-		commits: map[string]*forge.Commit{
-			"1111111111111111111111111111111111111111": {SHA: "1111111111111111111111111111111111111111"},
-		},
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{
+		{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	})
+	fake.SetChangeRequests(ref, nil)
+	for _, sha := range []string{
+		"1111111111111111111111111111111111111111",
+		"2222222222222222222222222222222222222222",
+		"3333333333333333333333333333333333333333",
+		"5555555555555555555555555555555555555555",
+		"6666666666666666666666666666666666666666",
+		"7777777777777777777777777777777777777777",
+	} {
+		fake.SetCommit(ref, &forge.Commit{SHA: sha})
 	}
 
 	reg := forge.NewRegistry(fake)
@@ -854,7 +792,7 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		t.Fatalf("seeding sync failed: %v", err)
 	}
 	wantSeeding := []string{"Repository", "Branches", "ChangeRequests", "Commit(1111111)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantSeeding) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantSeeding) {
 		t.Errorf("Scenario seeding tick: expected %v, got %v", wantSeeding, calls)
 	}
 
@@ -862,7 +800,7 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("unchanged sync failed: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("Scenario unchanged tick: expected [], got %v", calls)
 	}
 
@@ -874,7 +812,7 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		t.Fatalf("branch push sync failed: %v", err)
 	}
 	wantPush := []string{"Commit(2222222)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPush) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPush) {
 		t.Errorf("Scenario branch push: expected %v, got %v", wantPush, calls)
 	}
 
@@ -887,7 +825,7 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		t.Fatalf("new branch sync failed: %v", err)
 	}
 	wantNewBranch := []string{"Commit(3333333)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantNewBranch) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantNewBranch) {
 		t.Errorf("Scenario new branch: expected %v, got %v", wantNewBranch, calls)
 	}
 
@@ -898,7 +836,7 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("branch deleted sync failed: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("Scenario branch deleted: expected [], got %v", calls)
 	}
 
@@ -907,19 +845,21 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		plumbing.NewReferenceFromStrings("refs/heads/main", "2222222222222222222222222222222222222222"),
 		plumbing.NewReferenceFromStrings("refs/pull/50/head", "5555555555555555555555555555555555555555"),
 	}
-	fake.changes = append(fake.changes, forge.ChangeRequest{
-		Number: 50,
-		State:  "open",
-		Head: forge.ChangeRequestHead{
-			Ref: "feat-50",
-			SHA: "5555555555555555555555555555555555555555",
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{
+		{
+			Number: 50,
+			State:  "open",
+			Head: forge.ChangeRequestHead{
+				Ref: "feat-50",
+				SHA: "5555555555555555555555555555555555555555",
+			},
 		},
 	})
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("PR opened sync failed: %v", err)
 	}
 	wantPROpened := []string{"PullRequest(50)", "Commit(5555555)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPROpened) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPROpened) {
 		t.Errorf("Scenario PR opened: expected %v, got %v", wantPROpened, calls)
 	}
 
@@ -928,27 +868,44 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 		plumbing.NewReferenceFromStrings("refs/heads/main", "2222222222222222222222222222222222222222"),
 		plumbing.NewReferenceFromStrings("refs/pull/50/head", "6666666666666666666666666666666666666666"),
 	}
-	fake.changes[0].Head.SHA = "6666666666666666666666666666666666666666"
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{
+		{
+			Number: 50,
+			State:  "open",
+			Head: forge.ChangeRequestHead{
+				Ref: "feat-50",
+				SHA: "6666666666666666666666666666666666666666",
+			},
+		},
+	})
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("PR sync sync failed: %v", err)
 	}
 	wantPRSync := []string{"PullRequest(50)", "Commit(6666666)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPRSync) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantPRSync) {
 		t.Errorf("Scenario PR synchronised: expected %v, got %v", wantPRSync, calls)
 	}
 
 	// 8. Scenario: Closed PR head moved = [PullRequest, Commit]
-	fake.changes[0].State = "closed"
 	currentRefs = []*plumbing.Reference{
 		plumbing.NewReferenceFromStrings("refs/heads/main", "2222222222222222222222222222222222222222"),
 		plumbing.NewReferenceFromStrings("refs/pull/50/head", "7777777777777777777777777777777777777777"),
 	}
-	fake.changes[0].Head.SHA = "7777777777777777777777777777777777777777"
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{
+		{
+			Number: 50,
+			State:  "closed",
+			Head: forge.ChangeRequestHead{
+				Ref: "feat-50",
+				SHA: "7777777777777777777777777777777777777777",
+			},
+		},
+	})
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("closed PR head moved sync failed: %v", err)
 	}
 	wantClosedMoved := []string{"PullRequest(50)", "Commit(7777777)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantClosedMoved) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantClosedMoved) {
 		t.Errorf("Scenario closed PR head moved: expected %v, got %v", wantClosedMoved, calls)
 	}
 
@@ -957,12 +914,12 @@ func TestSyncer_ExactAPICallSequencePerScenario(t *testing.T) {
 	s.mu.Lock()
 	s.lastFullReconcile[rKey] = time.Now().Add(-2 * time.Hour) // force full reconcile
 	s.mu.Unlock()
-	fake.branches = []forge.Branch{{Name: "main", SHA: "2222222222222222222222222222222222222222"}}
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "2222222222222222222222222222222222222222"}})
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("hourly reconcile failed: %v", err)
 	}
 	wantHourly := []string{"Repository", "Branches", "ChangeRequests"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantHourly) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantHourly) {
 		t.Errorf("Scenario hourly reconcile: expected %v, got %v", wantHourly, calls)
 	}
 }
@@ -989,14 +946,13 @@ func TestSyncer_ValidatorsCommittedWithBatch_ConsumerFailureDropsValidators(t *t
 		return currentRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}},
-		changes: []forge.ChangeRequest{{
-			Number: 7,
-			State:  "open",
-			Head:   forge.ChangeRequestHead{Ref: "feat-7", SHA: "7777777777777777777777777777777777777777"},
-		}},
-	}
+	fake := &endpointSyncFakeForge{FakeForge: forge.NewFakeForge("github.com")}
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}})
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{{
+		Number: 7,
+		State:  "open",
+		Head:   forge.ChangeRequestHead{Ref: "feat-7", SHA: "7777777777777777777777777777777777777777"},
+	}})
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
 
@@ -1075,14 +1031,16 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 		return currentRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}},
+	fake := &rateLimitedFakeForge{
+		FakeForge: forge.NewFakeForge("github.com"),
 		rateLimit: gh.RateLimitInfo{
 			Limit:     100,
 			Remaining: 50, // normal state initially
 			Reset:     time.Now().Add(1 * time.Hour),
 		},
 	}
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}})
+	fake.SetChangeRequests(ref, nil)
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -1112,7 +1070,7 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("initial sync failed: %v", err)
 	}
-	_ = fake.getAndClearCalls()
+	_ = fake.PopCalls()
 	logMu.Lock()
 	if len(logs) != 0 {
 		t.Fatalf("expected 0 state transition logs in normal state, got %v", logs)
@@ -1125,13 +1083,11 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 	}
 
 	// Drop rate limit below floor: 8 <= 10
-	fake.mu.Lock()
-	fake.rateLimit = gh.RateLimitInfo{
+	fake.setRateLimit(gh.RateLimitInfo{
 		Limit:     100,
 		Remaining: 8,
 		Reset:     time.Now().Add(30 * time.Minute),
-	}
-	fake.mu.Unlock()
+	})
 
 	// Tick 2: API calls must be suppressed, ls-remote continues, exactly 1 log line emitted
 	lsCallsBefore := lsRemoteCalls
@@ -1142,7 +1098,7 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 	if lsRemoteCalls != lsCallsBefore+1 {
 		t.Errorf("expected ls-remote to still run during suppression, got %d (was %d)", lsRemoteCalls, lsCallsBefore)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("expected API calls to be suppressed, got %v", calls)
 	}
 
@@ -1159,7 +1115,7 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync 3 returned error: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("expected API calls to be suppressed on tick 3, got %v", calls)
 	}
 	logMu.Lock()
@@ -1169,18 +1125,16 @@ func TestSyncer_RateLimitBudgetFloor_BackoffAndOneLogPerStateTransition(t *testi
 	logMu.Unlock()
 
 	// Tick 4: Rate limit recovers (remaining 80 > floor 10) -> transition to normal: exactly 1 log line
-	fake.mu.Lock()
-	fake.rateLimit = gh.RateLimitInfo{
+	fake.setRateLimit(gh.RateLimitInfo{
 		Limit:     100,
 		Remaining: 80,
 		Reset:     time.Now().Add(1 * time.Hour),
-	}
-	fake.mu.Unlock()
+	})
 
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync 4 returned error: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) == 0 {
+	if calls := fake.PopCalls(); len(calls) == 0 {
 		t.Errorf("expected API calls to resume after rate limit recovery, got 0")
 	}
 
@@ -1217,14 +1171,16 @@ func TestSyncer_RateLimitBudgetRecovery_WindowResetPassed(t *testing.T) {
 	}))
 
 	resetTime := time.Now().Add(-time.Minute).Truncate(time.Second)
-	fake := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}},
+	fake := &rateLimitedFakeForge{
+		FakeForge: forge.NewFakeForge("github.com"),
 		rateLimit: gh.RateLimitInfo{
 			Limit:     60,
 			Remaining: 50,
 			Reset:     time.Now().Add(1 * time.Hour),
 		},
 	}
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}})
+	fake.SetChangeRequests(ref, nil)
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -1254,7 +1210,7 @@ func TestSyncer_RateLimitBudgetRecovery_WindowResetPassed(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("initial sync failed: %v", err)
 	}
-	_ = fake.getAndClearCalls()
+	_ = fake.PopCalls()
 
 	// 2. Ref changes: branch advances to 2222...
 	currentRefs = []*plumbing.Reference{
@@ -1263,19 +1219,17 @@ func TestSyncer_RateLimitBudgetRecovery_WindowResetPassed(t *testing.T) {
 
 	// Drop rate limit below floor: 5 <= 6, reset in the future
 	futureReset := time.Now().Add(30 * time.Minute)
-	fake.mu.Lock()
-	fake.rateLimit = gh.RateLimitInfo{
+	fake.setRateLimit(gh.RateLimitInfo{
 		Limit:     60,
 		Remaining: 5,
 		Reset:     futureReset,
-	}
-	fake.mu.Unlock()
+	})
 
 	// Tick 2: API calls must be suppressed, 1 floor reached log emitted
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync during suppression returned error: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("expected API calls to be suppressed, got %v", calls)
 	}
 
@@ -1286,18 +1240,16 @@ func TestSyncer_RateLimitBudgetRecovery_WindowResetPassed(t *testing.T) {
 	logMu.Unlock()
 
 	// Tick 3: Window reset passes (reset time now in the past), but remaining is still 5 (stale pre-reset count <= 6)
-	fake.mu.Lock()
-	fake.rateLimit = gh.RateLimitInfo{
+	fake.setRateLimit(gh.RateLimitInfo{
 		Limit:     60,
 		Remaining: 5,
 		Reset:     resetTime,
-	}
-	fake.mu.Unlock()
+	})
 
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync after reset passed returned error: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) == 0 {
+	if calls := fake.PopCalls(); len(calls) == 0 {
 		t.Errorf("expected API calls to resume after window reset passed, got 0")
 	}
 
@@ -1339,9 +1291,9 @@ func TestSyncer_RepoLoopLifecycle_TimerRearmAndCancel(t *testing.T) {
 		}, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}},
-	}
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}})
+	fake.SetChangeRequests(ref, nil)
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
 
@@ -1435,15 +1387,14 @@ func TestSyncer_ClosedPRHeadMoved_EmitsNoEvent(t *testing.T) {
 		return currentRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}},
-		// PR #20 is closed on GitHub
-		changes: []forge.ChangeRequest{{
-			Number: 20,
-			State:  "closed",
-			Head:   forge.ChangeRequestHead{Ref: "feat-20", SHA: "2222222222222222222222222222222222222222"},
-		}},
-	}
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: "1111111111111111111111111111111111111111"}})
+	// PR #20 is closed on GitHub
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{{
+		Number: 20,
+		State:  "closed",
+		Head:   forge.ChangeRequestHead{Ref: "feat-20", SHA: "2222222222222222222222222222222222222222"},
+	}})
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
 
@@ -1465,14 +1416,18 @@ func TestSyncer_ClosedPRHeadMoved_EmitsNoEvent(t *testing.T) {
 		t.Fatalf("initial sync failed: %v", err)
 	}
 	cons.getAndClearEvents()
-	_ = fake.getAndClearCalls()
+	_ = fake.PopCalls()
 
 	// 1. Closed PR head moves from 2222... to 8888...
 	currentRefs = []*plumbing.Reference{
 		plumbing.NewReferenceFromStrings("refs/heads/main", "1111111111111111111111111111111111111111"),
 		plumbing.NewReferenceFromStrings("refs/pull/20/head", "8888888888888888888888888888888888888888"),
 	}
-	fake.changes[0].Head.SHA = "8888888888888888888888888888888888888888"
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{{
+		Number: 20,
+		State:  "closed",
+		Head:   forge.ChangeRequestHead{Ref: "feat-20", SHA: "8888888888888888888888888888888888888888"},
+	}})
 
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync after closed PR head moved failed: %v", err)
@@ -1486,7 +1441,7 @@ func TestSyncer_ClosedPRHeadMoved_EmitsNoEvent(t *testing.T) {
 
 	// Assert exact call sequence: 2 calls (PullRequest and Commit) and 0 events
 	wantCalls := []string{"PullRequest(20)", "Commit(8888888)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantCalls) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantCalls) {
 		t.Errorf("expected calls %v, got %v", wantCalls, calls)
 	}
 
@@ -1504,8 +1459,11 @@ func TestSyncer_ClosedPRHeadMoved_EmitsNoEvent(t *testing.T) {
 		plumbing.NewReferenceFromStrings("refs/heads/main", "1111111111111111111111111111111111111111"),
 		plumbing.NewReferenceFromStrings("refs/pull/20/head", "9999999999999999999999999999999999999999"),
 	}
-	fake.changes[0].State = "open"
-	fake.changes[0].Head.SHA = "9999999999999999999999999999999999999999"
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{{
+		Number: 20,
+		State:  "open",
+		Head:   forge.ChangeRequestHead{Ref: "feat-20", SHA: "9999999999999999999999999999999999999999"},
+	}})
 
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("sync after PR reopened failed: %v", err)
@@ -1698,30 +1656,27 @@ func TestSyncer_Consumer_EmptyStore_PRClosedInForge_GetsClosed(t *testing.T) {
 		return remoteRefs, nil
 	}))
 
-	// Forge reports PR 42 and 99 NOT open (fake.changes is empty)
-	fake := &countingFakeForge{
-		branches: []forge.Branch{
-			{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	// Forge reports PR 42 and 99 NOT open (no open PRs)
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{
+		{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	})
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{}) // no open PRs
+	fake.SetPullRequest(ref, forge.ChangeRequest{
+		ID:     "42",
+		Number: 42,
+		Title:  "feat: merged PR 42",
+		State:  "closed",
+		Merged: true,
+		Head: forge.ChangeRequestHead{
+			Ref: "feat-42",
+			SHA: "4444444444444444444444444444444444444444",
 		},
-		changes: []forge.ChangeRequest{}, // no open PRs
-		pullRequests: map[int]*forge.ChangeRequest{
-			42: {
-				ID:     "42",
-				Number: 42,
-				Title:  "feat: merged PR 42",
-				State:  "closed",
-				Merged: true,
-				Head: forge.ChangeRequestHead{
-					Ref: "feat-42",
-					SHA: "4444444444444444444444444444444444444444",
-				},
-				Base: forge.ChangeRequestBase{
-					Ref: "main",
-					SHA: "1111111111111111111111111111111111111111",
-				},
-			},
+		Base: forge.ChangeRequestBase{
+			Ref: "main",
+			SHA: "1111111111111111111111111111111111111111",
 		},
-	}
+	})
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -1751,7 +1706,7 @@ func TestSyncer_Consumer_EmptyStore_PRClosedInForge_GetsClosed(t *testing.T) {
 
 	// 2. Verify PullRequest(42) was called to set merged correctly
 	// but PullRequest(99) was NOT called because it had no live Comparison
-	calls := fake.getAndClearCalls()
+	calls := fake.PopCalls()
 	var calledPR42, calledPR99 bool
 	for _, call := range calls {
 		if call == "PullRequest(42)" {
@@ -1823,37 +1778,23 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 		return remoteRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{
-			{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	openPR50 := forge.ChangeRequest{
+		ID:     "50",
+		Number: 50,
+		Title:  "feat: open PR 50",
+		State:  "open",
+		Head: forge.ChangeRequestHead{
+			Ref: "feat-50",
+			SHA: "5050505050505050505050505050505050505050",
 		},
-		changes: []forge.ChangeRequest{
-			{
-				ID:     "50",
-				Number: 50,
-				Title:  "feat: open PR 50",
-				State:  "open",
-				Head: forge.ChangeRequestHead{
-					Ref: "feat-50",
-					SHA: "5050505050505050505050505050505050505050",
-				},
-				Base: forge.ChangeRequestBase{Ref: "main", SHA: "1111111111111111111111111111111111111111"},
-			},
-		},
-		pullRequests: map[int]*forge.ChangeRequest{
-			50: {
-				ID:     "50",
-				Number: 50,
-				Title:  "feat: open PR 50",
-				State:  "open",
-				Head: forge.ChangeRequestHead{
-					Ref: "feat-50",
-					SHA: "5050505050505050505050505050505050505050",
-				},
-				Base: forge.ChangeRequestBase{Ref: "main", SHA: "1111111111111111111111111111111111111111"},
-			},
-		},
+		Base: forge.ChangeRequestBase{Ref: "main", SHA: "1111111111111111111111111111111111111111"},
 	}
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{
+		{Name: "main", SHA: "1111111111111111111111111111111111111111"},
+	})
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{openPR50})
+	fake.SetPullRequest(ref, openPR50)
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -1881,9 +1822,8 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 	}
 
 	// 2. PR 50 merges on the forge
-	fake.mu.Lock()
-	fake.changes = nil // no open PRs
-	fake.pullRequests[50] = &forge.ChangeRequest{
+	fake.SetChangeRequests(ref, nil) // no open PRs
+	fake.SetPullRequest(ref, forge.ChangeRequest{
 		ID:     "50",
 		Number: 50,
 		Title:  "feat: open PR 50",
@@ -1894,8 +1834,7 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 			SHA: "5050505050505050505050505050505050505050",
 		},
 		Base: forge.ChangeRequestBase{Ref: "main", SHA: "1111111111111111111111111111111111111111"},
-	}
-	fake.mu.Unlock()
+	})
 
 	// Pre-create another Comparison created by an older pod for PR 55
 	comp55 := &v1alpha1.Comparison{
@@ -1918,8 +1857,7 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 		t.Fatalf("failed to create comp55: %v", err)
 	}
 	remoteRefs = append(remoteRefs, plumbing.NewReferenceFromStrings("refs/pull/55/head", "5555555555555555555555555555555555555555"))
-	fake.mu.Lock()
-	fake.pullRequests[55] = &forge.ChangeRequest{
+	fake.SetPullRequest(ref, forge.ChangeRequest{
 		ID:     "55",
 		Number: 55,
 		Title:  "feat: closed PR 55 from older pod",
@@ -1930,8 +1868,7 @@ func TestSyncer_Consumer_HourlyReconcile_ClosesOlderPodComparison(t *testing.T) 
 			SHA: "5555555555555555555555555555555555555555",
 		},
 		Base: forge.ChangeRequestBase{Ref: "main", SHA: "1111111111111111111111111111111111111111"},
-	}
-	fake.mu.Unlock()
+	})
 
 	// Simulate 1 hour passing so next tick triggers a full reconcile
 	s.mu.Lock()
@@ -1982,26 +1919,23 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 		return currentRefs, nil
 	}))
 
-	fake := &countingFakeForge{
-		branches: []forge.Branch{
-			{Name: "main", SHA: mainSHA1},
+	fake := forge.NewFakeForge("github.com")
+	fake.SetBranches(ref, []forge.Branch{
+		{Name: "main", SHA: mainSHA1},
+	})
+	fake.SetChangeRequests(ref, []forge.ChangeRequest{
+		{
+			ID:     "10",
+			Number: 10,
+			Title:  "open PR 10",
+			State:  "open",
+			Head:   forge.ChangeRequestHead{Ref: "feat-10", SHA: prHead1},
+			Base:   forge.ChangeRequestBase{Ref: "main", SHA: mainSHA1},
 		},
-		changes: []forge.ChangeRequest{
-			{
-				ID:     "10",
-				Number: 10,
-				Title:  "open PR 10",
-				State:  "open",
-				Head:   forge.ChangeRequestHead{Ref: "feat-10", SHA: prHead1},
-				Base:   forge.ChangeRequestBase{Ref: "main", SHA: mainSHA1},
-			},
-		},
-		commits: map[string]*forge.Commit{
-			mainSHA1: {SHA: mainSHA1},
-			mainSHA2: {SHA: mainSHA2},
-			prHead1:  {SHA: prHead1},
-		},
-	}
+	})
+	fake.SetCommit(ref, &forge.Commit{SHA: mainSHA1})
+	fake.SetCommit(ref, &forge.Commit{SHA: mainSHA2})
+	fake.SetCommit(ref, &forge.Commit{SHA: prHead1})
 
 	reg := forge.NewRegistry(fake)
 	reg.Register("github.com", fake)
@@ -2032,7 +1966,7 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 		t.Fatalf("initial SyncRepo failed: %v", err)
 	}
 	wantSeed := []string{"Repository", "Branches", "Commit(1111111)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantSeed) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantSeed) {
 		t.Errorf("seeding calls = %v, want %v", calls, wantSeed)
 	}
 	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventBranchAdvanced {
@@ -2049,7 +1983,7 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("fill-in SyncRepo (PR only) failed: %v", err)
 	}
-	if calls := fake.getAndClearCalls(); len(calls) != 0 {
+	if calls := fake.PopCalls(); len(calls) != 0 {
 		t.Errorf("expected 0 API calls when only PR refs changed, got %v", calls)
 	}
 	if len(recorded) != 0 {
@@ -2059,15 +1993,13 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 	// 3. Fill-in tick with a branch advance + new PR ref fetches ONLY the branch commit.
 	currentRefs[0] = plumbing.NewReferenceFromStrings("refs/heads/main", mainSHA2)
 	currentRefs = append(currentRefs, plumbing.NewReferenceFromStrings("refs/pull/100/head", "cccccccccccccccccccccccccccccccccccccccc"))
-	fake.mu.Lock()
-	fake.branches = []forge.Branch{{Name: "main", SHA: mainSHA2}}
-	fake.mu.Unlock()
+	fake.SetBranches(ref, []forge.Branch{{Name: "main", SHA: mainSHA2}})
 
 	if err := s.SyncRepo(ctx, ref); err != nil {
 		t.Fatalf("fill-in SyncRepo (branch advance) failed: %v", err)
 	}
 	wantBranchFill := []string{"Commit(2222222)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantBranchFill) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantBranchFill) {
 		t.Errorf("branch fill-in calls = %v, want %v", calls, wantBranchFill)
 	}
 	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventBranchAdvanced {
@@ -2084,7 +2016,7 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 		t.Fatalf("hourly full reconcile SyncRepo failed: %v", err)
 	}
 	wantHourly := []string{"Repository", "Branches"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantHourly) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantHourly) {
 		t.Errorf("hourly reconcile calls = %v, want %v", calls, wantHourly)
 	}
 	if len(recorded) != 0 {
@@ -2098,7 +2030,7 @@ func TestSyncer_PullRequestsDisabled(t *testing.T) {
 		t.Fatalf("SyncRepo after re-enabling pullRequests failed: %v", err)
 	}
 	wantReenabled := []string{"Repository", "Branches", "ChangeRequests", "Commit(aaaa101)"}
-	if calls := fake.getAndClearCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantReenabled) {
+	if calls := fake.PopCalls(); fmt.Sprintf("%v", calls) != fmt.Sprintf("%v", wantReenabled) {
 		t.Errorf("re-enabled calls = %v, want %v", calls, wantReenabled)
 	}
 	if len(recorded) != 1 || recorded[0].EventKind() != consumer.EventChangeOpened {
@@ -2178,12 +2110,10 @@ func TestSyncer_ModelsConfigChange_ReemitsTrackedBranches(t *testing.T) {
 		return currentRefs, nil
 	}))
 
-	fakeForge := &countingFakeForge{
-		branches: []forge.Branch{{Name: "main", SHA: mainSHA}},
-		commits: map[string]*forge.Commit{
-			mainSHA: {SHA: mainSHA},
-		},
-	}
+	fakeForge := forge.NewFakeForge("github.com")
+	fakeForge.SetBranches(ref, []forge.Branch{{Name: "main", SHA: mainSHA}})
+	fakeForge.SetChangeRequests(ref, nil)
+	fakeForge.SetCommit(ref, &forge.Commit{SHA: mainSHA})
 	registry := forge.NewRegistry(fakeForge)
 	registry.Register("github.com", fakeForge)
 
@@ -2222,7 +2152,7 @@ func TestSyncer_ModelsConfigChange_ReemitsTrackedBranches(t *testing.T) {
 		t.Fatalf("initial SyncRepo failed: %v", err)
 	}
 	eventConsumer.getAndClearEvents()
-	_ = fakeForge.getAndClearCalls()
+	_ = fakeForge.PopCalls()
 
 	// 2. Unchanged fill-in tick emits nothing.
 	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
@@ -2256,7 +2186,7 @@ func TestSyncer_ModelsConfigChange_ReemitsTrackedBranches(t *testing.T) {
 	if branchAdvancedEvent.Branch != "main" || branchAdvancedEvent.NewSHA != mainSHA {
 		t.Errorf("unexpected BranchAdvancedEvent: %+v", branchAdvancedEvent)
 	}
-	if calls := fakeForge.getAndClearCalls(); len(calls) != 0 {
+	if calls := fakeForge.PopCalls(); len(calls) != 0 {
 		t.Errorf("expected 0 GitHub API calls when commit is cached, got %v", calls)
 	}
 
