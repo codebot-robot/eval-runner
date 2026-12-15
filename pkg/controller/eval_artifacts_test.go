@@ -41,11 +41,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-type failingTaskFileSink struct {
-	*artifacts.InMemorySink
-	failFilenames map[string]error
-}
-
 func isListTaskLogFilesCommand(command []string) bool {
 	return len(command) == 5 &&
 		command[0] == "/bin/sh" &&
@@ -53,13 +48,6 @@ func isListTaskLogFilesCommand(command []string) bool {
 		command[2] == listTaskLogFilesScript &&
 		command[3] == "_" &&
 		command[4] == taskLogsSandboxDirectory
-}
-
-func (s *failingTaskFileSink) StoreEvalFile(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (string, error) {
-	if err, shouldFail := s.failFilenames[filename]; shouldFail {
-		return "", err
-	}
-	return s.InMemorySink.StoreEvalFile(ctx, metadata, filename, data)
 }
 
 func TestListTaskLogFilesScript(t *testing.T) {
@@ -691,10 +679,14 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 			},
 		}
 
-		sink := &failingTaskFileSink{
-			InMemorySink: artifacts.NewInMemorySink(),
-			failFilenames: map[string]error{
-				"logs-broken.log": errors.New("simulated GCS 503"),
+		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.SinkInterceptor{
+			Sink: baseSink,
+			OnStoreEvalFile: func(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (string, error) {
+				if filename == "logs-broken.log" {
+					return "", errors.New("simulated GCS 503")
+				}
+				return baseSink.StoreEvalFile(ctx, metadata, filename, data)
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()

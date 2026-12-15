@@ -20,7 +20,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 	"time"
@@ -283,9 +282,12 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 	// 1. Transient Load error (error containing 404 in commit hex): requeues with message, keeps task sandboxes
 	t.Run("TransientLoadError_KeepsSandboxesAndRequeues", func(t *testing.T) {
 		commitWith404 := "c0404abc"
-		transientSink := &failingSink{
-			err:          fmt.Errorf("rpc error: code = Unavailable desc = connection error for runs/%s/manifest.json: 404", commitWith404),
-			commitPrefix: fmt.Sprintf("runs/%s/", commitWith404),
+		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		transientSink := &artifacts.SinkInterceptor{
+			Sink: baseSink,
+			Before: func(context.Context, string) error {
+				return fmt.Errorf("rpc error: code = Unavailable desc = connection error for runs/%s/manifest.json: 404", commitWith404)
+			},
 		}
 
 		run := &v1alpha1.Run{
@@ -303,7 +305,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					ManifestPath: fmt.Sprintf("runs/%s/manifest.json", commitWith404),
+					ManifestPath: baseSink.ArtifactPrefix(commitWith404) + "manifest.json",
 					ManifestHash: "sha256:abcdef",
 					EvalCount:    1,
 					EvalIDs:      []string{"task-1"},
@@ -370,10 +372,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 
 	// 2. Not-found Load error: resets to Pending to re-discover and deletes task sandboxes
 	t.Run("NotFoundLoadError_ResetsToPendingAndRediscover", func(t *testing.T) {
-		notFoundSink := &failingSink{
-			err:          artifacts.ErrNotFound,
-			commitPrefix: fmt.Sprintf("runs/%s/", commit),
-		}
+		notFoundSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -390,7 +389,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 			Status: v1alpha1.RunStatus{
 				Phase: v1alpha1.RunPhaseRunning,
 				Discovery: &v1alpha1.RunDiscoveryStatus{
-					ManifestPath: fmt.Sprintf("runs/%s/manifest.json", commit),
+					ManifestPath: notFoundSink.ArtifactPrefix(commit) + "manifest.json",
 					ManifestHash: "sha256:abcdef",
 					EvalCount:    1,
 					EvalIDs:      []string{"task-1"},
@@ -552,44 +551,4 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 	if !updatedRun.Status.DiscoveryDeadline.After(now) {
 		t.Errorf("Expected fresh deadline in future (%v), got past deadline %v", now.Add(10*time.Minute), updatedRun.Status.DiscoveryDeadline.Time)
 	}
-}
-
-type failingSink struct {
-	err          error
-	commitPrefix string
-}
-
-func (f *failingSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	return artifacts.StoredArtifact{}, f.err
-}
-
-func (f *failingSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	return "", f.err
-}
-
-func (f *failingSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	return "", f.err
-}
-
-func (f *failingSink) Load(ctx context.Context, path string) ([]byte, error) {
-	return nil, f.err
-}
-
-func (f *failingSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
-	return nil, f.err
-}
-
-func (f *failingSink) ArtifactPrefix(commit string) string {
-	if f.commitPrefix != "" {
-		return f.commitPrefix
-	}
-	return fmt.Sprintf("runs/%s/", commit)
-}
-
-func (f *failingSink) IsDurable() bool {
-	return true
-}
-
-func (f *failingSink) Close() error {
-	return nil
 }
