@@ -33,6 +33,7 @@ message ObjectMeta {
   map<string, string> annotations = 9;
   repeated OwnerReference owner_references = 10;
   repeated string finalizers = 11;
+  string generate_name = 12;
 }
 
 // OwnerReference links a dependent resource to an owning object.
