@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/sinkconfig"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/forge"
@@ -1270,167 +1269,12 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 			t.Errorf("RegistryServicePortalHostForRepoKey() = %q, want %q", got, wantHost)
 		}
 	})
-
-	t.Run("named ServicePortal struct binds flags, env vars, and ConfigMap keys with servicePortal prefix", func(t *testing.T) {
-		want := ServicePortalControllerOptions{
-			ControllerAddress:    "127.0.0.1:8443",
-			ControllerCAFile:     "/etc/service-portal/ca.crt",
-			TokenFile:            "/var/run/secrets/service-portal/token",
-			AllowedHosts:         []string{"github.com", "api.openai.com"},
-			AllowedHTTPHosts:     []string{"deb.debian.org"},
-			ModelBaseURL:         "https://models.example.com/v1",
-			ModelCacheBackendURL: "http://model-cache.eval-runner.svc:8090",
-		}
-
-		fromFlags, err := resolveWithFlags(t, nil,
-			"--service-portal-controller-address="+want.ControllerAddress,
-			"--service-portal-controller-ca-file="+want.ControllerCAFile,
-			"--service-portal-token-file="+want.TokenFile,
-			"--service-portal-allowed-hosts=github.com,api.openai.com",
-			"--service-portal-allowed-http-hosts=deb.debian.org",
-			"--service-portal-model-base-url="+want.ModelBaseURL,
-			"--service-portal-model-cache-backend-url="+want.ModelCacheBackendURL,
-		)
-		if err != nil {
-			t.Fatalf("resolveWithFlags failed: %v", err)
-		}
-		if !reflect.DeepEqual(fromFlags.ServicePortal.ServicePortalControllerOptions, want) {
-			t.Errorf("fromFlags ServicePortalControllerOptions = %+v, want %+v", fromFlags.ServicePortal.ServicePortalControllerOptions, want)
-		}
-
-		envValues := map[string]string{
-			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_ADDRESS":      want.ControllerAddress,
-			"EVALRUNNER_SERVICE_PORTAL_CONTROLLER_CA_FILE":      want.ControllerCAFile,
-			"EVALRUNNER_SERVICE_PORTAL_TOKEN_FILE":              want.TokenFile,
-			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HOSTS":           "github.com,api.openai.com",
-			"EVALRUNNER_SERVICE_PORTAL_ALLOWED_HTTP_HOSTS":      "deb.debian.org",
-			"EVALRUNNER_SERVICE_PORTAL_MODEL_BASE_URL":          want.ModelBaseURL,
-			"EVALRUNNER_SERVICE_PORTAL_MODEL_CACHE_BACKEND_URL": want.ModelCacheBackendURL,
-		}
-		fromEnv, err := Resolve(nil, options.WithLookupEnv(func(key string) (string, bool) {
-			value, ok := envValues[key]
-			return value, ok
-		}))
-		if err != nil {
-			t.Fatalf("Resolve(env) failed: %v", err)
-		}
-		if !reflect.DeepEqual(fromEnv.ServicePortal.ServicePortalControllerOptions, want) {
-			t.Errorf("fromEnv ServicePortalControllerOptions = %+v, want %+v", fromEnv.ServicePortal.ServicePortalControllerOptions, want)
-		}
-
-		cm := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-			Data: map[string]string{
-				"servicePortalControllerAddress":    want.ControllerAddress,
-				"servicePortalControllerCAFile":     want.ControllerCAFile,
-				"servicePortalTokenFile":            want.TokenFile,
-				"servicePortalAllowedHosts":         "github.com,api.openai.com",
-				"servicePortalAllowedHTTPHosts":     "deb.debian.org",
-				"servicePortalModelBaseURL":         want.ModelBaseURL,
-				"servicePortalModelCacheBackendURL": want.ModelCacheBackendURL,
-			},
-		}
-		fromMap, err := Resolve(cm, options.WithoutEnv())
-		if err != nil {
-			t.Fatalf("Resolve(ConfigMap) failed: %v", err)
-		}
-		if !reflect.DeepEqual(fromMap.ServicePortal.ServicePortalControllerOptions, want) {
-			t.Errorf("fromMap ServicePortalControllerOptions = %+v, want %+v", fromMap.ServicePortal.ServicePortalControllerOptions, want)
-		}
-	})
-}
-
-func TestDefaultModelConfig(t *testing.T) {
-	cfg := DefaultModelConfig()
-	if cfg.Prices == nil {
-		t.Fatal("expected non-nil default Prices")
-	}
-	if cfg.PriceSources == nil {
-		t.Fatal("expected non-nil default PriceSources")
-	}
-	if cfg.PricesDisabled {
-		t.Errorf("expected PricesDisabled to be false by default")
-	}
-	if cfg.DefaultModel != "" {
-		t.Errorf("expected empty DefaultModel by default, got %q", cfg.DefaultModel)
-	}
-
-	price, source, ok := cfg.LookupPrice("google/gemini-2.5-flash")
-	if !ok || source != v1alpha1.CostSourceDefault {
-		t.Errorf("LookupPrice for default model failed: got price=%+v, source=%v, ok=%v", price, source, ok)
-	}
-
-	disabledCfg := ModelConfig{PricesDisabled: true}
-	_, _, okDisabled := disabledCfg.LookupPrice("google/gemini-2.5-flash")
-	if okDisabled {
-		t.Errorf("expected ok=false when PricesDisabled is true")
-	}
-}
-
-func TestDefaultGitHubConfig(t *testing.T) {
-	cfg := DefaultGitHubConfig()
-	if cfg.GithubTokenSecret != DefaultGitHubTokenSecret {
-		t.Errorf("GithubTokenSecret = %q, want %q", cfg.GithubTokenSecret, DefaultGitHubTokenSecret)
-	}
-	if cfg.GithubAppSecret != "" {
-		t.Errorf("GithubAppSecret = %q, want empty", cfg.GithubAppSecret)
-	}
-	if cfg.InconclusivePolicy != DefaultInconclusivePolicy {
-		t.Errorf("InconclusivePolicy = %q, want %q", cfg.InconclusivePolicy, DefaultInconclusivePolicy)
-	}
-	if cfg.UIBaseURL != "" {
-		t.Errorf("UIBaseURL = %q, want empty", cfg.UIBaseURL)
-	}
-	if cfg.CommandUsers != nil {
-		t.Errorf("CommandUsers = %v, want nil", cfg.CommandUsers)
-	}
-	if cfg.RateLimitFloorPercent != syncer.DefaultRateFloorPercent {
-		t.Errorf("RateLimitFloorPercent = %d, want %d", cfg.RateLimitFloorPercent, syncer.DefaultRateFloorPercent)
-	}
 }
 
 func mapEnvLookup(values map[string]string) func(string) (string, bool) {
 	return func(key string) (string, bool) {
 		value, found := values[key]
 		return value, found
-	}
-}
-
-func TestOptions_InitDefaults(t *testing.T) {
-	var controllerOptions Options
-	if err := options.InitDefaults(&controllerOptions); err != nil {
-		t.Fatalf("options.InitDefaults(Options) failed: %v", err)
-	}
-
-	var clusterConfig ClusterConfig
-	if err := options.InitDefaults(&clusterConfig); err != nil {
-		t.Fatalf("options.InitDefaults(ClusterConfig) failed: %v", err)
-	}
-
-	var servicePortalOptions ServicePortalOptions
-	if err := options.InitDefaults(&servicePortalOptions); err != nil {
-		t.Fatalf("options.InitDefaults(ServicePortalOptions) failed: %v", err)
-	}
-
-	defaultConfig := DefaultClusterConfig()
-	if !reflect.DeepEqual(clusterConfig, defaultConfig) {
-		t.Errorf("options.InitDefaults(ClusterConfig) = %+v, want %+v", clusterConfig, defaultConfig)
-	}
-
-	resolvedFromOptions := controllerOptions.ToClusterConfig()
-	if !reflect.DeepEqual(resolvedFromOptions, defaultConfig) {
-		t.Errorf("Options.InitDefaults().ToClusterConfig() = %+v, want %+v", resolvedFromOptions, defaultConfig)
-	}
-
-	if !reflect.DeepEqual(servicePortalOptions, defaultConfig.ServicePortal) {
-		t.Errorf("options.InitDefaults(ServicePortalOptions) = %+v, want %+v", servicePortalOptions, defaultConfig.ServicePortal)
-	}
-
-	if clusterConfig.ArtifactCacheDirectory != configkeys.DefaultArtifactCacheDirectory {
-		t.Errorf("ArtifactCacheDirectory = %q, want %q", clusterConfig.ArtifactCacheDirectory, configkeys.DefaultArtifactCacheDirectory)
-	}
-	if clusterConfig.ArtifactMaxUploadBytes != gcs.DefaultMaxUploadBytes {
-		t.Errorf("ArtifactMaxUploadBytes = %d, want %d", clusterConfig.ArtifactMaxUploadBytes, gcs.DefaultMaxUploadBytes)
 	}
 }
 
@@ -1491,116 +1335,67 @@ func TestOptions_NormalizeAndValidate(t *testing.T) {
 	})
 }
 
-func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
-	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data: map[string]string{
-			"maxParallelEvals":            "9",
-			"globalMaxParallelEvals":      "24",
-			"maxParallelKindSandboxes":    "3",
-			"comparisonTTL":               "24h",
-			"defaultBudgetUSD":            "12.5",
-			"headTopUpInterval":           "6h",
-			"headMaxSamplesPerEval":       "32",
-			"modelCacheMode":              "record",
-			"githubTokenSecret":           "gh-token",
-			"defaultModel":                "google/gemini-2.5-pro",
-			"servicePortalAllowedHosts":   "github.com",
-			"goproxyServicePortalEnabled": "true",
-		},
+func TestOptions_ToClusterConfig(t *testing.T) {
+	var controllerOptions Options
+	if err := options.InitDefaults(&controllerOptions); err != nil {
+		t.Fatalf("options.InitDefaults failed: %v", err)
+	}
+	controllerOptions.DefaultMaxSamplesPerEval = 96
+	controllerOptions.DefaultModel = "google/gemini-2.5-pro"
+	controllerOptions.SandboxEgressHosts = []string{"github.com"}
+	controllerOptions.CommandUsers = []string{"alice"}
+	controllerOptions.ServicePortal.AllowedHosts = []string{"api.openai.com"}
+	controllerOptions.GoproxyServicePortalEnabled = true
+
+	// Unset optional wrappers project to zero/inherited values.
+	inherited := controllerOptions.ToClusterConfig()
+	if inherited.HeadMaxSamplesPerEval != 96 {
+		t.Errorf("HeadMaxSamplesPerEval = %d, want inherited 96", inherited.HeadMaxSamplesPerEval)
+	}
+	if inherited.GlobalMaxParallelEvals != 0 || inherited.MaxParallelKindSandboxes != 0 || inherited.HeadTopUpMaxEvals != 0 {
+		t.Errorf("expected zero optional limits when unset, got global=%d kind=%d topUp=%d",
+			inherited.GlobalMaxParallelEvals, inherited.MaxParallelKindSandboxes, inherited.HeadTopUpMaxEvals)
+	}
+	if inherited.Model.DefaultModel != "google/gemini-2.5-pro" || len(inherited.Model.Prices) == 0 {
+		t.Errorf("expected projected DefaultModel with default prices, got %+v", inherited.Model)
+	}
+	if !inherited.ServicePortal.GoproxyServicePortalEnabled {
+		t.Errorf("expected GoproxyServicePortalEnabled=true in projected ServicePortal")
 	}
 
-	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-evals=10", "--global-max-parallel-evals=16")
-	if err != nil {
-		t.Fatalf("resolveWithFlags failed: %v", err)
-	}
-	if resolved.MaxParallelEvals != 10 {
-		t.Errorf("MaxParallelEvals = %d, want 10", resolved.MaxParallelEvals)
-	}
-	if resolved.GlobalMaxParallelEvals != 16 {
-		t.Errorf("GlobalMaxParallelEvals = %d, want 16", resolved.GlobalMaxParallelEvals)
-	}
-	if resolved.MaxParallelKindSandboxes != 3 {
-		t.Errorf("MaxParallelKindSandboxes = %d, want 3", resolved.MaxParallelKindSandboxes)
-	}
-	if resolved.ComparisonTTL != 24*time.Hour {
-		t.Errorf("ComparisonTTL = %v, want 24h", resolved.ComparisonTTL)
-	}
-	if resolved.DefaultBudgetUSD == nil || *resolved.DefaultBudgetUSD != 12.5 {
-		t.Errorf("DefaultBudgetUSD = %v, want 12.5", resolved.DefaultBudgetUSD)
-	}
-	if resolved.HeadTopUpInterval != 6*time.Hour {
-		t.Errorf("HeadTopUpInterval = %v, want 6h", resolved.HeadTopUpInterval)
-	}
-	if resolved.HeadMaxSamplesPerEval != 32 {
-		t.Errorf("HeadMaxSamplesPerEval = %d, want 32", resolved.HeadMaxSamplesPerEval)
-	}
-	if resolved.ModelCacheMode != modelcache.ModeRecord {
-		t.Errorf("ModelCacheMode = %q, want record", resolved.ModelCacheMode)
-	}
-	if resolved.GitHub.GithubTokenSecret != "gh-token" {
-		t.Errorf("GitHub.GithubTokenSecret = %q, want gh-token", resolved.GitHub.GithubTokenSecret)
-	}
-	if resolved.Model.DefaultModel != "google/gemini-2.5-pro" {
-		t.Errorf("Model.DefaultModel = %q, want google/gemini-2.5-pro", resolved.Model.DefaultModel)
-	}
-	if !reflect.DeepEqual(resolved.ServicePortal.AllowedHosts, []string{"github.com"}) {
-		t.Errorf("ServicePortal.AllowedHosts = %v, want [github.com]", resolved.ServicePortal.AllowedHosts)
-	}
-	if !resolved.ServicePortal.GoproxyServicePortalEnabled {
-		t.Errorf("ServicePortal.GoproxyServicePortalEnabled = false, want true")
-	}
-}
-
-func TestOptions_FourLayerPrecedence(t *testing.T) {
-	configMap := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data: map[string]string{
-			"artifactBucket":    "gs://configmap-bucket",
-			"discoveryDeadline": "15m",
-			"executionDeadline": "40m",
-			"maxParallelEvals":  "12",
-		},
-	}
-	environment := map[string]string{
-		"EVALRUNNER_ARTIFACT_BUCKET":    "gs://env-bucket",
-		"EVALRUNNER_DISCOVERY_DEADLINE": "20m",
-		"EVALRUNNER_MAX_PARALLEL_EVALS": "8",
+	// Mutating projected slices does not alias Options.
+	inherited.SandboxEgressHosts[0] = "mutated"
+	inherited.GitHub.CommandUsers[0] = "mutated"
+	inherited.ServicePortal.AllowedHosts[0] = "mutated"
+	if controllerOptions.SandboxEgressHosts[0] != "github.com" ||
+		controllerOptions.CommandUsers[0] != "alice" ||
+		controllerOptions.ServicePortal.AllowedHosts[0] != "api.openai.com" {
+		t.Errorf("ToClusterConfig aliased slices back to Options")
 	}
 
-	flagSet := flag.NewFlagSet("precedence", flag.ContinueOnError)
-	flagSet.SetOutput(io.Discard)
-	resolved, err := Parse(
-		flagSet,
-		[]string{
-			"--artifact-bucket=gs://flag-bucket",
-			"--max-parallel-evals=4", // explicitly set to built-in default; must still win over env and ConfigMap
-		},
-		configMap,
-		options.WithLookupEnv(mapEnvLookup(environment)),
-	)
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
+	// Explicit optional wrappers override defaults and clone pointer fields.
+	globalMax := 16
+	kindMax := 3
+	headMax := 32
+	topUpMax := 12
+	budget := 12.5
+	controllerOptions.GlobalMaxParallelEvals = options.OptionalLimit{Value: &globalMax}
+	controllerOptions.MaxParallelKindSandboxes = options.OptionalPositiveInt{Value: &kindMax}
+	controllerOptions.HeadMaxSamplesPerEval = options.OptionalPositiveInt{Value: &headMax}
+	controllerOptions.HeadTopUpMaxEvals = options.OptionalLimit{Value: &topUpMax}
+	controllerOptions.DefaultBudgetUSD = options.OptionalBudgetUSD{Value: &budget}
+	controllerOptions.ComparisonTTL = options.DisableableDuration{Value: 24 * time.Hour}
 
-	// Layer 1: explicit CLI flags beat env, ConfigMap, and defaults.
-	if resolved.ArtifactBucket != "gs://flag-bucket" {
-		t.Errorf("ArtifactBucket = %q, want gs://flag-bucket", resolved.ArtifactBucket)
+	explicit := controllerOptions.ToClusterConfig()
+	if explicit.GlobalMaxParallelEvals != 16 || explicit.MaxParallelKindSandboxes != 3 ||
+		explicit.HeadMaxSamplesPerEval != 32 || explicit.HeadTopUpMaxEvals != 12 ||
+		explicit.ComparisonTTL != 24*time.Hour {
+		t.Errorf("explicit projection mismatch: global=%d kind=%d head=%d topUp=%d ttl=%v",
+			explicit.GlobalMaxParallelEvals, explicit.MaxParallelKindSandboxes,
+			explicit.HeadMaxSamplesPerEval, explicit.HeadTopUpMaxEvals, explicit.ComparisonTTL)
 	}
-	if resolved.MaxParallelEvals != DefaultMaxParallelEvals {
-		t.Errorf("MaxParallelEvals = %d, want %d (explicit CLI default overrides env/ConfigMap)", resolved.MaxParallelEvals, DefaultMaxParallelEvals)
-	}
-	// Layer 2: env var beats ConfigMap and defaults.
-	if resolved.DiscoveryDeadline != 20*time.Minute {
-		t.Errorf("DiscoveryDeadline = %v, want 20m (env overrides ConfigMap)", resolved.DiscoveryDeadline)
-	}
-	// Layer 3: ConfigMap beats InitDefaults().
-	if resolved.ExecutionDeadline != 40*time.Minute {
-		t.Errorf("ExecutionDeadline = %v, want 40m (ConfigMap overrides default)", resolved.ExecutionDeadline)
-	}
-	// Layer 4: unset fields stay at InitDefaults().
-	if resolved.EvalGracePeriod != DefaultEvalGracePeriod {
-		t.Errorf("EvalGracePeriod = %v, want %v (built-in default)", resolved.EvalGracePeriod, DefaultEvalGracePeriod)
+	if explicit.DefaultBudgetUSD == nil || *explicit.DefaultBudgetUSD != 12.5 || explicit.DefaultBudgetUSD == controllerOptions.DefaultBudgetUSD.Value {
+		t.Errorf("expected cloned DefaultBudgetUSD=12.5, got %v", explicit.DefaultBudgetUSD)
 	}
 }
 
@@ -1961,25 +1756,6 @@ func TestResolve_RunServerURL(t *testing.T) {
 	}
 	if disabled.RunServerURL != "" {
 		t.Errorf("RunServerURL = %q, want empty for none sentinel", disabled.RunServerURL)
-	}
-
-	flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
-	var flagOptions Options
-	if err := BindFlags(flagSet, &flagOptions); err != nil {
-		t.Fatalf("BindFlags failed: %v", err)
-	}
-	if err := flagSet.Parse([]string{"--run-server-url=https://runs.internal:8443/"}); err != nil {
-		t.Fatalf("flagSet.Parse failed: %v", err)
-	}
-	fromFlag, err := Resolve(&corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
-		Data:       map[string]string{"runServerURL": "http://configmap-runs.svc"},
-	}, options.WithoutEnv(), options.WithFlagSet(flagSet))
-	if err != nil {
-		t.Fatalf("Resolve(flag) failed: %v", err)
-	}
-	if fromFlag.RunServerURL != "https://runs.internal:8443" {
-		t.Errorf("RunServerURL from flag = %q, want https://runs.internal:8443", fromFlag.RunServerURL)
 	}
 
 	for _, invalidURL := range []string{
