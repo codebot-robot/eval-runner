@@ -35,20 +35,14 @@ func manifestTarget(sink ArtifactSink, commit string) string {
 // ArtifactTarget resolves the storage target or URI for an eval artifact.
 // When runName is non-empty, the path is scoped under runs/<commit>/<runName>/<evalID>/<filename>.
 // When runName is empty, the legacy path runs/<commit>/<evalID>/<filename> is used.
-// If the sink implements EvalArtifactPather, it delegates to EvalArtifactPath.
-// Otherwise it derives the path using the sink's ArtifactPrefix.
 func ArtifactTarget(sink ArtifactSink, commit, runName, evalID, filename string) string {
-	if pather, ok := sink.(EvalArtifactPather); ok {
-		if path := pather.EvalArtifactPath(commit, runName, evalID, filename); path != "" {
-			return path
-		}
-	}
 	if sink != nil {
 		if prefix := sink.ArtifactPrefix(commit); prefix != "" {
+			segment := evalIDSegment(sink, evalID)
 			if runName != "" {
-				return fmt.Sprintf("%s%s/%s/%s", prefix, runName, evalID, filename)
+				return fmt.Sprintf("%s%s/%s/%s", prefix, runName, segment, filename)
 			}
-			return fmt.Sprintf("%s%s/%s", prefix, evalID, filename)
+			return fmt.Sprintf("%s%s/%s", prefix, segment, filename)
 		}
 	}
 	if commit != "" && evalID != "" {
@@ -119,67 +113,59 @@ func storeWithTimeout[T any](ctx context.Context, op, target string, fn func() (
 	}
 }
 
-// StoreManifestWithTimeout executes sink.StoreManifest concurrently, returning immediately if ctx expires.
+// StoreManifestWithTimeout executes StoreManifest concurrently, returning immediately if ctx expires.
 func StoreManifestWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
 	target := manifestTarget(sink, meta.Commit)
 	return storeWithTimeout(ctx, "store manifest", target, func() (string, error) {
-		return sink.StoreManifest(ctx, meta, data)
+		return StoreManifest(ctx, sink, meta, data)
 	})
 }
 
-// StoreArtifactWithTimeout executes sink.StoreArtifact concurrently, returning immediately if ctx expires.
+// StoreArtifactWithTimeout executes StoreArtifact concurrently, returning immediately if ctx expires.
 func StoreArtifactWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
 	if sink == nil {
 		return StoredArtifact{}, ErrNoSinkConfigured
 	}
 	target := ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store artifact", target, func() (StoredArtifact, error) {
-		return sink.StoreArtifact(ctx, meta, filename, data)
+		return StoreArtifact(ctx, sink, meta, filename, data)
 	})
 }
 
-// StoreEvalFileWithTimeout executes StoreEvalFile concurrently if supported by sink, returning immediately if ctx expires.
+// StoreEvalFileWithTimeout executes StoreEvalFile concurrently, returning immediately if ctx expires.
 func StoreEvalFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
-	storer, ok := sink.(EvalFileStorer)
-	if !ok {
-		return "", fmt.Errorf("artifact sink %T does not support storing task files", sink)
-	}
 	target := ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, filename)
 	return storeWithTimeout(ctx, "store task file "+filename, target, func() (string, error) {
-		return storer.StoreEvalFile(ctx, meta, filename, data)
+		return StoreEvalFile(ctx, sink, meta, filename, data)
 	})
 }
 
-// StorePrebuildMarkerWithTimeout executes StorePrebuildMarker concurrently if supported by sink,
+// StorePrebuildMarkerWithTimeout executes StorePrebuildMarker concurrently,
 // returning immediately if ctx expires.
 func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
-	storer, ok := sink.(PrebuildMarkerStorer)
-	if !ok {
-		return "", fmt.Errorf("artifact sink %T does not support storing prebuild markers", sink)
-	}
 	target := PrebuildMarkerTarget(sink, commit, prebuildName)
 	return storeWithTimeout(ctx, "store prebuild marker", target, func() (string, error) {
-		return storer.StorePrebuildMarker(ctx, commit, prebuildName, data)
+		return StorePrebuildMarker(ctx, sink, commit, prebuildName, data)
 	})
 }
 
-// StoreComparisonWithTimeout executes sink.StoreComparison concurrently, returning immediately if ctx expires.
+// StoreComparisonWithTimeout executes StoreComparison concurrently, returning immediately if ctx expires.
 func StoreComparisonWithTimeout(ctx context.Context, sink ArtifactSink, compName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
 	target := comparisonTarget(sink, compName)
 	return storeWithTimeout(ctx, "store comparison", target, func() (string, error) {
-		return sink.StoreComparison(ctx, compName, data)
+		return StoreComparison(ctx, sink, compName, data)
 	})
 }
 

@@ -15614,7 +15614,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 	for i := 1; i <= 4; i++ {
 		b1Scores = append(b1Scores, stats.SampleScore{ID: fmt.Sprint(i), Score: 0.8})
 	}
-	candB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	candB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
@@ -15624,7 +15624,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
 	}
 	candB1Path := candB1.Location
-	baseB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	baseB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
@@ -15770,7 +15770,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 	for i := 1; i <= 4; i++ {
 		b1Scores = append(b1Scores, stats.SampleScore{ID: fmt.Sprint(i), Score: 0.8})
 	}
-	candB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	candB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
@@ -15780,7 +15780,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
 	}
 	candB1Path := candB1.Location
-	baseB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	baseB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
@@ -15791,7 +15791,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 	}
 	baseB1Path := baseB1.Location
 
-	candB2Artifact, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	candB2Artifact, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       candCommit,
 		RunName:      "cand-b2",
 		RunNamespace: "eval-runner",
@@ -16120,7 +16120,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 	for i := 1; i <= 4; i++ {
 		b1Scores = append(b1Scores, stats.SampleScore{ID: fmt.Sprint(i), Score: 0.8})
 	}
-	candB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	candB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       candCommit,
 		RunName:      "cand-b1",
 		RunNamespace: "eval-runner",
@@ -16130,7 +16130,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 		t.Fatalf("Failed to store candidate b1 log: %v", err)
 	}
 	candB1Path := candB1.Location
-	baseB1, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	baseB1, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       baseCommit,
 		RunName:      "base-b1",
 		RunNamespace: "eval-runner",
@@ -16141,7 +16141,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 	}
 	baseB1Path := baseB1.Location
 
-	baseB2TaskA, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	baseB2TaskA, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       baseCommit,
 		RunName:      "reused-base-run",
 		RunNamespace: "eval-runner",
@@ -19573,7 +19573,7 @@ func storeSameCommitScores(t *testing.T, sink *artifacts.LocalDirSink, commit, e
 	for i, score := range scores {
 		samples[i] = stats.SampleScore{ID: fmt.Sprintf("%d", startID+i), Score: score}
 	}
-	stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		Commit:       commit,
 		RunNamespace: "eval-runner",
 		RunName:      runName,

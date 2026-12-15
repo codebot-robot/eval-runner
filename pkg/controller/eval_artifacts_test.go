@@ -670,11 +670,11 @@ func TestCaptureTaskExtraArtifacts_UploadAndListErrorsDoNotFailCompletedTask(t *
 		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 		sink := &artifacts.SinkInterceptor{
 			Sink: baseSink,
-			OnStoreEvalFile: func(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (string, error) {
-				if filename == "logs-broken.log" {
+			OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
+				if strings.HasSuffix(key, "/logs-broken.log") {
 					return "", errors.New("simulated GCS 503")
 				}
-				return baseSink.StoreEvalFile(ctx, metadata, filename, data)
+				return baseSink.Put(ctx, key, data, opts)
 			},
 		}
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()

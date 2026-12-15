@@ -16,7 +16,6 @@ package artifacts
 
 import (
 	"context"
-	"fmt"
 	"io"
 )
 
@@ -29,16 +28,12 @@ type SinkInterceptor struct {
 	// short-circuits the operation without calling Sink or the per-operation hook.
 	Before func(ctx context.Context, operation string) error
 
-	OnStoreArtifact func(ctx context.Context, metadata RunMetadata, filename string, data []byte) (StoredArtifact, error)
-	OnStoreEvalFile func(ctx context.Context, metadata RunMetadata, filename string, data []byte) (string, error)
-	OnStoreManifest func(ctx context.Context, metadata RunMetadata, data []byte) (string, error)
-	OnLoad          func(ctx context.Context, path string) ([]byte, error)
-	OnOpenStream    func(ctx context.Context, path string, hash string) (io.ReadCloser, error)
+	OnPut        func(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
+	OnLoad       func(ctx context.Context, path string) ([]byte, error)
+	OnOpenStream func(ctx context.Context, path string, hash string) (io.ReadCloser, error)
 }
 
 var _ ArtifactSink = (*SinkInterceptor)(nil)
-var _ EvalFileStorer = (*SinkInterceptor)(nil)
-var _ EvalArtifactPather = (*SinkInterceptor)(nil)
 
 func (interceptor *SinkInterceptor) runBefore(ctx context.Context, operation string) error {
 	if interceptor.Before != nil {
@@ -47,61 +42,18 @@ func (interceptor *SinkInterceptor) runBefore(ctx context.Context, operation str
 	return nil
 }
 
-// StoreArtifact implements ArtifactSink.
-func (interceptor *SinkInterceptor) StoreArtifact(ctx context.Context, metadata RunMetadata, filename string, data []byte) (StoredArtifact, error) {
-	if err := interceptor.runBefore(ctx, "StoreArtifact"); err != nil {
-		return StoredArtifact{}, err
-	}
-	if interceptor.OnStoreArtifact != nil {
-		return interceptor.OnStoreArtifact(ctx, metadata, filename, data)
-	}
-	if interceptor.Sink == nil {
-		return StoredArtifact{}, ErrNoSinkConfigured
-	}
-	return interceptor.Sink.StoreArtifact(ctx, metadata, filename, data)
-}
-
-// StoreEvalFile implements EvalFileStorer.
-func (interceptor *SinkInterceptor) StoreEvalFile(ctx context.Context, metadata RunMetadata, filename string, data []byte) (string, error) {
-	if err := interceptor.runBefore(ctx, "StoreEvalFile"); err != nil {
+// Put implements ArtifactSink.
+func (interceptor *SinkInterceptor) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
+	if err := interceptor.runBefore(ctx, "Put"); err != nil {
 		return "", err
 	}
-	if interceptor.OnStoreEvalFile != nil {
-		return interceptor.OnStoreEvalFile(ctx, metadata, filename, data)
+	if interceptor.OnPut != nil {
+		return interceptor.OnPut(ctx, key, data, opts)
 	}
 	if interceptor.Sink == nil {
 		return "", ErrNoSinkConfigured
 	}
-	storer, ok := interceptor.Sink.(EvalFileStorer)
-	if !ok {
-		return "", fmt.Errorf("artifact sink %T does not support StoreEvalFile", interceptor.Sink)
-	}
-	return storer.StoreEvalFile(ctx, metadata, filename, data)
-}
-
-// StoreComparison implements ArtifactSink.
-func (interceptor *SinkInterceptor) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	if err := interceptor.runBefore(ctx, "StoreComparison"); err != nil {
-		return "", err
-	}
-	if interceptor.Sink == nil {
-		return "", ErrNoSinkConfigured
-	}
-	return interceptor.Sink.StoreComparison(ctx, comparisonName, data)
-}
-
-// StoreManifest implements ArtifactSink.
-func (interceptor *SinkInterceptor) StoreManifest(ctx context.Context, metadata RunMetadata, data []byte) (string, error) {
-	if err := interceptor.runBefore(ctx, "StoreManifest"); err != nil {
-		return "", err
-	}
-	if interceptor.OnStoreManifest != nil {
-		return interceptor.OnStoreManifest(ctx, metadata, data)
-	}
-	if interceptor.Sink == nil {
-		return "", ErrNoSinkConfigured
-	}
-	return interceptor.Sink.StoreManifest(ctx, metadata, data)
+	return interceptor.Sink.Put(ctx, key, data, opts)
 }
 
 // Load implements ArtifactSink.
@@ -138,14 +90,6 @@ func (interceptor *SinkInterceptor) ArtifactPrefix(commit string) string {
 		return ""
 	}
 	return interceptor.Sink.ArtifactPrefix(commit)
-}
-
-// EvalArtifactPath implements EvalArtifactPather.
-func (interceptor *SinkInterceptor) EvalArtifactPath(commit, runName, evalID, filename string) string {
-	if pather, ok := interceptor.Sink.(EvalArtifactPather); ok {
-		return pather.EvalArtifactPath(commit, runName, evalID, filename)
-	}
-	return ""
 }
 
 // IsDurable implements ArtifactSink.

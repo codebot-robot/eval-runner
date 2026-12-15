@@ -2048,7 +2048,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		FinishedAt:  &now,
 	}
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", fixtureData)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", fixtureData)
 	if err != nil {
 		t.Fatalf("failed to store artifact: %v", err)
 	}
@@ -2072,7 +2072,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		StartedAt:   &now,
 		FinishedAt:  &now,
 	}
-	sandboxStored, err := sink.StoreArtifact(t.Context(), sandboxMeta, "results.json", sandboxResults)
+	sandboxStored, err := artifacts.StoreArtifact(t.Context(), sink, sandboxMeta, "results.json", sandboxResults)
 	if err != nil {
 		t.Fatalf("failed to store sandbox artifact: %v", err)
 	}
@@ -2308,7 +2308,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			StartedAt:   &now,
 			FinishedAt:  &now,
 		}
-		longStored, err := sink.StoreArtifact(t.Context(), longMeta, "results.json", resultsJSON)
+		longStored, err := artifacts.StoreArtifact(t.Context(), sink, longMeta, "results.json", resultsJSON)
 		if err != nil {
 			t.Fatalf("failed to store results.json: %v", err)
 		}
@@ -2577,7 +2577,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			StartedAt:   &now,
 			FinishedAt:  &now,
 		}
-		storedTrunc, err := sink.StoreArtifact(t.Context(), metaTrunc, "inspect.json", []byte(`{"version": 2, "samples": [{"id": 1, "input": "incomp`))
+		storedTrunc, err := artifacts.StoreArtifact(t.Context(), sink, metaTrunc, "inspect.json", []byte(`{"version": 2, "samples": [{"id": 1, "input": "incomp`))
 		if err != nil {
 			t.Fatalf("failed to store truncated artifact: %v", err)
 		}
@@ -2672,7 +2672,7 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 			StartedAt:   &now,
 			FinishedAt:  &now,
 		}
-		storedHostile, err := sink.StoreArtifact(t.Context(), metaHostile, "inspect.json", []byte(hostileJSON))
+		storedHostile, err := artifacts.StoreArtifact(t.Context(), sink, metaHostile, "inspect.json", []byte(hostileJSON))
 		if err != nil {
 			t.Fatalf("failed to store hostile artifact: %v", err)
 		}
@@ -2792,7 +2792,7 @@ func TestServerTaskSamples_LocalDirSink_Drilldown(t *testing.T) {
 		FinishedAt:  &now,
 	}
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(logJSON))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(logJSON))
 	if err != nil {
 		t.Fatalf("failed to store artifact: %v", err)
 	}
@@ -2967,7 +2967,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	// Full log is unparsable corrupt JSON: slow path cannot satisfy the request
 	invalidLog := []byte(`{"version": 2, "corrupt_data": true`)
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", invalidLog)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", invalidLog)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -3051,7 +3051,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	metaTrunc.RunName = "corrupt-run-trunc"
 	metaTrunc.EvalID = "task/truncated"
 	metaTrunc.SamplesTruncated = true
-	storedTrunc, err := sink.StoreArtifact(t.Context(), metaTrunc, "inspect.json", invalidLog)
+	storedTrunc, err := artifacts.StoreArtifact(t.Context(), sink, metaTrunc, "inspect.json", invalidLog)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -3130,7 +3130,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_LocalDirSink(t 
 
 	unparsableLog := []byte("{invalid json")
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", unparsableLog)
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", unparsableLog)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -3283,7 +3283,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 		testingT.Fatalf("expected log size > 10 MiB, got %d", len(largeLog))
 	}
 
-	largeStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
+	largeStored, err := artifacts.StoreArtifact(testingT.Context(), baseSink, artifacts.RunMetadata{
 		RunName: "large-run", RunNamespace: "eval-runner", EvalID: taskID, Commit: commit, Model: "gemini-2.5-pro",
 	}, "inspect.json", largeLog)
 	if err != nil {
@@ -3291,14 +3291,14 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 
 	resultsLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-results-1", "passed": true, "score": 1.0, "message": "all checks passed"}]}`)
-	resultsStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
+	resultsStored, err := artifacts.StoreArtifact(testingT.Context(), baseSink, artifacts.RunMetadata{
 		RunName: "results-run", RunNamespace: "eval-runner", EvalID: "task/results", Commit: commit, Model: "gemini-2.5-pro",
 	}, "results.json", resultsLog)
 	if err != nil {
 		testingT.Fatalf("StoreArtifact results.json failed: %v", err)
 	}
 
-	badStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
+	badStored, err := artifacts.StoreArtifact(testingT.Context(), baseSink, artifacts.RunMetadata{
 		RunName: "bad-run", RunNamespace: "eval-runner", EvalID: "task/bad", Commit: commit, Model: "gemini-2.5-pro",
 	}, "inspect.json", []byte("{invalid json"))
 	if err != nil {
@@ -3306,7 +3306,7 @@ func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
 	}
 
 	scoreOne := 1.0
-	readErrorStored, err := baseSink.StoreArtifact(testingT.Context(), artifacts.RunMetadata{
+	readErrorStored, err := artifacts.StoreArtifact(testingT.Context(), baseSink, artifacts.RunMetadata{
 		RunName: "read-error-run", RunNamespace: "eval-runner", EvalID: "task/read-error", Commit: commit, Model: "gemini-2.5-pro",
 		Scorer: "choice", Samples: []artifacts.EvalSampleSummary{{ID: "sample-read-error-1", Score: &scoreOne, Status: "pass"}}, SampleCount: 1,
 	}, "inspect.json", []byte(`{"version": 2, "status": "success", "eval": {"scorers": [{"name": "choice"}]}, "samples": [{"id": "sample-read-error-1", "scores": {"choice": {"value": 1.0}}}]}`))
@@ -3455,7 +3455,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 	}
 
 	unparsableLog := []byte("{invalid json")
-	stored, err := gcsSink.StoreArtifact(t.Context(), meta, "inspect.json", unparsableLog)
+	stored, err := artifacts.StoreArtifact(t.Context(), gcsSink, meta, "inspect.json", unparsableLog)
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -3542,7 +3542,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 	}
 
 	// Store summary.json by storing an inspect log first
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(`{}`))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -3723,7 +3723,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		passScore := 1.0
 
 		// Another Run overwrote both results.json and summary.json at the shared legacy path.
-		storedPassing, err := baseSink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		storedPassing, err := artifacts.StoreArtifact(t.Context(), baseSink, artifacts.RunMetadata{
 			RunName:      "run-passing",
 			RunNamespace: "eval-runner",
 			EvalID:       evalID,
@@ -3811,7 +3811,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		evalID := "triage/corrupt"
 		passScore := 1.0
 
-		stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		stored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 			RunName:      "run-owner",
 			RunNamespace: "eval-runner",
 			EvalID:       evalID,
@@ -3884,7 +3884,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		passScore := 1.0
 
 		// Legacy summary with no RunName set, but with a different LogHash than the requested Run.
-		stored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		stored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 			EvalID:      evalID,
 			Commit:      commit,
 			Model:       "gemini-2.5-pro",
@@ -3977,7 +3977,7 @@ func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.
 		]
 	}`
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(validLogJSON))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(validLogJSON))
 	if err != nil {
 		t.Fatalf("StoreArtifact failed: %v", err)
 	}
@@ -4248,7 +4248,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 		]
 	}`, explanation100k, target100k)
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(rawJSON))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
 		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
 	}
@@ -4383,7 +4383,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 		]
 	}`, explanation100k, target100k)
 
-	stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(rawJSON))
+	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
 		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
 	}
@@ -4502,7 +4502,7 @@ func TestComparisonCIHistory(t *testing.T) {
 		t.Fatalf("failed to marshal fixture artifact: %v", err)
 	}
 
-	summaryPath, err := sink.StoreComparison(t.Context(), "comp-history-fixture", artBytes)
+	summaryPath, err := artifacts.StoreComparison(t.Context(), sink, "comp-history-fixture", artBytes)
 	if err != nil {
 		t.Fatalf("failed to store comparison fixture: %v", err)
 	}
@@ -4705,7 +4705,7 @@ func TestComparisonCIHistory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to marshal single pair artifact: %v", err)
 		}
-		p, err := sink.StoreComparison(t.Context(), "comp-single-pair", artBytes)
+		p, err := artifacts.StoreComparison(t.Context(), sink, "comp-single-pair", artBytes)
 		if err != nil {
 			t.Fatalf("failed to store single pair comparison: %v", err)
 		}
@@ -9138,7 +9138,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 			{"id": "s2", "input": "q2", "error": {"message": "429 RESOURCE_EXHAUSTED: quota exceeded", "traceback": "Traceback..."}}
 		]
 	}`)
-	storedInspect, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedInspect, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		RunName:      "run-errors",
 		RunNamespace: "eval-runner",
 		EvalID:       "docs/inspect",
@@ -9154,7 +9154,7 @@ func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 			{"id": "sb1", "passed": false, "error": "Operation interrupted: waiting for model response"}
 		]
 	}`)
-	storedSandbox, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedSandbox, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		RunName:      "run-errors",
 		RunNamespace: "eval-runner",
 		EvalID:       "sandbox/eval",

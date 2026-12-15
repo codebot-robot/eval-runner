@@ -784,7 +784,7 @@ func TestHeadTopUp_TaskSubsetSelection(t *testing.T) {
 	}
 
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-	manifestPath, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{Commit: "1111111"}, manifestData)
+	manifestPath, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{Commit: "1111111"}, manifestData)
 	if err != nil {
 		t.Fatalf("failed to store manifest: %v", err)
 	}

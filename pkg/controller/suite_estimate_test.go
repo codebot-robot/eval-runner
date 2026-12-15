@@ -122,7 +122,7 @@ func TestRunReconciler_EvalSubsetSelectionAndSuiteEstimateOnCompletion(t *testin
 	}
 
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
+	manifestURI, err := artifacts.StoreManifest(ctx, sink, artifacts.RunMetadata{
 		RunNamespace: namespace,
 		RunName:      "candidate-new-model",
 		Commit:       candidateCommit,
@@ -278,7 +278,7 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 	}
 
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-	manifestURI, err := sink.StoreManifest(ctx, artifacts.RunMetadata{
+	manifestURI, err := artifacts.StoreManifest(ctx, sink, artifacts.RunMetadata{
 		RunNamespace: namespace,
 		RunName:      "candidate-subset",
 		Commit:       candidateCommit,
@@ -325,7 +325,7 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 		}
 		passes := baselineRun.Status.Evals[i].Successes
 		logData := makeSyntheticInspectLog(id, makeScores(passes, 10))
-		location, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
+		location, err := artifacts.StoreEvalFile(ctx, sink, artifacts.RunMetadata{
 			RunNamespace: namespace,
 			RunName:      baselineRun.Name,
 			Commit:       baselineCommit,
@@ -350,7 +350,7 @@ func TestComparisonReconciler_FullBaselineVsSubsetCandidateProducesSuiteEstimate
 		}
 		rate := float64(passes) / 10.0
 		logData := makeSyntheticInspectLog(id, makeScores(passes, 10))
-		location, err := sink.StoreEvalFile(ctx, artifacts.RunMetadata{
+		location, err := artifacts.StoreEvalFile(ctx, sink, artifacts.RunMetadata{
 			RunNamespace: namespace,
 			RunName:      "candidate-subset",
 			Commit:       candidateCommit,

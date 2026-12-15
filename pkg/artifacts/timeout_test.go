@@ -36,6 +36,7 @@ func TestTimeoutWrappers_CancelPromptly(t *testing.T) {
 	meta := artifacts.RunMetadata{
 		RunName: "test-run",
 		Commit:  "abcdef",
+		EvalID:  "task-abc",
 	}
 
 	t.Run("StoreManifestWithTimeout", func(t *testing.T) {

@@ -1015,7 +1015,7 @@ func TestParseInspectLog_RealTestDataFixtures_SampleCountAndSuccessRate(t *testi
 				Successes:   agg.Successes,
 				MeanScore:   agg.MeanScore,
 			}
-			stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", data)
+			stored, err := StoreArtifact(t.Context(), sink, meta, "inspect.json", data)
 			if err != nil {
 				t.Fatalf("StoreArtifact failed: %v", err)
 			}

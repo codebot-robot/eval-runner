@@ -18,12 +18,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -313,75 +311,48 @@ func (s *GCSSink) ArtifactPrefix(commit string) string {
 	return fmt.Sprintf("gs://%s/runs/%s/", s.bucket, commit)
 }
 
-// StoreManifest persists the discovered manifest JSON as runs/<commit>/manifest.json with run/commit/task-count metadata.
-// GCS must error, not truncate, above the cap.
-// Writing the same object twice for the same commit is a no-op when the hash matches.
-func (s *GCSSink) StoreManifest(ctx context.Context, meta artifacts.RunMetadata, data []byte) (string, error) {
-	if err := artifacts.ValidateSafeComponent("commit", meta.Commit); err != nil {
-		return "", err
-	}
+// Put implements artifacts.ArtifactSink for GCSSink, writing raw or gzip-compressed bytes
+// at the given relative key under runs/ or comparisons/ and returning the gs:// URI.
+func (s *GCSSink) Put(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 	if s.bucket == "" {
 		return "", fmt.Errorf("bucket name is empty")
 	}
-
-	capLimit := s.maxUploadBytes
-	if capLimit <= 0 {
-		capLimit = DefaultMaxUploadBytes
-	}
-
-	if int64(len(data)) > capLimit {
-		return "", fmt.Errorf("manifest size %d exceeds maximum upload size of %d bytes", len(data), capLimit)
-	}
-
-	manifestObject := fmt.Sprintf("runs/%s/manifest.json", meta.Commit)
-
-	// Idempotency: writing the same object twice for the same commit is a no-op when the hash matches.
-	existing, err := s.client.ReadObject(ctx, s.bucket, manifestObject, capLimit)
-	if err == nil {
-		if bytes.Equal(existing, data) {
-			return fmt.Sprintf("gs://%s/%s", s.bucket, manifestObject), nil
-		}
-	} else if !isObjectNotFound(err) {
-		return "", fmt.Errorf("store manifest to gs://%s/%s: failed to check existing manifest: %w", s.bucket, manifestObject, err)
-	}
-
-	metaMap := map[string]string{
-		"run":        meta.RunName,
-		"commit":     meta.Commit,
-		"eval-count": strconv.Itoa(meta.EvalCount),
-	}
-
-	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, manifestObject, "application/json", "", metaMap, data); err != nil {
-		return "", fmt.Errorf("store manifest to gs://%s/%s: %w", s.bucket, manifestObject, err)
-	}
-
-	return fmt.Sprintf("gs://%s/%s", s.bucket, manifestObject), nil
-}
-
-// StoreComparison persists comparison summary data as comparisons/<comparisonName>.json and returns the gs:// URI.
-func (s *GCSSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	if err := artifacts.ValidateSafeComponent("comparisonName", comparisonName); err != nil {
+	if err := artifacts.ValidateRelativeKey(key); err != nil {
 		return "", err
 	}
-	if s.bucket == "" {
-		return "", fmt.Errorf("bucket name is empty")
-	}
 
-	compObject := fmt.Sprintf("comparisons/%s.json", comparisonName)
-	capLimit := s.effectiveCapBytes()
-	if int64(len(data)) > capLimit {
-		return "", &artifacts.ArtifactTooLargeError{
-			File:  compObject,
-			Size:  int64(len(data)),
-			Limit: capLimit,
+	if !opts.SkipSizeCap {
+		capLimit := s.effectiveCapBytes()
+		if int64(len(data)) > capLimit {
+			return "", &artifacts.ArtifactTooLargeError{
+				File:  key,
+				Size:  int64(len(data)),
+				Limit: capLimit,
+			}
 		}
 	}
 
-	if err := s.client.WriteObject(ctx, s.bucket, compObject, "application/json", data); err != nil {
-		return "", fmt.Errorf("store comparison to gs://%s/%s: %w", s.bucket, compObject, err)
+	contentType := opts.ContentType
+	if contentType == "" {
+		contentType = "application/json"
 	}
 
-	return fmt.Sprintf("gs://%s/%s", s.bucket, compObject), nil
+	payload := data
+	contentEncoding := ""
+	if opts.Compress {
+		compressedData, err := compressBytes(data)
+		if err != nil {
+			return "", fmt.Errorf("compress object %s: %w", key, err)
+		}
+		payload = compressedData
+		contentEncoding = "gzip"
+	}
+
+	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, key, contentType, contentEncoding, opts.Metadata, payload); err != nil {
+		return "", fmt.Errorf("store object gs://%s/%s: %w", s.bucket, key, err)
+	}
+
+	return fmt.Sprintf("gs://%s/%s", s.bucket, key), nil
 }
 
 // parseAndValidatePath extracts and validates the bucket and object components from path.
@@ -509,55 +480,6 @@ func (s *GCSSink) effectiveCapBytes() int64 {
 	return s.maxUploadBytes
 }
 
-func evalObjectPath(commit, runName, evalID, filename string) string {
-	if runName != "" {
-		return fmt.Sprintf("runs/%s/%s/%s/%s", commit, runName, evalID, filename)
-	}
-	return fmt.Sprintf("runs/%s/%s/%s", commit, evalID, filename)
-}
-
-func (s *GCSSink) storeObject(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	if err := artifacts.ValidateArtifact(meta, filename); err != nil {
-		return artifacts.StoredArtifact{}, err
-	}
-	if meta.Commit == "" {
-		return artifacts.StoredArtifact{}, fmt.Errorf("commit must not be empty")
-	}
-	if s.bucket == "" {
-		return artifacts.StoredArtifact{}, fmt.Errorf("bucket name is empty")
-	}
-
-	capLimit := s.effectiveCapBytes()
-	if int64(len(data)) > capLimit {
-		return artifacts.StoredArtifact{}, &artifacts.ArtifactTooLargeError{
-			Eval:  meta.EvalID,
-			File:  filename,
-			Size:  int64(len(data)),
-			Limit: capLimit,
-		}
-	}
-
-	hash := artifacts.ArtifactHash(data)
-	metaMap := map[string]string{
-		"sha256": hash,
-	}
-
-	compressedData, err := compressBytes(data)
-	if err != nil {
-		return artifacts.StoredArtifact{}, fmt.Errorf("compress artifact %s: %w", filename, err)
-	}
-
-	logObject := evalObjectPath(meta.Commit, meta.RunName, meta.EvalID, filename)
-	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, logObject, "application/json", "gzip", metaMap, compressedData); err != nil {
-		return artifacts.StoredArtifact{}, fmt.Errorf("store artifact to gs://%s/%s: %w", s.bucket, logObject, err)
-	}
-
-	return artifacts.StoredArtifact{
-		Location: fmt.Sprintf("gs://%s/%s", s.bucket, logObject),
-		Hash:     hash,
-	}, nil
-}
-
 // newCompressingWriter returns a gzip.Writer writing to destination.
 func newCompressingWriter(destination io.Writer) *gzip.Writer {
 	return gzip.NewWriter(destination)
@@ -589,43 +511,6 @@ func decompressBytes(data []byte) ([]byte, error) {
 		return nil, closeErr
 	}
 	return decompressed, nil
-}
-
-// StoreEvalFile implements artifacts.EvalFileStorer for GCSSink, writing filename next to task artifacts without modifying summary.json.
-func (s *GCSSink) StoreEvalFile(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (string, error) {
-	stored, err := s.storeObject(ctx, meta, filename, data)
-	return stored.Location, err
-}
-
-// StorePrebuildMarker implements artifacts.PrebuildMarkerStorer for GCSSink, persisting
-// runs/<commit>/prebuilds/<prebuildName>/done.json.
-func (s *GCSSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
-	if err := artifacts.ValidateSafeComponent("commit", commit); err != nil {
-		return "", err
-	}
-	if err := artifacts.ValidateSafeComponent("prebuildName", prebuildName); err != nil {
-		return "", err
-	}
-	if s.bucket == "" {
-		return "", fmt.Errorf("bucket name is empty")
-	}
-
-	capLimit := s.effectiveCapBytes()
-	if int64(len(data)) > capLimit {
-		return "", fmt.Errorf("prebuild marker size %d exceeds maximum upload size of %d bytes", len(data), capLimit)
-	}
-
-	markerObject := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, artifacts.PrebuildMarkerFilename)
-	metadata := map[string]string{
-		"commit":       commit,
-		"prebuildName": prebuildName,
-	}
-
-	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, markerObject, "application/json", "", metadata, data); err != nil {
-		return "", fmt.Errorf("store prebuild marker to gs://%s/%s: %w", s.bucket, markerObject, err)
-	}
-
-	return fmt.Sprintf("gs://%s/%s", s.bucket, markerObject), nil
 }
 
 var _ artifacts.ModelCacheStore = (*GCSSink)(nil)
@@ -666,64 +551,6 @@ func (s *GCSSink) StoreModelCache(ctx context.Context, key string, data []byte) 
 		return fmt.Errorf("store model cache entry to gs://%s/%s: %w", s.bucket, object, err)
 	}
 	return nil
-}
-
-// StoreArtifact writes the inspect log and summary.json to GCS and returns the stored location and content hash.
-func (s *GCSSink) StoreArtifact(ctx context.Context, meta artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
-	stored, err := s.storeObject(ctx, meta, filename, data)
-	if err != nil {
-		return artifacts.StoredArtifact{}, err
-	}
-
-	sampleList := meta.Samples
-	samplesTruncated := meta.SamplesTruncated
-	if len(sampleList) > artifacts.MaxSummarySamples {
-		sampleList = sampleList[:artifacts.MaxSummarySamples]
-		samplesTruncated = true
-	}
-	sampleCount := meta.SampleCount
-
-	summary := artifacts.EvalSummary{
-		SchemaVersion:     1,
-		EvalID:            meta.EvalID,
-		Model:             meta.Model,
-		Commit:            meta.Commit,
-		LogFilename:       filename,
-		LogHash:           stored.Hash,
-		RunName:           meta.RunName,
-		RunNamespace:      meta.RunNamespace,
-		ControllerVersion: meta.ControllerVersion,
-		Scorer:            meta.Scorer,
-		SampleCount:       sampleCount,
-		Samples:           sampleList,
-		SamplesTruncated:  samplesTruncated,
-		Successes:         meta.Successes,
-		MeanScore:         meta.MeanScore,
-		SuccessRate:       meta.SuccessRate,
-		SuccessRateCI:     meta.SuccessRateCI,
-		SuccessRateSD:     meta.SuccessRateSD,
-		StartedAt:         meta.StartedAt,
-		FinishedAt:        meta.FinishedAt,
-		SampleRange:       meta.SampleRange,
-		Tokens:            meta.Tokens,
-		Latency:           meta.Latency,
-		CostUSD:           meta.CostUSD,
-		CostSource:        meta.CostSource,
-		PossibleSamples:   meta.PossibleSamples,
-	}
-
-	summaryBytes, err := json.MarshalIndent(summary, "", "  ")
-	if err != nil {
-		return artifacts.StoredArtifact{}, fmt.Errorf("failed to marshal summary.json: %w", err)
-	}
-	summaryBytes = append(summaryBytes, '\n')
-
-	summaryObject := evalObjectPath(meta.Commit, meta.RunName, meta.EvalID, "summary.json")
-	if err := s.client.WriteObject(ctx, s.bucket, summaryObject, "application/json", summaryBytes); err != nil {
-		return artifacts.StoredArtifact{}, fmt.Errorf("store summary to gs://%s/%s: %w", s.bucket, summaryObject, err)
-	}
-
-	return stored, nil
 }
 
 // ValidateBucket checks whether raw is a well-formed GCS bucket name or gs:// URI.

@@ -31,13 +31,13 @@ func TestRunManifestEndpoints(t *testing.T) {
 	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
 	commit := "0123456789abcdef"
 	manifestBytes := []byte(`{"images":[{"name":"runner:v1"}],"evals":[{"id":"docs/readme","command":["sh","-c","echo <script>alert(1)</script>"]}]}`)
-	manifestPath, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{
+	manifestPath, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{
 		RunName: "manifest-run", RunNamespace: "eval-runner", Commit: commit, EvalCount: 1,
 	}, manifestBytes)
 	if err != nil {
 		t.Fatalf("StoreManifest failed: %v", err)
 	}
-	otherPath, err := sink.StoreManifest(t.Context(), artifacts.RunMetadata{
+	otherPath, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{
 		RunName: "other-run", RunNamespace: "eval-runner", Commit: "fedcba9876543210", EvalCount: 1,
 	}, []byte(`{"evals":[{"id":"other"}]}`))
 	if err != nil {

@@ -15,6 +15,7 @@
 package artifacts
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -47,7 +49,6 @@ type LocalDirSink struct {
 }
 
 var _ ArtifactSink = (*LocalDirSink)(nil)
-var _ PrebuildMarkerStorer = (*LocalDirSink)(nil)
 var _ ModelCacheStore = (*LocalDirSink)(nil)
 
 func (s *LocalDirSink) resolveModelCachePath(key string) (string, error) {
@@ -115,25 +116,16 @@ func (s *LocalDirSink) StoreModelCache(ctx context.Context, key string, data []b
 	return nil
 }
 
-// StorePrebuildMarker implements PrebuildMarkerStorer for LocalDirSink, writing
-// runs/<commit>/prebuilds/<prebuildName>/done.json.
-func (s *LocalDirSink) StorePrebuildMarker(ctx context.Context, commit, prebuildName string, data []byte) (string, error) {
+// Put implements ArtifactSink for LocalDirSink, writing raw bytes under BaseDir/<key>.
+func (s *LocalDirSink) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
 	}
-	if err := ValidateSafeComponent("commit", commit); err != nil {
+	if err := validateSlashSeparatedPath("artifact key", key); err != nil {
 		return "", err
 	}
-	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
-		return "", err
-	}
-	if int64(len(data)) > DefaultMaxLoadBytes {
-		return "", fmt.Errorf("prebuild marker size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
-	}
 
-	targetDir := filepath.Join(s.BaseDir, "runs", commit, "prebuilds", prebuildName)
-	targetPath := filepath.Join(targetDir, PrebuildMarkerFilename)
-
+	targetPath := filepath.Join(s.BaseDir, filepath.FromSlash(key))
 	cleanBase := filepath.Clean(s.BaseDir)
 	cleanTarget := filepath.Clean(targetPath)
 	rel, err := filepath.Rel(cleanBase, cleanTarget)
@@ -141,91 +133,13 @@ func (s *LocalDirSink) StorePrebuildMarker(ctx context.Context, commit, prebuild
 		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
 	}
 
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(cleanTarget), 0755); err != nil {
 		return "", err
 	}
-
-	if err := os.WriteFile(targetPath, data, 0644); err != nil {
+	if err := os.WriteFile(cleanTarget, data, 0644); err != nil {
 		return "", err
 	}
-
-	return targetPath, nil
-}
-
-// StoreComparison implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) StoreComparison(ctx context.Context, comparisonName string, data []byte) (string, error) {
-	if strings.TrimSpace(s.BaseDir) == "" {
-		return "", fmt.Errorf("base directory must not be empty")
-	}
-	if err := ValidateSafeComponent("comparisonName", comparisonName); err != nil {
-		return "", err
-	}
-
-	targetDir := filepath.Join(s.BaseDir, "comparisons")
-	targetPath := filepath.Join(targetDir, comparisonName+".json")
-
-	cleanBase := filepath.Clean(s.BaseDir)
-	cleanTarget := filepath.Clean(targetPath)
-	rel, err := filepath.Rel(cleanBase, cleanTarget)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
-		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
-	}
-
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return "", err
-	}
-
-	if err := os.WriteFile(targetPath, data, 0644); err != nil {
-		return "", err
-	}
-
-	return targetPath, nil
-}
-
-// StoreManifest implements ArtifactSink for LocalDirSink, writing runs/<commit>/manifest.json.
-// Writing the same object twice for the same commit is a no-op when the content/hash matches.
-func (s *LocalDirSink) StoreManifest(ctx context.Context, meta RunMetadata, data []byte) (string, error) {
-	if strings.TrimSpace(s.BaseDir) == "" {
-		return "", fmt.Errorf("base directory must not be empty")
-	}
-	if err := ValidateSafeComponent("commit", meta.Commit); err != nil {
-		return "", err
-	}
-
-	limit := DefaultMaxLoadBytes
-	if int64(len(data)) > limit {
-		return "", fmt.Errorf("manifest size %d exceeds maximum allowed size of %d bytes", len(data), limit)
-	}
-
-	targetDir := filepath.Join(s.BaseDir, "runs", meta.Commit)
-	targetPath := filepath.Join(targetDir, "manifest.json")
-
-	cleanBase := filepath.Clean(s.BaseDir)
-	cleanTarget := filepath.Clean(targetPath)
-	rel, err := filepath.Rel(cleanBase, cleanTarget)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
-		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
-	}
-
-	// Idempotency: if object already exists and content matches, it is a no-op.
-	existing, err := os.ReadFile(cleanTarget)
-	if err == nil {
-		if string(existing) == string(data) {
-			return targetPath, nil
-		}
-	} else if !os.IsNotExist(err) {
-		return "", err
-	}
-
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return "", err
-	}
-
-	if err := os.WriteFile(targetPath, data, 0644); err != nil {
-		return "", err
-	}
-
-	return targetPath, nil
+	return cleanTarget, nil
 }
 
 // IsDurable implements ArtifactSink for LocalDirSink.
@@ -305,11 +219,6 @@ func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string)
 	return file, nil
 }
 
-// EvalArtifactPather is an optional interface implemented by sinks that provide custom path derivation for eval artifacts.
-type EvalArtifactPather interface {
-	EvalArtifactPath(commit, runName, evalID, filename string) string
-}
-
 // ArtifactPrefix implements ArtifactSink for LocalDirSink.
 func (s *LocalDirSink) ArtifactPrefix(commit string) string {
 	if s.BaseDir == "" || strings.TrimSpace(commit) == "" {
@@ -318,73 +227,192 @@ func (s *LocalDirSink) ArtifactPrefix(commit string) string {
 	return filepath.Join(s.BaseDir, "runs", commit) + "/"
 }
 
-// EvalArtifactPath derives the storage path for an eval artifact in LocalDirSink, respecting URL query escaping on evalID.
-func (s *LocalDirSink) EvalArtifactPath(commit, runName, evalID, filename string) string {
-	if strings.TrimSpace(s.BaseDir) == "" || strings.TrimSpace(commit) == "" {
-		return ""
-	}
-	escapedEvalID := url.QueryEscape(evalID)
-	if runName != "" {
-		return filepath.Join(s.BaseDir, "runs", commit, runName, escapedEvalID, filename)
-	}
-	return filepath.Join(s.BaseDir, "runs", commit, escapedEvalID, filename)
-}
-
 // Close implements ArtifactSink for LocalDirSink.
 func (s *LocalDirSink) Close() error {
 	return nil
 }
 
-// StoreEvalFile implements EvalFileStorer for LocalDirSink, writing filename next to eval artifacts without modifying summary.json.
-func (s *LocalDirSink) StoreEvalFile(ctx context.Context, meta RunMetadata, filename string, data []byte) (string, error) {
-	if strings.TrimSpace(s.BaseDir) == "" {
-		return "", fmt.Errorf("base directory must not be empty")
+func isLocalDirSink(sink ArtifactSink) bool {
+	for interceptor, ok := sink.(*SinkInterceptor); ok && interceptor != nil; interceptor, ok = sink.(*SinkInterceptor) {
+		sink = interceptor.Sink
 	}
-
-	if err := ValidateArtifact(meta, filename); err != nil {
-		return "", err
-	}
-
-	escapedEvalID := url.QueryEscape(meta.EvalID)
-	var targetDir string
-	if meta.Commit != "" {
-		if meta.RunName != "" {
-			targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, meta.RunName, escapedEvalID)
-		} else {
-			targetDir = filepath.Join(s.BaseDir, "runs", meta.Commit, escapedEvalID)
-		}
-	} else {
-		targetDir = filepath.Join(s.BaseDir, meta.RunNamespace, meta.RunName, escapedEvalID)
-	}
-	targetPath := filepath.Join(targetDir, filename)
-
-	cleanBase := filepath.Clean(s.BaseDir)
-	cleanTarget := filepath.Clean(targetPath)
-	rel, err := filepath.Rel(cleanBase, cleanTarget)
-	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
-		return "", fmt.Errorf("artifact path %q escapes base directory %q", targetPath, s.BaseDir)
-	}
-
-	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return "", err
-	}
-
-	if err := os.WriteFile(targetPath, data, 0644); err != nil {
-		return "", err
-	}
-
-	return targetPath, nil
+	_, ok := sink.(*LocalDirSink)
+	return ok
 }
 
-// StoreArtifact implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
-	targetPath, err := s.StoreEvalFile(ctx, meta, filename, data)
+// evalIDSegment returns evalID formatted as a path segment for sink.
+// LocalDirSink flattens slashes in evalID with url.QueryEscape to keep a single directory per eval.
+func evalIDSegment(sink ArtifactSink, evalID string) string {
+	if isLocalDirSink(sink) {
+		return url.QueryEscape(evalID)
+	}
+	return evalID
+}
+
+func evalRelativeKey(sink ArtifactSink, meta RunMetadata, filename string) (string, error) {
+	segment := evalIDSegment(sink, meta.EvalID)
+	if meta.Commit != "" {
+		if meta.RunName != "" {
+			return fmt.Sprintf("runs/%s/%s/%s/%s", meta.Commit, meta.RunName, segment, filename), nil
+		}
+		return fmt.Sprintf("runs/%s/%s/%s", meta.Commit, segment, filename), nil
+	}
+	if !isLocalDirSink(sink) {
+		return "", fmt.Errorf("commit must not be empty")
+	}
+	return fmt.Sprintf("%s/%s/%s/%s", meta.RunNamespace, meta.RunName, segment, filename), nil
+}
+
+// StoreComparison persists comparison summary data as comparisons/<comparisonName>.json
+// and returns the storage path or URI.
+func StoreComparison(ctx context.Context, sink ArtifactSink, comparisonName string, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	if err := ValidateSafeComponent("comparisonName", comparisonName); err != nil {
+		return "", err
+	}
+
+	key := fmt.Sprintf("comparisons/%s.json", comparisonName)
+	location, err := sink.Put(ctx, key, data, PutOptions{ContentType: "application/json"})
+	if err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return "", tooLarge
+		}
+		return "", fmt.Errorf("store comparison to %s: %w", comparisonTarget(sink, comparisonName), err)
+	}
+	return location, nil
+}
+
+// StoreManifest persists the discovered manifest JSON as runs/<commit>/manifest.json
+// and returns the storage path or URI. Writing the same content twice for the same commit
+// is a no-op when the existing object matches.
+func StoreManifest(ctx context.Context, sink ArtifactSink, meta RunMetadata, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	if err := ValidateSafeComponent("commit", meta.Commit); err != nil {
+		return "", err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return "", fmt.Errorf("manifest size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+
+	target := manifestTarget(sink, meta.Commit)
+	if prefix := sink.ArtifactPrefix(meta.Commit); prefix != "" {
+		existingPath := prefix + "manifest.json"
+		existing, err := sink.Load(ctx, existingPath)
+		if err == nil {
+			if bytes.Equal(existing, data) {
+				return existingPath, nil
+			}
+		} else if !IsNotFound(err) {
+			return "", fmt.Errorf("store manifest to %s: failed to check existing manifest: %w", existingPath, err)
+		}
+	}
+
+	key := fmt.Sprintf("runs/%s/manifest.json", meta.Commit)
+	location, err := sink.Put(ctx, key, data, PutOptions{
+		ContentType: "application/json",
+		Metadata: map[string]string{
+			"run":        meta.RunName,
+			"commit":     meta.Commit,
+			"eval-count": strconv.Itoa(meta.EvalCount),
+		},
+	})
+	if err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return "", fmt.Errorf("manifest size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
+		}
+		return "", fmt.Errorf("store manifest to %s: %w", target, err)
+	}
+	return location, nil
+}
+
+// StorePrebuildMarker persists a per-commit prebuild completion marker at
+// runs/<commit>/prebuilds/<prebuildName>/done.json and returns its path or URI.
+func StorePrebuildMarker(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	if err := ValidateSafeComponent("commit", commit); err != nil {
+		return "", err
+	}
+	if err := ValidateSafeComponent("prebuildName", prebuildName); err != nil {
+		return "", err
+	}
+	if int64(len(data)) > DefaultMaxLoadBytes {
+		return "", fmt.Errorf("prebuild marker size %d exceeds maximum allowed size of %d bytes", len(data), DefaultMaxLoadBytes)
+	}
+
+	key := fmt.Sprintf("runs/%s/prebuilds/%s/%s", commit, prebuildName, PrebuildMarkerFilename)
+	location, err := sink.Put(ctx, key, data, PutOptions{
+		ContentType: "application/json",
+		Metadata: map[string]string{
+			"commit":       commit,
+			"prebuildName": prebuildName,
+		},
+	})
+	if err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return "", fmt.Errorf("prebuild marker size %d exceeds maximum upload size of %d bytes: %w", tooLarge.Size, tooLarge.Limit, tooLarge)
+		}
+		return "", fmt.Errorf("store prebuild marker to %s: %w", PrebuildMarkerTarget(sink, commit, prebuildName), err)
+	}
+	return location, nil
+}
+
+func storeEvalFile(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
+	if sink == nil {
+		return StoredArtifact{}, ErrNoSinkConfigured
+	}
+	if err := ValidateArtifact(meta, filename); err != nil {
+		return StoredArtifact{}, err
+	}
+
+	key, err := evalRelativeKey(sink, meta, filename)
 	if err != nil {
 		return StoredArtifact{}, err
 	}
 
 	hash := ArtifactHash(data)
-	targetDir := filepath.Dir(targetPath)
+	location, err := sink.Put(ctx, key, data, PutOptions{
+		ContentType: "application/json",
+		Compress:    true,
+		Metadata: map[string]string{
+			"sha256": hash,
+		},
+	})
+	if err != nil {
+		var tooLarge *ArtifactTooLargeError
+		if errors.As(err, &tooLarge) {
+			return StoredArtifact{}, &ArtifactTooLargeError{
+				Eval:  meta.EvalID,
+				File:  filename,
+				Size:  tooLarge.Size,
+				Limit: tooLarge.Limit,
+			}
+		}
+		return StoredArtifact{}, fmt.Errorf("store artifact to %s: %w", ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, filename), err)
+	}
+	return StoredArtifact{Location: location, Hash: hash}, nil
+}
+
+// StoreEvalFile writes an auxiliary file next to eval artifacts without modifying summary.json.
+func StoreEvalFile(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
+	stored, err := storeEvalFile(ctx, sink, meta, filename, data)
+	return stored.Location, err
+}
+
+// StoreArtifact persists the raw eval log bytes and summary.json and returns the stored location and content hash.
+func StoreArtifact(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
+	stored, err := storeEvalFile(ctx, sink, meta, filename, data)
+	if err != nil {
+		return StoredArtifact{}, err
+	}
 
 	sampleList := meta.Samples
 	samplesTruncated := meta.SamplesTruncated
@@ -392,7 +420,6 @@ func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 		sampleList = sampleList[:MaxSummarySamples]
 		samplesTruncated = true
 	}
-	sampleCount := meta.SampleCount
 
 	summary := EvalSummary{
 		SchemaVersion:     1,
@@ -400,12 +427,12 @@ func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 		Model:             meta.Model,
 		Commit:            meta.Commit,
 		LogFilename:       filename,
-		LogHash:           hash,
+		LogHash:           stored.Hash,
 		RunName:           meta.RunName,
 		RunNamespace:      meta.RunNamespace,
 		ControllerVersion: meta.ControllerVersion,
 		Scorer:            meta.Scorer,
-		SampleCount:       sampleCount,
+		SampleCount:       meta.SampleCount,
 		Samples:           sampleList,
 		SamplesTruncated:  samplesTruncated,
 		Successes:         meta.Successes,
@@ -422,14 +449,23 @@ func (s *LocalDirSink) StoreArtifact(ctx context.Context, meta RunMetadata, file
 		CostSource:        meta.CostSource,
 		PossibleSamples:   meta.PossibleSamples,
 	}
+
 	summaryBytes, err := json.MarshalIndent(summary, "", "  ")
 	if err != nil {
 		return StoredArtifact{}, fmt.Errorf("failed to marshal summary.json: %w", err)
 	}
 	summaryBytes = append(summaryBytes, '\n')
-	if err := os.WriteFile(filepath.Join(targetDir, "summary.json"), summaryBytes, 0644); err != nil {
-		return StoredArtifact{}, fmt.Errorf("failed to write summary.json: %w", err)
+
+	summaryKey, err := evalRelativeKey(sink, meta, "summary.json")
+	if err != nil {
+		return StoredArtifact{}, err
+	}
+	if _, err := sink.Put(ctx, summaryKey, summaryBytes, PutOptions{
+		ContentType: "application/json",
+		SkipSizeCap: true,
+	}); err != nil {
+		return StoredArtifact{}, fmt.Errorf("store summary to %s: %w", ArtifactTarget(sink, meta.Commit, meta.RunName, meta.EvalID, "summary.json"), err)
 	}
 
-	return StoredArtifact{Location: targetPath, Hash: hash}, nil
+	return stored, nil
 }

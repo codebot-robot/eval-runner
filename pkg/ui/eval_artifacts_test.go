@@ -224,13 +224,13 @@ func TestServerTaskArtifacts(t *testing.T) {
 		Commit:       commit,
 		EvalID:       completedTaskID,
 	}
-	storedResults, err := sink.StoreArtifact(t.Context(), completedMeta, "results.json", resultsJSON)
+	storedResults, err := artifacts.StoreArtifact(t.Context(), sink, completedMeta, "results.json", resultsJSON)
 	if err != nil {
 		t.Fatalf("failed to store results.json: %v", err)
 	}
 
 	litellmContent := []byte("2026-11-29T12:00:00Z INFO litellm proxy listening on :4000\n<script>alert(1)</script>\n" + strings.Repeat("ok ", 400))
-	litellmPath, err := sink.StoreEvalFile(t.Context(), completedMeta, "logs-litellm.log", litellmContent)
+	litellmPath, err := artifacts.StoreEvalFile(t.Context(), sink, completedMeta, "logs-litellm.log", litellmContent)
 	if err != nil {
 		t.Fatalf("failed to store litellm.log: %v", err)
 	}
@@ -242,12 +242,12 @@ func TestServerTaskArtifacts(t *testing.T) {
 		EvalID:       failedTaskID,
 	}
 	kindUpContent := []byte("Creating cluster kind-eval ...\nERROR: failed to pull image\n")
-	kindUpPath, err := sink.StoreEvalFile(t.Context(), failedMeta, "logs-kind-up.log", kindUpContent)
+	kindUpPath, err := artifacts.StoreEvalFile(t.Context(), sink, failedMeta, "logs-kind-up.log", kindUpContent)
 	if err != nil {
 		t.Fatalf("failed to store kind-up.log: %v", err)
 	}
 	benchContent := []byte("bench exit status 1\n")
-	benchPath, err := sink.StoreEvalFile(t.Context(), failedMeta, "logs-bench.log", benchContent)
+	benchPath, err := artifacts.StoreEvalFile(t.Context(), sink, failedMeta, "logs-bench.log", benchContent)
 	if err != nil {
 		t.Fatalf("failed to store bench.log: %v", err)
 	}
@@ -258,11 +258,11 @@ func TestServerTaskArtifacts(t *testing.T) {
 		Commit:       commit,
 		EvalID:       corruptLogTaskID,
 	}
-	corruptStored, err := sink.StoreArtifact(t.Context(), corruptMeta, "results.json", []byte("{not valid json"))
+	corruptStored, err := artifacts.StoreArtifact(t.Context(), sink, corruptMeta, "results.json", []byte("{not valid json"))
 	if err != nil {
 		t.Fatalf("failed to store corrupt results.json: %v", err)
 	}
-	corruptDiagPath, err := sink.StoreEvalFile(t.Context(), corruptMeta, "logs-corrupt-diag.log", []byte("partial run output\n"))
+	corruptDiagPath, err := artifacts.StoreEvalFile(t.Context(), sink, corruptMeta, "logs-corrupt-diag.log", []byte("partial run output\n"))
 	if err != nil {
 		t.Fatalf("failed to store corrupt-diag.log: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		Commit:       commit,
 		EvalID:       missingLogTaskID,
 	}
-	missingLogDiagPath, err := sink.StoreEvalFile(t.Context(), missingLogMeta, "logs-missing-diag.log", []byte("stderr captured before crash\n"))
+	missingLogDiagPath, err := artifacts.StoreEvalFile(t.Context(), sink, missingLogMeta, "logs-missing-diag.log", []byte("stderr captured before crash\n"))
 	if err != nil {
 		t.Fatalf("failed to store missing-diag.log: %v", err)
 	}
@@ -284,7 +284,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		Commit:       commit,
 		EvalID:       noArtifactsTaskID,
 	}
-	plainStored, err := sink.StoreArtifact(t.Context(), plainMeta, "results.json", resultsJSON)
+	plainStored, err := artifacts.StoreArtifact(t.Context(), sink, plainMeta, "results.json", resultsJSON)
 	if err != nil {
 		t.Fatalf("failed to store plain results.json: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestServerTaskArtifacts(t *testing.T) {
 		Commit:       "deadbeef00000000",
 		EvalID:       completedTaskID,
 	}
-	otherCommitPath, err := sink.StoreEvalFile(t.Context(), otherCommitMeta, "logs-secret.log", []byte("other commit secret"))
+	otherCommitPath, err := artifacts.StoreEvalFile(t.Context(), sink, otherCommitMeta, "logs-secret.log", []byte("other commit secret"))
 	if err != nil {
 		t.Fatalf("failed to store other commit artifact: %v", err)
 	}
@@ -888,12 +888,12 @@ func TestServerTaskArtifacts(t *testing.T) {
 			Commit:       commit,
 			EvalID:       "bench/custom",
 		}
-		customResults, err := localSink.StoreArtifact(t.Context(), customMeta, "results.json", resultsJSON)
+		customResults, err := artifacts.StoreArtifact(t.Context(), localSink, customMeta, "results.json", resultsJSON)
 		if err != nil {
 			t.Fatalf("failed to store results.json in local sink: %v", err)
 		}
 		customLogContent := []byte("custom namespace diagnostic log\n")
-		customLogPath, err := localSink.StoreEvalFile(t.Context(), customMeta, "logs-litellm.log", customLogContent)
+		customLogPath, err := artifacts.StoreEvalFile(t.Context(), localSink, customMeta, "logs-litellm.log", customLogContent)
 		if err != nil {
 			t.Fatalf("failed to store litellm.log in local sink: %v", err)
 		}

@@ -7477,7 +7477,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 			EvalID:       "task-log-rescue",
 			Commit:       "c0ffee1",
 		}
-		stored, err := sink.StoreArtifact(t.Context(), meta, "inspect.json", []byte(inspectLog))
+		stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(inspectLog))
 		if err != nil {
 			t.Fatalf("Failed to store artifact: %v", err)
 		}
@@ -7669,7 +7669,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			SampleRange:     &artifacts.SampleRange{Start: 1, End: 2},
 		}
 		logFilename := "2026-10-31T15-27-47-00-00_task-probe-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
-		stored, err := sink.StoreArtifact(t.Context(), meta, logFilename, []byte(completeInspectLog))
+		stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, logFilename, []byte(completeInspectLog))
 		if err != nil {
 			t.Fatalf("Failed to store artifact: %v", err)
 		}
@@ -7782,7 +7782,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			PossibleSamples: 2,
 		}
 		logFilename := "2026-10-31T15-27-47-00-00_readme-comprehension_ByhDsNK8zVf5BWpRqxd9Y9.json"
-		stored, err := localSink.StoreArtifact(t.Context(), meta, logFilename, []byte(completeInspectLog))
+		stored, err := artifacts.StoreArtifact(t.Context(), localSink, meta, logFilename, []byte(completeInspectLog))
 		if err != nil {
 			t.Fatalf("Failed to store artifact in LocalDirSink: %v", err)
 		}
@@ -7956,7 +7956,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			SuccessRate:  &rate,
 		}
 		logFilename := "2026-10-31T15-27-47-00-00_task-probe-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
-		_, err := sink.StoreArtifact(t.Context(), meta, logFilename, []byte(partialInspectLog))
+		_, err := artifacts.StoreArtifact(t.Context(), sink, meta, logFilename, []byte(partialInspectLog))
 		if err != nil {
 			t.Fatalf("Failed to store artifact: %v", err)
 		}
@@ -8130,7 +8130,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 			PossibleSamples: 2,
 		}
 		logFilename := "2026-10-31T15-27-47-00-00_task-probe-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
-		if _, err := sink.StoreArtifact(t.Context(), meta, logFilename, []byte(completeInspectLog)); err != nil {
+		if _, err := artifacts.StoreArtifact(t.Context(), sink, meta, logFilename, []byte(completeInspectLog)); err != nil {
 			t.Fatalf("Failed to store artifact: %v", err)
 		}
 
@@ -8228,7 +8228,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		rate := 1.0
 		logFilename := "2026-10-31T15-27-47-00-00_task-legacy-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
 		// Store log at legacy path (no RunName segment) and write legacy summary.json stamped with RunName/RunNamespace.
-		legacyStored, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+		legacyStored, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 			EvalID: "task-probe-rescue",
 			Commit: "c0ffee1",
 		}, logFilename, []byte(completeInspectLog))
@@ -8253,7 +8253,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal legacy summary: %v", err)
 		}
-		if _, err := sink.StoreEvalFile(t.Context(), artifacts.RunMetadata{
+		if _, err := artifacts.StoreEvalFile(t.Context(), sink, artifacts.RunMetadata{
 			EvalID: "task-probe-rescue",
 			Commit: "c0ffee1",
 		}, "summary.json", legacySummaryBytes); err != nil {
@@ -13235,7 +13235,7 @@ func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 	defer close(hungCh)
 	sink := &artifacts.SinkInterceptor{
 		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
-		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
+		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-hungCh
 			return "", nil
 		},
@@ -13350,7 +13350,7 @@ func TestReconcile_StoreManifestErrorSurfacedVerbatim(t *testing.T) {
 	fakeErr := errors.New("credentials: cannot fetch token: dial tcp 169.254.169.254:80: connect: connection refused")
 	sink := &artifacts.SinkInterceptor{
 		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
-		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
+		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			return "", fakeErr
 		},
 	}
@@ -13428,9 +13428,9 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 	defer close(hungCh)
 	sink := &artifacts.SinkInterceptor{
 		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
-		OnStoreArtifact: func(ctx context.Context, metadata artifacts.RunMetadata, filename string, data []byte) (artifacts.StoredArtifact, error) {
+		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-hungCh
-			return artifacts.StoredArtifact{}, nil
+			return "", nil
 		},
 	}
 
@@ -13577,7 +13577,7 @@ func TestReconcile_StoreManifestGraceWindowSurfacesSinkError(t *testing.T) {
 	graceErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
 	sink := &artifacts.SinkInterceptor{
 		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
-		OnStoreManifest: func(ctx context.Context, metadata artifacts.RunMetadata, data []byte) (string, error) {
+		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond)
 			return "", graceErr

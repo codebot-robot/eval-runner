@@ -128,19 +128,19 @@ func TestRepoEvalDetail_SlashID_MeanScore_FailedExecutions_AndTrendChart(t *test
 		]
 	}`)
 
-	storedNewest, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedNewest, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: evalID, Commit: commitNewest, Model: "gemini-2.5-pro", SampleCount: 1,
 	}, "results.json", singleSampleLog)
 	if err != nil {
 		t.Fatalf("store newest artifact: %v", err)
 	}
-	storedOlder, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedOlder, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: evalID, Commit: commitOlder, Model: "gemini-2.5-pro", SampleCount: 2,
 	}, "results.json", multiSampleLog)
 	if err != nil {
 		t.Fatalf("store older artifact: %v", err)
 	}
-	storedMiddleExtra, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedMiddleExtra, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: evalID, Commit: commitMiddle, Model: "gemini-2.5-pro",
 	}, "sandbox-stderr.log", []byte("terraform apply timed out\n"))
 	if err != nil {
@@ -529,19 +529,19 @@ func TestSingleSampleTranscriptDirectRedirectAndEvalFirstBreadcrumbs(t *testing.
 		]
 	}`)
 
-	storedSingle, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedSingle, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: singleEvalID, Commit: commit, Model: "gemini-2.5-pro", SampleCount: 1,
 	}, "results.json", singleResults)
 	if err != nil {
 		t.Fatalf("store single results: %v", err)
 	}
-	storedMulti, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedMulti, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: multiEvalID, Commit: commit, Model: "gemini-2.5-pro", SampleCount: 2,
 	}, "results.json", multiResults)
 	if err != nil {
 		t.Fatalf("store multi results: %v", err)
 	}
-	storedCorrupt, err := sink.StoreArtifact(t.Context(), artifacts.RunMetadata{
+	storedCorrupt, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
 		EvalID: corruptEvalID, Commit: commit, Model: "gemini-2.5-pro",
 	}, "results.json", []byte(`{invalid-json`))
 	if err != nil {
