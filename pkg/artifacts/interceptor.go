@@ -16,7 +16,6 @@ package artifacts
 
 import (
 	"context"
-	"fmt"
 	"io"
 )
 
@@ -35,7 +34,6 @@ type SinkInterceptor struct {
 }
 
 var _ ArtifactSink = (*SinkInterceptor)(nil)
-var _ ModelCacheStore = (*SinkInterceptor)(nil)
 
 func (interceptor *SinkInterceptor) runBefore(ctx context.Context, operation string) error {
 	if interceptor.Before != nil {
@@ -92,36 +90,6 @@ func (interceptor *SinkInterceptor) ArtifactPrefix(commit string) string {
 		return ""
 	}
 	return interceptor.Sink.ArtifactPrefix(commit)
-}
-
-// LoadModelCache implements ModelCacheStore.
-func (interceptor *SinkInterceptor) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
-	if err := interceptor.runBefore(ctx, "LoadModelCache"); err != nil {
-		return nil, false, err
-	}
-	if interceptor.Sink == nil {
-		return nil, false, ErrNoSinkConfigured
-	}
-	store, ok := interceptor.Sink.(ModelCacheStore)
-	if !ok {
-		return nil, false, fmt.Errorf("artifact sink %T does not support LoadModelCache", interceptor.Sink)
-	}
-	return store.LoadModelCache(ctx, key)
-}
-
-// StoreModelCache implements ModelCacheStore.
-func (interceptor *SinkInterceptor) StoreModelCache(ctx context.Context, key string, data []byte) error {
-	if err := interceptor.runBefore(ctx, "StoreModelCache"); err != nil {
-		return err
-	}
-	if interceptor.Sink == nil {
-		return ErrNoSinkConfigured
-	}
-	store, ok := interceptor.Sink.(ModelCacheStore)
-	if !ok {
-		return fmt.Errorf("artifact sink %T does not support StoreModelCache", interceptor.Sink)
-	}
-	return store.StoreModelCache(ctx, key, data)
 }
 
 // IsDurable implements ArtifactSink.

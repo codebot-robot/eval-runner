@@ -93,6 +93,19 @@ func TestValidateEvalID(t *testing.T) {
 	}
 }
 
+func TestValidateRelativeKey(t *testing.T) {
+	for _, valid := range []string{"runs/abc123/manifest.json", "comparisons/comp-1.json", "model-cache/gemini/deadbeef.json"} {
+		if err := ValidateRelativeKey(valid); err != nil {
+			t.Errorf("ValidateRelativeKey(%q) unexpected error: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "other/file.json", "/model-cache/a.json", "model-cache/", "model-cache/../escape.json", "model-cache/a//b.json"} {
+		if err := ValidateRelativeKey(invalid); err == nil {
+			t.Errorf("ValidateRelativeKey(%q) = nil, want error", invalid)
+		}
+	}
+}
+
 func TestValidateArtifact_Valid(t *testing.T) {
 	meta := RunMetadata{
 		Commit: "1234567890ab",

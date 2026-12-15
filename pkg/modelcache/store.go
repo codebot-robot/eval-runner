@@ -84,8 +84,7 @@ type Store interface {
 	Put(ctx context.Context, key string, value []byte) error
 }
 
-// ArtifactSinkStore backs a Store with an artifacts.ArtifactSink implementing
-// artifacts.ModelCacheStore (GCSSink or LocalDirSink).
+// ArtifactSinkStore backs a Store with an artifacts.ArtifactSink under the model-cache/ prefix.
 type ArtifactSinkStore struct {
 	sink artifacts.ArtifactSink
 }
@@ -102,33 +101,20 @@ func NewDirStore(baseDir string) *ArtifactSinkStore {
 	return NewArtifactSinkStore(&artifacts.LocalDirSink{BaseDir: baseDir})
 }
 
-func (store *ArtifactSinkStore) backend() (artifacts.ModelCacheStore, error) {
-	if store == nil || store.sink == nil {
-		return nil, artifacts.ErrNoSinkConfigured
-	}
-	backend, ok := store.sink.(artifacts.ModelCacheStore)
-	if !ok {
-		return nil, fmt.Errorf("artifact sink %T does not support model cache storage", store.sink)
-	}
-	return backend, nil
-}
-
 // Get loads model-cache/<key> from the underlying ArtifactSink.
 func (store *ArtifactSinkStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
-	backend, err := store.backend()
-	if err != nil {
-		return nil, false, err
+	if store == nil {
+		return nil, false, artifacts.ErrNoSinkConfigured
 	}
-	return backend.LoadModelCache(ctx, key)
+	return artifacts.LoadModelCache(ctx, store.sink, key)
 }
 
 // Put writes model-cache/<key> to the underlying ArtifactSink.
 func (store *ArtifactSinkStore) Put(ctx context.Context, key string, value []byte) error {
-	backend, err := store.backend()
-	if err != nil {
-		return err
+	if store == nil {
+		return artifacts.ErrNoSinkConfigured
 	}
-	return backend.StoreModelCache(ctx, key, value)
+	return artifacts.StoreModelCache(ctx, store.sink, key, value)
 }
 
 func defaultNormalizer() *replay.Normalizer {

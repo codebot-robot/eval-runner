@@ -279,11 +279,11 @@ type PutOptions struct {
 
 // ArtifactSink defines the storage primitive interface for evaluation artifacts.
 type ArtifactSink interface {
-	// Put writes raw bytes at the given relative key (under runs/ or comparisons/)
+	// Put writes raw bytes at the given relative key (under runs/, comparisons/, or model-cache/)
 	// and returns the stored path or URI.
 	Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
 
-	// Load retrieves raw artifact bytes from the given storage path or URI, bounded by the maximum allowed artifact size.
+	// Load retrieves raw artifact bytes from the given relative key, storage path, or URI, bounded by the maximum allowed artifact size.
 	Load(ctx context.Context, path string) ([]byte, error)
 
 	// OpenStream opens a task artifact for reading as a stream without size limits.
@@ -328,12 +328,4 @@ type PrebuildCompletionMarker struct {
 	Commit       string    `json:"commit"`
 	PrebuildName string    `json:"prebuildName"`
 	CompletedAt  time.Time `json:"completedAt"`
-}
-
-// ModelCacheStore is an optional interface implemented by ArtifactSink backends
-// that support reading and writing content-addressed model cache entries under
-// the model-cache/ object prefix.
-type ModelCacheStore interface {
-	LoadModelCache(ctx context.Context, key string) ([]byte, bool, error)
-	StoreModelCache(ctx context.Context, key string, data []byte) error
 }

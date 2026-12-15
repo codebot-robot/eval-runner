@@ -312,7 +312,7 @@ func (s *GCSSink) ArtifactPrefix(commit string) string {
 }
 
 // Put implements artifacts.ArtifactSink for GCSSink, writing raw or gzip-compressed bytes
-// at the given relative key under runs/ or comparisons/ and returning the gs:// URI.
+// at the given relative key under runs/, comparisons/, or model-cache/ and returning the gs:// URI.
 func (s *GCSSink) Put(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 	if s.bucket == "" {
 		return "", fmt.Errorf("bucket name is empty")
@@ -384,8 +384,8 @@ func (s *GCSSink) parseAndValidatePath(path string) (string, string, error) {
 		return "", "", fmt.Errorf("bucket name is empty")
 	}
 
-	if !strings.HasPrefix(object, "runs/") && !strings.HasPrefix(object, "comparisons/") {
-		return "", "", fmt.Errorf("artifact path %q does not have required 'runs/' or 'comparisons/' prefix", path)
+	if err := artifacts.ValidateRelativeKey(object); err != nil {
+		return "", "", fmt.Errorf("invalid artifact path %q: %w", path, err)
 	}
 
 	return bucket, object, nil
@@ -511,46 +511,6 @@ func decompressBytes(data []byte) ([]byte, error) {
 		return nil, closeErr
 	}
 	return decompressed, nil
-}
-
-var _ artifacts.ModelCacheStore = (*GCSSink)(nil)
-
-// LoadModelCache implements artifacts.ModelCacheStore for GCSSink, reading model-cache/<key>.
-func (s *GCSSink) LoadModelCache(ctx context.Context, key string) ([]byte, bool, error) {
-	if err := artifacts.ValidateModelCacheKey(key); err != nil {
-		return nil, false, err
-	}
-	if s.bucket == "" {
-		return nil, false, fmt.Errorf("bucket name is empty")
-	}
-	object := "model-cache/" + key
-	data, err := s.client.ReadObject(ctx, s.bucket, object, s.effectiveCapBytes())
-	if err != nil {
-		if isObjectNotFound(err) {
-			return nil, false, nil
-		}
-		return nil, false, fmt.Errorf("load model cache entry from gs://%s/%s: %w", s.bucket, object, err)
-	}
-	return data, true, nil
-}
-
-// StoreModelCache implements artifacts.ModelCacheStore for GCSSink, persisting model-cache/<key>.
-func (s *GCSSink) StoreModelCache(ctx context.Context, key string, data []byte) error {
-	if err := artifacts.ValidateModelCacheKey(key); err != nil {
-		return err
-	}
-	if s.bucket == "" {
-		return fmt.Errorf("bucket name is empty")
-	}
-	capLimit := s.effectiveCapBytes()
-	if int64(len(data)) > capLimit {
-		return fmt.Errorf("model cache entry size %d exceeds maximum upload size of %d bytes", len(data), capLimit)
-	}
-	object := "model-cache/" + key
-	if err := s.client.WriteObjectWithMetadata(ctx, s.bucket, object, "application/json", "", nil, data); err != nil {
-		return fmt.Errorf("store model cache entry to gs://%s/%s: %w", s.bucket, object, err)
-	}
-	return nil
 }
 
 // ValidateBucket checks whether raw is a well-formed GCS bucket name or gs:// URI.
