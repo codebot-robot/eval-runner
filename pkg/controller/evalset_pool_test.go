@@ -4035,6 +4035,69 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	}
 }
 
+func TestRunReconciler_ReserveGlobalEvalSlots(t *testing.T) {
+	scheme := setupScheme(t)
+	deletionTime := metav1.NewTime(time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC))
+	makeSandbox := func(name, role string, deleting bool) *sandboxv1beta1.Sandbox {
+		meta := metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: role}}
+		if deleting {
+			meta.Finalizers = []string{"test.eval-runner/finalizer"}
+			meta.DeletionTimestamp = &deletionTime
+		}
+		return &sandboxv1beta1.Sandbox{ObjectMeta: meta}
+	}
+
+	// APIReader holds 2 active eval sandboxes (sample + evalSet) plus 3 ignored ones; cached Client is empty.
+	reconciler := &RunReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		APIReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			makeSandbox("active-sample", discovery.RoleSample, false),
+			makeSandbox("active-evalset", discovery.RoleEvalSet, false),
+			makeSandbox("discovery", discovery.RoleDiscovery, false),
+			makeSandbox("prebuild", discovery.RolePrebuild, false),
+			makeSandbox("deleting-sample", discovery.RoleSample, true),
+		).Build(),
+		SandboxNamespace: "eval-runner-sandbox",
+	}
+
+	const workerCount = 8
+	startBarrier := make(chan struct{})
+	grantedCounts, releases := make([]int, workerCount), make([]func(), workerCount)
+	var waitGroup sync.WaitGroup
+	for workerIndex := range workerCount {
+		waitGroup.Add(1)
+		go func(index int) {
+			defer waitGroup.Done()
+			<-startBarrier
+			granted, active, release, err := reconciler.reserveGlobalEvalSlots(t.Context(), 3, 5)
+			if err != nil || active != 2 {
+				t.Errorf("worker %d: active=%d, err=%v; want active=2, err=nil", index, active, err)
+				return
+			}
+			grantedCounts[index], releases[index] = granted, release
+		}(workerIndex)
+	}
+	close(startBarrier)
+	waitGroup.Wait()
+
+	totalGranted := 0
+	for _, granted := range grantedCounts {
+		totalGranted += granted
+	}
+	if totalGranted != 3 {
+		t.Fatalf("total granted across concurrent workers = %d, want 3 (cap=5, active=2)", totalGranted)
+	}
+	for _, release := range releases {
+		release()
+		release()
+	}
+	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalEvalSlots(t.Context(), 4, 5)
+	if err != nil || grantedAfter != 3 {
+		t.Fatalf("after release: granted=%d, err=%v; want granted=3, err=nil", grantedAfter, err)
+	}
+	releaseAfter()
+}
+
 func TestTaskSetPool_GCPProjectTofuReuse(t *testing.T) {
 	tofuResources := []v1alpha1.ManifestResource{
 		{Type: v1alpha1.ResourceTypeSandbox},

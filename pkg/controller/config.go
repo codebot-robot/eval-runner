@@ -224,6 +224,7 @@ type ClusterConfig struct {
 	ExecutionDeadline          time.Duration        `desc:"Overall deadline for sample execution to complete"`
 	GitHub                     GitHubConfig         `options:"-"`
 	MaxParallelEvals           int                  `desc:"Maximum number of eval sandboxes to run concurrently"`
+	GlobalMaxParallelEvals     int                  `options:"-"`
 	MaxParallelKindSandboxes   int                  `options:"-"`
 	Model                      ModelConfig          `options:"-"`
 	PollProgressInterval       time.Duration        `desc:"Interval between eval progress polling attempts (minimum 1s)"`
@@ -312,6 +313,7 @@ type Options struct {
 
 	DefaultModel string `desc:"Default model identifier for created Runs"`
 
+	GlobalMaxParallelEvals   options.OptionalLimit       `desc:"Maximum number of eval sandboxes to run concurrently across all Runs (0 = unlimited)"`
 	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelEvals)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
 	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all evals and batches (0 = unlimited)"`
@@ -461,6 +463,10 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 	cfg.GKEClusterPool = cloneStringSlice(cfg.GKEClusterPool)
 	cfg.Repositories = nil
 
+	cfg.GlobalMaxParallelEvals = 0
+	if controllerOptions.GlobalMaxParallelEvals.Value != nil {
+		cfg.GlobalMaxParallelEvals = *controllerOptions.GlobalMaxParallelEvals.Value
+	}
 	cfg.MaxParallelKindSandboxes = 0
 	if controllerOptions.MaxParallelKindSandboxes.Value != nil {
 		cfg.MaxParallelKindSandboxes = *controllerOptions.MaxParallelKindSandboxes.Value
@@ -853,6 +859,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"executionDeadline", resolved.ExecutionDeadline,
 		"githubTokenSecret", resolved.GitHub.GithubTokenSecret,
 		"maxParallelEvals", resolved.MaxParallelEvals,
+		"globalMaxParallelEvals", resolved.GlobalMaxParallelEvals,
 		"maxParallelKindSandboxes", resolved.MaxParallelKindSandboxes,
 		"pollProgressInterval", resolved.PollProgressInterval,
 		"sandboxdImage", resolved.SandboxdImage,

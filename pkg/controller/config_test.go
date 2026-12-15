@@ -358,6 +358,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"discoveryDeadline":             "10m",
 			"executionDeadline":             "30m",
 			"maxParallelEvals":              "4",
+			"globalMaxParallelEvals":        "32",
 			"maxParallelKindSandboxes":      "6",
 			ConfigMapKeyModelSecret:         "sec",
 			ConfigMapKeyModelPrices:         "{}",
@@ -1845,6 +1846,7 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
 		Data: map[string]string{
 			"maxParallelEvals":            "9",
+			"globalMaxParallelEvals":      "24",
 			"maxParallelKindSandboxes":    "3",
 			"comparisonTTL":               "24h",
 			"defaultBudgetUSD":            "12.5",
@@ -1858,12 +1860,15 @@ func TestOptions_ProjectionAndEmbeddedBindings(t *testing.T) {
 		},
 	}
 
-	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-evals=10")
+	resolved, err := resolveWithFlags(t, cm, "--strict-config", "--max-parallel-evals=10", "--global-max-parallel-evals=16")
 	if err != nil {
 		t.Fatalf("resolveWithFlags failed: %v", err)
 	}
 	if resolved.MaxParallelEvals != 10 {
 		t.Errorf("MaxParallelEvals = %d, want 10", resolved.MaxParallelEvals)
+	}
+	if resolved.GlobalMaxParallelEvals != 16 {
+		t.Errorf("GlobalMaxParallelEvals = %d, want 16", resolved.GlobalMaxParallelEvals)
 	}
 	if resolved.MaxParallelKindSandboxes != 3 {
 		t.Errorf("MaxParallelKindSandboxes = %d, want 3", resolved.MaxParallelKindSandboxes)
