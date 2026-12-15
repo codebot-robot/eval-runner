@@ -40,6 +40,9 @@ import (
 )
 
 const (
+	// RunStatsPath is the HTTP path exposing materialized Run summary statistics.
+	RunStatsPath = "/stats/runs"
+
 	apiGroupPathPrefix   = "/apis/" + GroupName + "/" + VersionName
 	maxRequestBytes      = 16 << 20 // 16 MiB
 	listStreamBufferSize = 32 << 10 // 32 KiB
@@ -92,6 +95,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case apiGroupPathPrefix, apiGroupPathPrefix + "/":
 		s.handleGroupVersionDiscovery(w, req)
 		return
+
+	case RunStatsPath:
+		s.handleRunStats(w, req)
+		return
 	}
 
 	if !strings.HasPrefix(path, apiGroupPathPrefix+"/") {
@@ -102,6 +109,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	remainder := strings.Trim(strings.TrimPrefix(path, apiGroupPathPrefix+"/"), "/")
 	segments := strings.Split(remainder, "/")
 	s.routeResource(w, req, segments)
+}
+
+func (s *Server) handleRunStats(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		writeStatusError(w, apierrors.NewMethodNotSupported(runAdapter.GroupResource(), req.Method))
+		return
+	}
+	query := req.URL.Query()
+	response, err := s.store.QueryRunStats(req.Context(), RunStatsFilter{
+		Namespace:     query.Get("namespace"),
+		RepositoryURL: query.Get("repository"),
+		Model:         query.Get("model"),
+		Commit:        query.Get("commit"),
+		Phase:         query.Get("phase"),
+	})
+	if err != nil {
+		writeStatusError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func (s *Server) handleCoreDiscovery(w http.ResponseWriter, req *http.Request) {

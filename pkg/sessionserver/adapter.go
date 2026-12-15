@@ -15,6 +15,8 @@
 package sessionserver
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"slices"
 	"time"
@@ -106,6 +108,11 @@ type objectAdapter interface {
 
 	Marshal(object Object) ([]byte, error)
 	Unmarshal(data []byte) (Object, error)
+}
+
+type summaryAdapter interface {
+	UpsertSummary(ctx context.Context, tx *sql.Tx, object Object, updatedAt time.Time) error
+	DeleteSummary(ctx context.Context, tx *sql.Tx, namespace, name string) error
 }
 
 var (
