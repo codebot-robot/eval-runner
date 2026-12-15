@@ -77,22 +77,14 @@ func (config *Config) InitDefaults() {
 // and ArtifactDir when set to the "none" disabled sentinel (case-insensitive),
 // and validates the resulting configuration.
 func (config *Config) NormalizeAndValidate() error {
-	config.ArtifactBucket = normalizeDisableableString(config.ArtifactBucket)
-	config.ArtifactDir = normalizeDisableableString(config.ArtifactDir)
+	config.ArtifactBucket = options.NormalizeDisableableString(config.ArtifactBucket)
+	config.ArtifactDir = options.NormalizeDisableableString(config.ArtifactDir)
 	config.ArtifactCacheDirectory = strings.TrimSpace(config.ArtifactCacheDirectory)
 	config.GCPWorkloadIdentityProvider = strings.TrimSpace(config.GCPWorkloadIdentityProvider)
 	if config.ArtifactMaxUploadBytes <= 0 {
 		return fmt.Errorf("artifactMaxUploadBytes must be a positive integer, got %d", config.ArtifactMaxUploadBytes)
 	}
 	return nil
-}
-
-func normalizeDisableableString(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if strings.EqualFold(trimmed, configkeys.ConfigSentinelDisabled) {
-		return ""
-	}
-	return trimmed
 }
 
 // BindFlags initializes built-in defaults on target and registers the artifact

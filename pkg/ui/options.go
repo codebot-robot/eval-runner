@@ -20,7 +20,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/options"
 	corev1 "k8s.io/api/core/v1"
 )
@@ -37,11 +36,7 @@ type Options struct {
 // strips trailing slashes, and validates that a non-empty RunServerURL is an
 // http:// or https:// URL with a host.
 func (uiOptions *Options) NormalizeAndValidate() error {
-	trimmed := strings.TrimSpace(uiOptions.RunServerURL)
-	if strings.EqualFold(trimmed, configkeys.ConfigSentinelDisabled) {
-		trimmed = ""
-	}
-	uiOptions.RunServerURL = strings.TrimRight(trimmed, "/")
+	uiOptions.RunServerURL = strings.TrimRight(options.NormalizeDisableableString(uiOptions.RunServerURL), "/")
 	if uiOptions.RunServerURL != "" {
 		parsedURL, err := url.Parse(uiOptions.RunServerURL)
 		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {

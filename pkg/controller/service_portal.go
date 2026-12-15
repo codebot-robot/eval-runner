@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -229,8 +230,8 @@ func (servicePortalOptions ServicePortalControllerOptions) Validate() error {
 
 // Clone returns an independent copy of ServicePortalControllerOptions.
 func (servicePortalOptions ServicePortalControllerOptions) Clone() ServicePortalControllerOptions {
-	servicePortalOptions.AllowedHosts = cloneStringSlice(servicePortalOptions.AllowedHosts)
-	servicePortalOptions.AllowedHTTPHosts = cloneStringSlice(servicePortalOptions.AllowedHTTPHosts)
+	servicePortalOptions.AllowedHosts = slices.Clone(servicePortalOptions.AllowedHosts)
+	servicePortalOptions.AllowedHTTPHosts = slices.Clone(servicePortalOptions.AllowedHTTPHosts)
 	return servicePortalOptions
 }
 
@@ -263,7 +264,7 @@ func (cachingOptions *CachingServicePortalOptions) InitDefaults() {
 
 // Normalize restores the default namespace when whitespace-only.
 func (cachingOptions *CachingServicePortalOptions) Normalize() {
-	cachingOptions.ServicePortalsNamespace = normalizeRequiredString(cachingOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
+	cachingOptions.ServicePortalsNamespace = options.NormalizeRequiredString(cachingOptions.ServicePortalsNamespace, DefaultServicePortalsNamespace)
 }
 
 // Validate reports an error if the caching service portal configuration is invalid.
@@ -1012,7 +1013,7 @@ func withConfiguredImageRegistryHost(options ServicePortalOptions, imageRegistry
 		return options
 	}
 	cloned := options
-	cloned.AllowedHosts = append(cloneStringSlice(options.AllowedHosts), host)
+	cloned.AllowedHosts = append(slices.Clone(options.AllowedHosts), host)
 	return cloned
 }
 

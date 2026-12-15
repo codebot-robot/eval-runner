@@ -25,7 +25,9 @@ package options
 import (
 	"flag"
 	"sort"
+	"strings"
 
+	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	infraoptions "github.com/gke-labs/gke-labs-infra/options"
 )
 
@@ -166,4 +168,37 @@ func Resolve(target any, resolveOptions ...ResolveOption) error {
 // > map/ConfigMap > InitDefaults()).
 func Parse(flagSet *flag.FlagSet, arguments []string, target any, resolveOptions ...ResolveOption) error {
 	return infraoptions.Parse(flagSet, arguments, target, withDefaultEnvPrefix(resolveOptions)...)
+}
+
+// NormalizeRequiredString trims surrounding whitespace from value and returns
+// defaultValue when the result is empty.
+func NormalizeRequiredString(value, defaultValue string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return defaultValue
+	}
+	return trimmed
+}
+
+// NormalizeDisableableString trims surrounding whitespace from value and maps
+// the case-insensitive "none" sentinel to the empty string.
+func NormalizeDisableableString(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if strings.EqualFold(trimmed, configkeys.ConfigSentinelDisabled) {
+		return ""
+	}
+	return trimmed
+}
+
+// NormalizeStringList trims surrounding whitespace from each entry in values
+// and drops empty entries.
+func NormalizeStringList(values []string) []string {
+	var normalized []string
+	for _, entry := range values {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed != "" {
+			normalized = append(normalized, trimmed)
+		}
+	}
+	return normalized
 }
