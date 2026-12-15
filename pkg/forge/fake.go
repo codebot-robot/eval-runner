@@ -47,6 +47,7 @@ type FakeForge struct {
 	CommitMap      map[string]*Commit
 	Comments       map[string]string // key: repoKey/id/markerKey -> body
 	Statuses       map[string]Status // key: repoKey/sha/context -> status
+	Calls          []string
 	UpsertCalls    []UpsertCommentCall
 	SetStatusCalls []SetStatusCall
 	nextCommentID  int64
@@ -101,8 +102,9 @@ func (f *FakeForge) SetRepository(ref RepoRef, repo *Repository) {
 
 // Repository returns metadata for ref, or ErrNotFound if not found.
 func (f *FakeForge) Repository(ctx context.Context, ref RepoRef) (*Repository, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, "Repository")
 	if f.RepoErr != nil {
 		return nil, f.RepoErr
 	}
@@ -121,8 +123,9 @@ func (f *FakeForge) SetBranches(ref RepoRef, branches []Branch) {
 
 // Branches returns branch heads for ref.
 func (f *FakeForge) Branches(ctx context.Context, ref RepoRef) ([]Branch, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, "Branches")
 	if f.BranchesErr != nil {
 		return nil, f.BranchesErr
 	}
@@ -141,8 +144,9 @@ func (f *FakeForge) SetChangeRequests(ref RepoRef, crs []ChangeRequest) {
 
 // ChangeRequests returns change requests for ref.
 func (f *FakeForge) ChangeRequests(ctx context.Context, ref RepoRef) ([]ChangeRequest, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, "ChangeRequests")
 	if f.ChangeReqsErr != nil {
 		return nil, f.ChangeReqsErr
 	}
@@ -169,8 +173,9 @@ func (f *FakeForge) SetPullRequest(ref RepoRef, cr ChangeRequest) {
 
 // PullRequest returns a change request by number, or ErrNotFound if not found.
 func (f *FakeForge) PullRequest(ctx context.Context, ref RepoRef, number int) (*ChangeRequest, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Calls = append(f.Calls, fmt.Sprintf("PullRequest(%d)", number))
 	if f.ChangeReqsErr != nil {
 		return nil, f.ChangeReqsErr
 	}
@@ -203,8 +208,13 @@ func (f *FakeForge) SetCommit(ref RepoRef, commit *Commit) {
 
 // Commit returns commit metadata for ref and sha.
 func (f *FakeForge) Commit(ctx context.Context, ref RepoRef, sha string) (*Commit, error) {
-	f.mu.RLock()
-	defer f.mu.RUnlock()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	shortSHA := sha
+	if len(shortSHA) > 7 {
+		shortSHA = shortSHA[:7]
+	}
+	f.Calls = append(f.Calls, fmt.Sprintf("Commit(%s)", shortSHA))
 	if f.CommitErr != nil {
 		return nil, f.CommitErr
 	}
@@ -286,5 +296,15 @@ func (f *FakeForge) GetSetStatusCalls() []SetStatusCall {
 	defer f.mu.RUnlock()
 	calls := make([]SetStatusCall, len(f.SetStatusCalls))
 	copy(calls, f.SetStatusCalls)
+	return calls
+}
+
+// PopCalls returns recorded read-method invocations and clears the recorded list.
+func (f *FakeForge) PopCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	calls := make([]string, len(f.Calls))
+	copy(calls, f.Calls)
+	f.Calls = nil
 	return calls
 }
