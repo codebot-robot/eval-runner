@@ -700,6 +700,13 @@ The node agent requires containerd with NRI enabled (configured via `containerdC
      kubectl -n eval-runner-service-portals delete deployment,service,pvc registry-service-portal --ignore-not-found
      ```
 
+#### DinD Build Container CA Injection (`dind-runc`)
+
+When Service Portal interception is enabled on a DinD sandbox (`docker` or `kind-cluster`), `eval-runner` wires an `install-dind-runc` init container (using the controller image, auto-discovered from the controller pod or overridden via `--controller-image`) that runs `/dind-runc --install /dind-runc-bin/runc` into an `emptyDir` volume mounted read-only on the `dind` sidecar with `/dind-runc-bin` prepended to `PATH`. Whenever `dockerd` or BuildKit invokes `runc create`/`run` and `/etc/service-portal/ca/tls.crt` is present, `dind-runc` lazily builds `/run/service-portal/ca-certificates.crt` and `/run/service-portal/apt.conf`, bind-mounts them read-only under `/dev/shm`, injects standard CA/APT environment variables (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `CURL_CA_BUNDLE`, `GIT_SSL_CAINFO`, `APT_CONFIG`) without overwriting existing keys, and `exec`s the real `runc` (overridable via `DIND_REAL_RUNC`).
+
+- **Clean image layers and skipped containers**: Mounting under `/dev/shm` keeps the Service Portal CA out of built image layers and avoids `EBUSY` on `update-ca-certificates`. Containers without `/dev/shm` and `kind` node / systemd containers (`/sbin/init`, `/lib/systemd/systemd`, `/usr/local/bin/entrypoint`, or `/lib/modules` mounts) are skipped.
+- **Debugging and local runs**: Non-fatal wrapper issues log `dind-runc: warning: ...` to the `dind` sidecar's stderr without blocking container startup. If running the controller outside the cluster without an auto-discovered pod image, pass `--controller-image` to enable `install-dind-runc` wiring. See [docs/architecture.md](architecture.md#dind-service-portal-ca-injection-dind-runc) and [docs/api.md](api.md#dind-service-portal-ca-trust-dind-runc) for full details and repository-author caveats.
+
 ## Results in GCS
 
 By default, when neither `artifactBucket` nor `artifactDir` is configured, the controller falls back to a temporary local directory artifact sink (non-durable across restarts). When `artifactBucket` is configured (via the `eval-runner-config` ConfigMap or the `--artifact-bucket` flag), the controller persists raw Inspect evaluation JSON logs alongside a per-eval aggregate `summary.json` directly to Google Cloud Storage under `runs/<commit>/<eval-id>/`.
