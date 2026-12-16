@@ -4033,6 +4033,28 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	if got := countOwnWarmSandboxes(); got != 3 {
 		t.Fatalf("own warm kind sandboxes after release = %d, want 3", got)
 	}
+
+	// Verify standalone docker evalSets are subject to the same DinD slot cap.
+	dockerResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeDocker}}
+	dockerManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "docker-set", Image: "docker-eval:v1", Resources: dockerResources}},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "d1", Spec: "e@d1", Image: "docker-eval:v1", Command: []string{"./run"}, Resources: dockerResources, EvalSet: "docker-set"},
+			{ID: "d2", Spec: "e@d2", Image: "docker-eval:v1", Command: []string{"./run"}, Resources: dockerResources, EvalSet: "docker-set"},
+			{ID: "d3", Spec: "e@d3", Image: "docker-eval:v1", Command: []string{"./run"}, Resources: dockerResources, EvalSet: "docker-set"},
+		},
+	}
+	dockerRun := &v1alpha1.Run{}
+	for _, eval := range dockerManifest.Evals {
+		dockerRun.Status.Evals = append(dockerRun.Status.Evals, v1alpha1.EvalStatus{ID: eval.ID, Phase: v1alpha1.EvalPhasePending})
+	}
+	if !hasPendingKindTask(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID) {
+		t.Fatalf("expected hasPendingKindTask to return true for pending docker eval")
+	}
+	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1)
+	if len(dockerAllocations.taskSetBootOrder) != 1 || dockerAllocations.taskSetBootOrder[0] != "docker-set" {
+		t.Fatalf("docker evalSet allocations = %+v, want 1 boot capped by availableKindSlots=1", dockerAllocations)
+	}
 }
 
 func TestRunReconciler_ReserveGlobalEvalSlots(t *testing.T) {
