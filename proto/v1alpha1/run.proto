@@ -1,0 +1,881 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package evalrunner.v1alpha1;
+
+option go_package = "github.com/gke-labs/eval-runner/proto/v1alpha1";
+
+import "google/protobuf/timestamp.proto";
+import "proto/v1alpha1/common.proto";
+
+// RunPhase represents the lifecycle phase of a Run.
+// +kubebuilder:validation:Enum=Pending;Discovering;Discovered;Running;Completed;Failed
+enum RunPhase {
+  RUN_PHASE_UNSPECIFIED = 0;
+
+  // RunPhasePending means the Run has been created and is awaiting discovery.
+  RUN_PHASE_PENDING = 1;
+
+  // RunPhaseDiscovering means discovery is actively running in an isolated sandbox.
+  RUN_PHASE_DISCOVERING = 2;
+
+  // RunPhaseDiscovered means discovery completed successfully and the manifest is populated.
+  RUN_PHASE_DISCOVERED = 3;
+
+  // RunPhaseRunning means sample evals are actively executing in sandboxes.
+  RUN_PHASE_RUNNING = 4;
+
+  // RunPhaseCompleted means all sample evals have finished executing.
+  RUN_PHASE_COMPLETED = 5;
+
+  // RunPhaseFailed means discovery or execution encountered an error.
+  RUN_PHASE_FAILED = 6;
+}
+
+// EvalPhase defines the lifecycle phase of an individual eval.
+// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed;Skipped
+enum EvalPhase {
+  EVAL_PHASE_UNSPECIFIED = 0;
+
+  // EvalPhasePending means the eval is waiting to run in a sandbox.
+  EVAL_PHASE_PENDING = 1;
+
+  // EvalPhaseRunning means the eval is currently executing in a sandbox.
+  EVAL_PHASE_RUNNING = 2;
+
+  // EvalPhaseCompleted means the eval completed execution and scores were recorded.
+  EVAL_PHASE_COMPLETED = 3;
+
+  // EvalPhaseFailed means the eval encountered an error or failed to run.
+  EVAL_PHASE_FAILED = 4;
+
+  // EvalPhaseSkipped means the eval was skipped and not executed.
+  EVAL_PHASE_SKIPPED = 5;
+}
+
+// PrebuildPhase defines the lifecycle phase of a manifest prebuild.
+// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed
+enum PrebuildPhase {
+  PREBUILD_PHASE_UNSPECIFIED = 0;
+
+  // PrebuildPhasePending means the prebuild is waiting to start.
+  PREBUILD_PHASE_PENDING = 1;
+
+  // PrebuildPhaseRunning means the prebuild is currently executing in a sandbox.
+  PREBUILD_PHASE_RUNNING = 2;
+
+  // PrebuildPhaseCompleted means the prebuild completed (or hit cache) and dependent evals may start.
+  PREBUILD_PHASE_COMPLETED = 3;
+
+  // PrebuildPhaseFailed means the prebuild encountered an error and dependent evals will be failed.
+  PREBUILD_PHASE_FAILED = 4;
+}
+
+// EvalSetSandboxState defines the lifecycle state of a warm sandbox in an evalSet pool.
+// +kubebuilder:validation:Enum=Booting;SettingUp;Idle;Busy;Resetting;Unhealthy;Deleting
+enum EvalSetSandboxState {
+  EVAL_SET_SANDBOX_STATE_UNSPECIFIED = 0;
+
+  // EvalSetSandboxStateBooting means the warm sandbox has been created and is waiting for its pod to become ready.
+  EVAL_SET_SANDBOX_STATE_BOOTING = 1;
+
+  // EvalSetSandboxStateSettingUp means the evalSet setupCommand is running inside the warm sandbox.
+  EVAL_SET_SANDBOX_STATE_SETTING_UP = 2;
+
+  // EvalSetSandboxStateIdle means the warm sandbox is ready to accept the next pending eval in the evalSet.
+  EVAL_SET_SANDBOX_STATE_IDLE = 3;
+
+  // EvalSetSandboxStateBusy means the warm sandbox is actively executing an eval.
+  EVAL_SET_SANDBOX_STATE_BUSY = 4;
+
+  // EvalSetSandboxStateResetting means the evalSet resetCommand is running between evals in the warm sandbox.
+  EVAL_SET_SANDBOX_STATE_RESETTING = 5;
+
+  // EvalSetSandboxStateUnhealthy means the warm sandbox encountered a fatal error and is awaiting teardown.
+  EVAL_SET_SANDBOX_STATE_UNHEALTHY = 6;
+
+  // EvalSetSandboxStateDeleting means the warm sandbox is being torn down.
+  EVAL_SET_SANDBOX_STATE_DELETING = 7;
+}
+
+// CostSource represents the provenance of model prices used to compute costUSD.
+// +kubebuilder:validation:Enum=configmap;default
+enum CostSource {
+  COST_SOURCE_UNSPECIFIED = 0;
+
+  // CostSourceConfigMap indicates evaluation cost was computed from ConfigMap model prices.
+  // +k8s:crd:value=configmap
+  COST_SOURCE_CONFIG_MAP = 1;
+
+  // CostSourceDefault indicates evaluation cost was computed from built-in default model prices.
+  // +k8s:crd:value=default
+  COST_SOURCE_DEFAULT = 2;
+}
+
+// RepoSpec specifies the git repository and commit to evaluate.
+message RepoSpec {
+  // URL is the git clone URL for the repository under test.
+  // +kubebuilder:validation:Required
+  string url = 1;
+
+  // Commit is the exact git commit SHA to checkout.
+  // +kubebuilder:validation:Required
+  // +kubebuilder:validation:Pattern=`^[0-9a-fA-F]{7,64}$`
+  string commit = 2;
+}
+
+// EvalSubsetSpec configures budgeted stratified subset selection across eval strata
+// (such as historically failing, uncertain, unseen, and passing evals).
+message EvalSubsetSpec {
+  // MaxEvals caps the number of evals selected from the full suite.
+  // +kubebuilder:validation:Minimum=1
+  // +optional
+  // +k8s:crd:type=int
+  optional int32 max_evals = 1;
+
+  // MinPassingFraction is the minimum fraction of the subset budget reserved for the
+  // consistently-passing stratum to maintain full-suite regression coverage (default: 0.20).
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double min_passing_fraction = 2;
+
+  // Seed optionally pins the deterministic random seed for within-stratum sampling.
+  // When unset, the controller derives a deterministic seed from the resource name and commit.
+  // +optional
+  optional int64 seed = 3;
+}
+
+// SampleRange specifies a 1-based, inclusive window of samples to evaluate.
+// +kubebuilder:validation:XValidation:rule="self.end >= self.start",message="end must be greater than or equal to start"
+message SampleRange {
+  // Start is the 1-based inclusive start index in the dataset.
+  // +kubebuilder:validation:Minimum=1
+  // +k8s:crd:type=int
+  int32 start = 1;
+
+  // End is the 1-based inclusive end index in the dataset.
+  // +kubebuilder:validation:Minimum=1
+  // +k8s:crd:type=int
+  int32 end = 2;
+}
+
+// ConfidenceInterval represents a statistical confidence interval for a metric.
+message ConfidenceInterval {
+  // Lower is the lower confidence bound.
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  double lower = 1;
+
+  // Upper is the upper confidence bound.
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  double upper = 2;
+
+  // Confidence is the confidence level (e.g. 0.95 for 95% confidence).
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  double confidence = 3;
+
+  // Method is the estimation method used (e.g. "wilson", "t").
+  string method = 4;
+}
+
+// EvalResources describes compute resource requirements and limits for an eval container.
+message EvalResources {
+  // Limits describes the maximum amount of compute resources allowed.
+  // +optional
+  map<string, string> limits = 1;
+}
+
+// EvalLatency records latency percentiles (in seconds) aggregated across evaluated samples.
+message EvalLatency {
+  // P50 is the 50th percentile sample latency in seconds.
+  // +optional
+  double p50 = 1;
+
+  // P95 is the 95th percentile sample latency in seconds.
+  // +optional
+  double p95 = 2;
+}
+
+// EvalArtifact records an extra diagnostic log or artifact captured for an eval.
+message EvalArtifact {
+  // Name is the safe relative filename captured from /out/logs/ (for example, litellm.log).
+  string name = 1;
+
+  // Path is the artifact store URI or path returned when storing this file.
+  string path = 2;
+
+  // SizeBytes is the size of the stored file in bytes.
+  // +optional
+  int64 size_bytes = 3;
+}
+
+// EvalStatus records the execution status and scores for a single eval.
+message EvalStatus {
+  // ID is the unique identifier of the eval (e.g. docs/readme_comprehension).
+  // +kubebuilder:validation:Required
+  string id = 1;
+
+  // Phase is the current execution phase of this eval.
+  // +optional
+  EvalPhase phase = 2;
+
+  // StartedAt is the time when the eval transitioned to Running.
+  // +optional
+  google.protobuf.Timestamp started_at = 3;
+
+  // FinishedAt is the time when the eval reached a terminal phase (Completed, Failed).
+  // +optional
+  google.protobuf.Timestamp finished_at = 4;
+
+  // Samples is the number of samples scored.
+  // +optional
+  // +k8s:crd:type=int
+  // +k8s:crd:omitempty=false
+  int32 samples = 5;
+
+  // Successes is the number of samples with score == 1 (for binary scorers).
+  // +optional
+  // +k8s:crd:type=int
+  // +k8s:crd:omitempty=false
+  int32 successes = 6;
+
+  // MeanScore is the mean of per-sample scores in [0, 1].
+  // +optional
+  optional double mean_score = 7;
+
+  // SuccessRate is the point estimate of the success rate in [0, 1].
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double success_rate = 8;
+
+  // SuccessRateCI is the confidence interval for the success rate.
+  // +optional
+  ConfidenceInterval success_rate_ci = 9 [json_name = "successRateCI"];
+
+  // SuccessRateSD is the sample standard deviation of scores (for non-binary scorers).
+  // +optional
+  optional double success_rate_sd = 10 [json_name = "successRateSD"];
+
+  // Message contains failure detail or bounded error information.
+  // +optional
+  string message = 11;
+
+  // ErrorSamples is the number of samples in this eval that encountered an LLM or infrastructure error.
+  // +optional
+  // +k8s:crd:type=int
+  int32 error_samples = 12;
+
+  // ErrorSummary is a bounded, single-line representative error message from errored samples in this eval.
+  // +optional
+  string error_summary = 13;
+
+  // LogPath is the path or URI where the Inspect log was stored by the artifact sink.
+  // +optional
+  string log_path = 14;
+
+  // LogHash is the sha256 checksum (in sha256:<hex> format) of the stored eval artifact's content as produced.
+  // +optional
+  string log_hash = 15;
+
+  // SampleRange is the sample window evaluated for this eval.
+  // +optional
+  SampleRange sample_range = 16;
+
+  // Tokens is the token usage breakdown consumed for this eval, when present in Inspect logs.
+  // +optional
+  EvalTokens tokens = 17;
+
+  // Latency records sample latency percentiles (p50 and p95 in seconds) aggregated across evaluated samples.
+  // +optional
+  EvalLatency latency = 18;
+
+  // CostUSD is the estimated eval cost in USD from model prices.
+  // +optional
+  optional double cost_usd = 19 [json_name = "costUSD"];
+
+  // CostSource is the provenance of model prices used to compute costUSD (configmap or default).
+  // +optional
+  CostSource cost_source = 20;
+
+  // PossibleSamples is the total dataset size (possible samples) when known from the Inspect log.
+  // +optional
+  // +k8s:crd:type=int
+  int32 possible_samples = 21;
+
+  // SamplesDone is the number of samples completed so far while the eval is running.
+  // +optional
+  // +k8s:crd:type=int
+  int32 samples_done = 22;
+
+  // SamplesPlanned is the expected total number of samples to be evaluated for this eval.
+  // +optional
+  // +k8s:crd:type=int
+  int32 samples_planned = 23;
+
+  // LastProgressAt is the timestamp when samplesDone was last updated.
+  // +optional
+  google.protobuf.Timestamp last_progress_at = 24;
+
+  // Cohort is the cohort identifier of the eval (defaults to "default").
+  // +kubebuilder:validation:MaxLength=64
+  // +optional
+  string cohort = 25;
+
+  // EvalSet is the optional name of the ManifestEvalSet this eval belongs to.
+  // Omitted for standalone evals.
+  // +optional
+  string eval_set = 26;
+
+  // TimeoutSeconds records the effective execution timeout applied to the eval command in seconds.
+  // +optional
+  // +k8s:crd:type=int
+  int32 timeout_seconds = 27;
+
+  // Resources records the compute resource limits applied to the eval sandbox container.
+  // Only set for sandbox evals.
+  // +optional
+  EvalResources resources = 28;
+
+  // Restarts records the number of times the eval was restarted after being interrupted.
+  // +optional
+  // +k8s:crd:type=int
+  int32 restarts = 29;
+
+  // FailureAttempts records the number of attempts that failed due to infrastructure issues.
+  // Controller restarts do not count toward this limit.
+  // +optional
+  // +k8s:crd:type=int
+  int32 failure_attempts = 30;
+
+  // RestartReason records the reason why the last eval restart occurred.
+  // +optional
+  string restart_reason = 31;
+
+  // ExecutionID is the identifier of an in-flight asynchronous command running in the eval sandbox.
+  // +optional
+  string execution_id = 32 [json_name = "executionID"];
+
+  // StepStartedAt is the timestamp when the current in-flight asynchronous command (ExecutionID) began.
+  // +optional
+  google.protobuf.Timestamp step_started_at = 33;
+
+  // SessionName is the name of the Session resource running the controller-hosted agent loop for this eval.
+  // +optional
+  string session_name = 34;
+
+  // ServicePortalBoundPodUID records the UID of the eval pod that has already
+  // had its service portal egress policy bound.
+  // +optional
+  string service_portal_bound_pod_uid = 35 [json_name = "servicePortalBoundPodUID"];
+
+  // GCPProject records the leased GCP project ID currently assigned to this eval while running.
+  // +optional
+  string gcp_project = 36;
+
+  // GKECluster records the leased GKE cluster resource name
+  // (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this eval while running.
+  // +optional
+  string gke_cluster = 37;
+
+  // GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
+  // assigned to this eval while running.
+  // +optional
+  string gke_cluster_endpoint = 38;
+
+  // Artifacts records extra diagnostic logs and artifacts captured from /out/logs/ for this eval.
+  // +optional
+  repeated EvalArtifact artifacts = 39;
+}
+
+// PrebuildStatus records the execution status of a named manifest prebuild for a Run.
+message PrebuildStatus {
+  // Name is the prebuild name from Manifest.Prebuilds.
+  // +kubebuilder:validation:Required
+  string name = 1;
+
+  // Phase is the current execution phase of this prebuild.
+  // +optional
+  PrebuildPhase phase = 2;
+
+  // StartedAt is the time when the prebuild transitioned to Running.
+  // +optional
+  google.protobuf.Timestamp started_at = 3;
+
+  // FinishedAt is the time when the prebuild reached a terminal phase (Completed or Failed).
+  // +optional
+  google.protobuf.Timestamp finished_at = 4;
+
+  // Message is human-readable detail on prebuild status or failure.
+  // +optional
+  string message = 5;
+
+  // ExecutionID identifies the in-flight async process running inside the prebuild sandbox.
+  // Cleared when the prebuild reaches a terminal phase.
+  // +optional
+  string execution_id = 6 [json_name = "executionID"];
+
+  // ServicePortalBoundPodUID records the UID of the prebuild pod that has already
+  // had its service portal egress policy bound.
+  // +optional
+  string service_portal_bound_pod_uid = 7 [json_name = "servicePortalBoundPodUID"];
+}
+
+// EvalSetSandboxStatus records the persisted state of a single warm sandbox in an evalSet pool.
+message EvalSetSandboxStatus {
+  // SandboxID is the per-pool identifier for this warm sandbox (e.g. "1", "2").
+  // +kubebuilder:validation:Required
+  string sandbox_id = 1 [json_name = "sandboxID"];
+
+  // SandboxName is the Kubernetes Sandbox resource name for this warm sandbox.
+  // +kubebuilder:validation:Required
+  string sandbox_name = 2;
+
+  // State is the current lifecycle state of this warm sandbox.
+  // +kubebuilder:validation:Required
+  EvalSetSandboxState state = 3;
+
+  // CreatedAt is the timestamp when this warm sandbox was created.
+  // +optional
+  google.protobuf.Timestamp created_at = 4;
+
+  // CurrentEvalID is the ID of the eval currently executing in this sandbox when State is Busy.
+  // +optional
+  string current_eval_id = 5 [json_name = "currentEvalID"];
+
+  // ExecutionID is the identifier of the in-flight async command (setup, eval, or reset) running in this sandbox.
+  // +optional
+  string execution_id = 6 [json_name = "executionID"];
+
+  // StepStartedAt is the timestamp when the current setup, eval, or reset step began.
+  // +optional
+  google.protobuf.Timestamp step_started_at = 7;
+
+  // ResetCount is the number of reset commands initiated on this warm sandbox.
+  // +optional
+  int32 reset_count = 8;
+
+  // LastErrorMessage is the most recent error encountered by this warm sandbox.
+  // +optional
+  string last_error_message = 9;
+
+  // ServicePortalBoundPodUID records the UID of the warm sandbox pod that has already
+  // had its service portal egress policy bound.
+  // +optional
+  string service_portal_bound_pod_uid = 10 [json_name = "servicePortalBoundPodUID"];
+
+  // GCPProject records the leased or ephemeral GCP project ID currently assigned to this warm sandbox.
+  // +optional
+  string gcp_project = 11;
+
+  // GKECluster records the leased GKE cluster resource name
+  // (projects/<project>/locations/<location>/clusters/<cluster>) currently assigned to this warm sandbox.
+  // +optional
+  string gke_cluster = 12;
+
+  // GKEClusterEndpoint records the resolved HTTPS DNS endpoint URL for the leased GKE cluster
+  // assigned to this warm sandbox.
+  // +optional
+  string gke_cluster_endpoint = 13;
+}
+
+// EvalSetStepTiming summarizes cumulative durations and outcome counts for a
+// warm sandbox lifecycle step (boot+setup, reset, or teardown) over a Run.
+message EvalSetStepTiming {
+  // CompletedCount is the number of succeeded executions of this lifecycle step.
+  // +optional
+  int32 completed_count = 1;
+
+  // FailedCount is the number of failed executions of this lifecycle step.
+  // +optional
+  int32 failed_count = 2;
+
+  // TotalDurationMilliseconds is the cumulative wall-clock duration in milliseconds across all recorded executions of this step.
+  // +optional
+  int64 total_duration_milliseconds = 3;
+
+  // MinDurationMilliseconds is the minimum observed wall-clock duration in milliseconds across recorded executions of this step.
+  // +optional
+  int64 min_duration_milliseconds = 4;
+
+  // MaxDurationMilliseconds is the maximum observed wall-clock duration in milliseconds across recorded executions of this step.
+  // +optional
+  int64 max_duration_milliseconds = 5;
+}
+
+// EvalSetTimingSummary persists compact warm sandbox lifecycle timing telemetry
+// for an EvalSet pool over the lifetime of a Run.
+message EvalSetTimingSummary {
+  // Setup summarizes warm sandbox boot + setupCommand durations and counts (including failures).
+  // +optional
+  EvalSetStepTiming setup = 1;
+
+  // Reset summarizes per-eval resetCommand durations and counts (including failures).
+  // +optional
+  EvalSetStepTiming reset = 2;
+
+  // Teardown summarizes warm sandbox teardown durations and counts.
+  // +optional
+  EvalSetStepTiming teardown = 3;
+}
+
+// EvalSetPoolStatus records the persisted warm sandbox pool state for a single manifest evalSet.
+message EvalSetPoolStatus {
+  // Name is the evalSet name from Manifest.EvalSets.
+  // +kubebuilder:validation:Required
+  string name = 1;
+
+  // NextSandboxSequence is the monotonically increasing sequence number used to assign SandboxID values.
+  // +optional
+  int32 next_sandbox_sequence = 2;
+
+  // ConsecutiveSetupFailures is the number of consecutive warm sandbox boot/setup failures for this evalSet.
+  // +optional
+  int32 consecutive_setup_failures = 3;
+
+  // LastSetupFailureMessage is the error message from the most recent setup failure.
+  // +optional
+  string last_setup_failure_message = 4;
+
+  // Timing summarizes warm sandbox boot+setup, reset, and teardown durations and counts over the lifetime of this Run.
+  // Retained after all warm sandboxes are torn down.
+  // +optional
+  EvalSetTimingSummary timing = 5;
+
+  // Sandboxes lists the currently tracked warm sandboxes in this pool.
+  // +optional
+  repeated EvalSetSandboxStatus sandboxes = 6;
+}
+
+// RunDiscoveryStatus records pointers, counts, and checksum from eval discovery.
+message RunDiscoveryStatus {
+  // ManifestPath is the URI or path where the discovered manifest is stored in the artifact store.
+  // +optional
+  string manifest_path = 1;
+
+  // ManifestHash is the sha256 checksum (in sha256:<hex> format) of the stored manifest.
+  // +optional
+  string manifest_hash = 2;
+
+  // EvalCount is the total number of evals in the discovered manifest.
+  // +optional
+  // +k8s:crd:type=int
+  int32 eval_count = 3;
+
+  // EligibleEvalCount is the number of evals in the manifest eligible for evaluation.
+  // +optional
+  // +k8s:crd:type=int
+  int32 eligible_eval_count = 4;
+
+  // EvalIDs is a list of discovered eval IDs, capped at 50 to bound status size.
+  // +optional
+  repeated string eval_ids = 5 [json_name = "evalIDs"];
+
+  // PrebuildInputHashes maps named manifest prebuilds with non-empty paths to the
+  // deterministic SHA-256 tree hash of matching files at the Run's commit.
+  // +optional
+  map<string, string> prebuild_input_hashes = 6;
+}
+
+// ScoreRange represents the minimum and maximum values of a score or rate.
+message ScoreRange {
+  // Min is the minimum value in the range.
+  double min = 1;
+
+  // Max is the maximum value in the range.
+  double max = 2;
+}
+
+// SuiteStratumStatus records per-stratum weights, coverage, and observed means for a
+// modeled full-suite score estimate.
+message SuiteStratumStatus {
+  // Name identifies the stratum (for example, "failing", "uncertain", "unseen", or "passing").
+  // +kubebuilder:validation:Required
+  string name = 1;
+
+  // TotalEvals is the total number of evals belonging to this stratum across the full suite.
+  // +kubebuilder:validation:Minimum=1
+  // +k8s:crd:type=int
+  int32 total_evals = 2;
+
+  // EvaluatedEvals is the number of evals evaluated from this stratum.
+  // +kubebuilder:validation:Minimum=0
+  // +k8s:crd:type=int
+  int32 evaluated_evals = 3;
+
+  // Weight is the stratum's share of the full suite (TotalEvals / suite TotalEvals).
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  double weight = 4;
+
+  // CandidateScore is the mean observed candidate score in this stratum.
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double candidate_score = 5;
+
+  // BaselineScore is the mean baseline score in this stratum when available.
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double baseline_score = 6;
+
+  // Delta is the mean paired delta (candidate - baseline) in this stratum when available.
+  // +kubebuilder:validation:Minimum=-1
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double delta = 7;
+}
+
+// SuiteEstimateStatus records an unbiased full-suite score (and optional baseline score and delta)
+// with confidence intervals modeled from a prioritized or stratified subset of evals.
+message SuiteEstimateStatus {
+  // Score is the unbiased estimated full-suite score in [0, 1].
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  double score = 1;
+
+  // ScoreCI is the two-sided confidence interval for Score.
+  ConfidenceInterval score_ci = 2 [json_name = "scoreCI"];
+
+  // BaselineScore is the estimated full-suite baseline score in [0, 1] when available.
+  // +kubebuilder:validation:Minimum=0
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double baseline_score = 3;
+
+  // Delta is the unbiased estimated full-suite delta (candidate - baseline) in [-1, 1] when available.
+  // +kubebuilder:validation:Minimum=-1
+  // +kubebuilder:validation:Maximum=1
+  // +optional
+  optional double delta = 4;
+
+  // DeltaCI is the two-sided confidence interval for Delta when available.
+  // +optional
+  DeltaConfidenceInterval delta_ci = 5 [json_name = "deltaCI"];
+
+  // DeltaMethod is the statistical method used to compute DeltaCI (e.g. "stratified-paired").
+  // +optional
+  string delta_method = 6;
+
+  // EvaluatedEvals is the number of evals evaluated across all strata.
+  // +kubebuilder:validation:Minimum=0
+  // +k8s:crd:type=int
+  int32 evaluated_evals = 7;
+
+  // TotalEvals is the total number of evals in the full suite.
+  // +kubebuilder:validation:Minimum=1
+  // +k8s:crd:type=int
+  int32 total_evals = 8;
+
+  // IsSubset is true when EvaluatedEvals < TotalEvals (i.e. the score is modeled from a subset).
+  // +optional
+  bool is_subset = 9;
+
+  // HasFullStrataCoverage is true when every non-empty stratum has at least one evaluated eval.
+  // +optional
+  bool has_full_strata_coverage = 10;
+
+  // UsedBaselineHistory is true when historical baseline scores were used in the difference estimator.
+  // +optional
+  bool used_baseline_history = 11;
+
+  // Strata records per-stratum weights, coverage, and observed means.
+  // +optional
+  repeated SuiteStratumStatus strata = 12;
+}
+
+// RunSummary provides aggregate statistics across evals in a Run.
+message RunSummary {
+  // Evals is a compact string representing completed vs total evals (e.g. "2/2").
+  // +optional
+  string evals = 1;
+
+  // EvalsCompleted is the number of evals that completed successfully.
+  // +k8s:crd:type=int
+  int32 evals_completed = 2;
+
+  // EvalsFailed is the number of evals that failed.
+  // +k8s:crd:type=int
+  int32 evals_failed = 3;
+
+  // EvalsTotal is the total number of evals.
+  // +k8s:crd:type=int
+  int32 evals_total = 4;
+
+  // TotalSamples is the total number of samples evaluated across all evals.
+  // +k8s:crd:type=int
+  int32 total_samples = 5;
+
+  // MeanSuccessRate is the simple mean of eval success rates across completed evals.
+  // +optional
+  optional double mean_success_rate = 6;
+
+  // SuccessRateRange is the min and max of eval success rates across completed evals.
+  // +optional
+  ScoreRange success_rate_range = 7;
+
+  // Rates is a compact string of per-eval rates and confidence intervals for wide printer column display.
+  // +optional
+  string rates = 8;
+
+  // SuiteEstimate records the unbiased estimated full-suite score and confidence interval
+  // when this Run evaluates a subset of the discovered suite.
+  // +optional
+  SuiteEstimateStatus suite_estimate = 9;
+}
+
+// RunGitHubCheckRunStatus records the status of the GitHub check run posted for a branch-head Run.
+message RunGitHubCheckRunStatus {
+  // ID is the ID of the posted GitHub check run.
+  // +optional
+  int64 id = 1;
+
+  // LastPostedHash is the hash of the check run state when last posted.
+  // +optional
+  string last_posted_hash = 2;
+
+  // PermanentError indicates that check-run reporting encountered a non-retryable GitHub error
+  // (such as 403 or 404) and will not be retried for this Run.
+  // +optional
+  bool permanent_error = 3;
+
+  // Message is human-readable detail on check-run status or failure.
+  // +optional
+  string message = 4;
+}
+
+// RunSpec defines the desired state of Run.
+// +kubebuilder:validation:XValidation:rule="!(has(self.limit) && has(self.sampleRange))",message="limit and sampleRange are mutually exclusive"
+message RunSpec {
+  // Repo specifies the repository and commit to run.
+  // +kubebuilder:validation:Required
+  RepoSpec repo = 1;
+
+  // Model is the Inspect model identifier (e.g. mockllm/model, google/gemini-3.5-flash-lite).
+  // If empty, the Run stops after discovery.
+  // +optional
+  string model = 2;
+
+  // Evals is an optional allow-list of eval IDs to run.
+  // If empty, all evals with empty resources are eligible.
+  // +optional
+  repeated string evals = 3;
+
+  // EvalSubset optionally selects a budgeted, high-signal stratified subset of discovered
+  // evals while maintaining statistical coverage across the full suite.
+  // Ignored when Evals is explicitly set.
+  // +optional
+  EvalSubsetSpec eval_subset = 4;
+
+  // Limit is an optional per-eval cap on samples (passed to Inspect as --limit).
+  // Mutually exclusive with SampleRange.
+  // +kubebuilder:validation:Minimum=1
+  // +optional
+  // +k8s:crd:type=int
+  optional int32 limit = 5;
+
+  // SampleRange is an optional 1-based inclusive window of samples to evaluate (e.g. {start: 1, end: 5}).
+  // Passed to Inspect as --limit START-END. Mutually exclusive with Limit.
+  // +optional
+  SampleRange sample_range = 6;
+
+  // Cohort is an optional cohort identifier grouping runs across suite expansions or configurations.
+  // +optional
+  string cohort = 7;
+}
+
+// RunStatus defines the observed state of Run.
+message RunStatus {
+  // Phase is the current lifecycle phase of the Run.
+  // +optional
+  RunPhase phase = 1;
+
+  // Message is human-readable detail on failure or current status.
+  // +optional
+  string message = 2;
+
+  // Conditions represent the latest observations of the Run's state.
+  // +optional
+  // +listType=map
+  // +listMapKey=type
+  repeated Condition conditions = 3;
+
+  // Discovery records pointers, hash, and counts for the discovered manifest.
+  // +optional
+  RunDiscoveryStatus discovery = 4;
+
+  // DiscoveryDeadline is the deadline by which discovery must complete.
+  // +optional
+  google.protobuf.Timestamp discovery_deadline = 5;
+
+  // ExecutionDeadline is the deadline by which sample execution must complete.
+  // +optional
+  google.protobuf.Timestamp execution_deadline = 6;
+
+  // Prebuilds records the execution status of named manifest prebuilds required by this Run.
+  // +optional
+  repeated PrebuildStatus prebuilds = 7;
+
+  // EvalSetPools records the warm sandbox pool state for manifest evalSets in this Run.
+  // +optional
+  repeated EvalSetPoolStatus eval_set_pools = 8;
+
+  // Evals records the status and results for each executed eval.
+  // +optional
+  repeated EvalStatus evals = 9;
+
+  // Artifacts is the base URI or prefix where artifacts for this Run are stored (e.g. gs://bucket/runs/<commit>/).
+  // +optional
+  string artifacts = 10;
+
+  // Summary provides aggregate statistics across evals in the Run.
+  // +optional
+  RunSummary summary = 11;
+
+  // CostUSD is the estimated total evaluation cost in USD for this Run.
+  // +optional
+  optional double cost_usd = 12 [json_name = "costUSD"];
+
+  // GitHubCheckRun records the status of the GitHub check run posted for this Run.
+  // +optional
+  RunGitHubCheckRunStatus github_check_run = 13 [json_name = "githubCheckRun"];
+}
+
+// Run is the Schema for the runs API.
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:resource:scope=Namespaced,shortName=run
+// +kubebuilder:printcolumn:name="Phase",type="string",JSONPath=".status.phase"
+// +kubebuilder:printcolumn:name="Evals",type="string",JSONPath=".status.summary.evals"
+// +kubebuilder:printcolumn:name="Samples",type="integer",JSONPath=".status.summary.totalSamples"
+// +kubebuilder:printcolumn:name="Rates",type="string",priority=1,JSONPath=".status.summary.rates"
+// +kubebuilder:printcolumn:name="Age",type="date",JSONPath=".metadata.creationTimestamp"
+message Run {
+  ObjectMeta metadata = 1;
+  RunSpec spec = 2;
+  RunStatus status = 3;
+}
+
+// RunList contains a list of Run.
+// +kubebuilder:object:root=true
+message RunList {
+  ListMeta metadata = 1;
+  repeated Run items = 2;
+}
