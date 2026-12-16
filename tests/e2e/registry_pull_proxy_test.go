@@ -15,10 +15,15 @@
 package e2e
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +32,81 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/buildkitcache"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/klog/v2"
+	sigsyaml "sigs.k8s.io/yaml"
 )
+
+func assertRegistryPullProxyTolerations(t *testing.T, subject string, tolerations []corev1.Toleration) {
+	t.Helper()
+
+	controlPlaneTaint := &corev1.Taint{
+		Key:    "node-role.kubernetes.io/control-plane",
+		Effect: corev1.TaintEffectNoSchedule,
+	}
+	dindNodeTaint := &corev1.Taint{
+		Key:    discovery.KindNodeSelectorLabel,
+		Value:  "true",
+		Effect: corev1.TaintEffectNoSchedule,
+	}
+
+	toleratesDinDTaint := false
+	for i := range tolerations {
+		if tolerations[i].ToleratesTaint(klog.Background(), controlPlaneTaint, false) {
+			t.Errorf("%s tolerates %s:%s via %+v", subject, controlPlaneTaint.Key, controlPlaneTaint.Effect, tolerations[i])
+		}
+		if tolerations[i].ToleratesTaint(klog.Background(), dindNodeTaint, false) {
+			toleratesDinDTaint = true
+		}
+	}
+	if !toleratesDinDTaint {
+		t.Errorf("%s does not tolerate %s=%s:%s (tolerations: %+v)", subject, dindNodeTaint.Key, dindNodeTaint.Value, dindNodeTaint.Effect, tolerations)
+	}
+}
+
+func TestRegistryPullProxyManifestTolerations(t *testing.T) {
+	manifestPath := filepath.Join(findRepoRoot(t), "k8s", "registry-service-portal.yaml")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", manifestPath, err)
+	}
+
+	yamlReader := yaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(data)))
+	var daemonSet *appsv1.DaemonSet
+	for {
+		document, err := yamlReader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read yaml document from %s: %v", manifestPath, err)
+		}
+
+		var typeMeta metav1.TypeMeta
+		if err := sigsyaml.Unmarshal(document, &typeMeta); err != nil {
+			continue
+		}
+		if typeMeta.Kind != "DaemonSet" {
+			continue
+		}
+
+		var parsedDaemonSet appsv1.DaemonSet
+		if err := sigsyaml.UnmarshalStrict(document, &parsedDaemonSet); err != nil {
+			t.Fatalf("unmarshal DaemonSet from %s: %v", manifestPath, err)
+		}
+		if parsedDaemonSet.Name == "eval-runner-registry-proxy" {
+			daemonSet = &parsedDaemonSet
+		}
+	}
+	if daemonSet == nil {
+		t.Fatalf("DaemonSet eval-runner-registry-proxy not found in %s", manifestPath)
+	}
+
+	assertRegistryPullProxyTolerations(t, "daemonset/eval-runner-registry-proxy", daemonSet.Spec.Template.Spec.Tolerations)
+}
 
 func TestRegistryPullProxyEndToEnd(t *testing.T) {
 	if os.Getenv("RUN_E2E") == "" {
@@ -38,8 +115,9 @@ func TestRegistryPullProxyEndToEnd(t *testing.T) {
 
 	harness := GetSharedHarness(t)
 
-	// Confirm the loopback pull-proxy DaemonSet is running on the kind node(s)
-	// and does not tolerate tainted control-plane nodes.
+	// Confirm the loopback pull-proxy DaemonSet is running on the kind node(s),
+	// tolerates dedicated DinD worker nodes, and does not tolerate tainted
+	// control-plane nodes.
 	harness.runCmd("kubectl", "-n", registryportal.DefaultPullProxyNamespace, "rollout", "status", "daemonset/eval-runner-registry-proxy", "--timeout=90s")
 	proxyPodsJSON := harness.runCmd(
 		"kubectl", "get", "pods", "-n", registryportal.DefaultPullProxyNamespace,
@@ -52,15 +130,22 @@ func TestRegistryPullProxyEndToEnd(t *testing.T) {
 	if len(proxyPods.Items) == 0 {
 		t.Fatalf("expected at least one running eval-runner-registry-proxy pod")
 	}
-	controlPlaneTaint := &corev1.Taint{
-		Key:    "node-role.kubernetes.io/control-plane",
-		Effect: corev1.TaintEffectNoSchedule,
-	}
+	proxyPodNodes := make(map[string]bool, len(proxyPods.Items))
 	for _, pod := range proxyPods.Items {
-		for i := range pod.Spec.Tolerations {
-			if pod.Spec.Tolerations[i].ToleratesTaint(klog.Background(), controlPlaneTaint, false) {
-				t.Errorf("registry pull-proxy pod %s tolerates %s:%s via %+v", pod.Name, controlPlaneTaint.Key, controlPlaneTaint.Effect, pod.Spec.Tolerations[i])
-			}
+		proxyPodNodes[pod.Spec.NodeName] = true
+		assertRegistryPullProxyTolerations(t, "registry pull-proxy pod "+pod.Name, pod.Spec.Tolerations)
+	}
+	dindNodeNames := strings.Fields(harness.runCmd(
+		"kubectl", "get", "nodes",
+		"-l", discovery.KindNodeSelectorLabel+"=true",
+		"-o", "jsonpath={.items[*].metadata.name}",
+	))
+	if len(dindNodeNames) == 0 {
+		t.Fatalf("expected at least one node labeled %s=true", discovery.KindNodeSelectorLabel)
+	}
+	for _, nodeName := range dindNodeNames {
+		if !proxyPodNodes[nodeName] {
+			t.Errorf("expected eval-runner-registry-proxy pod on DinD node %s, scheduled nodes: %v", nodeName, proxyPodNodes)
 		}
 	}
 

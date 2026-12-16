@@ -32,8 +32,9 @@ description: >-
 # Node-local read-only OCI pull proxy DaemonSet allowing host kubelet/containerd
 # to pull images built in per-repository in-cluster registries via plain HTTP on
 # 127.0.0.1:25000 while remaining unreachable from non-hostNetwork pods.
-# Custom tolerations are intentionally omitted so pods do not schedule onto
-# tainted control-plane nodes and only run on nodes eligible for eval sandboxes
+# Only the dedicated DinD worker node taint (eval-runner.gke-labs.dev/kind=true:NoSchedule)
+# is tolerated so pods run on all nodes eligible for eval sandboxes (regular and
+# DinD/kind worker nodes) while tainted control-plane nodes remain excluded
 # (relying on Kubernetes's built-in DaemonSet node-condition tolerations).
 apiVersion: apps/v1
 kind: DaemonSet
@@ -55,6 +56,11 @@ spec:
       priorityClassName: eval-runner-service-portal
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
+      tolerations:
+      - key: eval-runner.gke-labs.dev/kind
+        operator: Equal
+        value: "true"
+        effect: NoSchedule
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
