@@ -134,6 +134,7 @@ type objectMetaK8sJSON struct {
 	Annotations       map[string]string `json:"annotations,omitempty"`
 	OwnerReferences   []*OwnerReference `json:"ownerReferences,omitempty"`
 	Finalizers        []string          `json:"finalizers,omitempty"`
+	GenerateName      string            `json:"generateName,omitempty"`
 }
 
 // MarshalJSON encodes ObjectMeta in Kubernetes CRD JSON wire format.
@@ -153,6 +154,7 @@ func (m *ObjectMeta) MarshalJSON() ([]byte, error) {
 		Annotations:       m.Annotations,
 		OwnerReferences:   m.OwnerReferences,
 		Finalizers:        m.Finalizers,
+		GenerateName:      m.GenerateName,
 	}
 	return json.Marshal(&wire)
 }
@@ -180,6 +182,7 @@ func (m *ObjectMeta) UnmarshalJSON(data []byte) error {
 	m.Annotations = wire.Annotations
 	m.OwnerReferences = wire.OwnerReferences
 	m.Finalizers = wire.Finalizers
+	m.GenerateName = wire.GenerateName
 	return nil
 }
 

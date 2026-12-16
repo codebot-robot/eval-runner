@@ -50,6 +50,7 @@ type ObjectMeta struct {
 	Annotations       map[string]string      `protobuf:"bytes,9,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	OwnerReferences   []*OwnerReference      `protobuf:"bytes,10,rep,name=owner_references,json=ownerReferences,proto3" json:"owner_references,omitempty"`
 	Finalizers        []string               `protobuf:"bytes,11,rep,name=finalizers,proto3" json:"finalizers,omitempty"`
+	GenerateName      string                 `protobuf:"bytes,12,opt,name=generate_name,json=generateName,proto3" json:"generate_name,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -159,6 +160,13 @@ func (x *ObjectMeta) GetFinalizers() []string {
 		return x.Finalizers
 	}
 	return nil
+}
+
+func (x *ObjectMeta) GetGenerateName() string {
+	if x != nil {
+		return x.GenerateName
+	}
+	return ""
 }
 
 // OwnerReference links a dependent resource to an owning object.
@@ -526,7 +534,7 @@ var File_proto_v1alpha1_common_proto protoreflect.FileDescriptor
 
 const file_proto_v1alpha1_common_proto_rawDesc = "" +
 	"\n" +
-	"\x1bproto/v1alpha1/common.proto\x12\x13evalrunner.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb5\x05\n" +
+	"\x1bproto/v1alpha1/common.proto\x12\x13evalrunner.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xda\x05\n" +
 	"\n" +
 	"ObjectMeta\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
@@ -544,7 +552,8 @@ const file_proto_v1alpha1_common_proto_rawDesc = "" +
 	" \x03(\v2#.evalrunner.v1alpha1.OwnerReferenceR\x0fownerReferences\x12\x1e\n" +
 	"\n" +
 	"finalizers\x18\v \x03(\tR\n" +
-	"finalizers\x1a9\n" +
+	"finalizers\x12#\n" +
+	"\rgenerate_name\x18\f \x01(\tR\fgenerateName\x1a9\n" +
 	"\vLabelsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
