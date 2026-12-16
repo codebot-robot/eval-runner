@@ -2589,3 +2589,60 @@ func TestBuildWorkloadSandbox_PrebuildInputHashEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildWorkloadSandbox_DindRunc(t *testing.T) {
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "dind-runc-run", Namespace: "eval-runner", UID: "uid-dind-runc"}}
+	const controllerImage, wantPath = "gcr.io/example/eval-runner:v1", "/dind-runc-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	hasMount := func(mounts []corev1.VolumeMount, readOnly bool) bool {
+		return slices.ContainsFunc(mounts, func(mount corev1.VolumeMount) bool {
+			return mount.Name == DindRuncVolumeName && mount.MountPath == DindRuncMountPath && mount.ReadOnly == readOnly
+		})
+	}
+	testCases := []struct {
+		name      string
+		prebuild  bool
+		config    EvalSandboxConfig
+		wantWired bool
+	}{
+		{"eval-docker", false, EvalSandboxConfig{SandboxEval: true, Docker: true, ServicePortalIntercept: true, ControllerImage: controllerImage}, true},
+		{"prebuild-kind", true, EvalSandboxConfig{KindCluster: true, ServicePortalIntercept: true, ControllerImage: controllerImage}, true},
+		{"no-docker", false, EvalSandboxConfig{ServicePortalIntercept: true, ControllerImage: controllerImage}, false},
+		{"no-service-portal", false, EvalSandboxConfig{Docker: true, ControllerImage: controllerImage}, false},
+		{"empty-controller-image", false, EvalSandboxConfig{Docker: true, ServicePortalIntercept: true}, false},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			testCase.config.AuthTokenDigest = AuthTokenDigest("token-" + testCase.name)
+			podSpec := BuildEvalSandbox(run, "docker/build", testCase.config).Spec.PodTemplate.Spec
+			if testCase.prebuild {
+				podSpec = BuildPrebuildSandbox(run, "kind-images", testCase.config).Spec.PodTemplate.Spec
+			}
+			hasVolume := slices.ContainsFunc(podSpec.Volumes, func(volume corev1.Volume) bool {
+				return volume.Name == DindRuncVolumeName && (!testCase.wantWired || volume.EmptyDir != nil)
+			})
+			initIndex := slices.IndexFunc(podSpec.InitContainers, func(container corev1.Container) bool { return container.Name == DindRuncInitContainerName })
+			if hasVolume != testCase.wantWired || (initIndex >= 0) != testCase.wantWired {
+				t.Fatalf("dind-runc volume=%v initIndex=%d, wantWired=%v", hasVolume, initIndex, testCase.wantWired)
+			}
+			if testCase.wantWired {
+				installContainer := podSpec.InitContainers[initIndex]
+				if installContainer.Image != controllerImage || !slices.Equal(installContainer.Command, []string{"/dind-runc", "--install", "/dind-runc-bin/runc"}) || !hasMount(installContainer.VolumeMounts, false) {
+					t.Errorf("unexpected install init container: %+v", installContainer)
+				}
+				assertRestrictedContainerSecurityContext(t, installContainer.Name, installContainer.SecurityContext)
+			}
+			if dindIndex := slices.IndexFunc(podSpec.Containers, func(container corev1.Container) bool { return container.Name == DockerInDockerContainerName }); dindIndex >= 0 {
+				dindContainer := podSpec.Containers[dindIndex]
+				gotMount := hasMount(dindContainer.VolumeMounts, true) || (!testCase.wantWired && hasMount(dindContainer.VolumeMounts, false))
+				gotPath := slices.ContainsFunc(dindContainer.Env, func(environmentVariable corev1.EnvVar) bool {
+					return environmentVariable.Name == "PATH" && (!testCase.wantWired || environmentVariable.Value == wantPath)
+				})
+				if gotMount != testCase.wantWired || gotPath != testCase.wantWired {
+					t.Errorf("dind mount=%v path=%v, wantWired=%v", gotMount, gotPath, testCase.wantWired)
+				}
+			} else if testCase.wantWired {
+				t.Fatalf("expected %q sidecar container", DockerInDockerContainerName)
+			}
+		})
+	}
+}

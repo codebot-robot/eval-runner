@@ -111,6 +111,7 @@ type startupOptions struct {
 	MaxStdoutBytes         int64  `desc:"Maximum stdout bytes buffered from discovery execution"`
 	MaxStderrBytes         int64  `desc:"Maximum stderr bytes buffered from discovery execution"`
 	MaxDiscoveryAttempts   int    `desc:"Maximum number of git clone retry attempts on failure"`
+	ControllerImage        string `desc:"Container image of the eval-runner controller (discovered from controller pod if unset)"`
 	SampleRunnerImage      string `desc:"Container image used for sample execution and discovery sandboxes (derived from controller pod image if unset)"`
 	LeaderElect            bool   `desc:"Enable leader election for controller manager. Enabling this will ensure only one instance of the controller is active."`
 	ForgeDB                string `desc:"Filesystem path to local bbolt database for forge state"`
@@ -151,6 +152,7 @@ func (runnerStartup *startupOptions) NormalizeAndValidate() error {
 	} else {
 		runnerStartup.ForgeDB = strings.TrimSpace(runnerStartup.ForgeDB)
 	}
+	runnerStartup.ControllerImage = strings.TrimSpace(runnerStartup.ControllerImage)
 	runnerStartup.SampleRunnerImage = strings.TrimSpace(runnerStartup.SampleRunnerImage)
 	runnerStartup.ModelCacheBindAddress = strings.TrimSpace(runnerStartup.ModelCacheBindAddress)
 	return nil
@@ -229,6 +231,7 @@ func main() {
 	maxStdoutBytes := resolvedStartup.MaxStdoutBytes
 	maxStderrBytes := resolvedStartup.MaxStderrBytes
 	maxDiscoveryAttempts := resolvedStartup.MaxDiscoveryAttempts
+	controllerImage := resolvedStartup.ControllerImage
 	sampleRunnerImage := resolvedStartup.SampleRunnerImage
 	leaderElect := resolvedStartup.LeaderElect
 	forgeDBPath := resolvedStartup.ForgeDB
@@ -247,43 +250,15 @@ func main() {
 		os.Exit(1)
 	}
 
-	if sampleRunnerImage == "" {
-		podName := os.Getenv("POD_NAME")
-		podNamespace := os.Getenv("POD_NAMESPACE")
-		if podName == "" || podNamespace == "" {
-			setupLog.Error(fmt.Errorf("POD_NAME and POD_NAMESPACE environment variables are required when --sample-runner-image is unset"), "cannot derive sample-runner image from controller pod")
-			os.Exit(1)
-		}
-
-		ctx, cancel := context.WithTimeout(context.Background(), defaultStartupRetryTimeout)
-		var pod *corev1.Pod
-		err := retryStartup(ctx, defaultStartupBackoff, setupLog, "get controller pod", func(attemptCtx context.Context) error {
-			var getErr error
-			pod, getErr = kubeClient.CoreV1().Pods(podNamespace).Get(attemptCtx, podName, metav1.GetOptions{})
-			return getErr
-		})
-		cancel()
-		if err != nil {
-			setupLog.Error(err, "unable to get controller pod to derive sample-runner image", "pod", podName, "namespace", podNamespace)
-			os.Exit(1)
-		}
-
-		controllerImage, err := controller.FindEvalRunnerImage(pod)
-		if err != nil {
-			setupLog.Error(err, "unable to find eval-runner container in controller pod", "pod", podName, "namespace", podNamespace)
-			os.Exit(1)
-		}
-
-		derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
-		if err != nil {
-			setupLog.Error(err, "failed to derive sample-runner image from controller image", "controllerImage", controllerImage)
-			os.Exit(1)
-		}
-
-		sampleRunnerImage = derivedImage
-		setupLog.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
-	} else {
-		setupLog.Info("using configured sample-runner image override", "image", sampleRunnerImage)
+	imageContext, cancelImageLookup := context.WithTimeout(context.Background(), defaultStartupRetryTimeout)
+	controllerImage, sampleRunnerImage, err = resolveControllerImages(
+		imageContext, kubeClient, defaultStartupBackoff, setupLog,
+		controllerImage, sampleRunnerImage, os.Getenv("POD_NAME"), os.Getenv("POD_NAMESPACE"),
+	)
+	cancelImageLookup()
+	if err != nil {
+		setupLog.Error(err, "unable to resolve controller and sample-runner images")
+		os.Exit(1)
 	}
 
 	// Pre-requisite check: Fail fast if agent-sandbox CRD is missing
@@ -473,6 +448,7 @@ func main() {
 		NewAgentModel:        controller.DefaultAgentModelConstructor(os.Getenv("GEMINI_API_KEY")),
 		MaxMessageBytes:      discovery.MaxMessageBytes,
 		MaxDiscoveryAttempts: maxDiscoveryAttempts,
+		ControllerImage:      controllerImage,
 		SampleRunnerImage:    sampleRunnerImage,
 		ArtifactSink:         sink,
 		ControllerVersion:    version.String(),
@@ -1016,4 +992,49 @@ func retryStartup(ctx context.Context, backoff wait.Backoff, logger logr.Logger,
 		return err
 	}
 	return nil
+}
+
+func resolveControllerImages(
+	ctx context.Context, kubeClient kubernetes.Interface, backoff wait.Backoff, logger logr.Logger,
+	controllerImage, sampleRunnerImage, podName, podNamespace string,
+) (string, string, error) {
+	if controllerImage == "" && podName != "" && podNamespace != "" {
+		var pod *corev1.Pod
+		err := retryStartup(ctx, backoff, logger, "get controller pod", func(attemptCtx context.Context) error {
+			var getErr error
+			pod, getErr = kubeClient.CoreV1().Pods(podNamespace).Get(attemptCtx, podName, metav1.GetOptions{})
+			return getErr
+		})
+		if err != nil {
+			if sampleRunnerImage == "" {
+				return "", "", fmt.Errorf("unable to get controller pod %s/%s to derive sample-runner image: %w", podNamespace, podName, err)
+			}
+			logger.Error(err, "unable to get controller pod to discover controller image; continuing without controller image", "pod", podName, "namespace", podNamespace)
+		} else if discoveredImage, findError := controller.FindEvalRunnerImage(pod); findError != nil {
+			if sampleRunnerImage == "" {
+				return "", "", fmt.Errorf("unable to find eval-runner container in controller pod %s/%s: %w", podNamespace, podName, findError)
+			}
+			logger.Error(findError, "unable to find eval-runner container in controller pod; continuing without controller image", "pod", podName, "namespace", podNamespace)
+		} else {
+			controllerImage = discoveredImage
+			logger.Info("discovered controller image from controller pod", "controllerImage", controllerImage)
+		}
+	} else if controllerImage != "" {
+		logger.Info("using configured controller image override", "controllerImage", controllerImage)
+	}
+
+	if sampleRunnerImage == "" {
+		if controllerImage == "" {
+			return "", "", fmt.Errorf("POD_NAME and POD_NAMESPACE environment variables are required when --sample-runner-image is unset")
+		}
+		derivedImage, err := controller.DeriveSampleRunnerImage(controllerImage)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to derive sample-runner image from controller image %q: %w", controllerImage, err)
+		}
+		sampleRunnerImage = derivedImage
+		logger.Info("derived sample-runner image from controller image", "image", sampleRunnerImage, "controllerImage", controllerImage)
+	} else {
+		logger.Info("using configured sample-runner image override", "image", sampleRunnerImage)
+	}
+	return controllerImage, sampleRunnerImage, nil
 }

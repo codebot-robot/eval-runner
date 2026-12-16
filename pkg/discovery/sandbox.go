@@ -169,6 +169,18 @@ const (
 	// DockerInDockerHost is the DOCKER_HOST value injected into docker and kind-cluster eval containers.
 	DockerInDockerHost = "tcp://127.0.0.1:2375"
 
+	// DindRuncInitContainerName is the init container name that installs the dind-runc CA wrapper binary.
+	DindRuncInitContainerName = "install-dind-runc"
+
+	// DindRuncVolumeName is the emptyDir volume name sharing the installed dind-runc wrapper with the dind sidecar.
+	DindRuncVolumeName = "dind-runc"
+
+	// DindRuncMountPath is the directory where the dind-runc wrapper binary is installed and mounted as runc.
+	DindRuncMountPath = "/dind-runc-bin"
+
+	// DindRuncPathEnvironmentValue prepends DindRuncMountPath to PATH on the dind sidecar so dockerd and BuildKit resolve runc to /dind-runc-bin/runc.
+	DindRuncPathEnvironmentValue = DindRuncMountPath + ":/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
 	// EvalImageRegistryEnvironmentVariable is the environment variable injected into task
 	// sandboxes pointing at the in-cluster OCI registry service portal hostname when enabled.
 	EvalImageRegistryEnvironmentVariable = "EVAL_IMAGE_REGISTRY"
@@ -469,6 +481,7 @@ func RenderGKEKubeconfig(clusterName, endpoint, caCertificatePath string) string
 type EvalSandboxConfig struct {
 	Namespace              string
 	ControllerInstance     string
+	ControllerImage        string
 	EvalAttempt            int
 	SampleRunnerImage      string
 	Image                  string
@@ -897,6 +910,27 @@ fi
 
 	if hasDocker {
 		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
+		if controllerImage := strings.TrimSpace(cfg.ControllerImage); cfg.ServicePortalIntercept && controllerImage != "" {
+			podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+				Name:         DindRuncVolumeName,
+				VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+			})
+			podSpec.InitContainers = append(podSpec.InitContainers, corev1.Container{
+				Name:            DindRuncInitContainerName,
+				Image:           controllerImage,
+				Command:         []string{"/dind-runc", "--install", DindRuncMountPath + "/runc"},
+				SecurityContext: restrictedContainerSecurityContext(),
+				Resources: corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+				},
+				VolumeMounts: []corev1.VolumeMount{{Name: DindRuncVolumeName, MountPath: DindRuncMountPath}},
+			})
+			dindSidecar.VolumeMounts = append(dindSidecar.VolumeMounts, corev1.VolumeMount{
+				Name: DindRuncVolumeName, MountPath: DindRuncMountPath, ReadOnly: true,
+			})
+			dindSidecar.Env = append(dindSidecar.Env, corev1.EnvVar{Name: "PATH", Value: DindRuncPathEnvironmentValue})
+		}
 		var kindBootstrapItems []corev1.KeyToPath
 		if cfg.KindCluster && cfg.ServicePortalIntercept {
 			podSpec.Containers[0].VolumeMounts = append(

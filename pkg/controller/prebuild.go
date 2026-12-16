@@ -339,6 +339,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
+		ControllerImage:        r.ControllerImage,
 		Image:                  manifestPrebuild.Image,
 		AuthTokenDigest:        discovery.AuthTokenDigest(authToken),
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
