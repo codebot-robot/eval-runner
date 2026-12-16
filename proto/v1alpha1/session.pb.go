@@ -343,439 +343,6 @@ func (WatchEventType) EnumDescriptor() ([]byte, []int) {
 	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{4}
 }
 
-// ObjectMeta holds the minimal Kubernetes-style object metadata stored for Session resources.
-type ObjectMeta struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	Name              string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Namespace         string                 `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
-	Uid               string                 `protobuf:"bytes,3,opt,name=uid,proto3" json:"uid,omitempty"`
-	ResourceVersion   string                 `protobuf:"bytes,4,opt,name=resource_version,json=resourceVersion,proto3" json:"resource_version,omitempty"`
-	Generation        int64                  `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
-	CreationTimestamp *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=creation_timestamp,json=creationTimestamp,proto3" json:"creation_timestamp,omitempty"`
-	DeletionTimestamp *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=deletion_timestamp,json=deletionTimestamp,proto3" json:"deletion_timestamp,omitempty"`
-	Labels            map[string]string      `protobuf:"bytes,8,rep,name=labels,proto3" json:"labels,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	Annotations       map[string]string      `protobuf:"bytes,9,rep,name=annotations,proto3" json:"annotations,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	OwnerReferences   []*OwnerReference      `protobuf:"bytes,10,rep,name=owner_references,json=ownerReferences,proto3" json:"owner_references,omitempty"`
-	Finalizers        []string               `protobuf:"bytes,11,rep,name=finalizers,proto3" json:"finalizers,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
-}
-
-func (x *ObjectMeta) Reset() {
-	*x = ObjectMeta{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[0]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ObjectMeta) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ObjectMeta) ProtoMessage() {}
-
-func (x *ObjectMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[0]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ObjectMeta.ProtoReflect.Descriptor instead.
-func (*ObjectMeta) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{0}
-}
-
-func (x *ObjectMeta) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *ObjectMeta) GetNamespace() string {
-	if x != nil {
-		return x.Namespace
-	}
-	return ""
-}
-
-func (x *ObjectMeta) GetUid() string {
-	if x != nil {
-		return x.Uid
-	}
-	return ""
-}
-
-func (x *ObjectMeta) GetResourceVersion() string {
-	if x != nil {
-		return x.ResourceVersion
-	}
-	return ""
-}
-
-func (x *ObjectMeta) GetGeneration() int64 {
-	if x != nil {
-		return x.Generation
-	}
-	return 0
-}
-
-func (x *ObjectMeta) GetCreationTimestamp() *timestamppb.Timestamp {
-	if x != nil {
-		return x.CreationTimestamp
-	}
-	return nil
-}
-
-func (x *ObjectMeta) GetDeletionTimestamp() *timestamppb.Timestamp {
-	if x != nil {
-		return x.DeletionTimestamp
-	}
-	return nil
-}
-
-func (x *ObjectMeta) GetLabels() map[string]string {
-	if x != nil {
-		return x.Labels
-	}
-	return nil
-}
-
-func (x *ObjectMeta) GetAnnotations() map[string]string {
-	if x != nil {
-		return x.Annotations
-	}
-	return nil
-}
-
-func (x *ObjectMeta) GetOwnerReferences() []*OwnerReference {
-	if x != nil {
-		return x.OwnerReferences
-	}
-	return nil
-}
-
-func (x *ObjectMeta) GetFinalizers() []string {
-	if x != nil {
-		return x.Finalizers
-	}
-	return nil
-}
-
-// OwnerReference links a dependent resource to an owning object.
-type OwnerReference struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	ApiVersion         string                 `protobuf:"bytes,1,opt,name=api_version,json=apiVersion,proto3" json:"api_version,omitempty"`
-	Kind               string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
-	Name               string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	Uid                string                 `protobuf:"bytes,4,opt,name=uid,proto3" json:"uid,omitempty"`
-	Controller         *bool                  `protobuf:"varint,5,opt,name=controller,proto3,oneof" json:"controller,omitempty"`
-	BlockOwnerDeletion *bool                  `protobuf:"varint,6,opt,name=block_owner_deletion,json=blockOwnerDeletion,proto3,oneof" json:"block_owner_deletion,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *OwnerReference) Reset() {
-	*x = OwnerReference{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[1]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *OwnerReference) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*OwnerReference) ProtoMessage() {}
-
-func (x *OwnerReference) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[1]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use OwnerReference.ProtoReflect.Descriptor instead.
-func (*OwnerReference) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{1}
-}
-
-func (x *OwnerReference) GetApiVersion() string {
-	if x != nil {
-		return x.ApiVersion
-	}
-	return ""
-}
-
-func (x *OwnerReference) GetKind() string {
-	if x != nil {
-		return x.Kind
-	}
-	return ""
-}
-
-func (x *OwnerReference) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-func (x *OwnerReference) GetUid() string {
-	if x != nil {
-		return x.Uid
-	}
-	return ""
-}
-
-func (x *OwnerReference) GetController() bool {
-	if x != nil && x.Controller != nil {
-		return *x.Controller
-	}
-	return false
-}
-
-func (x *OwnerReference) GetBlockOwnerDeletion() bool {
-	if x != nil && x.BlockOwnerDeletion != nil {
-		return *x.BlockOwnerDeletion
-	}
-	return false
-}
-
-// Condition records a Kubernetes-style status condition.
-type Condition struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	Type               string                 `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
-	Status             string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	ObservedGeneration int64                  `protobuf:"varint,3,opt,name=observed_generation,json=observedGeneration,proto3" json:"observed_generation,omitempty"`
-	LastTransitionTime *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_transition_time,json=lastTransitionTime,proto3" json:"last_transition_time,omitempty"`
-	Reason             string                 `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
-	Message            string                 `protobuf:"bytes,6,opt,name=message,proto3" json:"message,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *Condition) Reset() {
-	*x = Condition{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[2]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *Condition) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*Condition) ProtoMessage() {}
-
-func (x *Condition) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[2]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use Condition.ProtoReflect.Descriptor instead.
-func (*Condition) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{2}
-}
-
-func (x *Condition) GetType() string {
-	if x != nil {
-		return x.Type
-	}
-	return ""
-}
-
-func (x *Condition) GetStatus() string {
-	if x != nil {
-		return x.Status
-	}
-	return ""
-}
-
-func (x *Condition) GetObservedGeneration() int64 {
-	if x != nil {
-		return x.ObservedGeneration
-	}
-	return 0
-}
-
-func (x *Condition) GetLastTransitionTime() *timestamppb.Timestamp {
-	if x != nil {
-		return x.LastTransitionTime
-	}
-	return nil
-}
-
-func (x *Condition) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *Condition) GetMessage() string {
-	if x != nil {
-		return x.Message
-	}
-	return ""
-}
-
-// ListMeta holds Kubernetes-style collection metadata for list responses.
-type ListMeta struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	ResourceVersion string                 `protobuf:"bytes,1,opt,name=resource_version,json=resourceVersion,proto3" json:"resource_version,omitempty"`
-	Continue        string                 `protobuf:"bytes,2,opt,name=continue,proto3" json:"continue,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
-}
-
-func (x *ListMeta) Reset() {
-	*x = ListMeta{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[3]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *ListMeta) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*ListMeta) ProtoMessage() {}
-
-func (x *ListMeta) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[3]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use ListMeta.ProtoReflect.Descriptor instead.
-func (*ListMeta) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{3}
-}
-
-func (x *ListMeta) GetResourceVersion() string {
-	if x != nil {
-		return x.ResourceVersion
-	}
-	return ""
-}
-
-func (x *ListMeta) GetContinue() string {
-	if x != nil {
-		return x.Continue
-	}
-	return ""
-}
-
-// EvalTokens records token usage breakdown for a model call or Session.
-type EvalTokens struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Input         int64                  `protobuf:"varint,1,opt,name=input,proto3" json:"input,omitempty"`
-	Output        int64                  `protobuf:"varint,2,opt,name=output,proto3" json:"output,omitempty"`
-	Total         int64                  `protobuf:"varint,3,opt,name=total,proto3" json:"total,omitempty"`
-	Reasoning     int64                  `protobuf:"varint,4,opt,name=reasoning,proto3" json:"reasoning,omitempty"`
-	CacheRead     int64                  `protobuf:"varint,5,opt,name=cache_read,json=cacheRead,proto3" json:"cache_read,omitempty"`
-	CacheWrite    int64                  `protobuf:"varint,6,opt,name=cache_write,json=cacheWrite,proto3" json:"cache_write,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *EvalTokens) Reset() {
-	*x = EvalTokens{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[4]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *EvalTokens) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*EvalTokens) ProtoMessage() {}
-
-func (x *EvalTokens) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[4]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use EvalTokens.ProtoReflect.Descriptor instead.
-func (*EvalTokens) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{4}
-}
-
-func (x *EvalTokens) GetInput() int64 {
-	if x != nil {
-		return x.Input
-	}
-	return 0
-}
-
-func (x *EvalTokens) GetOutput() int64 {
-	if x != nil {
-		return x.Output
-	}
-	return 0
-}
-
-func (x *EvalTokens) GetTotal() int64 {
-	if x != nil {
-		return x.Total
-	}
-	return 0
-}
-
-func (x *EvalTokens) GetReasoning() int64 {
-	if x != nil {
-		return x.Reasoning
-	}
-	return 0
-}
-
-func (x *EvalTokens) GetCacheRead() int64 {
-	if x != nil {
-		return x.CacheRead
-	}
-	return 0
-}
-
-func (x *EvalTokens) GetCacheWrite() int64 {
-	if x != nil {
-		return x.CacheWrite
-	}
-	return 0
-}
-
 // SessionSandboxReference identifies the target Sandbox backing tool execution for a Session.
 type SessionSandboxReference struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -795,7 +362,7 @@ type SessionSandboxReference struct {
 
 func (x *SessionSandboxReference) Reset() {
 	*x = SessionSandboxReference{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[5]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -807,7 +374,7 @@ func (x *SessionSandboxReference) String() string {
 func (*SessionSandboxReference) ProtoMessage() {}
 
 func (x *SessionSandboxReference) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[5]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -820,7 +387,7 @@ func (x *SessionSandboxReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionSandboxReference.ProtoReflect.Descriptor instead.
 func (*SessionSandboxReference) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{5}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *SessionSandboxReference) GetName() string {
@@ -896,7 +463,7 @@ type SessionSpec struct {
 
 func (x *SessionSpec) Reset() {
 	*x = SessionSpec{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[6]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -908,7 +475,7 @@ func (x *SessionSpec) String() string {
 func (*SessionSpec) ProtoMessage() {}
 
 func (x *SessionSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[6]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -921,7 +488,7 @@ func (x *SessionSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionSpec.ProtoReflect.Descriptor instead.
 func (*SessionSpec) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{6}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *SessionSpec) GetRunName() string {
@@ -1063,7 +630,7 @@ type SessionStatus struct {
 
 func (x *SessionStatus) Reset() {
 	*x = SessionStatus{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[7]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1075,7 +642,7 @@ func (x *SessionStatus) String() string {
 func (*SessionStatus) ProtoMessage() {}
 
 func (x *SessionStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[7]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1088,7 +655,7 @@ func (x *SessionStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionStatus.ProtoReflect.Descriptor instead.
 func (*SessionStatus) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{7}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *SessionStatus) GetPhase() SessionPhase {
@@ -1203,7 +770,7 @@ type Session struct {
 
 func (x *Session) Reset() {
 	*x = Session{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[8]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1215,7 +782,7 @@ func (x *Session) String() string {
 func (*Session) ProtoMessage() {}
 
 func (x *Session) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[8]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1228,7 +795,7 @@ func (x *Session) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Session.ProtoReflect.Descriptor instead.
 func (*Session) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{8}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Session) GetMetadata() *ObjectMeta {
@@ -1264,7 +831,7 @@ type SessionList struct {
 
 func (x *SessionList) Reset() {
 	*x = SessionList{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[9]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1276,7 +843,7 @@ func (x *SessionList) String() string {
 func (*SessionList) ProtoMessage() {}
 
 func (x *SessionList) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[9]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1289,7 +856,7 @@ func (x *SessionList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionList.ProtoReflect.Descriptor instead.
 func (*SessionList) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{9}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SessionList) GetMetadata() *ListMeta {
@@ -1324,7 +891,7 @@ type SessionToolCall struct {
 
 func (x *SessionToolCall) Reset() {
 	*x = SessionToolCall{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[10]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1336,7 +903,7 @@ func (x *SessionToolCall) String() string {
 func (*SessionToolCall) ProtoMessage() {}
 
 func (x *SessionToolCall) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[10]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1349,7 +916,7 @@ func (x *SessionToolCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionToolCall.ProtoReflect.Descriptor instead.
 func (*SessionToolCall) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{10}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *SessionToolCall) GetId() string {
@@ -1396,7 +963,7 @@ type SessionToolResult struct {
 
 func (x *SessionToolResult) Reset() {
 	*x = SessionToolResult{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[11]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1408,7 +975,7 @@ func (x *SessionToolResult) String() string {
 func (*SessionToolResult) ProtoMessage() {}
 
 func (x *SessionToolResult) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[11]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1421,7 +988,7 @@ func (x *SessionToolResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionToolResult.ProtoReflect.Descriptor instead.
 func (*SessionToolResult) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{11}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *SessionToolResult) GetId() string {
@@ -1478,7 +1045,7 @@ type SessionToolExecution struct {
 
 func (x *SessionToolExecution) Reset() {
 	*x = SessionToolExecution{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[12]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1490,7 +1057,7 @@ func (x *SessionToolExecution) String() string {
 func (*SessionToolExecution) ProtoMessage() {}
 
 func (x *SessionToolExecution) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[12]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1503,7 +1070,7 @@ func (x *SessionToolExecution) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionToolExecution.ProtoReflect.Descriptor instead.
 func (*SessionToolExecution) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{12}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *SessionToolExecution) GetCallIndex() int32 {
@@ -1555,7 +1122,7 @@ type SessionMessageSpec struct {
 
 func (x *SessionMessageSpec) Reset() {
 	*x = SessionMessageSpec{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[13]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1567,7 +1134,7 @@ func (x *SessionMessageSpec) String() string {
 func (*SessionMessageSpec) ProtoMessage() {}
 
 func (x *SessionMessageSpec) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[13]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1580,7 +1147,7 @@ func (x *SessionMessageSpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionMessageSpec.ProtoReflect.Descriptor instead.
 func (*SessionMessageSpec) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{13}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *SessionMessageSpec) GetSessionName() string {
@@ -1665,7 +1232,7 @@ type SessionMessageStatus struct {
 
 func (x *SessionMessageStatus) Reset() {
 	*x = SessionMessageStatus{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[14]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1677,7 +1244,7 @@ func (x *SessionMessageStatus) String() string {
 func (*SessionMessageStatus) ProtoMessage() {}
 
 func (x *SessionMessageStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[14]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1690,7 +1257,7 @@ func (x *SessionMessageStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionMessageStatus.ProtoReflect.Descriptor instead.
 func (*SessionMessageStatus) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{14}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *SessionMessageStatus) GetPhase() SessionMessagePhase {
@@ -1785,7 +1352,7 @@ type SessionMessage struct {
 
 func (x *SessionMessage) Reset() {
 	*x = SessionMessage{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[15]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1797,7 +1364,7 @@ func (x *SessionMessage) String() string {
 func (*SessionMessage) ProtoMessage() {}
 
 func (x *SessionMessage) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[15]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1810,7 +1377,7 @@ func (x *SessionMessage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionMessage.ProtoReflect.Descriptor instead.
 func (*SessionMessage) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{15}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SessionMessage) GetMetadata() *ObjectMeta {
@@ -1846,7 +1413,7 @@ type SessionMessageList struct {
 
 func (x *SessionMessageList) Reset() {
 	*x = SessionMessageList{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[16]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1858,7 +1425,7 @@ func (x *SessionMessageList) String() string {
 func (*SessionMessageList) ProtoMessage() {}
 
 func (x *SessionMessageList) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[16]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1871,7 +1438,7 @@ func (x *SessionMessageList) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionMessageList.ProtoReflect.Descriptor instead.
 func (*SessionMessageList) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{16}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SessionMessageList) GetMetadata() *ListMeta {
@@ -1903,7 +1470,7 @@ type WatchEvent struct {
 
 func (x *WatchEvent) Reset() {
 	*x = WatchEvent{}
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[17]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1915,7 +1482,7 @@ func (x *WatchEvent) String() string {
 func (*WatchEvent) ProtoMessage() {}
 
 func (x *WatchEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_v1alpha1_session_proto_msgTypes[17]
+	mi := &file_proto_v1alpha1_session_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1928,7 +1495,7 @@ func (x *WatchEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchEvent.ProtoReflect.Descriptor instead.
 func (*WatchEvent) Descriptor() ([]byte, []int) {
-	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{17}
+	return file_proto_v1alpha1_session_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *WatchEvent) GetType() WatchEventType {
@@ -1983,63 +1550,7 @@ var File_proto_v1alpha1_session_proto protoreflect.FileDescriptor
 
 const file_proto_v1alpha1_session_proto_rawDesc = "" +
 	"\n" +
-	"\x1cproto/v1alpha1/session.proto\x12\x13evalrunner.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xb5\x05\n" +
-	"\n" +
-	"ObjectMeta\x12\x12\n" +
-	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
-	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\x12)\n" +
-	"\x10resource_version\x18\x04 \x01(\tR\x0fresourceVersion\x12\x1e\n" +
-	"\n" +
-	"generation\x18\x05 \x01(\x03R\n" +
-	"generation\x12I\n" +
-	"\x12creation_timestamp\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\x11creationTimestamp\x12I\n" +
-	"\x12deletion_timestamp\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x11deletionTimestamp\x12C\n" +
-	"\x06labels\x18\b \x03(\v2+.evalrunner.v1alpha1.ObjectMeta.LabelsEntryR\x06labels\x12R\n" +
-	"\vannotations\x18\t \x03(\v20.evalrunner.v1alpha1.ObjectMeta.AnnotationsEntryR\vannotations\x12N\n" +
-	"\x10owner_references\x18\n" +
-	" \x03(\v2#.evalrunner.v1alpha1.OwnerReferenceR\x0fownerReferences\x12\x1e\n" +
-	"\n" +
-	"finalizers\x18\v \x03(\tR\n" +
-	"finalizers\x1a9\n" +
-	"\vLabelsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\x1a>\n" +
-	"\x10AnnotationsEntry\x12\x10\n" +
-	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xef\x01\n" +
-	"\x0eOwnerReference\x12\x1f\n" +
-	"\vapi_version\x18\x01 \x01(\tR\n" +
-	"apiVersion\x12\x12\n" +
-	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x04 \x01(\tR\x03uid\x12#\n" +
-	"\n" +
-	"controller\x18\x05 \x01(\bH\x00R\n" +
-	"controller\x88\x01\x01\x125\n" +
-	"\x14block_owner_deletion\x18\x06 \x01(\bH\x01R\x12blockOwnerDeletion\x88\x01\x01B\r\n" +
-	"\v_controllerB\x17\n" +
-	"\x15_block_owner_deletion\"\xe8\x01\n" +
-	"\tCondition\x12\x12\n" +
-	"\x04type\x18\x01 \x01(\tR\x04type\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\x12/\n" +
-	"\x13observed_generation\x18\x03 \x01(\x03R\x12observedGeneration\x12L\n" +
-	"\x14last_transition_time\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x12lastTransitionTime\x12\x16\n" +
-	"\x06reason\x18\x05 \x01(\tR\x06reason\x12\x18\n" +
-	"\amessage\x18\x06 \x01(\tR\amessage\"Q\n" +
-	"\bListMeta\x12)\n" +
-	"\x10resource_version\x18\x01 \x01(\tR\x0fresourceVersion\x12\x1a\n" +
-	"\bcontinue\x18\x02 \x01(\tR\bcontinue\"\xae\x01\n" +
-	"\n" +
-	"EvalTokens\x12\x14\n" +
-	"\x05input\x18\x01 \x01(\x03R\x05input\x12\x16\n" +
-	"\x06output\x18\x02 \x01(\x03R\x06output\x12\x14\n" +
-	"\x05total\x18\x03 \x01(\x03R\x05total\x12\x1c\n" +
-	"\treasoning\x18\x04 \x01(\x03R\treasoning\x12\x1d\n" +
-	"\n" +
-	"cache_read\x18\x05 \x01(\x03R\tcacheRead\x12\x1f\n" +
-	"\vcache_write\x18\x06 \x01(\x03R\n" +
-	"cacheWrite\"u\n" +
+	"\x1cproto/v1alpha1/session.proto\x12\x13evalrunner.v1alpha1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1bproto/v1alpha1/common.proto\"u\n" +
 	"\x17SessionSandboxReference\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
 	"\tnamespace\x18\x02 \x01(\tR\tnamespace\x12(\n" +
@@ -2187,80 +1698,71 @@ func file_proto_v1alpha1_session_proto_rawDescGZIP() []byte {
 }
 
 var file_proto_v1alpha1_session_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_proto_v1alpha1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_proto_v1alpha1_session_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_proto_v1alpha1_session_proto_goTypes = []any{
 	(SessionPhase)(0),               // 0: evalrunner.v1alpha1.SessionPhase
 	(SessionOutcome)(0),             // 1: evalrunner.v1alpha1.SessionOutcome
 	(SessionMessageRole)(0),         // 2: evalrunner.v1alpha1.SessionMessageRole
 	(SessionMessagePhase)(0),        // 3: evalrunner.v1alpha1.SessionMessagePhase
 	(WatchEventType)(0),             // 4: evalrunner.v1alpha1.WatchEventType
-	(*ObjectMeta)(nil),              // 5: evalrunner.v1alpha1.ObjectMeta
-	(*OwnerReference)(nil),          // 6: evalrunner.v1alpha1.OwnerReference
-	(*Condition)(nil),               // 7: evalrunner.v1alpha1.Condition
-	(*ListMeta)(nil),                // 8: evalrunner.v1alpha1.ListMeta
-	(*EvalTokens)(nil),              // 9: evalrunner.v1alpha1.EvalTokens
-	(*SessionSandboxReference)(nil), // 10: evalrunner.v1alpha1.SessionSandboxReference
-	(*SessionSpec)(nil),             // 11: evalrunner.v1alpha1.SessionSpec
-	(*SessionStatus)(nil),           // 12: evalrunner.v1alpha1.SessionStatus
-	(*Session)(nil),                 // 13: evalrunner.v1alpha1.Session
-	(*SessionList)(nil),             // 14: evalrunner.v1alpha1.SessionList
-	(*SessionToolCall)(nil),         // 15: evalrunner.v1alpha1.SessionToolCall
-	(*SessionToolResult)(nil),       // 16: evalrunner.v1alpha1.SessionToolResult
-	(*SessionToolExecution)(nil),    // 17: evalrunner.v1alpha1.SessionToolExecution
-	(*SessionMessageSpec)(nil),      // 18: evalrunner.v1alpha1.SessionMessageSpec
-	(*SessionMessageStatus)(nil),    // 19: evalrunner.v1alpha1.SessionMessageStatus
-	(*SessionMessage)(nil),          // 20: evalrunner.v1alpha1.SessionMessage
-	(*SessionMessageList)(nil),      // 21: evalrunner.v1alpha1.SessionMessageList
-	(*WatchEvent)(nil),              // 22: evalrunner.v1alpha1.WatchEvent
-	nil,                             // 23: evalrunner.v1alpha1.ObjectMeta.LabelsEntry
-	nil,                             // 24: evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
-	nil,                             // 25: evalrunner.v1alpha1.SessionSpec.EnvEntry
-	(*timestamppb.Timestamp)(nil),   // 26: google.protobuf.Timestamp
+	(*SessionSandboxReference)(nil), // 5: evalrunner.v1alpha1.SessionSandboxReference
+	(*SessionSpec)(nil),             // 6: evalrunner.v1alpha1.SessionSpec
+	(*SessionStatus)(nil),           // 7: evalrunner.v1alpha1.SessionStatus
+	(*Session)(nil),                 // 8: evalrunner.v1alpha1.Session
+	(*SessionList)(nil),             // 9: evalrunner.v1alpha1.SessionList
+	(*SessionToolCall)(nil),         // 10: evalrunner.v1alpha1.SessionToolCall
+	(*SessionToolResult)(nil),       // 11: evalrunner.v1alpha1.SessionToolResult
+	(*SessionToolExecution)(nil),    // 12: evalrunner.v1alpha1.SessionToolExecution
+	(*SessionMessageSpec)(nil),      // 13: evalrunner.v1alpha1.SessionMessageSpec
+	(*SessionMessageStatus)(nil),    // 14: evalrunner.v1alpha1.SessionMessageStatus
+	(*SessionMessage)(nil),          // 15: evalrunner.v1alpha1.SessionMessage
+	(*SessionMessageList)(nil),      // 16: evalrunner.v1alpha1.SessionMessageList
+	(*WatchEvent)(nil),              // 17: evalrunner.v1alpha1.WatchEvent
+	nil,                             // 18: evalrunner.v1alpha1.SessionSpec.EnvEntry
+	(*timestamppb.Timestamp)(nil),   // 19: google.protobuf.Timestamp
+	(*Condition)(nil),               // 20: evalrunner.v1alpha1.Condition
+	(*EvalTokens)(nil),              // 21: evalrunner.v1alpha1.EvalTokens
+	(*ObjectMeta)(nil),              // 22: evalrunner.v1alpha1.ObjectMeta
+	(*ListMeta)(nil),                // 23: evalrunner.v1alpha1.ListMeta
 }
 var file_proto_v1alpha1_session_proto_depIdxs = []int32{
-	26, // 0: evalrunner.v1alpha1.ObjectMeta.creation_timestamp:type_name -> google.protobuf.Timestamp
-	26, // 1: evalrunner.v1alpha1.ObjectMeta.deletion_timestamp:type_name -> google.protobuf.Timestamp
-	23, // 2: evalrunner.v1alpha1.ObjectMeta.labels:type_name -> evalrunner.v1alpha1.ObjectMeta.LabelsEntry
-	24, // 3: evalrunner.v1alpha1.ObjectMeta.annotations:type_name -> evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
-	6,  // 4: evalrunner.v1alpha1.ObjectMeta.owner_references:type_name -> evalrunner.v1alpha1.OwnerReference
-	26, // 5: evalrunner.v1alpha1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
-	10, // 6: evalrunner.v1alpha1.SessionSpec.sandbox:type_name -> evalrunner.v1alpha1.SessionSandboxReference
-	25, // 7: evalrunner.v1alpha1.SessionSpec.env:type_name -> evalrunner.v1alpha1.SessionSpec.EnvEntry
-	26, // 8: evalrunner.v1alpha1.SessionSpec.deadline:type_name -> google.protobuf.Timestamp
-	0,  // 9: evalrunner.v1alpha1.SessionStatus.phase:type_name -> evalrunner.v1alpha1.SessionPhase
-	1,  // 10: evalrunner.v1alpha1.SessionStatus.outcome:type_name -> evalrunner.v1alpha1.SessionOutcome
-	7,  // 11: evalrunner.v1alpha1.SessionStatus.conditions:type_name -> evalrunner.v1alpha1.Condition
-	9,  // 12: evalrunner.v1alpha1.SessionStatus.tokens:type_name -> evalrunner.v1alpha1.EvalTokens
-	26, // 13: evalrunner.v1alpha1.SessionStatus.started_at:type_name -> google.protobuf.Timestamp
-	26, // 14: evalrunner.v1alpha1.SessionStatus.finished_at:type_name -> google.protobuf.Timestamp
-	26, // 15: evalrunner.v1alpha1.SessionStatus.observed_at:type_name -> google.protobuf.Timestamp
-	5,  // 16: evalrunner.v1alpha1.Session.metadata:type_name -> evalrunner.v1alpha1.ObjectMeta
-	11, // 17: evalrunner.v1alpha1.Session.spec:type_name -> evalrunner.v1alpha1.SessionSpec
-	12, // 18: evalrunner.v1alpha1.Session.status:type_name -> evalrunner.v1alpha1.SessionStatus
-	8,  // 19: evalrunner.v1alpha1.SessionList.metadata:type_name -> evalrunner.v1alpha1.ListMeta
-	13, // 20: evalrunner.v1alpha1.SessionList.items:type_name -> evalrunner.v1alpha1.Session
-	26, // 21: evalrunner.v1alpha1.SessionToolExecution.started_at:type_name -> google.protobuf.Timestamp
-	2,  // 22: evalrunner.v1alpha1.SessionMessageSpec.role:type_name -> evalrunner.v1alpha1.SessionMessageRole
-	3,  // 23: evalrunner.v1alpha1.SessionMessageStatus.phase:type_name -> evalrunner.v1alpha1.SessionMessagePhase
-	15, // 24: evalrunner.v1alpha1.SessionMessageStatus.tool_calls:type_name -> evalrunner.v1alpha1.SessionToolCall
-	16, // 25: evalrunner.v1alpha1.SessionMessageStatus.tool_results:type_name -> evalrunner.v1alpha1.SessionToolResult
-	9,  // 26: evalrunner.v1alpha1.SessionMessageStatus.tokens:type_name -> evalrunner.v1alpha1.EvalTokens
-	17, // 27: evalrunner.v1alpha1.SessionMessageStatus.active_tool_execution:type_name -> evalrunner.v1alpha1.SessionToolExecution
-	26, // 28: evalrunner.v1alpha1.SessionMessageStatus.started_at:type_name -> google.protobuf.Timestamp
-	26, // 29: evalrunner.v1alpha1.SessionMessageStatus.finished_at:type_name -> google.protobuf.Timestamp
-	5,  // 30: evalrunner.v1alpha1.SessionMessage.metadata:type_name -> evalrunner.v1alpha1.ObjectMeta
-	18, // 31: evalrunner.v1alpha1.SessionMessage.spec:type_name -> evalrunner.v1alpha1.SessionMessageSpec
-	19, // 32: evalrunner.v1alpha1.SessionMessage.status:type_name -> evalrunner.v1alpha1.SessionMessageStatus
-	8,  // 33: evalrunner.v1alpha1.SessionMessageList.metadata:type_name -> evalrunner.v1alpha1.ListMeta
-	20, // 34: evalrunner.v1alpha1.SessionMessageList.items:type_name -> evalrunner.v1alpha1.SessionMessage
-	4,  // 35: evalrunner.v1alpha1.WatchEvent.type:type_name -> evalrunner.v1alpha1.WatchEventType
-	13, // 36: evalrunner.v1alpha1.WatchEvent.session:type_name -> evalrunner.v1alpha1.Session
-	20, // 37: evalrunner.v1alpha1.WatchEvent.session_message:type_name -> evalrunner.v1alpha1.SessionMessage
-	38, // [38:38] is the sub-list for method output_type
-	38, // [38:38] is the sub-list for method input_type
-	38, // [38:38] is the sub-list for extension type_name
-	38, // [38:38] is the sub-list for extension extendee
-	0,  // [0:38] is the sub-list for field type_name
+	5,  // 0: evalrunner.v1alpha1.SessionSpec.sandbox:type_name -> evalrunner.v1alpha1.SessionSandboxReference
+	18, // 1: evalrunner.v1alpha1.SessionSpec.env:type_name -> evalrunner.v1alpha1.SessionSpec.EnvEntry
+	19, // 2: evalrunner.v1alpha1.SessionSpec.deadline:type_name -> google.protobuf.Timestamp
+	0,  // 3: evalrunner.v1alpha1.SessionStatus.phase:type_name -> evalrunner.v1alpha1.SessionPhase
+	1,  // 4: evalrunner.v1alpha1.SessionStatus.outcome:type_name -> evalrunner.v1alpha1.SessionOutcome
+	20, // 5: evalrunner.v1alpha1.SessionStatus.conditions:type_name -> evalrunner.v1alpha1.Condition
+	21, // 6: evalrunner.v1alpha1.SessionStatus.tokens:type_name -> evalrunner.v1alpha1.EvalTokens
+	19, // 7: evalrunner.v1alpha1.SessionStatus.started_at:type_name -> google.protobuf.Timestamp
+	19, // 8: evalrunner.v1alpha1.SessionStatus.finished_at:type_name -> google.protobuf.Timestamp
+	19, // 9: evalrunner.v1alpha1.SessionStatus.observed_at:type_name -> google.protobuf.Timestamp
+	22, // 10: evalrunner.v1alpha1.Session.metadata:type_name -> evalrunner.v1alpha1.ObjectMeta
+	6,  // 11: evalrunner.v1alpha1.Session.spec:type_name -> evalrunner.v1alpha1.SessionSpec
+	7,  // 12: evalrunner.v1alpha1.Session.status:type_name -> evalrunner.v1alpha1.SessionStatus
+	23, // 13: evalrunner.v1alpha1.SessionList.metadata:type_name -> evalrunner.v1alpha1.ListMeta
+	8,  // 14: evalrunner.v1alpha1.SessionList.items:type_name -> evalrunner.v1alpha1.Session
+	19, // 15: evalrunner.v1alpha1.SessionToolExecution.started_at:type_name -> google.protobuf.Timestamp
+	2,  // 16: evalrunner.v1alpha1.SessionMessageSpec.role:type_name -> evalrunner.v1alpha1.SessionMessageRole
+	3,  // 17: evalrunner.v1alpha1.SessionMessageStatus.phase:type_name -> evalrunner.v1alpha1.SessionMessagePhase
+	10, // 18: evalrunner.v1alpha1.SessionMessageStatus.tool_calls:type_name -> evalrunner.v1alpha1.SessionToolCall
+	11, // 19: evalrunner.v1alpha1.SessionMessageStatus.tool_results:type_name -> evalrunner.v1alpha1.SessionToolResult
+	21, // 20: evalrunner.v1alpha1.SessionMessageStatus.tokens:type_name -> evalrunner.v1alpha1.EvalTokens
+	12, // 21: evalrunner.v1alpha1.SessionMessageStatus.active_tool_execution:type_name -> evalrunner.v1alpha1.SessionToolExecution
+	19, // 22: evalrunner.v1alpha1.SessionMessageStatus.started_at:type_name -> google.protobuf.Timestamp
+	19, // 23: evalrunner.v1alpha1.SessionMessageStatus.finished_at:type_name -> google.protobuf.Timestamp
+	22, // 24: evalrunner.v1alpha1.SessionMessage.metadata:type_name -> evalrunner.v1alpha1.ObjectMeta
+	13, // 25: evalrunner.v1alpha1.SessionMessage.spec:type_name -> evalrunner.v1alpha1.SessionMessageSpec
+	14, // 26: evalrunner.v1alpha1.SessionMessage.status:type_name -> evalrunner.v1alpha1.SessionMessageStatus
+	23, // 27: evalrunner.v1alpha1.SessionMessageList.metadata:type_name -> evalrunner.v1alpha1.ListMeta
+	15, // 28: evalrunner.v1alpha1.SessionMessageList.items:type_name -> evalrunner.v1alpha1.SessionMessage
+	4,  // 29: evalrunner.v1alpha1.WatchEvent.type:type_name -> evalrunner.v1alpha1.WatchEventType
+	8,  // 30: evalrunner.v1alpha1.WatchEvent.session:type_name -> evalrunner.v1alpha1.Session
+	15, // 31: evalrunner.v1alpha1.WatchEvent.session_message:type_name -> evalrunner.v1alpha1.SessionMessage
+	32, // [32:32] is the sub-list for method output_type
+	32, // [32:32] is the sub-list for method input_type
+	32, // [32:32] is the sub-list for extension type_name
+	32, // [32:32] is the sub-list for extension extendee
+	0,  // [0:32] is the sub-list for field type_name
 }
 
 func init() { file_proto_v1alpha1_session_proto_init() }
@@ -2268,8 +1770,8 @@ func file_proto_v1alpha1_session_proto_init() {
 	if File_proto_v1alpha1_session_proto != nil {
 		return
 	}
-	file_proto_v1alpha1_session_proto_msgTypes[1].OneofWrappers = []any{}
-	file_proto_v1alpha1_session_proto_msgTypes[17].OneofWrappers = []any{
+	file_proto_v1alpha1_common_proto_init()
+	file_proto_v1alpha1_session_proto_msgTypes[12].OneofWrappers = []any{
 		(*WatchEvent_Session)(nil),
 		(*WatchEvent_SessionMessage)(nil),
 	}
@@ -2279,7 +1781,7 @@ func file_proto_v1alpha1_session_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_v1alpha1_session_proto_rawDesc), len(file_proto_v1alpha1_session_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   21,
+			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

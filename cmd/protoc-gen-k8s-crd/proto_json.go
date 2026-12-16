@@ -25,13 +25,12 @@ import (
 )
 
 func generateProtoJSONFile(plugin *protogen.Plugin, file *protogen.File, config *pluginConfig) error {
-	if config.apiVersion == "" {
-		return fmt.Errorf("proto-json mode requires api_version option")
-	}
-
-	reachableMessages, reachableEnums := collectProtoJSONReachable(file)
+	reachableMessages, reachableEnums, hasRoots := collectProtoJSONReachable(file)
 	if len(reachableMessages) == 0 && len(reachableEnums) == 0 {
 		return nil
+	}
+	if hasRoots && config.apiVersion == "" {
+		return fmt.Errorf("proto-json mode requires api_version option")
 	}
 
 	packageName := config.packageName
@@ -42,19 +41,34 @@ func generateProtoJSONFile(plugin *protogen.Plugin, file *protogen.File, config 
 	baseName := strings.TrimSuffix(filepath.Base(file.Desc.Path()), ".proto")
 	outputName := baseName + "_json.pb.go"
 
-	var buffer bytes.Buffer
-	writeProtoJSONHeader(&buffer, file.Desc.Path(), packageName, config.apiVersion)
-
+	var orderedEnums []*protogen.Enum
 	for _, enum := range file.Enums {
 		if reachableEnums[enum] {
-			writeProtoEnumJSON(&buffer, enum)
+			orderedEnums = append(orderedEnums, enum)
 		}
 	}
+	var orderedMessages []*protogen.Message
 	for _, message := range file.Messages {
 		if reachableMessages[message] {
-			if err := writeProtoMessageJSON(&buffer, message); err != nil {
-				return err
-			}
+			orderedMessages = append(orderedMessages, message)
+		}
+	}
+	if len(orderedEnums) == 0 && len(orderedMessages) == 0 {
+		return nil
+	}
+
+	emitHelpers := !importsSameGoPackage(plugin, file)
+	needFmt := emitHelpers || len(orderedEnums) > 0
+
+	var buffer bytes.Buffer
+	writeProtoJSONHeader(&buffer, file.Desc.Path(), packageName, emitHelpers, needFmt)
+
+	for _, enum := range orderedEnums {
+		writeProtoEnumJSON(&buffer, enum)
+	}
+	for _, message := range orderedMessages {
+		if err := writeProtoMessageJSON(&buffer, message, config); err != nil {
+			return err
 		}
 	}
 
@@ -70,9 +84,21 @@ func generateProtoJSONFile(plugin *protogen.Plugin, file *protogen.File, config 
 	return nil
 }
 
-func collectProtoJSONReachable(file *protogen.File) (map[*protogen.Message]bool, map[*protogen.Enum]bool) {
+func importsSameGoPackage(plugin *protogen.Plugin, file *protogen.File) bool {
+	imports := file.Desc.Imports()
+	for i := 0; i < imports.Len(); i++ {
+		importedFile := plugin.FilesByPath[imports.Get(i).Path()]
+		if importedFile != nil && importedFile.GoImportPath == file.GoImportPath && importedFile.GoPackageName == file.GoPackageName {
+			return true
+		}
+	}
+	return false
+}
+
+func collectProtoJSONReachable(file *protogen.File) (map[*protogen.Message]bool, map[*protogen.Enum]bool, bool) {
 	reachableMessages := make(map[*protogen.Message]bool)
 	reachableEnums := make(map[*protogen.Enum]bool)
+	hasRoots := false
 
 	var visitMessage func(message *protogen.Message)
 	visitMessage = func(message *protogen.Message) {
@@ -107,14 +133,26 @@ func collectProtoJSONReachable(file *protogen.File) (map[*protogen.Message]bool,
 
 	for _, message := range file.Messages {
 		if classifyRootMessage(message) != messageKindRegular {
+			hasRoots = true
 			visitMessage(message)
 		}
 	}
 
-	return reachableMessages, reachableEnums
+	// Shared library files without CRD roots (such as common.proto) emit codecs for all
+	// top-level messages and enums they define.
+	if !hasRoots {
+		for _, enum := range file.Enums {
+			reachableEnums[enum] = true
+		}
+		for _, message := range file.Messages {
+			visitMessage(message)
+		}
+	}
+
+	return reachableMessages, reachableEnums, hasRoots
 }
 
-func writeProtoJSONHeader(buffer *bytes.Buffer, sourcePath, packageName, apiVersion string) {
+func writeProtoJSONHeader(buffer *bytes.Buffer, sourcePath, packageName string, emitHelpers, needFmt bool) {
 	buffer.WriteString(`// Copyright 2026 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -138,13 +176,19 @@ func writeProtoJSONHeader(buffer *bytes.Buffer, sourcePath, packageName, apiVers
 	fmt.Fprintln(buffer, "import (")
 	fmt.Fprintln(buffer, `"bytes"`)
 	fmt.Fprintln(buffer, `"encoding/json"`)
-	fmt.Fprintln(buffer, `"fmt"`)
-	fmt.Fprintln(buffer, `"time"`)
-	fmt.Fprintln(buffer)
-	fmt.Fprintln(buffer, `"google.golang.org/protobuf/types/known/timestamppb"`)
+	if needFmt {
+		fmt.Fprintln(buffer, `"fmt"`)
+	}
+	if emitHelpers {
+		fmt.Fprintln(buffer, `"time"`)
+		fmt.Fprintln(buffer)
+		fmt.Fprintln(buffer, `"google.golang.org/protobuf/types/known/timestamppb"`)
+	}
 	fmt.Fprintln(buffer, ")")
 	fmt.Fprintln(buffer)
-	linef(buffer, "const k8sAPIVersion = %q", apiVersion)
+	if !emitHelpers {
+		return
+	}
 	fmt.Fprintln(buffer, `const rfc3339MicroFormat = "2006-01-02T15:04:05.000000Z07:00"`)
 	fmt.Fprintln(buffer)
 	buffer.WriteString(`type k8sTimestamp struct {
@@ -311,7 +355,7 @@ func writeProtoEnumJSON(buffer *bytes.Buffer, enum *protogen.Enum) {
 	fmt.Fprintln(buffer)
 }
 
-func writeProtoMessageJSON(buffer *bytes.Buffer, message *protogen.Message) error {
+func writeProtoMessageJSON(buffer *bytes.Buffer, message *protogen.Message, config *pluginConfig) error {
 	kind := classifyRootMessage(message)
 	typeName := message.GoIdent.GoName
 	wireTypeName := lowerFirst(typeName) + "K8sJSON"
@@ -329,8 +373,12 @@ func writeProtoMessageJSON(buffer *bytes.Buffer, message *protogen.Message) erro
 		if err != nil {
 			return err
 		}
+		omitempty, err := protoJSONFieldOmitempty(message, field, kind)
+		if err != nil {
+			return err
+		}
 		tag := field.Desc.JSONName()
-		if protoJSONFieldOmitempty(message, field, kind) {
+		if omitempty {
 			tag += ",omitempty"
 		}
 		linef(buffer, "%s %s `json:%q`", field.GoName, wireFieldType, tag)
@@ -345,7 +393,7 @@ func writeProtoMessageJSON(buffer *bytes.Buffer, message *protogen.Message) erro
 	fmt.Fprintln(buffer, "}")
 	linef(buffer, "wire := %s{", wireTypeName)
 	if kind == messageKindObjectRoot || kind == messageKindListRoot {
-		fmt.Fprintln(buffer, "APIVersion: k8sAPIVersion,")
+		linef(buffer, "APIVersion: %q,", config.apiVersion)
 		linef(buffer, "Kind: %q,", typeName)
 	}
 	for _, field := range message.Fields {
@@ -411,7 +459,7 @@ func protoJSONFieldType(field *protogen.Field) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if field.Desc.HasOptionalKeyword() {
+	if field.Message == nil && field.Desc.HasOptionalKeyword() {
 		return "*" + baseType, nil
 	}
 	return baseType, nil
@@ -463,22 +511,27 @@ func isMicroTimeField(field *protogen.Field) bool {
 	return ok && customType == "metav1.MicroTime"
 }
 
-func protoJSONFieldOmitempty(message *protogen.Message, field *protogen.Field, parentKind messageKind) bool {
+func protoJSONFieldOmitempty(message *protogen.Message, field *protogen.Field, parentKind messageKind) (bool, error) {
+	if override, ok, err := parseOmitemptyDirective(field); err != nil {
+		return false, err
+	} else if ok {
+		return override, nil
+	}
 	if parentKind == messageKindObjectRoot {
-		return true
+		return true, nil
 	}
 	if parentKind == messageKindListRoot {
-		return field.Desc.Name() != "items"
+		return field.Desc.Name() != "items", nil
 	}
 	switch message.Desc.Name() {
 	case "ObjectMeta", "ListMeta", "EvalTokens":
-		return true
+		return true, nil
 	case "OwnerReference":
-		return field.Desc.HasOptionalKeyword()
+		return field.Desc.HasOptionalKeyword(), nil
 	case "Condition":
-		return field.Desc.Name() == "observed_generation"
+		return field.Desc.Name() == "observed_generation", nil
 	default:
-		return hasCommentMarker(field.Comments.Leading, markerOptional) || field.Desc.HasOptionalKeyword()
+		return hasCommentMarker(field.Comments.Leading, markerOptional) || field.Desc.HasOptionalKeyword(), nil
 	}
 }
 

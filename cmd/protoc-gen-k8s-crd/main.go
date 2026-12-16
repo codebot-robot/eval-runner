@@ -430,18 +430,26 @@ func validateField(field *protogen.Field) error {
 
 func writeField(buffer *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) error {
 	writeFilteredComments(buffer, field.Comments.Leading)
-	goName := snakeToPascal(string(field.Desc.Name()))
+	goName, err := fieldGoName(field)
+	if err != nil {
+		return err
+	}
 	goType, err := fieldGoType(field, parentKind, config)
 	if err != nil {
 		return err
 	}
 	jsonName := field.Desc.JSONName()
-	omitempty := hasCommentMarker(field.Comments.Leading, markerOptional)
+	omitempty := hasCommentMarker(field.Comments.Leading, markerOptional) || field.Desc.HasOptionalKeyword()
 	if parentKind == messageKindObjectRoot && (field.Desc.Name() == "spec" || field.Desc.Name() == "status") {
 		omitempty = true
 	}
 	if parentKind == messageKindListRoot && field.Desc.Name() == "items" {
 		omitempty = false
+	}
+	if override, ok, err := parseOmitemptyDirective(field); err != nil {
+		return err
+	} else if ok {
+		omitempty = override
 	}
 	tag := jsonName
 	if omitempty {
@@ -449,6 +457,42 @@ func writeField(buffer *bytes.Buffer, field *protogen.Field, parentKind messageK
 	}
 	linef(buffer, "%s %s `json:%q`", goName, goType, tag)
 	return nil
+}
+
+func fieldGoName(field *protogen.Field) (string, error) {
+	if customName, ok := commentDirective(field.Comments.Leading, "name"); ok {
+		if customName == "" {
+			return "", fmt.Errorf("field %s: empty +k8s:crd:name directive", field.Desc.FullName())
+		}
+		return customName, nil
+	}
+	return snakeToPascal(string(field.Desc.Name())), nil
+}
+
+func fieldCustomType(field *protogen.Field) (string, bool, error) {
+	customType, ok := commentDirective(field.Comments.Leading, "type")
+	if !ok {
+		return "", false, nil
+	}
+	if customType == "" {
+		return "", false, fmt.Errorf("field %s: empty +k8s:crd:type directive", field.Desc.FullName())
+	}
+	return customType, true, nil
+}
+
+func parseOmitemptyDirective(field *protogen.Field) (bool, bool, error) {
+	override, ok := commentDirective(field.Comments.Leading, "omitempty")
+	if !ok {
+		return false, false, nil
+	}
+	switch override {
+	case "true":
+		return true, true, nil
+	case "false":
+		return false, true, nil
+	default:
+		return false, false, fmt.Errorf("field %s: invalid +k8s:crd:omitempty value %q (expected true or false)", field.Desc.FullName(), override)
+	}
 }
 
 func fieldGoType(field *protogen.Field, parentKind messageKind, config *pluginConfig) (string, error) {
@@ -476,7 +520,9 @@ func fieldGoType(field *protogen.Field, parentKind messageKind, config *pluginCo
 	if field.Message != nil {
 		fullName := string(field.Message.Desc.FullName())
 		if fullName == "google.protobuf.Timestamp" {
-			if customType, ok := commentDirective(field.Comments.Leading, "type"); ok {
+			if customType, ok, err := fieldCustomType(field); err != nil {
+				return "", err
+			} else if ok {
 				return "*" + customType, nil
 			}
 			return "*metav1.Time", nil
@@ -505,7 +551,9 @@ func singularGoType(field *protogen.Field, config *pluginConfig) (string, error)
 	if field.Message != nil {
 		fullName := string(field.Message.Desc.FullName())
 		if fullName == "google.protobuf.Timestamp" {
-			if customType, ok := commentDirective(field.Comments.Leading, "type"); ok {
+			if customType, ok, err := fieldCustomType(field); err != nil {
+				return "", err
+			} else if ok {
 				return customType, nil
 			}
 			return "metav1.Time", nil
@@ -514,6 +562,11 @@ func singularGoType(field *protogen.Field, config *pluginConfig) (string, error)
 	}
 	if field.Enum != nil {
 		return field.Enum.GoIdent.GoName, nil
+	}
+	if customType, ok, err := fieldCustomType(field); err != nil {
+		return "", err
+	} else if ok {
+		return customType, nil
 	}
 	goType, err := scalarGoType(field.Desc.Kind())
 	if err != nil {
@@ -610,7 +663,10 @@ func writeDeepCopy(buffer *bytes.Buffer, message *protogen.Message, config *plug
 }
 
 func writeFieldDeepCopy(buffer *bytes.Buffer, field *protogen.Field, parentKind messageKind, config *pluginConfig) error {
-	goName := snakeToPascal(string(field.Desc.Name()))
+	goName, err := fieldGoName(field)
+	if err != nil {
+		return err
+	}
 
 	if field.Desc.IsMap() {
 		goType, err := fieldGoType(field, parentKind, config)
@@ -753,6 +809,19 @@ func upperSnake(pascal string) string {
 	return builder.String()
 }
 
+var pascalAcronyms = map[string]string{
+	"id":     "ID",
+	"ids":    "IDs",
+	"url":    "URL",
+	"uid":    "UID",
+	"usd":    "USD",
+	"ci":     "CI",
+	"sd":     "SD",
+	"gcp":    "GCP",
+	"gke":    "GKE",
+	"github": "GitHub",
+}
+
 func snakeToPascal(snake string) string {
 	parts := strings.Split(snake, "_")
 	var builder strings.Builder
@@ -761,8 +830,8 @@ func snakeToPascal(snake string) string {
 			continue
 		}
 		lower := strings.ToLower(part)
-		if lower == "id" {
-			builder.WriteString("ID")
+		if acronym, ok := pascalAcronyms[lower]; ok {
+			builder.WriteString(acronym)
 			continue
 		}
 		runes := []rune(lower)

@@ -1,0 +1,72 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package evalrunner.v1alpha1;
+
+option go_package = "github.com/gke-labs/eval-runner/proto/v1alpha1";
+
+import "google/protobuf/timestamp.proto";
+
+// ObjectMeta holds the minimal Kubernetes-style object metadata stored for resources.
+message ObjectMeta {
+  string name = 1;
+  string namespace = 2;
+  string uid = 3;
+  string resource_version = 4;
+  int64 generation = 5;
+  google.protobuf.Timestamp creation_timestamp = 6;
+  google.protobuf.Timestamp deletion_timestamp = 7;
+  map<string, string> labels = 8;
+  map<string, string> annotations = 9;
+  repeated OwnerReference owner_references = 10;
+  repeated string finalizers = 11;
+}
+
+// OwnerReference links a dependent resource to an owning object.
+message OwnerReference {
+  string api_version = 1;
+  string kind = 2;
+  string name = 3;
+  string uid = 4;
+  optional bool controller = 5;
+  optional bool block_owner_deletion = 6;
+}
+
+// Condition records a Kubernetes-style status condition.
+message Condition {
+  string type = 1;
+  string status = 2;
+  int64 observed_generation = 3;
+  google.protobuf.Timestamp last_transition_time = 4;
+  string reason = 5;
+  string message = 6;
+}
+
+// ListMeta holds Kubernetes-style collection metadata for list responses.
+message ListMeta {
+  string resource_version = 1;
+  string continue = 2;
+}
+
+// EvalTokens records token usage breakdown for a model call, eval, or Session.
+message EvalTokens {
+  int64 input = 1;
+  int64 output = 2;
+  int64 total = 3;
+  int64 reasoning = 4;
+  int64 cache_read = 5;
+  int64 cache_write = 6;
+}

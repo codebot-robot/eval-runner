@@ -21,107 +21,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"time"
-
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
-
-const k8sAPIVersion = "evalrunner.gke-labs.dev/v1alpha1"
-const rfc3339MicroFormat = "2006-01-02T15:04:05.000000Z07:00"
-
-type k8sTimestamp struct {
-	value *timestamppb.Timestamp
-}
-
-func wrapK8sTimestamp(value *timestamppb.Timestamp) *k8sTimestamp {
-	if value == nil {
-		return nil
-	}
-	return &k8sTimestamp{value: value}
-}
-
-func unwrapK8sTimestamp(wrapped *k8sTimestamp) *timestamppb.Timestamp {
-	if wrapped == nil {
-		return nil
-	}
-	return wrapped.value
-}
-
-func (t k8sTimestamp) MarshalJSON() ([]byte, error) {
-	if t.value == nil {
-		return []byte("null"), nil
-	}
-	return json.Marshal(t.value.AsTime().UTC().Format(time.RFC3339))
-}
-
-func (t *k8sTimestamp) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		t.value = nil
-		return nil
-	}
-	var raw string
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return err
-	}
-	if raw == "" {
-		t.value = nil
-		return nil
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		return fmt.Errorf("parsing timestamp %q: %w", raw, err)
-	}
-	t.value = timestamppb.New(parsed.UTC())
-	return nil
-}
-
-type k8sMicroTimestamp struct {
-	value *timestamppb.Timestamp
-}
-
-func wrapK8sMicroTimestamp(value *timestamppb.Timestamp) *k8sMicroTimestamp {
-	if value == nil {
-		return nil
-	}
-	return &k8sMicroTimestamp{value: value}
-}
-
-func unwrapK8sMicroTimestamp(wrapped *k8sMicroTimestamp) *timestamppb.Timestamp {
-	if wrapped == nil {
-		return nil
-	}
-	return wrapped.value
-}
-
-func (t k8sMicroTimestamp) MarshalJSON() ([]byte, error) {
-	if t.value == nil {
-		return []byte("null"), nil
-	}
-	return json.Marshal(t.value.AsTime().UTC().Format(rfc3339MicroFormat))
-}
-
-func (t *k8sMicroTimestamp) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		t.value = nil
-		return nil
-	}
-	var raw string
-	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return err
-	}
-	if raw == "" {
-		t.value = nil
-		return nil
-	}
-	parsed, err := time.Parse(time.RFC3339Nano, raw)
-	if err != nil {
-		return fmt.Errorf("parsing microsecond timestamp %q: %w", raw, err)
-	}
-	t.value = timestamppb.New(parsed.UTC())
-	return nil
-}
 
 // MarshalJSON encodes SessionPhase as its Kubernetes string wire value.
 func (e SessionPhase) MarshalJSON() ([]byte, error) {
@@ -333,239 +233,6 @@ func (e *SessionMessagePhase) UnmarshalJSON(data []byte) error {
 	}
 }
 
-type objectMetaK8sJSON struct {
-	Name              string            `json:"name,omitempty"`
-	Namespace         string            `json:"namespace,omitempty"`
-	Uid               string            `json:"uid,omitempty"`
-	ResourceVersion   string            `json:"resourceVersion,omitempty"`
-	Generation        int64             `json:"generation,omitempty"`
-	CreationTimestamp *k8sTimestamp     `json:"creationTimestamp,omitempty"`
-	DeletionTimestamp *k8sTimestamp     `json:"deletionTimestamp,omitempty"`
-	Labels            map[string]string `json:"labels,omitempty"`
-	Annotations       map[string]string `json:"annotations,omitempty"`
-	OwnerReferences   []*OwnerReference `json:"ownerReferences,omitempty"`
-	Finalizers        []string          `json:"finalizers,omitempty"`
-}
-
-// MarshalJSON encodes ObjectMeta in Kubernetes CRD JSON wire format.
-func (m *ObjectMeta) MarshalJSON() ([]byte, error) {
-	if m == nil {
-		return []byte("null"), nil
-	}
-	wire := objectMetaK8sJSON{
-		Name:              m.Name,
-		Namespace:         m.Namespace,
-		Uid:               m.Uid,
-		ResourceVersion:   m.ResourceVersion,
-		Generation:        m.Generation,
-		CreationTimestamp: wrapK8sTimestamp(m.CreationTimestamp),
-		DeletionTimestamp: wrapK8sTimestamp(m.DeletionTimestamp),
-		Labels:            m.Labels,
-		Annotations:       m.Annotations,
-		OwnerReferences:   m.OwnerReferences,
-		Finalizers:        m.Finalizers,
-	}
-	return json.Marshal(&wire)
-}
-
-// UnmarshalJSON decodes ObjectMeta from Kubernetes CRD JSON wire format.
-func (m *ObjectMeta) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		m.Reset()
-		return nil
-	}
-	var wire objectMetaK8sJSON
-	if err := json.Unmarshal(trimmed, &wire); err != nil {
-		return err
-	}
-	m.Reset()
-	m.Name = wire.Name
-	m.Namespace = wire.Namespace
-	m.Uid = wire.Uid
-	m.ResourceVersion = wire.ResourceVersion
-	m.Generation = wire.Generation
-	m.CreationTimestamp = unwrapK8sTimestamp(wire.CreationTimestamp)
-	m.DeletionTimestamp = unwrapK8sTimestamp(wire.DeletionTimestamp)
-	m.Labels = wire.Labels
-	m.Annotations = wire.Annotations
-	m.OwnerReferences = wire.OwnerReferences
-	m.Finalizers = wire.Finalizers
-	return nil
-}
-
-type ownerReferenceK8sJSON struct {
-	ApiVersion         string `json:"apiVersion"`
-	Kind               string `json:"kind"`
-	Name               string `json:"name"`
-	Uid                string `json:"uid"`
-	Controller         *bool  `json:"controller,omitempty"`
-	BlockOwnerDeletion *bool  `json:"blockOwnerDeletion,omitempty"`
-}
-
-// MarshalJSON encodes OwnerReference in Kubernetes CRD JSON wire format.
-func (m *OwnerReference) MarshalJSON() ([]byte, error) {
-	if m == nil {
-		return []byte("null"), nil
-	}
-	wire := ownerReferenceK8sJSON{
-		ApiVersion:         m.ApiVersion,
-		Kind:               m.Kind,
-		Name:               m.Name,
-		Uid:                m.Uid,
-		Controller:         m.Controller,
-		BlockOwnerDeletion: m.BlockOwnerDeletion,
-	}
-	return json.Marshal(&wire)
-}
-
-// UnmarshalJSON decodes OwnerReference from Kubernetes CRD JSON wire format.
-func (m *OwnerReference) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		m.Reset()
-		return nil
-	}
-	var wire ownerReferenceK8sJSON
-	if err := json.Unmarshal(trimmed, &wire); err != nil {
-		return err
-	}
-	m.Reset()
-	m.ApiVersion = wire.ApiVersion
-	m.Kind = wire.Kind
-	m.Name = wire.Name
-	m.Uid = wire.Uid
-	m.Controller = wire.Controller
-	m.BlockOwnerDeletion = wire.BlockOwnerDeletion
-	return nil
-}
-
-type conditionK8sJSON struct {
-	Type               string        `json:"type"`
-	Status             string        `json:"status"`
-	ObservedGeneration int64         `json:"observedGeneration,omitempty"`
-	LastTransitionTime *k8sTimestamp `json:"lastTransitionTime"`
-	Reason             string        `json:"reason"`
-	Message            string        `json:"message"`
-}
-
-// MarshalJSON encodes Condition in Kubernetes CRD JSON wire format.
-func (m *Condition) MarshalJSON() ([]byte, error) {
-	if m == nil {
-		return []byte("null"), nil
-	}
-	wire := conditionK8sJSON{
-		Type:               m.Type,
-		Status:             m.Status,
-		ObservedGeneration: m.ObservedGeneration,
-		LastTransitionTime: wrapK8sTimestamp(m.LastTransitionTime),
-		Reason:             m.Reason,
-		Message:            m.Message,
-	}
-	return json.Marshal(&wire)
-}
-
-// UnmarshalJSON decodes Condition from Kubernetes CRD JSON wire format.
-func (m *Condition) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		m.Reset()
-		return nil
-	}
-	var wire conditionK8sJSON
-	if err := json.Unmarshal(trimmed, &wire); err != nil {
-		return err
-	}
-	m.Reset()
-	m.Type = wire.Type
-	m.Status = wire.Status
-	m.ObservedGeneration = wire.ObservedGeneration
-	m.LastTransitionTime = unwrapK8sTimestamp(wire.LastTransitionTime)
-	m.Reason = wire.Reason
-	m.Message = wire.Message
-	return nil
-}
-
-type listMetaK8sJSON struct {
-	ResourceVersion string `json:"resourceVersion,omitempty"`
-	Continue        string `json:"continue,omitempty"`
-}
-
-// MarshalJSON encodes ListMeta in Kubernetes CRD JSON wire format.
-func (m *ListMeta) MarshalJSON() ([]byte, error) {
-	if m == nil {
-		return []byte("null"), nil
-	}
-	wire := listMetaK8sJSON{
-		ResourceVersion: m.ResourceVersion,
-		Continue:        m.Continue,
-	}
-	return json.Marshal(&wire)
-}
-
-// UnmarshalJSON decodes ListMeta from Kubernetes CRD JSON wire format.
-func (m *ListMeta) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		m.Reset()
-		return nil
-	}
-	var wire listMetaK8sJSON
-	if err := json.Unmarshal(trimmed, &wire); err != nil {
-		return err
-	}
-	m.Reset()
-	m.ResourceVersion = wire.ResourceVersion
-	m.Continue = wire.Continue
-	return nil
-}
-
-type evalTokensK8sJSON struct {
-	Input      int64 `json:"input,omitempty"`
-	Output     int64 `json:"output,omitempty"`
-	Total      int64 `json:"total,omitempty"`
-	Reasoning  int64 `json:"reasoning,omitempty"`
-	CacheRead  int64 `json:"cacheRead,omitempty"`
-	CacheWrite int64 `json:"cacheWrite,omitempty"`
-}
-
-// MarshalJSON encodes EvalTokens in Kubernetes CRD JSON wire format.
-func (m *EvalTokens) MarshalJSON() ([]byte, error) {
-	if m == nil {
-		return []byte("null"), nil
-	}
-	wire := evalTokensK8sJSON{
-		Input:      m.Input,
-		Output:     m.Output,
-		Total:      m.Total,
-		Reasoning:  m.Reasoning,
-		CacheRead:  m.CacheRead,
-		CacheWrite: m.CacheWrite,
-	}
-	return json.Marshal(&wire)
-}
-
-// UnmarshalJSON decodes EvalTokens from Kubernetes CRD JSON wire format.
-func (m *EvalTokens) UnmarshalJSON(data []byte) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		m.Reset()
-		return nil
-	}
-	var wire evalTokensK8sJSON
-	if err := json.Unmarshal(trimmed, &wire); err != nil {
-		return err
-	}
-	m.Reset()
-	m.Input = wire.Input
-	m.Output = wire.Output
-	m.Total = wire.Total
-	m.Reasoning = wire.Reasoning
-	m.CacheRead = wire.CacheRead
-	m.CacheWrite = wire.CacheWrite
-	return nil
-}
-
 type sessionSandboxReferenceK8sJSON struct {
 	Name           string `json:"name"`
 	Namespace      string `json:"namespace,omitempty"`
@@ -751,7 +418,7 @@ func (m *Session) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	wire := sessionK8sJSON{
-		APIVersion: k8sAPIVersion,
+		APIVersion: "evalrunner.gke-labs.dev/v1alpha1",
 		Kind:       "Session",
 		Metadata:   m.Metadata,
 		Spec:       m.Spec,
@@ -791,7 +458,7 @@ func (m *SessionList) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	wire := sessionListK8sJSON{
-		APIVersion: k8sAPIVersion,
+		APIVersion: "evalrunner.gke-labs.dev/v1alpha1",
 		Kind:       "SessionList",
 		Metadata:   m.Metadata,
 		Items:      m.Items,
@@ -1054,7 +721,7 @@ func (m *SessionMessage) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	wire := sessionMessageK8sJSON{
-		APIVersion: k8sAPIVersion,
+		APIVersion: "evalrunner.gke-labs.dev/v1alpha1",
 		Kind:       "SessionMessage",
 		Metadata:   m.Metadata,
 		Spec:       m.Spec,
@@ -1094,7 +761,7 @@ func (m *SessionMessageList) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 	wire := sessionMessageListK8sJSON{
-		APIVersion: k8sAPIVersion,
+		APIVersion: "evalrunner.gke-labs.dev/v1alpha1",
 		Kind:       "SessionMessageList",
 		Metadata:   m.Metadata,
 		Items:      m.Items,
