@@ -441,6 +441,40 @@ func (r *RunReconciler) computeDiscoveryPrebuildInputHashes(
 	return discovery.ComputePrebuildInputHashes(lsTreeOutput, manifest.Prebuilds)
 }
 
+func (r *RunReconciler) loadPrebuildCompletionMarker(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	sink artifacts.ArtifactSink,
+	markerPath string,
+	prebuildName string,
+) (*artifacts.PrebuildCompletionMarker, error) {
+	if markerPath == "" {
+		return nil, nil
+	}
+
+	loadContext, loadCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
+	markerBytes, err := artifacts.LoadWithTimeout(loadContext, sink, markerPath)
+	loadCancel()
+	if err != nil {
+		if artifacts.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(markerBytes) == 0 {
+		return nil, nil
+	}
+
+	var marker artifacts.PrebuildCompletionMarker
+	if err := json.Unmarshal(markerBytes, &marker); err != nil {
+		return nil, fmt.Errorf("unmarshal prebuild completion marker %s: %w", markerPath, err)
+	}
+	if marker.PrebuildName != "" && marker.PrebuildName != prebuildName {
+		return nil, fmt.Errorf("prebuild completion marker %s prebuildName %q does not match %q", markerPath, marker.PrebuildName, prebuildName)
+	}
+	return &marker, nil
+}
+
 func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName, inputHash string) (bool, error) {
 	sink := r.artifactSink()
 	if sink == nil {
@@ -451,50 +485,39 @@ func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1
 	commit := strings.TrimSpace(run.Spec.Repo.Commit)
 
 	useInputHash := trimmedHash != "" && repoKey != ""
-	var markerPath string
 	if useInputHash {
 		if sink.ArtifactPrefix("_") == "" {
 			return false, nil
 		}
-		markerPath = artifacts.PrebuildInputMarkerTarget(sink, repoKey, prebuildName, trimmedHash)
-	} else {
-		if commit == "" || sink.ArtifactPrefix(commit) == "" {
+		markerPath := artifacts.PrebuildInputMarkerTarget(sink, repoKey, prebuildName, trimmedHash)
+		marker, err := r.loadPrebuildCompletionMarker(ctx, run, sink, markerPath, prebuildName)
+		if err != nil {
+			return false, err
+		}
+		if marker != nil {
+			if marker.Repo != "" && marker.Repo != repoKey {
+				return false, fmt.Errorf("prebuild completion marker %s repo %q does not match %q", markerPath, marker.Repo, repoKey)
+			}
+			if marker.InputHash != "" && marker.InputHash != trimmedHash {
+				return false, fmt.Errorf("prebuild completion marker %s inputHash %q does not match %q", markerPath, marker.InputHash, trimmedHash)
+			}
+			return true, nil
+		}
+		if buildkitcache.DefaultModeForRun(run) == buildkitcache.ModeReadWrite {
 			return false, nil
 		}
-		markerPath = artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)
-	}
-	if markerPath == "" {
-		return false, nil
 	}
 
-	loadContext, loadCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
-	markerBytes, err := artifacts.LoadWithTimeout(loadContext, sink, markerPath)
-	loadCancel()
+	if commit == "" || sink.ArtifactPrefix(commit) == "" {
+		return false, nil
+	}
+	markerPath := artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)
+	marker, err := r.loadPrebuildCompletionMarker(ctx, run, sink, markerPath, prebuildName)
 	if err != nil {
-		if artifacts.IsNotFound(err) {
-			return false, nil
-		}
 		return false, err
 	}
-	if len(markerBytes) == 0 {
+	if marker == nil {
 		return false, nil
-	}
-
-	var marker artifacts.PrebuildCompletionMarker
-	if err := json.Unmarshal(markerBytes, &marker); err != nil {
-		return false, fmt.Errorf("unmarshal prebuild completion marker %s: %w", markerPath, err)
-	}
-	if marker.PrebuildName != "" && marker.PrebuildName != prebuildName {
-		return false, fmt.Errorf("prebuild completion marker %s prebuildName %q does not match %q", markerPath, marker.PrebuildName, prebuildName)
-	}
-	if useInputHash {
-		if marker.Repo != "" && marker.Repo != repoKey {
-			return false, fmt.Errorf("prebuild completion marker %s repo %q does not match %q", markerPath, marker.Repo, repoKey)
-		}
-		if marker.InputHash != "" && marker.InputHash != trimmedHash {
-			return false, fmt.Errorf("prebuild completion marker %s inputHash %q does not match %q", markerPath, marker.InputHash, trimmedHash)
-		}
-		return true, nil
 	}
 	if marker.Commit != "" && marker.Commit != commit {
 		return false, fmt.Errorf("prebuild completion marker %s commit %q does not match %q", markerPath, marker.Commit, commit)
@@ -507,7 +530,8 @@ func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *
 	trimmedHash := strings.TrimSpace(inputHash)
 	repoKey := buildkitcache.RepoKey(run)
 	useInputHash := trimmedHash != "" && repoKey != ""
-	if !useInputHash && commit == "" {
+	writeSharedInputMarker := useInputHash && buildkitcache.DefaultModeForRun(run) == buildkitcache.ModeReadWrite
+	if !writeSharedInputMarker && commit == "" {
 		return nil
 	}
 	marker := artifacts.PrebuildCompletionMarker{
@@ -515,7 +539,7 @@ func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *
 		PrebuildName: prebuildName,
 		CompletedAt:  completedAt.UTC(),
 	}
-	if useInputHash {
+	if writeSharedInputMarker {
 		marker.Repo = repoKey
 		marker.InputHash = trimmedHash
 	}
@@ -527,7 +551,7 @@ func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *
 
 	storeContext, storeCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
 	defer storeCancel()
-	if useInputHash {
+	if writeSharedInputMarker {
 		_, err = artifacts.StorePrebuildInputMarkerWithTimeout(storeContext, r.artifactSink(), repoKey, prebuildName, trimmedHash, markerBytes)
 		return err
 	}

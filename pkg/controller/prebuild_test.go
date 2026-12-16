@@ -1293,3 +1293,86 @@ func TestPrebuildCompletionMarker_InputHashAndFallback(t *testing.T) {
 		t.Fatalf("different-commit fallback lookup = (%v, %v), want (false, nil)", hit, err)
 	}
 }
+
+func TestPrebuildCompletionMarker_CacheModeGating(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
+
+	baselineRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Labels: map[string]string{
+				consumer.LabelTargetRepo: "gke-labs_kube-agents",
+				consumer.LabelBranch:     "main",
+			},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "1111111111111111111111111111111111111111"},
+		},
+	}
+	newForkPRRun := func(commit string) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Labels: map[string]string{
+					consumer.LabelPR:         "99",
+					consumer.LabelTargetRepo: "gke-labs_kube-agents",
+					consumer.LabelRepo:       "contributor_kube-agents",
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{URL: "https://github.com/contributor/kube-agents.git", Commit: commit},
+			},
+		}
+	}
+
+	forkPRCommit1 := newForkPRRun("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	forkPRCommit2 := newForkPRRun("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	repoKey := buildkitcache.RepoKey(baselineRun)
+	sharedHash := "1111111111111111111111111111111111111111111111111111111111111111"
+	forkHash := "2222222222222222222222222222222222222222222222222222222222222222"
+
+	// Baseline (ModeReadWrite) writes and reads the shared inputHash marker.
+	if err := reconciler.writePrebuildCompletionMarker(ctx, baselineRun, "kind-images", sharedHash, now); err != nil {
+		t.Fatalf("baseline writePrebuildCompletionMarker: %v", err)
+	}
+	if _, err := sink.Load(ctx, artifacts.PrebuildInputMarkerTarget(sink, repoKey, "kind-images", sharedHash)); err != nil {
+		t.Fatalf("expected shared inputHash marker for baseline run: %v", err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, baselineRun, "kind-images", sharedHash); err != nil || !hit {
+		t.Fatalf("baseline shared marker lookup = (%v, %v), want (true, nil)", hit, err)
+	}
+
+	// Fork PR (ModeReadOnly) hits baseline's existing shared inputHash marker.
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, forkPRCommit1, "kind-images", sharedHash); err != nil || !hit {
+		t.Fatalf("fork PR shared marker lookup = (%v, %v), want (true, nil)", hit, err)
+	}
+
+	// Fork PR (ModeReadOnly) on cache miss writes only the commit-scoped marker, not the shared inputHash marker.
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, forkPRCommit1, "kind-images", forkHash); err != nil || hit {
+		t.Fatalf("fork PR initial lookup on uncached hash = (%v, %v), want (false, nil)", hit, err)
+	}
+	if err := reconciler.writePrebuildCompletionMarker(ctx, forkPRCommit1, "kind-images", forkHash, now); err != nil {
+		t.Fatalf("fork PR writePrebuildCompletionMarker: %v", err)
+	}
+	sharedForkTarget := artifacts.PrebuildInputMarkerTarget(sink, repoKey, "kind-images", forkHash)
+	if _, err := sink.Load(ctx, sharedForkTarget); !artifacts.IsNotFound(err) {
+		t.Fatalf("expected fork PR not to write shared marker %s, got err=%v", sharedForkTarget, err)
+	}
+	commitForkTarget := artifacts.PrebuildMarkerTarget(sink, forkPRCommit1.Spec.Repo.Commit, "kind-images")
+	if _, err := sink.Load(ctx, commitForkTarget); err != nil {
+		t.Fatalf("expected fork PR commit-scoped marker at %s: %v", commitForkTarget, err)
+	}
+
+	// Second run on the same fork PR commit hits its commit-scoped marker via fallback,
+	// while a different fork PR commit and a baseline run still miss.
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, forkPRCommit1, "kind-images", forkHash); err != nil || !hit {
+		t.Fatalf("fork PR repeat lookup on same commit = (%v, %v), want (true, nil)", hit, err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, forkPRCommit2, "kind-images", forkHash); err != nil || hit {
+		t.Fatalf("fork PR lookup on different commit = (%v, %v), want (false, nil)", hit, err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, baselineRun, "kind-images", forkHash); err != nil || hit {
+		t.Fatalf("baseline lookup for fork-only hash = (%v, %v), want (false, nil)", hit, err)
+	}
+}
