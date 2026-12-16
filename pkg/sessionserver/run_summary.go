@@ -17,11 +17,16 @@ package sessionserver
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"path/filepath"
 	"strings"
 	"time"
 
 	apiv1alpha1 "github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/artifacts"
 )
 
 // RunStatsFilter filters materialized Run summaries queried from SQLite.
@@ -212,6 +217,145 @@ func backfillRunSummaries(ctx context.Context, db *sql.DB, nowFunc func() time.T
 		return fmt.Errorf("committing run summary backfill: %w", err)
 	}
 	return nil
+}
+
+// BackfillRunSummariesFromSink scans persisted run.json snapshots under runs/ in sink
+// and upserts their summaries into SQLite's run_summaries table without inserting archived
+// Run objects into the live objects table. Corrupt or unreadable individual snapshots are
+// logged and skipped, while storage-level List errors and context cancellation are returned.
+// Existing live Run objects and newer run_summaries rows are preserved so live state is never
+// overwritten by an older snapshot.
+func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts.ArtifactSink) (int, error) {
+	if sink == nil {
+		return 0, nil
+	}
+	paths, err := sink.List(ctx, "runs/")
+	if err != nil {
+		return 0, fmt.Errorf("listing run snapshots from artifact sink: %w", err)
+	}
+
+	snapshotSuffix := "/" + artifacts.RunSnapshotFilename
+	fallbackNow := s.now().Truncate(time.Second)
+	upserted := 0
+
+	for _, path := range paths {
+		if !strings.HasSuffix(filepath.ToSlash(path), snapshotSuffix) {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return upserted, err
+		}
+		data, loadErr := sink.Load(ctx, path)
+		if loadErr != nil {
+			if errors.Is(loadErr, context.Canceled) || errors.Is(loadErr, context.DeadlineExceeded) || ctx.Err() != nil {
+				return upserted, loadErr
+			}
+			log.Printf("sessionserver: skipping unreadable run snapshot %q: %v", path, loadErr)
+			continue
+		}
+		var run apiv1alpha1.Run
+		if unmarshalErr := json.Unmarshal(data, &run); unmarshalErr != nil {
+			log.Printf("sessionserver: skipping invalid run snapshot %q: %v", path, unmarshalErr)
+			continue
+		}
+		if strings.TrimSpace(run.Name) == "" || (run.Kind != "" && run.Kind != KindRun) {
+			log.Printf("sessionserver: skipping invalid run snapshot %q: missing name or unexpected kind %q", path, run.Kind)
+			continue
+		}
+		updatedAt, hasTimestamp := snapshotUpdatedAt(&run, fallbackNow)
+		didUpsert, upsertErr := s.upsertArchivedRunSummary(ctx, &run, updatedAt, hasTimestamp)
+		if upsertErr != nil {
+			return upserted, upsertErr
+		}
+		if didUpsert {
+			upserted++
+		}
+	}
+	return upserted, nil
+}
+
+func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *apiv1alpha1.Run, updatedAt time.Time, hasTimestamp bool) (bool, error) {
+	s.writeMutex.Lock()
+	defer s.writeMutex.Unlock()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("beginning run summary backfill transaction: %w", err)
+	}
+	defer rollbackTx(tx)
+
+	var liveExists int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM objects WHERE kind = ? AND namespace = ? AND name = ?`,
+		KindRun, run.Namespace, run.Name,
+	).Scan(&liveExists)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("checking live Run %s/%s during summary backfill: %w", run.Namespace, run.Name, err)
+	}
+
+	var existingUpdatedAtRaw string
+	err = tx.QueryRowContext(ctx,
+		`SELECT updated_at FROM run_summaries WHERE namespace = ? AND name = ?`,
+		run.Namespace, run.Name,
+	).Scan(&existingUpdatedAtRaw)
+	if err == nil {
+		if !hasTimestamp {
+			return false, nil
+		}
+		existingUpdatedAt, parseErr := time.Parse(time.RFC3339, existingUpdatedAtRaw)
+		if parseErr != nil {
+			return false, fmt.Errorf("parsing existing updated_at %q for %s/%s: %w", existingUpdatedAtRaw, run.Namespace, run.Name, parseErr)
+		}
+		if !updatedAt.After(existingUpdatedAt) {
+			return false, nil
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("checking existing run summary %s/%s during backfill: %w", run.Namespace, run.Name, err)
+	}
+
+	if err := runAdapter.UpsertSummary(ctx, tx, run, updatedAt); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("committing run summary backfill for %s/%s: %w", run.Namespace, run.Name, err)
+	}
+	return true, nil
+}
+
+func snapshotUpdatedAt(run *apiv1alpha1.Run, fallback time.Time) (time.Time, bool) {
+	var latest time.Time
+	consider := func(candidate time.Time) {
+		if !candidate.IsZero() && candidate.After(latest) {
+			latest = candidate
+		}
+	}
+	consider(run.CreationTimestamp.Time.UTC())
+	for _, condition := range run.Status.Conditions {
+		consider(condition.LastTransitionTime.Time.UTC())
+	}
+	for _, evalStatus := range run.Status.Evals {
+		if evalStatus.StartedAt != nil {
+			consider(evalStatus.StartedAt.Time.UTC())
+		}
+		if evalStatus.FinishedAt != nil {
+			consider(evalStatus.FinishedAt.Time.UTC())
+		}
+	}
+	for _, prebuildStatus := range run.Status.Prebuilds {
+		if prebuildStatus.StartedAt != nil {
+			consider(prebuildStatus.StartedAt.Time.UTC())
+		}
+		if prebuildStatus.FinishedAt != nil {
+			consider(prebuildStatus.FinishedAt.Time.UTC())
+		}
+	}
+	if latest.IsZero() {
+		return fallback.UTC().Truncate(time.Second), false
+	}
+	return latest.UTC().Truncate(time.Second), true
 }
 
 // QueryRunStats reads materialized Run summaries and aggregate totals directly from SQLite.
