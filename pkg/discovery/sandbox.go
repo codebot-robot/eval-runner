@@ -217,6 +217,16 @@ const (
 	// DefaultDockerInDockerMemoryLimit is the default memory limit for the dind sidecar container.
 	DefaultDockerInDockerMemoryLimit = "8Gi"
 
+	// DefaultDockerInDockerStorageSize is the default size for generic ephemeral block volumes
+	// backing /var/lib/docker when DindStorageClass is configured.
+	DefaultDockerInDockerStorageSize = "50Gi"
+
+	// DockerInDockerDataVolumeName is the generic ephemeral block volume name backing /var/lib/docker.
+	DockerInDockerDataVolumeName = "docker-data"
+
+	// DockerInDockerDataDevicePath is the raw block device path exposed inside the dind sidecar.
+	DockerInDockerDataDevicePath = "/dev/docker-data"
+
 	// GKEKubeconfigVolumeName is the emptyDir volume name holding the rendered GKE kubeconfig.
 	GKEKubeconfigVolumeName = "gke-kubeconfig"
 
@@ -494,6 +504,8 @@ type EvalSandboxConfig struct {
 	SandboxEval            bool
 	Docker                 bool
 	DockerLimits           corev1.ResourceList
+	DindStorageClass       string
+	DindStorageSize        string
 	KindCluster            bool
 	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
@@ -913,6 +925,49 @@ fi
 			Effect:   corev1.TaintEffectNoSchedule,
 		})
 		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
+		if dindStorageClass := strings.TrimSpace(cfg.DindStorageClass); dindStorageClass != "" {
+			dindStorageSize := strings.TrimSpace(cfg.DindStorageSize)
+			if dindStorageSize == "" {
+				dindStorageSize = DefaultDockerInDockerStorageSize
+			}
+			storageQuantity, err := resource.ParseQuantity(dindStorageSize)
+			if err != nil || storageQuantity.Sign() <= 0 {
+				panic(fmt.Sprintf("invalid dindStorageSize %q: must be a positive Kubernetes quantity", dindStorageSize))
+			}
+			podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
+				Name: DockerInDockerDataVolumeName,
+				VolumeSource: corev1.VolumeSource{
+					Ephemeral: &corev1.EphemeralVolumeSource{
+						VolumeClaimTemplate: &corev1.PersistentVolumeClaimTemplate{
+							Spec: corev1.PersistentVolumeClaimSpec{
+								AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+								StorageClassName: ptr.To(dindStorageClass),
+								VolumeMode:       ptr.To(corev1.PersistentVolumeBlock),
+								Resources: corev1.VolumeResourceRequirements{
+									Requests: corev1.ResourceList{
+										corev1.ResourceStorage: storageQuantity,
+									},
+								},
+							},
+						},
+					},
+				},
+			})
+			dindSidecar.VolumeDevices = append(dindSidecar.VolumeDevices, corev1.VolumeDevice{
+				Name:       DockerInDockerDataVolumeName,
+				DevicePath: DockerInDockerDataDevicePath,
+			})
+			dindSidecar.Command = []string{
+				"/bin/sh",
+				"-c",
+				"set -eu\n" +
+					"test -e /dev/kmsg || mknod -m 644 /dev/kmsg c 1 11\n" +
+					"mkfs.ext4 -F " + DockerInDockerDataDevicePath + "\n" +
+					"mkdir -p /var/lib/docker\n" +
+					"mount -t ext4 " + DockerInDockerDataDevicePath + " /var/lib/docker\n" +
+					"exec dockerd-entrypoint.sh",
+			}
+		}
 		if controllerImage := strings.TrimSpace(cfg.ControllerImage); cfg.ServicePortalIntercept && controllerImage != "" {
 			podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{
 				Name:         DindRuncVolumeName,
