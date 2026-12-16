@@ -20,8 +20,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"hash"
 	"maps"
+	"path"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
@@ -73,11 +76,30 @@ func ParseGitLSTreeNullDelimited(output []byte) ([]GitTreeEntry, error) {
 	return entries, nil
 }
 
+func writeHashedString(hasher hash.Hash, value string) {
+	hasher.Write([]byte(strconv.Itoa(len(value))))
+	hasher.Write([]byte(":"))
+	hasher.Write([]byte(value))
+	hasher.Write([]byte{0})
+}
+
+func normalizeCommandArgumentPath(argument string) (string, bool) {
+	if argument == "" || strings.HasPrefix(argument, "/") {
+		return "", false
+	}
+	cleaned := path.Clean(argument)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	return cleaned, true
+}
+
 // ComputePrebuildInputHash computes a deterministic lowercase hex SHA-256 hash over
-// the git tree entries matching any repository-relative glob pattern in patterns.
-// Returns an empty string when patterns is empty.
-func ComputePrebuildInputHash(entries []GitTreeEntry, patterns []string) (string, error) {
-	if len(patterns) == 0 {
+// the prebuild definition (image and command) and the git tree entries matching any
+// repository-relative glob pattern in prebuild.Paths or referenced as a repository-relative
+// file path in prebuild.Command. Returns an empty string when prebuild.Paths is empty.
+func ComputePrebuildInputHash(entries []GitTreeEntry, prebuild v1alpha1.ManifestPrebuild) (string, error) {
+	if len(prebuild.Paths) == 0 {
 		return "", nil
 	}
 	normalizedEntries := make([]GitTreeEntry, len(entries))
@@ -88,33 +110,52 @@ func ComputePrebuildInputHash(entries []GitTreeEntry, patterns []string) (string
 		}
 	}
 	slices.SortFunc(normalizedEntries, compareGitTreeEntries)
-	return computePrebuildInputHashSorted(normalizedEntries, patterns)
+	return computePrebuildInputHashSorted(normalizedEntries, prebuild)
 }
 
-func computePrebuildInputHashSorted(entries []GitTreeEntry, patterns []string) (string, error) {
-	if len(patterns) == 0 {
+func computePrebuildInputHashSorted(entries []GitTreeEntry, prebuild v1alpha1.ManifestPrebuild) (string, error) {
+	if len(prebuild.Paths) == 0 {
 		return "", nil
 	}
 
-	normalizedPatterns := make([]string, len(patterns))
-	for i, pattern := range patterns {
+	normalizedPatterns := make([]string, len(prebuild.Paths))
+	for i, pattern := range prebuild.Paths {
 		if err := affinity.ValidatePattern(pattern); err != nil {
 			return "", err
 		}
 		normalizedPatterns[i] = affinity.Normalize(pattern)
 	}
 
+	commandPaths := make(map[string]struct{}, len(prebuild.Command))
+	for _, argument := range prebuild.Command {
+		if normalizedPath, ok := normalizeCommandArgumentPath(argument); ok {
+			commandPaths[normalizedPath] = struct{}{}
+		}
+	}
+
 	hasher := sha256.New()
+	hasher.Write([]byte("image\x00"))
+	writeHashedString(hasher, prebuild.Image)
+	hasher.Write([]byte("command\x00"))
+	hasher.Write([]byte(strconv.Itoa(len(prebuild.Command))))
+	hasher.Write([]byte{0})
+	for _, argument := range prebuild.Command {
+		writeHashedString(hasher, argument)
+	}
+	hasher.Write([]byte("entries\x00"))
+
 	for _, entry := range entries {
-		matched := false
-		for _, pattern := range normalizedPatterns {
-			ok, err := affinity.Match(pattern, entry.Path)
-			if err != nil {
-				return "", fmt.Errorf("match prebuild path pattern %q against %q: %w", pattern, entry.Path, err)
-			}
-			if ok {
-				matched = true
-				break
+		_, matched := commandPaths[entry.Path]
+		if !matched {
+			for _, pattern := range normalizedPatterns {
+				ok, err := affinity.Match(pattern, entry.Path)
+				if err != nil {
+					return "", fmt.Errorf("match prebuild path pattern %q against %q: %w", pattern, entry.Path, err)
+				}
+				if ok {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched {
@@ -138,7 +179,7 @@ func HasPrebuildPaths(prebuilds map[string]v1alpha1.ManifestPrebuild) bool {
 	return false
 }
 
-// ComputePrebuildInputHashes computes deterministic path tree hashes for every named
+// ComputePrebuildInputHashes computes deterministic input hashes for every named
 // prebuild in prebuilds that declares non-empty Paths, using a single `git ls-tree -r -z` payload.
 func ComputePrebuildInputHashes(lsTreeOutput []byte, prebuilds map[string]v1alpha1.ManifestPrebuild) (map[string]string, error) {
 	if !HasPrebuildPaths(prebuilds) {
@@ -156,11 +197,11 @@ func ComputePrebuildInputHashes(lsTreeOutput []byte, prebuilds map[string]v1alph
 		if len(prebuild.Paths) == 0 {
 			continue
 		}
-		hash, err := computePrebuildInputHashSorted(entries, prebuild.Paths)
+		inputHash, err := computePrebuildInputHashSorted(entries, prebuild)
 		if err != nil {
 			return nil, fmt.Errorf("prebuild %q input hash: %w", name, err)
 		}
-		hashes[name] = hash
+		hashes[name] = inputHash
 	}
 	if len(hashes) == 0 {
 		return nil, nil
