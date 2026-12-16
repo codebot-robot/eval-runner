@@ -854,7 +854,7 @@ Supported ConfigMap keys include:
 - `headTargetCIHalfWidth`: Target 95% confidence interval half-width for branch head scores (default `0.05`). When the pooled CI half-width reaches or falls below this target, top-ups stop for that commit.
 - `headMaxSamplesPerEval`: Maximum total samples evaluated per eval across all top-up runs at a branch head commit (defaults to `defaultMaxSamplesPerEval`, typically `64`).
 - `inconclusivePolicy`: Check-run conclusion policy for INCONCLUSIVE comparisons (`neutral` or `failure`, default `neutral`). When set to `failure`, an INCONCLUSIVE comparison marks the `eval-runner / evals` check run conclusion as `failure` to block PR merging.
-- `maxParallelKindSandboxes`: Optional maximum concurrent `kind-cluster` sandboxes across eval sets, standalone evals, and concurrent Runs (defaults to `maxParallelEvals` when unset).
+- `maxParallelKindSandboxes`: Optional maximum concurrent DinD (`docker` and `kind-cluster`) sandboxes across eval sets, standalone evals, and concurrent Runs (defaults to `maxParallelEvals` when unset).
 - `maxParallelEvals`: Maximum concurrent eval sandboxes (default `4`).
 - `pollProgressInterval`: Interval between eval progress polling attempts and per-eval write floor (default `10s`, minimum `1s`).
 - `modelSecret`: Deprecated and ignored. Model credentials are never injected into eval sandboxes. Tolerated for backwards compatibility so existing ConfigMaps do not prevent startup.

@@ -19,3 +19,13 @@ containerdConfigPatches:
   [plugins."io.containerd.nri.v1.nri"]
     disable = false
     disable_connections = false
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |-
+    kind: InitConfiguration
+    nodeRegistration:
+      taints: []
+- role: worker
+  labels:
+    eval-runner.gke-labs.dev/kind: "true"

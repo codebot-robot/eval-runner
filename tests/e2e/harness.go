@@ -140,8 +140,9 @@ func (h *Harness) Setup() {
 	} else {
 		h.t.Logf("Reusing existing kind cluster %s", h.clusterName)
 		checkCommand := exec.Command("docker", "exec", h.clusterName+"-control-plane", "test", "-S", "/var/run/nri/nri.sock")
-		if err := checkCommand.Run(); err != nil {
-			h.t.Logf("NRI socket not found in cluster %s, recreating with NRI enabled...", h.clusterName)
+		dindNodes, dindErr := exec.Command("kubectl", "--context", "kind-"+h.clusterName, "get", "nodes", "-l", discovery.KindNodeSelectorLabel+"=true", "-o", "name").Output()
+		if err := checkCommand.Run(); err != nil || dindErr != nil || strings.TrimSpace(string(dindNodes)) == "" {
+			h.t.Logf("Cluster %s missing NRI socket or %s=true node, recreating...", h.clusterName, discovery.KindNodeSelectorLabel)
 			h.runCmd("kind", "delete", "cluster", "--name", h.clusterName)
 			h.createKindCluster()
 		}
