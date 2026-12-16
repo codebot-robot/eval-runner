@@ -272,6 +272,10 @@ func evalSetRequiresKindCluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	return false
 }
 
+func evalSetRequiresDinD(taskSet v1alpha1.ManifestEvalSet) bool {
+	return resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeDocker) || evalSetRequiresKindCluster(taskSet)
+}
+
 func evalSetRequiresGCPProject(taskSet v1alpha1.ManifestEvalSet) bool {
 	for _, manifestResource := range taskSet.Resources {
 		if manifestResource.Type == v1alpha1.ResourceTypeGCPProject {
@@ -2718,7 +2722,7 @@ func (r *RunReconciler) planSlotAllocations(
 		}
 		candidates = append(candidates, taskSetAllocationCandidate{
 			name:            taskSetName,
-			requiresKind:    evalSetRequiresKindCluster(taskSet),
+			requiresKind:    evalSetRequiresDinD(taskSet),
 			effectiveActive: pool.activeSandboxCount(),
 			remainingNeed:   needed,
 		})
@@ -2770,7 +2774,7 @@ func (r *RunReconciler) planSlotAllocations(
 				continue
 			}
 		}
-		if exists && taskRequiresKindCluster(manifestTask) {
+		if exists && taskRequiresDinD(manifestTask) {
 			if remainingKindSlots <= 0 {
 				continue
 			}

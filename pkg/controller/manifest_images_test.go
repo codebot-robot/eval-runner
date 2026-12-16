@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -173,8 +174,17 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	if len(prebuildSandbox.Spec.PodTemplate.Spec.Containers) != 2 {
 		t.Fatalf("expected main + dind sidecar containers, got %d", len(prebuildSandbox.Spec.PodTemplate.Spec.Containers))
 	}
-	if prebuildSandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] != "" {
-		t.Errorf("docker image prebuild should not require kind node selector")
+	if prebuildSandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] != "true" {
+		t.Errorf("docker image prebuild NodeSelector = %v, want %s=true", prebuildSandbox.Spec.PodTemplate.Spec.NodeSelector, discovery.KindNodeSelectorLabel)
+	}
+	wantDinDTolerations := []corev1.Toleration{{
+		Key:      discovery.KindNodeSelectorLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "true",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}}
+	if !reflect.DeepEqual(prebuildSandbox.Spec.PodTemplate.Spec.Tolerations, wantDinDTolerations) {
+		t.Errorf("docker image prebuild Tolerations = %+v, want %+v", prebuildSandbox.Spec.PodTemplate.Spec.Tolerations, wantDinDTolerations)
 	}
 	prebuildEnv := envMapForContainer(prebuildSandbox.Spec.PodTemplate.Spec.Containers[0])
 	if prebuildEnv[discovery.EvalImageRegistryEnvironmentVariable] != registryHost {

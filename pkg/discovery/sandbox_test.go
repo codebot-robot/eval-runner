@@ -156,6 +156,12 @@ func TestBuildSandbox(t *testing.T) {
 	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken {
 		t.Errorf("AutomountServiceAccountToken must be false, got: %v", podSpec.AutomountServiceAccountToken)
 	}
+	if len(podSpec.NodeSelector) != 0 {
+		t.Errorf("discovery sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+	}
+	if len(podSpec.Tolerations) != 0 {
+		t.Errorf("discovery sandbox must not set Tolerations, got %+v", podSpec.Tolerations)
+	}
 	assertRestrictedPodSecurityContext(t, podSpec.SecurityContext)
 
 	if len(podSpec.InitContainers) != 1 || podSpec.InitContainers[0].Name != SandboxdInitContainerName || podSpec.InitContainers[0].Image != SandboxdImage {
@@ -1356,7 +1362,7 @@ func TestBuildEvalSandbox_KindCluster(t *testing.T) {
 	}
 	digest := AuthTokenDigest("auth-token-kind")
 
-	t.Run("kind-cluster enabled adds nodeSelector, dind sidecar, and DOCKER_HOST", func(t *testing.T) {
+	t.Run("kind-cluster enabled adds nodeSelector, toleration, dind sidecar, and DOCKER_HOST", func(t *testing.T) {
 		sandbox := BuildEvalSandbox(run, "kind-task", EvalSandboxConfig{
 			Namespace:       "eval-runner-sandbox",
 			Image:           "kube-agents-eval:v1",
@@ -1372,6 +1378,17 @@ func TestBuildEvalSandbox_KindCluster(t *testing.T) {
 		}
 		if !reflect.DeepEqual(podSpec.NodeSelector, expectedNodeSelector) {
 			t.Errorf("NodeSelector = %v, want %v", podSpec.NodeSelector, expectedNodeSelector)
+		}
+		expectedTolerations := []corev1.Toleration{
+			{
+				Key:      KindNodeSelectorLabel,
+				Operator: corev1.TolerationOpEqual,
+				Value:    "true",
+				Effect:   corev1.TaintEffectNoSchedule,
+			},
+		}
+		if !reflect.DeepEqual(podSpec.Tolerations, expectedTolerations) {
+			t.Errorf("Tolerations = %+v, want %+v", podSpec.Tolerations, expectedTolerations)
 		}
 
 		if len(podSpec.Containers) != 2 {
@@ -1573,6 +1590,9 @@ func TestBuildEvalSandbox_KindCluster(t *testing.T) {
 			podSpec := sandbox.Spec.PodTemplate.Spec
 			if len(podSpec.NodeSelector) != 0 {
 				t.Errorf("SandboxEval=%v: expected empty NodeSelector, got %v", sandboxTask, podSpec.NodeSelector)
+			}
+			if len(podSpec.Tolerations) != 0 {
+				t.Errorf("SandboxEval=%v: expected empty Tolerations, got %+v", sandboxTask, podSpec.Tolerations)
 			}
 			if len(podSpec.Containers) != 1 {
 				t.Fatalf("SandboxEval=%v: len(Containers) = %d, want 1", sandboxTask, len(podSpec.Containers))
@@ -1810,6 +1830,15 @@ func TestBuildPrebuildSandbox(t *testing.T) {
 	if podSpec.NodeSelector[KindNodeSelectorLabel] != "true" {
 		t.Errorf("expected kind node selector, got %v", podSpec.NodeSelector)
 	}
+	wantDinDTolerations := []corev1.Toleration{{
+		Key:      KindNodeSelectorLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "true",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}}
+	if !reflect.DeepEqual(podSpec.Tolerations, wantDinDTolerations) {
+		t.Errorf("prebuild Tolerations = %+v, want %+v", podSpec.Tolerations, wantDinDTolerations)
+	}
 
 	longRunName := strings.Repeat("a", 55)
 	longPrebuildName := strings.Repeat("b", 55)
@@ -1895,6 +1924,32 @@ func TestBuildEvalSetSandbox(t *testing.T) {
 	podSpec := sandbox.Spec.PodTemplate.Spec
 	if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != DockerInDockerContainerName {
 		t.Fatalf("expected agent and dind containers, got %d containers", len(podSpec.Containers))
+	}
+	wantDinDNodeSelector := map[string]string{KindNodeSelectorLabel: "true"}
+	wantDinDTolerations := []corev1.Toleration{{
+		Key:      KindNodeSelectorLabel,
+		Operator: corev1.TolerationOpEqual,
+		Value:    "true",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}}
+	if !reflect.DeepEqual(podSpec.NodeSelector, wantDinDNodeSelector) {
+		t.Errorf("evalSet NodeSelector = %v, want %v", podSpec.NodeSelector, wantDinDNodeSelector)
+	}
+	if !reflect.DeepEqual(podSpec.Tolerations, wantDinDTolerations) {
+		t.Errorf("evalSet Tolerations = %+v, want %+v", podSpec.Tolerations, wantDinDTolerations)
+	}
+
+	dockerEvalSetSandbox := BuildEvalSetSandbox(run, "docker-suite", "1", EvalSandboxConfig{
+		Namespace:       "eval-runner-sandbox",
+		Image:           "suite-runner:v2",
+		AuthTokenDigest: AuthTokenDigest("secret-token"),
+		Docker:          true,
+	})
+	if !reflect.DeepEqual(dockerEvalSetSandbox.Spec.PodTemplate.Spec.NodeSelector, wantDinDNodeSelector) {
+		t.Errorf("docker evalSet NodeSelector = %v, want %v", dockerEvalSetSandbox.Spec.PodTemplate.Spec.NodeSelector, wantDinDNodeSelector)
+	}
+	if !reflect.DeepEqual(dockerEvalSetSandbox.Spec.PodTemplate.Spec.Tolerations, wantDinDTolerations) {
+		t.Errorf("docker evalSet Tolerations = %+v, want %+v", dockerEvalSetSandbox.Spec.PodTemplate.Spec.Tolerations, wantDinDTolerations)
 	}
 	if podSpec.Containers[0].Image != "suite-runner:v2" {
 		t.Errorf("agent image = %q, want suite-runner:v2", podSpec.Containers[0].Image)
@@ -2360,7 +2415,19 @@ func TestBuildWorkloadSandbox_Docker(t *testing.T) {
 		},
 	}
 
-	t.Run("standalone docker eval sets DOCKER_* env and workspace mount without kind coupling", func(t *testing.T) {
+	wantDinDNodeSelector := map[string]string{
+		KindNodeSelectorLabel: "true",
+	}
+	wantDinDTolerations := []corev1.Toleration{
+		{
+			Key:      KindNodeSelectorLabel,
+			Operator: corev1.TolerationOpEqual,
+			Value:    "true",
+			Effect:   corev1.TaintEffectNoSchedule,
+		},
+	}
+
+	t.Run("standalone docker eval sets DinD nodeSelector, toleration, DOCKER_* env, and workspace mount without kind bootstrap", func(t *testing.T) {
 		sandbox := BuildEvalSandbox(run, "compose/multi-container", EvalSandboxConfig{
 			Namespace:              "eval-runner-sandbox",
 			Image:                  "compose-eval:v1",
@@ -2371,8 +2438,11 @@ func TestBuildWorkloadSandbox_Docker(t *testing.T) {
 		})
 
 		podSpec := sandbox.Spec.PodTemplate.Spec
-		if len(podSpec.NodeSelector) != 0 {
-			t.Errorf("standalone docker sandbox must not set NodeSelector, got %v", podSpec.NodeSelector)
+		if !reflect.DeepEqual(podSpec.NodeSelector, wantDinDNodeSelector) {
+			t.Errorf("standalone docker NodeSelector = %v, want %v", podSpec.NodeSelector, wantDinDNodeSelector)
+		}
+		if !reflect.DeepEqual(podSpec.Tolerations, wantDinDTolerations) {
+			t.Errorf("standalone docker Tolerations = %+v, want %+v", podSpec.Tolerations, wantDinDTolerations)
 		}
 		if len(podSpec.Containers) != 2 || podSpec.Containers[1].Name != DockerInDockerContainerName {
 			t.Fatalf("expected 2 containers with %q sidecar, got %d", DockerInDockerContainerName, len(podSpec.Containers))
@@ -2431,7 +2501,7 @@ func TestBuildWorkloadSandbox_Docker(t *testing.T) {
 		}
 	})
 
-	t.Run("docker prebuild with BuildKit cache mounts daemon.json only without kind coupling", func(t *testing.T) {
+	t.Run("docker prebuild with BuildKit cache sets DinD nodeSelector, toleration, and daemon.json only without kind bootstrap", func(t *testing.T) {
 		scope := buildkitcache.Scope{
 			Repository: "registry-example-compose-bench-12345678.eval-runner-service-portals.svc/buildkit-cache/example_compose-bench/images",
 			Mode:       buildkitcache.ModeReadWrite,
@@ -2446,8 +2516,11 @@ func TestBuildWorkloadSandbox_Docker(t *testing.T) {
 		})
 
 		podSpec := sandbox.Spec.PodTemplate.Spec
-		if len(podSpec.NodeSelector) != 0 {
-			t.Errorf("docker prebuild must not set NodeSelector, got %v", podSpec.NodeSelector)
+		if !reflect.DeepEqual(podSpec.NodeSelector, wantDinDNodeSelector) {
+			t.Errorf("docker prebuild NodeSelector = %v, want %v", podSpec.NodeSelector, wantDinDNodeSelector)
+		}
+		if !reflect.DeepEqual(podSpec.Tolerations, wantDinDTolerations) {
+			t.Errorf("docker prebuild Tolerations = %+v, want %+v", podSpec.Tolerations, wantDinDTolerations)
 		}
 		for _, envVar := range podSpec.Containers[0].Env {
 			for _, kindEnv := range kindbootstrap.EnvironmentVariables() {
@@ -2552,6 +2625,12 @@ func TestBuildGitMirrorSandbox(t *testing.T) {
 	}
 	if sandbox.Labels[LabelRole] != RoleGitMirror || sandbox.Labels[LabelSandbox] != "true" {
 		t.Errorf("unexpected labels: %+v", sandbox.Labels)
+	}
+	if len(sandbox.Spec.PodTemplate.Spec.NodeSelector) != 0 {
+		t.Errorf("git-mirror sandbox must not set NodeSelector, got %v", sandbox.Spec.PodTemplate.Spec.NodeSelector)
+	}
+	if len(sandbox.Spec.PodTemplate.Spec.Tolerations) != 0 {
+		t.Errorf("git-mirror sandbox must not set Tolerations, got %+v", sandbox.Spec.PodTemplate.Spec.Tolerations)
 	}
 	if sandbox.Spec.PodTemplate.Spec.InitContainers[0].Image != "custom-sandboxd:v1" {
 		t.Errorf("init container image = %q, want %q", sandbox.Spec.PodTemplate.Spec.InitContainers[0].Image, "custom-sandboxd:v1")

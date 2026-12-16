@@ -154,7 +154,7 @@ const (
 	// upstream provider promptly rejects the placeholder with an authentication error.
 	PlaceholderModelCredential = "placeholder-model-credential"
 
-	// KindNodeSelectorLabel is the node label selecting dedicated nodes for kind-cluster evals.
+	// KindNodeSelectorLabel is the node label and taint key selecting dedicated nodes for DinD (docker and kind-cluster) sandboxes.
 	KindNodeSelectorLabel = "eval-runner.gke-labs.dev/kind"
 
 	// DockerInDockerContainerName is the sidecar container name providing Docker for docker and kind-cluster evals.
@@ -902,13 +902,16 @@ fi
 		)
 	}
 
-	if cfg.KindCluster {
+	if hasDocker {
 		podSpec.NodeSelector = map[string]string{
 			KindNodeSelectorLabel: "true",
 		}
-	}
-
-	if hasDocker {
+		podSpec.Tolerations = append(podSpec.Tolerations, corev1.Toleration{
+			Key:      KindNodeSelectorLabel,
+			Operator: corev1.TolerationOpEqual,
+			Value:    "true",
+			Effect:   corev1.TaintEffectNoSchedule,
+		})
 		dindSidecar := buildDockerInDockerSidecarContainer(cfg.DockerLimits)
 		if controllerImage := strings.TrimSpace(cfg.ControllerImage); cfg.ServicePortalIntercept && controllerImage != "" {
 			podSpec.Volumes = append(podSpec.Volumes, corev1.Volume{

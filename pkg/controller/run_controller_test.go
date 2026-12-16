@@ -14486,6 +14486,15 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		if got := kindPodSpec.NodeSelector[discovery.KindNodeSelectorLabel]; got != "true" {
 			t.Errorf("kind sandbox nodeSelector[%q] = %q, want \"true\"", discovery.KindNodeSelectorLabel, got)
 		}
+		wantDinDTolerations := []corev1.Toleration{{
+			Key:      discovery.KindNodeSelectorLabel,
+			Operator: corev1.TolerationOpEqual,
+			Value:    "true",
+			Effect:   corev1.TaintEffectNoSchedule,
+		}}
+		if !reflect.DeepEqual(kindPodSpec.Tolerations, wantDinDTolerations) {
+			t.Errorf("kind sandbox tolerations = %+v, want %+v", kindPodSpec.Tolerations, wantDinDTolerations)
+		}
 		if len(kindPodSpec.Containers) != 2 || kindPodSpec.Containers[1].Name != discovery.DockerInDockerContainerName {
 			t.Fatalf("expected 2 containers with %q sidecar, got %d containers", discovery.DockerInDockerContainerName, len(kindPodSpec.Containers))
 		}
@@ -14570,6 +14579,9 @@ func TestKindClusterTaskEligibilityAndSandboxConstruction(t *testing.T) {
 		regularPodSpec := regularSandbox.Spec.PodTemplate.Spec
 		if len(regularPodSpec.NodeSelector) != 0 {
 			t.Errorf("expected empty nodeSelector on non-kind sandbox, got %v", regularPodSpec.NodeSelector)
+		}
+		if len(regularPodSpec.Tolerations) != 0 {
+			t.Errorf("expected empty tolerations on non-kind sandbox, got %+v", regularPodSpec.Tolerations)
 		}
 		if len(regularPodSpec.Containers) != 1 {
 			t.Errorf("expected 1 container on non-kind sandbox, got %d", len(regularPodSpec.Containers))

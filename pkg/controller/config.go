@@ -318,7 +318,7 @@ type Options struct {
 	DefaultModel string `desc:"Default model identifier for created Runs"`
 
 	GlobalMaxParallelEvals   options.OptionalLimit       `desc:"Maximum number of eval sandboxes to run concurrently across all Runs (0 = unlimited)"`
-	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of kind-cluster sandboxes to run concurrently (defaults to maxParallelEvals)"`
+	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of DinD (docker and kind-cluster) sandboxes to run concurrently (defaults to maxParallelEvals)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
 	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all evals and batches (0 = unlimited)"`
 	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`

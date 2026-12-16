@@ -2706,9 +2706,13 @@ func taskRequiresKindCluster(task v1alpha1.ManifestEval) bool {
 	return false
 }
 
+func taskRequiresDinD(task v1alpha1.ManifestEval) bool {
+	return resourcesRequire(task.Resources, v1alpha1.ResourceTypeDocker) || taskRequiresKindCluster(task)
+}
+
 func hasPendingKindTask(tasks []v1alpha1.EvalStatus, manifestTasksByID map[string]v1alpha1.ManifestEval) bool {
 	for _, task := range tasks {
-		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresKindCluster(manifestTasksByID[task.ID]) {
+		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestTasksByID[task.ID]) {
 			return true
 		}
 	}
@@ -2726,7 +2730,7 @@ func capPendingKindTasks(
 	keptKind := 0
 	for _, task := range tasks {
 		manifestTask := manifestTasksByID[task.ID]
-		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresKindCluster(manifestTask) {
+		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestTask) {
 			if requiredPrebuilds := prebuildsByEval[task.ID]; len(requiredPrebuilds) > 0 && !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
 				continue
 			}
