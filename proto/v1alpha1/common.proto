@@ -70,3 +70,10 @@ message EvalTokens {
   int64 cache_read = 5;
   int64 cache_write = 6;
 }
+
+// DeltaConfidenceInterval represents a confidence interval on a difference/delta in [-1, 1].
+message DeltaConfidenceInterval {
+  double lower = 1;
+  double upper = 2;
+}
+

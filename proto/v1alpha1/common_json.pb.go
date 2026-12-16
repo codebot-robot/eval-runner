@@ -354,3 +354,37 @@ func (m *EvalTokens) UnmarshalJSON(data []byte) error {
 	m.CacheWrite = wire.CacheWrite
 	return nil
 }
+
+type deltaConfidenceIntervalK8sJSON struct {
+	Lower float64 `json:"lower"`
+	Upper float64 `json:"upper"`
+}
+
+// MarshalJSON encodes DeltaConfidenceInterval in Kubernetes CRD JSON wire format.
+func (m *DeltaConfidenceInterval) MarshalJSON() ([]byte, error) {
+	if m == nil {
+		return []byte("null"), nil
+	}
+	wire := deltaConfidenceIntervalK8sJSON{
+		Lower: m.Lower,
+		Upper: m.Upper,
+	}
+	return json.Marshal(&wire)
+}
+
+// UnmarshalJSON decodes DeltaConfidenceInterval from Kubernetes CRD JSON wire format.
+func (m *DeltaConfidenceInterval) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		m.Reset()
+		return nil
+	}
+	var wire deltaConfidenceIntervalK8sJSON
+	if err := json.Unmarshal(trimmed, &wire); err != nil {
+		return err
+	}
+	m.Reset()
+	m.Lower = wire.Lower
+	m.Upper = wire.Upper
+	return nil
+}
