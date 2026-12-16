@@ -469,6 +469,59 @@ func (x *EvalTokens) GetCacheWrite() int64 {
 	return 0
 }
 
+// DeltaConfidenceInterval represents a confidence interval on a difference/delta in [-1, 1].
+type DeltaConfidenceInterval struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Lower         float64                `protobuf:"fixed64,1,opt,name=lower,proto3" json:"lower,omitempty"`
+	Upper         float64                `protobuf:"fixed64,2,opt,name=upper,proto3" json:"upper,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeltaConfidenceInterval) Reset() {
+	*x = DeltaConfidenceInterval{}
+	mi := &file_proto_v1alpha1_common_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeltaConfidenceInterval) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeltaConfidenceInterval) ProtoMessage() {}
+
+func (x *DeltaConfidenceInterval) ProtoReflect() protoreflect.Message {
+	mi := &file_proto_v1alpha1_common_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeltaConfidenceInterval.ProtoReflect.Descriptor instead.
+func (*DeltaConfidenceInterval) Descriptor() ([]byte, []int) {
+	return file_proto_v1alpha1_common_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DeltaConfidenceInterval) GetLower() float64 {
+	if x != nil {
+		return x.Lower
+	}
+	return 0
+}
+
+func (x *DeltaConfidenceInterval) GetUpper() float64 {
+	if x != nil {
+		return x.Upper
+	}
+	return 0
+}
+
 var File_proto_v1alpha1_common_proto protoreflect.FileDescriptor
 
 const file_proto_v1alpha1_common_proto_rawDesc = "" +
@@ -529,7 +582,10 @@ const file_proto_v1alpha1_common_proto_rawDesc = "" +
 	"\n" +
 	"cache_read\x18\x05 \x01(\x03R\tcacheRead\x12\x1f\n" +
 	"\vcache_write\x18\x06 \x01(\x03R\n" +
-	"cacheWriteB0Z.github.com/gke-labs/eval-runner/proto/v1alpha1b\x06proto3"
+	"cacheWrite\"E\n" +
+	"\x17DeltaConfidenceInterval\x12\x14\n" +
+	"\x05lower\x18\x01 \x01(\x01R\x05lower\x12\x14\n" +
+	"\x05upper\x18\x02 \x01(\x01R\x05upperB0Z.github.com/gke-labs/eval-runner/proto/v1alpha1b\x06proto3"
 
 var (
 	file_proto_v1alpha1_common_proto_rawDescOnce sync.Once
@@ -543,24 +599,25 @@ func file_proto_v1alpha1_common_proto_rawDescGZIP() []byte {
 	return file_proto_v1alpha1_common_proto_rawDescData
 }
 
-var file_proto_v1alpha1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_proto_v1alpha1_common_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_proto_v1alpha1_common_proto_goTypes = []any{
-	(*ObjectMeta)(nil),            // 0: evalrunner.v1alpha1.ObjectMeta
-	(*OwnerReference)(nil),        // 1: evalrunner.v1alpha1.OwnerReference
-	(*Condition)(nil),             // 2: evalrunner.v1alpha1.Condition
-	(*ListMeta)(nil),              // 3: evalrunner.v1alpha1.ListMeta
-	(*EvalTokens)(nil),            // 4: evalrunner.v1alpha1.EvalTokens
-	nil,                           // 5: evalrunner.v1alpha1.ObjectMeta.LabelsEntry
-	nil,                           // 6: evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
+	(*ObjectMeta)(nil),              // 0: evalrunner.v1alpha1.ObjectMeta
+	(*OwnerReference)(nil),          // 1: evalrunner.v1alpha1.OwnerReference
+	(*Condition)(nil),               // 2: evalrunner.v1alpha1.Condition
+	(*ListMeta)(nil),                // 3: evalrunner.v1alpha1.ListMeta
+	(*EvalTokens)(nil),              // 4: evalrunner.v1alpha1.EvalTokens
+	(*DeltaConfidenceInterval)(nil), // 5: evalrunner.v1alpha1.DeltaConfidenceInterval
+	nil,                             // 6: evalrunner.v1alpha1.ObjectMeta.LabelsEntry
+	nil,                             // 7: evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
+	(*timestamppb.Timestamp)(nil),   // 8: google.protobuf.Timestamp
 }
 var file_proto_v1alpha1_common_proto_depIdxs = []int32{
-	7, // 0: evalrunner.v1alpha1.ObjectMeta.creation_timestamp:type_name -> google.protobuf.Timestamp
-	7, // 1: evalrunner.v1alpha1.ObjectMeta.deletion_timestamp:type_name -> google.protobuf.Timestamp
-	5, // 2: evalrunner.v1alpha1.ObjectMeta.labels:type_name -> evalrunner.v1alpha1.ObjectMeta.LabelsEntry
-	6, // 3: evalrunner.v1alpha1.ObjectMeta.annotations:type_name -> evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
+	8, // 0: evalrunner.v1alpha1.ObjectMeta.creation_timestamp:type_name -> google.protobuf.Timestamp
+	8, // 1: evalrunner.v1alpha1.ObjectMeta.deletion_timestamp:type_name -> google.protobuf.Timestamp
+	6, // 2: evalrunner.v1alpha1.ObjectMeta.labels:type_name -> evalrunner.v1alpha1.ObjectMeta.LabelsEntry
+	7, // 3: evalrunner.v1alpha1.ObjectMeta.annotations:type_name -> evalrunner.v1alpha1.ObjectMeta.AnnotationsEntry
 	1, // 4: evalrunner.v1alpha1.ObjectMeta.owner_references:type_name -> evalrunner.v1alpha1.OwnerReference
-	7, // 5: evalrunner.v1alpha1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
+	8, // 5: evalrunner.v1alpha1.Condition.last_transition_time:type_name -> google.protobuf.Timestamp
 	6, // [6:6] is the sub-list for method output_type
 	6, // [6:6] is the sub-list for method input_type
 	6, // [6:6] is the sub-list for extension type_name
@@ -580,7 +637,7 @@ func file_proto_v1alpha1_common_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_v1alpha1_common_proto_rawDesc), len(file_proto_v1alpha1_common_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
