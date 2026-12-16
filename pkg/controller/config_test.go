@@ -364,6 +364,8 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"sessionServerURL":              "http://eval-runner-sessionserver.eval-runner.svc:8080",
 			"runServerURL":                  "http://eval-runner-sessionserver.eval-runner.svc:8080",
 			"sandboxdImage":                 "img:tag",
+			"sandboxRuntimeClassName":       "gvisor",
+			"dindSandboxRuntimeClassName":   "kata-qemu",
 			"evalGracePeriod":               "30s",
 			"githubTokenSecret":             "gh-token",
 			"githubAppSecret":               "gh-app",
@@ -1777,4 +1779,90 @@ func TestResolve_RunServerURL(t *testing.T) {
 			t.Errorf("expected error for invalid runServerURL %q", invalidURL)
 		}
 	}
+}
+
+func TestResolve_SandboxRuntimeClassNames(t *testing.T) {
+	defaultResolved, err := Resolve(nil, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(nil) failed: %v", err)
+	}
+	if defaultResolved.SandboxRuntimeClassName != "" || defaultResolved.DindSandboxRuntimeClassName != "" {
+		t.Errorf("defaults = (%q, %q), want both empty", defaultResolved.SandboxRuntimeClassName, defaultResolved.DindSandboxRuntimeClassName)
+	}
+
+	resolved, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			"sandboxRuntimeClassName":     " gvisor.gke.io ",
+			"dindSandboxRuntimeClassName": " kata-qemu ",
+		},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(valid) failed: %v", err)
+	}
+	if resolved.SandboxRuntimeClassName != "gvisor.gke.io" || resolved.DindSandboxRuntimeClassName != "kata-qemu" {
+		t.Errorf("resolved = (%q, %q), want (gvisor.gke.io, kata-qemu)", resolved.SandboxRuntimeClassName, resolved.DindSandboxRuntimeClassName)
+	}
+
+	disabled, err := Resolve(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+		Data: map[string]string{
+			"sandboxRuntimeClassName":     "none",
+			"dindSandboxRuntimeClassName": "NONE",
+		},
+	}, options.WithoutEnv())
+	if err != nil {
+		t.Fatalf("Resolve(none) failed: %v", err)
+	}
+	if disabled.SandboxRuntimeClassName != "" || disabled.DindSandboxRuntimeClassName != "" {
+		t.Errorf("disabled = (%q, %q), want both empty", disabled.SandboxRuntimeClassName, disabled.DindSandboxRuntimeClassName)
+	}
+
+	for _, key := range []string{"sandboxRuntimeClassName", "dindSandboxRuntimeClassName"} {
+		for _, invalid := range []string{"Gvisor", "kata_qemu", "-leading", "bad/name"} {
+			if _, err := Resolve(&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: DefaultConfigMapName},
+				Data:       map[string]string{key: invalid},
+			}, options.WithoutEnv()); err == nil {
+				t.Errorf("expected error for invalid %s %q", key, invalid)
+			}
+		}
+	}
+}
+
+func TestRunReconcilerSandboxRuntimeClassNames(t *testing.T) {
+	reconciler := &RunReconciler{
+		InstanceID:       "controller-1",
+		SandboxNamespace: "eval-runner-sandbox",
+		Config: ClusterConfig{
+			SandboxRuntimeClassName:     "gvisor",
+			DindSandboxRuntimeClassName: "kata-qemu",
+		},
+	}
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-rc", Namespace: "eval-runner"}}
+	assertRuntimeClass := func(label string, got *string, want string) {
+		t.Helper()
+		if got == nil {
+			t.Errorf("%s RuntimeClassName = nil, want %q", label, want)
+			return
+		}
+		if *got != want {
+			t.Errorf("%s RuntimeClassName = %q, want %q", label, *got, want)
+		}
+	}
+
+	standardEval := v1alpha1.ManifestEval{ID: "std", Image: "img:v1", Command: []string{"true"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}}
+	dindEval := v1alpha1.ManifestEval{ID: "dind", Image: "img:v1", Command: []string{"true"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeDocker}}}
+	assertRuntimeClass("standard eval", reconciler.buildPendingTaskSandbox(run, nil, v1alpha1.EvalStatus{ID: "std"}, &standardEval, "sb-std", "tok").Spec.PodTemplate.Spec.RuntimeClassName, "gvisor")
+	assertRuntimeClass("dind eval", reconciler.buildPendingTaskSandbox(run, nil, v1alpha1.EvalStatus{ID: "dind"}, &dindEval, "sb-dind", "tok").Spec.PodTemplate.Spec.RuntimeClassName, "kata-qemu")
+
+	standardEvalSet := v1alpha1.ManifestEvalSet{Name: "std-set", Image: "img:v1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}}
+	kindEvalSet := v1alpha1.ManifestEvalSet{Name: "kind-set", Image: "img:v1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeKindCluster}}}
+	assertRuntimeClass("standard evalSet", reconciler.buildTaskSetSandbox(run, nil, standardEvalSet, "0", "sb-es-std", "tok", nil).Spec.PodTemplate.Spec.RuntimeClassName, "gvisor")
+	assertRuntimeClass("kind evalSet", reconciler.buildTaskSetSandbox(run, nil, kindEvalSet, "0", "sb-es-kind", "tok", nil).Spec.PodTemplate.Spec.RuntimeClassName, "kata-qemu")
+
+	standardPrebuild := v1alpha1.ManifestPrebuild{Image: "img:v1", Command: []string{"true"}}
+	dindPrebuild := v1alpha1.ManifestPrebuild{Image: "img:v1", Command: []string{"true"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeDocker}}}
+	assertRuntimeClass("standard prebuild", reconciler.buildPrebuildSandbox(run, "std-pb", standardPrebuild, "sb-pb-std", "tok", "", nil, "").Spec.PodTemplate.Spec.RuntimeClassName, "gvisor")
+	assertRuntimeClass("dind prebuild", reconciler.buildPrebuildSandbox(run, "dind-pb", dindPrebuild, "sb-pb-dind", "tok", "", nil, "").Spec.PodTemplate.Spec.RuntimeClassName, "kata-qemu")
 }

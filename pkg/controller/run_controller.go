@@ -441,6 +441,12 @@ func (r *RunReconciler) dindStorageConfig() (string, string) {
 	return r.Config.DindStorageClass, r.Config.DindStorageSize
 }
 
+func (r *RunReconciler) sandboxRuntimeClassNames() (standard, dind string) {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.Config.SandboxRuntimeClassName, r.Config.DindSandboxRuntimeClassName
+}
+
 func (r *RunReconciler) pki() *pki.Manager {
 	r.pkiMu.Lock()
 	defer r.pkiMu.Unlock()
@@ -2507,10 +2513,12 @@ func (r *RunReconciler) recreateDiscoverySandbox(ctx context.Context, run *v1alp
 	}
 
 	logger.Info("Creating discovery sandbox", "sandbox", sandboxName, "namespace", sandboxNamespace)
+	sandboxRuntimeClassName, _ := r.sandboxRuntimeClassNames()
 	desiredSandbox := discovery.BuildSandbox(run, sandboxNamespace, tokenDigest, discovery.SandboxOptions{
 		ServerCertSecret: pki.ServerSecretName(sandboxName),
 		CAConfigMap:      pki.DefaultCAConfigMapName,
 		SandboxdImage:    r.sandboxdImage(),
+		RuntimeClassName: sandboxRuntimeClassName,
 		Image:            strings.TrimSpace(r.SampleRunnerImage),
 	})
 
@@ -4489,6 +4497,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	}
 
 	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+	sandboxRuntimeClassName, dindSandboxRuntimeClassName := r.sandboxRuntimeClassNames()
 
 	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -4501,6 +4510,8 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
+		RuntimeClassName:       sandboxRuntimeClassName,
+		DindRuntimeClassName:   dindSandboxRuntimeClassName,
 		CloneRepo:              sandboxTask && r.shouldCloneRepoInInitContainer(run, repoCheckout),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            sandboxTask,

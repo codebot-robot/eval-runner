@@ -768,6 +768,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	}
 
 	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+	sandboxRuntimeClassName, dindSandboxRuntimeClassName := r.sandboxRuntimeClassNames()
 
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -778,6 +779,8 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
+		RuntimeClassName:       sandboxRuntimeClassName,
+		DindRuntimeClassName:   dindSandboxRuntimeClassName,
 		CloneRepo:              r.shouldCloneRepoInInitContainer(run, taskSet.RepoCheckout),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,

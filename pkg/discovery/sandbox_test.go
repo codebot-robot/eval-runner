@@ -2835,3 +2835,68 @@ func TestBuildWorkloadSandbox_DindBlockStorage(t *testing.T) {
 		}
 	})
 }
+
+func TestSandboxRuntimeClassName(t *testing.T) {
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "rc-run", Namespace: "eval-runner", UID: "uid-rc"}}
+	digest := AuthTokenDigest("secret")
+	assertRuntimeClass := func(t *testing.T, got *string, want string) {
+		t.Helper()
+		if want == "" {
+			if got != nil {
+				t.Errorf("RuntimeClassName = %q, want nil", *got)
+			}
+			return
+		}
+		if got == nil || *got != want {
+			t.Errorf("RuntimeClassName = %v, want %q", got, want)
+		}
+	}
+
+	assertRuntimeClass(t, BuildSandbox(run, "eval-runner-sandbox", digest).Spec.PodTemplate.Spec.RuntimeClassName, "")
+	assertRuntimeClass(t, BuildSandbox(run, "eval-runner-sandbox", digest, SandboxOptions{RuntimeClassName: " gvisor "}).Spec.PodTemplate.Spec.RuntimeClassName, "gvisor")
+
+	gitMirrorDefault, err := BuildGitMirrorSandbox("eval-runner-sandbox", digest, "", SandboxOptions{})
+	if err != nil {
+		t.Fatalf("BuildGitMirrorSandbox(default) failed: %v", err)
+	}
+	assertRuntimeClass(t, gitMirrorDefault.Spec.PodTemplate.Spec.RuntimeClassName, "")
+
+	gitMirrorGvisor, err := BuildGitMirrorSandbox("eval-runner-sandbox", digest, "", SandboxOptions{RuntimeClassName: "gvisor"})
+	if err != nil {
+		t.Fatalf("BuildGitMirrorSandbox(gvisor) failed: %v", err)
+	}
+	assertRuntimeClass(t, gitMirrorGvisor.Spec.PodTemplate.Spec.RuntimeClassName, "gvisor")
+
+	testCases := []struct {
+		name   string
+		kind   string
+		config EvalSandboxConfig
+		want   string
+	}{
+		{"eval-unset", "eval", EvalSandboxConfig{}, ""},
+		{"eval-standard", "eval", EvalSandboxConfig{RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "gvisor"},
+		{"eval-docker", "eval", EvalSandboxConfig{Docker: true, RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "kata-qemu"},
+		{"eval-kind", "eval", EvalSandboxConfig{KindCluster: true, RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-clh"}, "kata-clh"},
+		{"eval-docker-no-fallback", "eval", EvalSandboxConfig{Docker: true, RuntimeClassName: "gvisor"}, ""},
+		{"eval-kind-no-fallback", "eval", EvalSandboxConfig{KindCluster: true, RuntimeClassName: "gvisor"}, ""},
+		{"prebuild-standard", "prebuild", EvalSandboxConfig{RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "gvisor"},
+		{"prebuild-docker", "prebuild", EvalSandboxConfig{Docker: true, RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "kata-qemu"},
+		{"evalset-standard", "evalset", EvalSandboxConfig{RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "gvisor"},
+		{"evalset-kind", "evalset", EvalSandboxConfig{KindCluster: true, RuntimeClassName: "gvisor", DindRuntimeClassName: "kata-qemu"}, "kata-qemu"},
+	}
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			testCase.config.AuthTokenDigest = digest
+			var podSpec corev1.PodSpec
+			switch testCase.kind {
+			case "prebuild":
+				podSpec = BuildPrebuildSandbox(run, "images", testCase.config).Spec.PodTemplate.Spec
+			case "evalset":
+				podSpec = BuildEvalSetSandbox(run, "suite", "0", testCase.config).Spec.PodTemplate.Spec
+			default:
+				podSpec = BuildEvalSandbox(run, "eval-1", testCase.config).Spec.PodTemplate.Spec
+			}
+			assertRuntimeClass(t, podSpec.RuntimeClassName, testCase.want)
+		})
+	}
+}
