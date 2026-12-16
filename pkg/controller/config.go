@@ -257,6 +257,8 @@ type ClusterConfig struct {
 	RunServerURL               string               `desc:"Base URL for the dedicated sessionserver storing Run objects (empty or none to use kube-apiserver)"`
 	GitMirrorEnabled           bool                 `desc:"Enable the PVC-backed git-mirror sandbox for incremental repository fetches"`
 	GitMirrorStorageSize       string               `desc:"PersistentVolumeClaim storage size for the git-mirror sandbox (e.g. 20Gi)"`
+	DindStorageClass           string               `desc:"Optional Kubernetes StorageClass name for generic ephemeral block volumes backing DinD /var/lib/docker (empty = default container storage)"`
+	DindStorageSize            string               `desc:"Storage size for generic ephemeral block volumes backing DinD /var/lib/docker when dindStorageClass is set (e.g. 50Gi)"`
 	ServicePortal              ServicePortalOptions `options:"-"`
 }
 
@@ -285,6 +287,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.GCPProjectEvalRoles = append([]string(nil), DefaultGCPProjectEvalRoles...)
 	clusterConfig.ModelCacheMode = modelcache.ModeOff
 	clusterConfig.GitMirrorStorageSize = discovery.DefaultGitMirrorStorageSize
+	clusterConfig.DindStorageSize = discovery.DefaultDockerInDockerStorageSize
 	clusterConfig.ServicePortal.InitDefaults()
 }
 
@@ -399,6 +402,22 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	}
 	if storageQuantity.Sign() <= 0 {
 		return fmt.Errorf("invalid gitMirrorStorageSize %q: must be a positive Kubernetes storage quantity", controllerOptions.GitMirrorStorageSize)
+	}
+
+	controllerOptions.DindStorageClass = options.NormalizeDisableableString(controllerOptions.DindStorageClass)
+	if controllerOptions.DindStorageClass != "" {
+		if errs := validation.IsDNS1123Subdomain(controllerOptions.DindStorageClass); len(errs) > 0 {
+			return fmt.Errorf("invalid dindStorageClass %q: %s", controllerOptions.DindStorageClass, strings.Join(errs, ", "))
+		}
+	}
+
+	controllerOptions.DindStorageSize = options.NormalizeRequiredString(controllerOptions.DindStorageSize, discovery.DefaultDockerInDockerStorageSize)
+	dindStorageQuantity, dindStorageQuantityErr := resource.ParseQuantity(controllerOptions.DindStorageSize)
+	if dindStorageQuantityErr != nil {
+		return fmt.Errorf("invalid dindStorageSize %q: %w", controllerOptions.DindStorageSize, dindStorageQuantityErr)
+	}
+	if dindStorageQuantity.Sign() <= 0 {
+		return fmt.Errorf("invalid dindStorageSize %q: must be a positive Kubernetes storage quantity", controllerOptions.DindStorageSize)
 	}
 
 	if controllerOptions.ArtifactBucket != "" {
@@ -852,6 +871,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"runServerURL", resolved.RunServerURL,
 		"gitMirrorEnabled", resolved.GitMirrorEnabled,
 		"gitMirrorStorageSize", resolved.GitMirrorStorageSize,
+		"dindStorageClass", resolved.DindStorageClass,
+		"dindStorageSize", resolved.DindStorageSize,
 		"servicePortalModelBaseURL", resolved.ServicePortal.ModelBaseURL,
 		"servicePortalModelCacheBackendURL", resolved.ServicePortal.ModelCacheBackendURL,
 		"goproxyServicePortalEnabled", resolved.ServicePortal.GoproxyServicePortalEnabled,

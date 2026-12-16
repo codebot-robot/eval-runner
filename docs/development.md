@@ -850,6 +850,8 @@ Supported ConfigMap keys include:
 - `defaultLimit`: Deprecated: previously set sample limit for webhook-created Runs; seed Runs now evaluate paired sample windows (`defaultBatchSize`).
 - `defaultMaxSamplesPerEval`: Maximum total samples evaluated per eval across all batches in webhook-created Comparisons (default `64`).
 - `defaultModel`: Default model identifier for webhook-created Runs (e.g. `mockllm/model`).
+- `dindStorageClass`: Optional Kubernetes `StorageClass` name for generic `ephemeral` `volumeMode: Block` volumes backing DinD `/var/lib/docker` (formatted `ext4` with `/dev/kmsg` ensured before `dockerd-entrypoint.sh`, default empty = unchanged container storage).
+- `dindStorageSize`: Storage size (positive Kubernetes resource quantity) for DinD ephemeral block volumes when `dindStorageClass` is set (default `50Gi`).
 - `discoveryDeadline`: Overall deadline for discovery to complete (default `10m`).
 - `executionDeadline`: Overall deadline for sample execution to complete (default `30m`).
 - `gcpWorkloadIdentityProvider`: Full GCP Workload Identity Federation provider resource name (`//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`) used for in-process token exchange with GCP STS when authenticating to GCS on non-GKE clusters.
@@ -877,7 +879,7 @@ Precedence is: explicit CLI flag > ConfigMap key > built-in default. If the Conf
 ### Runtime Configuration Reloading
 
 The controller watches `eval-runner-config` and dynamically applies configuration changes at runtime without requiring a deployment restart:
-- **Reloadable Settings**: Changes to deadlines (`discoveryDeadline`, `executionDeadline`), concurrency limits (`maxParallelEvals`, `globalMaxParallelEvals`, `maxParallelKindSandboxes`), progress polling intervals (`pollProgressInterval`), sandbox eval grace periods (`evalGracePeriod`), sandbox images (`sandboxdImage`), token pricing (`modelPrices`), command authorizers (`commandUsers`), GitHub credentials (`githubTokenSecret`, `githubAppSecret`), PR reporting (`uiBaseURL`, `inconclusivePolicy`), head top-up loop (`headTopUpInterval`, `headTargetCIHalfWidth`, `headMaxSamplesPerEval`), completed comparison retention expiry, and eval affinity (`affinityMode`) take effect immediately for subsequent evaluations.
+- **Reloadable Settings**: Changes to deadlines (`discoveryDeadline`, `executionDeadline`), concurrency limits (`maxParallelEvals`, `globalMaxParallelEvals`, `maxParallelKindSandboxes`), DinD block storage (`dindStorageClass`, `dindStorageSize`), progress polling intervals (`pollProgressInterval`), sandbox eval grace periods (`evalGracePeriod`), sandbox images (`sandboxdImage`), token pricing (`modelPrices`), command authorizers (`commandUsers`), GitHub credentials (`githubTokenSecret`, `githubAppSecret`), PR reporting (`uiBaseURL`, `inconclusivePolicy`), head top-up loop (`headTopUpInterval`, `headTargetCIHalfWidth`, `headMaxSamplesPerEval`), completed comparison retention expiry, and eval affinity (`affinityMode`) take effect immediately for subsequent evaluations.
 - **Observability**: When settings reload, the controller logs a single `"effective cluster settings"` line reflecting all active values. If startup-only settings such as `artifactBucket` or `artifactDir` change in `eval-runner-config`, the controller and UI log a notice that a pod restart is required to apply the change.
 
 #### Restart-Only Settings

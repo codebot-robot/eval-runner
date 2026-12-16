@@ -336,6 +336,8 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		dockerLimits = discovery.PrebuildDockerResourceLimits(manifestPrebuild)
 	}
 
+	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -350,6 +352,8 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		SandboxEval:            true,
 		Docker:                 requiresDocker,
 		DockerLimits:           dockerLimits,
+		DindStorageClass:       dindStorageClass,
+		DindStorageSize:        dindStorageSize,
 		KindCluster:            requiresKindCluster,
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,

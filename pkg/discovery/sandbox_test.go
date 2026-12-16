@@ -2725,3 +2725,113 @@ func TestBuildWorkloadSandbox_DindRunc(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildWorkloadSandbox_DindBlockStorage(t *testing.T) {
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "dind-block-run", Namespace: "eval-runner"}}
+	digest := AuthTokenDigest("token-dind-block")
+
+	t.Run("configured storage class attaches ephemeral block volume and formats/mounts /var/lib/docker", func(t *testing.T) {
+		for _, testCase := range []struct {
+			name        string
+			prebuild    bool
+			cfg         EvalSandboxConfig
+			wantSize    string
+			wantStorage string
+		}{
+			{
+				name: "docker eval uses default 50Gi size",
+				cfg: EvalSandboxConfig{
+					AuthTokenDigest:  digest,
+					SandboxEval:      true,
+					Docker:           true,
+					DindStorageClass: "ssd-csi",
+				},
+				wantStorage: "ssd-csi",
+				wantSize:    DefaultDockerInDockerStorageSize,
+			},
+			{
+				name:     "kind prebuild honors custom storage size",
+				prebuild: true,
+				cfg: EvalSandboxConfig{
+					AuthTokenDigest:  digest,
+					KindCluster:      true,
+					DindStorageClass: "local-ssd-lvm",
+					DindStorageSize:  "100Gi",
+				},
+				wantStorage: "local-ssd-lvm",
+				wantSize:    "100Gi",
+			},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				sandbox := BuildEvalSandbox(run, "docker/test", testCase.cfg)
+				if testCase.prebuild {
+					sandbox = BuildPrebuildSandbox(run, "images", testCase.cfg)
+				}
+				podSpec := sandbox.Spec.PodTemplate.Spec
+				volumeIndex := slices.IndexFunc(podSpec.Volumes, func(volume corev1.Volume) bool {
+					return volume.Name == DockerInDockerDataVolumeName
+				})
+				if volumeIndex < 0 || podSpec.Volumes[volumeIndex].Ephemeral == nil || podSpec.Volumes[volumeIndex].Ephemeral.VolumeClaimTemplate == nil {
+					t.Fatalf("expected generic ephemeral %q volume, got %+v", DockerInDockerDataVolumeName, podSpec.Volumes)
+				}
+				claimSpec := podSpec.Volumes[volumeIndex].Ephemeral.VolumeClaimTemplate.Spec
+				if !slices.Equal(claimSpec.AccessModes, []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}) {
+					t.Errorf("AccessModes = %v, want [ReadWriteOnce]", claimSpec.AccessModes)
+				}
+				if claimSpec.StorageClassName == nil || *claimSpec.StorageClassName != testCase.wantStorage {
+					t.Errorf("StorageClassName = %v, want %q", claimSpec.StorageClassName, testCase.wantStorage)
+				}
+				if claimSpec.VolumeMode == nil || *claimSpec.VolumeMode != corev1.PersistentVolumeBlock {
+					t.Errorf("VolumeMode = %v, want Block", claimSpec.VolumeMode)
+				}
+				wantQuantity := resource.MustParse(testCase.wantSize)
+				if gotQuantity := claimSpec.Resources.Requests[corev1.ResourceStorage]; !gotQuantity.Equal(wantQuantity) {
+					t.Errorf("storage request = %v, want %v", gotQuantity, wantQuantity)
+				}
+
+				dindContainer := podSpec.Containers[1]
+				wantDevice := corev1.VolumeDevice{Name: DockerInDockerDataVolumeName, DevicePath: DockerInDockerDataDevicePath}
+				if !slices.Contains(dindContainer.VolumeDevices, wantDevice) {
+					t.Errorf("dind VolumeDevices = %+v, want %+v", dindContainer.VolumeDevices, wantDevice)
+				}
+				if len(dindContainer.Command) != 3 || dindContainer.Command[0] != "/bin/sh" || dindContainer.Command[1] != "-c" {
+					t.Fatalf("unexpected dind Command = %v", dindContainer.Command)
+				}
+				for _, snippet := range []string{
+					"test -e /dev/kmsg || mknod -m 644 /dev/kmsg c 1 11",
+					"mkfs.ext4 -F " + DockerInDockerDataDevicePath,
+					"mount -t ext4 " + DockerInDockerDataDevicePath + " /var/lib/docker",
+					"exec dockerd-entrypoint.sh",
+				} {
+					if !strings.Contains(dindContainer.Command[2], snippet) {
+						t.Errorf("dind wrapper script missing %q:\n%s", snippet, dindContainer.Command[2])
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("empty storage class leaves DinD pod spec unchanged and non-DinD ignores storage class", func(t *testing.T) {
+		defaultDinD := BuildEvalSandbox(run, "docker/default", EvalSandboxConfig{
+			AuthTokenDigest: digest,
+			SandboxEval:     true,
+			Docker:          true,
+		}).Spec.PodTemplate.Spec
+		if slices.ContainsFunc(defaultDinD.Volumes, func(volume corev1.Volume) bool { return volume.Name == DockerInDockerDataVolumeName }) {
+			t.Errorf("default DinD sandbox must not declare %q volume", DockerInDockerDataVolumeName)
+		}
+		if len(defaultDinD.Containers[1].VolumeDevices) != 0 || len(defaultDinD.Containers[1].Command) != 0 {
+			t.Errorf("default DinD sidecar must keep empty VolumeDevices and Command, got devices=%+v command=%v",
+				defaultDinD.Containers[1].VolumeDevices, defaultDinD.Containers[1].Command)
+		}
+
+		nonDinD := BuildEvalSandbox(run, "regular/eval", EvalSandboxConfig{
+			AuthTokenDigest:  digest,
+			SandboxEval:      true,
+			DindStorageClass: "ssd-csi",
+		}).Spec.PodTemplate.Spec
+		if slices.ContainsFunc(nonDinD.Volumes, func(volume corev1.Volume) bool { return volume.Name == DockerInDockerDataVolumeName }) {
+			t.Errorf("non-DinD sandbox must not declare %q volume", DockerInDockerDataVolumeName)
+		}
+	})
+}

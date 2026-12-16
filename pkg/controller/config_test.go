@@ -100,6 +100,10 @@ func TestResolveConfig_ValidationAndNormalization(t *testing.T) {
 			{name: "zero headMaxSamplesPerEval", key: "headMaxSamplesPerEval", value: "0", errContains: "headMaxSamplesPerEval"},
 			{name: "negative headTopUpTimeBudget", key: "headTopUpTimeBudget", value: "-10m", errContains: "headTopUpTimeBudget"},
 			{name: "negative headTopUpMaxEvals", key: "headTopUpMaxEvals", value: "-1", errContains: "headTopUpMaxEvals"},
+			{name: "invalid dindStorageClass", key: "dindStorageClass", value: "INVALID_SC!", errContains: "dindStorageClass"},
+			{name: "invalid dindStorageSize", key: "dindStorageSize", value: "not-a-size", errContains: "dindStorageSize"},
+			{name: "zero dindStorageSize", key: "dindStorageSize", value: "0", errContains: "dindStorageSize"},
+			{name: "negative dindStorageSize", key: "dindStorageSize", value: "-10Gi", errContains: "dindStorageSize"},
 		}
 
 		for _, tc := range cases {
@@ -387,6 +391,8 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"servicePortalsNamespace":       "eval-runner-service-portals",
 			"gitMirrorEnabled":              "true",
 			"gitMirrorStorageSize":          "50Gi",
+			"dindStorageClass":              "ssd-csi",
+			"dindStorageSize":               "80Gi",
 		},
 	}
 	if unknown := UnknownConfigMapKeys(cmRecognized); unknown != nil {
