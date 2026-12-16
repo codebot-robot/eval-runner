@@ -499,6 +499,8 @@ type EvalSandboxConfig struct {
 	ServerCertSecret       string
 	CAConfigMap            string
 	SandboxdImage          string
+	RuntimeClassName       string
+	DindRuntimeClassName   string
 	CloneRepo              bool
 	StepTimeoutSeconds     int
 	SandboxEval            bool
@@ -660,11 +662,17 @@ func buildWorkloadSandbox(
 		}
 	}
 
+	runtimeClassName := cfg.RuntimeClassName
+	if hasDocker {
+		runtimeClassName = cfg.DindRuntimeClassName
+	}
+
 	sandbox := buildSandboxdSandbox(sandboxdSandboxSpec{
 		SandboxOptions: SandboxOptions{
 			ServerCertSecret: cfg.ServerCertSecret,
 			CAConfigMap:      cfg.CAConfigMap,
 			SandboxdImage:    cfg.SandboxdImage,
+			RuntimeClassName: runtimeClassName,
 		},
 		name:                 sandboxName,
 		namespace:            sandboxNamespace,
@@ -1134,6 +1142,7 @@ type SandboxOptions struct {
 	ServerCertSecret string
 	CAConfigMap      string
 	SandboxdImage    string
+	RuntimeClassName string
 	// Image overrides DiscoveryImage for BuildSandbox; ignored by BuildGitMirrorSandbox, which intentionally stays on DiscoveryImage.
 	Image string
 }
@@ -1372,6 +1381,11 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 		},
 	)
 
+	var runtimeClassName *string
+	if trimmed := strings.TrimSpace(spec.RuntimeClassName); trimmed != "" {
+		runtimeClassName = ptr.To(trimmed)
+	}
+
 	return &sandboxv1beta1.Sandbox{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: sandboxv1beta1.GroupVersion.String(),
@@ -1391,6 +1405,7 @@ func buildSandboxdSandbox(spec sandboxdSandboxSpec) *sandboxv1beta1.Sandbox {
 						Annotations: spec.annotations,
 					},
 					Spec: corev1.PodSpec{
+						RuntimeClassName:             runtimeClassName,
 						AutomountServiceAccountToken: ptr.To(false),
 						SecurityContext:              podSecurityContext,
 						RestartPolicy:                spec.restartPolicy,

@@ -423,6 +423,7 @@ func main() {
 				ServerCertSecret: pki.ServerSecretName(discovery.DefaultGitMirrorSandboxName),
 				CAConfigMap:      pki.DefaultCAConfigMapName,
 				SandboxdImage:    clusterConfig.SandboxdImage,
+				RuntimeClassName: clusterConfig.SandboxRuntimeClassName,
 			},
 		})
 		defer gitMirror.Close()

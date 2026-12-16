@@ -221,45 +221,47 @@ func DefaultGitHubConfig() GitHubConfig {
 type ClusterConfig struct {
 	sinkconfig.Config
 
-	DiscoveryDeadline          time.Duration        `desc:"Overall deadline for discovery to complete"`
-	ExecutionDeadline          time.Duration        `desc:"Overall deadline for sample execution to complete"`
-	GitHub                     GitHubConfig         `options:"-"`
-	MaxParallelEvals           int                  `desc:"Maximum number of eval sandboxes to run concurrently"`
-	GlobalMaxParallelEvals     int                  `options:"-"`
-	MaxParallelKindSandboxes   int                  `options:"-"`
-	Model                      ModelConfig          `options:"-"`
-	PollProgressInterval       time.Duration        `desc:"Interval between eval progress polling attempts (minimum 1s)"`
-	SandboxdImage              string               `desc:"Container image used for sandboxd init container"`
-	ImageRegistry              string               `desc:"Container image registry host (or host/prefix) for pushing and pulling built manifest images"`
-	EvalGracePeriod            time.Duration        `desc:"Grace period before failing a Running eval whose sandbox is missing"`
-	ComparisonTTL              time.Duration        `options:"-"`
-	AffinityMode               string               `desc:"Changed-file eval affinity mode (order or prune)"`
-	SandboxEgressHosts         []string             `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
-	Repositories               []syncer.RepoConfig  `options:"-"`
-	DefaultCohort              string               `desc:"Default cohort identifier for created Runs"`
-	DefaultBatchSize           int                  `desc:"Default batch size for paired adaptive sampling"`
-	DefaultMaxSamplesPerEval   int                  `desc:"Default maximum samples per eval across batches"`
-	DefaultBudgetUSD           *float64             `options:"-"`
-	HeadTopUpInterval          time.Duration        `options:"-"`
-	HeadTargetCIHalfWidth      float64              `desc:"Target 95% confidence interval half-width for head top-ups"`
-	HeadMaxSamplesPerEval      int                  `options:"-"`
-	HeadTopUpTimeBudget        time.Duration        `options:"-"`
-	HeadTopUpMaxEvals          int                  `options:"-"`
-	LsRemoteInterval           time.Duration        `desc:"Interval between forge ls-remote polls"`
-	FullReconcileInterval      time.Duration        `desc:"Interval between full forge reconciliations"`
-	GCPProjectParentFolderID   string               `desc:"GCP parent folder ID under which per-eval ephemeral projects are created"`
-	GCPProjectBillingAccountID string               `desc:"GCP billing account ID linked to per-eval ephemeral projects"`
-	GCPProjectPool             []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project evals"`
-	GCPProjectEvalRoles        []string             `desc:"Comma-separated project-level IAM roles granted to per-project eval service accounts"`
-	GKEClusterPool             []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
-	ModelCacheMode             modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
-	SessionServerURL           string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (defaults to in-cluster eval-runner-sessionserver when deployed in-cluster; set to none to use kube-apiserver)"`
-	RunServerURL               string               `desc:"Base URL for the dedicated sessionserver storing Run objects (empty or none to use kube-apiserver)"`
-	GitMirrorEnabled           bool                 `desc:"Enable the PVC-backed git-mirror sandbox for incremental repository fetches"`
-	GitMirrorStorageSize       string               `desc:"PersistentVolumeClaim storage size for the git-mirror sandbox (e.g. 20Gi)"`
-	DindStorageClass           string               `desc:"Optional Kubernetes StorageClass name for generic ephemeral block volumes backing DinD /var/lib/docker (empty = default container storage)"`
-	DindStorageSize            string               `desc:"Storage size for generic ephemeral block volumes backing DinD /var/lib/docker when dindStorageClass is set (e.g. 50Gi)"`
-	ServicePortal              ServicePortalOptions `options:"-"`
+	DiscoveryDeadline           time.Duration        `desc:"Overall deadline for discovery to complete"`
+	ExecutionDeadline           time.Duration        `desc:"Overall deadline for sample execution to complete"`
+	GitHub                      GitHubConfig         `options:"-"`
+	MaxParallelEvals            int                  `desc:"Maximum number of eval sandboxes to run concurrently"`
+	GlobalMaxParallelEvals      int                  `options:"-"`
+	MaxParallelKindSandboxes    int                  `options:"-"`
+	Model                       ModelConfig          `options:"-"`
+	PollProgressInterval        time.Duration        `desc:"Interval between eval progress polling attempts (minimum 1s)"`
+	SandboxdImage               string               `desc:"Container image used for sandboxd init container"`
+	SandboxRuntimeClassName     string               `desc:"Optional Kubernetes RuntimeClassName for standard (non-DinD) sandboxes"`
+	DindSandboxRuntimeClassName string               `desc:"Optional Kubernetes RuntimeClassName for Docker-in-Docker (docker and kind-cluster) sandboxes"`
+	ImageRegistry               string               `desc:"Container image registry host (or host/prefix) for pushing and pulling built manifest images"`
+	EvalGracePeriod             time.Duration        `desc:"Grace period before failing a Running eval whose sandbox is missing"`
+	ComparisonTTL               time.Duration        `options:"-"`
+	AffinityMode                string               `desc:"Changed-file eval affinity mode (order or prune)"`
+	SandboxEgressHosts          []string             `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
+	Repositories                []syncer.RepoConfig  `options:"-"`
+	DefaultCohort               string               `desc:"Default cohort identifier for created Runs"`
+	DefaultBatchSize            int                  `desc:"Default batch size for paired adaptive sampling"`
+	DefaultMaxSamplesPerEval    int                  `desc:"Default maximum samples per eval across batches"`
+	DefaultBudgetUSD            *float64             `options:"-"`
+	HeadTopUpInterval           time.Duration        `options:"-"`
+	HeadTargetCIHalfWidth       float64              `desc:"Target 95% confidence interval half-width for head top-ups"`
+	HeadMaxSamplesPerEval       int                  `options:"-"`
+	HeadTopUpTimeBudget         time.Duration        `options:"-"`
+	HeadTopUpMaxEvals           int                  `options:"-"`
+	LsRemoteInterval            time.Duration        `desc:"Interval between forge ls-remote polls"`
+	FullReconcileInterval       time.Duration        `desc:"Interval between full forge reconciliations"`
+	GCPProjectParentFolderID    string               `desc:"GCP parent folder ID under which per-eval ephemeral projects are created"`
+	GCPProjectBillingAccountID  string               `desc:"GCP billing account ID linked to per-eval ephemeral projects"`
+	GCPProjectPool              []string             `desc:"Comma-separated list of pre-created GCP project IDs leased exclusively to gcp-project evals"`
+	GCPProjectEvalRoles         []string             `desc:"Comma-separated project-level IAM roles granted to per-project eval service accounts"`
+	GKEClusterPool              []string             `desc:"Comma-separated list of pre-created GKE cluster references (projects/<project>/locations/<location>/clusters/<cluster>[=https://<dns-endpoint>]) leased exclusively to gke-cluster evals"`
+	ModelCacheMode              modelcache.Mode      `desc:"Content-addressed LLM response cache mode: off (default), record, or replay"`
+	SessionServerURL            string               `desc:"Base URL for the dedicated sessionserver storing Session and SessionMessage objects (defaults to in-cluster eval-runner-sessionserver when deployed in-cluster; set to none to use kube-apiserver)"`
+	RunServerURL                string               `desc:"Base URL for the dedicated sessionserver storing Run objects (empty or none to use kube-apiserver)"`
+	GitMirrorEnabled            bool                 `desc:"Enable the PVC-backed git-mirror sandbox for incremental repository fetches"`
+	GitMirrorStorageSize        string               `desc:"PersistentVolumeClaim storage size for the git-mirror sandbox (e.g. 20Gi)"`
+	DindStorageClass            string               `desc:"Optional Kubernetes StorageClass name for generic ephemeral block volumes backing DinD /var/lib/docker (empty = default container storage)"`
+	DindStorageSize             string               `desc:"Storage size for generic ephemeral block volumes backing DinD /var/lib/docker when dindStorageClass is set (e.g. 50Gi)"`
+	ServicePortal               ServicePortalOptions `options:"-"`
 }
 
 var _ options.Defaulter = (*ClusterConfig)(nil)
@@ -347,6 +349,18 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	controllerOptions.CachingServicePortalOptions.Normalize()
 
 	controllerOptions.SandboxdImage = strings.TrimSpace(controllerOptions.SandboxdImage)
+	controllerOptions.SandboxRuntimeClassName = options.NormalizeDisableableString(controllerOptions.SandboxRuntimeClassName)
+	if controllerOptions.SandboxRuntimeClassName != "" {
+		if errs := validation.IsDNS1123Subdomain(controllerOptions.SandboxRuntimeClassName); len(errs) > 0 {
+			return fmt.Errorf("invalid sandboxRuntimeClassName %q: %s", controllerOptions.SandboxRuntimeClassName, strings.Join(errs, ", "))
+		}
+	}
+	controllerOptions.DindSandboxRuntimeClassName = options.NormalizeDisableableString(controllerOptions.DindSandboxRuntimeClassName)
+	if controllerOptions.DindSandboxRuntimeClassName != "" {
+		if errs := validation.IsDNS1123Subdomain(controllerOptions.DindSandboxRuntimeClassName); len(errs) > 0 {
+			return fmt.Errorf("invalid dindSandboxRuntimeClassName %q: %s", controllerOptions.DindSandboxRuntimeClassName, strings.Join(errs, ", "))
+		}
+	}
 	controllerOptions.ImageRegistry = strings.TrimRight(options.NormalizeDisableableString(controllerOptions.ImageRegistry), "/")
 	if controllerOptions.ImageRegistry != "" {
 		if strings.Contains(controllerOptions.ImageRegistry, "://") {
@@ -859,6 +873,8 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"maxParallelKindSandboxes", resolved.MaxParallelKindSandboxes,
 		"pollProgressInterval", resolved.PollProgressInterval,
 		"sandboxdImage", resolved.SandboxdImage,
+		"sandboxRuntimeClassName", resolved.SandboxRuntimeClassName,
+		"dindSandboxRuntimeClassName", resolved.DindSandboxRuntimeClassName,
 		"evalGracePeriod", resolved.EvalGracePeriod,
 		"sandboxEgressHosts", strings.Join(resolved.SandboxEgressHosts, ","),
 		"gcpProjectParentFolderID", resolved.GCPProjectParentFolderID,

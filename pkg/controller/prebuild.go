@@ -337,6 +337,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	}
 
 	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+	sandboxRuntimeClassName, dindSandboxRuntimeClassName := r.sandboxRuntimeClassNames()
 
 	return discovery.BuildPrebuildSandbox(run, prebuildName, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -347,6 +348,8 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
 		SandboxdImage:          r.sandboxdImage(),
+		RuntimeClassName:       sandboxRuntimeClassName,
+		DindRuntimeClassName:   dindSandboxRuntimeClassName,
 		CloneRepo:              r.shouldCloneRepoInInitContainer(run, v1alpha1.RepoCheckoutAlways),
 		StepTimeoutSeconds:     int(r.executionStepTimeout().Seconds()),
 		SandboxEval:            true,
