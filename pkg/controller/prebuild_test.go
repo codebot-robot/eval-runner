@@ -792,7 +792,7 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 		wantHost := registryportal.ServiceHost("example_kube-agents", "custom-service-portals")
 		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
 		registryHost, buildKitCacheScope := reconciler.resolvePrebuildRegistryAndCache(run, "kind-images", true)
-		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry", registryHost, buildKitCacheScope)
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-registry", registryHost, buildKitCacheScope, "")
 
 		podSpec := sandbox.Spec.PodTemplate.Spec
 		if len(podSpec.Containers) != 2 {
@@ -823,7 +823,7 @@ func TestBuildPrebuildSandbox_RegistryServicePortal(t *testing.T) {
 
 		sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, "kind-images")
 		registryHost, buildKitCacheScope := reconciler.resolvePrebuildRegistryAndCache(run, "kind-images", true)
-		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-no-registry", registryHost, buildKitCacheScope)
+		sandbox := reconciler.buildPrebuildSandbox(run, "kind-images", prebuild, sandboxName, "token-prebuild-no-registry", registryHost, buildKitCacheScope, "")
 
 		for _, environmentVariable := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
 			if environmentVariable.Name == discovery.EvalImageRegistryEnvironmentVariable {
@@ -959,7 +959,7 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 		Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/contributor/kube-agents.git", Commit: "def5678901234"}},
 	}
 	forkRegistryHost, forkCacheScope := reconciler.resolvePrebuildRegistryAndCache(forkPRRun, "kind-images", true)
-	forkSandbox := reconciler.buildPrebuildSandbox(forkPRRun, "kind-images", prebuild, "sb-fork", "tok-1", forkRegistryHost, forkCacheScope)
+	forkSandbox := reconciler.buildPrebuildSandbox(forkPRRun, "kind-images", prebuild, "sb-fork", "tok-1", forkRegistryHost, forkCacheScope, "")
 
 	envLookup := func(sandbox *sandboxv1beta1.Sandbox, name string) string {
 		for _, envVar := range sandbox.Spec.PodTemplate.Spec.Containers[0].Env {
@@ -1247,5 +1247,49 @@ func TestPrebuild_DockerResourceWithBuildKitCache(t *testing.T) {
 	}
 	if podSpec.Containers[1].Resources.Limits.Cpu().Cmp(resource.MustParse("6")) != 0 {
 		t.Errorf("dind CPU limit = %v, want 6", podSpec.Containers[1].Resources.Limits.Cpu())
+	}
+}
+
+func TestPrebuildCompletionMarker_InputHashAndFallback(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
+
+	newRun := func(commit string) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{consumer.LabelRepo: "gke-labs_kube-agents"}},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: commit}},
+		}
+	}
+
+	commit1Run := newRun("1111111111111111111111111111111111111111")
+	commit2Run := newRun("2222222222222222222222222222222222222222")
+	hashA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	hashB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+	// Path-hashed marker: cross-commit hit on identical inputHash, miss on changed inputHash.
+	if err := reconciler.writePrebuildCompletionMarker(ctx, commit1Run, "kind-images", hashA, now); err != nil {
+		t.Fatalf("writePrebuildCompletionMarker(hashA): %v", err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, commit2Run, "kind-images", hashA); err != nil || !hit {
+		t.Fatalf("cross-commit same inputHash = (%v, %v), want (true, nil)", hit, err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, commit2Run, "kind-images", hashB); err != nil || hit {
+		t.Fatalf("changed inputHash = (%v, %v), want (false, nil)", hit, err)
+	}
+
+	// Empty inputHash falls back to per-commit marker keying.
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, commit1Run, "kind-images", ""); err != nil || hit {
+		t.Fatalf("commit-keyed lookup before commit marker write = (%v, %v), want (false, nil)", hit, err)
+	}
+	if err := reconciler.writePrebuildCompletionMarker(ctx, commit1Run, "kind-images", "", now); err != nil {
+		t.Fatalf("writePrebuildCompletionMarker(commit): %v", err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, commit1Run, "kind-images", ""); err != nil || !hit {
+		t.Fatalf("same-commit fallback lookup = (%v, %v), want (true, nil)", hit, err)
+	}
+	if hit, err := reconciler.hasPrebuildCompletionMarker(ctx, commit2Run, "kind-images", ""); err != nil || hit {
+		t.Fatalf("different-commit fallback lookup = (%v, %v), want (false, nil)", hit, err)
 	}
 }

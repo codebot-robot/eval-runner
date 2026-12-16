@@ -79,6 +79,23 @@ type prebuildChildOutcome struct {
 	reconcileErr  error
 }
 
+func prebuildInputHash(run *v1alpha1.Run, prebuildName string) string {
+	if run == nil || prebuildName == "" || run.Status.Discovery == nil {
+		return ""
+	}
+	return strings.TrimSpace(run.Status.Discovery.PrebuildInputHashes[prebuildName])
+}
+
+func prebuildInputHashEnv(inputHash string) map[string]string {
+	trimmed := strings.TrimSpace(inputHash)
+	if trimmed == "" {
+		return nil
+	}
+	return map[string]string{
+		discovery.EvalPrebuildInputHashEnvironmentVariable: trimmed,
+	}
+}
+
 func initializePrebuilds(evals []v1alpha1.EvalStatus, manifest *v1alpha1.Manifest) []v1alpha1.PrebuildStatus {
 	if manifest == nil || len(evals) == 0 {
 		return nil
@@ -310,6 +327,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 	authToken string,
 	registryHost string,
 	buildKitCacheScope *buildkitcache.Scope,
+	inputHash string,
 ) *sandboxv1beta1.Sandbox {
 	var dockerLimits corev1.ResourceList
 	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
@@ -335,6 +353,7 @@ func (r *RunReconciler) buildPrebuildSandbox(
 		Limits:                 discovery.PrebuildResourceLimits(manifestPrebuild),
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          registryHost,
+		PrebuildInputHash:      inputHash,
 		BuildKitCache:          buildKitCacheScope,
 	})
 }
@@ -375,16 +394,75 @@ func (r *RunReconciler) newPrebuildSandboxClient(
 	return sandboxClient, nil
 }
 
-func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName string) (bool, error) {
-	commit := strings.TrimSpace(run.Spec.Repo.Commit)
-	if commit == "" {
-		return false, nil
+func (r *RunReconciler) computeDiscoveryPrebuildInputHashes(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
+	sandboxClient sandboxclient.Client,
+) (map[string]string, error) {
+	if manifest == nil || !discovery.HasPrebuildPaths(manifest.Prebuilds) {
+		return nil, nil
 	}
+	if strings.TrimSpace(run.Spec.Repo.URL) == "" || strings.TrimSpace(run.Spec.Repo.Commit) == "" {
+		return nil, nil
+	}
+
+	var lsTreeOutput []byte
+	if r.GitMirror != nil {
+		listContext, listCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+		var err error
+		lsTreeOutput, err = r.GitMirror.ListTree(listContext, run.Spec.Repo.URL, run.Spec.Repo.Commit)
+		listCancel()
+		if err != nil {
+			return nil, fmt.Errorf("git-mirror list tree: %w", err)
+		}
+	} else {
+		if sandboxClient == nil {
+			return nil, errors.New("discovery sandbox client is required to compute prebuild input hashes")
+		}
+		listContext, listCancel := r.stepContext(ctx, run.Status.DiscoveryDeadline, r.discoveryStepTimeout())
+		result, err := executeSandboxWithTimeout(listContext, sandboxClient, sandboxclient.ProcessConfig{
+			Command: []string{"git", "ls-tree", "-r", "-z", "HEAD"},
+			Cwd:     "repo",
+		})
+		listCancel()
+		if err != nil {
+			return nil, fmt.Errorf("git ls-tree in discovery sandbox: %w", err)
+		}
+		if result == nil {
+			return nil, errors.New("git ls-tree in discovery sandbox returned nil result")
+		}
+		if result.ExitCode != 0 {
+			return nil, fmt.Errorf("git ls-tree in discovery sandbox exited with code %d: %s", result.ExitCode, strings.TrimSpace(result.Stderr))
+		}
+		lsTreeOutput = []byte(result.Stdout)
+	}
+
+	return discovery.ComputePrebuildInputHashes(lsTreeOutput, manifest.Prebuilds)
+}
+
+func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName, inputHash string) (bool, error) {
 	sink := r.artifactSink()
-	if sink == nil || sink.ArtifactPrefix(commit) == "" {
+	if sink == nil {
 		return false, nil
 	}
-	markerPath := artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)
+	trimmedHash := strings.TrimSpace(inputHash)
+	repoKey := buildkitcache.RepoKey(run)
+	commit := strings.TrimSpace(run.Spec.Repo.Commit)
+
+	useInputHash := trimmedHash != "" && repoKey != ""
+	var markerPath string
+	if useInputHash {
+		if sink.ArtifactPrefix("_") == "" {
+			return false, nil
+		}
+		markerPath = artifacts.PrebuildInputMarkerTarget(sink, repoKey, prebuildName, trimmedHash)
+	} else {
+		if commit == "" || sink.ArtifactPrefix(commit) == "" {
+			return false, nil
+		}
+		markerPath = artifacts.PrebuildMarkerTarget(sink, commit, prebuildName)
+	}
 	if markerPath == "" {
 		return false, nil
 	}
@@ -406,24 +484,40 @@ func (r *RunReconciler) hasPrebuildCompletionMarker(ctx context.Context, run *v1
 	if err := json.Unmarshal(markerBytes, &marker); err != nil {
 		return false, fmt.Errorf("unmarshal prebuild completion marker %s: %w", markerPath, err)
 	}
-	if marker.Commit != "" && marker.Commit != commit {
-		return false, fmt.Errorf("prebuild completion marker %s commit %q does not match %q", markerPath, marker.Commit, commit)
-	}
 	if marker.PrebuildName != "" && marker.PrebuildName != prebuildName {
 		return false, fmt.Errorf("prebuild completion marker %s prebuildName %q does not match %q", markerPath, marker.PrebuildName, prebuildName)
+	}
+	if useInputHash {
+		if marker.Repo != "" && marker.Repo != repoKey {
+			return false, fmt.Errorf("prebuild completion marker %s repo %q does not match %q", markerPath, marker.Repo, repoKey)
+		}
+		if marker.InputHash != "" && marker.InputHash != trimmedHash {
+			return false, fmt.Errorf("prebuild completion marker %s inputHash %q does not match %q", markerPath, marker.InputHash, trimmedHash)
+		}
+		return true, nil
+	}
+	if marker.Commit != "" && marker.Commit != commit {
+		return false, fmt.Errorf("prebuild completion marker %s commit %q does not match %q", markerPath, marker.Commit, commit)
 	}
 	return true, nil
 }
 
-func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName string, completedAt time.Time) error {
+func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *v1alpha1.Run, prebuildName, inputHash string, completedAt time.Time) error {
 	commit := strings.TrimSpace(run.Spec.Repo.Commit)
-	if commit == "" {
+	trimmedHash := strings.TrimSpace(inputHash)
+	repoKey := buildkitcache.RepoKey(run)
+	useInputHash := trimmedHash != "" && repoKey != ""
+	if !useInputHash && commit == "" {
 		return nil
 	}
 	marker := artifacts.PrebuildCompletionMarker{
 		Commit:       commit,
 		PrebuildName: prebuildName,
 		CompletedAt:  completedAt.UTC(),
+	}
+	if useInputHash {
+		marker.Repo = repoKey
+		marker.InputHash = trimmedHash
 	}
 	markerBytes, err := json.MarshalIndent(marker, "", "  ")
 	if err != nil {
@@ -433,6 +527,10 @@ func (r *RunReconciler) writePrebuildCompletionMarker(ctx context.Context, run *
 
 	storeContext, storeCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.artifactSinkTimeout())
 	defer storeCancel()
+	if useInputHash {
+		_, err = artifacts.StorePrebuildInputMarkerWithTimeout(storeContext, r.artifactSink(), repoKey, prebuildName, trimmedHash, markerBytes)
+		return err
+	}
 	_, err = artifacts.StorePrebuildMarkerWithTimeout(storeContext, r.artifactSink(), commit, prebuildName, markerBytes)
 	return err
 }
@@ -625,12 +723,14 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	// 2. Check per-commit cache marker in the artifact store before launching a sandbox.
-	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name)
+	// 2. Check completion marker in the artifact store before launching a sandbox,
+	// keyed by (repo, prebuildName, inputHash) when prebuild.paths produced a hash.
+	inputHash := prebuildInputHash(run, prebuildStatus.Name)
+	cached, cacheErr := r.hasPrebuildCompletionMarker(ctx, run, prebuildStatus.Name, inputHash)
 	if cacheErr != nil {
 		logger.Error(cacheErr, "Failed to check prebuild completion marker; proceeding to execute prebuild")
 	} else if cached {
-		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit)
+		logger.Info("Prebuild completion marker found in artifact store; skipping sandbox execution", "commit", run.Spec.Repo.Commit, "inputHash", inputHash)
 		return setUpdate(prebuildUpdate{
 			phase:                       v1alpha1.PrebuildPhaseCompleted,
 			finishedAt:                  &statusNow,
@@ -736,7 +836,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken, registryHost, buildKitCacheScope)
+	desiredSandbox := r.buildPrebuildSandbox(run, prebuildStatus.Name, manifestPrebuild, sandboxName, authToken, registryHost, buildKitCacheScope, inputHash)
 	if err := r.Create(ctx, desiredSandbox); err != nil && !apierrors.IsAlreadyExists(err) {
 		logger.Error(err, "Failed to create prebuild sandbox", "sandbox", desiredSandbox.Name)
 		r.cleanupPrebuildAuthToken(ctx, run.Namespace, run.Name, prebuildStatus.Name, sandboxKey)
@@ -964,10 +1064,12 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		if run.Spec.Repo.URL != "" {
 			workingDirectory = "repo"
 		}
+		inputHash := prebuildInputHash(run, prebuildStatus.Name)
 		startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 		startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 			Command: manifestPrebuild.Command,
 			Cwd:     workingDirectory,
+			Env:     prebuildInputHashEnv(inputHash),
 		})
 		startCancel()
 		if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -1012,10 +1114,11 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 		}
 
 		// Prebuild exited 0: persist completion marker to artifact store and mark Completed.
-		if markerErr := r.writePrebuildCompletionMarker(ctx, run, prebuildStatus.Name, statusNow.Time); markerErr != nil {
-			logger.Error(markerErr, "Failed to store prebuild completion marker in artifact store", "commit", run.Spec.Repo.Commit)
+		inputHash := prebuildInputHash(run, prebuildStatus.Name)
+		if markerErr := r.writePrebuildCompletionMarker(ctx, run, prebuildStatus.Name, inputHash, statusNow.Time); markerErr != nil {
+			logger.Error(markerErr, "Failed to store prebuild completion marker in artifact store", "commit", run.Spec.Repo.Commit, "inputHash", inputHash)
 		}
-		logger.Info("Prebuild completed successfully", "commit", run.Spec.Repo.Commit)
+		logger.Info("Prebuild completed successfully", "commit", run.Spec.Repo.Commit, "inputHash", inputHash)
 		outcome.update = &prebuildUpdate{
 			phase:                       v1alpha1.PrebuildPhaseCompleted,
 			finishedAt:                  &statusNow,

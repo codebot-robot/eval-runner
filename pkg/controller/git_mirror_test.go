@@ -109,7 +109,7 @@ func TestGitMirrorSkipsCheckoutInitContainer(t *testing.T) {
 			if got := sandboxHasInitContainer(evalSetSandbox, discovery.RepoCheckoutInitContainerName); got != testCase.wantInitCheckout {
 				t.Errorf("evalSet sandbox has %s = %v, want %v", discovery.RepoCheckoutInitContainerName, got, testCase.wantInitCheckout)
 			}
-			prebuildSandbox := reconciler.buildPrebuildSandbox(run, "build-1", prebuild, "prebuild-sandbox", "token", "", nil)
+			prebuildSandbox := reconciler.buildPrebuildSandbox(run, "build-1", prebuild, "prebuild-sandbox", "token", "", nil, "")
 			if got := sandboxHasInitContainer(prebuildSandbox, discovery.RepoCheckoutInitContainerName); got != testCase.wantInitCheckout {
 				t.Errorf("prebuild sandbox has %s = %v, want %v", discovery.RepoCheckoutInitContainerName, got, testCase.wantInitCheckout)
 			}

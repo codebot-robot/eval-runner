@@ -798,3 +798,21 @@ func TestLocalDirSink_List(t *testing.T) {
 		t.Fatalf("SinkInterceptor.List = (%v, %v, operation=%q), want ([%s], nil, operation=List)", gotIntercepted, err, sawOperation, storedPaths["comparisons/comp-1.json"])
 	}
 }
+
+func TestLocalDirSink_PrebuildInputMarker(t *testing.T) {
+	ctx := t.Context()
+	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	payload := []byte(`{"repo":"gke-labs-kube-agents","prebuildName":"kind-images","inputHash":"0123456789abcdef"}`)
+
+	target := artifacts.PrebuildInputMarkerTarget(sink, "gke-labs-kube-agents", "kind-images", "0123456789abcdef")
+	location, err := artifacts.StorePrebuildInputMarkerWithTimeout(ctx, sink, "gke-labs-kube-agents", "kind-images", "0123456789abcdef", payload)
+	if err != nil || location != target {
+		t.Fatalf("StorePrebuildInputMarkerWithTimeout = (%q, %v), want (%q, nil)", location, err, target)
+	}
+	if loaded, err := sink.Load(ctx, target); err != nil || string(loaded) != string(payload) {
+		t.Fatalf("Load(%q) = (%q, %v), want (%q, nil)", target, string(loaded), err, string(payload))
+	}
+	if _, err := artifacts.StorePrebuildInputMarker(ctx, sink, "../escape", "kind-images", "0123456789abcdef", payload); err == nil {
+		t.Errorf("expected error for traversal repoKey")
+	}
+}

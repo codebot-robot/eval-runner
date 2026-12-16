@@ -177,6 +177,11 @@ const (
 	// sandboxes carrying a JSON map of declared Manifest.Images names to their built registry references.
 	EvalImagesEnvironmentVariable = "EVAL_IMAGES"
 
+	// EvalPrebuildInputHashEnvironmentVariable is the environment variable injected into prebuild
+	// and dependent eval/evalSet sandboxes carrying the deterministic SHA-256 tree hash of files
+	// matching ManifestPrebuild.Paths.
+	EvalPrebuildInputHashEnvironmentVariable = "EVAL_PREBUILD_INPUT_HASH"
+
 	// EvalModelEnvironmentVariable is the environment variable injected into eval and evalSet
 	// sandboxes carrying Run.spec.model when set.
 	EvalModelEnvironmentVariable = "EVAL_MODEL"
@@ -482,6 +487,7 @@ type EvalSandboxConfig struct {
 	ServicePortalIntercept bool
 	ImageRegistry          string
 	ResolvedImages         map[string]string
+	PrebuildInputHash      string
 	BuildKitCache          *buildkitcache.Scope
 }
 
@@ -606,6 +612,12 @@ func buildWorkloadSandbox(
 		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
 			Name:  EvalImagesEnvironmentVariable,
 			Value: string(encodedImages),
+		})
+	}
+	if prebuildInputHash := strings.TrimSpace(cfg.PrebuildInputHash); prebuildInputHash != "" {
+		evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+			Name:  EvalPrebuildInputHashEnvironmentVariable,
+			Value: prebuildInputHash,
 		})
 	}
 	if role != RolePrebuild {

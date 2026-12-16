@@ -90,6 +90,24 @@ func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string
 	return fmt.Sprintf("runs/%s/prebuilds/%s/%s", trimmedCommit, trimmedPrebuildName, PrebuildMarkerFilename)
 }
 
+// PrebuildInputMarkerTarget resolves the storage target or URI for a path-hash keyed
+// prebuild completion marker (prebuilds/<repoKey>/<prebuildName>/<inputHash>/done.json).
+func PrebuildInputMarkerTarget(sink ArtifactSink, repoKey, prebuildName, inputHash string) string {
+	trimmedRepoKey := strings.TrimSpace(repoKey)
+	trimmedPrebuildName := strings.TrimSpace(prebuildName)
+	trimmedInputHash := strings.TrimSpace(inputHash)
+	if trimmedRepoKey == "" || trimmedPrebuildName == "" || trimmedInputHash == "" {
+		return ""
+	}
+	relativeKey := fmt.Sprintf("prebuilds/%s/%s/%s/%s", trimmedRepoKey, trimmedPrebuildName, trimmedInputHash, PrebuildMarkerFilename)
+	if sink != nil {
+		if prefix := sink.ArtifactPrefix("_"); prefix != "" && strings.HasSuffix(prefix, "runs/_/") {
+			return strings.TrimSuffix(prefix, "runs/_/") + relativeKey
+		}
+	}
+	return relativeKey
+}
+
 // RunTarget resolves the storage target or URI for a persisted Run snapshot
 // (runs/<commit>/<runName>/run.json).
 func RunTarget(sink ArtifactSink, commit, runName string) string {
@@ -173,6 +191,18 @@ func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, comm
 	target := PrebuildMarkerTarget(sink, commit, prebuildName)
 	return storeWithTimeout(ctx, "store prebuild marker", target, func() (string, error) {
 		return StorePrebuildMarker(ctx, sink, commit, prebuildName, data)
+	})
+}
+
+// StorePrebuildInputMarkerWithTimeout executes StorePrebuildInputMarker concurrently,
+// returning immediately if ctx expires.
+func StorePrebuildInputMarkerWithTimeout(ctx context.Context, sink ArtifactSink, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
+	if sink == nil {
+		return "", ErrNoSinkConfigured
+	}
+	target := PrebuildInputMarkerTarget(sink, repoKey, prebuildName, inputHash)
+	return storeWithTimeout(ctx, "store prebuild marker", target, func() (string, error) {
+		return StorePrebuildInputMarker(ctx, sink, repoKey, prebuildName, inputHash, data)
 	})
 }
 

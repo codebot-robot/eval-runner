@@ -1006,6 +1006,11 @@ type RunDiscoveryStatus struct {
 	// EvalIDs is a list of discovered eval IDs, capped at 50 to bound status size.
 	// +optional
 	EvalIDs []string `json:"evalIDs,omitempty"`
+
+	// PrebuildInputHashes maps named manifest prebuilds with non-empty paths to the
+	// deterministic SHA-256 tree hash of matching files at the Run's commit.
+	// +optional
+	PrebuildInputHashes map[string]string `json:"prebuildInputHashes,omitempty"`
 }
 
 // ScoreRange represents the minimum and maximum values of a score or rate.

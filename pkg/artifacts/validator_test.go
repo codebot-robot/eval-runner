@@ -94,12 +94,17 @@ func TestValidateEvalID(t *testing.T) {
 }
 
 func TestValidateRelativeKey(t *testing.T) {
-	for _, valid := range []string{"runs/abc123/manifest.json", "comparisons/comp-1.json", "model-cache/gemini/deadbeef.json"} {
+	for _, valid := range []string{
+		"runs/abc123/manifest.json",
+		"comparisons/comp-1.json",
+		"model-cache/gemini/deadbeef.json",
+		"prebuilds/gke-labs-kube-agents/kind-images/0123456789abcdef/done.json",
+	} {
 		if err := ValidateRelativeKey(valid); err != nil {
 			t.Errorf("ValidateRelativeKey(%q) unexpected error: %v", valid, err)
 		}
 	}
-	for _, invalid := range []string{"", "other/file.json", "/model-cache/a.json", "model-cache/", "model-cache/../escape.json", "model-cache/a//b.json"} {
+	for _, invalid := range []string{"", "other/file.json", "/model-cache/a.json", "model-cache/", "model-cache/../escape.json", "model-cache/a//b.json", "prebuilds/", "prebuilds/../escape.json"} {
 		if err := ValidateRelativeKey(invalid); err == nil {
 			t.Errorf("ValidateRelativeKey(%q) = nil, want error", invalid)
 		}
@@ -107,7 +112,7 @@ func TestValidateRelativeKey(t *testing.T) {
 }
 
 func TestValidateRelativePrefix(t *testing.T) {
-	for _, valid := range []string{"runs/", "runs", "runs/abc123/", "runs/abc123", "comparisons/", "comparisons/comp-", "model-cache/"} {
+	for _, valid := range []string{"runs/", "runs", "runs/abc123/", "runs/abc123", "comparisons/", "comparisons/comp-", "model-cache/", "prebuilds/", "prebuilds/repo/"} {
 		if err := ValidateRelativePrefix(valid); err != nil {
 			t.Errorf("ValidateRelativePrefix(%q) unexpected error: %v", valid, err)
 		}

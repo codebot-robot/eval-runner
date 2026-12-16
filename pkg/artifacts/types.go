@@ -279,7 +279,7 @@ type PutOptions struct {
 
 // ArtifactSink defines the storage primitive interface for evaluation artifacts.
 type ArtifactSink interface {
-	// Put writes raw bytes at the given relative key (under runs/, comparisons/, or model-cache/)
+	// Put writes raw bytes at the given relative key (under runs/, comparisons/, model-cache/, or prebuilds/)
 	// and returns the stored path or URI.
 	Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
 
@@ -327,9 +327,11 @@ const PrebuildMarkerFilename = "done.json"
 // RunSnapshotFilename is the filename used for persisted terminal Run snapshots.
 const RunSnapshotFilename = "run.json"
 
-// PrebuildCompletionMarker records that a named prebuild completed for a commit.
+// PrebuildCompletionMarker records that a named prebuild completed for a commit or input hash.
 type PrebuildCompletionMarker struct {
-	Commit       string    `json:"commit"`
+	Commit       string    `json:"commit,omitempty"`
+	Repo         string    `json:"repo,omitempty"`
 	PrebuildName string    `json:"prebuildName"`
+	InputHash    string    `json:"inputHash,omitempty"`
 	CompletedAt  time.Time `json:"completedAt"`
 }

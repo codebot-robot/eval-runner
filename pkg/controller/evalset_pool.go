@@ -290,15 +290,19 @@ func evalSetRequiresGKECluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	return false
 }
 
-func warmSandboxEvalEnv(model string, warm *warmSandbox) map[string]string {
+func warmSandboxEvalEnv(model string, warm *warmSandbox, prebuildInputHash string) map[string]string {
 	if warm == nil {
-		return evalProcessEnv(evalProcessEnvOptions{model: model})
+		return evalProcessEnv(evalProcessEnvOptions{
+			model:             model,
+			prebuildInputHash: prebuildInputHash,
+		})
 	}
 	return evalProcessEnv(evalProcessEnvOptions{
 		model:              model,
 		gcpProject:         warm.gcpProject,
 		gkeCluster:         warm.gkeCluster,
 		gkeClusterEndpoint: warm.gkeClusterEndpoint,
+		prebuildInputHash:  prebuildInputHash,
 	})
 }
 
@@ -778,6 +782,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		ServicePortalIntercept: r.ServicePortalClient != nil,
 		ImageRegistry:          imageRegistry,
 		ResolvedImages:         evalSetResolvedImages,
+		PrebuildInputHash:      prebuildInputHash(run, taskSet.Prebuild),
 	})
 }
 
@@ -1677,7 +1682,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	startErr := sandboxClient.StartAsync(startContext, setupExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.SetupCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxEvalEnv(run.Spec.Model, warm),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild)),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -2072,7 +2077,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.ResetCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxEvalEnv(run.Spec.Model, warm),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild)),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -2489,10 +2494,14 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				executionID := asyncTaskExecutionID(run.Name, item.selectedTask)
 				startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 				workingDirectory := resolveSandboxWorkingDir(startContext, run, item.manifestTask.RepoCheckout, item.manifestTask.Workdir, evalPhaseCommand, sandboxClient)
+				evalPrebuild := item.manifestTask.Prebuild
+				if evalPrebuild == "" {
+					evalPrebuild = plan.taskSetsByName[item.taskSetName].Prebuild
+				}
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
-					Env:     warmSandboxEvalEnv(run.Spec.Model, item.warm),
+					Env:     warmSandboxEvalEnv(run.Spec.Model, item.warm, prebuildInputHash(run, evalPrebuild)),
 				})
 				startCancel()
 				if closeErr := sandboxClient.Close(); closeErr != nil {
