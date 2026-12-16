@@ -767,6 +767,8 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		r.cfgMu.RUnlock()
 	}
 
+	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -781,6 +783,8 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		SandboxEval:            true,
 		Docker:                 requiresDocker,
 		DockerLimits:           dockerLimits,
+		DindStorageClass:       dindStorageClass,
+		DindStorageSize:        dindStorageSize,
 		KindCluster:            requiresKindCluster,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),

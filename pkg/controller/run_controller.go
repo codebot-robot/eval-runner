@@ -435,6 +435,12 @@ func (r *RunReconciler) sandboxdImage() string {
 	return discovery.SandboxdImage
 }
 
+func (r *RunReconciler) dindStorageConfig() (string, string) {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.Config.DindStorageClass, r.Config.DindStorageSize
+}
+
 func (r *RunReconciler) pki() *pki.Manager {
 	r.pkiMu.Lock()
 	defer r.pkiMu.Unlock()
@@ -4482,6 +4488,8 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		evalPrebuildInputHash = prebuildInputHash(run, manifestTask.Prebuild)
 	}
 
+	dindStorageClass, dindStorageSize := r.dindStorageConfig()
+
 	return discovery.BuildEvalSandbox(run, task.ID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
@@ -4498,6 +4506,8 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		SandboxEval:            sandboxTask,
 		Docker:                 docker,
 		DockerLimits:           dockerLimits,
+		DindStorageClass:       dindStorageClass,
+		DindStorageSize:        dindStorageSize,
 		KindCluster:            kindCluster,
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
