@@ -17,6 +17,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -163,12 +165,12 @@ func TestPooledResource_AcquireAndConflictFallback(t *testing.T) {
 		sandboxName: "eval-run-1-task-a",
 	}
 
-	projectID, leased, err := reconciler.leaseGCPProject(t.Context(), owner)
+	lease, leased, err := reconciler.leaseGCPProject(t.Context(), owner)
 	if err != nil {
 		t.Fatalf("leaseGCPProject failed: %v", err)
 	}
-	if !leased || projectID != "pool-proj-2" {
-		t.Fatalf("leaseGCPProject = (%q, %v), want (%q, true) after 409 conflict fallback", projectID, leased, "pool-proj-2")
+	if !leased || lease.projectID != "pool-proj-2" {
+		t.Fatalf("leaseGCPProject = (%+v, %v), want (%q, true) after 409 conflict fallback", lease, leased, "pool-proj-2")
 	}
 
 	var updatedSecond v1alpha1.PooledResource
@@ -186,24 +188,24 @@ func TestPooledResource_AcquireAndConflictFallback(t *testing.T) {
 	}
 
 	// Re-acquiring for the same owner is idempotent and returns the same resource.
-	reusedProjectID, reused, err := reconciler.leaseGCPProject(t.Context(), owner)
+	reusedLease, reused, err := reconciler.leaseGCPProject(t.Context(), owner)
 	if err != nil {
 		t.Fatalf("idempotent leaseGCPProject failed: %v", err)
 	}
-	if !reused || reusedProjectID != "pool-proj-2" {
-		t.Fatalf("idempotent leaseGCPProject = (%q, %v), want (%q, true)", reusedProjectID, reused, "pool-proj-2")
+	if !reused || reusedLease.projectID != "pool-proj-2" {
+		t.Fatalf("idempotent leaseGCPProject = (%+v, %v), want (%q, true)", reusedLease, reused, "pool-proj-2")
 	}
 
 	// Now first is still available (conflict was only injected once) and can be leased by another task.
-	otherProjectID, otherLeased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+	otherLease, otherLeased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
 		runName: "run-2",
 		taskID:  "task-b",
 	})
 	if err != nil {
 		t.Fatalf("second owner leaseGCPProject failed: %v", err)
 	}
-	if !otherLeased || otherProjectID != "pool-proj-1" {
-		t.Fatalf("second owner leaseGCPProject = (%q, %v), want (%q, true)", otherProjectID, otherLeased, "pool-proj-1")
+	if !otherLeased || otherLease.projectID != "pool-proj-1" {
+		t.Fatalf("second owner leaseGCPProject = (%+v, %v), want (%q, true)", otherLease, otherLeased, "pool-proj-1")
 	}
 }
 
@@ -236,8 +238,9 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 		manualGCP := &v1alpha1.PooledResource{
 			ObjectMeta: metav1.ObjectMeta{Name: "manual-gcp-project", Namespace: "eval-runner"},
 			Spec: v1alpha1.PooledResourceSpec{
-				Type:         v1alpha1.ResourceTypeGCPProject,
-				ResourceName: "manual-gcp-1",
+				Type:             v1alpha1.ResourceTypeGCPProject,
+				ResourceName:     "manual-gcp-1",
+				GCPProjectNumber: "987654321012",
 			},
 		}
 		manualGKE := &v1alpha1.PooledResource{
@@ -277,6 +280,16 @@ func TestPooledResource_ReleaseOnTaskCompletionAndWarmSandboxDeletion(t *testing
 		harness.reconcileUntil(t, request.NamespacedName, 6, func(updated *v1alpha1.Run) bool {
 			return updated.Status.Phase == v1alpha1.RunPhaseCompleted
 		})
+		if len(harness.gcpResolver.requestedProjects) != 0 {
+			t.Fatalf("expected no CRM lookups when PooledResource.Spec.GCPProjectNumber is set, got %v", harness.gcpResolver.requestedProjects)
+		}
+		if len(harness.portalClient.binds) != 1 {
+			t.Fatalf("expected 1 service portal bind, got %d", len(harness.portalClient.binds))
+		}
+		metadataHeaders := http.Header{}
+		if rule := harness.portalClient.binds[0].policy.Match(portalsv1.ProtocolHTTP, "metadata.google.internal", 80); rule == nil || rule.ApplyEffects(metadataHeaders, nil) != nil || metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "987654321012" {
+			t.Fatalf("bound numeric project ID = %q, want 987654321012", metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID"))
+		}
 
 		// Verify both PooledResources returned to Available with owner fields cleared.
 		for _, name := range []string{manualGCP.Name, manualGKE.Name} {
@@ -501,15 +514,15 @@ func TestPooledResource_RemovedConfigManagedCRDeletedOnReleaseAndReclaim(t *test
 			},
 		}
 
-		projectID, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+		lease, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
 			runName: "run-waiter",
 			taskID:  "task-waiter",
 		})
 		if err != nil {
 			t.Fatalf("leaseGCPProject failed: %v", err)
 		}
-		if leased || projectID != "" {
-			t.Fatalf("removed config-managed PooledResource must not be re-leased, got (%q, %v)", projectID, leased)
+		if leased || lease.projectID != "" {
+			t.Fatalf("removed config-managed PooledResource must not be re-leased, got (%+v, %v)", lease, leased)
 		}
 
 		var fetched v1alpha1.PooledResource
@@ -738,7 +751,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				Now:                 func() time.Time { return now },
 			}
 
-			projectID, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+			lease, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
 				runName: "run-waiter",
 				taskID:  "task-waiter",
 			})
@@ -746,8 +759,8 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				t.Fatalf("leaseGCPProject failed: %v", err)
 			}
 			if testCase.wantReclaimed {
-				if !leased || projectID != "p1" {
-					t.Fatalf("expected orphaned lease to be reclaimed and leased to run-waiter, got (%q, %v)", projectID, leased)
+				if !leased || lease.projectID != "p1" {
+					t.Fatalf("expected orphaned lease to be reclaimed and leased to run-waiter, got (%+v, %v)", lease, leased)
 				}
 				var updated v1alpha1.PooledResource
 				if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: testCase.pooledResource.Name}, &updated); err != nil {
@@ -758,7 +771,7 @@ func TestPooledResource_OrphanReclamation(t *testing.T) {
 				}
 			} else {
 				if leased {
-					t.Fatalf("expected active lease NOT to be reclaimed, but got leased=%v projectID=%q", leased, projectID)
+					t.Fatalf("expected active lease NOT to be reclaimed, but got leased=%v lease=%+v", leased, lease)
 				}
 			}
 		})

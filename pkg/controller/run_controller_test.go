@@ -15843,15 +15843,15 @@ func TestRunReconciler_NamespacedRunListCalls(t *testing.T) {
 				Now:                 func() time.Time { return now },
 			}
 
-			projectID, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
+			lease, leased, err := reconciler.leaseGCPProject(t.Context(), pooledResourceLeaseOwner{
 				runName: "run-new",
 				taskID:  "task-new",
 			})
 			if err != nil {
 				t.Fatalf("leaseGCPProject failed: %v", err)
 			}
-			if !leased || projectID != "pool-proj-2" {
-				t.Fatalf("leaseGCPProject = (%q, %v), want (%q, true)", projectID, leased, "pool-proj-2")
+			if !leased || lease.projectID != "pool-proj-2" {
+				t.Fatalf("leaseGCPProject = (%+v, %v), want (%q, true)", lease, leased, "pool-proj-2")
 			}
 			if got := scopedClient.takeRunListNamespaces(); len(got) != 0 {
 				t.Fatalf("leaseGCPProject should not list Runs, got %v", got)
