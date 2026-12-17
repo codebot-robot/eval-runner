@@ -150,6 +150,7 @@ func (harness *tokenRefreshTestHarness) newReconciler(instanceID string) *RunRec
 		SandboxClient:        harness.sandbox,
 		ServicePortalClient:  harness.portalClient,
 		GCPAccessTokenMinter: harness.minter,
+		GCPProjectResolver:   &fakeGCPProjectResolver{},
 		GKEClusterResolver:   harness.resolver,
 		Now:                  func() time.Time { return harness.now },
 		Config:               harness.config,

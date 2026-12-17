@@ -118,6 +118,30 @@ func (minter *fakeGCPAccessTokenMinter) MintAccessToken(_ context.Context, proje
 	return GCPAccessToken{AccessToken: "ya29.impersonated-" + projectID, ExpiresAt: expiresAt}, nil
 }
 
+type fakeGCPProjectResolver struct {
+	mu                sync.Mutex
+	requestedProjects []string
+	numbersByProject  map[string]string
+	defaultNumber     string
+	resolveErr        error
+}
+
+func (resolver *fakeGCPProjectResolver) ResolveProjectNumber(_ context.Context, projectID string) (string, error) {
+	resolver.mu.Lock()
+	defer resolver.mu.Unlock()
+	resolver.requestedProjects = append(resolver.requestedProjects, projectID)
+	if resolver.resolveErr != nil {
+		return "", resolver.resolveErr
+	}
+	if number, ok := resolver.numbersByProject[projectID]; ok {
+		return number, nil
+	}
+	if resolver.defaultNumber != "" {
+		return resolver.defaultNumber, nil
+	}
+	return "123456789012", nil
+}
+
 type recordedServicePortalBind struct {
 	podUID         string
 	policy         *portalsv1.EgressPolicy
@@ -557,6 +581,73 @@ func TestRESTGCPProjectProvisioner_MintAccessToken(t *testing.T) {
 	})
 }
 
+func TestRESTGCPProjectProvisioner_ResolveProjectNumber(t *testing.T) {
+	const (
+		controllerToken     = "ya29.controller-crm-token"
+		leakedResponseToken = "ya29.leaked-crm-response-token"
+	)
+
+	var (
+		requestCount int
+		receivedPath string
+	)
+	responses := map[string]struct {
+		status int
+		body   string
+	}{
+		"/v3/projects/eval-proj-1":      {http.StatusOK, `{"name":"projects/415104041262","projectId":"eval-proj-1"}`},
+		"/v3/projects/eval-proj-denied": {http.StatusForbidden, `{"error":"denied ` + leakedResponseToken + `"}`},
+		"/v3/projects/eval-proj-bad":    {http.StatusOK, `{"name":"projects/eval-proj-bad"}`},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		receivedPath = r.URL.Path
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+controllerToken {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		resp, ok := responses[r.URL.Path]
+		if !ok {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(resp.status)
+		_, _ = w.Write([]byte(resp.body))
+	}))
+	defer server.Close()
+
+	provisioner := &RESTGCPProjectProvisioner{
+		TokenSource:            oauth2.StaticTokenSource(&oauth2.Token{AccessToken: controllerToken}),
+		HTTPClient:             server.Client(),
+		ResourceManagerBaseURL: server.URL,
+	}
+
+	got, err := provisioner.ResolveProjectNumber(t.Context(), "eval-proj-1")
+	if err != nil || got != "415104041262" || receivedPath != "/v3/projects/eval-proj-1" {
+		t.Fatalf("ResolveProjectNumber = (%q, %v) path=%q, want (415104041262, nil)", got, err, receivedPath)
+	}
+
+	before := requestCount
+	if _, err := provisioner.ResolveProjectNumber(t.Context(), "  "); err == nil || requestCount != before {
+		t.Fatalf("empty projectID: err=%v calls=%d, want error with 0 HTTP calls", err, requestCount-before)
+	}
+
+	if _, err := provisioner.ResolveProjectNumber(t.Context(), "eval-proj-bad"); err == nil {
+		t.Fatal("expected error for non-numeric project resource name")
+	}
+
+	_, deniedErr := provisioner.ResolveProjectNumber(t.Context(), "eval-proj-denied")
+	if deniedErr == nil || strings.Contains(deniedErr.Error(), controllerToken) || strings.Contains(deniedErr.Error(), leakedResponseToken) || !strings.Contains(deniedErr.Error(), "[REDACTED]") {
+		t.Fatalf("expected redacted 403 error, got: %v", deniedErr)
+	}
+
+	for _, invalid := range []string{"", "415104041262", "projects/", "projects/eval-1", "projects/123/extra", "projects/123\n456", "projects/١٢٣"} {
+		if _, err := parseGCPProjectNumberFromName(invalid); err == nil {
+			t.Errorf("parseGCPProjectNumberFromName(%q) succeeded, want error", invalid)
+		}
+	}
+}
+
 func TestBuildServicePortalEgressPolicy_GCPAndExactModelRule(t *testing.T) {
 	options := ServicePortalOptions{
 		AllowedHosts: append([]string(nil), DefaultServicePortalAllowedHosts...),
@@ -644,6 +735,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 			ServicePortalClient:   portalClient,
 			GCPProjectProvisioner: provisioner,
 			GCPAccessTokenMinter:  minter,
+			GCPProjectResolver:    &fakeGCPProjectResolver{defaultNumber: "415104041262"},
 			GCPTokenSource:        oauth2.StaticTokenSource(&oauth2.Token{AccessToken: controllerAccessToken}),
 			Config: ClusterConfig{
 				GCPProjectParentFolderID:   "987654321",
@@ -1080,6 +1172,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			ServicePortalClient:   portalClient,
 			GCPProjectProvisioner: provisioner,
 			GCPAccessTokenMinter:  minter,
+			GCPProjectResolver:    &fakeGCPProjectResolver{defaultNumber: "415104041262"},
 			GCPTokenSource:        oauth2.StaticTokenSource(&oauth2.Token{AccessToken: controllerAccessToken}),
 			Config: ClusterConfig{
 				GCPProjectPool: []string{"pool-proj-1", "pool-proj-2"},

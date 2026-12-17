@@ -325,6 +325,10 @@ type RunReconciler struct {
 	// using GCPTokenSource or controller ADC/WIF credentials.
 	GCPAccessTokenMinter GCPAccessTokenMinter
 
+	// GCPProjectResolver resolves the immutable numeric GCP project ID for a leased gcp-project.
+	// If nil, defaults to RESTGCPProjectProvisioner using GCPTokenSource or controller ADC/WIF credentials.
+	GCPProjectResolver GCPProjectResolver
+
 	// GKEClusterResolver resolves the HTTPS DNS control plane endpoint for pooled GKE clusters.
 	// If nil, defaults to RESTGKEClusterResolver using GCPTokenSource or controller ADC/WIF credentials.
 	GKEClusterResolver GKEClusterResolver
@@ -353,6 +357,9 @@ type RunReconciler struct {
 	gcpTokenSourceMu     sync.Mutex
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
+
+	gcpProjectNumbersMu sync.Mutex
+	gcpProjectNumbers   map[string]string
 
 	// PooledResourceAcquireGracePeriod overrides the grace period before an unpersisted
 	// in-flight PooledResource lease (Pending task or unpersisted warm sandbox) can be reclaimed.
@@ -2941,6 +2948,17 @@ func (r *RunReconciler) gcpProjectProvisioner(ctx context.Context) (GCPProjectPr
 func (r *RunReconciler) gcpAccessTokenMinter(ctx context.Context) (GCPAccessTokenMinter, error) {
 	if r.GCPAccessTokenMinter != nil {
 		return r.GCPAccessTokenMinter, nil
+	}
+	tokenSource, err := r.gcpTokenSource(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &RESTGCPProjectProvisioner{TokenSource: tokenSource}, nil
+}
+
+func (r *RunReconciler) gcpProjectResolver(ctx context.Context) (GCPProjectResolver, error) {
+	if r.GCPProjectResolver != nil {
+		return r.GCPProjectResolver, nil
 	}
 	tokenSource, err := r.gcpTokenSource(ctx)
 	if err != nil {

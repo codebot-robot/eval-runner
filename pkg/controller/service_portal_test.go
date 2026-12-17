@@ -1186,6 +1186,7 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 func TestBuildServicePortalEgressPolicy_GCPMetadata(t *testing.T) {
 	const (
 		projectID          = "eval-proj-1"
+		projectNumber      = "415104041262"
 		wantBackendURL     = "http://gcemetadata-service-portal.service-portal-system.svc.cluster.local:8080"
 		wantServiceAccount = "eval-task@eval-proj-1.iam.gserviceaccount.com"
 	)
@@ -1200,7 +1201,8 @@ func TestBuildServicePortalEgressPolicy_GCPMetadata(t *testing.T) {
 			AllowedHosts: []string{"github.com"},
 		}
 		policy := buildServicePortalEgressPolicy(options, nil, nil, &leasedSandboxResources{
-			gcpProject: projectID,
+			gcpProject:       projectID,
+			gcpProjectNumber: projectNumber,
 		})
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("policy.Validate() failed: %v", err)
@@ -1230,14 +1232,18 @@ func TestBuildServicePortalEgressPolicy_GCPMetadata(t *testing.T) {
 			requestHeaders := http.Header{
 				"Metadata-Flavor":                        {"Google"},
 				"X-Service-Portal-Project-ID":            {"spoofed-project"},
+				"X-Service-Portal-Numeric-Project-ID":    {"999999999999"},
 				"X-Service-Portal-Service-Account-Email": {"spoofed@evil.invalid"},
-				"Connection":                             {"X-Service-Portal-Project-ID, keep-alive"},
+				"Connection":                             {"X-Service-Portal-Project-ID, X-Service-Portal-Numeric-Project-ID, keep-alive"},
 			}
 			if err := matched.ApplyEffects(requestHeaders, nil); err != nil {
 				t.Fatalf("%s ApplyEffects() failed: %v", host, err)
 			}
 			if got := requestHeaders.Get("X-Service-Portal-Project-ID"); got != projectID {
 				t.Errorf("%s X-Service-Portal-Project-ID = %q, want %q", host, got, projectID)
+			}
+			if got := requestHeaders.Get("X-Service-Portal-Numeric-Project-ID"); got != projectNumber {
+				t.Errorf("%s X-Service-Portal-Numeric-Project-ID = %q, want %q", host, got, projectNumber)
 			}
 			if got := requestHeaders.Get("X-Service-Portal-Service-Account-Email"); got != wantServiceAccount {
 				t.Errorf("%s X-Service-Portal-Service-Account-Email = %q, want %q", host, got, wantServiceAccount)
@@ -1594,12 +1600,16 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 				"pool-proj-1": wantExpiry,
 			},
 		}
+		projectResolver := &fakeGCPProjectResolver{
+			numbersByProject: map[string]string{"pool-proj-1": "415104041262"},
+		}
 		gcpReconciler := &RunReconciler{
 			Client:               fakeClient,
 			APIReader:            fakeClient,
 			ControllerNamespace:  "eval-runner",
 			GCPTokenSource:       oauth2.StaticTokenSource(&oauth2.Token{AccessToken: controllerToken}),
 			GCPAccessTokenMinter: minter,
+			GCPProjectResolver:   projectResolver,
 		}
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{Name: "run-gcp-model", Namespace: "eval-runner"},
@@ -1659,6 +1669,54 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		gcpHeaders := gcpRule.GetHttps().GetEffects().GetReplaceHeaders()
 		if len(gcpHeaders) != 1 || gcpHeaders[0].Header != "Authorization" || gcpHeaders[0].Prefix != "Bearer " || gcpHeaders[0].CredentialUri != "secret://gcp-access-token" {
 			t.Fatalf("expected *.googleapis.com to inject gcp-access-token, got %+v", gcpHeaders)
+		}
+
+		metadataRule := policy.Match(portalsv1.ProtocolHTTP, "metadata.google.internal", 80)
+		metadataHeaders := http.Header{}
+		if metadataRule == nil || metadataRule.ApplyEffects(metadataHeaders, nil) != nil || metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "415104041262" {
+			t.Fatalf("metadata rule numeric project ID = %q (rule=%v), want 415104041262", metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID"), metadataRule)
+		}
+
+		// Second bind for the same project must hit the in-memory project number cache.
+		if _, _, _, err := gcpReconciler.prepareServicePortalBinding(
+			t.Context(), run, `task "kube-agents/kind-cluster"`, options, gcpResources, &leasedSandboxResources{gcpProject: "pool-proj-1"},
+		); err != nil {
+			t.Fatalf("second bind unexpected error: %v", err)
+		}
+		if !reflect.DeepEqual(projectResolver.requestedProjects, []string{"pool-proj-1"}) {
+			t.Fatalf("projectResolver requestedProjects = %v, want single cached call [pool-proj-1]", projectResolver.requestedProjects)
+		}
+	})
+
+	t.Run("gcp-project task fails closed when numeric project ID lookup fails or is invalid", func(t *testing.T) {
+		const leakedToken = "ya29.secret-crm-failure-token"
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-gcp-number-fail", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
+		}
+		gcpResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGCPProject}}
+		for _, testCase := range []struct {
+			name     string
+			resolver *fakeGCPProjectResolver
+		}{
+			{name: "resolver error redacts tokens", resolver: &fakeGCPProjectResolver{resolveErr: errors.New("crm error with " + leakedToken)}},
+			{name: "non-digit project number", resolver: &fakeGCPProjectResolver{defaultNumber: "projects/415104041262"}},
+		} {
+			t.Run(testCase.name, func(t *testing.T) {
+				gcpReconciler := &RunReconciler{
+					Client:               fakeClient,
+					APIReader:            fakeClient,
+					ControllerNamespace:  "eval-runner",
+					GCPAccessTokenMinter: &fakeGCPAccessTokenMinter{defaultToken: "ya29.ok"},
+					GCPProjectResolver:   testCase.resolver,
+				}
+				policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(
+					t.Context(), run, `task "gcp"`, options, gcpResources, &leasedSandboxResources{gcpProject: "pool-proj-1"},
+				)
+				if err == nil || policy != nil || secrets != nil || strings.Contains(err.Error(), leakedToken) {
+					t.Fatalf("got (%v, %v, %v), want redacted fail-closed error", policy, secrets, err)
+				}
+			})
 		}
 	})
 
