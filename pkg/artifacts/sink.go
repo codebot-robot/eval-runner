@@ -46,17 +46,17 @@ const (
 	DefaultMaxLoadBytes int64 = 10 * 1024 * 1024
 )
 
-// LocalDirSink is an ArtifactSink that writes artifacts to a local directory hierarchy.
+// LocalDirStore is a Store that writes artifacts to a local directory hierarchy.
 // Set NonDurable to true when backed by a temporary directory that does not persist across restarts.
-type LocalDirSink struct {
+type LocalDirStore struct {
 	BaseDir    string
 	NonDurable bool
 }
 
-var _ ArtifactSink = (*LocalDirSink)(nil)
+var _ Store = (*LocalDirStore)(nil)
 
-// Put implements ArtifactSink for LocalDirSink, writing raw bytes atomically under BaseDir/<key>.
-func (s *LocalDirSink) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
+// Put implements Store for LocalDirStore, writing raw bytes atomically under BaseDir/<key>.
+func (s *LocalDirStore) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
 	}
@@ -96,13 +96,13 @@ func (s *LocalDirSink) Put(ctx context.Context, key string, data []byte, opts Pu
 	return cleanTarget, nil
 }
 
-// IsDurable implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) IsDurable() bool {
+// IsDurable implements Store for LocalDirStore.
+func (s *LocalDirStore) IsDurable() bool {
 	return !s.NonDurable
 }
 
 // validatePath checks that path resolves within s.BaseDir under runs/, comparisons/, model-cache/, or prebuilds/.
-func (s *LocalDirSink) validatePath(path string) (string, error) {
+func (s *LocalDirStore) validatePath(path string) (string, error) {
 	if strings.TrimSpace(s.BaseDir) == "" {
 		return "", fmt.Errorf("base directory must not be empty")
 	}
@@ -131,8 +131,8 @@ func (s *LocalDirSink) validatePath(path string) (string, error) {
 	return "", fmt.Errorf("artifact path %q escapes base directory %q", path, s.BaseDir)
 }
 
-// Load implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) Load(ctx context.Context, path string) ([]byte, error) {
+// Load implements Store for LocalDirStore.
+func (s *LocalDirStore) Load(ctx context.Context, path string) ([]byte, error) {
 	cleanPath, err := s.validatePath(path)
 	if err != nil {
 		return nil, err
@@ -162,7 +162,7 @@ func (s *LocalDirSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return data, nil
 }
 
-func (s *LocalDirSink) resolveListWalkRoot(cleanBase, prefix string) (string, error) {
+func (s *LocalDirStore) resolveListWalkRoot(cleanBase, prefix string) (string, error) {
 	walkRelativePath := strings.TrimSuffix(prefix, "/")
 	if !strings.HasSuffix(prefix, "/") {
 		if lastSlash := strings.LastIndex(prefix, "/"); lastSlash >= 0 {
@@ -177,9 +177,9 @@ func (s *LocalDirSink) resolveListWalkRoot(cleanBase, prefix string) (string, er
 	return walkRoot, nil
 }
 
-// List implements ArtifactSink for LocalDirSink, streaming full local paths for regular files
+// List implements Store for LocalDirStore, streaming full local paths for regular files
 // under BaseDir whose relative key starts with prefix.
-func (s *LocalDirSink) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
+func (s *LocalDirStore) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		if strings.TrimSpace(s.BaseDir) == "" {
 			yield("", fmt.Errorf("base directory must not be empty"))
@@ -247,8 +247,8 @@ func (s *LocalDirSink) List(ctx context.Context, prefix string) iter.Seq2[string
 	}
 }
 
-// OpenStream implements ArtifactSink for LocalDirSink, opening the local artifact file as a stream.
-func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
+// OpenStream implements Store for LocalDirStore, opening the local artifact file as a stream.
+func (s *LocalDirStore) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 	cleanPath, err := s.validatePath(path)
 	if err != nil {
 		return nil, err
@@ -265,37 +265,37 @@ func (s *LocalDirSink) OpenStream(ctx context.Context, path string, hash string)
 	return file, nil
 }
 
-// ArtifactPrefix implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) ArtifactPrefix(commit string) string {
+// ArtifactPrefix implements Store for LocalDirStore.
+func (s *LocalDirStore) ArtifactPrefix(commit string) string {
 	if s.BaseDir == "" || strings.TrimSpace(commit) == "" {
 		return ""
 	}
 	return filepath.Join(s.BaseDir, "runs", commit) + "/"
 }
 
-// Close implements ArtifactSink for LocalDirSink.
-func (s *LocalDirSink) Close() error {
+// Close implements Store for LocalDirStore.
+func (s *LocalDirStore) Close() error {
 	return nil
 }
 
-func isLocalDirSink(sink ArtifactSink) bool {
-	for interceptor, ok := sink.(*SinkInterceptor); ok && interceptor != nil; interceptor, ok = sink.(*SinkInterceptor) {
-		sink = interceptor.Sink
+func isLocalDirStore(sink Store) bool {
+	for interceptor, ok := sink.(*StoreInterceptor); ok && interceptor != nil; interceptor, ok = sink.(*StoreInterceptor) {
+		sink = interceptor.Store
 	}
-	_, ok := sink.(*LocalDirSink)
+	_, ok := sink.(*LocalDirStore)
 	return ok
 }
 
 // evalIDSegment returns evalID formatted as a path segment for sink.
-// LocalDirSink flattens slashes in evalID with url.QueryEscape to keep a single directory per eval.
-func evalIDSegment(sink ArtifactSink, evalID string) string {
-	if isLocalDirSink(sink) {
+// LocalDirStore flattens slashes in evalID with url.QueryEscape to keep a single directory per eval.
+func evalIDSegment(sink Store, evalID string) string {
+	if isLocalDirStore(sink) {
 		return url.QueryEscape(evalID)
 	}
 	return evalID
 }
 
-func evalRelativeKey(sink ArtifactSink, meta RunMetadata, filename string) (string, error) {
+func evalRelativeKey(sink Store, meta RunMetadata, filename string) (string, error) {
 	segment := evalIDSegment(sink, meta.EvalID)
 	if meta.Commit != "" {
 		if meta.RunName != "" {
@@ -303,7 +303,7 @@ func evalRelativeKey(sink ArtifactSink, meta RunMetadata, filename string) (stri
 		}
 		return fmt.Sprintf("runs/%s/%s/%s", meta.Commit, segment, filename), nil
 	}
-	if !isLocalDirSink(sink) {
+	if !isLocalDirStore(sink) {
 		return "", fmt.Errorf("commit must not be empty")
 	}
 	return fmt.Sprintf("%s/%s/%s/%s", meta.RunNamespace, meta.RunName, segment, filename), nil
@@ -311,7 +311,7 @@ func evalRelativeKey(sink ArtifactSink, meta RunMetadata, filename string) (stri
 
 // StoreComparison persists comparison summary data as comparisons/<comparisonName>.json
 // and returns the storage path or URI.
-func StoreComparison(ctx context.Context, sink ArtifactSink, comparisonName string, data []byte) (string, error) {
+func StoreComparison(ctx context.Context, sink Store, comparisonName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -334,7 +334,7 @@ func StoreComparison(ctx context.Context, sink ArtifactSink, comparisonName stri
 // StoreManifest persists the discovered manifest JSON as runs/<commit>/manifest.json
 // and returns the storage path or URI. Writing the same content twice for the same commit
 // is a no-op when the existing object matches.
-func StoreManifest(ctx context.Context, sink ArtifactSink, meta RunMetadata, data []byte) (string, error) {
+func StoreManifest(ctx context.Context, sink Store, meta RunMetadata, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -379,7 +379,7 @@ func StoreManifest(ctx context.Context, sink ArtifactSink, meta RunMetadata, dat
 
 // StoreRun persists a finalized Run snapshot as runs/<commit>/<runName>/run.json
 // and returns the storage path or URI.
-func StoreRun(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string, error) {
+func StoreRun(ctx context.Context, sink Store, run *v1alpha1.Run) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -434,7 +434,7 @@ func StoreRun(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string
 
 // StorePrebuildMarker persists a per-commit prebuild completion marker at
 // runs/<commit>/prebuilds/<prebuildName>/done.json and returns its path or URI.
-func StorePrebuildMarker(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
+func StorePrebuildMarker(ctx context.Context, sink Store, commit, prebuildName string, data []byte) (string, error) {
 	if err := ValidateSafeComponent("commit", commit); err != nil {
 		return "", err
 	}
@@ -451,7 +451,7 @@ func StorePrebuildMarker(ctx context.Context, sink ArtifactSink, commit, prebuil
 
 // StorePrebuildInputMarker persists a path-hash keyed prebuild completion marker at
 // prebuilds/<repoKey>/<prebuildName>/<inputHash>/done.json and returns its path or URI.
-func StorePrebuildInputMarker(ctx context.Context, sink ArtifactSink, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
+func StorePrebuildInputMarker(ctx context.Context, sink Store, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
 	if err := ValidateSafeComponent("repoKey", repoKey); err != nil {
 		return "", err
 	}
@@ -470,7 +470,7 @@ func StorePrebuildInputMarker(ctx context.Context, sink ArtifactSink, repoKey, p
 	return storePrebuildMarker(ctx, sink, key, PrebuildInputMarkerTarget(sink, repoKey, prebuildName, inputHash), metadata, data)
 }
 
-func storePrebuildMarker(ctx context.Context, sink ArtifactSink, key, target string, metadata map[string]string, data []byte) (string, error) {
+func storePrebuildMarker(ctx context.Context, sink Store, key, target string, metadata map[string]string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -491,7 +491,7 @@ func storePrebuildMarker(ctx context.Context, sink ArtifactSink, key, target str
 	return location, nil
 }
 
-func storeEvalFile(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
+func storeEvalFile(ctx context.Context, sink Store, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
 	if sink == nil {
 		return StoredArtifact{}, ErrNoSinkConfigured
 	}
@@ -528,13 +528,13 @@ func storeEvalFile(ctx context.Context, sink ArtifactSink, meta RunMetadata, fil
 }
 
 // StoreEvalFile writes an auxiliary file next to eval artifacts without modifying summary.json.
-func StoreEvalFile(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
+func StoreEvalFile(ctx context.Context, sink Store, meta RunMetadata, filename string, data []byte) (string, error) {
 	stored, err := storeEvalFile(ctx, sink, meta, filename, data)
 	return stored.Location, err
 }
 
 // StoreArtifact persists the raw eval log bytes and summary.json and returns the stored location and content hash.
-func StoreArtifact(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
+func StoreArtifact(ctx context.Context, sink Store, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
 	stored, err := storeEvalFile(ctx, sink, meta, filename, data)
 	if err != nil {
 		return StoredArtifact{}, err
@@ -597,7 +597,7 @@ func StoreArtifact(ctx context.Context, sink ArtifactSink, meta RunMetadata, fil
 }
 
 // LoadModelCache reads model-cache/<key> from sink, returning (nil, false, nil) on miss.
-func LoadModelCache(ctx context.Context, sink ArtifactSink, key string) ([]byte, bool, error) {
+func LoadModelCache(ctx context.Context, sink Store, key string) ([]byte, bool, error) {
 	if sink == nil {
 		return nil, false, ErrNoSinkConfigured
 	}
@@ -615,7 +615,7 @@ func LoadModelCache(ctx context.Context, sink ArtifactSink, key string) ([]byte,
 }
 
 // StoreModelCache persists model-cache/<key> to sink, enforcing DefaultMaxLoadBytes.
-func StoreModelCache(ctx context.Context, sink ArtifactSink, key string, data []byte) error {
+func StoreModelCache(ctx context.Context, sink Store, key string, data []byte) error {
 	if sink == nil {
 		return ErrNoSinkConfigured
 	}

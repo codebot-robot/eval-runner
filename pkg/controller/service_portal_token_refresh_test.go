@@ -146,7 +146,7 @@ func (harness *tokenRefreshTestHarness) newReconciler(instanceID string) *RunRec
 		InstanceID:           instanceID,
 		ControllerNamespace:  "eval-runner",
 		SandboxNamespace:     "eval-runner-sandbox",
-		ArtifactSink:         &artifacts.LocalDirSink{BaseDir: harness.t.TempDir()},
+		ArtifactSink:         &artifacts.LocalDirStore{BaseDir: harness.t.TempDir()},
 		SandboxClient:        harness.sandbox,
 		ServicePortalClient:  harness.portalClient,
 		GCPAccessTokenMinter: harness.minter,

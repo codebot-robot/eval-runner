@@ -189,7 +189,7 @@ func TestParseRunTaskRest_ArtifactsAndSamples(t *testing.T) {
 func TestServerTaskArtifacts(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDir}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDir}
 
 	commit := "1234567890abcdef"
 	completedTaskID := "triage/runbook_lookup"
@@ -617,8 +617,8 @@ func TestServerTaskArtifacts(t *testing.T) {
 		oversizedServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &artifacts.SinkInterceptor{
-				Sink: sink,
+			ArtifactSink: &artifacts.StoreInterceptor{
+				Store: sink,
 				OnLoad: func(ctx context.Context, path string) ([]byte, error) {
 					return oversizedData, nil
 				},
@@ -638,8 +638,8 @@ func TestServerTaskArtifacts(t *testing.T) {
 		tooLargeErrServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &artifacts.SinkInterceptor{
-				Sink: sink,
+			ArtifactSink: &artifacts.StoreInterceptor{
+				Store: sink,
 				Before: func(context.Context, string) error {
 					return &artifacts.ArtifactTooLargeError{
 						File:  "logs-litellm.log",
@@ -662,8 +662,8 @@ func TestServerTaskArtifacts(t *testing.T) {
 		errorServer := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &artifacts.SinkInterceptor{
-				Sink: sink,
+			ArtifactSink: &artifacts.StoreInterceptor{
+				Store: sink,
 				Before: func(context.Context, string) error {
 					return errors.New("gs://secret-bucket permission denied")
 				},
@@ -880,8 +880,8 @@ func TestServerTaskArtifacts(t *testing.T) {
 		}
 	})
 
-	t.Run("CustomNamespaceAndLocalDirSink_PreservesNamespaceInLinksAndFetches", func(t *testing.T) {
-		localSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	t.Run("CustomNamespaceAndLocalDirStore_PreservesNamespaceInLinksAndFetches", func(t *testing.T) {
+		localSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		customMeta := artifacts.RunMetadata{
 			RunName:      "custom-ns-run",
 			RunNamespace: "custom-ns",

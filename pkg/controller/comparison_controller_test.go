@@ -13624,7 +13624,7 @@ func TestComparisonReconciler_ExtraSamples_ConditionResetOnServiceableRequest(t 
 
 func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testing.T) {
 	scheme := setupScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	taskID := "docs/readme_comprehension"
 	candRun := &v1alpha1.Run{
@@ -13718,7 +13718,7 @@ func TestComparisonReconciler_CompletedComparisonForeignSinkPrefixNoop(t *testin
 
 func TestComparisonReconciler_CompletedComparisonWithPendingCommands(t *testing.T) {
 	scheme := setupScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	baseRun := &v1alpha1.Run{
@@ -15600,7 +15600,7 @@ func TestComparisonReconciler_BaselineReuse_SkipsMismatchedSinkPrefix(t *testing
 	scheme := setupScheme(t)
 	taskID := "docs/readme_comprehension"
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	candCommit := "cand-commit"
 	baseCommit := "base-commit"
@@ -15758,7 +15758,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 	scheme := setupScheme(t)
 	taskID := "docs/readme_comprehension"
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	candCommit := "cand-commit"
 	baseCommit := "base-commit"
@@ -15946,7 +15946,7 @@ func TestComparisonReconciler_ReferencedBatchRun_PrefixMismatchTerminatesInconcl
 func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T) {
 	scheme := setupScheme(t)
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	repoURL := "git://repo"
 	commit := "base-commit-hash"
@@ -16106,7 +16106,7 @@ func TestComparisonReconciler_BaselineReuse_FailedTaskInOtherSlot_Reconcile(t *t
 	scheme := setupScheme(t)
 	taskA := "docs/readme_comprehension"
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	candCommit := "cand-commit"
 	baseCommit := "base-commit"
@@ -18064,7 +18064,7 @@ func TestEnsureBatchRun_InheritsLabels(t *testing.T) {
 
 func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 	scheme := setupScheme(t)
-	baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	baseSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	candRun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -18136,8 +18136,8 @@ func TestComparisonReconciler_HungSinkCallsBounded(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	blockingSink := &artifacts.SinkInterceptor{
-		Sink: baseSink,
+	blockingSink := &artifacts.StoreInterceptor{
+		Store: baseSink,
 		OnLoad: func(ctx context.Context, path string) ([]byte, error) {
 			<-hungCh
 			return []byte("{}"), nil
@@ -19530,7 +19530,7 @@ type sameCommitModelFixture struct {
 	t          *testing.T
 	client     client.Client
 	reconciler *ComparisonReconciler
-	sink       *artifacts.LocalDirSink
+	sink       *artifacts.LocalDirStore
 	request    ctrl.Request
 	comparison *v1alpha1.Comparison
 	repoURL    string
@@ -19541,7 +19541,7 @@ type sameCommitModelFixture struct {
 func newSameCommitModelFixture(t *testing.T, comparison *v1alpha1.Comparison, runs ...*v1alpha1.Run) *sameCommitModelFixture {
 	t.Helper()
 	scheme := setupScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	objects := make([]client.Object, 0, len(runs)+1)
 	objects = append(objects, comparison)
@@ -19567,7 +19567,7 @@ func newSameCommitModelFixture(t *testing.T, comparison *v1alpha1.Comparison, ru
 	}
 }
 
-func storeSameCommitScores(t *testing.T, sink *artifacts.LocalDirSink, commit, evalID, runName string, startID int, scores []float64) string {
+func storeSameCommitScores(t *testing.T, sink *artifacts.LocalDirStore, commit, evalID, runName string, startID int, scores []float64) string {
 	t.Helper()
 	samples := make([]stats.SampleScore, len(scores))
 	for i, score := range scores {

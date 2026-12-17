@@ -118,7 +118,7 @@ type ComparisonReconciler struct {
 	// When nil, SetupWithManager watches Runs through the manager's default kube-apiserver cache.
 	RunCache               cache.Cache
 	Scheme                 *runtime.Scheme
-	ArtifactSink           artifacts.ArtifactSink
+	ArtifactSink           artifacts.Store
 	ArtifactSinkTimeout    time.Duration
 	ControllerNamespace    string
 	GitHub                 GitHubConfig

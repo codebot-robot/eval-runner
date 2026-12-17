@@ -20,13 +20,13 @@ import (
 	"iter"
 )
 
-// SinkInterceptor wraps an ArtifactSink with optional hooks for injecting
-// errors, delays, or call recording in tests. Any nil hook delegates to Sink.
-type SinkInterceptor struct {
-	Sink ArtifactSink
+// StoreInterceptor wraps a Store with optional hooks for injecting
+// errors, delays, or call recording in tests. Any nil hook delegates to Store.
+type StoreInterceptor struct {
+	Store Store
 
 	// Before runs before every storage operation. Returning a non-nil error
-	// short-circuits the operation without calling Sink or the per-operation hook.
+	// short-circuits the operation without calling Store or the per-operation hook.
 	Before func(ctx context.Context, operation string) error
 
 	OnPut        func(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
@@ -35,45 +35,45 @@ type SinkInterceptor struct {
 	OnOpenStream func(ctx context.Context, path string, hash string) (io.ReadCloser, error)
 }
 
-var _ ArtifactSink = (*SinkInterceptor)(nil)
+var _ Store = (*StoreInterceptor)(nil)
 
-func (interceptor *SinkInterceptor) runBefore(ctx context.Context, operation string) error {
+func (interceptor *StoreInterceptor) runBefore(ctx context.Context, operation string) error {
 	if interceptor.Before != nil {
 		return interceptor.Before(ctx, operation)
 	}
 	return nil
 }
 
-// Put implements ArtifactSink.
-func (interceptor *SinkInterceptor) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
+// Put implements Store.
+func (interceptor *StoreInterceptor) Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error) {
 	if err := interceptor.runBefore(ctx, "Put"); err != nil {
 		return "", err
 	}
 	if interceptor.OnPut != nil {
 		return interceptor.OnPut(ctx, key, data, opts)
 	}
-	if interceptor.Sink == nil {
+	if interceptor.Store == nil {
 		return "", ErrNoSinkConfigured
 	}
-	return interceptor.Sink.Put(ctx, key, data, opts)
+	return interceptor.Store.Put(ctx, key, data, opts)
 }
 
-// Load implements ArtifactSink.
-func (interceptor *SinkInterceptor) Load(ctx context.Context, path string) ([]byte, error) {
+// Load implements Store.
+func (interceptor *StoreInterceptor) Load(ctx context.Context, path string) ([]byte, error) {
 	if err := interceptor.runBefore(ctx, "Load"); err != nil {
 		return nil, err
 	}
 	if interceptor.OnLoad != nil {
 		return interceptor.OnLoad(ctx, path)
 	}
-	if interceptor.Sink == nil {
+	if interceptor.Store == nil {
 		return nil, ErrNoSinkConfigured
 	}
-	return interceptor.Sink.Load(ctx, path)
+	return interceptor.Store.Load(ctx, path)
 }
 
-// List implements ArtifactSink.
-func (interceptor *SinkInterceptor) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
+// List implements Store.
+func (interceptor *StoreInterceptor) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	if err := interceptor.runBefore(ctx, "List"); err != nil {
 		return func(yield func(string, error) bool) {
 			yield("", err)
@@ -82,48 +82,48 @@ func (interceptor *SinkInterceptor) List(ctx context.Context, prefix string) ite
 	if interceptor.OnList != nil {
 		return interceptor.OnList(ctx, prefix)
 	}
-	if interceptor.Sink == nil {
+	if interceptor.Store == nil {
 		return func(yield func(string, error) bool) {
 			yield("", ErrNoSinkConfigured)
 		}
 	}
-	return interceptor.Sink.List(ctx, prefix)
+	return interceptor.Store.List(ctx, prefix)
 }
 
-// OpenStream implements ArtifactSink.
-func (interceptor *SinkInterceptor) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
+// OpenStream implements Store.
+func (interceptor *StoreInterceptor) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 	if err := interceptor.runBefore(ctx, "OpenStream"); err != nil {
 		return nil, err
 	}
 	if interceptor.OnOpenStream != nil {
 		return interceptor.OnOpenStream(ctx, path, hash)
 	}
-	if interceptor.Sink == nil {
+	if interceptor.Store == nil {
 		return nil, ErrNoSinkConfigured
 	}
-	return interceptor.Sink.OpenStream(ctx, path, hash)
+	return interceptor.Store.OpenStream(ctx, path, hash)
 }
 
-// ArtifactPrefix implements ArtifactSink.
-func (interceptor *SinkInterceptor) ArtifactPrefix(commit string) string {
-	if interceptor.Sink == nil {
+// ArtifactPrefix implements Store.
+func (interceptor *StoreInterceptor) ArtifactPrefix(commit string) string {
+	if interceptor.Store == nil {
 		return ""
 	}
-	return interceptor.Sink.ArtifactPrefix(commit)
+	return interceptor.Store.ArtifactPrefix(commit)
 }
 
-// IsDurable implements ArtifactSink.
-func (interceptor *SinkInterceptor) IsDurable() bool {
-	if interceptor.Sink == nil {
+// IsDurable implements Store.
+func (interceptor *StoreInterceptor) IsDurable() bool {
+	if interceptor.Store == nil {
 		return false
 	}
-	return interceptor.Sink.IsDurable()
+	return interceptor.Store.IsDurable()
 }
 
-// Close implements ArtifactSink.
-func (interceptor *SinkInterceptor) Close() error {
-	if interceptor.Sink == nil {
+// Close implements Store.
+func (interceptor *StoreInterceptor) Close() error {
+	if interceptor.Store == nil {
 		return nil
 	}
-	return interceptor.Sink.Close()
+	return interceptor.Store.Close()
 }

@@ -35,9 +35,9 @@ func EvalSummaryURI(uri string) string {
 	return cleanURI[:idx+1] + "summary.json"
 }
 
-// ReadEvalSummary loads and parses summary.json for a task from the specified ArtifactSink.
+// ReadEvalSummary loads and parses summary.json for a task from the specified Store.
 // uri may be the direct summary.json URI or an Inspect log file URI.
-func ReadEvalSummary(ctx context.Context, sink ArtifactSink, uri string) (*EvalSummary, error) {
+func ReadEvalSummary(ctx context.Context, sink Store, uri string) (*EvalSummary, error) {
 	if sink == nil {
 		return nil, fmt.Errorf("artifact sink cannot be nil")
 	}

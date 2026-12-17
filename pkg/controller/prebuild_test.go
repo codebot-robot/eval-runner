@@ -174,7 +174,7 @@ func TestPrebuild_RunsOnceForMultipleDependentTasksAndGatesUntilComplete(t *test
 	}
 
 	servicePortalClient := &fakeServicePortalClient{}
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 
 	reconciler := &RunReconciler{
@@ -406,7 +406,7 @@ func TestPrebuild_CacheHitSkipsSandboxAndUnblocksTasksImmediately(t *testing.T) 
 	}
 
 	// Pre-populate cache marker in artifact store for this commit & prebuild.
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	markerData, err := json.Marshal(artifacts.PrebuildCompletionMarker{
 		Commit:       "commit-cached-999",
 		PrebuildName: "kind-images",
@@ -553,7 +553,7 @@ func TestPrebuild_FailureFailsDependentTasksWhileIndependentTasksRun(t *testing.
 		},
 	}
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 
 	reconciler := &RunReconciler{
@@ -698,7 +698,7 @@ func TestPrebuild_AllDependentTasksFailRunCleanly(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeSandboxClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -876,7 +876,7 @@ func TestPrebuild_BuildKitCacheReconcilesKindBootstrapAndScoping(t *testing.T) {
 		Client:           kubeClient,
 		Scheme:           scheme,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Config: ClusterConfig{
 			ServicePortal: ServicePortalOptions{RegistryServicePortalEnabled: true},
 		},
@@ -1073,7 +1073,7 @@ func TestPrebuild_FailureFallsBackToStdoutTailWhenStderrEmpty(t *testing.T) {
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeSandboxClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -1199,7 +1199,7 @@ func TestPrebuild_DockerResourceWithBuildKitCache(t *testing.T) {
 		InstanceID:          "controller-1",
 		SandboxNamespace:    "eval-runner-sandbox",
 		ServicePortalClient: &fakeServicePortalClient{},
-		ArtifactSink:        &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:        &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:                 func() time.Time { return now },
 		Config: ClusterConfig{
 			ServicePortal: ServicePortalOptions{
@@ -1253,7 +1253,7 @@ func TestPrebuild_DockerResourceWithBuildKitCache(t *testing.T) {
 func TestPrebuildCompletionMarker_InputHashAndFallback(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
 
 	newRun := func(commit string) *v1alpha1.Run {
@@ -1297,7 +1297,7 @@ func TestPrebuildCompletionMarker_InputHashAndFallback(t *testing.T) {
 func TestPrebuildCompletionMarker_CacheModeGating(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
 
 	baselineRun := &v1alpha1.Run{

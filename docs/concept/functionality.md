@@ -330,7 +330,7 @@ eval-runner (or agents it hosts) author PRs in the same repo, which are then jud
 - Every sample's full trajectory (every prompt, tool call, error, token) is stored in the
   **Inspect log format**, as JSON, in the **user's own bucket**. Nothing proprietary; anything that
   can read JSON can read it.
-- Artifacts are written by the controller to the configured `ArtifactSink` (GCS or local directory), never by untrusted sandboxes (§3.3, ADR-018, ADR-022).
+- Artifacts are written by the controller to the configured `artifacts.Store` (GCS or local directory), never by untrusted sandboxes (§3.3, ADR-018, ADR-022).
 - **Implemented artifact layout**:
   - `runs/<commit>/manifest.json`: raw discovered task manifest from `.evals/list` (ADR-022)
   - `runs/<commit>/<task>/<inspect-log>.json`: full Inspect evaluation log with sample trajectories
@@ -477,7 +477,7 @@ The system is composed of the following components:
 3. **Web UI (`cmd/eval-runner-ui`)**: Web dashboard serving HTML views of `Runs` and `Comparisons`. *(Implemented; image `eval-runner-ui`).*
 4. **CLI Tool (`cmd/evalstats`)**: Terminal inspection of cluster Runs and Comparisons matching PR-comment table layouts. *(Implemented).*
 5. **Sandboxes & Runtime (`eval-runner-sandbox`)**: Isolated pods running `sandboxd` with mutual TLS (mTLS) and PSA-restricted profile, executing discovery (`.evals/list`) and task sample batches (`inspect eval --limit a-b`). *(Implemented).*
-6. **Artifact Store (`ArtifactSink`)**: Cloud (GCS via Workload Identity) or local directory sink holding `runs/<commit>/manifest.json`, `runs/<commit>/<task>/<inspect-log>.json`, `runs/<commit>/<task>/summary.json`, and `comparisons/<name>.json`. *(Implemented).*
+6. **Artifact Store (`artifacts.Store`)**: Cloud (GCS via Workload Identity) or local directory sink holding `runs/<commit>/manifest.json`, `runs/<commit>/<task>/<inspect-log>.json`, `runs/<commit>/<task>/summary.json`, and `comparisons/<name>.json`. *(Implemented).*
 7. **Trajectory Miner**: Pluggable coding agent that clusters failures and authors skill-fix PRs. *(Target future; not started).*
 8. **Fine-Tune Pipeline**: OpenRL training loop, candidate registry (`ft/<name>`), continuum measurement, activation PRs. *(Target future; not started).*
 9. **Eval-from-the-Wild Submitter**: Client-side anonymisation and PR submission of production failures. *(Target future; not started).*

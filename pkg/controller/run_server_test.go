@@ -198,7 +198,7 @@ func TestRunServerURL_EndToEndReconcileAndComponentRouting(t *testing.T) {
 	fakeSandboxClient := &sandboxclient.FakeClient{
 		ListStdout: `{"evals":[{"id":"eval-a","workdir":"evals","spec":"eval.py@a"}]}`,
 	}
-	artifactSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	artifactSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	runReconciler := &RunReconciler{
 		Client:              kubeClient,

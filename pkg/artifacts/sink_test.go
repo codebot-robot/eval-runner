@@ -34,14 +34,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-func TestLocalDirSink(t *testing.T) {
+func TestLocalDirStore(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-test-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
 	defer os.RemoveAll(tempDir)
 
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	meta := artifacts.RunMetadata{
 		RunName:      "run-123",
 		RunNamespace: "test-ns",
@@ -102,9 +102,9 @@ func TestLocalDirSink(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_DirectoryTraversalRejected(t *testing.T) {
+func TestLocalDirStore_DirectoryTraversalRejected(t *testing.T) {
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	for _, tt := range fakes.ArtifactPathValidationTestCases() {
 		t.Run(tt.Name, func(t *testing.T) {
@@ -116,14 +116,14 @@ func TestLocalDirSink_DirectoryTraversalRejected(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_StoreComparisonAndLoad(t *testing.T) {
+func TestLocalDirStore_StoreComparisonAndLoad(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-comp-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
 	defer os.RemoveAll(tempDir)
 
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	payload := []byte(`{"comparison": "comp-1"}`)
 
 	savedPath, err := artifacts.StoreComparison(t.Context(), sink, "comp-1", payload)
@@ -178,7 +178,7 @@ func TestLocalDirSink_StoreComparisonAndLoad(t *testing.T) {
 	}
 
 	// Test empty BaseDir in Load
-	emptySink := &artifacts.LocalDirSink{BaseDir: ""}
+	emptySink := &artifacts.LocalDirStore{BaseDir: ""}
 	if _, err := emptySink.Load(t.Context(), runPath); err == nil {
 		t.Errorf("Expected error on empty BaseDir in Load")
 	}
@@ -194,20 +194,20 @@ func TestLocalDirSink_StoreComparisonAndLoad(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_StoreManifest(t *testing.T) {
+func TestLocalDirStore_StoreManifest(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-manifest-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
 	defer os.RemoveAll(tempDir)
 
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	if !sink.IsDurable() {
-		t.Errorf("Expected LocalDirSink to be durable")
+		t.Errorf("Expected LocalDirStore to be durable")
 	}
-	nonDurableSink := &artifacts.LocalDirSink{BaseDir: tempDir, NonDurable: true}
+	nonDurableSink := &artifacts.LocalDirStore{BaseDir: tempDir, NonDurable: true}
 	if nonDurableSink.IsDurable() {
-		t.Errorf("Expected NonDurable LocalDirSink to report IsDurable() == false")
+		t.Errorf("Expected NonDurable LocalDirStore to report IsDurable() == false")
 	}
 
 	meta := artifacts.RunMetadata{
@@ -252,14 +252,14 @@ func TestLocalDirSink_StoreManifest(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_StoreEvalFile(t *testing.T) {
+func TestLocalDirStore_StoreEvalFile(t *testing.T) {
 	tempDir, err := os.MkdirTemp("", "artifacts-task-file-*")
 	if err != nil {
 		t.Fatalf("Failed to create temp dir: %v", err)
 	}
 	defer os.RemoveAll(tempDir)
 
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	meta := artifacts.RunMetadata{Commit: "c123456", EvalID: "bench/task-1"}
 	payload := []byte(`{"steps":[]}`)
 	path, err := artifacts.StoreEvalFile(t.Context(), sink, meta, "agent.json", payload)
@@ -304,15 +304,15 @@ func TestIsNotFound_ErrorsIsOnly(t *testing.T) {
 }
 
 func TestSinkClose(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	if err := sink.Close(); err != nil {
-		t.Errorf("LocalDirSink Close returned unexpected error: %v", err)
+		t.Errorf("LocalDirStore Close returned unexpected error: %v", err)
 	}
 }
 
-func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
+func TestLocalDirStore_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	rate := 0.85
 	ci := &v1alpha1.ConfidenceInterval{
@@ -455,7 +455,7 @@ func TestLocalDirSink_SummaryJSON_RoundTripAndTruncation(t *testing.T) {
 
 func TestReadEvalSummary_ValidationAndLegacyShape(t *testing.T) {
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 
 	// 1. Unsupported schemaVersion (e.g. 2) rejected by ReadEvalSummary
 	badSchemaJSON := []byte(`{
@@ -517,8 +517,8 @@ func TestReadEvalSummary_ValidationAndLegacyShape(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_OpenStream(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+func TestLocalDirStore_OpenStream(t *testing.T) {
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	content := []byte(`{"stream": "data"}`)
 	metadata := artifacts.RunMetadata{Commit: "commit123", EvalID: "task1"}
 	stored, err := artifacts.StoreArtifact(t.Context(), sink, metadata, "output.json", content)
@@ -560,7 +560,7 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 		t.Fatalf("marshal marker: %v", err)
 	}
 
-	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDirectory}
 	expectedTarget := filepath.Join(baseDirectory, "runs", "abcdef123456", "prebuilds", "kind-images", "done.json")
 
 	target := artifacts.PrebuildMarkerTarget(sink, marker.Commit, marker.PrebuildName)
@@ -594,13 +594,13 @@ func TestPrebuildMarker_StoreAndLoad(t *testing.T) {
 }
 
 func TestPerEvalArtifactIsolationByRunName(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }
 
 func TestStoreRun(t *testing.T) {
 	baseDirectory := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDirectory}
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{
@@ -675,8 +675,8 @@ func TestStoreRun(t *testing.T) {
 
 	hung := make(chan struct{})
 	defer close(hung)
-	hangingSink := &artifacts.SinkInterceptor{
-		Sink: sink,
+	hangingSink := &artifacts.StoreInterceptor{
+		Store: sink,
 		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-hung
 			return "", nil
@@ -689,11 +689,11 @@ func TestStoreRun(t *testing.T) {
 	}
 }
 
-func TestLocalDirSink_ModelCache(t *testing.T) {
+func TestLocalDirStore_ModelCache(t *testing.T) {
 	ctx := t.Context()
 	baseDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDir}
-	intercepted := &artifacts.SinkInterceptor{Sink: sink}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDir}
+	intercepted := &artifacts.StoreInterceptor{Store: sink}
 	key := "gemini-2.5-flash/deadbeef.json"
 	payload := []byte(`{"statusCode":200,"text":"cached"}`)
 
@@ -732,10 +732,10 @@ func collectList(sequence iter.Seq2[string, error]) ([]string, error) {
 	return paths, nil
 }
 
-func TestLocalDirSink_List(t *testing.T) {
+func TestLocalDirStore_List(t *testing.T) {
 	ctx := t.Context()
 	baseDirectory := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDirectory}
 
 	if empty, err := collectList(sink.List(ctx, "runs/")); err != nil || len(empty) != 0 {
 		t.Fatalf("List missing prefix = (%v, %v), want ([], nil)", empty, err)
@@ -810,8 +810,8 @@ func TestLocalDirSink_List(t *testing.T) {
 	}
 
 	var sawOperation string
-	intercepted := &artifacts.SinkInterceptor{
-		Sink: sink,
+	intercepted := &artifacts.StoreInterceptor{
+		Store: sink,
 		Before: func(_ context.Context, operation string) error {
 			sawOperation = operation
 			return nil
@@ -819,13 +819,13 @@ func TestLocalDirSink_List(t *testing.T) {
 	}
 	gotIntercepted, err := collectList(intercepted.List(ctx, "comparisons/"))
 	if err != nil || sawOperation != "List" || !slices.Equal(gotIntercepted, []string{storedPaths["comparisons/comp-1.json"]}) {
-		t.Fatalf("SinkInterceptor.List = (%v, %v, operation=%q), want ([%s], nil, operation=List)", gotIntercepted, err, sawOperation, storedPaths["comparisons/comp-1.json"])
+		t.Fatalf("StoreInterceptor.List = (%v, %v, operation=%q), want ([%s], nil, operation=List)", gotIntercepted, err, sawOperation, storedPaths["comparisons/comp-1.json"])
 	}
 }
 
-func TestLocalDirSink_PrebuildInputMarker(t *testing.T) {
+func TestLocalDirStore_PrebuildInputMarker(t *testing.T) {
 	ctx := t.Context()
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	payload := []byte(`{"repo":"gke-labs-kube-agents","prebuildName":"kind-images","inputHash":"0123456789abcdef"}`)
 
 	target := artifacts.PrebuildInputMarkerTarget(sink, "gke-labs-kube-agents", "kind-images", "0123456789abcdef")

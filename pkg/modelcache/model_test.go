@@ -424,7 +424,7 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 	recorder := WrapModel(upstream, ModelOptions{
 		Mode:  ModeRecord,
 		Model: "google/gemini-2.5-flash",
-		Store: NewArtifactSinkStore(&artifacts.SinkInterceptor{
+		Store: NewArtifactStore(&artifacts.StoreInterceptor{
 			OnPut: func(context.Context, string, []byte, artifacts.PutOptions) (string, error) {
 				return "", errors.New("disk full")
 			},
@@ -438,7 +438,7 @@ func TestWrapModel_StoreErrorsDoNotBreakCalls(t *testing.T) {
 	replayer := WrapModel(upstream, ModelOptions{
 		Mode:  ModeReplay,
 		Model: "google/gemini-2.5-flash",
-		Store: NewArtifactSinkStore(&artifacts.SinkInterceptor{
+		Store: NewArtifactStore(&artifacts.StoreInterceptor{
 			OnLoad: func(context.Context, string) ([]byte, error) {
 				return nil, errors.New("gcs timeout")
 			},

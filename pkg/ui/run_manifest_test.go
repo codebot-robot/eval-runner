@@ -28,7 +28,7 @@ import (
 )
 
 func TestRunManifestEndpoints(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	commit := "0123456789abcdef"
 	manifestBytes := []byte(`{"images":[{"name":"runner:v1"}],"evals":[{"id":"docs/readme","command":["sh","-c","echo <script>alert(1)</script>"]}]}`)
 	manifestPath, err := artifacts.StoreManifest(t.Context(), sink, artifacts.RunMetadata{

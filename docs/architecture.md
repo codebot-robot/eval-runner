@@ -28,7 +28,7 @@ Where [docs/concept/functionality.md](concept/functionality.md) describes the ta
 - Automated webhook integration (`eval-runner-webhook`) handling `pull_request`, `push`, and `issue_comment` (`/eval more <n>`) events with baseline cache reuse and adaptive paired sampling
 - Web dashboard UI (`eval-runner-ui`) serving Runs and Comparisons
 - Read-only trajectory viewer UI (§6) serving per-eval sample lists and sample transcripts from the artifact sink
-- Zero-trust artifact persistence (`ArtifactSink`: GCS or local directory) for manifests, Inspect logs, summaries, and comparison tables
+- Zero-trust artifact persistence (`artifacts.Store`: GCS or local directory) for manifests, Inspect logs, summaries, and comparison tables
 - Series and Cohorts UI (§9.2) tracking mean scores over commits with unpaired differences and pooled Wilson multi-cohort series
 
 Future target functionality not yet started includes trajectory mining (§7), live streaming trajectory viewer (§6), fine-tune training loops (§8), and declared resources/image builds (§2.2/§3). For the concept proposal establishing observations (not runs) as the central product and navigation unit, see [docs/concept/observations.md](concept/observations.md) (ADR-032).
@@ -65,7 +65,7 @@ The system consists of the following components running inside a Kubernetes clus
 |                       | writes artifacts                                                 |
 |                       v                                                                  |
 |             +-------------------+                                                        |
-|             | ArtifactSink      | (GCS / LocalDir)                                       |
+|             | artifacts.Store   | (GCS / LocalDir)                                       |
 |             +-------------------+                                                        |
 +------------------------------------------------------------------------------------------+
 ```
@@ -196,7 +196,7 @@ Query parameters take precedence over path-extracted values when provided.
 
 #### Artifact Storage Diagnosis and Guidance
 
-The UI loads `artifactBucket` and `artifactDir` configuration from `eval-runner-config` at startup, connecting to the configured `ArtifactSink` (GCS using Application Default Credentials, or a local filesystem directory). An in-process LRU cache (bounded by byte size and TTL) caches immutable Inspect evaluation logs across page requests.
+The UI loads `artifactBucket` and `artifactDir` configuration from `eval-runner-config` at startup, connecting to the configured `artifacts.Store` (GCS using Application Default Credentials, or a local filesystem directory). An in-process LRU cache (bounded by byte size and TTL) caches immutable Inspect evaluation logs across page requests.
 
 When artifact storage is missing or unconfigured:
 - **Page Footer**: Every Run detail, eval sample list, and sample transcript page displays an `artifacts: ...` footer line (`artifacts: gs://<bucket>`, `artifacts: dir <path>`, or `artifacts: none`). This allows operators to immediately check artifact sink status directly from the browser without `kubectl`.
@@ -288,7 +288,7 @@ The reconciliation loop in `pkg/controller/run_controller.go` operates as a stat
      - `evals` count must not exceed 1,000 (`MaxEvals`).
      - Each eval must have a non-empty, unique `id`.
      - Each eval must have a non-empty `spec`.
-   - The raw manifest JSON is persisted to the configured `ArtifactSink` under `runs/<commit>/manifest.json` with metadata.
+   - The raw manifest JSON is persisted to the configured `artifacts.Store` under `runs/<commit>/manifest.json` with metadata.
    - The parsed manifest is cached in the controller's per-Run in-memory cache.
 6. **Completion**:
    - **On Success**: `status.phase` is set to `Discovered` (or `Running` if `spec.model` is set), condition `Discovered=True` is recorded (recording attempt count if retried), `status.discovery` is populated (`manifestPath`, `manifestHash`, `evalCount`, `eligibleEvalCount`, and up to 50 `evalIDs`), and the discovery sandbox CR is deleted.
@@ -354,7 +354,7 @@ The `Comparison` reconciler pairs candidate and baseline Runs across batches (AD
 
 ### Artifact Layout
 
-All artifacts are persisted to the configured `ArtifactSink` (Google Cloud Storage or local directory) under a deterministic layout (ADR-018, ADR-022, ADR-025, ADR-026):
+All artifacts are persisted to the configured `artifacts.Store` (Google Cloud Storage or local directory) under a deterministic layout (ADR-018, ADR-022, ADR-025, ADR-026):
 - `runs/<commit>/manifest.json`: Discovered eval manifest produced by `.evals/list`.
 - `runs/<commit>/<eval>/<inspect-log>.json`: Full Inspect evaluation log containing sample outputs and trajectories.
 - `runs/<commit>/<eval>/summary.json`: Eval execution summary with sample window, scores, and token breakdown.

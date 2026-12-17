@@ -120,7 +120,7 @@ func backfillRunSummariesOnStartup(ctx context.Context, store *sessionserver.Sto
 	backfillCtx, cancel := context.WithTimeout(ctx, startupBackfillTimeout)
 	defer cancel()
 
-	sink, err := sinkconfig.NewArtifactSink(backfillCtx, artifactConfig)
+	sink, err := sinkconfig.NewStore(backfillCtx, artifactConfig)
 	if err != nil {
 		log.Printf("warning: unable to configure artifact sink for run summary backfill (bucket=%q, dir=%q): %v", artifactConfig.ArtifactBucket, artifactConfig.ArtifactDir, err)
 		return

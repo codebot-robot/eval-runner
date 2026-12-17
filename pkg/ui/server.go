@@ -131,7 +131,7 @@ type Config struct {
 	CacheSyncChecker func() bool
 	DefaultNamespace string
 	RunServerURL     string
-	ArtifactSink     artifacts.ArtifactSink
+	ArtifactSink     artifacts.Store
 	Version          string
 }
 
@@ -142,7 +142,7 @@ type Server struct {
 	repoMux        *http.ServeMux
 	cache          *logLRUCache
 	compCache      *comparisonLRUCache
-	artifactSink   artifacts.ArtifactSink
+	artifactSink   artifacts.Store
 	runStatsURL    string
 	runStatsClient *http.Client
 }
@@ -188,7 +188,7 @@ func NewServer(cfg Config) *Server {
 }
 
 // ArtifactSink returns the configured artifact storage sink, or nil if unconfigured.
-func (s *Server) ArtifactSink() artifacts.ArtifactSink {
+func (s *Server) ArtifactSink() artifacts.Store {
 	return s.artifactSink
 }
 
@@ -4008,7 +4008,7 @@ func (s *Server) populateComparisonHistories(ctx context.Context, comp *v1alpha1
 
 // FormatArtifactFooter formats the artifact sink status for the page footer.
 // Returns "artifacts: gs://<bucket>", "artifacts: dir <path>", or "artifacts: none".
-func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
+func FormatArtifactFooter(sink artifacts.Store) string {
 	if sink == nil {
 		return "artifacts: none"
 	}
@@ -4018,7 +4018,7 @@ func FormatArtifactFooter(sink artifacts.ArtifactSink) string {
 	if bg, ok := sink.(bucketGetter); ok {
 		return fmt.Sprintf("artifacts: gs://%s", bg.Bucket())
 	}
-	if ld, ok := sink.(*artifacts.LocalDirSink); ok {
+	if ld, ok := sink.(*artifacts.LocalDirStore); ok {
 		return fmt.Sprintf("artifacts: dir %s", ld.BaseDir)
 	}
 	prefix := sink.ArtifactPrefix("dummy")

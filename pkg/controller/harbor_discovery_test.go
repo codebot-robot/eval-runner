@@ -51,7 +51,7 @@ func TestReconcileDiscovery_HarborFallbackSynthesizesManifest(t *testing.T) {
 		},
 	}
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	fixture := newDiscoveringRunFixture(t, fakeClient)
 	fixture.reconciler.ArtifactSink = sink
 	if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.req); err != nil {
@@ -186,7 +186,7 @@ evalSets:
         spec: suite.py@one
         command: ["pytest"]
 `
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	fixture := newDiscoveringRunFixture(t, &sandboxclient.FakeClient{
 		ListStdout: yamlManifest,
 	})

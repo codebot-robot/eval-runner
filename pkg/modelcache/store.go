@@ -84,33 +84,33 @@ type Store interface {
 	Put(ctx context.Context, key string, value []byte) error
 }
 
-// ArtifactSinkStore backs a Store with an artifacts.ArtifactSink under the model-cache/ prefix.
-type ArtifactSinkStore struct {
-	sink artifacts.ArtifactSink
+// ArtifactStore backs a Store with an artifacts.Store under the model-cache/ prefix.
+type ArtifactStore struct {
+	sink artifacts.Store
 }
 
-var _ Store = (*ArtifactSinkStore)(nil)
+var _ Store = (*ArtifactStore)(nil)
 
-// NewArtifactSinkStore creates a Store backed by sink under the model-cache/ prefix.
-func NewArtifactSinkStore(sink artifacts.ArtifactSink) *ArtifactSinkStore {
-	return &ArtifactSinkStore{sink: sink}
+// NewArtifactStore creates a Store backed by sink under the model-cache/ prefix.
+func NewArtifactStore(sink artifacts.Store) *ArtifactStore {
+	return &ArtifactStore{sink: sink}
 }
 
-// NewDirStore creates a filesystem-backed Store rooted at baseDir using LocalDirSink.
-func NewDirStore(baseDir string) *ArtifactSinkStore {
-	return NewArtifactSinkStore(&artifacts.LocalDirSink{BaseDir: baseDir})
+// NewDirStore creates a filesystem-backed Store rooted at baseDir using LocalDirStore.
+func NewDirStore(baseDir string) *ArtifactStore {
+	return NewArtifactStore(&artifacts.LocalDirStore{BaseDir: baseDir})
 }
 
-// Get loads model-cache/<key> from the underlying ArtifactSink.
-func (store *ArtifactSinkStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+// Get loads model-cache/<key> from the underlying artifacts.Store.
+func (store *ArtifactStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if store == nil {
 		return nil, false, artifacts.ErrNoSinkConfigured
 	}
 	return artifacts.LoadModelCache(ctx, store.sink, key)
 }
 
-// Put writes model-cache/<key> to the underlying ArtifactSink.
-func (store *ArtifactSinkStore) Put(ctx context.Context, key string, value []byte) error {
+// Put writes model-cache/<key> to the underlying artifacts.Store.
+func (store *ArtifactStore) Put(ctx context.Context, key string, value []byte) error {
 	if store == nil {
 		return artifacts.ErrNoSinkConfigured
 	}

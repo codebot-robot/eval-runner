@@ -127,7 +127,7 @@ func TestManifestImages_SynthesizesDockerPrebuildGatesEvalsAndRewritesReferences
 	}
 
 	servicePortalClient := &fakeServicePortalClient{}
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 
 	reconciler := &RunReconciler{
@@ -344,7 +344,7 @@ func TestManifestImages_ExternalRegistrySkipsInClusterRegistryAndReusesCommitMar
 	prebuildName := syntheticImagePrebuildName("support-agent-env:v12")
 	wantResolvedImage := resolvedManifestImageReference(externalRegistry, run, "support-agent-env:v12")
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	markerBytes, err := json.Marshal(artifacts.PrebuildCompletionMarker{
 		Commit:       run.Spec.Repo.Commit,
 		PrebuildName: prebuildName,
@@ -464,7 +464,7 @@ func TestManifestImages_FailureIsolationAndMissingRegistry(t *testing.T) {
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
 			SandboxClient:    fakeSandboxClient,
-			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 			Config:           ClusterConfig{ImageRegistry: "registry.example.com/evals"},
 		}
@@ -536,7 +536,7 @@ func TestManifestImages_FailureIsolationAndMissingRegistry(t *testing.T) {
 			Scheme:           scheme,
 			InstanceID:       "controller-1",
 			SandboxNamespace: "eval-runner-sandbox",
-			ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			Now:              func() time.Time { return now },
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -635,7 +635,7 @@ func TestManifestImages_GatesEvalSetOnAllActiveImagesRewritesPrebuildAndAvoidsSl
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeSandboxClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config:           ClusterConfig{ImageRegistry: registry},
 	}
@@ -835,7 +835,7 @@ func TestManifestImages_PerEvalSubsetDeduplicationCrossSubsetCacheAndPreStartFai
 		},
 	}
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	reconciler := &RunReconciler{
 		Client:           kubeClient,
@@ -1040,7 +1040,7 @@ func TestManifestImages_PerEvalSetBuildsOnlySelectedEvalSetAndRespectsLexicalSha
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeSandboxClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return now },
 		Config: ClusterConfig{
 			MaxParallelEvals:     4,

@@ -84,7 +84,7 @@ func TestFinalizeSandboxTaskResult_HarborRewardsAndPrecedence(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+			sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 			reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
 			result := reconciler.finalizeSandboxTaskResult(
 				t.Context(), run, "terminal-bench/demo-eval", newHarborSandboxClient(testCase.files),
@@ -118,7 +118,7 @@ func TestFinalizeSandboxTaskResult_HarborAgentSessionAndUIRender(t *testing.T) {
 	sessionStart, sessionFinish := now.Add(-5*time.Second), now
 	evalID := "terminal-bench/regex-log"
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{ArtifactSink: sink, Now: func() time.Time { return now }}
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "run-harbor-agent", Namespace: "eval-runner"},
@@ -229,7 +229,7 @@ func TestFinalizeSandboxTaskResult_HarborErrors(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			reconciler := &RunReconciler{ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()}, Now: func() time.Time { return now }}
+			reconciler := &RunReconciler{ArtifactSink: &artifacts.LocalDirStore{BaseDir: t.TempDir()}, Now: func() time.Time { return now }}
 			readCount := 0
 			client := &sandboxclient.FakeClient{
 				ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {

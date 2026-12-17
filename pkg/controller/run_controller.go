@@ -260,7 +260,7 @@ type RunReconciler struct {
 	SampleRunnerImage string
 
 	// ArtifactSink stores raw Inspect logs and returns their storage path.
-	ArtifactSink artifacts.ArtifactSink
+	ArtifactSink artifacts.Store
 
 	// ArtifactSinkTimeout is the maximum duration for a single artifact sink operation (uploads/loads of small JSON: 60s).
 	// Defaults to DefaultArtifactSinkTimeout (60s) if <= 0.
@@ -1101,7 +1101,7 @@ func (r *RunReconciler) sampleRunnerImage() string {
 	return discovery.DefaultSampleRunnerImage
 }
 
-func (r *RunReconciler) artifactSink() artifacts.ArtifactSink {
+func (r *RunReconciler) artifactSink() artifacts.Store {
 	return r.ArtifactSink
 }
 

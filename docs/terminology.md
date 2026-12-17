@@ -39,13 +39,13 @@ Use `Eval` rather than "task" or "job" when referring to an individual manifest 
 A named group of `Eval`s declared under `Manifest.evalSets` (`ManifestEvalSet`) that share default settings (image, workdir, resources, paths, cohort, prebuild) and an optional one-time `setupCommand` and per-eval `resetCommand`. The controller executes `EvalSet` evals on a pool of reusable **warm sandboxes** tracked in `Run.status.taskSetPools[]`, amortizing expensive environment setup across evals and running `resetCommand` between evals to restore clean state.
 
 ### Prebuild
-An optional named build or preparation step declared under `Manifest.prebuilds` (`ManifestPrebuild`) that runs in its own sandbox before dependent `Eval`s or `EvalSet`s start. A `Prebuild` executes once per `(repository, commit, prebuildName)` and writes a cache marker to the `ArtifactSink` so subsequent `Run`s on the same commit can skip re-running it and unblock dependent evals immediately.
+An optional named build or preparation step declared under `Manifest.prebuilds` (`ManifestPrebuild`) that runs in its own sandbox before dependent `Eval`s or `EvalSet`s start. A `Prebuild` executes once per `(repository, commit, prebuildName)` and writes a cache marker to the `artifacts.Store` so subsequent `Run`s on the same commit can skip re-running it and unblock dependent evals immediately.
 
 ### Sample
 One execution of one dataset input item within an `Eval`, producing a score (binary `0`/`1` or continuous in `[0, 1]`) and a `Trajectory`. A `Run` can bound which samples are evaluated via `spec.limit` or a 1-based inclusive `spec.sampleRange`.
 
 ### Trajectory
-The complete execution record of a `Sample` — prompts, model responses, tool calls and outputs, errors, token counts, latency, and scores — persisted in the `ArtifactSink` (preferably in Inspect AI JSON `version: 2` format for both Inspect and sandbox evals, with `schemaVersion: 1` `/out/results.json` retained as a minimal fallback and agent-enriched format) and displayed in the web UI.
+The complete execution record of a `Sample` — prompts, model responses, tool calls and outputs, errors, token counts, latency, and scores — persisted in the `artifacts.Store` (preferably in Inspect AI JSON `version: 2` format for both Inspect and sandbox evals, with `schemaVersion: 1` `/out/results.json` retained as a minimal fallback and agent-enriched format) and displayed in the web UI.
 
 Use `Trajectory` rather than "playbook", "trace", or an informal "session" when referring to a persisted sample execution record. ("Transcript" may refer specifically to the rendered turn-by-turn message list inside a trajectory, whereas `Session` refers specifically to the Kubernetes custom resource for a controller-hosted agent loop.)
 
@@ -68,7 +68,7 @@ The egress mediation and policy enforcement layer (`gke-labs/service-portals`, c
 Use `Service Portal` rather than "proxy", "egress proxy", or "gateway".
 
 ### Artifact Sink
-The controller-owned storage backend (`pkg/artifacts.ArtifactSink` — GCS or local directory) where discovered manifests, `Trajectory` logs, captured eval artifacts (`/out/logs/`), `Prebuild` cache markers, `Comparison` summaries, and recorded replay trajectories are stored. Sandboxes never receive credentials for the `ArtifactSink`.
+The controller-owned storage backend (`pkg/artifacts.Store` — GCS or local directory) where discovered manifests, `Trajectory` logs, captured eval artifacts (`/out/logs/`), `Prebuild` cache markers, `Comparison` summaries, and recorded replay trajectories are stored. Sandboxes never receive credentials for the `artifacts.Store`.
 
 ---
 

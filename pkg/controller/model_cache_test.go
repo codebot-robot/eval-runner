@@ -609,7 +609,7 @@ func TestModelCacheEndToEnd_SessionPath(t *testing.T) {
 			ControllerNamespace: "eval-runner",
 			SandboxNamespace:    "eval-runner-sandbox",
 			SandboxClient:       fakeSandbox,
-			ArtifactSink:        &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			ArtifactSink:        &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			AgentModel:          upstreamModel,
 		}
 		runReconciler.SetCachedManifest(run.Namespace, run.Name, manifest)

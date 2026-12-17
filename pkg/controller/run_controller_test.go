@@ -202,7 +202,7 @@ func TestReconcilePodReadySuccess(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "test-run"}}
@@ -237,7 +237,7 @@ func TestReconcilePodReadySuccess(t *testing.T) {
 	}
 }
 
-func TestReconcilePodReadySuccess_GCSSink_EmptyBucketFirstWrite(t *testing.T) {
+func TestReconcilePodReadySuccess_GCSStore_EmptyBucketFirstWrite(t *testing.T) {
 	scheme := setupScheme(t)
 
 	run := &v1alpha1.Run{
@@ -290,7 +290,7 @@ func TestReconcilePodReadySuccess_GCSSink_EmptyBucketFirstWrite(t *testing.T) {
 	fakeGCSClient := fakes.NewFakeStorageClient()
 	gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	client := fake.NewClientBuilder().
@@ -579,7 +579,7 @@ func TestReconcileCompletedRun_ForeignPrefixClean(t *testing.T) {
 		WithStatusSubresource(run).
 		Build()
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	reconciler := &RunReconciler{
 		Client:           client,
@@ -836,7 +836,7 @@ func TestReconcileStatusUpdateConflictDoesNotRerunDiscovery(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: runName}}
@@ -915,7 +915,7 @@ func newDiscoveringRunFixture(t *testing.T, clientInstance sandboxclient.Client)
 		Scheme:           scheme,
 		SandboxClient:    clientInstance,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: runName}}
@@ -1160,7 +1160,7 @@ func TestReconcileTransientCloneFailureRetriesAndSucceeds(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Sleep: func(ctx context.Context, d time.Duration) error {
 			return nil
 		},
@@ -1552,7 +1552,7 @@ func TestReconcileDiscoveringRunRecoversStaleSandboxEndpoint(t *testing.T) {
 		Scheme:           scheme,
 		ClientFactory:    factory,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: runName}}
@@ -1652,7 +1652,7 @@ func TestReconcileDiscoveringRunUnchangedEndpointRequeuesWithoutCountingAttempt(
 		Scheme:           scheme,
 		ClientFactory:    factory,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: runName}}
@@ -2109,7 +2109,7 @@ func TestReconcileDiscoveringRunRecoversStaleEndpointOnCleanRepo(t *testing.T) {
 		Scheme:           scheme,
 		ClientFactory:    factory,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: runName}}
@@ -2225,7 +2225,7 @@ func TestReconcileDiscoveringRunRebuildsClientWhenPodIPChangesOnSubsequentAttemp
 		Scheme:                scheme,
 		ClientFactory:         factory,
 		SandboxNamespace:      "eval-runner-sandbox",
-		ArtifactSink:          &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:          &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		DiscoveryRetryBackoff: []time.Duration{time.Millisecond},
 		Sleep:                 func(ctx context.Context, d time.Duration) error { return nil },
 	}
@@ -2993,7 +2993,7 @@ func TestReconcileSandboxReadyConditionUsed(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "test-run"}}
@@ -3222,7 +3222,7 @@ func TestReconcileBearerAuthSecretLifecycleAndRestart(t *testing.T) {
 		Scheme:           scheme,
 		ClientFactory:    factory,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	// Create backing pod in Ready state
@@ -3612,7 +3612,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(run).
@@ -4246,7 +4246,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(run).
@@ -4346,7 +4346,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(run).
@@ -4452,7 +4452,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(run).
@@ -4735,7 +4735,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithObjects(run).
@@ -5035,7 +5035,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 		reconciler := &RunReconciler{
 			Client: cl, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			AgentModel: agent.NewScriptedModel(),
 		}
 		sessionReconciler := &SessionReconciler{
@@ -5200,7 +5200,7 @@ func TestRunController_SandboxTaskExecution(t *testing.T) {
 			},
 		}
 
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 		newGeminiModel := func(modelName string) (agent.Model, error) {
 			return gemini.New(gemini.Options{
@@ -5754,7 +5754,7 @@ func TestRunControllerWritesTaskCohort(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -5905,7 +5905,7 @@ func TestReconcileDiscoveryToRunningWhenModelSet(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: "test-run"}}
@@ -5998,7 +5998,7 @@ func TestReconcileSampleExecutionFullLifecycle(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -6169,7 +6169,7 @@ func TestReconcileTaskFailureDoesNotFailOtherTasks(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -6313,7 +6313,7 @@ func TestReconcileAllTasksFailedYieldsRunFailed(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -7242,7 +7242,7 @@ func TestReconcileTaskCompletion_StatusWritePrecedesSandboxDelete(t *testing.T) 
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -7438,7 +7438,7 @@ func TestReconcileRunningTask_LingeringSandboxCleanedOnNextReconcile(t *testing.
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -7470,7 +7470,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 	}`
 
 	t.Run("Readable LogPath rescues task with Samples == 0", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		meta := artifacts.RunMetadata{
 			RunName:      "test-run-log-rescue",
 			RunNamespace: "eval-runner",
@@ -7562,7 +7562,7 @@ func TestReconcileRunningTask_RestartRescueFromReadableLog(t *testing.T) {
 	})
 
 	t.Run("Missing LogPath fails task with Samples == 0", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		limit := 2
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -7654,7 +7654,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	}`
 
 	t.Run("Running task with no Samples/LogPath and complete summary at derived path -> Completed with correct counts", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		rate := 1.0
 		meta := artifacts.RunMetadata{
 			RunName:         "test-run-probe-rescue",
@@ -7766,9 +7766,9 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		}
 	})
 
-	t.Run("LocalDirSink with hierarchical taskID rescues and unescapes path properly", func(t *testing.T) {
+	t.Run("LocalDirStore with hierarchical taskID rescues and unescapes path properly", func(t *testing.T) {
 		tempDir := t.TempDir()
-		localSink := &artifacts.LocalDirSink{BaseDir: tempDir}
+		localSink := &artifacts.LocalDirStore{BaseDir: tempDir}
 		rate := 1.0
 		meta := artifacts.RunMetadata{
 			RunName:         "test-run-local-rescue",
@@ -7784,7 +7784,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 		logFilename := "2026-10-31T15-27-47-00-00_readme-comprehension_ByhDsNK8zVf5BWpRqxd9Y9.json"
 		stored, err := artifacts.StoreArtifact(t.Context(), localSink, meta, logFilename, []byte(completeInspectLog))
 		if err != nil {
-			t.Fatalf("Failed to store artifact in LocalDirSink: %v", err)
+			t.Fatalf("Failed to store artifact in LocalDirStore: %v", err)
 		}
 		expectedLogPath := stored.Location
 		expectedLogHash := stored.Hash
@@ -7868,7 +7868,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Running task with no Samples/LogPath and missing summary -> Failed as before", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		limit := 2
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -7943,7 +7943,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Running task with no Samples/LogPath and partial summary -> Failed as before", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		rate := 1.0
 		meta := artifacts.RunMetadata{
 			RunName:      "test-run-probe-partial",
@@ -8035,8 +8035,8 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Running task with no Samples/LogPath and probe error other than not-found returns error", func(t *testing.T) {
-		transientErrSink := &artifacts.SinkInterceptor{
-			Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		transientErrSink := &artifacts.StoreInterceptor{
+			Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			Before: func(context.Context, string) error {
 				return errors.New("storage network timeout")
 			},
@@ -8115,7 +8115,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Running task with summary from another Run at same commit is not rescued and restarts if dirty", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		rate := 1.0
 		// summary written by earlier run "earlier-run"
 		meta := artifacts.RunMetadata{
@@ -8224,7 +8224,7 @@ func TestReconcileRunningTask_RestartRescueFromDerivedLogPath(t *testing.T) {
 	})
 
 	t.Run("Legacy commit-scoped summary.json still rescues matching Run when LogPath empty", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		rate := 1.0
 		logFilename := "2026-10-31T15-27-47-00-00_task-legacy-rescue_ByhDsNK8zVf5BWpRqxd9Y9.json"
 		// Store log at legacy path (no RunName segment) and write legacy summary.json stamped with RunName/RunNamespace.
@@ -8550,7 +8550,7 @@ func TestReconcileRunningTaskSandboxCacheLagRecoversBeforeGracePeriod(t *testing
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return currentTime },
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -8692,7 +8692,7 @@ func TestReconcileRunningTaskSandboxCacheLagDirectAPIReader(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -9012,7 +9012,7 @@ func TestReconcileArtifactSink_GCSArtifactsAndLogPathRecorded(t *testing.T) {
 	fakeGCSClient := fakes.NewFakeStorageClient()
 	gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	cl := fake.NewClientBuilder().
@@ -9448,7 +9448,7 @@ func TestReconcileArtifactSink_TokenAccountingInvariantWithFixture(t *testing.T)
 	fakeGCSClient := fakes.NewFakeStorageClient()
 	gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	cl := fake.NewClientBuilder().
@@ -9676,7 +9676,7 @@ func TestReconcileArtifactSink_TokenAccountingFallbackPerSample(t *testing.T) {
 	fakeGCSClient := fakes.NewFakeStorageClient()
 	gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	cl := fake.NewClientBuilder().
@@ -9832,7 +9832,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		fakeGCSClient := fakes.NewFakeStorageClient()
 		gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 		if err != nil {
-			t.Fatalf("Failed to create GCSSink: %v", err)
+			t.Fatalf("Failed to create GCSStore: %v", err)
 		}
 
 		cl := fake.NewClientBuilder().
@@ -10006,7 +10006,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		fakeGCSClient := fakes.NewFakeStorageClient()
 		gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 		if err != nil {
-			t.Fatalf("Failed to create GCSSink: %v", err)
+			t.Fatalf("Failed to create GCSStore: %v", err)
 		}
 
 		cl := fake.NewClientBuilder().
@@ -10144,7 +10144,7 @@ func TestReconcileArtifactSink_CostAndLatencyAccountingWithFixture(t *testing.T)
 		fakeGCSClient := fakes.NewFakeStorageClient()
 		gcsSink, err := gcs.New(t.Context(), "gs://justinbs-knotai-dev-eval-runner", gcs.WithStorageClient(fakeGCSClient))
 		if err != nil {
-			t.Fatalf("Failed to create GCSSink: %v", err)
+			t.Fatalf("Failed to create GCSStore: %v", err)
 		}
 
 		cl := fake.NewClientBuilder().
@@ -10310,7 +10310,7 @@ func TestReconcileArtifactSink_UploadCapRefused(t *testing.T) {
 		gcs.WithMaxUploadBytes(capLimit),
 	)
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10461,7 +10461,7 @@ func TestRunController_AgentExecution_OversizedAgentRecordUnaffected(t *testing.
 		gcs.WithMaxUploadBytes(capLimit),
 	)
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	scriptedModel := agent.NewScriptedModel()
@@ -10627,7 +10627,7 @@ func TestReconcileArtifactSink_StorageErrorPropagatesToTaskStatus(t *testing.T) 
 
 	gcsSink, err := gcs.New(t.Context(), "gs://my-bucket", gcs.WithStorageClient(fakeGCSClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	cl := fake.NewClientBuilder().
@@ -10772,7 +10772,7 @@ func TestReconcileSampleExecution_BinaryScorer(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -10939,7 +10939,7 @@ func TestReconcileSampleExecution_PartialCreditScorer(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -11087,7 +11087,7 @@ func TestReconcileSampleExecution_Wilson20_20(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -11207,7 +11207,7 @@ func TestReconcileSampleExecution_ZeroSamplesFailed(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -11356,7 +11356,7 @@ func TestReconcileSampleExecution_ScorelessLogFailsWithNoScoredSamples(t *testin
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -12466,7 +12466,7 @@ func TestFailedTaskPreservesSamplesDone(t *testing.T) {
 		Scheme:           scheme,
 		SandboxClient:    executor,
 		SandboxNamespace: "eval-runner-sandbox",
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 
@@ -12781,7 +12781,7 @@ func TestReconcile_HungExecuteDoesNotBlockOtherRunsFromReconciling(t *testing.T)
 		Scheme:               scheme,
 		ClientFactory:        factory,
 		SandboxNamespace:     "eval-runner-sandbox",
-		ArtifactSink:         &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:         &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Config:               ClusterConfig{DiscoveryDeadline: 50 * time.Millisecond},
 		DiscoveryStepTimeout: 50 * time.Millisecond,
 	}
@@ -13233,8 +13233,8 @@ func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-hungCh
 			return "", nil
@@ -13348,8 +13348,8 @@ func TestReconcile_StoreManifestErrorSurfacedVerbatim(t *testing.T) {
 	}
 
 	fakeErr := errors.New("credentials: cannot fetch token: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			return "", fakeErr
 		},
@@ -13426,8 +13426,8 @@ func TestReconcile_HungStoreArtifactStepTimesOut(t *testing.T) {
 
 	hungCh := make(chan struct{})
 	defer close(hungCh)
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-hungCh
 			return "", nil
@@ -13575,8 +13575,8 @@ func TestReconcile_StoreManifestGraceWindowSurfacesSinkError(t *testing.T) {
 	}
 
 	graceErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		OnPut: func(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond)
@@ -14820,7 +14820,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 			Scheme:               scheme,
 			SandboxClient:        fakeClient,
 			SandboxNamespace:     "eval-runner-sandbox",
-			ArtifactSink:         &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+			ArtifactSink:         &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			ExecutionStepTimeout: 50 * time.Millisecond,
 		}
 		reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
@@ -14975,7 +14975,7 @@ func TestTaskSandboxShallowFetchAndFallback(t *testing.T) {
 
 func TestReconcile_ControllerRestartInFlightTaskRunsInFreshSandbox(t *testing.T) {
 	scheme := setupScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	const (
 		runNamespace       = "eval-runner"
@@ -15480,7 +15480,7 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				{"id": "s2", "error": {"message": "API call failed: 429 RESOURCE_EXHAUSTED\nQuota exceeded", "traceback": "Traceback..."}}
 			]
 		}`
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{
 			ArtifactSink: sink,
 			Now:          func() time.Time { return now },
@@ -15548,7 +15548,7 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				{"id": "s1", "error": "503 UNAVAILABLE: backend overloaded"}
 			]
 		}`
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{
 			ArtifactSink: sink,
 			Now:          func() time.Time { return now },
@@ -15608,7 +15608,7 @@ func TestRunReconciler_SampleErrorsPersistedToTaskStatus(t *testing.T) {
 				{"id": "s3", "passed": true, "output": "ok"}
 			]
 		}`
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		reconciler := &RunReconciler{
 			ArtifactSink:    sink,
 			MaxMessageBytes: 120,
@@ -15986,7 +15986,7 @@ func TestRunReconciler_CommandOnlyEvalPropagatesEvalModelEnv(t *testing.T) {
 				Scheme:           scheme,
 				SandboxNamespace: "eval-runner-sandbox",
 				SandboxClient:    fakeSandboxClient,
-				ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+				ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 				Config:           ClusterConfig{MaxParallelEvals: 2},
 			}
 			reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)

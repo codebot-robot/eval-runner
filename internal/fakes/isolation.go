@@ -38,7 +38,7 @@ type evalArtifactFixture struct {
 // commit-shared artifacts under runs/<commit>/, isolates per-eval artifacts by
 // RunName for multiple Runs on the same commit and eval ID, and preserves
 // backward-compatible reads of legacy runs/<commit>/<evalID>/... paths.
-func AssertPerEvalArtifactIsolationByRunName(t *testing.T, sink artifacts.ArtifactSink) {
+func AssertPerEvalArtifactIsolationByRunName(t *testing.T, sink artifacts.Store) {
 	t.Helper()
 	ctx := t.Context()
 	commit := "deadbeef1234"
@@ -90,7 +90,7 @@ func makeRunMetadata(commit, runName, evalID, model string, sampleCount, success
 func assertCommitSharedArtifacts(
 	t *testing.T,
 	ctx context.Context,
-	sink artifacts.ArtifactSink,
+	sink artifacts.Store,
 	commit string,
 ) {
 	t.Helper()
@@ -125,7 +125,7 @@ func assertCommitSharedArtifacts(
 func storeEvalArtifactFixture(
 	t *testing.T,
 	ctx context.Context,
-	sink artifacts.ArtifactSink,
+	sink artifacts.Store,
 	fixture evalArtifactFixture,
 ) evalArtifactFixture {
 	t.Helper()
@@ -178,7 +178,7 @@ func assertDistinctLocations(t *testing.T, prefix string, legacy, runA, runB eva
 func assertEvalArtifactFixtureReadable(
 	t *testing.T,
 	ctx context.Context,
-	sink artifacts.ArtifactSink,
+	sink artifacts.Store,
 	fixture evalArtifactFixture,
 ) {
 	t.Helper()
@@ -206,7 +206,7 @@ func assertEvalArtifactFixtureReadable(
 func assertStoredContent(
 	t *testing.T,
 	ctx context.Context,
-	sink artifacts.ArtifactSink,
+	sink artifacts.Store,
 	label string,
 	location string,
 	want []byte,
