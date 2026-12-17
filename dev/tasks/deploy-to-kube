@@ -55,7 +55,7 @@ Options:
                              e.g. --set artifactBucket=my-bucket --set defaultModel=gemini-2.5-flash
   --skip-sandboxd-build      Skip building and pushing sandboxd; reuse an existing image.
   --skip-sample-runner-build Skip building and loading sample-runner; reuse an existing image.
-  --skip-service-portal      Skip deploying the service portal (NRI agent and controller).
+  --skip-service-portal      Skip deploying the service portal (NRI agent, controller, and GCE metadata portal).
   --skip-deploy              Provision dependencies and ConfigMap only; do not run dev/tasks/deploy.
   --restart                  Restart controller/UI/webhook deployments after deploy.
   --dry-run                  Print commands without executing mutating actions.
@@ -507,30 +507,43 @@ else
     exit 1
   fi
 
-  SERVICE_PORTALS_DEPLOY_ARGS=()
+  SERVICE_PORTALS_DEPLOY_ARGS=(--wait=false)
   if [[ "${IS_KIND}" == "true" ]]; then
     SERVICE_PORTALS_DEPLOY_ARGS+=(--skip-push)
   fi
 
+  # Enable per-request metadata headers on the shared portal while leaving default --project-id unset (404).
+  GCEMETADATA_ARGS_PATCH='{"spec":{"template":{"spec":{"containers":[{"name":"gcemetadata-service-portal","args":["--listen-addr=:8080","--project-id-header=X-Service-Portal-Project-ID","--service-account-email-header=X-Service-Portal-Service-Account-Email"]}]}}}}'
+
   if [[ "${DRY_RUN}" == "true" ]]; then
     run_cmd "${SERVICE_PORTALS_DIR}/dev/tasks/configure" --client-allowlist=system:serviceaccount:eval-runner:eval-runner-controller
-    (cd "${SERVICE_PORTALS_DIR}" && run_cmd "${AP_CMD[@]}" deploy --dry-run "${SERVICE_PORTALS_DEPLOY_ARGS[@]+"${SERVICE_PORTALS_DEPLOY_ARGS[@]}"}" k8s/controller.yaml k8s/node-agent.yaml)
+    (cd "${SERVICE_PORTALS_DIR}" && run_cmd "${AP_CMD[@]}" deploy --dry-run "${SERVICE_PORTALS_DEPLOY_ARGS[@]+"${SERVICE_PORTALS_DEPLOY_ARGS[@]}"}" k8s/controller.yaml k8s/node-agent.yaml k8s/gcemetadata-service-portal.yaml)
+    run_cmd kubectl -n service-portal-system patch deployment/gcemetadata-service-portal --type=strategic -p "${GCEMETADATA_ARGS_PATCH}"
     if [[ "${RESTART}" == "true" || "${SERVICE_PORTAL_CERTS_GENERATED}" == "true" ]]; then
       run_cmd kubectl -n service-portal-system rollout restart deployment/service-portal-controller
       run_cmd kubectl -n service-portal-system rollout restart daemonset/portal-node-agent
     fi
+    if [[ "${RESTART}" == "true" ]]; then
+      run_cmd kubectl -n service-portal-system rollout restart deployment/gcemetadata-service-portal
+    fi
     run_cmd kubectl -n service-portal-system rollout status deployment/service-portal-controller --timeout=300s
     run_cmd kubectl -n service-portal-system rollout status daemonset/portal-node-agent --timeout=300s
+    run_cmd kubectl -n service-portal-system rollout status deployment/gcemetadata-service-portal --timeout=300s
   else
     "${SERVICE_PORTALS_DIR}/dev/tasks/configure" --client-allowlist=system:serviceaccount:eval-runner:eval-runner-controller
-    (cd "${SERVICE_PORTALS_DIR}" && "${AP_CMD[@]}" deploy "${SERVICE_PORTALS_DEPLOY_ARGS[@]+"${SERVICE_PORTALS_DEPLOY_ARGS[@]}"}" k8s/controller.yaml k8s/node-agent.yaml)
+    (cd "${SERVICE_PORTALS_DIR}" && "${AP_CMD[@]}" deploy "${SERVICE_PORTALS_DEPLOY_ARGS[@]+"${SERVICE_PORTALS_DEPLOY_ARGS[@]}"}" k8s/controller.yaml k8s/node-agent.yaml k8s/gcemetadata-service-portal.yaml)
+    kubectl -n service-portal-system patch deployment/gcemetadata-service-portal --type=strategic -p "${GCEMETADATA_ARGS_PATCH}"
 
     if [[ "${RESTART}" == "true" || "${SERVICE_PORTAL_CERTS_GENERATED}" == "true" ]]; then
       kubectl -n service-portal-system rollout restart deployment/service-portal-controller
       kubectl -n service-portal-system rollout restart daemonset/portal-node-agent
     fi
+    if [[ "${RESTART}" == "true" ]]; then
+      kubectl -n service-portal-system rollout restart deployment/gcemetadata-service-portal
+    fi
     kubectl -n service-portal-system rollout status deployment/service-portal-controller --timeout=300s
     kubectl -n service-portal-system rollout status daemonset/portal-node-agent --timeout=300s
+    kubectl -n service-portal-system rollout status deployment/gcemetadata-service-portal --timeout=300s
 
     echo "    waiting up to 60s for service portal node agent stream to connect to service-portal-controller..."
     DEADLINE=$(( $(date +%s) + 60 ))
