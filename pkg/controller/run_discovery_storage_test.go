@@ -99,7 +99,7 @@ func TestRestartRecoveryViaSink(t *testing.T) {
 	scheme := setupScheme(t)
 
 	commit := "abc1234"
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	manifest := &v1alpha1.Manifest{
 		Evals: []v1alpha1.ManifestEval{
@@ -188,7 +188,7 @@ func TestManifestHashDriftKeepsPhaseAndReports(t *testing.T) {
 	scheme := setupScheme(t)
 
 	commit := "abc1234"
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	// Store manifest A
 	manifestA := &v1alpha1.Manifest{
@@ -283,9 +283,9 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 	// 1. Transient Load error (error containing 404 in commit hex): requeues with message, keeps task sandboxes
 	t.Run("TransientLoadError_KeepsSandboxesAndRequeues", func(t *testing.T) {
 		commitWith404 := "c0404abc"
-		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
-		transientSink := &artifacts.SinkInterceptor{
-			Sink: baseSink,
+		baseSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
+		transientSink := &artifacts.StoreInterceptor{
+			Store: baseSink,
 			Before: func(context.Context, string) error {
 				return fmt.Errorf("rpc error: code = Unavailable desc = connection error for runs/%s/manifest.json: 404", commitWith404)
 			},
@@ -373,7 +373,7 @@ func TestTransientVsNotFoundLoad(t *testing.T) {
 
 	// 2. Not-found Load error: resets to Pending to re-discover and deletes task sandboxes
 	t.Run("NotFoundLoadError_ResetsToPendingAndRediscover", func(t *testing.T) {
-		notFoundSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		notFoundSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 		run := &v1alpha1.Run{
 			ObjectMeta: metav1.ObjectMeta{
@@ -473,7 +473,7 @@ func TestDeadlineResetOnRediscovery(t *testing.T) {
 	// First discovery was 15 minutes ago, so old deadline expired 5 minutes ago!
 	pastDeadline := metav1.NewTime(now.Add(-5 * time.Minute))
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir(), NonDurable: true} // non-durable temp dir sink, lost on restart
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir(), NonDurable: true} // non-durable temp dir sink, lost on restart
 
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{

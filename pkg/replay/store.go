@@ -242,7 +242,7 @@ func (store *Store) Lookup(request Request, lookupContext LookupContext) (Lookup
 }
 
 // Export returns a deterministic, deep-copied Recording snapshot suitable for
-// persisting to ArtifactSink.
+// persisting to artifacts.Store.
 func (store *Store) Export() Recording {
 	store.mutex.RLock()
 	defer store.mutex.RUnlock()

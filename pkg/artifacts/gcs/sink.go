@@ -158,8 +158,8 @@ func (c *realStorageClient) Close() error {
 	return c.client.Close()
 }
 
-// GCSSink implements artifacts.ArtifactSink to write Inspect logs and summary.json to Google Cloud Storage.
-type GCSSink struct {
+// GCSStore implements artifacts.Store to write Inspect logs and summary.json to Google Cloud Storage.
+type GCSStore struct {
 	bucket                   string
 	cache                    *artifacts.ArtifactCache
 	cacheDirectory           string
@@ -170,36 +170,36 @@ type GCSSink struct {
 	closed                   bool
 }
 
-var _ artifacts.ArtifactSink = (*GCSSink)(nil)
-var _ artifacts.AccessChecker = (*GCSSink)(nil)
+var _ artifacts.Store = (*GCSStore)(nil)
+var _ artifacts.AccessChecker = (*GCSStore)(nil)
 
-// Option configures GCSSink.
-type Option func(*GCSSink)
+// Option configures GCSStore.
+type Option func(*GCSStore)
 
 // WithStorageClient injects a custom StorageClient (e.g. for testing).
 func WithStorageClient(c StorageClient) Option {
-	return func(s *GCSSink) {
+	return func(s *GCSStore) {
 		s.client = c
 	}
 }
 
 // WithCacheDirectory sets the local artifact cache directory.
 func WithCacheDirectory(directory string) Option {
-	return func(s *GCSSink) {
+	return func(s *GCSStore) {
 		s.cacheDirectory = strings.TrimSpace(directory)
 	}
 }
 
 // WithMaxUploadBytes sets the maximum artifact upload size in bytes.
 func WithMaxUploadBytes(bytes int64) Option {
-	return func(s *GCSSink) {
+	return func(s *GCSStore) {
 		s.maxUploadBytes = bytes
 	}
 }
 
 // WithWorkloadIdentityProvider configures the Workload Identity Federation provider resource name.
 func WithWorkloadIdentityProvider(provider string) Option {
-	return func(s *GCSSink) {
+	return func(s *GCSStore) {
 		s.workloadIdentityProvider = strings.TrimSpace(provider)
 	}
 }
@@ -248,14 +248,14 @@ func BuildClientOptions(ctx context.Context, workloadIdentityProvider string) ([
 	return []option.ClientOption{option.WithTokenSource(tokenSource)}, nil
 }
 
-// New creates a new GCSSink targeting the specified bucket.
-func New(ctx context.Context, bucket string, opts ...Option) (*GCSSink, error) {
+// New creates a new GCSStore targeting the specified bucket.
+func New(ctx context.Context, bucket string, opts ...Option) (*GCSStore, error) {
 	b, err := normalizeAndValidateBucket(bucket)
 	if err != nil {
 		return nil, err
 	}
 
-	sink := &GCSSink{
+	sink := &GCSStore{
 		bucket:         b,
 		maxUploadBytes: DefaultMaxUploadBytes,
 	}
@@ -289,7 +289,7 @@ func New(ctx context.Context, bucket string, opts ...Option) (*GCSSink, error) {
 }
 
 // CheckAccess probes credentials and bucket access by querying object listing on the target bucket.
-func (s *GCSSink) CheckAccess(ctx context.Context) error {
+func (s *GCSStore) CheckAccess(ctx context.Context) error {
 	if s.bucket == "" {
 		return fmt.Errorf("bucket name is empty")
 	}
@@ -300,22 +300,22 @@ func (s *GCSSink) CheckAccess(ctx context.Context) error {
 }
 
 // Bucket returns the target bucket name.
-func (s *GCSSink) Bucket() string {
+func (s *GCSStore) Bucket() string {
 	return s.bucket
 }
 
 // CacheDirectory returns the configured local artifact cache directory.
-func (s *GCSSink) CacheDirectory() string {
+func (s *GCSStore) CacheDirectory() string {
 	return s.cacheDirectory
 }
 
 // MaxUploadBytes returns the configured maximum upload byte size.
-func (s *GCSSink) MaxUploadBytes() int64 {
+func (s *GCSStore) MaxUploadBytes() int64 {
 	return s.maxUploadBytes
 }
 
 // Close closes the underlying storage client.
-func (s *GCSSink) Close() error {
+func (s *GCSStore) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -328,22 +328,22 @@ func (s *GCSSink) Close() error {
 	return nil
 }
 
-// IsDurable implements artifacts.ArtifactSink for GCSSink.
-func (s *GCSSink) IsDurable() bool {
+// IsDurable implements artifacts.Store for GCSStore.
+func (s *GCSStore) IsDurable() bool {
 	return true
 }
 
 // ArtifactPrefix returns the run-level storage prefix for a given commit.
-func (s *GCSSink) ArtifactPrefix(commit string) string {
+func (s *GCSStore) ArtifactPrefix(commit string) string {
 	if s.bucket == "" || strings.TrimSpace(commit) == "" {
 		return ""
 	}
 	return fmt.Sprintf("gs://%s/runs/%s/", s.bucket, commit)
 }
 
-// Put implements artifacts.ArtifactSink for GCSSink, writing raw or gzip-compressed bytes
+// Put implements artifacts.Store for GCSStore, writing raw or gzip-compressed bytes
 // at the given relative key under runs/, comparisons/, or model-cache/ and returning the gs:// URI.
-func (s *GCSSink) Put(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
+func (s *GCSStore) Put(ctx context.Context, key string, data []byte, opts artifacts.PutOptions) (string, error) {
 	if s.bucket == "" {
 		return "", fmt.Errorf("bucket name is empty")
 	}
@@ -386,7 +386,7 @@ func (s *GCSSink) Put(ctx context.Context, key string, data []byte, opts artifac
 }
 
 // parseAndValidatePath extracts and validates the bucket and object components from path.
-func (s *GCSSink) parseAndValidatePath(path string) (string, string, error) {
+func (s *GCSStore) parseAndValidatePath(path string) (string, string, error) {
 	cleanPath := strings.TrimSpace(path)
 	if cleanPath == "" {
 		return "", "", fmt.Errorf("artifact path must not be empty")
@@ -422,7 +422,7 @@ func (s *GCSSink) parseAndValidatePath(path string) (string, string, error) {
 }
 
 // Load retrieves raw artifact bytes from the given storage path or URI, bounded by the maximum allowed artifact size.
-func (s *GCSSink) Load(ctx context.Context, path string) ([]byte, error) {
+func (s *GCSStore) Load(ctx context.Context, path string) ([]byte, error) {
 	bucket, object, err := s.parseAndValidatePath(path)
 	if err != nil {
 		return nil, err
@@ -449,9 +449,9 @@ func (s *GCSSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return decompressed, nil
 }
 
-// List implements artifacts.ArtifactSink for GCSSink, streaming gs:// URIs
+// List implements artifacts.Store for GCSStore, streaming gs:// URIs
 // for objects whose relative key starts with prefix.
-func (s *GCSSink) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
+func (s *GCSStore) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	return func(yield func(string, error) bool) {
 		if s.bucket == "" {
 			yield("", fmt.Errorf("bucket name is empty"))
@@ -490,7 +490,7 @@ func (s *GCSSink) List(ctx context.Context, prefix string) iter.Seq2[string, err
 }
 
 // OpenStream opens a task artifact for reading as a stream backed by a local file keyed by SHA-256.
-func (s *GCSSink) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
+func (s *GCSStore) OpenStream(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 	if s.cache == nil {
 		return nil, errors.New("artifact cache is not configured")
 	}
@@ -543,7 +543,7 @@ func (s *GCSSink) OpenStream(ctx context.Context, path string, hash string) (io.
 	return reader, nil
 }
 
-func (s *GCSSink) effectiveCapBytes() int64 {
+func (s *GCSStore) effectiveCapBytes() int64 {
 	if s.maxUploadBytes <= 0 {
 		return DefaultMaxUploadBytes
 	}

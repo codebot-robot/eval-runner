@@ -701,7 +701,7 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 		InstanceID:       "controller-instance-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		AgentModel:       agent.NewScriptedModel(),
 		Now:              func() time.Time { return currentTime },
 	}
@@ -755,7 +755,7 @@ func TestRunReconciler_AgentSession_RestartSafetyAndDeadlineCancel(t *testing.T)
 		InstanceID:       "controller-instance-2",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		AgentModel:       agent.NewScriptedModel(),
 		Now:              func() time.Time { return currentTime },
 	}
@@ -833,7 +833,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 		runReconciler := &RunReconciler{
 			Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()}, AgentModel: failingModel,
+			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirStore{BaseDir: t.TempDir()}, AgentModel: failingModel,
 		}
 		sessionReconciler := &SessionReconciler{
 			Client: kubeClient, Scheme: scheme,
@@ -934,7 +934,7 @@ func TestRunReconciler_AgentSession_ModelErrorAndMaxSteps(t *testing.T) {
 		kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run, &v1alpha1.Session{}, &v1alpha1.SessionMessage{}).Build()
 		runReconciler := &RunReconciler{
 			Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
-			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirSink{BaseDir: t.TempDir()}, AgentModel: agent.NewScriptedModel(),
+			SandboxClient: fakeClient, ArtifactSink: &artifacts.LocalDirStore{BaseDir: t.TempDir()}, AgentModel: agent.NewScriptedModel(),
 		}
 		sessionReconciler := &SessionReconciler{
 			Client: kubeClient, Scheme: scheme,

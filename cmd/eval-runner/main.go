@@ -334,14 +334,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	sink, err := sinkconfig.NewArtifactSink(context.Background(), clusterConfig.ArtifactConfig())
+	sink, err := sinkconfig.NewStore(context.Background(), clusterConfig.ArtifactConfig())
 	if err != nil {
 		setupLog.Error(err, "unable to configure GCS artifact sink", "bucket", clusterConfig.ArtifactBucket)
 		os.Exit(1)
 	}
 	if clusterConfig.ArtifactBucket != "" && sink != nil {
 		probeCtx, probeCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		probeErr := sinkconfig.ProbeArtifactSink(probeCtx, sink)
+		probeErr := sinkconfig.ProbeStore(probeCtx, sink)
 		probeCancel()
 		if probeErr != nil {
 			setupLog.Error(probeErr, "artifactBucket is set but artifact storage is unavailable; ensure workload identity or pod credentials are configured, or set artifactBucket to disabled in eval-runner-config", "bucket", clusterConfig.ArtifactBucket, "disableValue", configkeys.ConfigSentinelDisabled)
@@ -358,7 +358,7 @@ func main() {
 			os.Exit(1)
 		}
 		setupLog.Info("neither artifactBucket nor artifactDir configured; using temporary local artifact directory (non-durable across restarts: controller restarts reset Runs to Pending to re-discover)", "dir", tempArtifactDir)
-		sink = &artifacts.LocalDirSink{BaseDir: tempArtifactDir, NonDurable: true}
+		sink = &artifacts.LocalDirStore{BaseDir: tempArtifactDir, NonDurable: true}
 		defer func() {
 			if err := os.RemoveAll(tempArtifactDir); err != nil {
 				setupLog.Error(err, "error removing temporary artifact directory on shutdown", "dir", tempArtifactDir)
@@ -482,7 +482,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	modelCacheStore := modelcache.NewArtifactSinkStore(sink)
+	modelCacheStore := modelcache.NewArtifactStore(sink)
 
 	sessionMessageReconciler := &controller.SessionMessageReconciler{
 		Client:                 mgr.GetClient(),

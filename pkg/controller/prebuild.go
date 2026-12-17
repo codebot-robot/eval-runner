@@ -452,7 +452,7 @@ func (r *RunReconciler) computeDiscoveryPrebuildInputHashes(
 func (r *RunReconciler) loadPrebuildCompletionMarker(
 	ctx context.Context,
 	run *v1alpha1.Run,
-	sink artifacts.ArtifactSink,
+	sink artifacts.Store,
 	markerPath string,
 	prebuildName string,
 ) (*artifacts.PrebuildCompletionMarker, error) {

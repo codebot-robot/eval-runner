@@ -26,7 +26,7 @@ type PathValidationTestCase struct {
 }
 
 // ArtifactPathValidationTestCases returns the canonical table of invalid test cases
-// that all artifact sinks (LocalDirSink, GCSSink) must reject.
+// that all artifact stores (LocalDirStore, GCSStore) must reject.
 func ArtifactPathValidationTestCases() []PathValidationTestCase {
 	validMeta := artifacts.RunMetadata{
 		Commit: "1234567890ab",

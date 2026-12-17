@@ -44,7 +44,7 @@ type HeadTopUpRunnerOptions struct {
 	Namespace    string
 	Logger       logr.Logger
 	Config       ClusterConfig
-	ArtifactSink artifacts.ArtifactSink
+	ArtifactSink artifacts.Store
 	InitialDelay time.Duration
 }
 
@@ -54,7 +54,7 @@ type HeadTopUpRunner struct {
 	client       client.Client
 	namespace    string
 	logger       logr.Logger
-	artifactSink artifacts.ArtifactSink
+	artifactSink artifacts.Store
 	mu           sync.RWMutex
 	cfg          ClusterConfig
 	rearmCh      chan struct{}

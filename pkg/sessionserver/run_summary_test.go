@@ -198,7 +198,7 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 	baseTime := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	finishedAt := metav1.NewTime(baseTime.Add(5 * time.Minute))
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	completedRun := newTestRun("eval-runner", "run-completed", "https://example.com/alpha.git", "aaaa111", "gemini-2.5-pro")
 	completedRun.CreationTimestamp = metav1.NewTime(baseTime)
@@ -313,8 +313,8 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 
 	// Storage-level List errors must be returned to the caller.
 	listFailure := errors.New("bucket unreachable")
-	failingSink := &artifacts.SinkInterceptor{
-		Sink: sink,
+	failingSink := &artifacts.StoreInterceptor{
+		Store: sink,
 		OnList: func(_ context.Context, _ string) iter.Seq2[string, error] {
 			return func(yield func(string, error) bool) {
 				yield("", listFailure)

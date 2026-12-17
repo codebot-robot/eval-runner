@@ -41,11 +41,11 @@ import (
 
 var _ StorageClient = (*fakes.FakeStorageClient)(nil)
 
-func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
+func TestGCSStore_ObjectNamingAndSummary(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "gs://my-eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	if sink.Bucket() != "my-eval-bucket" {
@@ -189,7 +189,7 @@ func TestGCSSink_ObjectNamingAndSummary(t *testing.T) {
 	}
 }
 
-func TestGCSSink_CapBehavior(t *testing.T) {
+func TestGCSStore_CapBehavior(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	capLimit := int64(30)
 	sink, err := New(t.Context(), "my-eval-bucket",
@@ -197,7 +197,7 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 		WithMaxUploadBytes(capLimit),
 	)
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	meta := artifacts.RunMetadata{
@@ -298,11 +298,11 @@ func TestGCSSink_CapBehavior(t *testing.T) {
 	}
 }
 
-func TestGCSSink_PathValidationAndTraversal(t *testing.T) {
+func TestGCSStore_PathValidationAndTraversal(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	for _, tt := range fakes.ArtifactPathValidationTestCases() {
@@ -315,7 +315,7 @@ func TestGCSSink_PathValidationAndTraversal(t *testing.T) {
 	}
 }
 
-func TestGCSSink_BucketNormalizationAndValidation(t *testing.T) {
+func TestGCSStore_BucketNormalizationAndValidation(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 
 	validBuckets := []struct {
@@ -356,11 +356,11 @@ func TestGCSSink_BucketNormalizationAndValidation(t *testing.T) {
 	}
 }
 
-func TestGCSSink_ErrorPropagation(t *testing.T) {
+func TestGCSStore_ErrorPropagation(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	meta := artifacts.RunMetadata{
@@ -413,11 +413,11 @@ func TestValidateBucket(t *testing.T) {
 	}
 }
 
-func TestGCSSink_StoreComparisonAndLoad(t *testing.T) {
+func TestGCSStore_StoreComparisonAndLoad(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient), WithMaxUploadBytes(100))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	payload := []byte(`{"comparison": "comp-1", "verdict": "UNCHANGED"}`)
@@ -489,18 +489,18 @@ func TestGCSSink_StoreComparisonAndLoad(t *testing.T) {
 	}
 }
 
-func TestGCSSink_StoreManifest(t *testing.T) {
+func TestGCSStore_StoreManifest(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "gs://eval-bucket",
 		WithStorageClient(fakeClient),
 		WithMaxUploadBytes(50),
 	)
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	if !sink.IsDurable() {
-		t.Errorf("Expected GCSSink to be durable")
+		t.Errorf("Expected GCSStore to be durable")
 	}
 
 	meta := artifacts.RunMetadata{
@@ -593,11 +593,11 @@ func TestGCSSink_StoreManifest(t *testing.T) {
 	}
 }
 
-func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
+func TestGCSStore_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "gs://empty-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	meta := artifacts.RunMetadata{
@@ -657,11 +657,11 @@ func TestGCSSink_FirstWriteAgainstEmptyBucket_AllObjectKinds(t *testing.T) {
 	}
 }
 
-func TestGCSSink_Close(t *testing.T) {
+func TestGCSStore_Close(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	if err := sink.Close(); err != nil {
@@ -677,11 +677,11 @@ func TestGCSSink_Close(t *testing.T) {
 	}
 }
 
-func TestGCSSink_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
+func TestGCSStore_SummaryJSON_NewFieldsAndTruncation(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	rate := 0.90
@@ -1011,7 +1011,7 @@ func TestStoreEvalFile_SetsMetadataSHA256(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	meta := artifacts.RunMetadata{
@@ -1060,11 +1060,11 @@ func TestEvalSummary_LegacyWithoutHashLoads(t *testing.T) {
 	}
 }
 
-func TestGCSSink_LoadLegacyUncompressed(t *testing.T) {
+func TestGCSStore_LoadLegacyUncompressed(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	legacyContent := []byte(`{"results": {"score": 1.0}}`)
@@ -1111,12 +1111,12 @@ func TestStreamCompressionAndDecompression(t *testing.T) {
 	}
 }
 
-func TestGCSSink_OpenStream(t *testing.T) {
+func TestGCSStore_OpenStream(t *testing.T) {
 	cacheDirectory := t.TempDir()
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "gs://my-eval-bucket", WithStorageClient(fakeClient), WithCacheDirectory(cacheDirectory))
 	if err != nil {
-		t.Fatalf("Failed to create GCSSink: %v", err)
+		t.Fatalf("Failed to create GCSStore: %v", err)
 	}
 
 	assertStreamContent := func(t *testing.T, stream io.ReadCloser, expected []byte) {
@@ -1212,7 +1212,7 @@ func TestGCSSink_OpenStream(t *testing.T) {
 	}
 }
 
-func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
+func TestGCSStore_StorePrebuildMarkerAndLoad(t *testing.T) {
 	ctx := t.Context()
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient))
@@ -1245,7 +1245,7 @@ func TestGCSSink_StorePrebuildMarkerAndLoad(t *testing.T) {
 	}
 }
 
-func TestGCSSink_ModelCacheStore(t *testing.T) {
+func TestGCSStore_ModelCacheStore(t *testing.T) {
 	ctx := t.Context()
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakeClient), WithMaxUploadBytes(64))
@@ -1287,11 +1287,11 @@ func TestGCSSink_ModelCacheStore(t *testing.T) {
 	}
 }
 
-func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *testing.T) {
+func TestGCSStore_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *testing.T) {
 	fakeClient := fakes.NewFakeStorageClient()
 	sink, err := New(t.Context(), "eval-bucket", WithStorageClient(fakeClient), WithCacheDirectory(t.TempDir()))
 	if err != nil {
-		t.Fatalf("New GCSSink failed: %v", err)
+		t.Fatalf("New GCSStore failed: %v", err)
 	}
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }
@@ -1307,7 +1307,7 @@ func collectList(sequence iter.Seq2[string, error]) ([]string, error) {
 	return paths, nil
 }
 
-func TestGCSSink_List(t *testing.T) {
+func TestGCSStore_List(t *testing.T) {
 	ctx := t.Context()
 
 	var receivedPrefix string

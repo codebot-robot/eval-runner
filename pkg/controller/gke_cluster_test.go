@@ -160,7 +160,7 @@ func newPooledResourceTestHarness(
 		APIReader:             kubeClient,
 		Scheme:                scheme,
 		Config:                config,
-		ArtifactSink:          &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:          &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		SandboxClient:         fakeSandboxClient,
 		ServicePortalClient:   harness.portalClient,
 		GCPProjectProvisioner: harness.provisioner,

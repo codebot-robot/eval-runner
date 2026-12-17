@@ -25,7 +25,7 @@ import (
 
 const defaultGraceWindow = 250 * time.Millisecond
 
-func manifestTarget(sink ArtifactSink, commit string) string {
+func manifestTarget(sink Store, commit string) string {
 	if sink != nil {
 		if prefix := sink.ArtifactPrefix(commit); prefix != "" {
 			return prefix + "manifest.json"
@@ -37,7 +37,7 @@ func manifestTarget(sink ArtifactSink, commit string) string {
 // ArtifactTarget resolves the storage target or URI for an eval artifact.
 // When runName is non-empty, the path is scoped under runs/<commit>/<runName>/<evalID>/<filename>.
 // When runName is empty, the legacy path runs/<commit>/<evalID>/<filename> is used.
-func ArtifactTarget(sink ArtifactSink, commit, runName, evalID, filename string) string {
+func ArtifactTarget(sink Store, commit, runName, evalID, filename string) string {
 	if sink != nil {
 		if prefix := sink.ArtifactPrefix(commit); prefix != "" {
 			segment := evalIDSegment(sink, evalID)
@@ -65,7 +65,7 @@ func ArtifactTarget(sink ArtifactSink, commit, runName, evalID, filename string)
 	return filename
 }
 
-func comparisonTarget(sink ArtifactSink, compName string) string {
+func comparisonTarget(sink Store, compName string) string {
 	if sink != nil {
 		if prefix := sink.ArtifactPrefix("_"); prefix != "" && strings.HasSuffix(prefix, "runs/_/") {
 			return strings.TrimSuffix(prefix, "runs/_/") + fmt.Sprintf("comparisons/%s.json", compName)
@@ -76,7 +76,7 @@ func comparisonTarget(sink ArtifactSink, compName string) string {
 
 // PrebuildMarkerTarget resolves the storage target or URI for a per-commit prebuild
 // completion marker (runs/<commit>/prebuilds/<prebuildName>/done.json).
-func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string {
+func PrebuildMarkerTarget(sink Store, commit, prebuildName string) string {
 	trimmedCommit := strings.TrimSpace(commit)
 	trimmedPrebuildName := strings.TrimSpace(prebuildName)
 	if trimmedCommit == "" || trimmedPrebuildName == "" {
@@ -92,7 +92,7 @@ func PrebuildMarkerTarget(sink ArtifactSink, commit, prebuildName string) string
 
 // PrebuildInputMarkerTarget resolves the storage target or URI for a path-hash keyed
 // prebuild completion marker (prebuilds/<repoKey>/<prebuildName>/<inputHash>/done.json).
-func PrebuildInputMarkerTarget(sink ArtifactSink, repoKey, prebuildName, inputHash string) string {
+func PrebuildInputMarkerTarget(sink Store, repoKey, prebuildName, inputHash string) string {
 	trimmedRepoKey := strings.TrimSpace(repoKey)
 	trimmedPrebuildName := strings.TrimSpace(prebuildName)
 	trimmedInputHash := strings.TrimSpace(inputHash)
@@ -110,7 +110,7 @@ func PrebuildInputMarkerTarget(sink ArtifactSink, repoKey, prebuildName, inputHa
 
 // RunTarget resolves the storage target or URI for a persisted Run snapshot
 // (runs/<commit>/<runName>/run.json).
-func RunTarget(sink ArtifactSink, commit, runName string) string {
+func RunTarget(sink Store, commit, runName string) string {
 	trimmedCommit := strings.TrimSpace(commit)
 	trimmedRunName := strings.TrimSpace(runName)
 	if trimmedCommit == "" || trimmedRunName == "" {
@@ -150,7 +150,7 @@ func storeWithTimeout[T any](ctx context.Context, op, target string, fn func() (
 }
 
 // StoreManifestWithTimeout executes StoreManifest concurrently, returning immediately if ctx expires.
-func StoreManifestWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, data []byte) (string, error) {
+func StoreManifestWithTimeout(ctx context.Context, sink Store, meta RunMetadata, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -161,7 +161,7 @@ func StoreManifestWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 }
 
 // StoreArtifactWithTimeout executes StoreArtifact concurrently, returning immediately if ctx expires.
-func StoreArtifactWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
+func StoreArtifactWithTimeout(ctx context.Context, sink Store, meta RunMetadata, filename string, data []byte) (StoredArtifact, error) {
 	if sink == nil {
 		return StoredArtifact{}, ErrNoSinkConfigured
 	}
@@ -172,7 +172,7 @@ func StoreArtifactWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 }
 
 // StoreEvalFileWithTimeout executes StoreEvalFile concurrently, returning immediately if ctx expires.
-func StoreEvalFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMetadata, filename string, data []byte) (string, error) {
+func StoreEvalFileWithTimeout(ctx context.Context, sink Store, meta RunMetadata, filename string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -184,7 +184,7 @@ func StoreEvalFileWithTimeout(ctx context.Context, sink ArtifactSink, meta RunMe
 
 // StorePrebuildMarkerWithTimeout executes StorePrebuildMarker concurrently,
 // returning immediately if ctx expires.
-func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, commit, prebuildName string, data []byte) (string, error) {
+func StorePrebuildMarkerWithTimeout(ctx context.Context, sink Store, commit, prebuildName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -196,7 +196,7 @@ func StorePrebuildMarkerWithTimeout(ctx context.Context, sink ArtifactSink, comm
 
 // StorePrebuildInputMarkerWithTimeout executes StorePrebuildInputMarker concurrently,
 // returning immediately if ctx expires.
-func StorePrebuildInputMarkerWithTimeout(ctx context.Context, sink ArtifactSink, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
+func StorePrebuildInputMarkerWithTimeout(ctx context.Context, sink Store, repoKey, prebuildName, inputHash string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -207,7 +207,7 @@ func StorePrebuildInputMarkerWithTimeout(ctx context.Context, sink ArtifactSink,
 }
 
 // StoreComparisonWithTimeout executes StoreComparison concurrently, returning immediately if ctx expires.
-func StoreComparisonWithTimeout(ctx context.Context, sink ArtifactSink, compName string, data []byte) (string, error) {
+func StoreComparisonWithTimeout(ctx context.Context, sink Store, compName string, data []byte) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -218,7 +218,7 @@ func StoreComparisonWithTimeout(ctx context.Context, sink ArtifactSink, compName
 }
 
 // StoreRunWithTimeout executes StoreRun concurrently, returning immediately if ctx expires.
-func StoreRunWithTimeout(ctx context.Context, sink ArtifactSink, run *v1alpha1.Run) (string, error) {
+func StoreRunWithTimeout(ctx context.Context, sink Store, run *v1alpha1.Run) (string, error) {
 	if sink == nil {
 		return "", ErrNoSinkConfigured
 	}
@@ -232,7 +232,7 @@ func StoreRunWithTimeout(ctx context.Context, sink ArtifactSink, run *v1alpha1.R
 }
 
 // LoadWithTimeout executes sink.Load concurrently, returning immediately if ctx expires.
-func LoadWithTimeout(ctx context.Context, sink ArtifactSink, path string) ([]byte, error) {
+func LoadWithTimeout(ctx context.Context, sink Store, path string) ([]byte, error) {
 	if sink == nil {
 		return nil, ErrNoSinkConfigured
 	}

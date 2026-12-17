@@ -107,7 +107,7 @@ func TestRepoEvalDetail_SlashID_MeanScore_FailedExecutions_AndTrendChart(t *test
 	scheme := newTestScheme(t)
 	now := time.Now().UTC().Truncate(time.Second)
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	evalID := "kube-agents/alert-config-terraform-promql-probe"
 	commitOlder := "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
@@ -508,7 +508,7 @@ func TestRepoEvalDetail_ActiveBranchResolutionAndNotFound(t *testing.T) {
 
 func TestSingleSampleTranscriptDirectRedirectAndEvalFirstBreadcrumbs(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	commit := "abcdef1234567890"
 	singleEvalID := "kube-agents/single-sample-eval"

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package sinkconfig provides helpers for constructing ArtifactSink instances
+// Package sinkconfig provides helpers for constructing Store instances
 // and reading artifact storage configuration from the cluster ConfigMap.
 //
 // It is intentionally decoupled from pkg/controller so that lightweight consumers
@@ -143,9 +143,9 @@ func Resolve(configMap *corev1.ConfigMap, resolveOptions ...options.ResolveOptio
 	return resolved, nil
 }
 
-// NewArtifactSink constructs an ArtifactSink using the settings in c.
-func (c Config) NewArtifactSink(ctx context.Context) (artifacts.ArtifactSink, error) {
-	return NewArtifactSink(ctx, c)
+// NewStore constructs a Store using the settings in c.
+func (c Config) NewStore(ctx context.Context) (artifacts.Store, error) {
+	return NewStore(ctx, c)
 }
 
 // LoadConfigMap retrieves the cluster ConfigMap using reader.
@@ -175,11 +175,11 @@ func LoadConfigMap(ctx context.Context, reader client.Reader, namespace, name st
 	return &cm, nil
 }
 
-// NewArtifactSink constructs an ArtifactSink based on the provided configuration.
-// If bucket is non-empty, a GCSSink is returned (with optional maxUploadBytes cap, cache directory, and workload identity provider).
-// If dir is non-empty, a LocalDirSink is returned.
+// NewStore constructs a Store based on the provided configuration.
+// If bucket is non-empty, a GCSStore is returned (with optional maxUploadBytes cap, cache directory, and workload identity provider).
+// If dir is non-empty, a LocalDirStore is returned.
 // If neither is configured, nil is returned without error.
-func NewArtifactSink(ctx context.Context, config Config) (artifacts.ArtifactSink, error) {
+func NewStore(ctx context.Context, config Config) (artifacts.Store, error) {
 	if config.ArtifactMaxUploadBytes == 0 {
 		config.ArtifactMaxUploadBytes = gcs.DefaultMaxUploadBytes
 	}
@@ -199,14 +199,14 @@ func NewArtifactSink(ctx context.Context, config Config) (artifacts.ArtifactSink
 		return gcs.New(ctx, config.ArtifactBucket, gcsOptions...)
 	}
 	if config.ArtifactDir != "" {
-		return &artifacts.LocalDirSink{BaseDir: config.ArtifactDir}, nil
+		return &artifacts.LocalDirStore{BaseDir: config.ArtifactDir}, nil
 	}
 	return nil, nil
 }
 
-// ProbeArtifactSink probes credentials and bucket access for sinks that support access checking (such as GCSSink).
-// Sinks that do not implement AccessChecker return nil without error.
-func ProbeArtifactSink(ctx context.Context, sink artifacts.ArtifactSink) error {
+// ProbeStore probes credentials and bucket access for stores that support access checking (such as GCSStore).
+// Stores that do not implement AccessChecker return nil without error.
+func ProbeStore(ctx context.Context, sink artifacts.Store) error {
 	if checker, ok := sink.(artifacts.AccessChecker); ok {
 		return checker.CheckAccess(ctx)
 	}

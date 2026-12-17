@@ -341,7 +341,7 @@ func TestServerRunDetail(t *testing.T) {
 
 	// When ArtifactSink is configured, samples list link is present
 	sinkDir := t.TempDir()
-	serverWithSink := NewServer(Config{Client: fakeClient, ArtifactSink: &artifacts.LocalDirSink{BaseDir: sinkDir}})
+	serverWithSink := NewServer(Config{Client: fakeClient, ArtifactSink: &artifacts.LocalDirStore{BaseDir: sinkDir}})
 	wWithSink := httptest.NewRecorder()
 	serverWithSink.ServeHTTP(wWithSink, req)
 	bodyWithSink := wWithSink.Body.String()
@@ -429,7 +429,7 @@ func TestServer_ArtifactFooter(t *testing.T) {
 
 	testCases := []struct {
 		name       string
-		sink       artifacts.ArtifactSink
+		sink       artifacts.Store
 		wantFooter string
 	}{
 		{
@@ -444,7 +444,7 @@ func TestServer_ArtifactFooter(t *testing.T) {
 		},
 		{
 			name:       "local dir sink",
-			sink:       &artifacts.LocalDirSink{BaseDir: "/var/log/artifacts"},
+			sink:       &artifacts.LocalDirStore{BaseDir: "/var/log/artifacts"},
 			wantFooter: "artifacts: dir /var/log/artifacts",
 		},
 	}
@@ -2025,7 +2025,7 @@ func TestServerRunDetail_SampleRange(t *testing.T) {
 func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDir}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDir}
 
 	fixturePath := filepath.Join("..", "artifacts", "testdata", "trajectory_messages.json")
 	fixtureData, err := os.ReadFile(fixturePath)
@@ -2534,8 +2534,8 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 		serverWithErrSink := NewServer(Config{
 			Client:           fakeClient,
 			DefaultNamespace: "eval-runner",
-			ArtifactSink: &artifacts.SinkInterceptor{
-				Sink: sink,
+			ArtifactSink: &artifacts.StoreInterceptor{
+				Store: sink,
 				Before: func(context.Context, string) error {
 					return wrappedErr
 				},
@@ -2732,9 +2732,9 @@ func TestServerTaskSamplesAndTranscript(t *testing.T) {
 	})
 }
 
-func TestServerTaskSamples_LocalDirSink_Drilldown(t *testing.T) {
+func TestServerTaskSamples_LocalDirStore_Drilldown(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	commit := "05ce4d8222222222222222222222222222222222"
 	taskID := "docs/readme_comprehension"
@@ -2940,7 +2940,7 @@ func TestServerTaskSamples_LocalDirSink_Drilldown(t *testing.T) {
 
 func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	commit := "commitcorrupt1234"
 	taskID := "task/corrupt"
 
@@ -3097,8 +3097,8 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_CorruptLog(t *testing.T) {
 	}
 }
 
-func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_LocalDirSink(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+func TestServer_TaskSamplesFallbackWithSummaryJSON_UnparsableLog_LocalDirStore(t *testing.T) {
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	commit := "commitunparsable1234"
 	taskID := "task/unparsable"
 
@@ -3238,13 +3238,13 @@ func (reader *failingMidStreamReader) Read(buffer []byte) (int, error) {
 }
 
 func TestServer_TaskSamples_StreamAndCache(testingT *testing.T) {
-	baseSink := &artifacts.LocalDirSink{BaseDir: testingT.TempDir()}
+	baseSink := &artifacts.LocalDirStore{BaseDir: testingT.TempDir()}
 	var openCount atomic.Int32
 	var closeCount atomic.Int32
 	var lastHash string
 	var overrideStream func(path string, hash string) (io.ReadCloser, error)
-	trackedSink := &artifacts.SinkInterceptor{
-		Sink: baseSink,
+	trackedSink := &artifacts.StoreInterceptor{
+		Store: baseSink,
 		OnOpenStream: func(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 			openCount.Add(1)
 			lastHash = hash
@@ -3516,7 +3516,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_GCSConsoleLink(t *testing.T) 
 }
 
 func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	commit := "commitmissing1234"
 	taskID := "task/missing"
 
@@ -3615,7 +3615,7 @@ func TestServer_TaskSamplesFallbackWithSummaryJSON_MissingLog(t *testing.T) {
 func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	commit := "commitcollide1234"
 	evalID := "docs/readme"
-	baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	baseSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	sharedLogPath := baseSink.ArtifactPrefix(commit) + "docs/readme/results.json"
 
 	firstLog := []byte(`{"schemaVersion": 1, "samples": [{"id": "sample-first", "passed": true, "score": 1.0, "message": "first run transcript body"}]}`)
@@ -3625,8 +3625,8 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 	mismatchedHash := "sha256:3333333333333333333333333333333333333333333333333333333333333333"
 
 	var openCount atomic.Int32
-	trackedSink := &artifacts.SinkInterceptor{
-		Sink: baseSink,
+	trackedSink := &artifacts.StoreInterceptor{
+		Store: baseSink,
 		OnOpenStream: func(_ context.Context, path string, hash string) (io.ReadCloser, error) {
 			openCount.Add(1)
 			if path != sharedLogPath {
@@ -3717,7 +3717,7 @@ func TestServer_EvalSamples_LogCacheKeyedByLogHash(t *testing.T) {
 
 func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	t.Run("HashMismatchAndMismatchedSummary_RefusesFallbackAndLogsError", func(t *testing.T) {
-		baseSink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		baseSink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		commit := "commitmismatch1234"
 		evalID := "triage/check"
 		passScore := 1.0
@@ -3738,8 +3738,8 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 		}
 
 		failingHash := "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-		trackedSink := &artifacts.SinkInterceptor{
-			Sink: baseSink,
+		trackedSink := &artifacts.StoreInterceptor{
+			Store: baseSink,
 			OnOpenStream: func(ctx context.Context, path string, hash string) (io.ReadCloser, error) {
 				if hash != "" && hash != storedPassing.Hash {
 					return nil, fmt.Errorf("expected %s, got %s: %w", hash, storedPassing.Hash, artifacts.ErrHashMismatch)
@@ -3806,7 +3806,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	})
 
 	t.Run("WarmSummaryCacheDoesNotLeakAcrossRuns", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		commit := "commitcacheiso1234"
 		evalID := "triage/corrupt"
 		passScore := 1.0
@@ -3878,7 +3878,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 	})
 
 	t.Run("LogHashMismatchWithEmptySummaryRunName", func(t *testing.T) {
-		sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+		sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 		commit := "commitlegacyhash12"
 		evalID := "triage/legacy-hash"
 		passScore := 1.0
@@ -3930,7 +3930,7 @@ func TestServer_EvalSamples_SummaryFallbackRejectsMismatchedRun(t *testing.T) {
 
 func TestServer_TaskSamplesPrimaryPath_PreviewsPopulatedWhenLogValid(t *testing.T) {
 	tempDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: tempDir}
+	sink := &artifacts.LocalDirStore{BaseDir: tempDir}
 	commit := "commitpreview1234"
 	taskID := "task/preview"
 
@@ -4198,7 +4198,7 @@ func TestTruncateFieldBytes(t *testing.T) {
 
 func TestServerSampleTranscript_Truncation(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	commit := "abcdef1234567890"
 	taskID := "triage/runbook_lookup"
@@ -4250,7 +4250,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 
 	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
-		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
+		t.Fatalf("failed to store artifact in LocalDirStore: %v", err)
 	}
 	logURI := stored.Location
 
@@ -4333,7 +4333,7 @@ func TestServerSampleTranscript_Truncation(t *testing.T) {
 
 func TestServerTaskSamplesList_Truncation(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	commit := "abcdef1234567890"
 	taskID := "triage/runbook_lookup"
@@ -4385,7 +4385,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 
 	stored, err := artifacts.StoreArtifact(t.Context(), sink, meta, "inspect.json", []byte(rawJSON))
 	if err != nil {
-		t.Fatalf("failed to store artifact in LocalDirSink: %v", err)
+		t.Fatalf("failed to store artifact in LocalDirStore: %v", err)
 	}
 	logURI := stored.Location
 
@@ -4464,7 +4464,7 @@ func TestServerTaskSamplesList_Truncation(t *testing.T) {
 func TestComparisonCIHistory(t *testing.T) {
 	scheme := newTestScheme(t)
 	baseDir := t.TempDir()
-	sink := &artifacts.LocalDirSink{BaseDir: baseDir}
+	sink := &artifacts.LocalDirStore{BaseDir: baseDir}
 
 	// 1. Prepare positive fixture: 3 batches, 12 pairs
 	pairs := make([]stats.PairedSampleScore, 12)
@@ -9127,7 +9127,7 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 
 func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	scheme := newTestScheme(t)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 
 	inspectLog := []byte(`{
 		"version": 2,

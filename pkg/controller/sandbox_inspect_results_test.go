@@ -91,7 +91,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON(t *testing.T) {
 		]
 	}`)
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{
 		ArtifactSink: sink,
 		Now:          func() time.Time { return now },
@@ -245,7 +245,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_PrefersAgentTokensAndEnrichesTr
 		]
 	}`)
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{
 		ArtifactSink: sink,
 		Now:          func() time.Time { return now },
@@ -670,7 +670,7 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+			sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 			reconciler := &RunReconciler{
 				ArtifactSink: sink,
 				Now:          func() time.Time { return now },
@@ -851,7 +851,7 @@ func TestFinalizeSandboxTaskResult_AgentSession_EmitsInspectAIJSON_AndRendersInU
 }
 
 func TestUI_BackwardsCompatibility_LegacySchemaVersion1Artifact(t *testing.T) {
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	legacyResults := []byte(`{
 		"schemaVersion": 1,
 		"samples": [
@@ -938,7 +938,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_AllSamplesErrored(t *testing.T)
 		]
 	}`)
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{
 		ArtifactSink: sink,
 		Now:          func() time.Time { return now },
@@ -986,7 +986,7 @@ func TestFinalizeSandboxTaskResult_InspectAIJSON_AllSamplesErrored(t *testing.T)
 
 func TestFinalizeSandboxTaskResult_UnknownFormatFails(t *testing.T) {
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{
 		ArtifactSink: sink,
 		Now:          func() time.Time { return now },

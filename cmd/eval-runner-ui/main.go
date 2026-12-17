@@ -303,9 +303,9 @@ func main() {
 		}
 	}
 
-	var sink artifacts.ArtifactSink
+	var sink artifacts.Store
 	if resolvedArtifactConfig.ArtifactBucket != "" || resolvedArtifactConfig.ArtifactDir != "" {
-		s, err := sinkconfig.NewArtifactSink(ctx, resolvedArtifactConfig)
+		s, err := sinkconfig.NewStore(ctx, resolvedArtifactConfig)
 		if err != nil {
 			log.Printf("warning: unable to configure artifact sink (bucket=%q, dir=%q): %v", resolvedArtifactConfig.ArtifactBucket, resolvedArtifactConfig.ArtifactDir, err)
 		} else {

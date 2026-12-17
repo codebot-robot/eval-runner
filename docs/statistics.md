@@ -543,7 +543,7 @@ Sample latency and dataset progress metrics provide operational observability ac
 To give reviewers intuition into whether evaluating more samples would help resolve uncertainty (see `docs/concept/ui/budget.html` and `docs/concept/functionality.md` §4.2/§4.6), the web UI Comparison view renders a per-eval **CI width vs. $n$** chart and table without storing per-batch histories in Kubernetes CRD status:
 
 - **Bounded Status Invariant**: `Comparison.status` stores only the latest estimate and batch metadata; per-batch history is deliberately omitted from status to prevent unbounded resource bloat.
-- **Recomputation from Stored Pairs**: The complete comparison artifact (`comparisons/<name>.json`) persists the full `pairsTable` containing execution-ordered paired scores for each eval. The UI loads this artifact through `ArtifactSink.Load` and reconstructs the CI trajectory server-side on demand.
+- **Recomputation from Stored Pairs**: The complete comparison artifact (`comparisons/<name>.json`) persists the full `pairsTable` containing execution-ordered paired scores for each eval. The UI loads this artifact through `artifacts.Store.Load` and reconstructs the CI trajectory server-side on demand.
 - **Batch Boundary Evaluation**: For each eval with $n \ge 2$ pairs:
   - Cumulative sample count boundaries $n$ are derived from `status.batches[].sampleRange` widths ($\sum (\text{end}_i - \text{start}_i + 1)$). When batches are absent, boundaries fall back to every 4 pairs ($n = 4, 8, 12, \dots$) plus the final total pair count.
   - At each boundary $n$, the prefix slice `pairsTable[:n]` is evaluated using `stats.ComparePairedWithSeed` with a fixed seed (`DefaultSeed = 42`) for deterministic bootstrap percentile intervals.

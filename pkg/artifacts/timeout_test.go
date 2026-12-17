@@ -26,8 +26,8 @@ import (
 )
 
 func TestTimeoutWrappers_CancelPromptly(t *testing.T) {
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Before: func(ctx context.Context, _ string) error {
 			<-ctx.Done()
 			return ctx.Err()
@@ -112,8 +112,8 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 	baseDir := t.TempDir()
 	hung := make(chan struct{})
 	defer close(hung)
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: baseDir},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: baseDir},
 		Before: func(context.Context, string) error {
 			<-hung
 			return errors.New("test finished")
@@ -209,8 +209,8 @@ func TestTimeoutWrappers_TimeoutMessageNamesTargetAndCause(t *testing.T) {
 
 func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 	sinkErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
-	sink := &artifacts.SinkInterceptor{
-		Sink: &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+	sink := &artifacts.StoreInterceptor{
+		Store: &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Before: func(ctx context.Context, _ string) error {
 			<-ctx.Done()
 			time.Sleep(10 * time.Millisecond)
@@ -261,7 +261,7 @@ func TestTimeoutWrappers_GraceWindowPrefersSinkError(t *testing.T) {
 }
 
 func TestArtifactTarget(t *testing.T) {
-	localSink := &artifacts.LocalDirSink{BaseDir: "/tmp/eval-artifacts"}
+	localSink := &artifacts.LocalDirStore{BaseDir: "/tmp/eval-artifacts"}
 	gotLocal := artifacts.ArtifactTarget(localSink, "c0ffee1", "run-a", "docs/readme_comprehension", "summary.json")
 	wantLocal := "/tmp/eval-artifacts/runs/c0ffee1/run-a/docs%2Freadme_comprehension/summary.json"
 	if gotLocal != wantLocal {

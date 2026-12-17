@@ -270,7 +270,7 @@ func backfillRunSummaries(ctx context.Context, db *sql.DB, nowFunc func() time.T
 // logged and skipped, while storage-level List errors and context cancellation are returned.
 // Existing live Run objects and newer run_summaries rows are preserved so live state is never
 // overwritten by an older snapshot.
-func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts.ArtifactSink) (int, error) {
+func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts.Store) (int, error) {
 	if sink == nil {
 		return 0, nil
 	}

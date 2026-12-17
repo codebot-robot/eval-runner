@@ -519,7 +519,7 @@ func TestServerRepoSuiteDetail_NamespaceAndNoLegacyHrefs(t *testing.T) {
 	}
 
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	server := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner", ArtifactSink: sink})
 
 	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/evals/docs?namespace=custom-ns", nil)
@@ -585,7 +585,7 @@ func TestServerRepoSuiteDetail_NoSamplesLinkWithoutLogPathOrSink(t *testing.T) {
 	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(runWithoutLogPath).Build()
 
 	// Case 1: with sink but task LogPath is empty
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	serverWithSink := NewServer(Config{Client: cl, DefaultNamespace: "eval-runner", ArtifactSink: sink})
 	req := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/evals/docs", nil)
 	w := httptest.NewRecorder()

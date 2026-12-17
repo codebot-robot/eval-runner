@@ -37,7 +37,7 @@ var ErrNotFound = errors.New("artifact not found")
 // ErrHashMismatch indicates that a loaded artifact's SHA-256 hash does not match the expected hash.
 var ErrHashMismatch = errors.New("artifact hash mismatch")
 
-// ErrNoSinkConfigured is returned when an operation is attempted without a configured ArtifactSink.
+// ErrNoSinkConfigured is returned when an operation is attempted without a configured Store.
 var ErrNoSinkConfigured = errors.New("artifact sink is not configured")
 
 // IsNotFound checks if the error indicates a missing artifact.
@@ -266,11 +266,11 @@ type StoredArtifact struct {
 	Hash     string
 }
 
-// PutOptions configures an ArtifactSink.Put write operation.
+// PutOptions configures a Store.Put write operation.
 type PutOptions struct {
 	// ContentType is the MIME type for the stored object (defaults to "application/json" when empty).
 	ContentType string
-	// Compress requests compression on write when supported by the sink (for example, gzip in GCSSink).
+	// Compress requests compression on write when supported by the sink (for example, gzip in GCSStore).
 	Compress bool
 	// SkipSizeCap skips the sink's per-upload size cap (used for controller-generated summary.json).
 	SkipSizeCap bool
@@ -278,8 +278,8 @@ type PutOptions struct {
 	Metadata map[string]string
 }
 
-// ArtifactSink defines the storage primitive interface for evaluation artifacts.
-type ArtifactSink interface {
+// Store defines the storage primitive interface for evaluation artifacts.
+type Store interface {
 	// Put writes raw bytes at the given relative key (under runs/, comparisons/, model-cache/, or prebuilds/)
 	// and returns the stored path or URI.
 	Put(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
@@ -294,7 +294,7 @@ type ArtifactSink interface {
 	// OpenStream opens a task artifact for reading as a stream without size limits.
 	// The returned stream is for reading and closing (io.ReadCloser), not a seekable file.
 	// Content is returned decompressed as produced.
-	// For remote sinks that compress on write (such as GCSSink), what is stored on local disk
+	// For remote sinks that compress on write (such as GCSStore), what is stored on local disk
 	// is the object as received (compressed), while keyed by the SHA-256 of the content as
 	// produced (sha256:<hex>). If hash is non-empty, it must be "sha256:" followed by 64
 	// lowercase hexadecimal characters or an error is returned.

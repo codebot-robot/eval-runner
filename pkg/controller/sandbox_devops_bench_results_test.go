@@ -62,7 +62,7 @@ func TestFinalizeSandboxTaskResult_DevOpsBenchJSON(t *testing.T) {
 		}
 	]`)
 
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	reconciler := &RunReconciler{
 		ArtifactSink: sink,
 		Now:          func() time.Time { return now },

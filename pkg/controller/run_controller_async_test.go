@@ -82,7 +82,7 @@ func TestReconcileAsyncSandboxTask_StartPollRunningAndCompleted(t *testing.T) {
 			return nil, fmt.Errorf("unexpected file %q", path)
 		},
 	}
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	pollInterval := 7 * time.Second
 	reconciler := &RunReconciler{
@@ -563,7 +563,7 @@ func TestReconcileAsyncSandboxTask_ControllerRestartRecovery(t *testing.T) {
 			return nil, fmt.Errorf("unexpected file %q", path)
 		},
 	}
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
 
@@ -717,7 +717,7 @@ func TestReconcileAsyncInspectTask_StartPollLiveProgressAndCompleted(t *testing.
 	startTime := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
 	currentTime := startTime
 	pollInterval := 5 * time.Second
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	reconciler := &RunReconciler{
 		Client:           kubeClient,
@@ -896,7 +896,7 @@ func TestReconcileAsyncInspectTask_StartAsyncAlreadyExistsIsIdempotent(t *testin
 		Scheme:           scheme,
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 	}
 	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
@@ -1131,7 +1131,7 @@ func TestReconcileAsyncInspectTask_ControllerRestartRecovery(t *testing.T) {
 
 	startTime := time.Date(2026, 12, 2, 14, 0, 0, 0, time.UTC)
 	currentTime := startTime
-	sink := &artifacts.LocalDirSink{BaseDir: t.TempDir()}
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).WithStatusSubresource(run).Build()
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
 
@@ -1293,7 +1293,7 @@ func TestReconcileAsyncInspectTask_DoesNotBlockOtherAsyncTasksInSameRun(t *testi
 		InstanceID:       "controller-1",
 		SandboxNamespace: "eval-runner-sandbox",
 		SandboxClient:    fakeClient,
-		ArtifactSink:     &artifacts.LocalDirSink{BaseDir: t.TempDir()},
+		ArtifactSink:     &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 		Now:              func() time.Time { return currentTime },
 		Config:           ClusterConfig{PollProgressInterval: pollInterval},
 	}

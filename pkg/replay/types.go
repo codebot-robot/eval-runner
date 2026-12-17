@@ -310,7 +310,7 @@ type KeyEntry struct {
 }
 
 // Recording is a versioned, deterministic serializable snapshot of recorded
-// trajectories suitable for persisting to ArtifactSink.
+// trajectories suitable for persisting to artifacts.Store.
 type Recording struct {
 	SchemaVersion     int        `json:"schemaVersion"`
 	NormalizerVersion string     `json:"normalizerVersion"`

@@ -49,11 +49,11 @@ func (e *errorReader) List(ctx context.Context, list client.ObjectList, opts ...
 	return e.err
 }
 
-func TestNewArtifactSink(t *testing.T) {
+func TestNewStore(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("empty bucket and dir returns nil without error", func(t *testing.T) {
-		sink, err := NewArtifactSink(ctx, Config{})
+		sink, err := NewStore(ctx, Config{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -63,7 +63,7 @@ func TestNewArtifactSink(t *testing.T) {
 	})
 
 	t.Run("disabled sentinel returns nil without error", func(t *testing.T) {
-		sink, err := NewArtifactSink(ctx, Config{ArtifactBucket: "none", ArtifactDir: "none"})
+		sink, err := NewStore(ctx, Config{ArtifactBucket: "none", ArtifactDir: "none"})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -74,13 +74,13 @@ func TestNewArtifactSink(t *testing.T) {
 
 	t.Run("local directory sink", func(t *testing.T) {
 		dir := t.TempDir()
-		sink, err := NewArtifactSink(ctx, Config{ArtifactDir: dir})
+		sink, err := NewStore(ctx, Config{ArtifactDir: dir})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		localSink, ok := sink.(*artifacts.LocalDirSink)
+		localSink, ok := sink.(*artifacts.LocalDirStore)
 		if !ok {
-			t.Fatalf("expected *artifacts.LocalDirSink, got %T", sink)
+			t.Fatalf("expected *artifacts.LocalDirStore, got %T", sink)
 		}
 		if localSink.BaseDir != dir {
 			t.Errorf("expected BaseDir %q, got %q", dir, localSink.BaseDir)
@@ -90,7 +90,7 @@ func TestNewArtifactSink(t *testing.T) {
 	t.Run("gcs bucket sink", func(t *testing.T) {
 		// Point the storage client at an emulator so no ADC lookup happens; nothing is dialed at construction time.
 		t.Setenv("STORAGE_EMULATOR_HOST", "127.0.0.1:1")
-		sink, err := NewArtifactSink(ctx, Config{
+		sink, err := NewStore(ctx, Config{
 			ArtifactBucket:         "my-eval-bucket",
 			ArtifactCacheDirectory: "/tmp/test-cache",
 			ArtifactMaxUploadBytes: 1024 * 1024,
@@ -98,9 +98,9 @@ func TestNewArtifactSink(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		gcsSink, ok := sink.(*gcs.GCSSink)
+		gcsSink, ok := sink.(*gcs.GCSStore)
 		if !ok {
-			t.Fatalf("expected *gcs.GCSSink, got %T", sink)
+			t.Fatalf("expected *gcs.GCSStore, got %T", sink)
 		}
 		if prefix := gcsSink.ArtifactPrefix("abc"); prefix != "gs://my-eval-bucket/runs/abc/" {
 			t.Errorf("expected prefix gs://my-eval-bucket/runs/abc/, got %q", prefix)
@@ -115,16 +115,16 @@ func TestNewArtifactSink(t *testing.T) {
 
 	t.Run("gcs bucket sink with workload identity provider", func(t *testing.T) {
 		const provider = "//iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/p/providers/pr"
-		sink, err := NewArtifactSink(ctx, Config{
+		sink, err := NewStore(ctx, Config{
 			ArtifactBucket:              "my-eval-bucket",
 			GCPWorkloadIdentityProvider: provider,
 		})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		gcsSink, ok := sink.(*gcs.GCSSink)
+		gcsSink, ok := sink.(*gcs.GCSStore)
 		if !ok {
-			t.Fatalf("expected *gcs.GCSSink, got %T", sink)
+			t.Fatalf("expected *gcs.GCSStore, got %T", sink)
 		}
 		if gcsSink.Bucket() != "my-eval-bucket" {
 			t.Errorf("expected bucket my-eval-bucket, got %q", gcsSink.Bucket())
@@ -132,14 +132,14 @@ func TestNewArtifactSink(t *testing.T) {
 	})
 
 	t.Run("invalid gcs bucket returns error", func(t *testing.T) {
-		sink, err := NewArtifactSink(ctx, Config{ArtifactBucket: "invalid bucket name with spaces"})
+		sink, err := NewStore(ctx, Config{ArtifactBucket: "invalid bucket name with spaces"})
 		if err == nil {
 			t.Fatalf("expected error for invalid bucket, got sink: %v", sink)
 		}
 	})
 
 	t.Run("negative artifactMaxUploadBytes returns error", func(t *testing.T) {
-		sink, err := NewArtifactSink(ctx, Config{
+		sink, err := NewStore(ctx, Config{
 			ArtifactBucket:         "my-eval-bucket",
 			ArtifactMaxUploadBytes: -1,
 		})
@@ -149,18 +149,18 @@ func TestNewArtifactSink(t *testing.T) {
 	})
 }
 
-func TestConfig_NewArtifactSink(t *testing.T) {
+func TestConfig_NewStore(t *testing.T) {
 	ctx := t.Context()
 	t.Run("local dir sink", func(t *testing.T) {
 		cfg := Config{
 			ArtifactDir: t.TempDir(),
 		}
-		sink, err := cfg.NewArtifactSink(ctx)
+		sink, err := cfg.NewStore(ctx)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if _, ok := sink.(*artifacts.LocalDirSink); !ok {
-			t.Fatalf("expected *artifacts.LocalDirSink, got %T", sink)
+		if _, ok := sink.(*artifacts.LocalDirStore); !ok {
+			t.Fatalf("expected *artifacts.LocalDirStore, got %T", sink)
 		}
 	})
 
@@ -170,13 +170,13 @@ func TestConfig_NewArtifactSink(t *testing.T) {
 			ArtifactBucket:              "my-eval-bucket",
 			GCPWorkloadIdentityProvider: provider,
 		}
-		sink, err := cfg.NewArtifactSink(ctx)
+		sink, err := cfg.NewStore(ctx)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		gcsSink, ok := sink.(*gcs.GCSSink)
+		gcsSink, ok := sink.(*gcs.GCSStore)
 		if !ok {
-			t.Fatalf("expected *gcs.GCSSink, got %T", sink)
+			t.Fatalf("expected *gcs.GCSStore, got %T", sink)
 		}
 		if gcsSink.Bucket() != "my-eval-bucket" {
 			t.Errorf("expected bucket my-eval-bucket, got %q", gcsSink.Bucket())
@@ -535,18 +535,18 @@ func TestWatchNamedObject_BookmarkAndError(t *testing.T) {
 	}
 }
 
-func TestProbeArtifactSink(t *testing.T) {
+func TestProbeStore(t *testing.T) {
 	ctx := t.Context()
 
 	t.Run("nil sink", func(t *testing.T) {
-		if err := ProbeArtifactSink(ctx, nil); err != nil {
+		if err := ProbeStore(ctx, nil); err != nil {
 			t.Fatalf("expected nil for nil sink, got %v", err)
 		}
 	})
 
 	t.Run("local dir sink", func(t *testing.T) {
-		dir := &artifacts.LocalDirSink{BaseDir: "/tmp"}
-		if err := ProbeArtifactSink(ctx, dir); err != nil {
+		dir := &artifacts.LocalDirStore{BaseDir: "/tmp"}
+		if err := ProbeStore(ctx, dir); err != nil {
 			t.Fatalf("expected nil for local dir sink, got %v", err)
 		}
 	})
@@ -559,7 +559,7 @@ func TestProbeArtifactSink(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gcs.New failed: %v", err)
 		}
-		if err := ProbeArtifactSink(ctx, gcsSink); !errors.Is(err, expectedErr) {
+		if err := ProbeStore(ctx, gcsSink); !errors.Is(err, expectedErr) {
 			t.Fatalf("expected %v, got %v", expectedErr, err)
 		}
 	})
