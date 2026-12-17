@@ -7,7 +7,7 @@ require (
 	github.com/bmatcuk/doublestar/v4 v4.10.3
 	github.com/evanphx/json-patch/v5 v5.9.11
 	github.com/gke-labs/gke-labs-infra/options v0.0.0-20261203162140-a1984c227e60
-	github.com/gke-labs/service-portals v0.0.0-20261216230749-762b68a4826b
+	github.com/gke-labs/service-portals v0.0.0-20261217121842-5b20e0797cb2
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
