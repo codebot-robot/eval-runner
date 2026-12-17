@@ -27,6 +27,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -36,6 +37,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/controller"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -193,8 +195,8 @@ func (h *Harness) DeployEvalRunner() {
 		"--set", fmt.Sprintf("servicePortalAllowedHTTPHosts=%s", allowedServicePortalHTTPHosts),
 	)
 
-	// Verify service portal controller and service portal node agent readiness
-	h.t.Log("Verifying service portal controller and service portal node agent readiness...")
+	// Verify service portal controller, node agent, and GCE metadata portal readiness
+	h.t.Log("Verifying service portal controller, node agent, and GCE metadata portal readiness...")
 	controllerRollout := h.runCmd("kubectl", "rollout", "status", "-n", "service-portal-system", "deployment/service-portal-controller", "--timeout=60s")
 	h.t.Logf("service portal controller: %s", strings.TrimSpace(controllerRollout))
 
@@ -202,6 +204,10 @@ func (h *Harness) DeployEvalRunner() {
 	h.runCmd("kubectl", "set", "env", "daemonset/portal-node-agent", "-n", "service-portal-system", "-c", "proxy", "LOG_VERBOSITY=1")
 	agentRollout := h.runCmd("kubectl", "rollout", "status", "-n", "service-portal-system", "daemonset/portal-node-agent", "--timeout=60s")
 	h.t.Logf("service portal node agent: %s", strings.TrimSpace(agentRollout))
+
+	metadataRollout := h.runCmd("kubectl", "rollout", "status", "-n", "service-portal-system", "deployment/gcemetadata-service-portal", "--timeout=60s")
+	h.t.Logf("gcemetadata service portal: %s", strings.TrimSpace(metadataRollout))
+	h.assertGCEMetadataServicePortalArgs()
 
 	// Wait up to 60s for service portal node agent stream to connect to service-portal-controller
 	streamConnected := false
@@ -299,6 +305,29 @@ stringData:
 			servicePortalPolicy.Spec.Egress,
 		)
 	}
+}
+
+func (h *Harness) assertGCEMetadataServicePortalArgs() {
+	raw := h.runCmd("kubectl", "get", "deployment", "gcemetadata-service-portal", "-n", "service-portal-system", "-o", "json")
+	var deployment appsv1.Deployment
+	if err := json.Unmarshal([]byte(raw), &deployment); err != nil {
+		h.t.Fatalf("failed to parse gcemetadata-service-portal Deployment JSON: %v", err)
+	}
+	wantArgs := []string{
+		"--listen-addr=:8080",
+		"--project-id-header=X-Service-Portal-Project-ID",
+		"--service-account-email-header=X-Service-Portal-Service-Account-Email",
+	}
+	for _, container := range deployment.Spec.Template.Spec.Containers {
+		if container.Name != "gcemetadata-service-portal" {
+			continue
+		}
+		if !slices.Equal(container.Args, wantArgs) {
+			h.t.Fatalf("gcemetadata-service-portal args = %v, want %v", container.Args, wantArgs)
+		}
+		return
+	}
+	h.t.Fatalf("gcemetadata-service-portal container not found in deployment/gcemetadata-service-portal")
 }
 
 func (h *Harness) DeployGitServer(namespace string) {
