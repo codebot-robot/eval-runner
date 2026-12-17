@@ -982,6 +982,7 @@ spec:
 | `type` | `string` | Required. Resource type: `gcp-project` or `gke-cluster`. |
 | `resourceName` | `string` | Required. Canonical identifier: GCP project ID for `gcp-project`, or `projects/<project>/locations/<location>/clusters/<cluster>` for `gke-cluster`. |
 | `endpoint` | `string` | Optional resource endpoint metadata (e.g. GKE DNS control plane URL for `gke-cluster`). |
+| `gcpProjectNumber` | `string` | Optional immutable numeric GCP project ID metadata for `gcp-project`. |
 
 ## Status (`status`)
 
