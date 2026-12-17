@@ -74,6 +74,10 @@ spec:
                 description: Endpoint is optional resource endpoint metadata (e.g.
                   GKE API server URL for gke-cluster).
                 type: string
+              gcpProjectNumber:
+                description: GCPProjectNumber is optional immutable numeric GCP project
+                  ID metadata for gcp-project resources.
+                type: string
               resourceName:
                 description: |-
                   ResourceName is the canonical identifier (GCP project ID for gcp-project;

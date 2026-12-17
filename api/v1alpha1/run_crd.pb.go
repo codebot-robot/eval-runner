@@ -339,6 +339,10 @@ type EvalStatus struct {
 	// Artifacts records extra diagnostic logs and artifacts captured from /out/logs/ for this eval.
 	// +optional
 	Artifacts []EvalArtifact `json:"artifacts,omitempty"`
+	// GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+	// assigned to this eval while running.
+	// +optional
+	GCPProjectNumber string `json:"gcpProjectNumber,omitempty"`
 }
 
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.
@@ -414,6 +418,10 @@ type EvalSetSandboxStatus struct {
 	// assigned to this warm sandbox.
 	// +optional
 	GKEClusterEndpoint string `json:"gkeClusterEndpoint,omitempty"`
+	// GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+	// assigned to this warm sandbox.
+	// +optional
+	GCPProjectNumber string `json:"gcpProjectNumber,omitempty"`
 }
 
 // EvalSetStepTiming summarizes cumulative durations and outcome counts for a

@@ -938,9 +938,13 @@ type EvalStatus struct {
 	GkeClusterEndpoint string `protobuf:"bytes,38,opt,name=gke_cluster_endpoint,json=gkeClusterEndpoint,proto3" json:"gke_cluster_endpoint,omitempty"`
 	// Artifacts records extra diagnostic logs and artifacts captured from /out/logs/ for this eval.
 	// +optional
-	Artifacts     []*EvalArtifact `protobuf:"bytes,39,rep,name=artifacts,proto3" json:"artifacts,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Artifacts []*EvalArtifact `protobuf:"bytes,39,rep,name=artifacts,proto3" json:"artifacts,omitempty"`
+	// GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+	// assigned to this eval while running.
+	// +optional
+	GcpProjectNumber string `protobuf:"bytes,40,opt,name=gcp_project_number,json=gcpProjectNumber,proto3" json:"gcp_project_number,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EvalStatus) Reset() {
@@ -1246,6 +1250,13 @@ func (x *EvalStatus) GetArtifacts() []*EvalArtifact {
 	return nil
 }
 
+func (x *EvalStatus) GetGcpProjectNumber() string {
+	if x != nil {
+		return x.GcpProjectNumber
+	}
+	return ""
+}
+
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.
 type PrebuildStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1400,8 +1411,12 @@ type EvalSetSandboxStatus struct {
 	// assigned to this warm sandbox.
 	// +optional
 	GkeClusterEndpoint string `protobuf:"bytes,13,opt,name=gke_cluster_endpoint,json=gkeClusterEndpoint,proto3" json:"gke_cluster_endpoint,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+	// assigned to this warm sandbox.
+	// +optional
+	GcpProjectNumber string `protobuf:"bytes,14,opt,name=gcp_project_number,json=gcpProjectNumber,proto3" json:"gcp_project_number,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EvalSetSandboxStatus) Reset() {
@@ -1521,6 +1536,13 @@ func (x *EvalSetSandboxStatus) GetGkeCluster() string {
 func (x *EvalSetSandboxStatus) GetGkeClusterEndpoint() string {
 	if x != nil {
 		return x.GkeClusterEndpoint
+	}
+	return ""
+}
+
+func (x *EvalSetSandboxStatus) GetGcpProjectNumber() string {
+	if x != nil {
+		return x.GcpProjectNumber
 	}
 	return ""
 }
@@ -2867,7 +2889,7 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x1d\n" +
 	"\n" +
-	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\"\x8b\x0e\n" +
+	"size_bytes\x18\x03 \x01(\x03R\tsizeBytes\"\xb9\x0e\n" +
 	"\n" +
 	"EvalStatus\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x124\n" +
@@ -2915,7 +2937,8 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"\vgke_cluster\x18% \x01(\tR\n" +
 	"gkeCluster\x120\n" +
 	"\x14gke_cluster_endpoint\x18& \x01(\tR\x12gkeClusterEndpoint\x12?\n" +
-	"\tartifacts\x18' \x03(\v2!.evalrunner.v1alpha1.EvalArtifactR\tartifactsB\r\n" +
+	"\tartifacts\x18' \x03(\v2!.evalrunner.v1alpha1.EvalArtifactR\tartifacts\x12,\n" +
+	"\x12gcp_project_number\x18( \x01(\tR\x10gcpProjectNumberB\r\n" +
 	"\v_mean_scoreB\x0f\n" +
 	"\r_success_rateB\x12\n" +
 	"\x10_success_rate_sdB\v\n" +
@@ -2929,7 +2952,7 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"finishedAt\x12\x18\n" +
 	"\amessage\x18\x05 \x01(\tR\amessage\x12!\n" +
 	"\fexecution_id\x18\x06 \x01(\tR\vexecutionID\x12>\n" +
-	"\x1cservice_portal_bound_pod_uid\x18\a \x01(\tR\x18servicePortalBoundPodUID\"\xe5\x04\n" +
+	"\x1cservice_portal_bound_pod_uid\x18\a \x01(\tR\x18servicePortalBoundPodUID\"\x93\x05\n" +
 	"\x14EvalSetSandboxStatus\x12\x1d\n" +
 	"\n" +
 	"sandbox_id\x18\x01 \x01(\tR\tsandboxID\x12!\n" +
@@ -2949,7 +2972,8 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"gcpProject\x12\x1f\n" +
 	"\vgke_cluster\x18\f \x01(\tR\n" +
 	"gkeCluster\x120\n" +
-	"\x14gke_cluster_endpoint\x18\r \x01(\tR\x12gkeClusterEndpoint\"\x97\x02\n" +
+	"\x14gke_cluster_endpoint\x18\r \x01(\tR\x12gkeClusterEndpoint\x12,\n" +
+	"\x12gcp_project_number\x18\x0e \x01(\tR\x10gcpProjectNumber\"\x97\x02\n" +
 	"\x11EvalSetStepTiming\x12'\n" +
 	"\x0fcompleted_count\x18\x01 \x01(\x05R\x0ecompletedCount\x12!\n" +
 	"\ffailed_count\x18\x02 \x01(\x05R\vfailedCount\x12>\n" +

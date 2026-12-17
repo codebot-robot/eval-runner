@@ -580,6 +580,7 @@ type evalStatusK8sJSON struct {
 	GkeCluster               string              `json:"gkeCluster,omitempty"`
 	GkeClusterEndpoint       string              `json:"gkeClusterEndpoint,omitempty"`
 	Artifacts                []*EvalArtifact     `json:"artifacts,omitempty"`
+	GcpProjectNumber         string              `json:"gcpProjectNumber,omitempty"`
 }
 
 // MarshalJSON encodes EvalStatus in Kubernetes CRD JSON wire format.
@@ -627,6 +628,7 @@ func (m *EvalStatus) MarshalJSON() ([]byte, error) {
 		GkeCluster:               m.GkeCluster,
 		GkeClusterEndpoint:       m.GkeClusterEndpoint,
 		Artifacts:                m.Artifacts,
+		GcpProjectNumber:         m.GcpProjectNumber,
 	}
 	return json.Marshal(&wire)
 }
@@ -682,6 +684,7 @@ func (m *EvalStatus) UnmarshalJSON(data []byte) error {
 	m.GkeCluster = wire.GkeCluster
 	m.GkeClusterEndpoint = wire.GkeClusterEndpoint
 	m.Artifacts = wire.Artifacts
+	m.GcpProjectNumber = wire.GcpProjectNumber
 	return nil
 }
 
@@ -748,6 +751,7 @@ type evalSetSandboxStatusK8sJSON struct {
 	GcpProject               string              `json:"gcpProject,omitempty"`
 	GkeCluster               string              `json:"gkeCluster,omitempty"`
 	GkeClusterEndpoint       string              `json:"gkeClusterEndpoint,omitempty"`
+	GcpProjectNumber         string              `json:"gcpProjectNumber,omitempty"`
 }
 
 // MarshalJSON encodes EvalSetSandboxStatus in Kubernetes CRD JSON wire format.
@@ -769,6 +773,7 @@ func (m *EvalSetSandboxStatus) MarshalJSON() ([]byte, error) {
 		GcpProject:               m.GcpProject,
 		GkeCluster:               m.GkeCluster,
 		GkeClusterEndpoint:       m.GkeClusterEndpoint,
+		GcpProjectNumber:         m.GcpProjectNumber,
 	}
 	return json.Marshal(&wire)
 }
@@ -798,6 +803,7 @@ func (m *EvalSetSandboxStatus) UnmarshalJSON(data []byte) error {
 	m.GcpProject = wire.GcpProject
 	m.GkeCluster = wire.GkeCluster
 	m.GkeClusterEndpoint = wire.GkeClusterEndpoint
+	m.GcpProjectNumber = wire.GcpProjectNumber
 	return nil
 }
 
