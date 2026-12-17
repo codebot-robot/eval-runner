@@ -87,8 +87,8 @@ github.com/fxamacker/cbor/v2 v2.9.1 h1:2rWm8B193Ll4VdjsJY28jxs70IdDsHRWgQYAI80+r
 github.com/fxamacker/cbor/v2 v2.9.1/go.mod h1:vM4b+DJCtHn+zz7h3FFp/hDAI9WNWCsZj23V5ytsSxQ=
 github.com/gke-labs/gke-labs-infra/options v0.0.0-20261203162140-a1984c227e60 h1:VXW3HpHGVZPgNjMJEx5i8q6uygUAwK3VaIWMcxNwJIE=
 github.com/gke-labs/gke-labs-infra/options v0.0.0-20261203162140-a1984c227e60/go.mod h1:+4UMMJ5pPWZn7htwU1fN4uCbwMxyoTAp7BGlC9Pe3jc=
-github.com/gke-labs/service-portals v0.0.0-20261216230749-762b68a4826b h1:dlPtW1dwo6XvmgCUuM6M9DQH00Bysh6SjpLIWdCUtk4=
-github.com/gke-labs/service-portals v0.0.0-20261216230749-762b68a4826b/go.mod h1:ladWUji289lGydBJz4sYFUZ5tVGMY+aGdWX3OH0jp8w=
+github.com/gke-labs/service-portals v0.0.0-20261217121842-5b20e0797cb2 h1:De+NxnB766uezEUEgJZiqxL/M/bQuqxf+yFlbcWiSIc=
+github.com/gke-labs/service-portals v0.0.0-20261217121842-5b20e0797cb2/go.mod h1:ladWUji289lGydBJz4sYFUZ5tVGMY+aGdWX3OH0jp8w=
 github.com/gliderlabs/ssh v0.3.8 h1:a4YXD1V7xMF9g5nTkdfnja3Sxy1PVDCj1Zg4Wb8vY6c=
 github.com/gliderlabs/ssh v0.3.8/go.mod h1:xYoytBv1sV0aL3CavoDuJIQNURXkkfPA/wxQ1pL1fAU=
 github.com/go-git/gcfg v1.5.1-0.20230307220236-3a3c6141e376 h1:+zs/tPmkDkHx3U66DAb0lQFJrpS6731Oaa12ikc+DiI=
