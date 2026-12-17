@@ -444,6 +444,7 @@ func gcpProjectTaskEnv(projectID string) map[string]string {
 		"GOOGLE_CLOUD_PROJECT":       projectID,
 		"CLOUDSDK_CORE_PROJECT":      projectID,
 		"PROJECT_ID":                 projectID,
+		"GCE_METADATA_HOST":          gcpMetadataServerIP,
 		"CLOUDSDK_AUTH_ACCESS_TOKEN": gcpAccessTokenPlaceholder,
 		"GOOGLE_OAUTH_ACCESS_TOKEN":  gcpAccessTokenPlaceholder,
 	}

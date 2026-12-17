@@ -1183,6 +1183,116 @@ func TestBuildServicePortalEgressPolicy_GCPAccessToken(t *testing.T) {
 	})
 }
 
+func TestBuildServicePortalEgressPolicy_GCPMetadata(t *testing.T) {
+	const (
+		projectID          = "eval-proj-1"
+		wantBackendURL     = "http://gcemetadata-service-portal.service-portal-system.svc.cluster.local:8080"
+		wantServiceAccount = "eval-task@eval-proj-1.iam.gserviceaccount.com"
+	)
+
+	t.Run("routes 169.254.169.254 and metadata.google.internal over HTTP and deduplicates AllowedHTTPHosts", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHTTPHosts: []string{
+				"deb.debian.org",
+				"169.254.169.254",
+				"METADATA.GOOGLE.INTERNAL.",
+			},
+			AllowedHosts: []string{"github.com"},
+		}
+		policy := buildServicePortalEgressPolicy(options, nil, nil, &leasedSandboxResources{
+			gcpProject: projectID,
+		})
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy.Validate() failed: %v", err)
+		}
+		assertPassthroughRuleExcludesHostnames(t, policy, portalsv1.ProtocolHTTP, []string{
+			"169.254.169.254",
+			"metadata.google.internal",
+		})
+
+		for _, host := range []string{"169.254.169.254", "metadata.google.internal"} {
+			if !policy.CouldMatch(portalsv1.ProtocolHTTP, host) {
+				t.Errorf("expected CouldMatch(HTTP, %s) to be true", host)
+			}
+			matched := policy.Match(portalsv1.ProtocolHTTP, host, 80)
+			if matched == nil || matched.GetHttp() == nil || matched.GetHttp().GetEffects() == nil {
+				t.Fatalf("expected HTTP metadata rule matching %s:80, got %v", host, matched)
+			}
+			effects := matched.GetHttp().GetEffects()
+			if effects.GetBackendUrl() != wantBackendURL {
+				t.Errorf("%s BackendUrl = %q, want %q", host, effects.GetBackendUrl(), wantBackendURL)
+			}
+			if len(effects.GetReplaceHeaders()) != 0 {
+				t.Errorf("%s ReplaceHeaders = %+v, want empty", host, effects.GetReplaceHeaders())
+			}
+
+			// Verify static headers overwrite client-supplied spoofed values and strip Connection references.
+			requestHeaders := http.Header{
+				"Metadata-Flavor":                        {"Google"},
+				"X-Service-Portal-Project-ID":            {"spoofed-project"},
+				"X-Service-Portal-Service-Account-Email": {"spoofed@evil.invalid"},
+				"Connection":                             {"X-Service-Portal-Project-ID, keep-alive"},
+			}
+			if err := matched.ApplyEffects(requestHeaders, nil); err != nil {
+				t.Fatalf("%s ApplyEffects() failed: %v", host, err)
+			}
+			if got := requestHeaders.Get("X-Service-Portal-Project-ID"); got != projectID {
+				t.Errorf("%s X-Service-Portal-Project-ID = %q, want %q", host, got, projectID)
+			}
+			if got := requestHeaders.Get("X-Service-Portal-Service-Account-Email"); got != wantServiceAccount {
+				t.Errorf("%s X-Service-Portal-Service-Account-Email = %q, want %q", host, got, wantServiceAccount)
+			}
+			if got := requestHeaders.Get("Connection"); got != "keep-alive" {
+				t.Errorf("%s Connection = %q, want %q", host, got, "keep-alive")
+			}
+			if policy.CouldMatch(portalsv1.ProtocolHTTPS, host) {
+				t.Errorf("expected CouldMatch(HTTPS, %s) to be false", host)
+			}
+			if httpsRule := policy.Match(portalsv1.ProtocolHTTPS, host, 443); httpsRule != nil {
+				t.Errorf("expected no HTTPS rule for %s:443, got %v", host, httpsRule)
+			}
+			if nonDefaultPort := policy.Match(portalsv1.ProtocolHTTP, host, 8080); nonDefaultPort != nil {
+				t.Errorf("expected no HTTP rule for %s:8080, got %v", host, nonDefaultPort)
+			}
+		}
+	})
+
+	t.Run("omitted for non-gcp-project and gke-cluster-only sandboxes", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
+			AllowedHosts:     DefaultServicePortalAllowedHosts,
+		}
+		testCases := []struct {
+			name   string
+			leased *leasedSandboxResources
+		}{
+			{name: "no leased resources", leased: nil},
+			{
+				name: "gke-cluster only",
+				leased: &leasedSandboxResources{
+					gkeClusterEndpoint: "https://gke-seeded-1.us-central1.gke.goog",
+				},
+			},
+		}
+		for _, testCase := range testCases {
+			t.Run(testCase.name, func(t *testing.T) {
+				policy := buildServicePortalEgressPolicy(options, nil, nil, testCase.leased)
+				if err := policy.Validate(); err != nil {
+					t.Fatalf("policy.Validate() failed: %v", err)
+				}
+				for _, host := range []string{"169.254.169.254", "metadata.google.internal"} {
+					if policy.CouldMatch(portalsv1.ProtocolHTTP, host) {
+						t.Errorf("expected CouldMatch(HTTP, %s) to be false", host)
+					}
+					if matched := policy.Match(portalsv1.ProtocolHTTP, host, 80); matched != nil {
+						t.Errorf("expected no HTTP rule for %s:80, got %v", host, matched)
+					}
+				}
+			})
+		}
+	})
+}
+
 func TestModelCredentialForModel(t *testing.T) {
 	testCases := []struct {
 		name         string
