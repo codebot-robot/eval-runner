@@ -316,6 +316,7 @@ func (h *Harness) assertGCEMetadataServicePortalArgs() {
 	wantArgs := []string{
 		"--listen-addr=:8080",
 		"--project-id-header=X-Service-Portal-Project-ID",
+		"--numeric-project-id-header=X-Service-Portal-Numeric-Project-ID",
 		"--service-account-email-header=X-Service-Portal-Service-Account-Email",
 	}
 	for _, container := range deployment.Spec.Template.Spec.Containers {

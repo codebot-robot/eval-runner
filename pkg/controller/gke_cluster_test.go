@@ -165,6 +165,7 @@ func newPooledResourceTestHarness(
 		ServicePortalClient:   harness.portalClient,
 		GCPProjectProvisioner: harness.provisioner,
 		GCPAccessTokenMinter:  harness.minter,
+		GCPProjectResolver:    &fakeGCPProjectResolver{},
 		GKEClusterResolver:    harness.resolver,
 		SandboxNamespace:      "eval-runner-sandbox",
 		InstanceID:            "controller-test",

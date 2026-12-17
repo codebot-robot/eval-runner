@@ -512,8 +512,8 @@ else
     SERVICE_PORTALS_DEPLOY_ARGS+=(--skip-push)
   fi
 
-  # Enable per-request metadata headers on the shared portal while leaving default --project-id unset (404).
-  GCEMETADATA_ARGS_PATCH='{"spec":{"template":{"spec":{"containers":[{"name":"gcemetadata-service-portal","args":["--listen-addr=:8080","--project-id-header=X-Service-Portal-Project-ID","--service-account-email-header=X-Service-Portal-Service-Account-Email"]}]}}}}'
+  # Enable per-request metadata headers on the shared portal while leaving default --project-id and --numeric-project-id unset (404).
+  GCEMETADATA_ARGS_PATCH='{"spec":{"template":{"spec":{"containers":[{"name":"gcemetadata-service-portal","args":["--listen-addr=:8080","--project-id-header=X-Service-Portal-Project-ID","--numeric-project-id-header=X-Service-Portal-Numeric-Project-ID","--service-account-email-header=X-Service-Portal-Service-Account-Email"]}]}}}}'
 
   if [[ "${DRY_RUN}" == "true" ]]; then
     run_cmd "${SERVICE_PORTALS_DIR}/dev/tasks/configure" --client-allowlist=system:serviceaccount:eval-runner:eval-runner-controller

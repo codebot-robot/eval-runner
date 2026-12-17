@@ -71,6 +71,7 @@ const (
 
 	gcpMetadataBackendURL                = "http://gcemetadata-service-portal.service-portal-system.svc.cluster.local:8080"
 	gcpMetadataProjectIDHeader           = "X-Service-Portal-Project-ID"
+	gcpMetadataNumericProjectIDHeader    = "X-Service-Portal-Numeric-Project-ID"
 	gcpMetadataServiceAccountEmailHeader = "X-Service-Portal-Service-Account-Email"
 	gcpMetadataServerIP                  = "169.254.169.254"
 	gcpMetadataServerHostname            = "metadata.google.internal"
@@ -546,6 +547,7 @@ func (options ServicePortalOptions) Validate() error {
 
 type leasedSandboxResources struct {
 	gcpProject         string
+	gcpProjectNumber   string
 	gkeCluster         string
 	gkeClusterEndpoint string
 }
@@ -568,9 +570,10 @@ func buildServicePortalEgressPolicy(
 	modelCredential *ServicePortalModelCredential,
 	leased *leasedSandboxResources,
 ) *portalsv1.EgressPolicy {
-	var gcpProject, gkeClusterEndpoint string
+	var gcpProject, gcpProjectNumber, gkeClusterEndpoint string
 	if leased != nil {
 		gcpProject = strings.TrimSpace(leased.gcpProject)
+		gcpProjectNumber = strings.TrimSpace(leased.gcpProjectNumber)
 		gkeClusterEndpoint = strings.TrimSpace(leased.gkeClusterEndpoint)
 	}
 	hasGCPAccessToken := gcpProject != ""
@@ -687,6 +690,10 @@ func buildServicePortalEgressPolicy(
 						{
 							Header: gcpMetadataProjectIDHeader,
 							Value:  gcpProject,
+						},
+						{
+							Header: gcpMetadataNumericProjectIDHeader,
+							Value:  gcpProjectNumber,
 						},
 						{
 							Header: gcpMetadataServiceAccountEmailHeader,
@@ -942,6 +949,40 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 	}, nil
 }
 
+func (r *RunReconciler) resolveGCPProjectNumber(ctx context.Context, projectID string) (string, error) {
+	trimmedProjectID := strings.TrimSpace(projectID)
+	if trimmedProjectID == "" {
+		return "", fmt.Errorf("failed to resolve gcp project number: task has no assigned gcp project")
+	}
+	r.gcpProjectNumbersMu.Lock()
+	cached, ok := r.gcpProjectNumbers[trimmedProjectID]
+	r.gcpProjectNumbersMu.Unlock()
+	if ok {
+		return cached, nil
+	}
+
+	resolver, err := r.gcpProjectResolver(ctx)
+	if err != nil {
+		return "", fmt.Errorf("failed to create gcp project resolver for project %q: %s", trimmedProjectID, redactGCPTokens(err.Error()))
+	}
+	rawProjectNumber, err := resolver.ResolveProjectNumber(ctx, trimmedProjectID)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve gcp project number for project %q: %s", trimmedProjectID, redactGCPTokens(err.Error()))
+	}
+	projectNumber := strings.TrimSpace(rawProjectNumber)
+	if !isValidGCPProjectNumber(projectNumber) {
+		return "", fmt.Errorf("invalid gcp project number %q for project %q: expected non-empty ASCII digits", projectNumber, trimmedProjectID)
+	}
+
+	r.gcpProjectNumbersMu.Lock()
+	if r.gcpProjectNumbers == nil {
+		r.gcpProjectNumbers = make(map[string]string)
+	}
+	r.gcpProjectNumbers[trimmedProjectID] = projectNumber
+	r.gcpProjectNumbersMu.Unlock()
+	return projectNumber, nil
+}
+
 func clonePortalSecret(secret *portalsv1.Secret) *portalsv1.Secret {
 	if secret == nil {
 		return nil
@@ -994,11 +1035,16 @@ func (r *RunReconciler) prepareServicePortalBinding(
 		if err != nil {
 			return nil, nil, activeModelCredential, err
 		}
+		gcpProjectNumber, err := r.resolveGCPProjectNumber(ctx, gcpProject)
+		if err != nil {
+			return nil, nil, activeModelCredential, err
+		}
 		if secrets == nil {
 			secrets = make(map[string]*portalsv1.Secret, 2)
 		}
 		secrets[gcpAccessTokenCredentialName] = accessTokenSecret
 		bound.gcpProject = gcpProject
+		bound.gcpProjectNumber = gcpProjectNumber
 		mintedGCPToken = accessTokenSecret
 	}
 

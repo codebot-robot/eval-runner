@@ -68,6 +68,11 @@ type GCPAccessTokenMinter interface {
 	MintAccessToken(ctx context.Context, projectID string) (GCPAccessToken, error)
 }
 
+// GCPProjectResolver resolves metadata (such as the immutable numeric project ID) for a GCP project.
+type GCPProjectResolver interface {
+	ResolveProjectNumber(ctx context.Context, projectID string) (string, error)
+}
+
 // NewGCPTokenSource returns an OAuth2 TokenSource scoped to cloud-platform,
 // using Workload Identity Federation when workloadIdentityProvider is set or Google ADC otherwise.
 func NewGCPTokenSource(ctx context.Context, workloadIdentityProvider string) (oauth2.TokenSource, error) {
@@ -332,6 +337,55 @@ func (provisioner *RESTGCPProjectProvisioner) MintAccessToken(ctx context.Contex
 		AccessToken: accessToken,
 		ExpiresAt:   expiresAt,
 	}, nil
+}
+
+// ResolveProjectNumber looks up the immutable numeric GCP project ID via Cloud Resource Manager v3
+// (GET /v3/projects/<projectID>, whose name field is "projects/<projectNumber>").
+func (provisioner *RESTGCPProjectProvisioner) ResolveProjectNumber(ctx context.Context, projectID string) (string, error) {
+	trimmedProjectID := strings.TrimSpace(projectID)
+	if trimmedProjectID == "" {
+		return "", fmt.Errorf("resolve gcp project number: project id is empty")
+	}
+	requestURL := baseURLOrDefault(provisioner.ResourceManagerBaseURL, defaultResourceManagerBaseURL) + "/v3/projects/" + url.PathEscape(trimmedProjectID)
+	statusCode, responseBody, err := provisioner.doJSONRequest(ctx, http.MethodGet, requestURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("resolve gcp project number for %q: %s", trimmedProjectID, redactGCPTokens(err.Error()))
+	}
+	if statusCode < 200 || statusCode >= 300 {
+		return "", fmt.Errorf("resolve gcp project number for %q failed (HTTP %d): %s", trimmedProjectID, statusCode, redactGCPTokens(strings.TrimSpace(string(responseBody))))
+	}
+
+	var projectResponse struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(responseBody, &projectResponse); err != nil {
+		return "", fmt.Errorf("decode gcp project %q response: %w", trimmedProjectID, err)
+	}
+	projectNumber, err := parseGCPProjectNumberFromName(projectResponse.Name)
+	if err != nil {
+		return "", fmt.Errorf("resolve gcp project number for %q: %w", trimmedProjectID, err)
+	}
+	return projectNumber, nil
+}
+
+func parseGCPProjectNumberFromName(resourceName string) (string, error) {
+	projectNumber, hasPrefix := strings.CutPrefix(strings.TrimSpace(resourceName), "projects/")
+	if !hasPrefix || !isValidGCPProjectNumber(projectNumber) {
+		return "", fmt.Errorf("invalid gcp project resource name %q: expected projects/<numeric-id>", resourceName)
+	}
+	return projectNumber, nil
+}
+
+func isValidGCPProjectNumber(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < '0' || value[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // DeleteProject deletes a GCP project, treating 404 or already-deleting responses as idempotent success.
