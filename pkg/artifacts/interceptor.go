@@ -17,6 +17,7 @@ package artifacts
 import (
 	"context"
 	"io"
+	"iter"
 )
 
 // SinkInterceptor wraps an ArtifactSink with optional hooks for injecting
@@ -30,7 +31,7 @@ type SinkInterceptor struct {
 
 	OnPut        func(ctx context.Context, key string, data []byte, opts PutOptions) (string, error)
 	OnLoad       func(ctx context.Context, path string) ([]byte, error)
-	OnList       func(ctx context.Context, prefix string) ([]string, error)
+	OnList       func(ctx context.Context, prefix string) iter.Seq2[string, error]
 	OnOpenStream func(ctx context.Context, path string, hash string) (io.ReadCloser, error)
 }
 
@@ -72,15 +73,19 @@ func (interceptor *SinkInterceptor) Load(ctx context.Context, path string) ([]by
 }
 
 // List implements ArtifactSink.
-func (interceptor *SinkInterceptor) List(ctx context.Context, prefix string) ([]string, error) {
+func (interceptor *SinkInterceptor) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
 	if err := interceptor.runBefore(ctx, "List"); err != nil {
-		return nil, err
+		return func(yield func(string, error) bool) {
+			yield("", err)
+		}
 	}
 	if interceptor.OnList != nil {
 		return interceptor.OnList(ctx, prefix)
 	}
 	if interceptor.Sink == nil {
-		return nil, ErrNoSinkConfigured
+		return func(yield func(string, error) bool) {
+			yield("", ErrNoSinkConfigured)
+		}
 	}
 	return interceptor.Sink.List(ctx, prefix)
 }

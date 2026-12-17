@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"iter"
 	"math"
 	"net/http"
 	"net/url"
@@ -314,8 +315,10 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 	listFailure := errors.New("bucket unreachable")
 	failingSink := &artifacts.SinkInterceptor{
 		Sink: sink,
-		OnList: func(_ context.Context, _ string) ([]string, error) {
-			return nil, listFailure
+		OnList: func(_ context.Context, _ string) iter.Seq2[string, error] {
+			return func(yield func(string, error) bool) {
+				yield("", listFailure)
+			}
 		},
 	}
 	if _, err := store.BackfillRunSummariesFromSink(ctx, failingSink); !errors.Is(err, listFailure) {

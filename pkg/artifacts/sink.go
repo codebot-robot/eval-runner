@@ -24,10 +24,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -177,68 +177,74 @@ func (s *LocalDirSink) resolveListWalkRoot(cleanBase, prefix string) (string, er
 	return walkRoot, nil
 }
 
-// List implements ArtifactSink for LocalDirSink, walking under BaseDir for regular files
-// whose relative key starts with prefix and returning sorted full local paths.
-func (s *LocalDirSink) List(ctx context.Context, prefix string) ([]string, error) {
-	if strings.TrimSpace(s.BaseDir) == "" {
-		return nil, fmt.Errorf("base directory must not be empty")
-	}
-	if err := ValidateRelativePrefix(prefix); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	cleanBase := filepath.Clean(s.BaseDir)
-	walkRoot, err := s.resolveListWalkRoot(cleanBase, prefix)
-	if err != nil {
-		return nil, err
-	}
-	if fileInfo, statError := os.Lstat(walkRoot); statError != nil {
-		if errors.Is(statError, os.ErrNotExist) || errors.Is(statError, syscall.ENOTDIR) {
-			return []string{}, nil
+// List implements ArtifactSink for LocalDirSink, streaming full local paths for regular files
+// under BaseDir whose relative key starts with prefix.
+func (s *LocalDirSink) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		if strings.TrimSpace(s.BaseDir) == "" {
+			yield("", fmt.Errorf("base directory must not be empty"))
+			return
 		}
-		return nil, statError
-	} else if !fileInfo.IsDir() {
-		return []string{}, nil
-	}
-
-	paths := []string{}
-	err = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, walkError error) error {
+		if err := ValidateRelativePrefix(prefix); err != nil {
+			yield("", err)
+			return
+		}
 		if err := ctx.Err(); err != nil {
-			return err
+			yield("", err)
+			return
 		}
-		if walkError != nil {
-			if errors.Is(walkError, os.ErrNotExist) {
+
+		cleanBase := filepath.Clean(s.BaseDir)
+		walkRoot, err := s.resolveListWalkRoot(cleanBase, prefix)
+		if err != nil {
+			yield("", err)
+			return
+		}
+		if fileInfo, statError := os.Lstat(walkRoot); statError != nil {
+			if errors.Is(statError, os.ErrNotExist) || errors.Is(statError, syscall.ENOTDIR) {
+				return
+			}
+			yield("", statError)
+			return
+		} else if !fileInfo.IsDir() {
+			return
+		}
+
+		err = filepath.WalkDir(walkRoot, func(path string, entry fs.DirEntry, walkError error) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if walkError != nil {
+				if errors.Is(walkError, os.ErrNotExist) {
+					return nil
+				}
+				return walkError
+			}
+			relativePath, err := filepath.Rel(cleanBase, path)
+			if err != nil {
+				return err
+			}
+			relativeSlash := filepath.ToSlash(relativePath)
+			if entry.IsDir() {
+				if path != walkRoot && !strings.HasPrefix(relativeSlash, prefix) {
+					return filepath.SkipDir
+				}
 				return nil
 			}
-			return walkError
-		}
-		relativePath, err := filepath.Rel(cleanBase, path)
-		if err != nil {
-			return err
-		}
-		relativeSlash := filepath.ToSlash(relativePath)
-		if entry.IsDir() {
-			if path != walkRoot && !strings.HasPrefix(relativeSlash, prefix) {
-				return filepath.SkipDir
+			if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".artifact-") {
+				return nil
+			}
+			if strings.HasPrefix(relativeSlash, prefix) {
+				if !yield(filepath.Clean(path), nil) {
+					return filepath.SkipAll
+				}
 			}
 			return nil
+		})
+		if err != nil {
+			yield("", err)
 		}
-		if !entry.Type().IsRegular() || strings.HasPrefix(entry.Name(), ".artifact-") {
-			return nil
-		}
-		if strings.HasPrefix(relativeSlash, prefix) {
-			paths = append(paths, filepath.Clean(path))
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
 	}
-	slices.Sort(paths)
-	return paths, nil
 }
 
 // OpenStream implements ArtifactSink for LocalDirSink, opening the local artifact file as a stream.

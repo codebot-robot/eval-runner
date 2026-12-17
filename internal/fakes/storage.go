@@ -19,6 +19,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"iter"
 	"slices"
 	"strings"
 	"sync"
@@ -166,31 +167,47 @@ func (f *FakeStorageClient) CheckAccess(ctx context.Context, bucket string) erro
 	return nil
 }
 
-// ListObjects returns object names in bucket matching prefix.
-func (f *FakeStorageClient) ListObjects(ctx context.Context, bucket, prefix string) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// ListObjects streams object names in bucket matching prefix in lexical order.
+func (f *FakeStorageClient) ListObjects(ctx context.Context, bucket, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		if err := ctx.Err(); err != nil {
+			yield("", err)
+			return
+		}
 
-	if err, ok := f.Errors[bucket+"/"+prefix]; ok {
-		return nil, err
-	}
-	if err, ok := f.Errors[bucket+"/*"]; ok {
-		return nil, err
-	}
+		f.mu.Lock()
+		if err, ok := f.Errors[bucket+"/"+prefix]; ok {
+			f.mu.Unlock()
+			yield("", err)
+			return
+		}
+		if err, ok := f.Errors[bucket+"/*"]; ok {
+			f.mu.Unlock()
+			yield("", err)
+			return
+		}
 
-	bucketPrefix := bucket + "/"
-	fullPrefix := bucketPrefix + prefix
-	objects := []string{}
-	for key := range f.Objects {
-		if strings.HasPrefix(key, fullPrefix) {
-			objects = append(objects, strings.TrimPrefix(key, bucketPrefix))
+		bucketPrefix := bucket + "/"
+		fullPrefix := bucketPrefix + prefix
+		objects := make([]string, 0)
+		for key := range f.Objects {
+			if strings.HasPrefix(key, fullPrefix) {
+				objects = append(objects, strings.TrimPrefix(key, bucketPrefix))
+			}
+		}
+		f.mu.Unlock()
+
+		slices.Sort(objects)
+		for _, object := range objects {
+			if err := ctx.Err(); err != nil {
+				yield("", err)
+				return
+			}
+			if !yield(object, nil) {
+				return
+			}
 		}
 	}
-	slices.Sort(objects)
-	return objects, nil
 }
 
 // Close marks the client as closed.

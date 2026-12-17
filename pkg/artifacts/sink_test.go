@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -720,12 +721,23 @@ func TestLocalDirSink_ModelCache(t *testing.T) {
 	}
 }
 
+func collectList(sequence iter.Seq2[string, error]) ([]string, error) {
+	var paths []string
+	for path, err := range sequence {
+		if err != nil {
+			return paths, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
 func TestLocalDirSink_List(t *testing.T) {
 	ctx := t.Context()
 	baseDirectory := t.TempDir()
 	sink := &artifacts.LocalDirSink{BaseDir: baseDirectory}
 
-	if empty, err := sink.List(ctx, "runs/"); err != nil || len(empty) != 0 {
+	if empty, err := collectList(sink.List(ctx, "runs/")); err != nil || len(empty) != 0 {
 		t.Fatalf("List missing prefix = (%v, %v), want ([], nil)", empty, err)
 	}
 
@@ -752,7 +764,7 @@ func TestLocalDirSink_List(t *testing.T) {
 		t.Fatalf("Symlink failed: %v", err)
 	}
 
-	gotCommitA, err := sink.List(ctx, "runs/commit-a/")
+	gotCommitA, err := collectList(sink.List(ctx, "runs/commit-a/"))
 	wantCommitA := []string{storedPaths["runs/commit-a/run-1/run.json"], storedPaths["runs/commit-a/run-2/run.json"]}
 	if err != nil || !slices.Equal(gotCommitA, wantCommitA) {
 		t.Fatalf("List(runs/commit-a/) = (%v, %v), want (%v, nil)", gotCommitA, err, wantCommitA)
@@ -763,25 +775,37 @@ func TestLocalDirSink_List(t *testing.T) {
 		}
 	}
 
-	gotPartial, err := sink.List(ctx, "runs/commit-a")
+	var firstOnly []string
+	for path, err := range sink.List(ctx, "runs/commit-a/") {
+		if err != nil {
+			t.Fatalf("List early break error = %v", err)
+		}
+		firstOnly = append(firstOnly, path)
+		break
+	}
+	if !slices.Equal(firstOnly, wantCommitA[:1]) {
+		t.Fatalf("List early break = %v, want %v", firstOnly, wantCommitA[:1])
+	}
+
+	gotPartial, err := collectList(sink.List(ctx, "runs/commit-a"))
 	wantPartial := []string{
-		storedPaths["runs/commit-a-2/run-3/run.json"],
 		storedPaths["runs/commit-a/run-1/run.json"],
 		storedPaths["runs/commit-a/run-2/run.json"],
+		storedPaths["runs/commit-a-2/run-3/run.json"],
 	}
 	if err != nil || !slices.Equal(gotPartial, wantPartial) {
 		t.Fatalf("List(runs/commit-a) = (%v, %v), want (%v, nil)", gotPartial, err, wantPartial)
 	}
 
 	for _, invalidPrefix := range []string{"", "/runs/", "runs/../etc", "runs//a"} {
-		if _, err := sink.List(ctx, invalidPrefix); err == nil {
+		if _, err := collectList(sink.List(ctx, invalidPrefix)); err == nil {
 			t.Errorf("List(%q) = nil, want error", invalidPrefix)
 		}
 	}
 
 	canceledContext, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := sink.List(canceledContext, "runs/"); !errors.Is(err, context.Canceled) {
+	if _, err := collectList(sink.List(canceledContext, "runs/")); !errors.Is(err, context.Canceled) {
 		t.Errorf("List with canceled context error = %v, want context.Canceled", err)
 	}
 
@@ -793,7 +817,7 @@ func TestLocalDirSink_List(t *testing.T) {
 			return nil
 		},
 	}
-	gotIntercepted, err := intercepted.List(ctx, "comparisons/")
+	gotIntercepted, err := collectList(intercepted.List(ctx, "comparisons/"))
 	if err != nil || sawOperation != "List" || !slices.Equal(gotIntercepted, []string{storedPaths["comparisons/comp-1.json"]}) {
 		t.Fatalf("SinkInterceptor.List = (%v, %v, operation=%q), want ([%s], nil, operation=List)", gotIntercepted, err, sawOperation, storedPaths["comparisons/comp-1.json"])
 	}
