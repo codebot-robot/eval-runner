@@ -719,6 +719,13 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 		if len(headers) != 1 || headers[0].Header != "Authorization" || headers[0].Prefix != "Bearer " || headers[0].CredentialUri != "secret://gcp-access-token" {
 			t.Fatalf("unexpected ReplaceHeaders: %+v", headers)
 		}
+		metadataRule := bind.policy.Match(portalsv1.ProtocolHTTP, "169.254.169.254", 80)
+		if metadataRule == nil || metadataRule.GetHttp() == nil || metadataRule.GetHttp().GetEffects() == nil {
+			t.Fatalf("expected GCE metadata HTTP rule for 169.254.169.254:80, got %v", metadataRule)
+		}
+		if gotBackend := metadataRule.GetHttp().GetEffects().GetBackendUrl(); gotBackend != gcpMetadataBackendURL {
+			t.Fatalf("metadata BackendUrl = %q, want %q", gotBackend, gcpMetadataBackendURL)
+		}
 		if string(bind.secrets["gcp-access-token"]) != realAccessToken {
 			t.Fatalf("expected impersonated access token in service portal secrets, got %q", string(bind.secrets["gcp-access-token"]))
 		}
@@ -736,6 +743,7 @@ func TestGCPProjectTask_FullLifecycleServicePortalAndCleanup(t *testing.T) {
 			"GOOGLE_CLOUD_PROJECT":                        created.projectID,
 			"CLOUDSDK_CORE_PROJECT":                       created.projectID,
 			"PROJECT_ID":                                  created.projectID,
+			"GCE_METADATA_HOST":                           "169.254.169.254",
 			"CLOUDSDK_AUTH_ACCESS_TOKEN":                  "service-portal-placeholder",
 			"GOOGLE_OAUTH_ACCESS_TOKEN":                   "service-portal-placeholder",
 		}

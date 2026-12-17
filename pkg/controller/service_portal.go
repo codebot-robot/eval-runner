@@ -69,10 +69,21 @@ const (
 	gcpAccessTokenPrefix         = "Bearer "
 	gcpAccessTokenCredentialName = "gcp-access-token"
 
+	gcpMetadataBackendURL                = "http://gcemetadata-service-portal.service-portal-system.svc.cluster.local:8080"
+	gcpMetadataProjectIDHeader           = "X-Service-Portal-Project-ID"
+	gcpMetadataServiceAccountEmailHeader = "X-Service-Portal-Service-Account-Email"
+	gcpMetadataServerIP                  = "169.254.169.254"
+	gcpMetadataServerHostname            = "metadata.google.internal"
+
 	gkeAccessTokenHeader         = "Authorization"
 	gkeAccessTokenPrefix         = "Bearer "
 	gkeAccessTokenCredentialName = "gke-access-token"
 )
+
+var gcpMetadataHosts = []string{
+	gcpMetadataServerIP,
+	gcpMetadataServerHostname,
+}
 
 var gcpAccessTokenHosts = []string{
 	gcpAccessTokenHost,
@@ -628,6 +639,7 @@ func buildServicePortalEgressPolicy(
 	}
 
 	var gcpCredentialRule *portalsv1.EgressRule
+	var gcpMetadataRule *portalsv1.EgressRule
 	if hasGCPAccessToken {
 		gcpHosts := append([]string(nil), gcpAccessTokenHosts...)
 		seenGCPHosts := make(map[string]struct{}, len(gcpHosts))
@@ -657,6 +669,28 @@ func buildServicePortalEgressPolicy(
 							Header:        gcpAccessTokenHeader,
 							Prefix:        gcpAccessTokenPrefix,
 							CredentialUri: servicePortalCredentialURIScheme + gcpAccessTokenCredentialName,
+						},
+					},
+				},
+			},
+		}
+
+		for _, metadataHost := range gcpMetadataHosts {
+			httpHosts = filterOutHostname(httpHosts, metadataHost)
+		}
+		gcpMetadataRule = &portalsv1.EgressRule{
+			Http: &portalsv1.HttpRule{
+				Hostnames: append([]string(nil), gcpMetadataHosts...),
+				Effects: &portalsv1.HttpRuleEffects{
+					BackendUrl: gcpMetadataBackendURL,
+					SetHeaders: []*portalsv1.StaticHeader{
+						{
+							Header: gcpMetadataProjectIDHeader,
+							Value:  gcpProject,
+						},
+						{
+							Header: gcpMetadataServiceAccountEmailHeader,
+							Value:  gcpTaskServiceAccountEmail(gcpProject),
 						},
 					},
 				},
@@ -745,7 +779,7 @@ func buildServicePortalEgressPolicy(
 		}
 	}
 
-	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && gcpCredentialRule == nil && gkeCredentialRule == nil && credentialRule == nil {
+	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && gcpCredentialRule == nil && gcpMetadataRule == nil && gkeCredentialRule == nil && credentialRule == nil {
 		return &portalsv1.EgressPolicy{}
 	}
 	var rules []*portalsv1.EgressRule
@@ -766,6 +800,9 @@ func buildServicePortalEgressPolicy(
 	rules = append(rules, cachingServicePortalRules...)
 	if gcpCredentialRule != nil {
 		rules = append(rules, gcpCredentialRule)
+	}
+	if gcpMetadataRule != nil {
+		rules = append(rules, gcpMetadataRule)
 	}
 	if gkeCredentialRule != nil {
 		rules = append(rules, gkeCredentialRule)
