@@ -91,6 +91,7 @@ type warmSandbox struct {
 	servicePortalBoundPodUID    string
 	servicePortalTokenExpiresAt time.Time
 	gcpProject                  string
+	gcpProjectNumber            string
 	gkeCluster                  string
 	gkeClusterEndpoint          string
 }
@@ -428,6 +429,7 @@ func evalSetPoolsFromStatus(statuses []v1alpha1.EvalSetPoolStatus) *runEvalSetPo
 				lastErrorMessage:         sandboxStatus.LastErrorMessage,
 				servicePortalBoundPodUID: sandboxStatus.ServicePortalBoundPodUID,
 				gcpProject:               sandboxStatus.GCPProject,
+				gcpProjectNumber:         sandboxStatus.GCPProjectNumber,
 				gkeCluster:               sandboxStatus.GKECluster,
 				gkeClusterEndpoint:       sandboxStatus.GKEClusterEndpoint,
 			}
@@ -470,6 +472,7 @@ func (runPools *runEvalSetPools) toStatus() []v1alpha1.EvalSetPoolStatus {
 					LastErrorMessage:         warm.lastErrorMessage,
 					ServicePortalBoundPodUID: warm.servicePortalBoundPodUID,
 					GCPProject:               warm.gcpProject,
+					GCPProjectNumber:         warm.gcpProjectNumber,
 					GKECluster:               warm.gkeCluster,
 					GKEClusterEndpoint:       warm.gkeClusterEndpoint,
 				})
@@ -952,6 +955,7 @@ func (r *RunReconciler) ensureTaskSetServicePortalBound(
 		taskSet.Resources,
 		&leasedSandboxResources{
 			gcpProject:         warm.gcpProject,
+			gcpProjectNumber:   warm.gcpProjectNumber,
 			gkeCluster:         warm.gkeCluster,
 			gkeClusterEndpoint: warm.gkeClusterEndpoint,
 		},
@@ -2929,6 +2933,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 		}
 
 		var gcpProject string
+		var gcpProjectNumber string
 		createdGCPProject := false
 		leasedGCPProject := false
 		var gkeCluster string
@@ -2951,8 +2956,9 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 				recordBootFailure(configErr.Error(), true)
 				continue
 			}
+			var knownProjectNumber string
 			if gcpConfig.usePool {
-				projectID, leased, leaseErr := r.leaseGCPProject(ctx, leaseOwner)
+				lease, leased, leaseErr := r.leaseGCPProject(ctx, leaseOwner)
 				if leaseErr != nil {
 					logger.Error(leaseErr, "Failed to lease pooled gcp project for taskSet; waiting", "taskSet", taskSetName)
 					result.waitingForPod = true
@@ -2965,7 +2971,8 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 					stoppedTaskSets[taskSetName] = true
 					continue
 				}
-				gcpProject = projectID
+				gcpProject = lease.projectID
+				knownProjectNumber = lease.projectNumber
 				leasedGCPProject = true
 			} else {
 				provisioner, provisionerErr := r.gcpProjectProvisioner(ctx)
@@ -2990,6 +2997,14 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 				gcpProject = projectID
 				createdGCPProject = true
 			}
+			resolvedNumber, resolveErr := r.resolveGCPProjectNumberWithDeadline(ctx, run.Status.ExecutionDeadline, gcpProject, knownProjectNumber)
+			if resolveErr != nil {
+				cleanupAcquiredResources()
+				logger.Error(resolveErr, "Failed to resolve gcp project number for taskSet", "taskSet", taskSetName, "gcpProject", gcpProject)
+				recordBootFailure(resolveErr.Error(), false)
+				continue
+			}
+			gcpProjectNumber = resolvedNumber
 		}
 
 		if evalSetRequiresGKECluster(taskSet) {
@@ -3064,6 +3079,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 			state:              v1alpha1.EvalSetSandboxStateBooting,
 			createdAt:          &createdAt,
 			gcpProject:         gcpProject,
+			gcpProjectNumber:   gcpProjectNumber,
 			gkeCluster:         gkeCluster,
 			gkeClusterEndpoint: gkeClusterEndpoint,
 		}

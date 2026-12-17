@@ -18,6 +18,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -94,6 +96,7 @@ type tokenRefreshTestHarness struct {
 	manifest     *v1alpha1.Manifest
 	minter       *sequencedGCPAccessTokenMinter
 	portalClient *fakeServicePortalClient
+	gcpResolver  *fakeGCPProjectResolver
 	resolver     *fakeGKEClusterResolver
 	sandbox      *sandboxclient.FakeClient
 	config       ClusterConfig
@@ -124,6 +127,7 @@ func newTokenRefreshTestHarness(
 		run:          run,
 		manifest:     manifest,
 		portalClient: &fakeServicePortalClient{},
+		gcpResolver:  &fakeGCPProjectResolver{defaultNumber: "415104041262"},
 		resolver:     &fakeGKEClusterResolver{endpointsByName: map[string]string{}},
 		sandbox:      newRunningAsyncFakeSandboxClient(),
 		config: ClusterConfig{
@@ -150,7 +154,7 @@ func (harness *tokenRefreshTestHarness) newReconciler(instanceID string) *RunRec
 		SandboxClient:        harness.sandbox,
 		ServicePortalClient:  harness.portalClient,
 		GCPAccessTokenMinter: harness.minter,
-		GCPProjectResolver:   &fakeGCPProjectResolver{},
+		GCPProjectResolver:   harness.gcpResolver,
 		GKEClusterResolver:   harness.resolver,
 		Now:                  func() time.Time { return harness.now },
 		Config:               harness.config,
@@ -238,8 +242,8 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gcpAccessTokenCredentialName, startTime.Add(30*time.Minute))
 	assertBoundSecretExpiry(t, harness.portalClient.binds[0], gkeAccessTokenCredentialName, startTime.Add(60*time.Minute))
 	warmStatus := harness.getRun().Status.EvalSetPools[0].Sandboxes[0]
-	if warmStatus.ServicePortalBoundPodUID != "pod-ts-1" {
-		t.Fatalf("expected ServicePortalBoundPodUID=pod-ts-1, got %q", warmStatus.ServicePortalBoundPodUID)
+	if warmStatus.ServicePortalBoundPodUID != "pod-ts-1" || warmStatus.GCPProjectNumber != "415104041262" {
+		t.Fatalf("expected ServicePortalBoundPodUID=pod-ts-1 and GCPProjectNumber=415104041262, got %+v", warmStatus)
 	}
 
 	// Advance 14m59s (1s before the 30m GCP token reaches the 15m lead time) and simulate controller restart:
@@ -312,6 +316,13 @@ func TestServicePortalTokenRefresh_TaskSetWarmSandbox_GCPAndGKE(t *testing.T) {
 	}
 	assertBoundSecretExpiry(t, latestBind, gcpAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
 	assertBoundSecretExpiry(t, latestBind, gkeAccessTokenCredentialName, harness.now.Add(60*time.Minute))
+	metadataHeaders := http.Header{}
+	if rule := latestBind.policy.Match(portalsv1.ProtocolHTTP, "metadata.google.internal", 80); rule == nil || rule.ApplyEffects(metadataHeaders, nil) != nil || metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "415104041262" {
+		t.Fatalf("refreshed warm sandbox numeric project ID = %q, want 415104041262", metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID"))
+	}
+	if !reflect.DeepEqual(harness.gcpResolver.requestedProjects, []string{"gcp-proj-1"}) {
+		t.Fatalf("expected single CRM resolve across boot/bind/restart/refresh, got %v", harness.gcpResolver.requestedProjects)
+	}
 
 	// Subsequent reconcile 10m later must NOT re-bind again.
 	bindCountAfterRefresh := len(harness.portalClient.binds)
@@ -434,25 +445,34 @@ func TestServicePortalTokenRefresh_StandaloneTask_GCPAndGKE(t *testing.T) {
 	assertBoundSecretExpiry(t, harness.portalClient.binds[1], gcpAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
 	assertBoundSecretExpiry(t, harness.portalClient.binds[1], gkeAccessTokenCredentialName, harness.now.Add(defaultGCPAccessTokenLifetime))
 
-	// If service-portals loses the binding (e.g., node agent restart returning Bound=false), controller re-binds immediately.
+	// If service-portals loses the binding (e.g., node agent restart returning Bound=false), a restarted controller re-binds immediately without re-querying CRM.
 	delete(harness.portalClient.bindings, "pod-standalone-gcp-gke")
 	harness.now = harness.now.Add(time.Minute)
-	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
+	reconcilerRestarted := harness.newReconciler("controller-2")
+	reconcilerRestarted.ServicePortalTokenRefreshLeadTime = 15 * time.Minute
+	if _, err := reconcilerRestarted.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("re-bind after lost portal binding error: %v", err)
 	}
 	if len(harness.portalClient.binds) != 3 {
 		t.Fatalf("expected re-bind when service-portals reports Bound=false, got %d binds", len(harness.portalClient.binds))
 	}
+	metadataHeaders := http.Header{}
+	if rule := harness.portalClient.binds[2].policy.Match(portalsv1.ProtocolHTTP, "metadata.google.internal", 80); rule == nil || rule.ApplyEffects(metadataHeaders, nil) != nil || metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "415104041262" {
+		t.Fatalf("re-bound standalone numeric project ID = %q, want 415104041262", metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID"))
+	}
+	if !reflect.DeepEqual(harness.gcpResolver.requestedProjects, []string{"proj-standalone"}) {
+		t.Fatalf("expected single CRM resolve for standalone eval across start/bind/refresh/restart, got %v", harness.gcpResolver.requestedProjects)
+	}
 
 	// Complete task cleanly.
 	taskCompleted = true
 	harness.now = harness.now.Add(time.Minute)
-	if _, err := reconciler.Reconcile(t.Context(), harness.request); err != nil {
+	if _, err := reconcilerRestarted.Reconcile(t.Context(), harness.request); err != nil {
 		t.Fatalf("completion reconcile error: %v", err)
 	}
 	updated = harness.getRun()
-	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted {
-		t.Fatalf("expected Completed task, got %s", updated.Status.Evals[0].Phase)
+	if updated.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || updated.Status.Evals[0].GCPProjectNumber != "" {
+		t.Fatalf("expected Completed task with cleared GCPProjectNumber, got %+v", updated.Status.Evals[0])
 	}
 }
 

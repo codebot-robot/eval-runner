@@ -70,6 +70,7 @@ type pooledResourceTestHarness struct {
 	reconciler   *RunReconciler
 	provisioner  *fakeGCPProjectProvisioner
 	minter       *fakeGCPAccessTokenMinter
+	gcpResolver  *fakeGCPProjectResolver
 	resolver     *fakeGKEClusterResolver
 	portalClient *fakeServicePortalClient
 	now          time.Time
@@ -122,6 +123,7 @@ func newPooledResourceTestHarness(
 		kubeClient:   kubeClient,
 		provisioner:  &fakeGCPProjectProvisioner{},
 		minter:       &fakeGCPAccessTokenMinter{tokensByProject: map[string]string{}},
+		gcpResolver:  &fakeGCPProjectResolver{},
 		resolver:     &fakeGKEClusterResolver{endpointsByName: map[string]string{}},
 		portalClient: &fakeServicePortalClient{},
 		now:          time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC),
@@ -165,7 +167,7 @@ func newPooledResourceTestHarness(
 		ServicePortalClient:   harness.portalClient,
 		GCPProjectProvisioner: harness.provisioner,
 		GCPAccessTokenMinter:  harness.minter,
-		GCPProjectResolver:    &fakeGCPProjectResolver{},
+		GCPProjectResolver:    harness.gcpResolver,
 		GKEClusterResolver:    harness.resolver,
 		SandboxNamespace:      "eval-runner-sandbox",
 		InstanceID:            "controller-test",

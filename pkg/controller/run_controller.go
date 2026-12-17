@@ -358,9 +358,6 @@ type RunReconciler struct {
 	cachedGCPTokenSource oauth2.TokenSource
 	cachedGCPWIFProvider string
 
-	gcpProjectNumbersMu sync.Mutex
-	gcpProjectNumbers   map[string]string
-
 	// PooledResourceAcquireGracePeriod overrides the grace period before an unpersisted
 	// in-flight PooledResource lease (Pending task or unpersisted warm sandbox) can be reclaimed.
 	PooledResourceAcquireGracePeriod time.Duration
@@ -2904,12 +2901,19 @@ func (r *RunReconciler) isPooledGCPProject(ctx context.Context, projectID string
 	return false, nil
 }
 
-func (r *RunReconciler) leaseGCPProject(ctx context.Context, owner pooledResourceLeaseOwner) (string, bool, error) {
+func (r *RunReconciler) leaseGCPProject(ctx context.Context, owner pooledResourceLeaseOwner) (gcpProjectLease, bool, error) {
 	claimed, leased, err := r.acquirePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, owner)
 	if err != nil || !leased {
-		return "", false, err
+		return gcpProjectLease{}, leased, err
 	}
-	return strings.TrimSpace(claimed.Spec.ResourceName), true, nil
+	lease, parseErr := parsePooledGCPProjectResource(claimed)
+	if parseErr != nil {
+		if releaseErr := r.releasePooledResource(ctx, v1alpha1.ResourceTypeGCPProject, claimed.Spec.ResourceName, owner); releaseErr != nil {
+			log.FromContext(ctx).Error(releaseErr, "failed to release malformed pooled GCP project", "resourceName", claimed.Spec.ResourceName)
+		}
+		return gcpProjectLease{}, false, parseErr
+	}
+	return lease, true, nil
 }
 
 func (r *RunReconciler) gcpTokenSource(ctx context.Context) (oauth2.TokenSource, error) {
@@ -2965,6 +2969,15 @@ func (r *RunReconciler) gcpProjectResolver(ctx context.Context) (GCPProjectResol
 		return nil, err
 	}
 	return &RESTGCPProjectProvisioner{TokenSource: tokenSource}, nil
+}
+
+func (r *RunReconciler) resolveGCPProjectNumberWithDeadline(ctx context.Context, deadline *metav1.Time, projectID, knownProjectNumber string) (string, error) {
+	if projectNumber := strings.TrimSpace(knownProjectNumber); projectNumber != "" {
+		return r.resolveGCPProjectNumber(ctx, projectID, projectNumber)
+	}
+	resolveContext, resolveCancel := r.stepContext(ctx, deadline, r.executionStepTimeout())
+	defer resolveCancel()
+	return r.resolveGCPProjectNumber(resolveContext, projectID, "")
 }
 
 func (r *RunReconciler) cleanupTaskGCPProject(ctx context.Context, runName, taskID, projectID string) {
@@ -4116,6 +4129,7 @@ type pendingTaskStartOutcome struct {
 	timeoutSeconds     int
 	resources          *v1alpha1.EvalResources
 	gcpProject         string
+	gcpProjectNumber   string
 	createdGCPProject  bool
 	leasedGCPProject   bool
 	gkeCluster         string
@@ -4315,18 +4329,33 @@ func (r *RunReconciler) startPendingTask(
 	}
 
 	var gcpProject string
+	var gcpProjectNumber string
 	createdGCPProject := false
 	leasedGCPProject := false
+	var gkeCluster string
+	var gkeClusterEndpoint string
+	leasedGKECluster := false
+	cleanupAcquiredResources := func() {
+		if (createdGCPProject || leasedGCPProject) && gcpProject != "" {
+			r.cleanupTaskGCPProject(ctx, run.Name, taskID, gcpProject)
+		}
+		if leasedGKECluster && gkeCluster != "" {
+			r.cleanupTaskGKECluster(ctx, run.Name, taskID, gkeCluster)
+		}
+	}
+
 	if manifestTask != nil && taskRequiresGCPProject(*manifestTask) {
 		gcpConfig, err := r.validateGCPProjectConfig(ctx)
 		if err != nil {
 			logger.Info("Rejecting gcp-project task launch", "task", taskID, "message", err.Error())
 			return pendingTaskStartOutcome{failureMessage: err.Error()}
 		}
+		var knownProjectNumber string
 		if task.GCPProject != "" {
 			gcpProject = task.GCPProject
+			knownProjectNumber = task.GCPProjectNumber
 		} else if gcpConfig.usePool {
-			projectID, leased, err := r.leaseGCPProject(ctx, leaseOwner)
+			lease, leased, err := r.leaseGCPProject(ctx, leaseOwner)
 			if err != nil {
 				logger.Error(err, "Failed to lease pooled gcp project; leaving task pending", "task", taskID)
 				return pendingTaskStartOutcome{waiting: true}
@@ -4335,7 +4364,8 @@ func (r *RunReconciler) startPendingTask(
 				logger.V(1).Info("All pooled gcp projects are busy; leaving task pending", "task", taskID)
 				return pendingTaskStartOutcome{waiting: true}
 			}
-			gcpProject = projectID
+			gcpProject = lease.projectID
+			knownProjectNumber = lease.projectNumber
 			leasedGCPProject = true
 		} else {
 			provisioner, err := r.gcpProjectProvisioner(ctx)
@@ -4357,17 +4387,13 @@ func (r *RunReconciler) startPendingTask(
 			gcpProject = projectID
 			createdGCPProject = true
 		}
-	}
-	var gkeCluster string
-	var gkeClusterEndpoint string
-	leasedGKECluster := false
-	cleanupAcquiredResources := func() {
-		if createdGCPProject || leasedGCPProject {
-			r.cleanupTaskGCPProject(ctx, run.Name, taskID, gcpProject)
+		resolvedNumber, err := r.resolveGCPProjectNumberWithDeadline(ctx, run.Status.ExecutionDeadline, gcpProject, knownProjectNumber)
+		if err != nil {
+			cleanupAcquiredResources()
+			logger.Error(err, "Failed to resolve gcp project number", "task", taskID, "gcpProject", gcpProject)
+			return pendingTaskStartOutcome{failureMessage: err.Error()}
 		}
-		if leasedGKECluster {
-			r.cleanupTaskGKECluster(ctx, run.Name, taskID, gkeCluster)
-		}
+		gcpProjectNumber = resolvedNumber
 	}
 
 	if manifestTask != nil && taskRequiresGKECluster(*manifestTask) {
@@ -4447,6 +4473,7 @@ func (r *RunReconciler) startPendingTask(
 		started:            true,
 		expectedRestarts:   task.Restarts,
 		gcpProject:         gcpProject,
+		gcpProjectNumber:   gcpProjectNumber,
 		createdGCPProject:  createdGCPProject,
 		leasedGCPProject:   leasedGCPProject,
 		gkeCluster:         gkeCluster,
@@ -4563,6 +4590,7 @@ func applyPendingTaskStartOutcomes(
 			task.Message = outcome.failureMessage
 			task.FinishedAt = &now
 			task.GCPProject = ""
+			task.GCPProjectNumber = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
 			continue
@@ -4576,6 +4604,7 @@ func applyPendingTaskStartOutcomes(
 			}
 			if outcome.gcpProject != "" {
 				task.GCPProject = outcome.gcpProject
+				task.GCPProjectNumber = outcome.gcpProjectNumber
 			}
 			if outcome.gkeCluster != "" {
 				task.GKECluster = outcome.gkeCluster
@@ -4986,6 +5015,7 @@ func (r *RunReconciler) bindAndDecideRunningTask(
 		requiredResources,
 		&leasedSandboxResources{
 			gcpProject:         task.GCPProject,
+			gcpProjectNumber:   task.GCPProjectNumber,
 			gkeCluster:         task.GKECluster,
 			gkeClusterEndpoint: task.GKEClusterEndpoint,
 		},
@@ -5081,6 +5111,7 @@ func applyRunningTaskDecision(task *v1alpha1.EvalStatus, decision runningTaskDec
 		task.StepStartedAt = nil
 		task.ServicePortalBoundPodUID = ""
 		task.GCPProject = ""
+		task.GCPProjectNumber = ""
 		task.GKECluster = ""
 		task.GKEClusterEndpoint = ""
 		if decision.countsAsFailure {
@@ -5106,6 +5137,7 @@ func applyRunningTaskDecision(task *v1alpha1.EvalStatus, decision runningTaskDec
 		task.SamplesDone = 0
 		task.LastProgressAt = nil
 		task.GCPProject = ""
+		task.GCPProjectNumber = ""
 		task.GKECluster = ""
 		task.GKEClusterEndpoint = ""
 	}
@@ -5117,6 +5149,7 @@ func applyRescuedTaskStatus(task *v1alpha1.EvalStatus, rescued *rescuedTaskInfo)
 	task.StepStartedAt = nil
 	task.ServicePortalBoundPodUID = ""
 	task.GCPProject = ""
+	task.GCPProjectNumber = ""
 	task.GKECluster = ""
 	task.GKEClusterEndpoint = ""
 	if rescued.summary != nil && rescued.summary.FinishedAt != nil {
@@ -5395,6 +5428,7 @@ func applyTaskExecutionResult(
 		task.StepStartedAt = nil
 		task.ServicePortalBoundPodUID = ""
 		task.GCPProject = ""
+		task.GCPProjectNumber = ""
 		task.GKECluster = ""
 		task.GKEClusterEndpoint = ""
 	}
@@ -5668,6 +5702,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.StepStartedAt = nil
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
+			task.GCPProjectNumber = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
 			if task.FinishedAt == nil {
@@ -5685,6 +5720,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.StepStartedAt = nil
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
+			task.GCPProjectNumber = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
 			task.FinishedAt = &now
@@ -5700,6 +5736,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.StepStartedAt = nil
 			task.ServicePortalBoundPodUID = ""
 			task.GCPProject = ""
+			task.GCPProjectNumber = ""
 			task.GKECluster = ""
 			task.GKEClusterEndpoint = ""
 			task.FinishedAt = &now

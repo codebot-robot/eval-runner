@@ -1195,8 +1195,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get run: %v", err)
 		}
-		if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].GCPProject != "pool-proj-1" {
-			t.Fatalf("expected Running task with leased pool-proj-1, got %+v", updatedRun.Status.Evals)
+		if len(updatedRun.Status.Evals) != 1 || updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseRunning || updatedRun.Status.Evals[0].GCPProject != "pool-proj-1" || updatedRun.Status.Evals[0].GCPProjectNumber != "415104041262" {
+			t.Fatalf("expected Running task with leased pool-proj-1 and number 415104041262, got %+v", updatedRun.Status.Evals)
 		}
 
 		var sandboxList sandboxv1beta1.SandboxList
@@ -1252,8 +1252,8 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 		if err := kubeClient.Get(t.Context(), req.NamespacedName, &updatedRun); err != nil {
 			t.Fatalf("get completed run: %v", err)
 		}
-		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || updatedRun.Status.Evals[0].GCPProject != "" {
-			t.Fatalf("expected Completed task with cleared GCPProject, got %+v", updatedRun.Status.Evals[0])
+		if updatedRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseCompleted || updatedRun.Status.Evals[0].GCPProject != "" || updatedRun.Status.Evals[0].GCPProjectNumber != "" {
+			t.Fatalf("expected Completed task with cleared GCPProject/GCPProjectNumber, got %+v", updatedRun.Status.Evals[0])
 		}
 	})
 
@@ -1397,6 +1397,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			ArtifactSink:          &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			ServicePortalClient:   &fakeServicePortalClient{},
 			GCPProjectProvisioner: provisioner,
+			GCPProjectResolver:    &fakeGCPProjectResolver{defaultNumber: "415104041262"},
 			Config: ClusterConfig{
 				GCPProjectPool: []string{"pool-proj-1"},
 			},
@@ -1483,6 +1484,7 @@ func TestGCPProjectPool_LeaseReleaseAndContention(t *testing.T) {
 			ArtifactSink:          &artifacts.LocalDirStore{BaseDir: t.TempDir()},
 			ServicePortalClient:   &fakeServicePortalClient{},
 			GCPProjectProvisioner: &fakeGCPProjectProvisioner{},
+			GCPProjectResolver:    &fakeGCPProjectResolver{defaultNumber: "415104041262"},
 			Config: ClusterConfig{
 				MaxParallelEvals: 2,
 				GCPProjectPool:   []string{"pool-proj-1"},

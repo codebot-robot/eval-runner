@@ -402,6 +402,11 @@ message EvalStatus {
   // Artifacts records extra diagnostic logs and artifacts captured from /out/logs/ for this eval.
   // +optional
   repeated EvalArtifact artifacts = 39;
+
+  // GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+  // assigned to this eval while running.
+  // +optional
+  string gcp_project_number = 40;
 }
 
 // PrebuildStatus records the execution status of a named manifest prebuild for a Run.
@@ -493,6 +498,11 @@ message EvalSetSandboxStatus {
   // assigned to this warm sandbox.
   // +optional
   string gke_cluster_endpoint = 13;
+
+  // GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+  // assigned to this warm sandbox.
+  // +optional
+  string gcp_project_number = 14;
 }
 
 // EvalSetStepTiming summarizes cumulative durations and outcome counts for a

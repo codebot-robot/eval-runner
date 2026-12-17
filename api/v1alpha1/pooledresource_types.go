@@ -60,6 +60,10 @@ type PooledResourceSpec struct {
 	// Endpoint is optional resource endpoint metadata (e.g. GKE API server URL for gke-cluster).
 	// +optional
 	Endpoint string `json:"endpoint,omitempty"`
+
+	// GCPProjectNumber is optional immutable numeric GCP project ID metadata for gcp-project resources.
+	// +optional
+	GCPProjectNumber string `json:"gcpProjectNumber,omitempty"`
 }
 
 // PooledResourceStatus records the current lease state and owner of a PooledResource.

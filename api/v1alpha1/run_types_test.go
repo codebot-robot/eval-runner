@@ -148,9 +148,10 @@ func sampleEvalSetPoolsForParityTest(started metav1.Time) []apiv1alpha1.EvalSetP
 			StepStartedAt:            &started,
 			ResetCount:               2,
 			LastErrorMessage:         "none",
-			ServicePortalBoundPodUID: "pod-uid-warm",
+			ServicePortalBoundPodUID: "pod-uid-1",
 			GCPProject:               "proj-1",
-			GKECluster:               "projects/proj-1/locations/us-central1/clusters/c1",
+			GCPProjectNumber:         "415104041262",
+			GKECluster:               "projects/p/locations/l/clusters/c1",
 			GKEClusterEndpoint:       "https://c1.gke.local",
 		}},
 	}}
@@ -200,6 +201,7 @@ func sampleEvalStatusesForParityTest(started, finished metav1.Time) []apiv1alpha
 			SessionName:              "session-eval-1",
 			ServicePortalBoundPodUID: "pod-uid-eval",
 			GCPProject:               "proj-1",
+			GCPProjectNumber:         "415104041262",
 			GKECluster:               "projects/proj-1/locations/us-central1/clusters/c1",
 			GKEClusterEndpoint:       "https://c1.gke.local",
 			Artifacts: []apiv1alpha1.EvalArtifact{{

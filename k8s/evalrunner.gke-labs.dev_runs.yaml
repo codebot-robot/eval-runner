@@ -321,6 +321,11 @@ spec:
                             description: GCPProject records the leased or ephemeral
                               GCP project ID currently assigned to this warm sandbox.
                             type: string
+                          gcpProjectNumber:
+                            description: |-
+                              GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
+                              assigned to this warm sandbox.
+                            type: string
                           gkeCluster:
                             description: |-
                               GKECluster records the leased GKE cluster resource name
@@ -562,6 +567,11 @@ spec:
                       type: string
                     gcpProject:
                       description: GCPProject records the leased GCP project ID currently
+                        assigned to this eval while running.
+                      type: string
+                    gcpProjectNumber:
+                      description: |-
+                        GCPProjectNumber records the immutable numeric GCP project ID for the GCP project
                         assigned to this eval while running.
                       type: string
                     gkeCluster:

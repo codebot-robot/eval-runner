@@ -1625,7 +1625,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 			`task "kube-agents/kind-cluster"`,
 			options,
 			gcpResources,
-			&leasedSandboxResources{gcpProject: "pool-proj-1"},
+			&leasedSandboxResources{gcpProject: "pool-proj-1", gcpProjectNumber: "415104041262"},
 		)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1676,15 +1676,24 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		if metadataRule == nil || metadataRule.ApplyEffects(metadataHeaders, nil) != nil || metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "415104041262" {
 			t.Fatalf("metadata rule numeric project ID = %q (rule=%v), want 415104041262", metadataHeaders.Get("X-Service-Portal-Numeric-Project-ID"), metadataRule)
 		}
+		if len(projectResolver.requestedProjects) != 0 {
+			t.Fatalf("expected no resolver call when leased gcpProjectNumber is recorded, got %v", projectResolver.requestedProjects)
+		}
 
-		// Second bind for the same project must hit the in-memory project number cache.
-		if _, _, _, err := gcpReconciler.prepareServicePortalBinding(
+		// Legacy in-flight Run without a recorded gcpProjectNumber falls back to GCPProjectResolver.
+		fallbackPolicy, _, _, err := gcpReconciler.prepareServicePortalBinding(
 			t.Context(), run, `task "kube-agents/kind-cluster"`, options, gcpResources, &leasedSandboxResources{gcpProject: "pool-proj-1"},
-		); err != nil {
-			t.Fatalf("second bind unexpected error: %v", err)
+		)
+		if err != nil {
+			t.Fatalf("fallback bind unexpected error: %v", err)
+		}
+		fallbackRule := fallbackPolicy.Match(portalsv1.ProtocolHTTP, "metadata.google.internal", 80)
+		fallbackHeaders := http.Header{}
+		if fallbackRule == nil || fallbackRule.ApplyEffects(fallbackHeaders, nil) != nil || fallbackHeaders.Get("X-Service-Portal-Numeric-Project-ID") != "415104041262" {
+			t.Fatalf("fallback numeric project ID = %q, want 415104041262", fallbackHeaders.Get("X-Service-Portal-Numeric-Project-ID"))
 		}
 		if !reflect.DeepEqual(projectResolver.requestedProjects, []string{"pool-proj-1"}) {
-			t.Fatalf("projectResolver requestedProjects = %v, want single cached call [pool-proj-1]", projectResolver.requestedProjects)
+			t.Fatalf("projectResolver requestedProjects = %v, want [pool-proj-1]", projectResolver.requestedProjects)
 		}
 	})
 
@@ -1697,10 +1706,12 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		gcpResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGCPProject}}
 		for _, testCase := range []struct {
 			name     string
+			leased   *leasedSandboxResources
 			resolver *fakeGCPProjectResolver
 		}{
-			{name: "resolver error redacts tokens", resolver: &fakeGCPProjectResolver{resolveErr: errors.New("crm error with " + leakedToken)}},
-			{name: "non-digit project number", resolver: &fakeGCPProjectResolver{defaultNumber: "projects/415104041262"}},
+			{name: "resolver error redacts tokens", leased: &leasedSandboxResources{gcpProject: "pool-proj-1"}, resolver: &fakeGCPProjectResolver{resolveErr: errors.New("crm error with " + leakedToken)}},
+			{name: "non-digit resolved project number", leased: &leasedSandboxResources{gcpProject: "pool-proj-1"}, resolver: &fakeGCPProjectResolver{defaultNumber: "projects/415104041262"}},
+			{name: "non-digit leased project number", leased: &leasedSandboxResources{gcpProject: "pool-proj-1", gcpProjectNumber: "projects/415104041262"}, resolver: &fakeGCPProjectResolver{defaultNumber: "415104041262"}},
 		} {
 			t.Run(testCase.name, func(t *testing.T) {
 				gcpReconciler := &RunReconciler{
@@ -1711,7 +1722,7 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 					GCPProjectResolver:   testCase.resolver,
 				}
 				policy, secrets, _, err := gcpReconciler.prepareServicePortalBinding(
-					t.Context(), run, `task "gcp"`, options, gcpResources, &leasedSandboxResources{gcpProject: "pool-proj-1"},
+					t.Context(), run, `task "gcp"`, options, gcpResources, testCase.leased,
 				)
 				if err == nil || policy != nil || secrets != nil || strings.Contains(err.Error(), leakedToken) {
 					t.Fatalf("got (%v, %v, %v), want redacted fail-closed error", policy, secrets, err)

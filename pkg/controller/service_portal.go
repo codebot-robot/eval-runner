@@ -949,16 +949,16 @@ func (r *RunReconciler) mintGCPAccessToken(ctx context.Context, projectID string
 	}, nil
 }
 
-func (r *RunReconciler) resolveGCPProjectNumber(ctx context.Context, projectID string) (string, error) {
+func (r *RunReconciler) resolveGCPProjectNumber(ctx context.Context, projectID, knownProjectNumber string) (string, error) {
 	trimmedProjectID := strings.TrimSpace(projectID)
 	if trimmedProjectID == "" {
 		return "", fmt.Errorf("failed to resolve gcp project number: task has no assigned gcp project")
 	}
-	r.gcpProjectNumbersMu.Lock()
-	cached, ok := r.gcpProjectNumbers[trimmedProjectID]
-	r.gcpProjectNumbersMu.Unlock()
-	if ok {
-		return cached, nil
+	if projectNumber := strings.TrimSpace(knownProjectNumber); projectNumber != "" {
+		if !isValidGCPProjectNumber(projectNumber) {
+			return "", fmt.Errorf("invalid gcp project number %q for project %q: expected non-empty ASCII digits", projectNumber, trimmedProjectID)
+		}
+		return projectNumber, nil
 	}
 
 	resolver, err := r.gcpProjectResolver(ctx)
@@ -973,13 +973,6 @@ func (r *RunReconciler) resolveGCPProjectNumber(ctx context.Context, projectID s
 	if !isValidGCPProjectNumber(projectNumber) {
 		return "", fmt.Errorf("invalid gcp project number %q for project %q: expected non-empty ASCII digits", projectNumber, trimmedProjectID)
 	}
-
-	r.gcpProjectNumbersMu.Lock()
-	if r.gcpProjectNumbers == nil {
-		r.gcpProjectNumbers = make(map[string]string)
-	}
-	r.gcpProjectNumbers[trimmedProjectID] = projectNumber
-	r.gcpProjectNumbersMu.Unlock()
 	return projectNumber, nil
 }
 
@@ -1035,7 +1028,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 		if err != nil {
 			return nil, nil, activeModelCredential, err
 		}
-		gcpProjectNumber, err := r.resolveGCPProjectNumber(ctx, gcpProject)
+		gcpProjectNumber, err := r.resolveGCPProjectNumber(ctx, gcpProject, leasedResources.gcpProjectNumber)
 		if err != nil {
 			return nil, nil, activeModelCredential, err
 		}

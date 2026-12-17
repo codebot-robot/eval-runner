@@ -66,6 +66,26 @@ func parsePooledGKEClusterResource(pooledResource *v1alpha1.PooledResource) (GKE
 	return ParseGKEClusterPoolEntry(raw)
 }
 
+type gcpProjectLease struct {
+	projectID     string
+	projectNumber string
+}
+
+func parsePooledGCPProjectResource(pooledResource *v1alpha1.PooledResource) (gcpProjectLease, error) {
+	projectID := strings.TrimSpace(pooledResource.Spec.ResourceName)
+	if projectID == "" {
+		return gcpProjectLease{}, fmt.Errorf("pooled gcp-project %s/%s has empty resourceName", pooledResource.Namespace, pooledResource.Name)
+	}
+	projectNumber := strings.TrimSpace(pooledResource.Spec.GCPProjectNumber)
+	if projectNumber != "" && !isValidGCPProjectNumber(projectNumber) {
+		return gcpProjectLease{}, fmt.Errorf("pooled gcp-project %s/%s has invalid gcpProjectNumber %q: expected non-empty ASCII digits", pooledResource.Namespace, pooledResource.Name, projectNumber)
+	}
+	return gcpProjectLease{
+		projectID:     projectID,
+		projectNumber: projectNumber,
+	}, nil
+}
+
 func sanitizePooledResourceSlug(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
 	var builder strings.Builder
