@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1295,18 +1296,35 @@ func TestGCSSink_PerEvalArtifactIsolationByRunNameAndLegacyCompatibility(t *test
 	fakes.AssertPerEvalArtifactIsolationByRunName(t, sink)
 }
 
+func collectList(sequence iter.Seq2[string, error]) ([]string, error) {
+	var paths []string
+	for path, err := range sequence {
+		if err != nil {
+			return paths, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
 func TestGCSSink_List(t *testing.T) {
 	ctx := t.Context()
 
 	var receivedPrefix string
+	var pageRequests int
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/b/eval-bucket/o" {
 			http.NotFound(writer, request)
 			return
 		}
+		pageRequests++
 		receivedPrefix = request.URL.Query().Get("prefix")
 		writer.Header().Set("Content-Type", "application/json")
-		if _, writeError := writer.Write([]byte(`{"kind":"storage#objects","items":[{"name":"runs/c2/r2/run.json"},{"name":"runs/c1/"},{"name":"runs/c1/r1/run.json"}]}`)); writeError != nil {
+		body := `{"kind":"storage#objects","nextPageToken":"page-2","items":[{"name":"runs/c1/"},{"name":"runs/c1/r1/run.json"}]}`
+		if request.URL.Query().Get("pageToken") == "page-2" {
+			body = `{"kind":"storage#objects","items":[{"name":"runs/c2/r2/run.json"}]}`
+		}
+		if _, writeError := writer.Write([]byte(body)); writeError != nil {
 			t.Errorf("write mock GCS response: %v", writeError)
 		}
 	}))
@@ -1326,10 +1344,23 @@ func TestGCSSink_List(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New failed: %v", err)
 	}
-	got, err := realSink.List(ctx, "runs/")
+	got, err := collectList(realSink.List(ctx, "runs/"))
 	want := []string{"gs://eval-bucket/runs/c1/r1/run.json", "gs://eval-bucket/runs/c2/r2/run.json"}
-	if err != nil || receivedPrefix != "runs/" || !reflect.DeepEqual(got, want) {
-		t.Fatalf("List(runs/) = (%v, %v, prefix=%q), want (%v, nil, prefix=runs/)", got, err, receivedPrefix, want)
+	if err != nil || receivedPrefix != "runs/" || pageRequests != 2 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("List(runs/) = (%v, %v, prefix=%q, pages=%d), want (%v, nil, prefix=runs/, pages=2)", got, err, receivedPrefix, pageRequests, want)
+	}
+
+	pageRequests = 0
+	var firstOnly []string
+	for uri, err := range realSink.List(ctx, "runs/") {
+		if err != nil {
+			t.Fatalf("List early break error = %v", err)
+		}
+		firstOnly = append(firstOnly, uri)
+		break
+	}
+	if pageRequests != 1 || !reflect.DeepEqual(firstOnly, want[:1]) {
+		t.Fatalf("List early break = (%v, pages=%d), want (%v, pages=1)", firstOnly, pageRequests, want[:1])
 	}
 
 	sink, err := New(ctx, "eval-bucket", WithStorageClient(fakes.NewFakeStorageClient()))
@@ -1339,15 +1370,21 @@ func TestGCSSink_List(t *testing.T) {
 	if _, err := sink.Put(ctx, "runs/c1/r1/run.json", []byte(`{"ok":true}`), artifacts.PutOptions{}); err != nil {
 		t.Fatalf("Put failed: %v", err)
 	}
-	uris, err := sink.List(ctx, "runs/c1/")
-	if err != nil || !reflect.DeepEqual(uris, []string{"gs://eval-bucket/runs/c1/r1/run.json"}) {
-		t.Fatalf("List(runs/c1/) = (%v, %v), want ([gs://eval-bucket/runs/c1/r1/run.json], nil)", uris, err)
+	var uris []string
+	for uri, err := range sink.List(ctx, "runs/c1/") {
+		if err != nil {
+			t.Fatalf("List(runs/c1/) error = %v", err)
+		}
+		if data, err := sink.Load(ctx, uri); err != nil || string(data) != `{"ok":true}` {
+			t.Errorf("Load(%q) = (%q, %v), want (%q, nil)", uri, string(data), err, `{"ok":true}`)
+		}
+		uris = append(uris, uri)
 	}
-	if data, err := sink.Load(ctx, uris[0]); err != nil || string(data) != `{"ok":true}` {
-		t.Errorf("Load(%q) = (%q, %v), want (%q, nil)", uris[0], string(data), err, `{"ok":true}`)
+	if !reflect.DeepEqual(uris, []string{"gs://eval-bucket/runs/c1/r1/run.json"}) {
+		t.Fatalf("List(runs/c1/) = %v, want [gs://eval-bucket/runs/c1/r1/run.json]", uris)
 	}
 	for _, invalidPrefix := range []string{"", "/runs/", "runs/../escape", "runs//c1"} {
-		if _, err := sink.List(ctx, invalidPrefix); err == nil {
+		if _, err := collectList(sink.List(ctx, invalidPrefix)); err == nil {
 			t.Errorf("List(%q) = nil, want error", invalidPrefix)
 		}
 	}

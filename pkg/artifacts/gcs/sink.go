@@ -21,8 +21,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,7 +57,7 @@ type StorageClient interface {
 	WriteObjectWithMetadata(ctx context.Context, bucket, object, contentType, contentEncoding string, metadata map[string]string, data []byte) error
 	ReadObject(ctx context.Context, bucket, object string, maxBytes int64) ([]byte, error)
 	OpenReader(ctx context.Context, bucket, object string) (io.ReadCloser, error)
-	ListObjects(ctx context.Context, bucket, prefix string) ([]string, error)
+	ListObjects(ctx context.Context, bucket, prefix string) iter.Seq2[string, error]
 	CheckAccess(ctx context.Context, bucket string) error
 	Close() error
 }
@@ -66,25 +66,32 @@ type realStorageClient struct {
 	client *storage.Client
 }
 
-func (c *realStorageClient) ListObjects(ctx context.Context, bucket, prefix string) ([]string, error) {
-	objectIterator := c.client.Bucket(bucket).Objects(ctx, &storage.Query{
-		Prefix: prefix,
-	})
-	objects := []string{}
-	for {
-		attributes, err := objectIterator.Next()
-		if errors.Is(err, iterator.Done) {
-			break
+func (c *realStorageClient) ListObjects(ctx context.Context, bucket, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		objectIterator := c.client.Bucket(bucket).Objects(ctx, &storage.Query{
+			Prefix: prefix,
+		})
+		for {
+			if err := ctx.Err(); err != nil {
+				yield("", err)
+				return
+			}
+			attributes, err := objectIterator.Next()
+			if errors.Is(err, iterator.Done) {
+				return
+			}
+			if err != nil {
+				yield("", err)
+				return
+			}
+			if attributes.Name == "" || strings.HasSuffix(attributes.Name, "/") {
+				continue
+			}
+			if !yield(attributes.Name, nil) {
+				return
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-		if attributes.Name == "" || strings.HasSuffix(attributes.Name, "/") {
-			continue
-		}
-		objects = append(objects, attributes.Name)
 	}
-	return objects, nil
 }
 
 func (c *realStorageClient) CheckAccess(ctx context.Context, bucket string) error {
@@ -442,36 +449,44 @@ func (s *GCSSink) Load(ctx context.Context, path string) ([]byte, error) {
 	return decompressed, nil
 }
 
-// List implements artifacts.ArtifactSink for GCSSink, returning sorted gs:// URIs
+// List implements artifacts.ArtifactSink for GCSSink, streaming gs:// URIs
 // for objects whose relative key starts with prefix.
-func (s *GCSSink) List(ctx context.Context, prefix string) ([]string, error) {
-	if s.bucket == "" {
-		return nil, fmt.Errorf("bucket name is empty")
-	}
-	if s.client == nil {
-		return nil, fmt.Errorf("storage client is nil")
-	}
-	if err := artifacts.ValidateRelativePrefix(prefix); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	objects, err := s.client.ListObjects(ctx, s.bucket, prefix)
-	if err != nil {
-		return nil, fmt.Errorf("list objects under gs://%s/%s: %w", s.bucket, prefix, err)
-	}
-
-	uris := make([]string, 0, len(objects))
-	for _, object := range objects {
-		if err := artifacts.ValidateRelativeKey(object); err != nil {
-			continue
+func (s *GCSSink) List(ctx context.Context, prefix string) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		if s.bucket == "" {
+			yield("", fmt.Errorf("bucket name is empty"))
+			return
 		}
-		uris = append(uris, fmt.Sprintf("gs://%s/%s", s.bucket, object))
+		if s.client == nil {
+			yield("", fmt.Errorf("storage client is nil"))
+			return
+		}
+		if err := artifacts.ValidateRelativePrefix(prefix); err != nil {
+			yield("", err)
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			yield("", err)
+			return
+		}
+
+		for object, err := range s.client.ListObjects(ctx, s.bucket, prefix) {
+			if err != nil {
+				yield("", fmt.Errorf("list objects under gs://%s/%s: %w", s.bucket, prefix, err))
+				return
+			}
+			if err := ctx.Err(); err != nil {
+				yield("", err)
+				return
+			}
+			if err := artifacts.ValidateRelativeKey(object); err != nil {
+				continue
+			}
+			if !yield(fmt.Sprintf("gs://%s/%s", s.bucket, object), nil) {
+				return
+			}
+		}
 	}
-	slices.Sort(uris)
-	return uris, nil
 }
 
 // OpenStream opens a task artifact for reading as a stream backed by a local file keyed by SHA-256.

@@ -274,16 +274,15 @@ func (s *Store) BackfillRunSummariesFromSink(ctx context.Context, sink artifacts
 	if sink == nil {
 		return 0, nil
 	}
-	paths, err := sink.List(ctx, "runs/")
-	if err != nil {
-		return 0, fmt.Errorf("listing run snapshots from artifact sink: %w", err)
-	}
 
 	snapshotSuffix := "/" + artifacts.RunSnapshotFilename
 	fallbackNow := s.now().Truncate(time.Second)
 	upserted := 0
 
-	for _, path := range paths {
+	for path, err := range sink.List(ctx, "runs/") {
+		if err != nil {
+			return upserted, fmt.Errorf("listing run snapshots from artifact sink: %w", err)
+		}
 		if !strings.HasSuffix(filepath.ToSlash(path), snapshotSuffix) {
 			continue
 		}
