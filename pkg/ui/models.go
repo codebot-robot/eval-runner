@@ -1848,10 +1848,11 @@ type ComparisonHistorySVG struct {
 
 // SVGCircle represents a data point circle on the SVG chart.
 type SVGCircle struct {
-	CX   float64
-	CY   float64
-	R    float64
-	Fill string
+	CX    float64
+	CY    float64
+	R     float64
+	Fill  string
+	Title string
 }
 
 // SVGFinalLabel represents the label positioned at the final point.
@@ -2209,6 +2210,52 @@ func seriesXTicks(commitSHAs []string) []SVGTick {
 	return xTicks
 }
 
+// formatChartTimeLabel formats a UTC time label suited to the chart's time span.
+func formatChartTimeLabel(t time.Time, span time.Duration, sameYear bool) string {
+	utc := t.UTC()
+	switch {
+	case span < 2*time.Minute:
+		return utc.Format("15:04:05 UTC")
+	case span <= 48*time.Hour:
+		return utc.Format("Jan 2 15:04 UTC")
+	case sameYear:
+		return utc.Format("Jan 2")
+	default:
+		return utc.Format("2006-01-02")
+	}
+}
+
+// seriesTimeXTicks generates time-based X-axis ticks over [60, 580],
+// falling back to commit SHA ticks when timestamps are missing or identical.
+func seriesTimeXTicks(commitSHAs []string, commitTimes []time.Time) []SVGTick {
+	const x0, x1, y1 = 60.0, 580.0, 175.0
+	tick := func(x float64, text string) SVGTick {
+		return SVGTick{X: roundCoord(x), Y1: y1, Y2: y1 + 4.0, TextY: y1 + 18.0, Text: text}
+	}
+	N := len(commitSHAs)
+	if N == 0 {
+		return nil
+	}
+	if N == 1 && len(commitTimes) == 1 && !commitTimes[0].IsZero() {
+		return []SVGTick{tick((x0+x1)/2.0, commitTimes[0].UTC().Format("Jan 2 15:04 UTC"))}
+	}
+	minTime, maxTime, ok := commitTimeRange(commitTimes, N)
+	if !ok {
+		return seriesXTicks(commitSHAs)
+	}
+	span := maxTime.Sub(minTime)
+	sameYear := minTime.UTC().Year() == maxTime.UTC().Year()
+	startLabel := formatChartTimeLabel(minTime, span, sameYear)
+	midLabel := formatChartTimeLabel(minTime.Add(span/2), span, sameYear)
+	endLabel := formatChartTimeLabel(maxTime, span, sameYear)
+
+	xTicks := []SVGTick{tick(x0, startLabel)}
+	if midLabel != startLabel && midLabel != endLabel {
+		xTicks = append(xTicks, tick((x0+x1)/2.0, midLabel))
+	}
+	return append(xTicks, tick(x1, endLabel))
+}
+
 // BuildSeriesSVG generates server-side numeric SVG coordinates for success rate vs commit series.
 func BuildSeriesSVG(items []SeriesItem) SeriesSVG {
 	const (
@@ -2237,18 +2284,21 @@ func BuildSeriesSVG(items []SeriesItem) SeriesSVG {
 	}
 
 	commitSHAs := make([]string, len(items))
+	commitTimes := make([]time.Time, len(items))
 	for i, it := range items {
 		commitSHAs[i] = it.CommitSHA
+		commitTimes[i] = it.CommitTime
 	}
-	xTicks := seriesXTicks(commitSHAs)
+	xTicks := seriesTimeXTicks(commitSHAs, commitTimes)
 
 	lines := []ChartLine{{Items: items}}
 	opts := ChartGeometryOptions{
-		X0:      x0,
-		X1:      x1,
-		Y0:      y0,
-		Y1:      y1,
-		CircleR: 4.0,
+		X0:          x0,
+		X1:          x1,
+		Y0:          y0,
+		Y1:          y1,
+		CircleR:     4.0,
+		CommitTimes: commitTimes,
 	}
 	res := computeChartGeometry(lines, nil, len(items), opts)
 
@@ -2305,8 +2355,10 @@ func BuildSparklineSVGWithOptions(items []SeriesItem, width, height int) Sparkli
 	}
 
 	lines := []ChartLine{{Items: items}}
+	commitTimes := make([]time.Time, len(items))
 	ticksAtCommit := make([][]ChartTick, len(items))
 	for i, it := range items {
+		commitTimes[i] = it.CommitTime
 		if it.HasPoint && it.SuccessRate != nil {
 			count := it.ObservationCount
 			if count <= 0 {
@@ -2332,6 +2384,7 @@ func BuildSparklineSVGWithOptions(items []SeriesItem, width, height int) Sparkli
 		CircleR:        circleR,
 		TickHalfHeight: tickHalfHeight,
 		TickStep:       tickStep,
+		CommitTimes:    commitTimes,
 	}
 
 	res := computeChartGeometry(lines, ticksAtCommit, len(items), opts)
@@ -3744,6 +3797,7 @@ func LinesPerDimensionWithColors(obs []EvalObservation, dim TrendDimension, comm
 				sItem.HasPoint = true
 				sItem.SuccessRate = &p
 				sItem.CI = &ci
+				sItem.SamplesCount = cEst.N
 				sItem.ObservationCount = len(matching)
 			}
 			items = append(items, sItem)
@@ -3797,10 +3851,12 @@ func BuildRepoSuiteChartSVG(lines []DimensionLine, allObsForEval []EvalObservati
 	}
 
 	commitSHAs := make([]string, len(commits))
+	commitTimes := make([]time.Time, len(commits))
 	for i, c := range commits {
 		commitSHAs[i] = c.SHA
+		commitTimes[i] = c.CommitTime
 	}
-	xTicks := seriesXTicks(commitSHAs)
+	xTicks := seriesTimeXTicks(commitSHAs, commitTimes)
 
 	dimension := DimensionModel
 	if len(dim) > 0 {
@@ -3812,6 +3868,7 @@ func BuildRepoSuiteChartSVG(lines []DimensionLine, allObsForEval []EvalObservati
 	chartLines := make([]ChartLine, len(lines))
 	for i, l := range lines {
 		chartLines[i] = ChartLine{
+			Name:  l.Name,
 			Color: l.Color,
 			Items: l.Items,
 		}
@@ -3854,6 +3911,7 @@ func BuildRepoSuiteChartSVG(lines []DimensionLine, allObsForEval []EvalObservati
 		CircleR:        4.0,
 		TickHalfHeight: 6.0,
 		TickStep:       3.5,
+		CommitTimes:    commitTimes,
 	}
 
 	res := computeChartGeometry(chartLines, ticksAtCommit, N, opts)

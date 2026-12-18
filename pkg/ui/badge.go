@@ -225,7 +225,11 @@ func RenderStandaloneSparklineSVG(spark SparklineSVG, w, h int, title string) []
 			sb.WriteString(fmt.Sprintf(`  <polyline points="%s" fill="none" stroke="%s" stroke-width="1.5"/>`+"\n", pl.Points, stroke))
 		}
 		for _, c := range spark.Circles {
-			sb.WriteString(fmt.Sprintf(`  <circle cx="%.1f" cy="%.1f" r="%.1f" fill="#4F46E5"/>`+"\n", c.CX, c.CY, c.R))
+			if c.Title != "" {
+				sb.WriteString(fmt.Sprintf(`  <circle cx="%.1f" cy="%.1f" r="%.1f" fill="#4F46E5"><title>%s</title></circle>`+"\n", c.CX, c.CY, c.R, html.EscapeString(c.Title)))
+			} else {
+				sb.WriteString(fmt.Sprintf(`  <circle cx="%.1f" cy="%.1f" r="%.1f" fill="#4F46E5"/>`+"\n", c.CX, c.CY, c.R))
+			}
 		}
 		for _, tick := range spark.Ticks {
 			stroke := tick.Stroke

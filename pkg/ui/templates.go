@@ -1003,7 +1003,7 @@ const repoOverviewTemplate = `
               <polyline points="{{ .Points }}" fill="none" stroke="{{ $cardColor }}" stroke-width="1.5"/>
               {{- end }}
               {{- range .Sparkline.Circles }}
-              <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ $cardColor }}"/>
+              {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ $cardColor }}"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ $cardColor }}"/>{{ end }}
               {{- end }}
             </svg>
             {{- end }}
@@ -1119,7 +1119,7 @@ const repoOverviewTemplate = `
             <polyline points="{{ .Points }}" fill="none" stroke="{{ .Stroke }}" stroke-width="1.75"/>
             {{- end }}
             {{- range .OverallSparkline.Circles }}
-            <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>
+            {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>{{ end }}
             {{- end }}
             {{- range .OverallSparkline.Ticks }}
             <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
@@ -1408,7 +1408,7 @@ const repoOverviewTemplate = `
                   <polyline points="{{ .Points }}" fill="none" stroke="{{ .Stroke }}" stroke-width="1.5"/>
                   {{- end }}
                   {{- range .Sparkline.Circles }}
-                  <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>
+                  {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="var(--indigo)"/>{{ end }}
                   {{- end }}
                   {{- range .Sparkline.Ticks }}
                   <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
@@ -3286,7 +3286,7 @@ const seriesDetailTemplate = `
 
             <!-- Data Points -->
             {{ range .SVG.Circles }}
-            <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>
+            {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>{{ end }}
             {{ end }}
 
             <!-- X-Axis Ticks & Labels -->
@@ -3662,7 +3662,7 @@ const repoSuiteDetailTemplate = `
 
             <!-- Data Points -->
             {{ range $svg.Circles }}
-            <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>
+            {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>{{ end }}
             {{ end }}
 
             <!-- Observation Ticks -->
@@ -3670,7 +3670,7 @@ const repoSuiteDetailTemplate = `
             <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>
             {{ end }}
 
-            <!-- X-Axis Commit Ticks -->
+            <!-- X-Axis Ticks -->
             {{ range $svg.XAxisTicks }}
             <line x1="{{ .X }}" y1="{{ .Y1 }}" x2="{{ .X }}" y2="{{ .Y2 }}" stroke="var(--line)" stroke-width="1"/>
             <text x="{{ .X }}" y="{{ .TextY }}" text-anchor="middle" font-size="10" fill="var(--muted)" font-family="var(--mono)">{{ .Text }}</text>
@@ -3926,7 +3926,7 @@ const repoEvalDetailTemplate = `
           <polyline points="{{ .Points }}" fill="none" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="2"/>
           {{- end }}
           {{- range $svg.Circles }}
-          <circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>
+          {{ if .Title }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"><title>{{ .Title }}</title></circle>{{ else }}<circle cx="{{ .CX }}" cy="{{ .CY }}" r="{{ .R }}" fill="{{ if .Fill }}{{ .Fill }}{{ else }}var(--indigo){{ end }}" stroke="#fff" stroke-width="2"/>{{ end }}
           {{- end }}
           {{- range $svg.Ticks }}
           <line x1="{{ .X1 }}" y1="{{ .Y1 }}" x2="{{ .X2 }}" y2="{{ .Y2 }}" stroke="{{ if .Stroke }}{{ .Stroke }}{{ else }}var(--indigo){{ end }}" stroke-width="1.5" stroke-linecap="round" class="obs-tick"/>

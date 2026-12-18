@@ -1012,6 +1012,7 @@ func (obs *RepoObservations) EvalSparklineItems(evalID string, sparklineCommits 
 			item.HasPoint = true
 			item.SuccessRate = &point
 			item.CI = &ci
+			item.SamplesCount = commitEstimate.N
 			item.ObservationCount = len(obsList)
 		}
 		items = append(items, item)
@@ -1057,6 +1058,7 @@ func (obs *RepoObservations) SuiteSparklineItems(suiteName string, sparklineComm
 			item.HasPoint = true
 			item.SuccessRate = &meanScore
 			item.CI = &ci
+			item.SamplesCount = commitEstimate.N
 			item.ObservationCount = obsInSuite
 		}
 		items = append(items, item)
@@ -1089,6 +1091,7 @@ func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntr
 			item.HasPoint = true
 			item.SuccessRate = &point
 			item.CI = &ci
+			item.SamplesCount = commitEstimate.N
 			item.ObservationCount = len(commitObservations)
 		}
 		items = append(items, item)
