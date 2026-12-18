@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
 // roundCoord rounds an SVG coordinate to 1 decimal place.
@@ -25,8 +26,87 @@ func roundCoord(v float64) float64 {
 	return math.Round(v*10.0) / 10.0
 }
 
+// commitTimeRange returns the min and max non-zero timestamps across commitTimes[:count].
+// It returns ok=false when fewer than 2 points exist, any timestamp is zero, or all timestamps are equal.
+func commitTimeRange(commitTimes []time.Time, count int) (time.Time, time.Time, bool) {
+	if count <= 1 || len(commitTimes) < count {
+		return time.Time{}, time.Time{}, false
+	}
+	minTime := commitTimes[0]
+	maxTime := commitTimes[0]
+	for i := 0; i < count; i++ {
+		ts := commitTimes[i]
+		if ts.IsZero() {
+			return time.Time{}, time.Time{}, false
+		}
+		if ts.Before(minTime) {
+			minTime = ts
+		}
+		if ts.After(maxTime) {
+			maxTime = ts
+		}
+	}
+	if !maxTime.After(minTime) {
+		return time.Time{}, time.Time{}, false
+	}
+	return minTime, maxTime, true
+}
+
+// computeCommitXCoords maps commit indices into [x0, x1] linearly by CommitTime,
+// falling back to uniform index spacing when timestamps are missing or identical.
+func computeCommitXCoords(commitTimes []time.Time, count int, x0, x1 float64) []float64 {
+	if count <= 0 {
+		return nil
+	}
+	coords := make([]float64, count)
+	if count == 1 {
+		coords[0] = roundCoord((x0 + x1) / 2.0)
+		return coords
+	}
+	if minTime, maxTime, ok := commitTimeRange(commitTimes, count); ok {
+		span := maxTime.Sub(minTime).Seconds()
+		for i := 0; i < count; i++ {
+			frac := commitTimes[i].Sub(minTime).Seconds() / span
+			coords[i] = roundCoord(x0 + frac*(x1-x0))
+		}
+		return coords
+	}
+	for i := 0; i < count; i++ {
+		coords[i] = roundCoord(x0 + (float64(i)/float64(count-1))*(x1-x0))
+	}
+	return coords
+}
+
+// formatPointTooltip builds a concise plain-text tooltip for an SVG <title> on a data point.
+func formatPointTooltip(lineName string, item SeriesItem, rate float64) string {
+	var parts []string
+	if lineName != "" {
+		parts = append(parts, lineName)
+	}
+	shortSHA := item.CommitSHAShort
+	if shortSHA == "" {
+		shortSHA = ShortCommit(item.CommitSHA)
+	}
+	if shortSHA != "" {
+		parts = append(parts, shortSHA)
+	}
+	if item.CI != nil {
+		parts = append(parts, fmt.Sprintf("%.2f [%.2f, %.2f]", rate, item.CI.Lower, item.CI.Upper))
+	} else {
+		parts = append(parts, fmt.Sprintf("%.2f", rate))
+	}
+	if item.SamplesCount > 0 {
+		parts = append(parts, fmt.Sprintf("n=%d", item.SamplesCount))
+	}
+	if !item.CommitTime.IsZero() {
+		parts = append(parts, item.CommitTime.UTC().Format(time.RFC3339))
+	}
+	return strings.Join(parts, " · ")
+}
+
 // ChartLine represents a data series line to render in SVG geometry.
 type ChartLine struct {
+	Name  string
 	Color string
 	Items []SeriesItem
 }
@@ -43,6 +123,7 @@ type ChartGeometryOptions struct {
 	CircleR        float64
 	TickHalfHeight float64
 	TickStep       float64
+	CommitTimes    []time.Time
 }
 
 // ChartGeometryResult holds precomputed SVG elements for inline SVG rendering.
@@ -62,6 +143,15 @@ func computeChartGeometry(lines []ChartLine, ticksAtCommit [][]ChartTick, N int,
 	if N <= 0 {
 		return ChartGeometryResult{}
 	}
+
+	commitTimes := opts.CommitTimes
+	if len(commitTimes) == 0 && len(lines) > 0 && len(lines[0].Items) >= N {
+		commitTimes = make([]time.Time, N)
+		for i := 0; i < N; i++ {
+			commitTimes[i] = lines[0].Items[i].CommitTime
+		}
+	}
+	xCoords := computeCommitXCoords(commitTimes, N, opts.X0, opts.X1)
 
 	var polylines []SVGPolyline
 	var polygons []string
@@ -140,13 +230,7 @@ func computeChartGeometry(lines []ChartLine, ticksAtCommit [][]ChartTick, N int,
 			if i >= N {
 				break
 			}
-			var cx float64
-			if N > 1 {
-				cx = opts.X0 + (float64(i)/float64(N-1))*(opts.X1-opts.X0)
-			} else {
-				cx = (opts.X0 + opts.X1) / 2.0
-			}
-			cx = roundCoord(cx)
+			cx := xCoords[i]
 
 			if !it.HasPoint || it.SuccessRate == nil {
 				flushLine()
@@ -168,7 +252,13 @@ func computeChartGeometry(lines []ChartLine, ticksAtCommit [][]ChartTick, N int,
 			if line.Color != "" {
 				circleFill = line.Color
 			}
-			circles = append(circles, SVGCircle{CX: cx, CY: cy, R: opts.CircleR, Fill: circleFill})
+			circles = append(circles, SVGCircle{
+				CX:    cx,
+				CY:    cy,
+				R:     opts.CircleR,
+				Fill:  circleFill,
+				Title: formatPointTooltip(line.Name, it, rate),
+			})
 
 			if len(curLine) == 0 {
 				curLine = append(curLine, pt)
@@ -233,13 +323,7 @@ func computeChartGeometry(lines []ChartLine, ticksAtCommit [][]ChartTick, N int,
 			continue
 		}
 
-		var cx float64
-		if N > 1 {
-			cx = opts.X0 + (float64(i)/float64(N-1))*(opts.X1-opts.X0)
-		} else {
-			cx = (opts.X0 + opts.X1) / 2.0
-		}
-		cx = roundCoord(cx)
+		cx := xCoords[i]
 
 		step := opts.TickStep
 		startX := cx - float64(M-1)*step/2.0
