@@ -584,6 +584,24 @@ func buildEvalTrendChart(collection evalExecutionCollection, modelColors map[str
 	return chart
 }
 
+func formatEvalExecutionTimestamp(commitTime, executionTime time.Time) (string, string) {
+	if !commitTime.IsZero() {
+		commitUTC := commitTime.UTC().Format(time.RFC3339)
+		tooltip := commitUTC
+		if !executionTime.IsZero() {
+			executionUTC := executionTime.UTC().Format(time.RFC3339)
+			if executionUTC != commitUTC {
+				tooltip = fmt.Sprintf("Committed %s · ran %s", commitUTC, executionUTC)
+			}
+		}
+		return FormatAge(metav1.NewTime(commitTime)), tooltip
+	}
+	if !executionTime.IsZero() {
+		return FormatAge(metav1.NewTime(executionTime)), executionTime.UTC().Format(time.RFC3339)
+	}
+	return "—", ""
+}
+
 func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch string, includeBranch bool, linkNamespace string, hasStorage bool) []RepoEvalExecutionRow {
 	executionRows := make([]RepoEvalExecutionRow, 0, len(records))
 	for _, record := range records {
@@ -592,12 +610,7 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 
 		statusLabel, statusClass, scoreSummary, errorSummary, errorFull := classifyEvalExecution(evalStatus)
 
-		timeStr := "—"
-		timeUTC := ""
-		if !record.executionTime.IsZero() {
-			timeStr = FormatAge(metav1.NewTime(record.executionTime))
-			timeUTC = record.executionTime.UTC().Format(time.RFC3339)
-		}
+		timeStr, timeUTC := formatEvalExecutionTimestamp(record.commitTime, record.executionTime)
 
 		durationStr := "—"
 		if record.hasDuration {
@@ -875,12 +888,7 @@ func buildRepoEvalDetailView(
 	executionRows := buildEvalExecutionRows(collection.records, repo, branch, includeBranch, linkNamespace, hasStorage)
 
 	latest := collection.records[0]
-	latestTimeStr := "—"
-	latestTimeUTC := ""
-	if !latest.executionTime.IsZero() {
-		latestTimeStr = FormatAge(metav1.NewTime(latest.executionTime))
-		latestTimeUTC = latest.executionTime.UTC().Format(time.RFC3339)
-	}
+	latestTimeStr, latestTimeUTC := formatEvalExecutionTimestamp(latest.commitTime, latest.executionTime)
 
 	return RepoEvalDetailView{
 		ActiveTab:                  NavTabEvals,

@@ -3821,7 +3821,7 @@ const repoEvalDetailTemplate = `
           <span class="chip bad"><span class="dot"></span>Infra error rate {{ .InfrastructureErrorRateStr }}</span>
           {{- end }}
           {{- if .LatestCommitShort }}
-          <span class="eval-meta-chip"><span class="eval-meta-label">Latest commit</span> <a href="{{ .LatestRunLink }}" class="mono">{{ .LatestCommitShort }}</a>{{- if .LatestTimeStr }} · <span class="ts" title="{{ .LatestTimeUTC }}">{{ .LatestTimeStr }}</span>{{- end }}</span>
+          <span class="eval-meta-chip"><span class="eval-meta-label">Latest commit</span> <a href="{{ .LatestRunLink }}" class="mono">{{ .LatestCommitShort }}</a>{{- if .LatestTimeStr }} · <span class="ts"{{ if .LatestTimeUTC }} title="{{ .LatestTimeUTC }}"{{ end }}>{{ .LatestTimeStr }}</span>{{- end }}</span>
           {{- end }}
         </div>
         {{- if .ModelFilters }}
