@@ -263,7 +263,7 @@ func (r *RunReconciler) recordPermanentCheckRunError(ctx context.Context, run *v
 }
 
 func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1alpha1.Run) error {
-	if !isTrackedBranchRun(run) {
+	if !isTrackedBranchRun(run) || isRunSuperseded(run) {
 		return nil
 	}
 	// Only seed run creates in_progress check run
@@ -340,7 +340,7 @@ func (r *RunReconciler) branchLock(repoRef forge.RepoRef, branch string) *sync.M
 }
 
 func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alpha1.Run) error {
-	if !isTrackedBranchRun(run) {
+	if !isTrackedBranchRun(run) || isRunSuperseded(run) {
 		return nil
 	}
 	if hasPermanentCheckRunError(run) {
