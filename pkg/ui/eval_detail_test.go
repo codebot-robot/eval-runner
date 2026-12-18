@@ -1270,3 +1270,153 @@ func TestRepoEvalDetail_MultiModelNoCrossModelPoolingAndFilter(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatEvalExecutionTimestamp(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	commitTime := now.Add(-4*time.Hour - 30*time.Minute)
+	executionTime := now.Add(-1*time.Hour - 30*time.Minute)
+	commitUTC := commitTime.Format(time.RFC3339)
+	executionUTC := executionTime.Format(time.RFC3339)
+
+	tests := []struct {
+		name          string
+		commitTime    time.Time
+		executionTime time.Time
+		wantTimeStr   string
+		wantTimeUTC   string
+	}{
+		{
+			name:          "CommitAndDifferentExecutionTime",
+			commitTime:    commitTime,
+			executionTime: executionTime,
+			wantTimeStr:   "4h",
+			wantTimeUTC:   "Committed " + commitUTC + " · ran " + executionUTC,
+		},
+		{
+			name:          "CommitAndEqualExecutionTime",
+			commitTime:    commitTime,
+			executionTime: commitTime.Add(500 * time.Millisecond),
+			wantTimeStr:   "4h",
+			wantTimeUTC:   commitUTC,
+		},
+		{
+			name:        "CommitTimeOnly",
+			commitTime:  commitTime,
+			wantTimeStr: "4h",
+			wantTimeUTC: commitUTC,
+		},
+		{
+			name:          "ZeroCommitTimeFallsBackToExecutionTime",
+			executionTime: executionTime,
+			wantTimeStr:   "1h",
+			wantTimeUTC:   executionUTC,
+		},
+		{
+			name:        "BothZero",
+			wantTimeStr: "—",
+			wantTimeUTC: "",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			gotTimeStr, gotTimeUTC := formatEvalExecutionTimestamp(testCase.commitTime, testCase.executionTime)
+			if gotTimeStr != testCase.wantTimeStr || gotTimeUTC != testCase.wantTimeUTC {
+				t.Errorf("formatEvalExecutionTimestamp() = (%q, %q), want (%q, %q)", gotTimeStr, gotTimeUTC, testCase.wantTimeStr, testCase.wantTimeUTC)
+			}
+		})
+	}
+}
+
+func TestRepoEvalDetail_DisplaysCommitTimeMatchingSortOrder(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	ratePass := 1.0
+
+	newerCommitTime := now.Add(-4*time.Hour - 30*time.Minute)
+	newerFinishTime := metav1.NewTime(now.Add(-3*time.Hour - 30*time.Minute))
+	olderCommitTime := now.Add(-6*time.Hour - 30*time.Minute)
+	olderFinishTime := metav1.NewTime(now.Add(-1*time.Hour - 30*time.Minute))
+	oldestCommitTime := now.Add(-8*time.Hour - 30*time.Minute)
+
+	makeRun := func(name, commit string, commitTime time.Time, runPhase v1alpha1.RunPhase, evalStatus v1alpha1.EvalStatus) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(commitTime),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": commitTime.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: commit},
+				Model: "gemini-2.5-pro",
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: runPhase,
+				Evals: []v1alpha1.EvalStatus{evalStatus},
+			},
+		}
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		makeRun("base-2222222", "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", newerCommitTime, v1alpha1.RunPhaseFailed, v1alpha1.EvalStatus{
+			ID:         "suite/commit-order",
+			Phase:      v1alpha1.EvalPhaseFailed,
+			Message:    "prebuild failed",
+			FinishedAt: &newerFinishTime,
+		}),
+		makeRun("base-1111111", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", olderCommitTime, v1alpha1.RunPhaseCompleted, v1alpha1.EvalStatus{
+			ID:          "suite/commit-order",
+			Phase:       v1alpha1.EvalPhaseCompleted,
+			Samples:     2,
+			Successes:   2,
+			SuccessRate: &ratePass,
+			FinishedAt:  &olderFinishTime,
+		}),
+		makeRun("base-0000000", "0000000000000000000000000000000000000000", oldestCommitTime, v1alpha1.RunPhaseCompleted, v1alpha1.EvalStatus{
+			ID:          "suite/commit-order",
+			Phase:       v1alpha1.EvalPhaseCompleted,
+			Samples:     1,
+			Successes:   1,
+			SuccessRate: &ratePass,
+		}),
+	).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	request := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/suite/commit-order", nil)
+	recorder := httptest.NewRecorder()
+	server.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	body := recorder.Body.String()
+	newerTooltip := "Committed " + newerCommitTime.Format(time.RFC3339) + " · ran " + newerFinishTime.UTC().Format(time.RFC3339)
+	olderTooltip := "Committed " + olderCommitTime.Format(time.RFC3339) + " · ran " + olderFinishTime.UTC().Format(time.RFC3339)
+	oldestTooltip := oldestCommitTime.Format(time.RFC3339)
+
+	// Header "Latest commit" chip matches the newest commit's commitTime and tooltip.
+	expectedHeader := `<span class="eval-meta-label">Latest commit</span> <a href="/github.com/gke-labs/eval-runner/runs/base-2222222" class="mono">2222222</a> · <span class="ts" title="` + newerTooltip + `">4h</span>`
+	if !strings.Contains(body, expectedHeader) {
+		t.Errorf("expected header to contain %q", expectedHeader)
+	}
+
+	// Table rows display commitTime ages in monotonic newest-first order (4h, 6h, 8h) with UTC tooltips.
+	tableBodyStart := strings.Index(body, "<tbody>")
+	if tableBodyStart < 0 {
+		t.Fatalf("expected <tbody> in response")
+	}
+	tableBody := body[tableBodyStart:]
+	newerCell := `<div class="exec-sub-meta ts" title="` + newerTooltip + `">4h</div>`
+	olderCell := `<div class="exec-sub-meta ts" title="` + olderTooltip + `">6h</div>`
+	oldestCell := `<div class="exec-sub-meta ts" title="` + oldestTooltip + `">8h</div>`
+
+	newerIndex := strings.Index(tableBody, newerCell)
+	olderIndex := strings.Index(tableBody, olderCell)
+	oldestIndex := strings.Index(tableBody, oldestCell)
+	if newerIndex < 0 || olderIndex < 0 || oldestIndex < 0 || !(newerIndex < olderIndex && olderIndex < oldestIndex) {
+		t.Errorf("expected commit-time cells in newest-first order (4h < 6h < 8h), got indices %d, %d, %d in:\n%s", newerIndex, olderIndex, oldestIndex, tableBody)
+	}
+}
