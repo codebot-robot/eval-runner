@@ -1494,6 +1494,27 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return r.reconcileRunning(ctx, req, &run)
 	}
 
+	// Short-circuit pre-Running baseline Runs once a newer commit's Run is
+	// already ready so they do not waste discovery or prebuild capacity.
+	supersede, supersedeErr := r.evaluateRunSupersession(ctx, &run)
+	if supersedeErr != nil {
+		return ctrl.Result{}, supersedeErr
+	}
+	if supersede.state == supersedeDrain {
+		logger.Info("Draining pre-running branch baseline Run superseded by newer commit",
+			"run", run.Name, "supersedingRun", supersede.supersedingRun)
+		r.evictCachedManifest(run.Namespace + "/" + run.Name)
+		if deleteErr := r.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); deleteErr != nil {
+			logger.Error(deleteErr, "failed to delete sandboxes for superseded run", "run", run.Name)
+		}
+		statusNow := metav1.NewTime(r.now())
+		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+			status.Phase = v1alpha1.RunPhaseCompleted
+			applySupersededToRunStatus(status, generation, supersede.supersedingRun, statusNow)
+		})
+		return ctrl.Result{}, err
+	}
+
 	// If Run is in Discovered phase and Spec.Model is set, transition to Running
 	if run.Status.Phase == v1alpha1.RunPhaseDiscovered && run.Spec.Model != "" {
 		manifest, loadErr := r.getOrLoadManifest(ctx, &run)
@@ -3524,9 +3545,14 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			})
 			return ctrl.Result{}, err
 		}
-		if skippedCount == len(run.Status.Evals) {
+		// Superseded Runs complete cleanly rather than Failing even if an
+		// in-flight eval failed while remaining evals were skipped.
+		if skippedCount == len(run.Status.Evals) || isRunSuperseded(run) {
 			msg := fmt.Sprintf("all %d tasks skipped", len(run.Status.Evals))
-			logger.Info("All tasks skipped; marking Run as Completed", "run", run.Name, "message", msg)
+			if isRunSuperseded(run) && run.Status.Message != "" {
+				msg = run.Status.Message
+			}
+			logger.Info("All tasks skipped or run superseded; marking Run as Completed", "run", run.Name, "message", msg)
 			err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, gen int64) {
 				status.Phase = v1alpha1.RunPhaseCompleted
 				recordBulkEvalSetPoolTeardowns(status, teardown)
@@ -3632,7 +3658,43 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+	// Once Superseded=True is persisted, stay in drain mode without re-listing
+	// branch Runs or Comparisons on every reconcile while in-flight evals finish.
+	var supersede supersedeDecision
+	if isRunSuperseded(run) {
+		supersede.state = supersedeDrain
+	} else {
+		var supersedeErr error
+		supersede, supersedeErr = r.evaluateRunSupersession(ctx, run)
+		if supersedeErr != nil {
+			return ctrl.Result{}, supersedeErr
+		}
+	}
+	if supersede.state == supersedeDrain {
+		hasPending := slices.ContainsFunc(run.Status.Evals, func(eval v1alpha1.EvalStatus) bool {
+			return eval.Phase == v1alpha1.EvalPhasePending
+		})
+		if !isRunSuperseded(run) || hasPending {
+			statusNow := metav1.NewTime(r.now())
+			logger.Info("Draining branch baseline Run superseded by newer commit",
+				"run", run.Name, "supersedingRun", supersede.supersedingRun)
+			if updateErr := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
+				applySupersededToRunStatus(status, generation, supersede.supersedingRun, statusNow)
+			}); updateErr != nil {
+				return ctrl.Result{}, updateErr
+			}
+			applySupersededToRunStatus(&run.Status, run.Generation, supersede.supersedingRun, statusNow)
+		}
+		if !slices.ContainsFunc(run.Status.Evals, func(eval v1alpha1.EvalStatus) bool {
+			return eval.Phase == v1alpha1.EvalPhasePending || eval.Phase == v1alpha1.EvalPhaseRunning
+		}) {
+			return ctrl.Result{Requeue: true}, nil
+		}
+	}
+
+	// Draining Runs have no remaining Pending evals, so skip staging verify
+	// inputs and starting new prebuilds while in-flight evals finish.
+	if supersede.state != supersedeDrain && !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		stagingReady, stagingResult, stagingErr := r.ensureRunVerifyStaging(ctx, run, manifest)
 		if stagingErr != nil {
 			return ctrl.Result{}, stagingErr
@@ -3644,16 +3706,21 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	var reconcileErrs []error
 
-	prebuildResult, err := r.reconcilePrebuilds(ctx, req, run, manifest)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if prebuildResult.err != nil {
-		reconcileErrs = append(reconcileErrs, prebuildResult.err)
+	var prebuildResult prebuildReconcileResult
+	if supersede.state != supersedeDrain {
+		var err error
+		prebuildResult, err = r.reconcilePrebuilds(ctx, req, run, manifest)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if prebuildResult.err != nil {
+			reconcileErrs = append(reconcileErrs, prebuildResult.err)
+		}
 	}
 
 	evalSetPlan := buildEvalSetPlan(manifest)
-	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan)
+	drainPools := supersede.state != supersedeNone
+	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan, drainPools)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -3731,6 +3798,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	// (capped cluster-wide by GlobalMaxParallelEvals, and by MaxParallelKindSandboxes for
 	// kind-cluster sandboxes).
 	availableSlots := r.maxParallelEvals() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
+	if supersede.state != supersedeNone {
+		availableSlots = 0
+	}
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	releaseGlobalEvalSlots := func() {}
 	if availableSlots > 0 {

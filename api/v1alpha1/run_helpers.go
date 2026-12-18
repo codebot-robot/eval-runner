@@ -21,6 +21,14 @@ import (
 // ConditionTypeDiscovered is the condition type reporting whether discovery succeeded.
 const ConditionTypeDiscovered = "Discovered"
 
+// ConditionTypeSuperseded is the condition type reporting that a tracked-branch baseline Run
+// was drained because a Run for a strictly newer commit on the same branch became ready.
+const ConditionTypeSuperseded = "Superseded"
+
+// ConditionReasonSupersededByNewerCommit is the reason for ConditionTypeSuperseded when a
+// Run for a strictly newer commit on the same tracked branch became ready to execute evals.
+const ConditionReasonSupersededByNewerCommit = "SupersededByNewerCommit"
+
 // FinalizerDiscoverySandbox is the finalizer placed on Runs to ensure discovery and eval sandboxes are deleted.
 const FinalizerDiscoverySandbox = "evalrunner.gke-labs.dev/discovery-sandbox"
 

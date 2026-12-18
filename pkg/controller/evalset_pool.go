@@ -1118,11 +1118,16 @@ func collectTrackedTaskSetSandboxNames(runPools *runEvalSetPools) map[string]str
 	return trackedNames
 }
 
+// reconcileExistingEvalSetPools advances existing warm sandboxes for run.
+// When drainPools is true (for example, while yielding or draining for a
+// superseded branch baseline Run), Busy warm sandboxes finish their current
+// eval while all non-Busy sandboxes are torn down and no new evals are leased.
 func (r *RunReconciler) reconcileExistingEvalSetPools(
 	ctx context.Context,
 	req ctrl.Request,
 	run *v1alpha1.Run,
 	plan *evalSetPlan,
+	drainPools bool,
 ) (evalSetReconcileResult, error) {
 	var result evalSetReconcileResult
 	if !plan.hasPooledTasks() && len(run.Status.EvalSetPools) == 0 {
@@ -1253,7 +1258,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		pool := runPools.pools[taskSetName]
 		taskSet, taskSetExists := plan.taskSetsByName[taskSetName]
-		shouldDrain := pendingReadyByTaskSet[taskSetName] == 0
+		shouldDrain := drainPools || pendingReadyByTaskSet[taskSetName] == 0
 		for _, sandboxID := range pool.sortedSandboxIDs() {
 			warm, exists := pool.sandboxes[sandboxID]
 			if !exists {
@@ -1367,7 +1372,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 			continue
 		}
 
-		if pendingReadyByTaskSet[transition.taskSet.Name] == 0 {
+		if drainPools || pendingReadyByTaskSet[transition.taskSet.Name] == 0 {
 			r.teardownWarmSandbox(ctx, run, transition.pool, warm, transition.kubernetesObject)
 			result.stateChanged = true
 			continue
@@ -1411,7 +1416,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Evals, plan, prebuildPhases)
 
 	// 7. Lease eligible ready pending tasks to Idle warm sandboxes, and drain excess Idle sandboxes.
-	if !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
+	if !drainPools && !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
 		if err := r.leasePendingTasksToIdleSandboxes(ctx, req, run, runPools, plan, prebuildPhases, sandboxesByName, &result); err != nil {
 			return result, err
 		}
@@ -1420,7 +1425,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 	// 8. Final drain sweep: delete any non-Busy warm sandboxes for taskSets with zero remaining ready pending tasks.
 	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Evals, plan, prebuildPhases)
 	for _, taskSetName := range runPools.sortedPoolNames() {
-		if pendingReadyByTaskSet[taskSetName] > 0 {
+		if !drainPools && pendingReadyByTaskSet[taskSetName] > 0 {
 			continue
 		}
 		pool := runPools.pools[taskSetName]
@@ -1554,6 +1559,9 @@ func (r *RunReconciler) advanceWarmSandbox(
 		return r.reconcileResettingWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, sandboxesByName, now)
 
 	case v1alpha1.EvalSetSandboxStateIdle:
+		if item.shouldDrain {
+			return teardownFromList()
+		}
 		logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
 		kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, item.warm, sandboxesByName)
 		if observeErr != nil {
