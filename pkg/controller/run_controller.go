@@ -3658,17 +3658,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	// Once Superseded=True is persisted, stay in drain mode without re-listing
-	// branch Runs or Comparisons on every reconcile while in-flight evals finish.
-	var supersede supersedeDecision
-	if isRunSuperseded(run) {
-		supersede.state = supersedeDrain
-	} else {
-		var supersedeErr error
-		supersede, supersedeErr = r.evaluateRunSupersession(ctx, run)
-		if supersedeErr != nil {
-			return ctrl.Result{}, supersedeErr
-		}
+	// Once Superseded=True is persisted, evaluateRunSupersession stays in drain
+	// mode without re-listing branch Runs or Comparisons unless an active
+	// prebuild with an input hash still needs cancellation checking.
+	supersede, supersedeErr := r.evaluateRunSupersession(ctx, run)
+	if supersedeErr != nil {
+		return ctrl.Result{}, supersedeErr
 	}
 	if supersede.state == supersedeDrain {
 		hasPending := slices.ContainsFunc(run.Status.Evals, func(eval v1alpha1.EvalStatus) bool {
@@ -3706,20 +3701,16 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	var reconcileErrs []error
 
-	var prebuildResult prebuildReconcileResult
-	if supersede.state != supersedeDrain {
-		var err error
-		prebuildResult, err = r.reconcilePrebuilds(ctx, req, run, manifest)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if prebuildResult.err != nil {
-			reconcileErrs = append(reconcileErrs, prebuildResult.err)
-		}
+	prebuildResult, err := r.reconcilePrebuilds(ctx, req, run, manifest, supersede.supersededPrebuilds, supersede.state == supersedeDrain)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if prebuildResult.err != nil {
+		reconcileErrs = append(reconcileErrs, prebuildResult.err)
 	}
 
 	evalSetPlan := buildEvalSetPlan(manifest)
-	drainPools := supersede.state != supersedeNone
+	drainPools := supersede.state != supersedeNone || isRunSuperseded(run)
 	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan, drainPools)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -3798,7 +3789,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	// (capped cluster-wide by GlobalMaxParallelEvals, and by MaxParallelKindSandboxes for
 	// kind-cluster sandboxes).
 	availableSlots := r.maxParallelEvals() - runningStandaloneCount - taskSetResult.activeWarmSandboxCount
-	if supersede.state != supersedeNone {
+	if supersede.state != supersedeNone || isRunSuperseded(run) {
 		availableSlots = 0
 	}
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
