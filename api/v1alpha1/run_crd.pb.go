@@ -68,7 +68,7 @@ const (
 )
 
 // PrebuildPhase defines the lifecycle phase of a manifest prebuild.
-// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed
+// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed;Skipped
 type PrebuildPhase string
 
 const (
@@ -83,6 +83,9 @@ const (
 
 	// PrebuildPhaseFailed means the prebuild encountered an error and dependent evals will be failed.
 	PrebuildPhaseFailed PrebuildPhase = "Failed"
+
+	// PrebuildPhaseSkipped means the prebuild was skipped or cancelled (for example, superseded by a newer commit with changed inputs).
+	PrebuildPhaseSkipped PrebuildPhase = "Skipped"
 )
 
 // EvalSetSandboxState defines the lifecycle state of a warm sandbox in an evalSet pool.
@@ -357,7 +360,7 @@ type PrebuildStatus struct {
 	// StartedAt is the time when the prebuild transitioned to Running.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
-	// FinishedAt is the time when the prebuild reached a terminal phase (Completed or Failed).
+	// FinishedAt is the time when the prebuild reached a terminal phase (Completed, Failed, or Skipped).
 	// +optional
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 	// Message is human-readable detail on prebuild status or failure.

@@ -151,6 +151,8 @@ func (e PrebuildPhase) MarshalJSON() ([]byte, error) {
 		return json.Marshal("Completed")
 	case PrebuildPhase_PREBUILD_PHASE_FAILED:
 		return json.Marshal("Failed")
+	case PrebuildPhase_PREBUILD_PHASE_SKIPPED:
+		return json.Marshal("Skipped")
 	default:
 		return nil, fmt.Errorf("unknown PrebuildPhase value %d", e)
 	}
@@ -182,6 +184,9 @@ func (e *PrebuildPhase) UnmarshalJSON(data []byte) error {
 		return nil
 	case "Failed":
 		*e = PrebuildPhase_PREBUILD_PHASE_FAILED
+		return nil
+	case "Skipped":
+		*e = PrebuildPhase_PREBUILD_PHASE_SKIPPED
 		return nil
 	default:
 		return fmt.Errorf("unknown PrebuildPhase value %q", raw)
