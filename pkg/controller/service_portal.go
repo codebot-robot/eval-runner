@@ -123,6 +123,10 @@ var DefaultServicePortalAllowedHosts = []string{
 	"files.pythonhosted.org",
 	"*.pythonhosted.org",
 
+	// Rust / crates.io package registry
+	"crates.io",
+	"*.crates.io",
+
 	// Tokenizer assets (tiktoken / OpenAI public encodings)
 	"openaipublic.blob.core.windows.net",
 
