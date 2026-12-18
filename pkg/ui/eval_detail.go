@@ -557,18 +557,26 @@ func computeEvalSummary(collection evalExecutionCollection) evalSummaryMetrics {
 	return summary
 }
 
-func buildEvalTrendChart(collection evalExecutionCollection, modelColors map[string]string) evalTrendChartData {
-	if len(collection.scoredCommits) < 2 {
+func buildEvalTrendChart(collection evalExecutionCollection, branchCommits []CommitEntry, modelColors map[string]string) evalTrendChartData {
+	if len(collection.scoredCommits) == 0 {
 		return evalTrendChartData{}
 	}
 
-	lines := LinesPerDimensionWithColors(collection.scoredObservations, DimensionModel, collection.scoredCommits, modelColors)
-	chartSVG := BuildRepoSuiteChartSVG(lines, collection.scoredObservations, collection.scoredCommits)
+	chartCommits := branchCommits
+	if len(chartCommits) == 0 {
+		chartCommits = collection.scoredCommits
+	}
+	if len(chartCommits) < 2 {
+		return evalTrendChartData{}
+	}
+
+	lines := LinesPerDimensionWithColors(collection.scoredObservations, DimensionModel, chartCommits, modelColors)
+	chartSVG := BuildRepoSuiteChartSVG(lines, collection.scoredObservations, chartCommits)
 	chart := evalTrendChartData{
 		hasTrendChart:    chartSVG.HasPoints,
 		chartSVG:         chartSVG,
-		firstCommitShort: ShortCommit(collection.scoredCommits[0].SHA),
-		lastCommitShort:  ShortCommit(collection.scoredCommits[len(collection.scoredCommits)-1].SHA),
+		firstCommitShort: ShortCommit(chartCommits[0].SHA),
+		lastCommitShort:  ShortCommit(chartCommits[len(chartCommits)-1].SHA),
 	}
 	if len(lines) > 1 {
 		chart.hasModelBreakdown = true
@@ -884,7 +892,8 @@ func buildRepoEvalDetailView(
 		summary.scoreClass = "neutral"
 	}
 
-	trendChart := buildEvalTrendChart(collection, modelColors)
+	branchCommits := collectSeriesCommits(seriesRuns)
+	trendChart := buildEvalTrendChart(collection, branchCommits, modelColors)
 	executionRows := buildEvalExecutionRows(collection.records, repo, branch, includeBranch, linkNamespace, hasStorage)
 
 	latest := collection.records[0]
