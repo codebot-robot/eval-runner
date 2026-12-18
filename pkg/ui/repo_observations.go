@@ -538,6 +538,26 @@ func (obs *RepoObservations) forModel(model string) *RepoObservations {
 	)
 }
 
+func collectSeriesCommits(seriesRuns []seriesRun) []CommitEntry {
+	orderedCommits := make([]CommitEntry, 0, len(seriesRuns))
+	seenCommits := make(map[string]struct{}, len(seriesRuns))
+	for _, entry := range seriesRuns {
+		commitSHA := runCommitSHA(entry.run)
+		if commitSHA == "" {
+			continue
+		}
+		if _, exists := seenCommits[commitSHA]; exists {
+			continue
+		}
+		seenCommits[commitSHA] = struct{}{}
+		orderedCommits = append(orderedCommits, CommitEntry{
+			SHA:        commitSHA,
+			CommitTime: entry.commitTime,
+		})
+	}
+	return orderedCommits
+}
+
 func buildRepoObservationsFromSeries(
 	ref RepoRef,
 	resolvedBranch string,
@@ -552,21 +572,7 @@ func buildRepoObservationsFromSeries(
 	totalRuns int,
 	matched []seriesRun,
 ) *RepoObservations {
-	var orderedCommits []CommitEntry
-	seenCommits := make(map[string]bool)
-	for _, sr := range matched {
-		commit := runCommitSHA(sr.run)
-		if commit == "" {
-			continue
-		}
-		if !seenCommits[commit] {
-			seenCommits[commit] = true
-			orderedCommits = append(orderedCommits, CommitEntry{
-				SHA:        commit,
-				CommitTime: sr.commitTime,
-			})
-		}
-	}
+	orderedCommits := collectSeriesCommits(matched)
 
 	byCommit := make(map[string]map[string][]EvalObservation)
 	byEval := make(map[string][]EvalObservation)

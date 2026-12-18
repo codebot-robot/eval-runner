@@ -843,9 +843,16 @@ func TestRepoEvalDetail_AllSamplesErroredCompletedEvalConsistency(t *testing.T) 
 				t.Errorf("expected body to contain %q, got:\n%s", expected, body)
 			}
 		}
-		// Only 1 commit has scored samples, so the multi-commit trend chart should be omitted.
-		if strings.Contains(body, "Score Over Time") {
-			t.Errorf("expected trend chart to be omitted when only 1 commit has scored samples")
+		// Only 1 commit has scored samples, so the branch-anchored chart plots that point
+		// with trailing blank space and does not inject a 0.00 point or polyline for 2222222.
+		if !strings.Contains(body, "Score Over Time") {
+			t.Errorf("expected trend chart to render across multi-commit branch window")
+		}
+		if got := strings.Count(body, "<circle "); got != 1 {
+			t.Errorf("expected exactly 1 scored chart point, got %d", got)
+		}
+		if strings.Contains(body, "<polyline ") {
+			t.Errorf("expected no polyline connecting scored commit to all-errored commit")
 		}
 	})
 
@@ -870,6 +877,9 @@ func TestRepoEvalDetail_AllSamplesErroredCompletedEvalConsistency(t *testing.T) 
 		}
 		if strings.Contains(body, "0.00") {
 			t.Errorf("expected unscored all-errored eval not to report 0.00")
+		}
+		if strings.Contains(body, "Score Over Time") {
+			t.Errorf("expected trend chart to be omitted when eval has zero scored samples")
 		}
 	})
 }
@@ -1419,4 +1429,145 @@ func TestRepoEvalDetail_DisplaysCommitTimeMatchingSortOrder(t *testing.T) {
 	if newerIndex < 0 || olderIndex < 0 || oldestIndex < 0 || !(newerIndex < olderIndex && olderIndex < oldestIndex) {
 		t.Errorf("expected commit-time cells in newest-first order (4h < 6h < 8h), got indices %d, %d, %d in:\n%s", newerIndex, olderIndex, oldestIndex, tableBody)
 	}
+}
+
+func TestRepoEvalDetail_TrendChartAnchorsToBranchSpanWithGaps(t *testing.T) {
+	baseTime := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+
+	makeRun := func(name, commit, model string, offset time.Duration, phase v1alpha1.RunPhase, evals []v1alpha1.EvalStatus) v1alpha1.Run {
+		commitTime := baseTime.Add(offset)
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(commitTime),
+				Labels:            map[string]string{"evalrunner.gke-labs.dev/branch": "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": commitTime.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: commit},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: phase,
+				Evals: evals,
+			},
+		}
+	}
+	scoredEval := func(id string, successes, samples int) v1alpha1.EvalStatus {
+		rate := float64(successes) / float64(samples)
+		return v1alpha1.EvalStatus{
+			ID:          id,
+			Phase:       v1alpha1.EvalPhaseCompleted,
+			Samples:     samples,
+			Successes:   successes,
+			SuccessRate: &rate,
+		}
+	}
+
+	// 6-hour branch window: scored at 0h, 1h, [gap at 2h failed prebuild], 3h, 4h,
+	// followed by a newer branch commit at 6h where target eval was removed from .evals/list.
+	runs := []v1alpha1.Run{
+		makeRun("base-1111111", "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "gemini-2.5-pro", 0, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			scoredEval("suite/target", 5, 10),
+			scoredEval("suite/once", 8, 10),
+		}),
+		makeRun("base-2222222", "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "gemini-2.5-pro", 1*time.Hour, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			scoredEval("suite/target", 7, 10),
+		}),
+		makeRun("base-3333333", "3333333ccccccccccccccccccccccccccccccccc", "gemini-2.5-pro", 2*time.Hour, v1alpha1.RunPhaseFailed, []v1alpha1.EvalStatus{
+			{ID: "suite/target", Phase: v1alpha1.EvalPhaseFailed, Samples: 0, Message: "prebuild failed"},
+			{ID: "suite/never-scored", Phase: v1alpha1.EvalPhaseFailed, Samples: 0, Message: "prebuild failed"},
+		}),
+		makeRun("base-4444444", "4444444ddddddddddddddddddddddddddddddddd", "gemini-2.5-pro", 3*time.Hour, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			scoredEval("suite/target", 8, 10),
+		}),
+		makeRun("base-5555555", "5555555eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "gemini-2.5-pro", 4*time.Hour, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			scoredEval("suite/target", 9, 10),
+		}),
+		makeRun("base-6666666", "6666666fffffffffffffffffffffffffffffffff", "gemini-2.5-flash", 6*time.Hour, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			scoredEval("suite/other", 10, 10),
+		}),
+	}
+	seriesRuns := collectSeries(runs, repo, "main", "")
+
+	t.Run("InteriorGapAndTrailingBlankSpace", func(t *testing.T) {
+		allCollection := collectEvalExecutions(seriesRuns, "suite/target")
+		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/target", seriesRuns, allCollection, false)
+
+		if !view.HasTrendChart {
+			t.Fatalf("expected HasTrendChart = true")
+		}
+		if view.FirstCommitShort != "1111111" || view.LastCommitShort != "6666666" {
+			t.Errorf("commit span = %q -> %q, want %q -> %q", view.FirstCommitShort, view.LastCommitShort, "1111111", "6666666")
+		}
+		if len(view.SVG.XAxisTicks) != 3 ||
+			view.SVG.XAxisTicks[0].Text != "Oct 20 00:00 UTC" ||
+			view.SVG.XAxisTicks[1].Text != "Oct 20 03:00 UTC" ||
+			view.SVG.XAxisTicks[2].Text != "Oct 20 06:00 UTC" {
+			t.Errorf("unexpected XAxisTicks: %+v", view.SVG.XAxisTicks)
+		}
+
+		// Expect 4 scored circles at 0h (60.0), 1h (146.7), 3h (320.0), 4h (406.7);
+		// none at the 2h failed prebuild or 6h trailing branch commit (580.0).
+		wantCX := []float64{60.0, 146.7, 320.0, 406.7}
+		if len(view.SVG.Circles) != len(wantCX) {
+			t.Fatalf("got %d circles, want %d (%+v)", len(view.SVG.Circles), len(wantCX), view.SVG.Circles)
+		}
+		for i, want := range wantCX {
+			if view.SVG.Circles[i].CX != want {
+				t.Errorf("circle[%d].CX = %v, want %v", i, view.SVG.Circles[i].CX, want)
+			}
+		}
+
+		// Interior gap at 2h must break both the polyline and CI band into 2 separate segments
+		// that stop at 406.7 rather than stretching to the right edge (580.0).
+		if len(view.SVG.Polylines) != 2 {
+			t.Fatalf("got %d polylines, want 2 split across interior gap: %+v", len(view.SVG.Polylines), view.SVG.Polylines)
+		}
+		if !strings.Contains(view.SVG.Polylines[0].Points, "60.0,") || !strings.Contains(view.SVG.Polylines[0].Points, "146.7,") || strings.Contains(view.SVG.Polylines[0].Points, "320.0,") {
+			t.Errorf("first polyline should span 0h..1h only, got %q", view.SVG.Polylines[0].Points)
+		}
+		if !strings.Contains(view.SVG.Polylines[1].Points, "320.0,") || !strings.Contains(view.SVG.Polylines[1].Points, "406.7,") || strings.Contains(view.SVG.Polylines[1].Points, "580.0,") {
+			t.Errorf("second polyline should span 3h..4h with trailing blank space before 580.0, got %q", view.SVG.Polylines[1].Points)
+		}
+		if len(view.SVG.Polygons) != 2 {
+			t.Errorf("got %d CI polygons, want 2 split across interior gap", len(view.SVG.Polygons))
+		}
+	})
+
+	t.Run("ModelFilterKeepsBranchTimeWindow", func(t *testing.T) {
+		allCollection := collectEvalExecutions(seriesRuns, "suite/target")
+		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "gemini-2.5-pro", "suite/target", seriesRuns, allCollection, false)
+
+		if !view.HasTrendChart {
+			t.Fatalf("expected HasTrendChart = true under model filter")
+		}
+		if view.LastCommitShort != "6666666" {
+			t.Errorf("LastCommitShort = %q, want %q from full branch series", view.LastCommitShort, "6666666")
+		}
+		if len(view.SVG.Circles) != 4 || view.SVG.Circles[3].CX != 406.7 {
+			t.Errorf("expected rightmost circle at 406.7 leaving trailing blank space, got %+v", view.SVG.Circles)
+		}
+	})
+
+	t.Run("SingleScoredPointRendersInBranchWindowAndZeroScoredOmitsChart", func(t *testing.T) {
+		onceCollection := collectEvalExecutions(seriesRuns, "suite/once")
+		onceView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/once", seriesRuns, onceCollection, false)
+		if !onceView.HasTrendChart || len(onceView.SVG.Circles) != 1 || onceView.SVG.Circles[0].CX != 60.0 || len(onceView.SVG.Polylines) != 0 {
+			t.Errorf("expected 1 point at x=60.0 with trailing blank space and no polyline, got has=%v circles=%+v lines=%+v",
+				onceView.HasTrendChart, onceView.SVG.Circles, onceView.SVG.Polylines)
+		}
+		if onceView.FirstCommitShort != "1111111" || onceView.LastCommitShort != "6666666" {
+			t.Errorf("single-point commit span = %q -> %q, want 1111111 -> 6666666", onceView.FirstCommitShort, onceView.LastCommitShort)
+		}
+
+		unscoredCollection := collectEvalExecutions(seriesRuns, "suite/never-scored")
+		unscoredView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/never-scored", seriesRuns, unscoredCollection, false)
+		if unscoredView.HasTrendChart {
+			t.Errorf("expected HasTrendChart = false when eval has zero scored observations")
+		}
+	})
 }
