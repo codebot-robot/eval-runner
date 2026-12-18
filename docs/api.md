@@ -150,9 +150,9 @@ status:
 | Field | Type | Description |
 |---|---|---|
 | `name` | `string` | Prebuild name matching a key in `Manifest.Prebuilds`. |
-| `phase` | `string` | Execution phase of the prebuild (`Pending`, `Running`, `Completed`, `Failed`). |
+| `phase` | `string` | Execution phase of the prebuild (`Pending`, `Running`, `Completed`, `Failed`, `Skipped`). |
 | `startedAt` | `*metav1.Time` | Timestamp when the prebuild transitioned to `Running`. |
-| `finishedAt` | `*metav1.Time` | Timestamp when the prebuild reached a terminal phase (`Completed`, `Failed`). |
+| `finishedAt` | `*metav1.Time` | Timestamp when the prebuild reached a terminal phase (`Completed`, `Failed`, `Skipped`). |
 | `message` | `string` | Human-readable detail on prebuild status (such as cache hit or failure detail). |
 | `executionID` | `string` | In-flight async process identifier while the prebuild is running (cleared on terminal phase). |
 
