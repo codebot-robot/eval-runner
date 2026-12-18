@@ -67,7 +67,7 @@ enum EvalPhase {
 }
 
 // PrebuildPhase defines the lifecycle phase of a manifest prebuild.
-// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed
+// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed;Skipped
 enum PrebuildPhase {
   PREBUILD_PHASE_UNSPECIFIED = 0;
 
@@ -82,6 +82,9 @@ enum PrebuildPhase {
 
   // PrebuildPhaseFailed means the prebuild encountered an error and dependent evals will be failed.
   PREBUILD_PHASE_FAILED = 4;
+
+  // PrebuildPhaseSkipped means the prebuild was skipped or cancelled (for example, superseded by a newer commit with changed inputs).
+  PREBUILD_PHASE_SKIPPED = 5;
 }
 
 // EvalSetSandboxState defines the lifecycle state of a warm sandbox in an evalSet pool.
@@ -423,7 +426,7 @@ message PrebuildStatus {
   // +optional
   google.protobuf.Timestamp started_at = 3;
 
-  // FinishedAt is the time when the prebuild reached a terminal phase (Completed or Failed).
+  // FinishedAt is the time when the prebuild reached a terminal phase (Completed, Failed, or Skipped).
   // +optional
   google.protobuf.Timestamp finished_at = 4;
 

@@ -56,6 +56,9 @@ const (
 type supersedeDecision struct {
 	state          supersedeState
 	supersedingRun string
+	// supersededPrebuilds maps prebuildName -> supersedingRunName for active prebuilds
+	// whose input hash changed on a newer tracked-branch commit.
+	supersededPrebuilds map[string]string
 }
 
 // isRunSuperseded reports whether the Run has already entered the superseded
@@ -198,9 +201,32 @@ func classifySupersedingRun(newer *v1alpha1.Run, loadManifest func(*v1alpha1.Run
 	return supersedeDrain
 }
 
-// matchingNewerBaselineRuns filters runs to tracked-branch baseline Runs for
-// the same (repository, branch, model) at a strictly newer commit than run.
-func matchingNewerBaselineRuns(run *v1alpha1.Run, runs []v1alpha1.Run) []*v1alpha1.Run {
+func hasActivePrebuildsWithInputHash(run *v1alpha1.Run) bool {
+	if run == nil || run.Status.Discovery == nil || len(run.Status.Discovery.PrebuildInputHashes) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(run.Status.Prebuilds, func(prebuild v1alpha1.PrebuildStatus) bool {
+		return (prebuild.Phase == v1alpha1.PrebuildPhasePending || prebuild.Phase == v1alpha1.PrebuildPhaseRunning) &&
+			prebuildInputHash(run, prebuild.Name) != ""
+	})
+}
+
+// canSupersedePrebuild reports whether candidate has finished discovery without
+// failing or being superseded, so its declared prebuild input hashes reflect an
+// active newer commit.
+func canSupersedePrebuild(candidate *v1alpha1.Run) bool {
+	if candidate == nil || !candidate.DeletionTimestamp.IsZero() || isRunSuperseded(candidate) {
+		return false
+	}
+	return candidate.Status.Phase == v1alpha1.RunPhaseDiscovered ||
+		candidate.Status.Phase == v1alpha1.RunPhaseRunning ||
+		candidate.Status.Phase == v1alpha1.RunPhaseCompleted
+}
+
+// matchingNewerBranchBaselineRuns returns strictly newer tracked-branch baseline
+// Runs for the same (repository, branch) across all models; prebuilds are shared
+// across models by input hash, while eval draining filters further by model.
+func matchingNewerBranchBaselineRuns(run *v1alpha1.Run, runs []v1alpha1.Run) []*v1alpha1.Run {
 	branch, repoRef := run.Labels[consumer.LabelBranch], resolveRunRepoRef(run)
 	if repoRef.IsZero() {
 		return nil
@@ -211,7 +237,6 @@ func matchingNewerBaselineRuns(run *v1alpha1.Run, runs []v1alpha1.Run) []*v1alph
 		if (candidate.Name == run.Name && candidate.Namespace == run.Namespace) ||
 			!isTrackedBranchBaselineRun(candidate) ||
 			candidate.Labels[consumer.LabelBranch] != branch ||
-			candidate.Spec.Model != run.Spec.Model ||
 			!repoRef.Equal(resolveRunRepoRef(candidate)) ||
 			!isStrictlyNewerCommit(candidate, run) {
 			continue
@@ -219,6 +244,66 @@ func matchingNewerBaselineRuns(run *v1alpha1.Run, runs []v1alpha1.Run) []*v1alph
 		newerRuns = append(newerRuns, candidate)
 	}
 	return newerRuns
+}
+
+func filterRunsByModel(runs []*v1alpha1.Run, model string) []*v1alpha1.Run {
+	var matched []*v1alpha1.Run
+	for _, candidate := range runs {
+		if candidate.Spec.Model == model {
+			matched = append(matched, candidate)
+		}
+	}
+	return matched
+}
+
+// selectSupersededPrebuilds identifies active prebuilds whose non-empty
+// prebuildInputHash differs from the newest discovered commit on the same
+// (repository, branch). It preserves in-flight work when the newest commit's
+// hash matches (including reverts restoring the hash), conservatively skips
+// prebuilds where either Run declares no hash, and honors active-Comparison
+// protection.
+func selectSupersededPrebuilds(
+	run *v1alpha1.Run,
+	newerBranchRuns []*v1alpha1.Run,
+	comparisons []v1alpha1.Comparison,
+) map[string]string {
+	if !isTrackedBranchBaselineRun(run) || len(newerBranchRuns) == 0 || !hasActivePrebuildsWithInputHash(run) || isDrainProtectedByComparison(run, comparisons) {
+		return nil
+	}
+	var superseded map[string]string
+	for _, prebuild := range run.Status.Prebuilds {
+		if prebuild.Phase != v1alpha1.PrebuildPhasePending && prebuild.Phase != v1alpha1.PrebuildPhaseRunning {
+			continue
+		}
+		oldHash := prebuildInputHash(run, prebuild.Name)
+		if oldHash == "" {
+			continue
+		}
+		var newestRun *v1alpha1.Run
+		var newestHash string
+		for _, candidate := range newerBranchRuns {
+			if !canSupersedePrebuild(candidate) {
+				continue
+			}
+			candidateHash := prebuildInputHash(candidate, prebuild.Name)
+			if candidateHash == "" {
+				continue
+			}
+			if newestRun == nil ||
+				isStrictlyNewerCommit(candidate, newestRun) ||
+				(pooling.RunCommitSHA(candidate) == pooling.RunCommitSHA(newestRun) && candidate.Name < newestRun.Name) {
+				newestRun = candidate
+				newestHash = candidateHash
+			}
+		}
+		if newestRun != nil && newestHash != oldHash {
+			if superseded == nil {
+				superseded = make(map[string]string)
+			}
+			superseded[prebuild.Name] = newestRun.Name
+		}
+	}
+	return superseded
 }
 
 // selectSupersedeDecision chooses the strongest supersession action across all
@@ -252,8 +337,17 @@ func selectSupersedeDecision(
 // meta.IsNoMatchError is tolerated when Comparison CRDs are absent from a
 // minimal client scheme.
 func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alpha1.Run) (supersedeDecision, error) {
+	alreadySuperseded := isRunSuperseded(run)
+	checkPrebuilds := hasActivePrebuildsWithInputHash(run)
+	var decision supersedeDecision
+	if alreadySuperseded {
+		decision.state = supersedeDrain
+		if !checkPrebuilds {
+			return decision, nil
+		}
+	}
 	if !isTrackedBranchBaselineRun(run) || hasComparisonOwnerReference(run) {
-		return supersedeDecision{}, nil
+		return decision, nil
 	}
 	var runList v1alpha1.RunList
 	if err := r.runClient().List(ctx, &runList, client.InNamespace(run.Namespace), client.MatchingLabels{
@@ -261,9 +355,16 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 	}); err != nil {
 		return supersedeDecision{}, fmt.Errorf("listing branch runs for supersession check: %w", err)
 	}
-	newerRuns := matchingNewerBaselineRuns(run, runList.Items)
-	if len(newerRuns) == 0 {
-		return supersedeDecision{}, nil
+	newerBranchRuns := matchingNewerBranchBaselineRuns(run, runList.Items)
+	if len(newerBranchRuns) == 0 {
+		return decision, nil
+	}
+	var newerModelRuns []*v1alpha1.Run
+	if !alreadySuperseded {
+		newerModelRuns = filterRunsByModel(newerBranchRuns, run.Spec.Model)
+	}
+	if len(newerModelRuns) == 0 && !checkPrebuilds {
+		return decision, nil
 	}
 
 	var comparisons []v1alpha1.Comparison
@@ -275,16 +376,22 @@ func (r *RunReconciler) evaluateRunSupersession(ctx context.Context, run *v1alph
 		comparisons = comparisonList.Items
 	}
 
-	logger := logf.FromContext(ctx)
-	return selectSupersedeDecision(run, newerRuns, comparisons, func(candidate *v1alpha1.Run) *v1alpha1.Manifest {
-		manifest, err := r.getOrLoadManifest(ctx, candidate)
-		if err != nil {
-			logger.V(1).Info("Unable to load manifest for newer branch run during supersession check",
-				"run", run.Name, "newerRun", candidate.Name, "error", err)
-			return nil
-		}
-		return manifest
-	}), nil
+	if !alreadySuperseded {
+		logger := logf.FromContext(ctx)
+		decision = selectSupersedeDecision(run, newerModelRuns, comparisons, func(candidate *v1alpha1.Run) *v1alpha1.Manifest {
+			manifest, err := r.getOrLoadManifest(ctx, candidate)
+			if err != nil {
+				logger.V(1).Info("Unable to load manifest for newer branch run during supersession check",
+					"run", run.Name, "newerRun", candidate.Name, "error", err)
+				return nil
+			}
+			return manifest
+		})
+	}
+	if checkPrebuilds {
+		decision.supersededPrebuilds = selectSupersededPrebuilds(run, newerBranchRuns, comparisons)
+	}
+	return decision, nil
 }
 
 // applySupersededToRunStatus transitions only Pending evals to Skipped so

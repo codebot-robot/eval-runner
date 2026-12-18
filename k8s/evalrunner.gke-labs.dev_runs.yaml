@@ -845,7 +845,7 @@ spec:
                       type: string
                     finishedAt:
                       description: FinishedAt is the time when the prebuild reached
-                        a terminal phase (Completed or Failed).
+                        a terminal phase (Completed, Failed, or Skipped).
                       format: date-time
                       type: string
                     message:
@@ -862,6 +862,7 @@ spec:
                       - Running
                       - Completed
                       - Failed
+                      - Skipped
                       type: string
                     servicePortalBoundPodUID:
                       description: |-

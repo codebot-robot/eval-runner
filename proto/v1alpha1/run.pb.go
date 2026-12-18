@@ -171,7 +171,7 @@ func (EvalPhase) EnumDescriptor() ([]byte, []int) {
 }
 
 // PrebuildPhase defines the lifecycle phase of a manifest prebuild.
-// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed
+// +kubebuilder:validation:Enum=Pending;Running;Completed;Failed;Skipped
 type PrebuildPhase int32
 
 const (
@@ -184,6 +184,8 @@ const (
 	PrebuildPhase_PREBUILD_PHASE_COMPLETED PrebuildPhase = 3
 	// PrebuildPhaseFailed means the prebuild encountered an error and dependent evals will be failed.
 	PrebuildPhase_PREBUILD_PHASE_FAILED PrebuildPhase = 4
+	// PrebuildPhaseSkipped means the prebuild was skipped or cancelled (for example, superseded by a newer commit with changed inputs).
+	PrebuildPhase_PREBUILD_PHASE_SKIPPED PrebuildPhase = 5
 )
 
 // Enum value maps for PrebuildPhase.
@@ -194,6 +196,7 @@ var (
 		2: "PREBUILD_PHASE_RUNNING",
 		3: "PREBUILD_PHASE_COMPLETED",
 		4: "PREBUILD_PHASE_FAILED",
+		5: "PREBUILD_PHASE_SKIPPED",
 	}
 	PrebuildPhase_value = map[string]int32{
 		"PREBUILD_PHASE_UNSPECIFIED": 0,
@@ -201,6 +204,7 @@ var (
 		"PREBUILD_PHASE_RUNNING":     2,
 		"PREBUILD_PHASE_COMPLETED":   3,
 		"PREBUILD_PHASE_FAILED":      4,
+		"PREBUILD_PHASE_SKIPPED":     5,
 	}
 )
 
@@ -1269,7 +1273,7 @@ type PrebuildStatus struct {
 	// StartedAt is the time when the prebuild transitioned to Running.
 	// +optional
 	StartedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	// FinishedAt is the time when the prebuild reached a terminal phase (Completed or Failed).
+	// FinishedAt is the time when the prebuild reached a terminal phase (Completed, Failed, or Skipped).
 	// +optional
 	FinishedAt *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=finished_at,json=finishedAt,proto3" json:"finished_at,omitempty"`
 	// Message is human-readable detail on prebuild status or failure.
@@ -3102,13 +3106,14 @@ const file_proto_v1alpha1_run_proto_rawDesc = "" +
 	"\x12EVAL_PHASE_RUNNING\x10\x02\x12\x18\n" +
 	"\x14EVAL_PHASE_COMPLETED\x10\x03\x12\x15\n" +
 	"\x11EVAL_PHASE_FAILED\x10\x04\x12\x16\n" +
-	"\x12EVAL_PHASE_SKIPPED\x10\x05*\xa0\x01\n" +
+	"\x12EVAL_PHASE_SKIPPED\x10\x05*\xbc\x01\n" +
 	"\rPrebuildPhase\x12\x1e\n" +
 	"\x1aPREBUILD_PHASE_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16PREBUILD_PHASE_PENDING\x10\x01\x12\x1a\n" +
 	"\x16PREBUILD_PHASE_RUNNING\x10\x02\x12\x1c\n" +
 	"\x18PREBUILD_PHASE_COMPLETED\x10\x03\x12\x19\n" +
-	"\x15PREBUILD_PHASE_FAILED\x10\x04*\xbb\x02\n" +
+	"\x15PREBUILD_PHASE_FAILED\x10\x04\x12\x1a\n" +
+	"\x16PREBUILD_PHASE_SKIPPED\x10\x05*\xbb\x02\n" +
 	"\x13EvalSetSandboxState\x12&\n" +
 	"\"EVAL_SET_SANDBOX_STATE_UNSPECIFIED\x10\x00\x12\"\n" +
 	"\x1eEVAL_SET_SANDBOX_STATE_BOOTING\x10\x01\x12%\n" +

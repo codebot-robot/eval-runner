@@ -15,14 +15,21 @@
 package controller
 
 import (
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func testBranchRun(name, commit string, commitTime time.Time, phase v1alpha1.RunPhase, evals ...v1alpha1.EvalStatus) v1alpha1.Run {
@@ -97,7 +104,7 @@ func TestSelectSupersedeDecision(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			newer := matchingNewerBaselineRuns(&tc.run, []v1alpha1.Run{tc.run, tc.other})
+			newer := filterRunsByModel(matchingNewerBranchBaselineRuns(&tc.run, []v1alpha1.Run{tc.run, tc.other}), tc.run.Spec.Model)
 			got := selectSupersedeDecision(&tc.run, newer, tc.comparisons, func(*v1alpha1.Run) *v1alpha1.Manifest { return tc.manifest })
 			if got.state != tc.want {
 				t.Fatalf("state = %v, want %v", got.state, tc.want)
@@ -129,4 +136,156 @@ func TestApplySupersededToRunStatus(t *testing.T) {
 	if !meta.IsStatusConditionTrue(status.Conditions, v1alpha1.ConditionTypeSuperseded) {
 		t.Fatalf("expected Superseded=True condition")
 	}
+}
+
+func withPrebuildState(run v1alpha1.Run, phase v1alpha1.PrebuildPhase, hashes map[string]string) v1alpha1.Run {
+	copied := *run.DeepCopy()
+	if phase != "" {
+		copied.Status.Prebuilds = []v1alpha1.PrebuildStatus{{Name: "img", Phase: phase}}
+	}
+	if hashes != nil {
+		copied.Status.Discovery = &v1alpha1.RunDiscoveryStatus{PrebuildInputHashes: hashes}
+	}
+	return copied
+}
+
+func TestSelectSupersededPrebuilds(t *testing.T) {
+	t0 := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
+	t1, t2 := t0.Add(5*time.Minute), t0.Add(10*time.Minute)
+	sha1, sha2, sha3 := "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"
+
+	oldRunning := withPrebuildState(testBranchRun("base-old", sha1, t0, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhaseRunning, map[string]string{"img": "hash-1"})
+	oldPending := withPrebuildState(testBranchRun("base-old", sha1, t0, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, map[string]string{"img": "hash-1"})
+	oldCompleted := withPrebuildState(testBranchRun("base-old", sha1, t0, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhaseCompleted, map[string]string{"img": "hash-1"})
+	oldWithoutHash := withPrebuildState(testBranchRun("base-old", sha1, t0, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhaseRunning, nil)
+
+	manualOld := *oldRunning.DeepCopy()
+	delete(manualOld.Labels, consumer.LabelBranch)
+	prOld := *oldRunning.DeepCopy()
+	prOld.Labels[consumer.LabelPR] = "42"
+	ownedOld := *oldRunning.DeepCopy()
+	ownedOld.OwnerReferences = []metav1.OwnerReference{{Kind: "Comparison", Name: "cmp-1"}}
+
+	newerDifferentHash := withPrebuildState(testBranchRun("base-new", sha2, t1, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, map[string]string{"img": "hash-2"})
+	newerDifferentHashOtherModel := *newerDifferentHash.DeepCopy()
+	newerDifferentHashOtherModel.Name = "base-new-other-model"
+	newerDifferentHashOtherModel.Spec.Model = "anthropic/claude-sonnet-4"
+	newerSameHash := withPrebuildState(testBranchRun("base-new", sha2, t1, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, map[string]string{"img": "hash-1"})
+	revertToOldHash := withPrebuildState(testBranchRun("base-revert", sha3, t2, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, map[string]string{"img": "hash-1"})
+	newerWithoutHash := withPrebuildState(testBranchRun("base-new", sha2, t1, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, nil)
+	newerDiscovering := withPrebuildState(testBranchRun("base-new", sha2, t1, v1alpha1.RunPhaseDiscovering), "", map[string]string{"img": "hash-2"})
+	newerFailed := withPrebuildState(testBranchRun("base-new", sha2, t1, v1alpha1.RunPhaseFailed), v1alpha1.PrebuildPhaseFailed, map[string]string{"img": "hash-2"})
+	sameCommit := withPrebuildState(testBranchRun("base-old-topup", sha1, t1, v1alpha1.RunPhaseRunning), v1alpha1.PrebuildPhasePending, map[string]string{"img": "hash-2"})
+	replayNewer := *newerDifferentHash.DeepCopy()
+	replayNewer.Annotations[discovery.AnnotationModelCacheMode] = "replay"
+
+	activeComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning}}}
+	completedComparison := []v1alpha1.Comparison{{Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-old"}}, Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted}}}
+
+	tests := []struct {
+		name        string
+		run         v1alpha1.Run
+		others      []v1alpha1.Run
+		comparisons []v1alpha1.Comparison
+		want        map[string]string
+	}{
+		{"running prebuild different hash cancels", oldRunning, []v1alpha1.Run{newerDifferentHash}, nil, map[string]string{"img": "base-new"}},
+		{"pending prebuild different hash cancels", oldPending, []v1alpha1.Run{newerDifferentHash}, nil, map[string]string{"img": "base-new"}},
+		{"cross-model different hash cancels", oldRunning, []v1alpha1.Run{newerDifferentHashOtherModel}, nil, map[string]string{"img": "base-new-other-model"}},
+		{"same hash keeps running", oldRunning, []v1alpha1.Run{newerSameHash}, nil, nil},
+		{"newest revert restoring hash keeps running", oldRunning, []v1alpha1.Run{newerDifferentHash, revertToOldHash}, nil, nil},
+		{"no hash on old run keeps running", oldWithoutHash, []v1alpha1.Run{newerDifferentHash}, nil, nil},
+		{"no hash on newer run keeps running", oldRunning, []v1alpha1.Run{newerWithoutHash}, nil, nil},
+		{"newer discovering keeps running", oldRunning, []v1alpha1.Run{newerDiscovering}, nil, nil},
+		{"newer failed keeps running", oldRunning, []v1alpha1.Run{newerFailed}, nil, nil},
+		{"completed prebuild untouched", oldCompleted, []v1alpha1.Run{newerDifferentHash}, nil, nil},
+		{"manual run excluded", manualOld, []v1alpha1.Run{newerDifferentHash}, nil, nil},
+		{"PR run excluded", prOld, []v1alpha1.Run{newerDifferentHash}, nil, nil},
+		{"replay newer run excluded", oldRunning, []v1alpha1.Run{replayNewer}, nil, nil},
+		{"same commit excluded", oldRunning, []v1alpha1.Run{sameCommit}, nil, nil},
+		{"Comparison owner protected", ownedOld, []v1alpha1.Run{newerDifferentHash}, nil, nil},
+		{"active Comparison protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, activeComparison, nil},
+		{"completed Comparison not protected", oldRunning, []v1alpha1.Run{newerDifferentHash}, completedComparison, map[string]string{"img": "base-new"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			allRuns := append([]v1alpha1.Run{tc.run}, tc.others...)
+			newer := matchingNewerBranchBaselineRuns(&tc.run, allRuns)
+			got := selectSupersededPrebuilds(&tc.run, newer, tc.comparisons)
+			if !maps.Equal(got, tc.want) {
+				t.Fatalf("selectSupersededPrebuilds = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestApplyPrebuildStatusUpdates_Superseded(t *testing.T) {
+	now := metav1.NewTime(time.Date(2026, 12, 18, 10, 15, 0, 0, time.UTC))
+	manifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{"img": {Image: "builder:v1", Command: []string{"build"}}},
+		Evals:     []v1alpha1.ManifestEval{{ID: "eval-dependent", Prebuild: "img"}, {ID: "eval-independent"}},
+	}
+	skipUpdate := map[string]prebuildUpdate{
+		"img": {phase: v1alpha1.PrebuildPhaseSkipped, finishedAt: &now, setFinished: true, message: "skipped: superseded by base-new (prebuild input hash changed)"},
+	}
+
+	// Partial: independent pending eval remains -> only dependent eval is skipped, Run is not yet Superseded.
+	partial := &v1alpha1.RunStatus{
+		Phase:     v1alpha1.RunPhaseRunning,
+		Prebuilds: []v1alpha1.PrebuildStatus{{Name: "img", Phase: v1alpha1.PrebuildPhaseRunning}},
+		Evals:     []v1alpha1.EvalStatus{{ID: "eval-dependent", Phase: v1alpha1.EvalPhasePending}, {ID: "eval-independent", Phase: v1alpha1.EvalPhasePending}},
+	}
+	skipped := collectDependentEvalsForPrebuildPhase(partial.Evals, applyPrebuildUpdatesCopy(partial.Prebuilds, skipUpdate), manifest, v1alpha1.PrebuildPhaseSkipped, 512)
+	applyPrebuildStatusUpdates(partial, 1, skipUpdate, nil, skipped, "base-new", now)
+	if partial.Prebuilds[0].Phase != v1alpha1.PrebuildPhaseSkipped || partial.Evals[0].Phase != v1alpha1.EvalPhaseSkipped || partial.Evals[1].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("unexpected partial status: prebuilds=%+v evals=%+v", partial.Prebuilds, partial.Evals)
+	}
+	if meta.IsStatusConditionTrue(partial.Conditions, v1alpha1.ConditionTypeSuperseded) {
+		t.Fatalf("expected Superseded condition to remain unset while independent eval is Pending")
+	}
+
+	// Complete: all remaining pending evals depended on the skipped prebuild -> Run marked Superseded.
+	allDependent := &v1alpha1.RunStatus{
+		Phase:     v1alpha1.RunPhaseRunning,
+		Prebuilds: []v1alpha1.PrebuildStatus{{Name: "img", Phase: v1alpha1.PrebuildPhaseRunning}},
+		Evals:     []v1alpha1.EvalStatus{{ID: "eval-dependent", Phase: v1alpha1.EvalPhasePending}},
+	}
+	skippedAll := collectDependentEvalsForPrebuildPhase(allDependent.Evals, applyPrebuildUpdatesCopy(allDependent.Prebuilds, skipUpdate), manifest, v1alpha1.PrebuildPhaseSkipped, 512)
+	applyPrebuildStatusUpdates(allDependent, 2, skipUpdate, nil, skippedAll, "base-new", now)
+	if !meta.IsStatusConditionTrue(allDependent.Conditions, v1alpha1.ConditionTypeSuperseded) {
+		t.Fatalf("expected Superseded=True condition when no pending evals or active prebuilds remain")
+	}
+}
+
+func TestCleanupPrebuildSandbox_Idempotent(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add corev1 scheme: %v", err)
+	}
+	if err := sandboxv1beta1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add sandbox scheme: %v", err)
+	}
+
+	sandboxName := discovery.PrebuildSandboxNameForRun("base-old", "kind-images")
+	secretName := discovery.PrebuildAuthSecretNameForRun("base-old", "kind-images")
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secretName, Namespace: "eval-runner"}},
+	).Build()
+
+	reconciler := &RunReconciler{Client: kubeClient, SandboxNamespace: "eval-runner-sandbox"}
+	target := prebuildCleanupTarget{prebuildName: "kind-images"}
+
+	// Deleting with sandbox == nil resolves the deterministic name and removes both sandbox and auth secret.
+	reconciler.cleanupPrebuildSandbox(t.Context(), "eval-runner", "base-old", target)
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: sandboxName}, &sandboxv1beta1.Sandbox{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected prebuild sandbox deleted, got err=%v", err)
+	}
+	if err := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: secretName}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected prebuild auth secret deleted, got err=%v", err)
+	}
+
+	// Retrying cleanup after resources are already gone succeeds cleanly.
+	reconciler.cleanupPrebuildSandbox(t.Context(), "eval-runner", "base-old", target)
 }

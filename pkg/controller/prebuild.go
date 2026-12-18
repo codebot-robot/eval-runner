@@ -572,6 +572,8 @@ func (r *RunReconciler) reconcilePrebuilds(
 	req ctrl.Request,
 	run *v1alpha1.Run,
 	manifest *v1alpha1.Manifest,
+	supersededPrebuilds map[string]string,
+	drainOnly bool,
 ) (prebuildReconcileResult, error) {
 	var result prebuildReconcileResult
 	if len(run.Status.Prebuilds) == 0 {
@@ -599,7 +601,9 @@ func (r *RunReconciler) reconcilePrebuilds(
 
 	// Clean up lingering sandboxes for prebuilds already in a terminal phase.
 	for _, prebuildStatus := range run.Status.Prebuilds {
-		if prebuildStatus.Phase == v1alpha1.PrebuildPhaseCompleted || prebuildStatus.Phase == v1alpha1.PrebuildPhaseFailed {
+		if prebuildStatus.Phase == v1alpha1.PrebuildPhaseCompleted ||
+			prebuildStatus.Phase == v1alpha1.PrebuildPhaseFailed ||
+			prebuildStatus.Phase == v1alpha1.PrebuildPhaseSkipped {
 			if sandbox, exists := sandboxesByPrebuild[prebuildStatus.Name]; exists {
 				r.cleanupPrebuildSandbox(ctx, run.Namespace, run.Name, prebuildCleanupTarget{
 					prebuildName: prebuildStatus.Name,
@@ -616,8 +620,23 @@ func (r *RunReconciler) reconcilePrebuilds(
 	maxMessageBytes := r.maxMessageBytes()
 
 	outcomes := make([]prebuildChildOutcome, len(run.Status.Prebuilds))
+	supersededByRun := ""
 	var waitGroup sync.WaitGroup
 	for i, prebuildStatus := range run.Status.Prebuilds {
+		if prebuildStatus.Phase == v1alpha1.PrebuildPhasePending || prebuildStatus.Phase == v1alpha1.PrebuildPhaseRunning {
+			if supersedingRun, superseded := supersededPrebuilds[prebuildStatus.Name]; superseded {
+				logger.Info("Cancelling superseded prebuild with changed input hash",
+					"prebuild", prebuildStatus.Name, "supersedingRun", supersedingRun)
+				if supersededByRun == "" {
+					supersededByRun = supersedingRun
+				}
+				outcomes[i] = cancelSupersededPrebuildOutcome(prebuildStatus.Name, supersedingRun, sandboxesByPrebuild, statusNow, maxMessageBytes)
+				continue
+			}
+		}
+		if drainOnly {
+			continue
+		}
 		switch prebuildStatus.Phase {
 		case v1alpha1.PrebuildPhasePending:
 			waitGroup.Add(1)
@@ -669,27 +688,31 @@ func (r *RunReconciler) reconcilePrebuilds(
 		}
 	}
 
-	// Determine whether any Pending tasks need to be failed due to a Failed prebuild.
+	// Determine whether any Pending evals need to be skipped or failed due to Skipped/Failed prebuilds.
 	effectivePrebuilds := applyPrebuildUpdatesCopy(run.Status.Prebuilds, updates)
-	failedDependentTasks := collectFailedDependentTasks(run.Status.Evals, effectivePrebuilds, manifest, maxMessageBytes)
+	skippedDependentEvals := collectDependentEvalsForPrebuildPhase(run.Status.Evals, effectivePrebuilds, manifest, v1alpha1.PrebuildPhaseSkipped, maxMessageBytes)
+	failedDependentTasks := collectDependentEvalsForPrebuildPhase(run.Status.Evals, effectivePrebuilds, manifest, v1alpha1.PrebuildPhaseFailed, maxMessageBytes)
 
-	if len(updates) > 0 || len(failedDependentTasks) > 0 {
-		if hasPhaseOrExecutionUpdate || len(failedDependentTasks) > 0 {
+	if len(updates) > 0 || len(skippedDependentEvals) > 0 || len(failedDependentTasks) > 0 {
+		if hasPhaseOrExecutionUpdate || len(skippedDependentEvals) > 0 || len(failedDependentTasks) > 0 {
 			result.hasStatusUpdates = true
 		}
 		err := r.updateRunStatus(ctx, req.NamespacedName, func(status *v1alpha1.RunStatus, generation int64) {
-			applyPrebuildStatusUpdates(status, updates, failedDependentTasks, statusNow)
+			applyPrebuildStatusUpdates(status, generation, updates, failedDependentTasks, skippedDependentEvals, supersededByRun, statusNow)
 		})
 		if err != nil {
 			return result, err
 		}
-		applyPrebuildStatusUpdates(&run.Status, updates, failedDependentTasks, statusNow)
+		applyPrebuildStatusUpdates(&run.Status, run.Generation, updates, failedDependentTasks, skippedDependentEvals, supersededByRun, statusNow)
 	}
 
 	for _, target := range cleanupTargets {
 		r.cleanupPrebuildSandbox(ctx, run.Namespace, run.Name, target)
 	}
 
+	if len(skippedDependentEvals) > 0 {
+		logger.Info("Skipped evals dependent on superseded prebuilds", "skippedEvals", len(skippedDependentEvals))
+	}
 	if len(failedDependentTasks) > 0 {
 		logger.Info("Failed tasks dependent on failed prebuilds", "failedTasks", len(failedDependentTasks))
 	}
@@ -730,7 +753,8 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 			switch prebuildPhases[requiredImagePrebuild] {
 			case v1alpha1.PrebuildPhaseCompleted:
-			case v1alpha1.PrebuildPhaseFailed:
+			case v1alpha1.PrebuildPhaseFailed, v1alpha1.PrebuildPhaseSkipped:
+				dependentPhase := prebuildPhases[requiredImagePrebuild]
 				reason := ""
 				for _, entry := range run.Status.Prebuilds {
 					if entry.Name == requiredImagePrebuild {
@@ -738,12 +762,9 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 						break
 					}
 				}
-				message := fmt.Sprintf("prebuild %q failed", requiredImagePrebuild)
-				if reason != "" {
-					message = fmt.Sprintf("prebuild %q failed: %s", requiredImagePrebuild, reason)
-				}
+				message := formatDependentPrebuildMessage(requiredImagePrebuild, dependentPhase, reason)
 				return setUpdate(prebuildUpdate{
-					phase:       v1alpha1.PrebuildPhaseFailed,
+					phase:       dependentPhase,
 					finishedAt:  &statusNow,
 					setFinished: true,
 					message:     truncateMessage(message, maxMessageBytes),
@@ -1173,12 +1194,22 @@ func (r *RunReconciler) reconcileRunningPrebuild(
 
 func (r *RunReconciler) cleanupPrebuildSandbox(ctx context.Context, runNamespace, runName string, target prebuildCleanupTarget) {
 	logger := log.FromContext(ctx).WithValues("run", runName, "prebuild", target.prebuildName)
-	if target.sandbox == nil {
-		return
+	sandbox := target.sandbox
+	if sandbox == nil {
+		sandboxName := discovery.PrebuildSandboxNameForRun(runName, target.prebuildName)
+		if sandboxName == "" {
+			return
+		}
+		sandbox = &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      sandboxName,
+				Namespace: r.sandboxNamespace(),
+			},
+		}
 	}
-	sandboxKey := types.NamespacedName{Namespace: target.sandbox.Namespace, Name: target.sandbox.Name}
-	if err := r.Delete(ctx, target.sandbox); err != nil && !apierrors.IsNotFound(err) {
-		logger.Error(err, "Failed to delete prebuild sandbox", "sandbox", target.sandbox.Name)
+	sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
+	if err := r.Delete(ctx, sandbox); err != nil && !apierrors.IsNotFound(err) {
+		logger.Error(err, "Failed to delete prebuild sandbox", "sandbox", sandbox.Name)
 	}
 	r.cleanupPrebuildAuthToken(ctx, runNamespace, runName, target.prebuildName, sandboxKey)
 }
@@ -1217,61 +1248,135 @@ func applyPrebuildUpdatesInPlace(prebuilds []v1alpha1.PrebuildStatus, updates ma
 	}
 }
 
-func collectFailedDependentTasks(
-	tasks []v1alpha1.EvalStatus,
+func cancelSupersededPrebuildOutcome(
+	prebuildName string,
+	supersedingRun string,
+	sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
+	statusNow metav1.Time,
+	maxMessageBytes int,
+) prebuildChildOutcome {
+	message := "skipped: superseded by newer branch baseline run"
+	if supersedingRun != "" {
+		message = fmt.Sprintf("skipped: superseded by %s (prebuild input hash changed)", supersedingRun)
+	}
+	var sandboxPointer *sandboxv1beta1.Sandbox
+	if sandbox, exists := sandboxesByPrebuild[prebuildName]; exists {
+		sandboxCopy := sandbox
+		sandboxPointer = &sandboxCopy
+	}
+	return prebuildChildOutcome{
+		prebuildName: prebuildName,
+		update: &prebuildUpdate{
+			phase:                       v1alpha1.PrebuildPhaseSkipped,
+			finishedAt:                  &statusNow,
+			setFinished:                 true,
+			message:                     truncateMessage(message, maxMessageBytes),
+			executionID:                 "",
+			setExecution:                true,
+			servicePortalBoundPodUID:    "",
+			setServicePortalBoundPodUID: true,
+		},
+		cleanupTarget: &prebuildCleanupTarget{
+			prebuildName: prebuildName,
+			sandbox:      sandboxPointer,
+		},
+	}
+}
+
+func formatDependentPrebuildMessage(name string, phase v1alpha1.PrebuildPhase, detail string) string {
+	if phase == v1alpha1.PrebuildPhaseSkipped {
+		if detail != "" {
+			return fmt.Sprintf("prebuild %q %s", name, detail)
+		}
+		return fmt.Sprintf("prebuild %q skipped", name)
+	}
+	if detail != "" {
+		return fmt.Sprintf("prebuild %q failed: %s", name, detail)
+	}
+	return fmt.Sprintf("prebuild %q failed", name)
+}
+
+func collectDependentEvalsForPrebuildPhase(
+	evals []v1alpha1.EvalStatus,
 	prebuilds []v1alpha1.PrebuildStatus,
 	manifest *v1alpha1.Manifest,
+	phase v1alpha1.PrebuildPhase,
 	maxMessageBytes int,
 ) map[string]string {
-	failedPrebuilds := make(map[string]v1alpha1.PrebuildStatus)
+	matchedPrebuilds := make(map[string]v1alpha1.PrebuildStatus)
 	for _, prebuild := range prebuilds {
-		if prebuild.Phase == v1alpha1.PrebuildPhaseFailed {
-			failedPrebuilds[prebuild.Name] = prebuild
+		if prebuild.Phase == phase {
+			matchedPrebuilds[prebuild.Name] = prebuild
 		}
 	}
-	if len(failedPrebuilds) == 0 {
+	if len(matchedPrebuilds) == 0 {
 		return nil
 	}
 
 	prebuildsByEval := evalPrebuildsByID(manifest)
-	failedEvals := make(map[string]string)
-	for _, evalStatus := range tasks {
+	dependentEvals := make(map[string]string)
+	for _, evalStatus := range evals {
 		if evalStatus.Phase != v1alpha1.EvalPhasePending {
 			continue
 		}
 		for _, prebuildName := range prebuildsByEval[evalStatus.ID] {
-			failedPrebuild, isFailed := failedPrebuilds[prebuildName]
-			if !isFailed {
+			prebuild, matched := matchedPrebuilds[prebuildName]
+			if !matched {
 				continue
 			}
-			message := fmt.Sprintf("prebuild %q failed", prebuildName)
-			if failedPrebuild.Message != "" {
-				message = fmt.Sprintf("prebuild %q failed: %s", prebuildName, failedPrebuild.Message)
-			}
-			failedEvals[evalStatus.ID] = truncateMessage(message, maxMessageBytes)
+			dependentEvals[evalStatus.ID] = truncateMessage(formatDependentPrebuildMessage(prebuildName, phase, prebuild.Message), maxMessageBytes)
 			break
 		}
 	}
-	return failedEvals
+	return dependentEvals
+}
+
+// hasPendingEvalOrActivePrebuild reports whether any unstarted eval or active
+// prebuild remains on the Run, gating when prebuild cancellation marks the Run
+// itself as Superseded so independent pending work can still execute.
+func hasPendingEvalOrActivePrebuild(status *v1alpha1.RunStatus) bool {
+	if slices.ContainsFunc(status.Evals, func(eval v1alpha1.EvalStatus) bool {
+		return eval.Phase == v1alpha1.EvalPhasePending
+	}) {
+		return true
+	}
+	return slices.ContainsFunc(status.Prebuilds, func(prebuild v1alpha1.PrebuildStatus) bool {
+		return prebuild.Phase == v1alpha1.PrebuildPhasePending || prebuild.Phase == v1alpha1.PrebuildPhaseRunning
+	})
 }
 
 func applyPrebuildStatusUpdates(
 	status *v1alpha1.RunStatus,
+	generation int64,
 	updates map[string]prebuildUpdate,
 	failedDependentTasks map[string]string,
+	skippedDependentEvals map[string]string,
+	supersededByRun string,
 	now metav1.Time,
 ) {
 	applyPrebuildUpdatesInPlace(status.Prebuilds, updates)
-	if len(failedDependentTasks) > 0 {
+	if len(skippedDependentEvals) > 0 || len(failedDependentTasks) > 0 {
 		for i := range status.Evals {
-			failureMessage, shouldFail := failedDependentTasks[status.Evals[i].ID]
-			if !shouldFail || status.Evals[i].Phase != v1alpha1.EvalPhasePending {
+			if status.Evals[i].Phase != v1alpha1.EvalPhasePending {
 				continue
 			}
-			status.Evals[i].Phase = v1alpha1.EvalPhaseFailed
-			status.Evals[i].FinishedAt = &now
-			status.Evals[i].Message = failureMessage
+			if skipMessage, shouldSkip := skippedDependentEvals[status.Evals[i].ID]; shouldSkip {
+				finishedAt := now
+				status.Evals[i].Phase = v1alpha1.EvalPhaseSkipped
+				status.Evals[i].FinishedAt = &finishedAt
+				status.Evals[i].Message = skipMessage
+				continue
+			}
+			if failureMessage, shouldFail := failedDependentTasks[status.Evals[i].ID]; shouldFail {
+				finishedAt := now
+				status.Evals[i].Phase = v1alpha1.EvalPhaseFailed
+				status.Evals[i].FinishedAt = &finishedAt
+				status.Evals[i].Message = failureMessage
+			}
 		}
 		status.Summary = ComputeRunSummary(status.Evals)
+	}
+	if supersededByRun != "" && !hasPendingEvalOrActivePrebuild(status) {
+		applySupersededToRunStatus(status, generation, supersededByRun, now)
 	}
 }
