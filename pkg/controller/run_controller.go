@@ -2838,6 +2838,7 @@ func (r *RunReconciler) reserveGlobalSlots(
 	countActive func(context.Context) (int, error),
 	desiredSlots int,
 	maxSlots int,
+	budget func(remaining int) int,
 ) (int, int, func(), error) {
 	r.evalSlotsMu.Lock()
 	defer r.evalSlotsMu.Unlock()
@@ -2849,6 +2850,12 @@ func (r *RunReconciler) reserveGlobalSlots(
 	remaining := maxSlots - activeSandboxes - *reservedCounter
 	if remaining <= 0 || desiredSlots <= 0 {
 		return 0, activeSandboxes, func() {}, nil
+	}
+	if budget != nil {
+		desiredSlots = min(desiredSlots, budget(remaining))
+		if desiredSlots <= 0 {
+			return 0, activeSandboxes, func() {}, nil
+		}
 	}
 	granted := min(desiredSlots, remaining)
 	*reservedCounter += granted
@@ -2864,11 +2871,11 @@ func (r *RunReconciler) reserveGlobalSlots(
 }
 
 func (r *RunReconciler) reserveGlobalEvalSlots(ctx context.Context, desiredSlots, globalMax int) (int, int, func(), error) {
-	return r.reserveGlobalSlots(ctx, &r.reservedEvalSlots, r.countActiveEvalSandboxes, desiredSlots, globalMax)
+	return r.reserveGlobalSlots(ctx, &r.reservedEvalSlots, r.countActiveEvalSandboxes, desiredSlots, globalMax, nil)
 }
 
 func (r *RunReconciler) reserveGlobalKindSlots(ctx context.Context, desiredSlots, maxKindSandboxes int) (int, int, func(), error) {
-	return r.reserveGlobalSlots(ctx, &r.reservedKindSlots, r.countActiveKindSandboxes, desiredSlots, maxKindSandboxes)
+	return r.reserveGlobalSlots(ctx, &r.reservedKindSlots, r.countActiveKindSandboxes, desiredSlots, maxKindSandboxes, nil)
 }
 
 type gcpProjectConfig struct {
@@ -3931,19 +3938,13 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
 		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
-			if pendingKindCount := countPendingKindEvals(run.Status.Evals, evalSetPlan.manifestTasksByID); pendingKindCount > 0 {
-				grantedKindSlots, activeKindSandboxes, release, reserveErr := r.reserveGlobalKindSlots(ctx, min(availableSlots, pendingKindCount), maxKindSandboxes)
-				if reserveErr != nil {
-					return ctrl.Result{}, reserveErr
-				}
-				releaseGlobalKindSlots = release
-				defer releaseGlobalKindSlots()
-				availableKindSlots = grantedKindSlots
-				if availableKindSlots == 0 {
-					logger.V(1).Info("Deferring kind sandbox launch; maxParallelKindSandboxes limit reached",
-						"run", run.Name, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes)
-				}
+			grantedKindSlots, release, reserveErr := r.reserveRankedKindEvalSlots(ctx, run, evalSetPlan, availableSlots, maxKindSandboxes)
+			if reserveErr != nil {
+				return ctrl.Result{}, reserveErr
 			}
+			releaseGlobalKindSlots = release
+			defer releaseGlobalKindSlots()
+			availableKindSlots = grantedKindSlots
 		}
 
 		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
