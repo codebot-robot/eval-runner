@@ -701,11 +701,8 @@ func collectSeries(runs []v1alpha1.Run, ref RepoRef, branch, cohort string) []se
 		if run.Status.Phase != v1alpha1.RunPhaseCompleted && run.Status.Phase != v1alpha1.RunPhaseFailed {
 			continue
 		}
-		if !strings.HasPrefix(run.Name, "base-") {
-			continue
-		}
-		runBranch := run.Labels["evalrunner.gke-labs.dev/branch"]
-		if runBranch == "" {
+		runBranch, ok := baselineRunBranch(run)
+		if !ok {
 			continue
 		}
 		if runBranch != branch && runBranch != sanitizeBranchLabel(branch) {
@@ -2847,11 +2844,8 @@ func (s *Server) handleSeriesList(w http.ResponseWriter, r *http.Request) {
 
 	for i := range runList.Items {
 		run := &runList.Items[i]
-		if !strings.HasPrefix(run.Name, "base-") {
-			continue
-		}
-		branch := run.Labels["evalrunner.gke-labs.dev/branch"]
-		if branch == "" {
+		branch, ok := baselineRunBranch(run)
+		if !ok {
 			continue
 		}
 		if cohortFilter != "" && run.Spec.Cohort != cohortFilter {
@@ -3070,11 +3064,8 @@ func (s *Server) renderSeriesDetailWithList(w http.ResponseWriter, r *http.Reque
 
 	for i := range runList.Items {
 		run := &runList.Items[i]
-		if !strings.HasPrefix(run.Name, "base-") {
-			continue
-		}
-		runBranch := run.Labels["evalrunner.gke-labs.dev/branch"]
-		if runBranch == "" {
+		runBranch, ok := baselineRunBranch(run)
+		if !ok {
 			continue
 		}
 		if runBranch != branch && runBranch != sanitizeBranchLabel(branch) {

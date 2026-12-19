@@ -31,6 +31,21 @@ import (
 
 const defaultRepoBranch = "main"
 
+func isPRRun(run *v1alpha1.Run) bool {
+	return run != nil && strings.TrimSpace(run.Labels[consumer.LabelPR]) != ""
+}
+
+func baselineRunBranch(run *v1alpha1.Run) (string, bool) {
+	if isPRRun(run) || !strings.HasPrefix(run.Name, "base-") {
+		return "", false
+	}
+	branch := strings.TrimSpace(run.Labels[consumer.LabelBranch])
+	if branch == "" {
+		return "", false
+	}
+	return branch, true
+}
+
 type repoBranchTimestamp struct {
 	branch       string
 	commitTime   time.Time
@@ -77,11 +92,8 @@ func collectBaselineBranchTimestamps(runs []v1alpha1.Run, ref RepoRef, matchPhas
 		if !matchPhase(run.Status.Phase) {
 			continue
 		}
-		if !strings.HasPrefix(run.Name, "base-") {
-			continue
-		}
-		branchLabel := strings.TrimSpace(run.Labels[consumer.LabelBranch])
-		if branchLabel == "" {
+		branchLabel, ok := baselineRunBranch(run)
+		if !ok {
 			continue
 		}
 		runRef, ok := runRepoRef(run)
@@ -147,11 +159,8 @@ func collectRunningBaselineRuns(runs []v1alpha1.Run, ref RepoRef, branch, cohort
 		if run.Status.Phase != v1alpha1.RunPhaseRunning {
 			continue
 		}
-		if !strings.HasPrefix(run.Name, "base-") {
-			continue
-		}
-		runBranch := strings.TrimSpace(run.Labels[consumer.LabelBranch])
-		if runBranch == "" {
+		runBranch, ok := baselineRunBranch(run)
+		if !ok {
 			continue
 		}
 		if runBranch != branch && runBranch != sanitizedBranch {
@@ -473,6 +482,9 @@ func buildRepoObservations(runs []v1alpha1.Run, ref RepoRef, requestedBranch, co
 	var repoRuns []*v1alpha1.Run
 	for i := range runs {
 		run := &runs[i]
+		if isPRRun(run) {
+			continue
+		}
 		if runBelongsToRepo(run, ref) {
 			totalRuns++
 			repoRuns = append(repoRuns, run)
