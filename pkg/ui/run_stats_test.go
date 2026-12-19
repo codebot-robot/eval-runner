@@ -15,12 +15,15 @@
 package ui
 
 import (
+	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/sessionserver"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -69,5 +72,53 @@ func TestRunStatsErrorFallback(t *testing.T) {
 		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), want) {
 			t.Errorf("GET %s = %d, expected body containing %q", path, recorder.Code, want)
 		}
+	}
+}
+
+func TestCollectRepoIndexRunRefsForkPR(t *testing.T) {
+	runs := []v1alpha1.Run{
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "base-kube-agents", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelTargetRepo: "gke-labs_kube-agents"}},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git"}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "pr-42-cand", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelRepo: "justinsb_kube-agents", consumer.LabelTargetRepo: "gke-labs_kube-agents"}},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/justinsb/kube-agents.git"}},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "manual-direct", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/direct-org/direct-repo.git"}},
+		},
+	}
+	statsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(sessionserver.RunStatsResponse{Runs: []sessionserver.RunSummary{
+			{Name: "base-kube-agents", RepositoryURL: "https://github.com/gke-labs/kube-agents.git", TargetRepo: "gke-labs_kube-agents"},
+			{Name: "pr-42-cand", RepositoryURL: "https://github.com/justinsb/kube-agents.git", TargetRepo: "gke-labs_kube-agents"},
+			{Name: "manual-direct", RepositoryURL: "https://github.com/direct-org/direct-repo.git"},
+		}})
+	}))
+	t.Cleanup(statsServer.Close)
+
+	kubeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithLists(&v1alpha1.RunList{Items: runs}).Build()
+	wantCounts := map[string]int{"github.com/gke-labs/kube-agents": 2, "github.com/direct-org/direct-repo": 1}
+
+	for _, testCase := range []struct{ name, runServerURL string }{
+		{"kube reader", ""},
+		{"runStats fast path", statsServer.URL},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			server := NewServer(Config{Client: kubeClient, DefaultNamespace: "eval-runner", RunServerURL: testCase.runServerURL})
+			refs, err := server.collectRepoIndexRunRefs(t.Context(), "eval-runner", kubeClient)
+			if err != nil {
+				t.Fatalf("collectRepoIndexRunRefs() error = %v", err)
+			}
+			gotCounts := make(map[string]int, len(refs))
+			for _, ref := range refs {
+				gotCounts[ref.String()]++
+			}
+			if !maps.Equal(gotCounts, wantCounts) {
+				t.Fatalf("got repo counts %v, want %v", gotCounts, wantCounts)
+			}
+		})
 	}
 }

@@ -83,11 +83,12 @@ func repoRefFromURL(rawURL string) (RepoRef, bool) {
 }
 
 // repoHasNoBaselineRuns reports whether summaries prove ref has no active or terminal baseline
-// Runs. If any summary has an empty or unparseable RepositoryURL, it returns false so callers fall
-// back to full Run label matching (evalrunner.gke-labs.dev/repo and target-repo).
+// Runs. Each summary is attributed via TargetRepo before RepositoryURL; if neither resolves to a
+// RepoRef, it returns false so callers fall back to full Run label matching.
 func repoHasNoBaselineRuns(summaries []sessionserver.RunSummary, ref RepoRef) bool {
 	for _, summary := range summaries {
-		summaryRef, ok := repoRefFromURL(summary.RepositoryURL)
+		sourceRef, hasSource := repoRefFromURL(summary.RepositoryURL)
+		summaryRef, ok := resolveRunRepoRef(summary.TargetRepo, sourceRef, hasSource)
 		if !ok {
 			return false
 		}

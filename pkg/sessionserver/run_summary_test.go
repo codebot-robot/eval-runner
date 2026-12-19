@@ -157,9 +157,13 @@ func TestRunStatsBackfillOnOpen(t *testing.T) {
 	})
 	must(t, err)
 	created, err := store1.Create(ctx, sessionserver.KindRun, "eval-runner", "", &protov1alpha1.Run{
-		Metadata: &protov1alpha1.ObjectMeta{Name: "run-backfill", Namespace: "eval-runner"},
+		Metadata: &protov1alpha1.ObjectMeta{
+			Name:      "run-backfill",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{"evalrunner.gke-labs.dev/target-repo": "gke-labs_kube-agents"},
+		},
 		Spec: &protov1alpha1.RunSpec{
-			Repo:  &protov1alpha1.RepoSpec{Url: "https://example.com/repo.git", Commit: "deadbeef"},
+			Repo:  &protov1alpha1.RepoSpec{Url: "https://github.com/justinsb/kube-agents.git", Commit: "deadbeef"},
 			Model: "gemini-2.5-pro",
 		},
 	})
@@ -174,21 +178,39 @@ func TestRunStatsBackfillOnOpen(t *testing.T) {
 	must(t, err)
 	must(t, store1.Close())
 
+	// Simulate an older database whose run_summaries table predates the target_repo column.
 	rawDB, err := sql.Open("sqlite", databasePath)
 	must(t, err)
-	_, err = rawDB.Exec(`DELETE FROM run_summaries`)
+	_, err = rawDB.Exec(`ALTER TABLE run_summaries DROP COLUMN target_repo`)
 	must(t, err)
 	must(t, rawDB.Close())
 
 	store2, err := sessionserver.OpenStore(sessionserver.StoreOptions{Path: databasePath})
 	must(t, err)
-	defer func() { _ = store2.Close() }()
 
-	backfilled, err := store2.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "deadbeef"})
+	migrated, err := store2.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "deadbeef"})
+	must(t, err)
+	if migrated.Totals.RunCount != 1 || migrated.Runs[0].TargetRepo != "gke-labs_kube-agents" {
+		t.Fatalf("expected target_repo migrated for existing row, got %+v", migrated)
+	}
+	must(t, store2.Close())
+
+	rawDB, err = sql.Open("sqlite", databasePath)
+	must(t, err)
+	_, err = rawDB.Exec(`DELETE FROM run_summaries`)
+	must(t, err)
+	must(t, rawDB.Close())
+
+	store3, err := sessionserver.OpenStore(sessionserver.StoreOptions{Path: databasePath})
+	must(t, err)
+	defer func() { _ = store3.Close() }()
+
+	backfilled, err := store3.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "deadbeef"})
 	must(t, err)
 	if backfilled.Totals.RunCount != 1 || math.Abs(backfilled.Totals.TotalCostUSD-1.5) > 1e-9 ||
 		backfilled.Totals.WeightedPassRate == nil || math.Abs(*backfilled.Totals.WeightedPassRate-0.9) > 1e-9 ||
-		backfilled.Runs[0].Name != "run-backfill" || backfilled.Runs[0].Phase != "Completed" {
+		backfilled.Runs[0].Name != "run-backfill" || backfilled.Runs[0].Phase != "Completed" ||
+		backfilled.Runs[0].TargetRepo != "gke-labs_kube-agents" {
 		t.Fatalf("unexpected backfilled stats: %+v", backfilled)
 	}
 }
@@ -309,6 +331,24 @@ func TestBackfillRunSummariesFromSink(t *testing.T) {
 	must(t, err)
 	if updatedStats.Totals.RunCount != 1 || math.Abs(updatedStats.Totals.TotalCostUSD-3.5) > 1e-9 {
 		t.Fatalf("expected updated archived summary cost 3.5, got %+v", updatedStats)
+	}
+
+	// An older snapshot with target-repo backfills target_repo without overwriting newer metrics.
+	completedRun.Labels = map[string]string{"evalrunner.gke-labs.dev/target-repo": "gke-labs_alpha"}
+	completedRun.Status.CostUSD = floatPointer(1.0)
+	completedRun.Status.Evals[0].FinishedAt = &finishedAt
+	_, err = artifacts.StoreRun(ctx, sink, completedRun)
+	must(t, err)
+	count, err = store.BackfillRunSummariesFromSink(ctx, sink)
+	must(t, err)
+	if count != 1 {
+		t.Fatalf("stale snapshot target_repo backfill count = %d, want 1", count)
+	}
+	preservedStats, err := store.QueryRunStats(ctx, sessionserver.RunStatsFilter{Commit: "aaaa111"})
+	must(t, err)
+	if preservedStats.Totals.RunCount != 1 || preservedStats.Runs[0].TargetRepo != "gke-labs_alpha" ||
+		math.Abs(preservedStats.Totals.TotalCostUSD-3.5) > 1e-9 || !preservedStats.Runs[0].UpdatedAt.Equal(laterFinishedAt.Time) {
+		t.Fatalf("expected target_repo backfilled while preserving newer metrics, got %+v", preservedStats)
 	}
 
 	// Storage-level List errors must be returned to the caller.

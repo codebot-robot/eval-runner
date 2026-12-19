@@ -388,7 +388,8 @@ func (s *Server) collectRepoIndexRunRefs(ctx context.Context, namespace string, 
 			refs := make([]RepoRef, 0, len(statsResponse.Runs))
 			allParsed := true
 			for _, summary := range statsResponse.Runs {
-				ref, ok := repoRefFromURL(summary.RepositoryURL)
+				sourceRef, hasSource := repoRefFromURL(summary.RepositoryURL)
+				ref, ok := resolveRunRepoRef(summary.TargetRepo, sourceRef, hasSource)
 				if !ok {
 					allParsed = false
 					break
@@ -412,7 +413,7 @@ func (s *Server) collectRepoIndexRunRefs(ctx context.Context, namespace string, 
 	}
 	refs := make([]RepoRef, 0, len(runList.Items))
 	for i := range runList.Items {
-		if ref, ok := runRepoRef(&runList.Items[i]); ok {
+		if ref, ok := runAttributedRepoRef(&runList.Items[i]); ok {
 			refs = append(refs, ref)
 		}
 	}

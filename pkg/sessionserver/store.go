@@ -317,6 +317,7 @@ CREATE TABLE IF NOT EXISTS run_summaries (
 	namespace         TEXT NOT NULL,
 	name              TEXT NOT NULL,
 	repository_url    TEXT NOT NULL,
+	target_repo       TEXT NOT NULL DEFAULT '',
 	commit_sha        TEXT NOT NULL,
 	model             TEXT NOT NULL,
 	phase             TEXT NOT NULL,

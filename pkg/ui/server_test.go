@@ -8939,14 +8939,25 @@ func TestServerRepoRunDetail_ForkSourcedRun(t *testing.T) {
 		}
 	})
 
-	// 5. Non-goal: Fork run also renders under fork repository path
-	t.Run("fork_candidate_resolves_under_fork_repo", func(t *testing.T) {
+	// 5. Fork PR run with target-repo does not render under fork repository path or list
+	t.Run("fork_candidate_rejected_under_fork_repo", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/github.com/codebot-robot/eval-runner/runs/pr-391-184dfbc", nil)
 		w := httptest.NewRecorder()
 		server.ServeHTTP(w, req)
 
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200 OK for fork repo run detail, got %d: %s", w.Code, w.Body.String())
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 Not Found for fork repo run detail, got %d", w.Code)
+		}
+
+		listReq := httptest.NewRequest(http.MethodGet, "/github.com/codebot-robot/eval-runner/runs", nil)
+		listW := httptest.NewRecorder()
+		server.ServeHTTP(listW, listReq)
+
+		if listW.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK for fork repo runs list, got %d", listW.Code)
+		}
+		if strings.Contains(listW.Body.String(), "pr-391-184dfbc") {
+			t.Errorf("expected fork repo runs list to exclude fork PR run pr-391-184dfbc")
 		}
 	})
 
