@@ -49,18 +49,89 @@ func allowedKindSlots(ownRanked, competingRanked []scheduler.ScoredAction, freeS
 	return allowed, deferredReason
 }
 
-// reserveRankedKindEvalSlots reserves free kind slots for pending kind evals,
-// deferring slots needed by strictly higher-ROI competing active Runs.
-func (r *RunReconciler) reserveRankedKindEvalSlots(
-	ctx context.Context, run *v1alpha1.Run, plan *evalSetPlan, availableSlots, maxKindSandboxes int,
-) (int, func(), error) {
-	pendingKindCount := countPendingKindEvals(run.Status.Evals, plan.manifestTasksByID)
-	if pendingKindCount == 0 {
-		return availableSlots, func() {}, nil
+type warmYieldCandidate struct {
+	index  int
+	scored scheduler.ScoredAction
+}
+
+// selectWarmSandboxesToYield returns dispatch indices and reasons for idle
+// warm kind sandboxes to tear down, yielding lowest warm-ROI candidates first
+// only while strictly higher-ROI competing actions exceed freeSlots.
+func selectWarmSandboxesToYield(candidates []warmYieldCandidate, competingRanked []scheduler.ScoredAction, freeSlots int) map[int]string {
+	if len(candidates) == 0 || freeSlots >= len(competingRanked) {
+		return nil
 	}
+	unsatisfied := competingRanked[max(freeSlots, 0):]
+	ordered := slices.Clone(candidates)
+	slices.SortStableFunc(ordered, func(left, right warmYieldCandidate) int { return cmp.Compare(left.scored.ROI, right.scored.ROI) })
+	yielded := make(map[int]string)
+	for i := 0; i < len(ordered) && i < len(unsatisfied); i++ {
+		if unsatisfied[i].ROI <= ordered[i].scored.ROI {
+			break
+		}
+		yielded[ordered[i].index] = fmt.Sprintf("warm=%s; waiting %s (%s)", ordered[i].scored.Reason, unsatisfied[i].Action.ID, unsatisfied[i].Reason)
+	}
+	return yielded
+}
+
+func (r *RunReconciler) freeKindSlots(ctx context.Context, maxKindSandboxes int) (int, error) {
+	r.evalSlotsMu.Lock()
+	defer r.evalSlotsMu.Unlock()
+	activeKindSandboxes, err := r.countActiveKindSandboxes(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return max(maxKindSandboxes-activeKindSandboxes-r.reservedKindSlots, 0), nil
+}
+
+// yieldIdleWarmKindSandboxes tears down idle warm kind sandboxes about to
+// lease their next eval when strictly higher-ROI competing kind work exceeds
+// free kind capacity, returning the remaining dispatches to lease.
+func (r *RunReconciler) yieldIdleWarmKindSandboxes(
+	ctx context.Context, run *v1alpha1.Run, plan *evalSetPlan, dispatches []pendingLeaseDispatch, maxKindSandboxes int, result *evalSetReconcileResult,
+) ([]pendingLeaseDispatch, error) {
+	var candidates []warmYieldCandidate
+	for i, dispatch := range dispatches {
+		if evalSetRequiresDinD(plan.taskSetsByName[dispatch.taskSetName]) {
+			action := r.buildEvalKindAction(run, dispatch.selectedTask, dispatch.manifestTask, 0, true)
+			candidates = append(candidates, warmYieldCandidate{index: i, scored: scheduler.Score(action)})
+		}
+	}
+	if len(candidates) == 0 {
+		return dispatches, nil
+	}
+	competingRanked, err := r.listCompetingKindEvalActions(ctx, run)
+	if err != nil || len(competingRanked) == 0 {
+		return dispatches, err
+	}
+	freeSlots, err := r.freeKindSlots(ctx, maxKindSandboxes)
+	if err != nil {
+		return nil, err
+	}
+	yielded := selectWarmSandboxesToYield(candidates, competingRanked, freeSlots)
+	if len(yielded) == 0 {
+		return dispatches, nil
+	}
+	logger := logf.FromContext(ctx)
+	kept := make([]pendingLeaseDispatch, 0, len(dispatches)-len(yielded))
+	for i, dispatch := range dispatches {
+		if reason, shouldYield := yielded[i]; shouldYield {
+			logger.V(1).Info("Yielding idle warm kind sandbox; higher-ROI competing kind work waiting",
+				"run", run.Name, "evalSet", dispatch.taskSetName, "sandbox", dispatch.warm.sandboxName,
+				"eval", dispatch.selectedTask.ID, "freeKindSlots", freeSlots, "maxParallelKindSandboxes", maxKindSandboxes, "reason", reason)
+			r.teardownWarmSandbox(ctx, run, dispatch.pool, dispatch.warm, dispatch.kubernetesSandbox)
+			result.stateChanged = true
+			continue
+		}
+		kept = append(kept, dispatch)
+	}
+	return kept, nil
+}
+
+func (r *RunReconciler) listCompetingKindEvalActions(ctx context.Context, run *v1alpha1.Run) ([]scheduler.ScoredAction, error) {
 	var runList v1alpha1.RunList
 	if err := r.runClient().List(ctx, &runList, client.InNamespace(run.Namespace)); err != nil {
-		return 0, nil, fmt.Errorf("listing active runs for kind-slot scheduling: %w", err)
+		return nil, fmt.Errorf("listing active runs for kind-slot scheduling: %w", err)
 	}
 	logger := logf.FromContext(ctx)
 	var competingRanked []scheduler.ScoredAction
@@ -77,12 +148,28 @@ func (r *RunReconciler) reserveRankedKindEvalSlots(
 		}
 	}
 	slices.SortStableFunc(competingRanked, func(left, right scheduler.ScoredAction) int { return cmp.Compare(right.ROI, left.ROI) })
+	return competingRanked, nil
+}
+
+// reserveRankedKindEvalSlots reserves free kind slots for pending kind evals,
+// deferring slots needed by strictly higher-ROI competing active Runs.
+func (r *RunReconciler) reserveRankedKindEvalSlots(
+	ctx context.Context, run *v1alpha1.Run, plan *evalSetPlan, availableSlots, maxKindSandboxes int,
+) (int, func(), error) {
+	pendingKindCount := countPendingKindEvals(run.Status.Evals, plan.manifestTasksByID)
+	if pendingKindCount == 0 {
+		return availableSlots, func() {}, nil
+	}
+	competingRanked, err := r.listCompetingKindEvalActions(ctx, run)
+	if err != nil {
+		return 0, nil, err
+	}
+	logger := logf.FromContext(ctx)
 
 	desiredKindSlots := min(availableSlots, pendingKindCount)
 	var deferredReason string
 	var grantedKindSlots, activeKindSandboxes int
 	var release func()
-	var err error
 	if len(competingRanked) == 0 {
 		grantedKindSlots, activeKindSandboxes, release, err = r.reserveGlobalKindSlots(ctx, desiredKindSlots, maxKindSandboxes)
 	} else {
@@ -151,18 +238,20 @@ func (r *RunReconciler) collectPendingKindEvalActions(run *v1alpha1.Run, plan *e
 		}
 		if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
 			if neededByEvalSet[evalSetName] > 0 && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-				candidates = append(candidates, r.buildEvalKindAction(run, evalStatus, manifestEval, setupCostByEvalSet[evalSetName]))
+				candidates = append(candidates, r.buildEvalKindAction(run, evalStatus, manifestEval, setupCostByEvalSet[evalSetName], false))
 				neededByEvalSet[evalSetName]--
 			}
 		} else if taskRequiresDinD(manifestEval) && arePrebuildsReady(plan.requiredPrebuildsByEvalID[evalStatus.ID], prebuildPhases) {
-			candidates = append(candidates, r.buildEvalKindAction(run, evalStatus, manifestEval, 0))
+			candidates = append(candidates, r.buildEvalKindAction(run, evalStatus, manifestEval, 0, false))
 		}
 	}
 	ranked := scheduler.Rank(candidates).Ranked
 	return ranked[:min(len(ranked), runAvailable)]
 }
 
-func (r *RunReconciler) buildEvalKindAction(run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, setupCost float64) scheduler.Action {
+func (r *RunReconciler) buildEvalKindAction(
+	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, setupCost float64, warmSandbox bool,
+) scheduler.Action {
 	origin := scheduler.OriginBranchHead
 	if run.Labels[consumer.LabelPR] != "" {
 		origin = scheduler.OriginPullRequest
@@ -187,6 +276,6 @@ func (r *RunReconciler) buildEvalKindAction(run *v1alpha1.Run, evalStatus v1alph
 	return scheduler.Action{
 		ID: fmt.Sprintf("%s/%s/eval/%s", run.Namespace, run.Name, evalStatus.ID), Kind: scheduler.ActionEval,
 		Origin: origin, ExistingSamples: existing, AdditionalSamples: additional,
-		ExecutionCost: perSampleCost * float64(additional), SetupCost: setupCost, Superseded: isRunSuperseded(run),
+		ExecutionCost: perSampleCost * float64(additional), SetupCost: setupCost, WarmSandbox: warmSandbox, Superseded: isRunSuperseded(run),
 	}
 }
