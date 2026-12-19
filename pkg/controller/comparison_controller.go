@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -136,6 +137,10 @@ type ComparisonReconciler struct {
 	cachedAppMu   sync.Mutex
 	cachedAppKey  string
 	cachedAppAuth *github.AppTokenProvider
+
+	publicGitHubMu      sync.Mutex
+	publicGitHubBaseURL string
+	publicGitHubClient  *github.HTTPClient
 
 	affinityMu     sync.Mutex
 	cachedAffinity map[string]cachedPRFiles
@@ -336,6 +341,12 @@ func (r *ComparisonReconciler) affinityMode() string {
 	return configkeys.AffinityModeOrder
 }
 
+func (r *ComparisonReconciler) rateLimitFloorPercent() int {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.GitHub.RateLimitFloorPercent
+}
+
 // UpdateConfig updates the reloadable settings on ComparisonReconciler in a thread-safe manner.
 func (r *ComparisonReconciler) UpdateConfig(cfg ClusterConfig) {
 	r.cfgMu.Lock()
@@ -465,6 +476,96 @@ func (r *ComparisonReconciler) getGitHubClient(ctx context.Context) (github.Clie
 	}
 
 	return nil, nil
+}
+
+// getPublicGitHubClient returns a cached credential-free client for read-only
+// public fallback so unauthenticated rate-limit state persists across calls.
+// It returns nil when primary is a non-HTTPClient stub without GitHubBaseURL,
+// avoiding accidental live requests to api.github.com in tests.
+func (r *ComparisonReconciler) getPublicGitHubClient(primary github.Client) *github.HTTPClient {
+	baseURL := strings.TrimRight(r.GitHubBaseURL, "/")
+	httpClient, isHTTPClient := primary.(*github.HTTPClient)
+	if primary != nil && (!isHTTPClient || httpClient == nil) && baseURL == "" {
+		return nil
+	}
+	if baseURL == "" && httpClient != nil {
+		baseURL = httpClient.BaseURL()
+	}
+	if baseURL == "" {
+		baseURL = "https://api.github.com"
+	}
+
+	floorPercent := r.rateLimitFloorPercent()
+	r.publicGitHubMu.Lock()
+	defer r.publicGitHubMu.Unlock()
+
+	if r.publicGitHubClient == nil || r.publicGitHubBaseURL != baseURL {
+		if httpClient != nil && httpClient.BaseURL() == baseURL {
+			r.publicGitHubClient = httpClient.Unauthenticated()
+		} else {
+			r.publicGitHubClient = github.NewHTTPClient(github.HTTPClientConfig{BaseURL: baseURL})
+		}
+		r.publicGitHubBaseURL = baseURL
+	}
+	r.publicGitHubClient.SetRateFloorPercent(floorPercent)
+	return r.publicGitHubClient
+}
+
+func isPullRequestFilesAuthOrNotFoundError(err error) bool {
+	var permanentErr *github.PermanentError
+	return errors.As(err, &permanentErr) && (permanentErr.StatusCode == http.StatusUnauthorized ||
+		permanentErr.StatusCode == http.StatusForbidden ||
+		permanentErr.StatusCode == http.StatusNotFound)
+}
+
+func formatPullRequestFilesFallbackError(authErr, publicErr error) error {
+	var authPermanentErr, publicPermanentErr *github.PermanentError
+	if errors.As(authErr, &authPermanentErr) && authPermanentErr.StatusCode > 0 &&
+		errors.As(publicErr, &publicPermanentErr) && publicPermanentErr.StatusCode > 0 {
+		return &github.PermanentError{
+			StatusCode: publicPermanentErr.StatusCode,
+			Message:    fmt.Sprintf("PR files unavailable (authenticated HTTP %d, public fallback HTTP %d)", authPermanentErr.StatusCode, publicPermanentErr.StatusCode),
+		}
+	}
+	return fmt.Errorf("authenticated PR files lookup failed (%v); public fallback failed: %w", authErr, publicErr)
+}
+
+// listPullRequestFiles tries the configured GitHub client first to preserve
+// private-repo access and higher rate limits, then falls back to a read-only
+// unauthenticated lookup when no credentials exist or an installation-scoped
+// token lacks access to a tracked public repository (HTTP 401/403/404).
+func (r *ComparisonReconciler) listPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]string, bool, error) {
+	ghClient, primaryErr := r.getGitHubClient(ctx)
+	if primaryErr == nil && ghClient != nil {
+		files, truncated, listErr := ghClient.ListPullRequestFiles(ctx, owner, repo, number)
+		if listErr == nil {
+			return files, truncated, nil
+		}
+		if httpClient, ok := ghClient.(*github.HTTPClient); ok && !httpClient.HasCredentials() {
+			return nil, false, listErr
+		}
+		if !isPullRequestFilesAuthOrNotFoundError(listErr) {
+			return nil, false, listErr
+		}
+		primaryErr = listErr
+	}
+
+	publicClient := r.getPublicGitHubClient(ghClient)
+	if publicClient == nil {
+		return nil, false, primaryErr
+	}
+	if primaryErr != nil {
+		log.FromContext(ctx).Info("authenticated pull request files lookup failed; retrying unauthenticated",
+			"repository", owner+"/"+repo, "pr", number, "error", primaryErr)
+	}
+	files, truncated, publicErr := publicClient.ListPullRequestFiles(ctx, owner, repo, number)
+	if publicErr == nil {
+		return files, truncated, nil
+	}
+	if primaryErr != nil {
+		return nil, false, formatPullRequestFilesFallbackError(primaryErr, publicErr)
+	}
+	return nil, false, publicErr
 }
 
 func isTransientPermissionError(err error) bool {
@@ -1180,26 +1281,34 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		return nil
 	}
 
+	hasDeclaredPaths := false
+	for _, mt := range manifest.Evals {
+		if len(mt.Paths) > 0 {
+			hasDeclaredPaths = true
+			break
+		}
+	}
+	if !hasDeclaredPaths {
+		return nil
+	}
+
 	// Get changed files for the PR to resolve task path globs
 	var changedFiles []string
-	if comp.Spec.PullRequest != nil && comp.Spec.PullRequest.Repository != "" && comp.Spec.PullRequest.Number > 0 {
+	if comp.Spec.PullRequest != nil && comp.Spec.PullRequest.Repository != "" && comp.Spec.PullRequest.Number > 0 &&
+		(comp.Status.Affinity == nil || comp.Status.Affinity.FallbackReason == "") {
 		cacheKey := fmt.Sprintf("%s#%d", comp.Spec.PullRequest.Repository, comp.Spec.PullRequest.Number)
-		if cached, ok := r.getCachedAffinity(cacheKey); ok && len(cached.files) > 0 {
+		if cached, ok := r.getCachedAffinity(cacheKey); ok {
 			changedFiles = cached.files
 		} else {
-			ghClient, clientErr := r.getGitHubClient(ctx)
-			if clientErr != nil {
-				log.FromContext(ctx).V(1).Info("unable to get GitHub client for annotations", "error", clientErr)
-			} else if ghClient != nil {
-				parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
-				if len(parts) == 2 {
-					files, truncated, listErr := ghClient.ListPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
-					if listErr != nil {
-						log.FromContext(ctx).V(1).Info("unable to list PR files for annotations", "error", listErr)
-					} else {
-						changedFiles = files
-						r.recordCachedAffinity(cacheKey, cachedPRFiles{files: files, truncated: truncated})
-					}
+			parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
+			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+				files, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+				if listErr != nil {
+					log.FromContext(ctx).V(1).Info("unable to list PR files for annotations", "error", listErr)
+					r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
+				} else {
+					changedFiles = files
+					r.recordCachedAffinity(cacheKey, cachedPRFiles{files: files, truncated: truncated})
 				}
 			}
 		}
@@ -1989,19 +2098,8 @@ func (r *ComparisonReconciler) resolveAffinity(
 
 	// 4. Fetch changed files from GitHub if not already in cache
 	if !found {
-		ghClient, clientErr := r.getGitHubClient(ctx)
-		if clientErr != nil || ghClient == nil {
-			reason := "github client unavailable"
-			if clientErr != nil {
-				reason = clientErr.Error()
-			}
-			logger.Info("failed to get GitHub client for affinity; falling back to order mode with all tasks always", "error", clientErr)
-			r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: reason})
-			return r.fallbackAffinity(manifest, comp, reason)
-		}
-
 		parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
-		if len(parts) != 2 {
+		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			reason := fmt.Sprintf("invalid repository %q in pullRequest spec", comp.Spec.PullRequest.Repository)
 			logger.Info(reason)
 			r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: reason})
@@ -2009,7 +2107,7 @@ func (r *ComparisonReconciler) resolveAffinity(
 		}
 		owner, repo := parts[0], parts[1]
 
-		files, truncated, listErr := ghClient.ListPullRequestFiles(ctx, owner, repo, comp.Spec.PullRequest.Number)
+		files, truncated, listErr := r.listPullRequestFiles(ctx, owner, repo, comp.Spec.PullRequest.Number)
 		if listErr != nil {
 			logger.Info("failed to list pull request files from GitHub; falling back to order mode with all tasks always", "error", listErr)
 			r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})

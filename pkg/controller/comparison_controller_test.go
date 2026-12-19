@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16683,8 +16684,9 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 		server, reconciler, cl, comp, _ := setupFixture(t, configkeys.AffinityModeOrder)
 		defer server.Close()
 
-		// Inject persistent 403 Forbidden error
+		// Simulate a private repo where both the authenticated client (403) and unauthenticated public fallback (404) fail.
 		server.InjectPathError("GET", "/repos/gke-labs/eval-runner/pulls/123/files", http.StatusForbidden, `{"message": "Resource not accessible by integration"}`)
+		server.InjectPathError("GET", "/repos/gke-labs/eval-runner/pulls/123/files", http.StatusNotFound, `{"message": "Not Found"}`)
 
 		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: comp.Name}}
 		// Reconcile 1
@@ -16692,13 +16694,13 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			t.Fatalf("reconcile 1 failed: %v", err)
 		}
 
-		// Verify status records FallbackReason
+		// Verify status records concise FallbackReason
 		var compAfter1 v1alpha1.Comparison
 		if err := cl.Get(t.Context(), req.NamespacedName, &compAfter1); err != nil {
 			t.Fatalf("Get failed: %v", err)
 		}
-		if compAfter1.Status.Affinity == nil || compAfter1.Status.Affinity.FallbackReason == "" {
-			t.Fatalf("expected FallbackReason in Status.Affinity, got %+v", compAfter1.Status.Affinity)
+		if compAfter1.Status.Affinity == nil || !strings.Contains(compAfter1.Status.Affinity.FallbackReason, "authenticated HTTP 403, public fallback HTTP 404") {
+			t.Fatalf("expected concise FallbackReason in Status.Affinity, got %+v", compAfter1.Status.Affinity)
 		}
 
 		// Reconcile 2 with same reconciler
@@ -16722,15 +16724,110 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 			t.Fatalf("reconcile 3 (restart) failed: %v", err)
 		}
 
-		// Assert exactly 1 call was made to files API despite 3 reconciles and a controller restart
+		// Terminal annotations must also skip GitHub lookup once FallbackReason is recorded.
+		var baseRun, candRun v1alpha1.Run
+		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "base-b1"}, &baseRun)
+		_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "cand-b1"}, &candRun)
+		if annotations := freshReconciler.buildTerminalAnnotations(t.Context(), &compAfter1, &baseRun, &candRun); len(annotations) != 0 {
+			t.Errorf("expected no annotations after affinity fallback, got %+v", annotations)
+		}
+
+		// Assert exactly 2 calls (1 authenticated + 1 unauthenticated fallback) despite 3 reconciles, restart, and annotations
 		fileCalls := 0
 		for _, logEntry := range server.RequestLog() {
 			if strings.Contains(logEntry, "/files") {
 				fileCalls++
 			}
 		}
-		if fileCalls != 1 {
-			t.Errorf("expected exactly 1 files API call across reconciles and restart, got %d", fileCalls)
+		if fileCalls != 2 {
+			t.Errorf("expected 2 files API calls (auth + public fallback) across reconciles and restart, got %d", fileCalls)
+		}
+	})
+
+	t.Run("public repo unauthenticated lookup for affinity and annotations", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			token        string
+			authStatus   int
+			expectedAuth []string
+		}{
+			{name: "auth_403_fallback", token: "scoped-token", authStatus: http.StatusForbidden, expectedAuth: []string{"Bearer scoped-token", ""}},
+			{name: "auth_404_fallback", token: "scoped-token", authStatus: http.StatusNotFound, expectedAuth: []string{"Bearer scoped-token", ""}},
+			{name: "no_credentials", token: "", expectedAuth: []string{""}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var authHeaders []string
+				var writeCalls int
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodGet {
+						writeCalls++
+						http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+						return
+					}
+					if !strings.HasSuffix(r.URL.Path, "/files") {
+						http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+						return
+					}
+					auth := r.Header.Get("Authorization")
+					authHeaders = append(authHeaders, auth)
+					if auth != "" {
+						http.Error(w, `{"message":"Resource not accessible by integration"}`, tc.authStatus)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(`[{"filename":"docs/readme.md"}]`))
+				}))
+				defer server.Close()
+
+				fakeServer, reconciler, cl, comp, _ := setupFixture(t, configkeys.AffinityModeOrder)
+				fakeServer.Close()
+				reconciler.GitHubClientFactory = nil
+				if tc.token != "" {
+					reconciler.GitHubClient = github.NewHTTPClient(github.HTTPClientConfig{
+						Token: tc.token, BaseURL: server.URL, HTTPClient: server.Client(),
+					})
+				} else {
+					reconciler.GitHub = GitHubConfig{}
+					reconciler.GitHubClient = nil
+					reconciler.GitHubBaseURL = server.URL
+				}
+
+				req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: "eval-runner", Name: comp.Name}}
+				if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+					t.Fatalf("Reconcile failed: %v", err)
+				}
+				if len(authHeaders) != len(tc.expectedAuth) {
+					t.Fatalf("files requests = %q, want %q", authHeaders, tc.expectedAuth)
+				}
+				for i, want := range tc.expectedAuth {
+					if authHeaders[i] != want {
+						t.Errorf("request[%d] Authorization = %q, want %q", i, authHeaders[i], want)
+					}
+				}
+				if tc.token == "" && writeCalls != 0 {
+					t.Errorf("expected 0 write calls without credentials, got %d", writeCalls)
+				}
+
+				var updated v1alpha1.Comparison
+				if err := cl.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+					t.Fatalf("Get comparison failed: %v", err)
+				}
+				if updated.Status.Affinity == nil || updated.Status.Affinity.FallbackReason != "" || updated.Status.Affinity.FilesCount != 1 {
+					t.Fatalf("unexpected Status.Affinity: %+v", updated.Status.Affinity)
+				}
+				if updated.Status.Summary == nil || updated.Status.Summary.AffinityMatched != 1 {
+					t.Errorf("expected AffinityMatched 1, got %+v", updated.Status.Summary)
+				}
+
+				var baseRun, candRun v1alpha1.Run
+				_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "base-b1"}, &baseRun)
+				_ = cl.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: "cand-b1"}, &candRun)
+				annotations := reconciler.buildTerminalAnnotations(t.Context(), &updated, &baseRun, &candRun)
+				if len(annotations) != 2 || annotations[0].Path != "docs/readme.md" {
+					t.Errorf("expected 2 annotations on docs/readme.md, got %+v", annotations)
+				}
+			})
 		}
 	})
 

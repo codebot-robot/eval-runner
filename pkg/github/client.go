@@ -338,6 +338,22 @@ func (c *HTTPClient) HasCredentials() bool {
 	return c.token != "" || c.appAuth != nil
 }
 
+// Unauthenticated returns a copy of the client with credentials cleared,
+// preserving the base URL, HTTP client, and rate-limit floor configuration.
+func (c *HTTPClient) Unauthenticated() *HTTPClient {
+	if c == nil {
+		return NewHTTPClient(HTTPClientConfig{})
+	}
+	c.rateMu.Lock()
+	floorPercent := c.rateFloorPercent
+	c.rateMu.Unlock()
+	return NewHTTPClient(HTTPClientConfig{
+		BaseURL:               c.baseURL,
+		HTTPClient:            c.httpClient,
+		RateLimitFloorPercent: floorPercent,
+	})
+}
+
 func (c *HTTPClient) doRequestHeader(ctx context.Context, method, path string, body any, out any) (http.Header, error) {
 	headers, _, err := c.doRequestInternal(ctx, method, path, body, out, "", "")
 	return headers, err
