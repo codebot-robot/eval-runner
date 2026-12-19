@@ -2025,8 +2025,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
     <tbody>
       {{ range .Evals }}
       <tr>
-        <td class="mono" style="font-weight:600">{{ .ID }}</td>{{ if $.HasAffinity }}
-        <td class="mono">{{ .Affinity }}</td>{{ end }}
+        <td class="mono" style="font-weight:600">{{ .ID }}{{ if .CandidateOnly }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Present in candidate run only (not in baseline)">new</span>{{ end }}</td>{{ if $.HasAffinity }}
+        <td class="mono">{{ if .Affinity }}{{ .Affinity }}{{ else }}—{{ end }}</td>{{ end }}
         {{ if eq $.Metric "rate" }}
         <td class="num">{{ if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ .BaseRate }}</a>{{ else }}{{ .BaseRate }}{{ end }}</td>
         <td class="num">{{ if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ .CandRate }}</a>{{ else }}{{ .CandRate }}{{ end }}</td>
@@ -2039,6 +2039,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
             <div class="range {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CILeftPx }}px; width:{{ printf "%.1f" .CIWidthPx }}px"></div>
             <div class="pt {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CIDotPx }}px"></div>
           </div>
+          {{ else if .CandidateOnly }}
+          <span style="color:var(--muted);font-size:12px">not in baseline</span>
           {{ else }}
           <span style="color:var(--muted)">—</span>
           {{ end }}
@@ -2075,6 +2077,8 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
             <div class="range {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CILeftPx }}px; width:{{ printf "%.1f" .CIWidthPx }}px"></div>
             <div class="pt {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CIDotPx }}px"></div>
           </div>
+          {{ else if .CandidateOnly }}
+          <span style="color:var(--muted);font-size:12px">not in baseline</span>
           {{ else }}
           <span style="color:var(--muted)">—</span>
           {{ end }}
@@ -2224,7 +2228,7 @@ const comparisonDetailTemplate = `
         {{ end }}
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0 8px;gap:12px">
-          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons</h2>
+          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons{{ if gt .NewEvalsCount 0 }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Evals present only in the candidate run (excluded from paired verdict and delta)">{{ .NewEvalsCount }} new</span>{{ end }}</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
             <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
