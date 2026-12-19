@@ -1203,7 +1203,7 @@ func (s *Syncer) syncFullReconcile(
 					CandidateCloneURL: candidateCloneURL(cr, cloneURL),
 					BaselineCloneURL:  cloneURL,
 				})
-			} else if prevCR.Head.SHA != cr.Head.SHA {
+			} else if prevCR.Head.SHA != cr.Head.SHA || !draftEqual(prevCR.Draft, cr.Draft) {
 				events = append(events, consumer.ChangeUpdatedEvent{
 					Repo:              ref,
 					OldHeadSHA:        prevCR.Head.SHA,
@@ -1320,6 +1320,13 @@ func candidateCloneURL(cr forge.ChangeRequest, defaultCloneURL string) string {
 
 func isCROpen(cr forge.ChangeRequest) bool {
 	return strings.EqualFold(cr.State, "open") && !cr.Merged
+}
+
+func draftEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func (s *Syncer) clearReemitGeneration(ref forge.RepoRef, seenGeneration uint64) {

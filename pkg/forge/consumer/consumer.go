@@ -123,7 +123,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		return c.processBranchAdvanced(ctx, cfg, e, models)
 
 	case ChangeOpenedEvent:
-		if !c.pullRequestsEnabled(cfg, e.Repo) {
+		if !c.shouldEvaluateChangeRequest(cfg, e.Repo, e.Change) {
 			return nil
 		}
 		model := c.primaryModel(cfg, e.Repo)
@@ -134,7 +134,7 @@ func (c *Consumer) ConsumeEvent(ctx context.Context, ev Event) error {
 		return c.processChangeOpenedOrUpdated(ctx, cfg, e.Repo, e.Change, e.CandidateCloneURL, e.BaselineCloneURL, model)
 
 	case ChangeUpdatedEvent:
-		if !c.pullRequestsEnabled(cfg, e.Repo) {
+		if !c.shouldEvaluateChangeRequest(cfg, e.Repo, e.Change) {
 			return nil
 		}
 		model := c.primaryModel(cfg, e.Repo)
@@ -185,9 +185,9 @@ func (c *Consumer) findRepoConfig(cfg Config, repo forge.RepoRef) (RepoConfig, b
 	return RepoConfig{}, false
 }
 
-func (c *Consumer) pullRequestsEnabled(cfg Config, repo forge.RepoRef) bool {
+func (c *Consumer) shouldEvaluateChangeRequest(cfg Config, repo forge.RepoRef, cr forge.ChangeRequest) bool {
 	if tracked, ok := c.findRepoConfig(cfg, repo); ok {
-		return tracked.PullRequestsEnabled()
+		return tracked.ShouldEvaluateChangeRequest(cr)
 	}
 	return true
 }

@@ -69,6 +69,13 @@ func ParseRepoConfigList(raw string) ([]RepoConfig, error) {
 		if len(list[i].Branches) == 0 {
 			list[i].Branches = []string{"main"}
 		}
+		if len(list[i].PullRequestAuthors) > 0 {
+			normalized, err := consumer.NormalizeAuthors(list[i].PullRequestAuthors)
+			if err != nil {
+				return nil, fmt.Errorf("invalid repository %q: %w", name, err)
+			}
+			list[i].PullRequestAuthors = normalized
+		}
 		if len(list[i].Models) > 0 {
 			normalized, err := consumer.NormalizeModels(list[i].Models)
 			if err != nil {

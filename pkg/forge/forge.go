@@ -90,10 +90,13 @@ type ChangeRequestBase struct {
 
 // ChangeRequest represents an open change request (pull request / merge request).
 type ChangeRequest struct {
-	ID        ChangeRequestID   `json:"id"`
-	Number    int               `json:"number"`
-	Title     string            `json:"title"`
-	Author    string            `json:"author"`
+	ID     ChangeRequestID `json:"id"`
+	Number int             `json:"number"`
+	Title  string          `json:"title"`
+	Author string          `json:"author"`
+	// Draft reports whether the change request is a draft. A nil value means
+	// the forge does not expose draft status (for example, gitremote).
+	Draft     *bool             `json:"draft,omitempty"`
 	Head      ChangeRequestHead `json:"head"`
 	Base      ChangeRequestBase `json:"base"`
 	State     string            `json:"state"`

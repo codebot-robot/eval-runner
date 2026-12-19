@@ -150,6 +150,7 @@ func TestGitHubForge_ChangeRequests_PaginationAnd404(t *testing.T) {
 						"head": {"ref": "feat-2", "sha": "2222", "repo": {"clone_url": "https://github.com/fork/eval-runner.git"}},
 						"base": {"ref": "main", "sha": "0000"},
 						"state": "open",
+						"draft": true,
 						"updated_at": "2026-10-21T11:00:00Z"
 					}
 				]`)
@@ -167,6 +168,7 @@ func TestGitHubForge_ChangeRequests_PaginationAnd404(t *testing.T) {
 					"head": {"ref": "feat-1", "sha": "1111", "repo": {"clone_url": "https://github.com/gke-labs/eval-runner.git"}},
 					"base": {"ref": "main", "sha": "0000"},
 					"state": "open",
+					"draft": false,
 					"updated_at": "2026-10-21T10:00:00Z"
 				}
 			]`)
@@ -191,11 +193,17 @@ func TestGitHubForge_ChangeRequests_PaginationAnd404(t *testing.T) {
 	if crs[0].Number != 1 || crs[0].ID != "1" || crs[0].Author != "dev1" || crs[0].Head.SHA != "1111" {
 		t.Errorf("crs[0] = %+v", crs[0])
 	}
+	if crs[0].Draft == nil || *crs[0].Draft {
+		t.Errorf("crs[0].Draft = %v, want non-nil false", crs[0].Draft)
+	}
 	if crs[0].Head.CloneURL != "https://github.com/gke-labs/eval-runner.git" {
 		t.Errorf("crs[0].Head.CloneURL = %q, want https://github.com/gke-labs/eval-runner.git", crs[0].Head.CloneURL)
 	}
 	if crs[1].Number != 2 || crs[1].ID != "2" || crs[1].Author != "dev2" || crs[1].Head.RepoRef.Owner != "fork" {
 		t.Errorf("crs[1] = %+v", crs[1])
+	}
+	if crs[1].Draft == nil || !*crs[1].Draft {
+		t.Errorf("crs[1].Draft = %v, want non-nil true", crs[1].Draft)
 	}
 	if crs[1].Head.CloneURL != "https://github.com/fork/eval-runner.git" {
 		t.Errorf("crs[1].Head.CloneURL = %q, want https://github.com/fork/eval-runner.git", crs[1].Head.CloneURL)
@@ -539,7 +547,8 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 				"user": {"login": "alice"},
 				"head": {"ref": "fix-branch", "sha": "1111111111111111111111111111111111111111"},
 				"base": {"ref": "main", "sha": "0000000000000000000000000000000000000000"},
-				"state": "open"
+				"state": "open",
+				"draft": true
 			}`))
 		case "/repos/gke-labs/eval-runner/pulls":
 			pullsHits++
@@ -557,7 +566,8 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 				"user": {"login": "alice"},
 				"head": {"ref": "fix-branch", "sha": "1111111111111111111111111111111111111111"},
 				"base": {"ref": "main", "sha": "0000000000000000000000000000000000000000"},
-				"state": "open"
+				"state": "open",
+				"draft": true
 			}]`))
 		default:
 			http.NotFound(w, r)
@@ -573,7 +583,7 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PullRequest failed: %v", err)
 	}
-	if cr == nil || cr.Number != 42 || cr.Title != "Fix something" {
+	if cr == nil || cr.Number != 42 || cr.Title != "Fix something" || cr.Draft == nil || !*cr.Draft {
 		t.Fatalf("unexpected change request: %+v", cr)
 	}
 	if prHits != 1 {

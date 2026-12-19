@@ -1530,3 +1530,101 @@ func TestConsumer_MultiModelComparisonsAndPRPrimaryModel(t *testing.T) {
 			model2, updatedBaselineRun.Spec.Model, updatedCandidateRun.Spec.Model)
 	}
 }
+
+func TestConsumer_PullRequestAuthorAndDraftFilters(t *testing.T) {
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).Build()
+	filteredRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}
+	unfilteredRef := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "unfiltered"}
+	baseSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	headSHA := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	draftTrue, draftFalse := true, false
+
+	eventConsumer := New(fakeClient, Config{
+		Namespace:        "eval-runner",
+		DefaultModel:     "mockllm/model",
+		DefaultBatchSize: 8,
+		IsMultiRepo:      true,
+		TrackedRepos: []RepoConfig{
+			{
+				Name:                  "gke-labs/kube-agents",
+				Ref:                   filteredRef,
+				Branches:              []string{"main"},
+				PullRequestAuthors:    []string{"Alice"},
+				SkipDraftPullRequests: true,
+			},
+			{
+				Name:     "gke-labs/unfiltered",
+				Ref:      unfilteredRef,
+				Branches: []string{"main"},
+			},
+		},
+	})
+
+	makePR := func(ref forge.RepoRef, number int, author string, draft *bool) forge.ChangeRequest {
+		return forge.ChangeRequest{
+			ID: forge.ChangeRequestID(fmt.Sprintf("%d", number)), Number: number, Title: fmt.Sprintf("PR #%d", number),
+			Author: author, Draft: draft, State: "open",
+			Head: forge.ChangeRequestHead{Ref: "feat", SHA: headSHA, RepoRef: ref},
+			Base: forge.ChangeRequestBase{Ref: "main", SHA: baseSHA},
+		}
+	}
+	cloneURL := "https://github.com/gke-labs/kube-agents.git"
+
+	// Skipped cases on filteredRef: non-matching author, draft PR, missing author, missing draft (gitremote fail-closed).
+	skipped := []forge.ChangeRequest{
+		makePR(filteredRef, 1, "bob", &draftFalse),
+		makePR(filteredRef, 2, "alice", &draftTrue),
+		makePR(filteredRef, 3, "", &draftFalse),
+		makePR(filteredRef, 4, "alice", nil),
+	}
+	for _, change := range skipped {
+		if err := eventConsumer.ConsumeEvent(t.Context(), ChangeOpenedEvent{
+			Repo: filteredRef, Change: change, CandidateCloneURL: cloneURL, BaselineCloneURL: cloneURL,
+		}); err != nil {
+			t.Fatalf("ChangeOpenedEvent for skipped PR #%d failed: %v", change.Number, err)
+		}
+	}
+
+	// Closing a PR that was never evaluated must remain a clean no-op.
+	closedSkipped := skipped[0]
+	closedSkipped.State = "closed"
+	if err := eventConsumer.ConsumeEvent(t.Context(), ChangeClosedEvent{Repo: filteredRef, Change: closedSkipped}); err != nil {
+		t.Fatalf("ChangeClosedEvent for skipped PR failed: %v", err)
+	}
+
+	var runs v1alpha1.RunList
+	if err := fakeClient.List(t.Context(), &runs, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list runs: %v", err)
+	}
+	var comparisons v1alpha1.ComparisonList
+	if err := fakeClient.List(t.Context(), &comparisons, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(runs.Items) != 0 || len(comparisons.Items) != 0 {
+		t.Fatalf("expected 0 runs and 0 comparisons for skipped PRs, got %d runs and %d comparisons", len(runs.Items), len(comparisons.Items))
+	}
+
+	// Marking PR #2 ready for review (case-insensitive author "ALICE", Draft=false) triggers evaluation.
+	readyPR := makePR(filteredRef, 2, "ALICE", &draftFalse)
+	if err := eventConsumer.ConsumeEvent(t.Context(), ChangeUpdatedEvent{
+		Repo: filteredRef, OldHeadSHA: headSHA, Change: readyPR, CandidateCloneURL: cloneURL, BaselineCloneURL: cloneURL,
+	}); err != nil {
+		t.Fatalf("ChangeUpdatedEvent for ready PR failed: %v", err)
+	}
+
+	// Unfiltered repo still evaluates PRs with empty author and nil draft (existing behavior unchanged).
+	unfilteredURL := "https://github.com/gke-labs/unfiltered.git"
+	if err := eventConsumer.ConsumeEvent(t.Context(), ChangeOpenedEvent{
+		Repo: unfilteredRef, Change: makePR(unfilteredRef, 9, "", nil),
+		CandidateCloneURL: unfilteredURL, BaselineCloneURL: unfilteredURL,
+	}); err != nil {
+		t.Fatalf("ChangeOpenedEvent for unfiltered repo failed: %v", err)
+	}
+
+	if err := fakeClient.List(t.Context(), &comparisons, client.InNamespace("eval-runner")); err != nil {
+		t.Fatalf("failed to list comparisons: %v", err)
+	}
+	if len(comparisons.Items) != 2 {
+		t.Fatalf("expected 2 comparisons (ready PR #2 + unfiltered PR #9), got %d", len(comparisons.Items))
+	}
+}
