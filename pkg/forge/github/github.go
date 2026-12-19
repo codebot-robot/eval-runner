@@ -330,6 +330,7 @@ type pullResponse struct {
 		SHA string `json:"sha"`
 	} `json:"base"`
 	State     string     `json:"state"`
+	Draft     bool       `json:"draft"`
 	Merged    bool       `json:"merged,omitempty"`
 	MergedAt  *time.Time `json:"merged_at,omitempty"`
 	UpdatedAt time.Time  `json:"updated_at"`
@@ -356,12 +357,14 @@ func convertPullResponse(ref forge.RepoRef, pr pullResponse) forge.ChangeRequest
 	}
 
 	isMerged := pr.Merged || pr.MergedAt != nil
+	draft := pr.Draft
 
 	return forge.ChangeRequest{
 		ID:     forge.ChangeRequestID(strconv.Itoa(pr.Number)),
 		Number: pr.Number,
 		Title:  pr.Title,
 		Author: pr.User.Login,
+		Draft:  &draft,
 		Head: forge.ChangeRequestHead{
 			Ref:      pr.Head.Ref,
 			SHA:      pr.Head.SHA,

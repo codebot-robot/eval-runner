@@ -2208,3 +2208,93 @@ func TestSyncer_ModelsConfigChange_ReemitsTrackedBranches(t *testing.T) {
 		t.Fatalf("expected 0 events after reemit cleared, got %d", len(events))
 	}
 }
+
+func TestParseRepoConfigList_PullRequestFilters(t *testing.T) {
+	raw := `
+- name: gke-labs/kube-agents
+  branches: [main]
+  pullRequestAuthors: [" Alice ", bob, alice]
+  skipDraftPullRequests: true
+`
+	repos, err := ParseRepoConfigList(raw)
+	if err != nil {
+		t.Fatalf("ParseRepoConfigList failed: %v", err)
+	}
+	if len(repos) != 1 {
+		t.Fatalf("expected 1 repo, got %d", len(repos))
+	}
+	if want := "[Alice bob]"; fmt.Sprintf("%v", repos[0].PullRequestAuthors) != want {
+		t.Errorf("PullRequestAuthors = %v, want %s", repos[0].PullRequestAuthors, want)
+	}
+	if !repos[0].SkipDraftPullRequests {
+		t.Errorf("expected SkipDraftPullRequests=true")
+	}
+
+	if _, err := ParseRepoConfigList("- name: gke-labs/kube-agents\n  pullRequestAuthors: [\" \"]\n"); err == nil {
+		t.Fatalf("expected error for empty pullRequestAuthors entry, got nil")
+	}
+}
+
+func TestSyncer_DraftTransitionEmitsChangeUpdated(t *testing.T) {
+	boltStore, err := store.Open(filepath.Join(t.TempDir(), "forge.db"))
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer func() { _ = boltStore.Close() }()
+
+	ref := forge.RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}
+	mainSHA := "1111111111111111111111111111111111111111"
+	headSHA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	draftTrue, draftFalse := true, false
+
+	fakeForge := forge.NewFakeForge("github.com")
+	fakeForge.SetRepository(ref, &forge.Repository{Ref: ref, DefaultBranch: "main", CloneURL: "https://github.com/gke-labs/kube-agents.git"})
+	fakeForge.SetBranches(ref, []forge.Branch{{Name: "main", SHA: mainSHA}})
+	fakeForge.SetCommit(ref, &forge.Commit{SHA: mainSHA, Title: "main"})
+	fakeForge.SetCommit(ref, &forge.Commit{SHA: headSHA, Title: "pr"})
+	pr := forge.ChangeRequest{
+		ID: "7", Number: 7, Title: "wip", Author: "alice", Draft: &draftTrue, State: "open",
+		Head: forge.ChangeRequestHead{Ref: "feat", SHA: headSHA, RepoRef: ref},
+		Base: forge.ChangeRequestBase{Ref: "main", SHA: mainSHA},
+	}
+	fakeForge.SetChangeRequests(ref, []forge.ChangeRequest{pr})
+
+	registry := forge.NewRegistry(fakeForge)
+	eventConsumer := &recordingConsumer{}
+	repoSyncer := New(SyncerOptions{
+		Store:                 boltStore,
+		Registry:              registry,
+		Consumer:              eventConsumer,
+		Repositories:          []RepoConfig{{Name: "gke-labs/kube-agents", Ref: ref, Branches: []string{"main"}, SkipDraftPullRequests: true}},
+		FullReconcileInterval: time.Hour,
+	})
+
+	ctx := t.Context()
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	eventConsumer.getAndClearEvents()
+
+	// Mark draft PR ready for review without changing Head.SHA.
+	pr.Draft = &draftFalse
+	fakeForge.SetChangeRequests(ref, []forge.ChangeRequest{pr})
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("second SyncRepo failed: %v", err)
+	}
+	events := eventConsumer.getAndClearEvents()
+	if len(events) != 1 || events[0].EventKind() != consumer.EventChangeUpdated {
+		t.Fatalf("expected 1 ChangeUpdatedEvent on draft->ready transition, got %v", events)
+	}
+	updated := events[0].(consumer.ChangeUpdatedEvent)
+	if updated.Change.Draft == nil || *updated.Change.Draft {
+		t.Fatalf("expected Draft=false on ChangeUpdatedEvent, got %v", updated.Change.Draft)
+	}
+
+	// Subsequent unchanged sync emits nothing.
+	if err := repoSyncer.SyncRepo(ctx, ref); err != nil {
+		t.Fatalf("third SyncRepo failed: %v", err)
+	}
+	if events := eventConsumer.getAndClearEvents(); len(events) != 0 {
+		t.Fatalf("expected 0 events on unchanged sync, got %v", events)
+	}
+}

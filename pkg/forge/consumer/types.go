@@ -139,13 +139,15 @@ func (e ChangeClosedEvent) Repository() forge.RepoRef { return e.Repo }
 
 // RepoConfig specifies a repository to track and its baseline branches.
 type RepoConfig struct {
-	Name          string        `json:"name"`
-	Ref           forge.RepoRef `json:"ref,omitempty"`
-	CloneURL      string        `json:"cloneURL,omitempty"`
-	Branches      []string      `json:"branches,omitempty"`
-	PullRequests  *bool         `json:"pullRequests,omitempty"`
-	Models        []string      `json:"models,omitempty"`
-	CompareModels *bool         `json:"compareModels,omitempty"`
+	Name                  string        `json:"name"`
+	Ref                   forge.RepoRef `json:"ref,omitempty"`
+	CloneURL              string        `json:"cloneURL,omitempty"`
+	Branches              []string      `json:"branches,omitempty"`
+	PullRequests          *bool         `json:"pullRequests,omitempty"`
+	PullRequestAuthors    []string      `json:"pullRequestAuthors,omitempty"`
+	SkipDraftPullRequests bool          `json:"skipDraftPullRequests,omitempty"`
+	Models                []string      `json:"models,omitempty"`
+	CompareModels         *bool         `json:"compareModels,omitempty"`
 	// EvalSubset optionally configures stratified subset selection on periodic head top-up Runs.
 	EvalSubset *v1alpha1.EvalSubsetSpec `json:"evalSubset,omitempty"`
 }
@@ -154,6 +156,56 @@ type RepoConfig struct {
 // It defaults to true when PullRequests is unset.
 func (repo RepoConfig) PullRequestsEnabled() bool {
 	return repo.PullRequests == nil || *repo.PullRequests
+}
+
+// ShouldEvaluateChangeRequest reports whether automatic pull request evaluation should run
+// for cr under this repository's configuration. Filters fail closed when the forge does not
+// populate the required metadata (empty Author for pullRequestAuthors, nil Draft for
+// skipDraftPullRequests).
+func (repo RepoConfig) ShouldEvaluateChangeRequest(cr forge.ChangeRequest) bool {
+	if !repo.PullRequestsEnabled() {
+		return false
+	}
+	if repo.SkipDraftPullRequests && (cr.Draft == nil || *cr.Draft) {
+		return false
+	}
+	if len(repo.PullRequestAuthors) > 0 {
+		author := strings.TrimSpace(cr.Author)
+		if author == "" {
+			return false
+		}
+		matched := false
+		for _, allowed := range repo.PullRequestAuthors {
+			if trimmed := strings.TrimSpace(allowed); trimmed != "" && strings.EqualFold(trimmed, author) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeAuthors trims whitespace from each author entry, rejects empty entries,
+// and deduplicates case-insensitively while preserving first-seen order.
+func NormalizeAuthors(authors []string) ([]string, error) {
+	seen := make(map[string]bool, len(authors))
+	normalized := make([]string, 0, len(authors))
+	for _, author := range authors {
+		trimmed := strings.TrimSpace(author)
+		if trimmed == "" {
+			return nil, fmt.Errorf("pullRequestAuthors entries cannot be empty")
+		}
+		key := strings.ToLower(trimmed)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		normalized = append(normalized, trimmed)
+	}
+	return normalized, nil
 }
 
 // CompareModelsEnabled reports whether automatic same-commit model-to-model Comparisons
