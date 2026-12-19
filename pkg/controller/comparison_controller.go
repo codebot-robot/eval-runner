@@ -1856,20 +1856,40 @@ func (r *ComparisonReconciler) effectiveAffinityMode() string {
 	return configkeys.AffinityModeOrder
 }
 
+// sortByAffinity orders items strictly matched -> always -> unmatched while preserving
+// relative order within each tier. Unset or unrecognized affinity values default to
+// always so evals without an explicit classification are never demoted behind unmatched.
+func sortByAffinity[T any](items []T, affinityOf func(T) string) []T {
+	if len(items) <= 1 {
+		return items
+	}
+	var matched, always, unmatched []T
+	for _, item := range items {
+		switch affinityOf(item) {
+		case v1alpha1.ComparisonEvalAffinityMatched:
+			matched = append(matched, item)
+		case v1alpha1.ComparisonEvalAffinityUnmatched:
+			unmatched = append(unmatched, item)
+		default:
+			always = append(always, item)
+		}
+	}
+	ordered := make([]T, 0, len(items))
+	ordered = append(ordered, matched...)
+	ordered = append(ordered, always...)
+	ordered = append(ordered, unmatched...)
+	return ordered
+}
+
 func (r *ComparisonReconciler) sortTasksByAffinity(tasks []string, taskAffinity map[string]string) []string {
 	if len(taskAffinity) == 0 {
 		return tasks
 	}
-	var matchedAlways []string
-	var unmatched []string
-	for _, t := range tasks {
-		if taskAffinity[t] == v1alpha1.ComparisonEvalAffinityUnmatched {
-			unmatched = append(unmatched, t)
-		} else {
-			matchedAlways = append(matchedAlways, t)
-		}
-	}
-	return append(matchedAlways, unmatched...)
+	return sortByAffinity(tasks, func(evalID string) string { return taskAffinity[evalID] })
+}
+
+func sortEvalStatusesByAffinity(evals []v1alpha1.ComparisonEvalStatus) []v1alpha1.ComparisonEvalStatus {
+	return sortByAffinity(evals, func(eval v1alpha1.ComparisonEvalStatus) string { return eval.Affinity })
 }
 
 func (r *ComparisonReconciler) applyAffinityToBatchTasks(tasks []string, taskAffinity map[string]string, mode string) []string {
@@ -1878,12 +1898,12 @@ func (r *ComparisonReconciler) applyAffinityToBatchTasks(tasks []string, taskAff
 	}
 	if mode == configkeys.AffinityModePrune {
 		var kept []string
-		for _, t := range tasks {
-			if taskAffinity[t] != v1alpha1.ComparisonEvalAffinityUnmatched {
-				kept = append(kept, t)
+		for _, evalID := range tasks {
+			if taskAffinity[evalID] != v1alpha1.ComparisonEvalAffinityUnmatched {
+				kept = append(kept, evalID)
 			}
 		}
-		return kept
+		return r.sortTasksByAffinity(kept, taskAffinity)
 	}
 	return r.sortTasksByAffinity(tasks, taskAffinity)
 }
@@ -1967,23 +1987,23 @@ func (r *ComparisonReconciler) resolveAffinity(
 		return r.fallbackAffinity(nil, comp, cached.fallbackReason)
 	}
 
-	// 3. Load manifest to check if any task declares paths
+	// 3. Load manifest to check if any eval declares paths or a file-based spec
 	manifest, err := r.loadManifest(ctx, candRun, baseRun)
 	if err != nil {
 		logger.Info("unable to load manifest for affinity check", "error", err)
 	}
 
-	hasDeclaredPaths := false
+	hasAffinitySignals := false
 	if manifest != nil {
-		for _, t := range manifest.Evals {
-			if len(t.Paths) > 0 {
-				hasDeclaredPaths = true
+		for _, eval := range manifest.Evals {
+			if len(eval.Paths) > 0 || len(affinity.SpecPatterns(eval.Spec)) > 0 {
+				hasAffinitySignals = true
 				break
 			}
 		}
 	}
 
-	if !hasDeclaredPaths && comp.Status.Affinity == nil {
+	if !hasAffinitySignals && comp.Status.Affinity == nil {
 		return resolvedAffinity{mode: r.effectiveAffinityMode()}
 	}
 
@@ -2030,9 +2050,9 @@ func (r *ComparisonReconciler) resolveAffinity(
 	taskAff := make(map[string]string)
 	matched := 0
 	if manifest != nil {
-		for _, t := range manifest.Evals {
-			aff := affinity.DetermineAffinity(t.Paths, cached.files, cached.truncated)
-			taskAff[t.ID] = aff
+		for _, eval := range manifest.Evals {
+			aff := affinity.DetermineAffinity(eval.Paths, eval.Spec, cached.files, cached.truncated)
+			taskAff[eval.ID] = aff
 			if aff == v1alpha1.ComparisonEvalAffinityMatched {
 				matched++
 			}
@@ -2511,17 +2531,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		allTaskIDs := determineRunningTaskIDs(&comp, &baselineRun, &candidateRun)
 		taskIDs := allTaskIDs
 		if aff.active {
-			if aff.mode == configkeys.AffinityModePrune {
-				var kept []string
-				for _, id := range allTaskIDs {
-					if aff.taskAffinity[id] != v1alpha1.ComparisonEvalAffinityUnmatched {
-						kept = append(kept, id)
-					}
-				}
-				taskIDs = kept
-			} else {
-				taskIDs = r.sortTasksByAffinity(allTaskIDs, aff.taskAffinity)
-			}
+			taskIDs = r.applyAffinityToBatchTasks(allTaskIDs, aff.taskAffinity, aff.mode)
 		}
 
 		runningTasks := make(map[string]bool)
@@ -2565,16 +2575,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				}
 			}
 			if aff.active {
-				var matchedAlways []v1alpha1.ComparisonEvalStatus
-				var unmatched []v1alpha1.ComparisonEvalStatus
-				for _, t := range tasks {
-					if t.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
-						unmatched = append(unmatched, t)
-					} else {
-						matchedAlways = append(matchedAlways, t)
-					}
-				}
-				tasks = append(matchedAlways, unmatched...)
+				tasks = sortEvalStatusesByAffinity(tasks)
 			}
 		} else {
 			for _, id := range allTaskIDs {
@@ -2597,16 +2598,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				tasks = append(tasks, taskStatus)
 			}
 			if aff.active {
-				var matchedAlways []v1alpha1.ComparisonEvalStatus
-				var unmatched []v1alpha1.ComparisonEvalStatus
-				for _, t := range tasks {
-					if t.Affinity == v1alpha1.ComparisonEvalAffinityUnmatched {
-						unmatched = append(unmatched, t)
-					} else {
-						matchedAlways = append(matchedAlways, t)
-					}
-				}
-				tasks = append(matchedAlways, unmatched...)
+				tasks = sortEvalStatusesByAffinity(tasks)
 			}
 		}
 
@@ -2665,7 +2657,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					kept = append(kept, id)
 				}
 			}
-			taskIDs = kept
+			taskIDs = r.sortTasksByAffinity(kept, aff.taskAffinity)
 		} else {
 			taskIDs = r.sortTasksByAffinity(taskIDs, aff.taskAffinity)
 		}
