@@ -36,9 +36,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/affinity"
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
@@ -3427,32 +3429,129 @@ func (r *RunReconciler) initializeTaskStatus(ctx context.Context, task v1alpha1.
 
 func (r *RunReconciler) initializeTasksForRun(ctx context.Context, run *v1alpha1.Run, manifest *v1alpha1.Manifest) []v1alpha1.EvalStatus {
 	spec := run.Spec
-	if len(spec.Evals) == 0 && spec.EvalSubset != nil && manifest != nil {
+	explicitEvals := len(spec.Evals) > 0
+	if !explicitEvals && spec.EvalSubset != nil && manifest != nil {
 		if selectedIDs := r.selectStratifiedSubset(ctx, run, manifest); len(selectedIDs) > 0 {
 			spec.Evals = selectedIDs
 		}
 	}
-	return r.initializeTasks(ctx, spec, manifest)
+	statuses := r.initializeTasks(ctx, spec, manifest)
+	if !explicitEvals {
+		statuses = r.orderSeedPREvalsByAffinity(ctx, run, manifest, statuses)
+	}
+	return statuses
+}
+
+func indexManifestEvals(manifest *v1alpha1.Manifest) map[string]v1alpha1.ManifestEval {
+	manifestMap := make(map[string]v1alpha1.ManifestEval)
+	if manifest == nil {
+		return manifestMap
+	}
+	for _, eval := range manifest.Evals {
+		manifestMap[eval.ID] = eval
+	}
+	for _, set := range manifest.EvalSets {
+		for _, eval := range set.Evals {
+			if _, exists := manifestMap[eval.ID]; !exists {
+				if eval.EvalSet == "" {
+					eval.EvalSet = set.Name
+				}
+				manifestMap[eval.ID] = eval
+			}
+		}
+	}
+	return manifestMap
+}
+
+func (r *RunReconciler) orderSeedPREvalsByAffinity(
+	ctx context.Context,
+	run *v1alpha1.Run,
+	manifest *v1alpha1.Manifest,
+	evals []v1alpha1.EvalStatus,
+) []v1alpha1.EvalStatus {
+	if run == nil || manifest == nil || len(evals) <= 1 {
+		return evals
+	}
+	rawPullRequestNumber := strings.TrimSpace(run.Labels[consumer.LabelPR])
+	if rawPullRequestNumber == "" {
+		return evals
+	}
+
+	manifestEvalsByID := indexManifestEvals(manifest)
+	hasAffinitySignals := false
+	for _, evalStatus := range evals {
+		manifestEval, exists := manifestEvalsByID[evalStatus.ID]
+		if !exists {
+			continue
+		}
+		if len(manifestEval.Paths) > 0 || len(affinity.SpecPatterns(manifestEval.Spec)) > 0 {
+			hasAffinitySignals = true
+			break
+		}
+	}
+	if !hasAffinitySignals {
+		return evals
+	}
+
+	logger := log.FromContext(ctx)
+	pullRequestNumber, err := strconv.Atoi(rawPullRequestNumber)
+	if err != nil || pullRequestNumber <= 0 {
+		logger.Info("unable to parse PR number for seed affinity ordering; keeping manifest order", "run", run.Name, "pr", rawPullRequestNumber)
+		return evals
+	}
+
+	repoRef := resolveRunRepoRef(run)
+	if repoRef.Owner == "" || repoRef.Name == "" || strings.ContainsAny(repoRef.Owner, ":/") || strings.ContainsAny(repoRef.Name, ":/") {
+		logger.Info("unable to resolve repository for seed PR affinity ordering; keeping manifest order", "run", run.Name, "pr", pullRequestNumber)
+		return evals
+	}
+
+	gitHubClient, err := r.getGitHubClient(ctx)
+	if err != nil || gitHubClient == nil {
+		logger.Info("GitHub client unavailable for seed PR affinity ordering; keeping manifest order",
+			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "error", err)
+		return evals
+	}
+
+	changedFiles, truncated, err := gitHubClient.ListPullRequestFiles(ctx, repoRef.Owner, repoRef.Name, pullRequestNumber)
+	if err != nil {
+		logger.Info("failed to list pull request files for seed PR affinity ordering; keeping manifest order",
+			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "error", err)
+		return evals
+	}
+
+	affinityByEvalID := make(map[string]string, len(evals))
+	matchedCount := 0
+	for _, evalStatus := range evals {
+		manifestEval, exists := manifestEvalsByID[evalStatus.ID]
+		if !exists {
+			affinityByEvalID[evalStatus.ID] = v1alpha1.ComparisonEvalAffinityAlways
+			continue
+		}
+		evalAffinity := affinity.DetermineAffinity(manifestEval.Paths, manifestEval.Spec, changedFiles, truncated)
+		affinityByEvalID[evalStatus.ID] = evalAffinity
+		if evalAffinity == v1alpha1.ComparisonEvalAffinityMatched {
+			matchedCount++
+		}
+	}
+
+	ordered := sortByAffinity(evals, func(evalStatus v1alpha1.EvalStatus) string {
+		return affinityByEvalID[evalStatus.ID]
+	})
+	logger.Info("ordered seed PR run evals by affinity",
+		"run", run.Name,
+		"repo", repoRef.Owner+"/"+repoRef.Name,
+		"pr", pullRequestNumber,
+		"changedFiles", len(changedFiles),
+		"truncated", truncated,
+		"matchedEvals", matchedCount,
+		"totalEvals", len(ordered))
+	return ordered
 }
 
 func (r *RunReconciler) initializeTasks(ctx context.Context, spec v1alpha1.RunSpec, manifest *v1alpha1.Manifest) []v1alpha1.EvalStatus {
 	var statuses []v1alpha1.EvalStatus
-	manifestMap := make(map[string]v1alpha1.ManifestEval)
-	if manifest != nil {
-		for _, t := range manifest.Evals {
-			manifestMap[t.ID] = t
-		}
-		for _, set := range manifest.EvalSets {
-			for _, t := range set.Evals {
-				if _, exists := manifestMap[t.ID]; !exists {
-					if t.EvalSet == "" {
-						t.EvalSet = set.Name
-					}
-					manifestMap[t.ID] = t
-				}
-			}
-		}
-	}
+	manifestMap := indexManifestEvals(manifest)
 	effRange := EffectiveSampleRange(spec)
 	planned := computeSamplesPlanned(effRange, spec.Limit, 0)
 
