@@ -153,6 +153,8 @@ const maxCachedAffinityEntries = 100
 type cachedPRFiles struct {
 	files          []string
 	truncated      bool
+	title          string
+	body           string
 	fallbackReason string
 }
 
@@ -566,6 +568,29 @@ func (r *ComparisonReconciler) listPullRequestFiles(ctx context.Context, owner, 
 		return nil, false, formatPullRequestFilesFallbackError(primaryErr, publicErr)
 	}
 	return nil, false, publicErr
+}
+
+func (r *ComparisonReconciler) getPullRequest(ctx context.Context, owner, repo string, number int) (*github.PullRequest, error) {
+	ghClient, primaryErr := r.getGitHubClient(ctx)
+	if primaryErr == nil && ghClient != nil {
+		pr, err := ghClient.GetPullRequest(ctx, owner, repo, number)
+		if err == nil {
+			return pr, nil
+		}
+		if httpClient, ok := ghClient.(*github.HTTPClient); ok && !httpClient.HasCredentials() {
+			return nil, err
+		}
+		if !isPullRequestFilesAuthOrNotFoundError(err) {
+			return nil, err
+		}
+		primaryErr = err
+	}
+
+	publicClient := r.getPublicGitHubClient(ghClient)
+	if publicClient == nil {
+		return nil, primaryErr
+	}
+	return publicClient.GetPullRequest(ctx, owner, repo, number)
 }
 
 func isTransientPermissionError(err error) bool {
@@ -2096,60 +2121,79 @@ func (r *ComparisonReconciler) resolveAffinity(
 		return r.fallbackAffinity(nil, comp, cached.fallbackReason)
 	}
 
-	// 3. Load manifest to check if any eval declares paths or a file-based spec
+	// 3. Load manifest to collect eval IDs and check for path/spec affinity signals
 	manifest, err := r.loadManifest(ctx, candRun, baseRun)
 	if err != nil {
 		logger.Info("unable to load manifest for affinity check", "error", err)
 	}
 
-	hasAffinitySignals := false
+	if (manifest == nil || len(manifest.Evals) == 0) && comp.Status.Affinity == nil {
+		return resolvedAffinity{mode: mode}
+	}
+
+	hasPathSignals := false
+	var evalIDs []string
 	if manifest != nil {
-		for _, eval := range manifest.Evals {
+		evalIDs = make([]string, len(manifest.Evals))
+		for i, eval := range manifest.Evals {
+			evalIDs[i] = eval.ID
 			if len(eval.Paths) > 0 || len(affinity.SpecPatterns(eval.Spec)) > 0 {
-				hasAffinitySignals = true
-				break
+				hasPathSignals = true
 			}
 		}
 	}
 
-	if !hasAffinitySignals && comp.Status.Affinity == nil {
-		return resolvedAffinity{mode: r.effectiveAffinityMode()}
-	}
-
-	// 4. Fetch changed files from GitHub if not already in cache
+	// 4. Fetch changed files (when path/spec signals exist) and PR title/body (best-effort) if not cached
 	if !found {
 		parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			reason := fmt.Sprintf("invalid repository %q in pullRequest spec", comp.Spec.PullRequest.Repository)
-			logger.Info(reason)
-			r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: reason})
-			return r.fallbackAffinity(manifest, comp, reason)
-		}
-		owner, repo := parts[0], parts[1]
+		validRepo := len(parts) == 2 && parts[0] != "" && parts[1] != ""
+		if hasPathSignals {
+			if !validRepo {
+				reason := fmt.Sprintf("invalid repository %q in pullRequest spec", comp.Spec.PullRequest.Repository)
+				logger.Info(reason)
+				r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: reason})
+				return r.fallbackAffinity(manifest, comp, reason)
+			}
 
-		files, truncated, listErr := r.listPullRequestFiles(ctx, owner, repo, comp.Spec.PullRequest.Number)
-		if listErr != nil {
-			logger.Info("failed to list pull request files from GitHub; falling back to order mode with all tasks always", "error", listErr)
-			r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
-			return r.fallbackAffinity(manifest, comp, listErr.Error())
+			files, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+			if listErr != nil {
+				logger.Info("failed to list pull request files from GitHub; falling back to order mode with all tasks always", "error", listErr)
+				r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
+				return r.fallbackAffinity(manifest, comp, listErr.Error())
+			}
+			cached.files = files
+			cached.truncated = truncated
 		}
 
-		cached = cachedPRFiles{files: files, truncated: truncated}
+		if validRepo && comp.Spec.PullRequest.Number > 0 {
+			pr, prErr := r.getPullRequest(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+			if prErr != nil {
+				logger.Info("unable to fetch pull request title/body for affinity; continuing without mention matching", "error", prErr)
+			} else if pr != nil {
+				cached.title = pr.Title
+				cached.body = pr.Body
+			}
+		}
 		r.recordCachedAffinity(cacheKey, cached)
 	}
 
-	filesHash := affinity.ComputeFilesHash(cached.files)
-	statusAff := &v1alpha1.ComparisonAffinityStatus{
-		FilesHash:  filesHash,
-		FilesCount: len(cached.files),
-		Truncated:  cached.truncated,
+	mentioned := affinity.MentionedEvals(evalIDs, cached.title, cached.body)
+	if !hasPathSignals && len(mentioned) == 0 && comp.Status.Affinity == nil {
+		return resolvedAffinity{mode: mode}
+	}
+
+	statusAff := &v1alpha1.ComparisonAffinityStatus{}
+	if hasPathSignals {
+		statusAff.FilesHash = affinity.ComputeFilesHash(cached.files)
+		statusAff.FilesCount = len(cached.files)
+		statusAff.Truncated = cached.truncated
 	}
 
 	taskAff := make(map[string]string)
 	matched := 0
 	if manifest != nil {
 		for _, eval := range manifest.Evals {
-			aff := affinity.DetermineAffinity(eval.Paths, eval.Spec, cached.files, cached.truncated)
+			aff := affinity.DetermineAffinity(eval.Paths, eval.Spec, cached.files, cached.truncated, mentioned[eval.ID])
 			taskAff[eval.ID] = aff
 			if aff == v1alpha1.ComparisonEvalAffinityMatched {
 				matched++

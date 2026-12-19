@@ -310,6 +310,7 @@ type pullResponse struct {
 	ID     int64  `json:"id"`
 	Number int    `json:"number"`
 	Title  string `json:"title"`
+	Body   string `json:"body"`
 	User   struct {
 		Login string `json:"login"`
 	} `json:"user"`
@@ -363,6 +364,7 @@ func convertPullResponse(ref forge.RepoRef, pr pullResponse) forge.ChangeRequest
 		ID:     forge.ChangeRequestID(strconv.Itoa(pr.Number)),
 		Number: pr.Number,
 		Title:  pr.Title,
+		Body:   pr.Body,
 		Author: pr.User.Login,
 		Draft:  &draft,
 		Head: forge.ChangeRequestHead{

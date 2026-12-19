@@ -2726,6 +2726,20 @@ func TestHTTPClient_Unauthenticated(t *testing.T) {
 	}
 }
 
+func TestGetPullRequest(t *testing.T) {
+	server := NewFakeGitHubServer()
+	defer server.Close()
+	server.SetPullRequest("gke-labs", "kube-agents", 10567, "fix fanout", "Fixes session-stop-fanout-reaches-card")
+
+	pr, err := server.Client("test-token").GetPullRequest(t.Context(), "gke-labs", "kube-agents", 10567)
+	if err != nil {
+		t.Fatalf("GetPullRequest error: %v", err)
+	}
+	if pr.Number != 10567 || pr.Title != "fix fanout" || pr.Body != "Fixes session-stop-fanout-reaches-card" {
+		t.Fatalf("unexpected PR: %+v", pr)
+	}
+}
+
 func TestRenderComparisonMarkdown_WithAffinity(t *testing.T) {
 	delta := 0.20
 	candMean := 0.80

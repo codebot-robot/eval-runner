@@ -17274,6 +17274,65 @@ func TestComparisonReconciler_AffinityOrderingAndSpecOnly(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("PR title/body mentions match evals and degrade cleanly when metadata is unavailable", func(t *testing.T) {
+		resolve := func(t *testing.T, server *github.FakeGitHubServer, prNumber int, manifestJSON string) (*ComparisonReconciler, resolvedAffinity) {
+			t.Helper()
+			fakeGCS := fakes.NewFakeStorageClient()
+			fakeGCS.Objects["test-bucket/runs/cand-sha/manifest.json"] = fakes.FakeObject{Data: []byte(manifestJSON)}
+			sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakeGCS))
+			if err != nil {
+				t.Fatalf("create GCS sink: %v", err)
+			}
+			reconciler := &ComparisonReconciler{ArtifactSink: sink, GitHubClient: server.Client("test-token")}
+			comp := &v1alpha1.Comparison{Spec: v1alpha1.ComparisonSpec{
+				PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/kube-agents", Number: prNumber, HeadSHA: "cand-sha", BaseSHA: "base-sha"},
+			}}
+			candRun := &v1alpha1.Run{Status: v1alpha1.RunStatus{
+				Discovery: &v1alpha1.RunDiscoveryStatus{ManifestPath: "gs://test-bucket/runs/cand-sha/manifest.json"},
+			}}
+			return reconciler, reconciler.resolveAffinity(t.Context(), comp, candRun, &v1alpha1.Run{})
+		}
+
+		server := github.NewFakeGitHubServer()
+		defer server.Close()
+		server.SetPullRequestFiles("gke-labs", "kube-agents", 10567, []string{"pkg/server/fanout.go"})
+		server.SetPullRequest("gke-labs", "kube-agents", 10567, "fix session fanout", "Targets `session-stop-fanout-reaches-card` and kube-agents/explicit-mentioned.")
+		reconciler, aff := resolve(t, server, 10567, `{"evals":[`+
+			`{"id":"kube-agents/unmentioned-always","spec":"bench/tasks/a/task.yaml"},`+
+			`{"id":"kube-agents/unmentioned-scoped","paths":["docs/**"]},`+
+			`{"id":"kube-agents/session-stop-fanout-reaches-card","spec":"bench/tasks/b/task.yaml"},`+
+			`{"id":"kube-agents/explicit-mentioned","paths":["docs/**"]}]}`)
+		if !aff.active || aff.matchedCount != 2 {
+			t.Fatalf("resolveAffinity active=%v matchedCount=%d, want active=true matchedCount=2", aff.active, aff.matchedCount)
+		}
+		evalIDs := []string{"kube-agents/unmentioned-always", "kube-agents/unmentioned-scoped", "kube-agents/session-stop-fanout-reaches-card", "kube-agents/explicit-mentioned"}
+		wantOrder := []string{"kube-agents/session-stop-fanout-reaches-card", "kube-agents/explicit-mentioned", "kube-agents/unmentioned-always", "kube-agents/unmentioned-scoped"}
+		if got := reconciler.applyAffinityToBatchTasks(evalIDs, aff.taskAffinity, configkeys.AffinityModeOrder); !slices.Equal(got, wantOrder) {
+			t.Errorf("order mode = %v, want %v", got, wantOrder)
+		}
+		if got := reconciler.applyAffinityToBatchTasks(evalIDs, aff.taskAffinity, configkeys.AffinityModePrune); !slices.Equal(got, wantOrder[:3]) {
+			t.Errorf("prune mode = %v, want %v", got, wantOrder[:3])
+		}
+
+		// Omitting SetPullRequest for PR #99 returns 404 on metadata and degrades cleanly to path-only matching.
+		server.SetPullRequestFiles("gke-labs", "kube-agents", 99, []string{"docs/readme.md"})
+		_, pathOnly := resolve(t, server, 99, `{"evals":[{"id":"docs/readme","paths":["docs/**"]},{"id":"src/other","paths":["src/**"]}]}`)
+		if !pathOnly.active || pathOnly.matchedCount != 1 || (pathOnly.status != nil && pathOnly.status.FallbackReason != "") ||
+			pathOnly.taskAffinity["docs/readme"] != v1alpha1.ComparisonEvalAffinityMatched ||
+			pathOnly.taskAffinity["src/other"] != v1alpha1.ComparisonEvalAffinityUnmatched {
+			t.Errorf("unexpected path-only degradation: active=%v matched=%d status=%+v tasks=%+v", pathOnly.active, pathOnly.matchedCount, pathOnly.status, pathOnly.taskAffinity)
+		}
+
+		// Manifest without paths or file-based spec still matches evals mentioned in PR title/body.
+		server.SetPullRequest("gke-labs", "kube-agents", 77, "Fix regex-log handling", "")
+		_, mentionOnly := resolve(t, server, 77, `{"evals":[{"id":"terminal-bench/polyglot-c-py","spec":"terminal-bench/polyglot-c-py"},{"id":"terminal-bench/regex-log","spec":"terminal-bench/regex-log"}]}`)
+		if !mentionOnly.active || mentionOnly.matchedCount != 1 ||
+			mentionOnly.taskAffinity["terminal-bench/regex-log"] != v1alpha1.ComparisonEvalAffinityMatched ||
+			mentionOnly.taskAffinity["terminal-bench/polyglot-c-py"] != v1alpha1.ComparisonEvalAffinityAlways {
+			t.Errorf("unexpected mention-only affinity: active=%v matched=%d tasks=%+v", mentionOnly.active, mentionOnly.matchedCount, mentionOnly.taskAffinity)
+		}
+	})
 }
 
 func TestAdaptivePairedSampling_Budget(t *testing.T) {
