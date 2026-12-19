@@ -25,6 +25,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -2836,7 +2837,7 @@ func evalTrend(currentRate float64, previous previousEvalResult) (text, class, t
 }
 
 // previousEvalResults finds, for each scored eval in currentRun, the rate from the most
-// recent prior completed Run belonging to the same repository.
+// recent prior completed Run matching the same repository, model, and PR or branch scope.
 func previousEvalResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repository RepoRef) map[string]previousEvalResult {
 	if currentRun == nil || len(currentRun.Status.Evals) == 0 || len(allRuns) == 0 {
 		return nil
@@ -2877,6 +2878,9 @@ func previousEvalResults(currentRun *v1alpha1.Run, allRuns []v1alpha1.Run, repos
 			continue
 		}
 		if !sameRunRepository(candidateRun, currentRun, resolvedRepository) {
+			continue
+		}
+		if !sameRunTrendScope(candidateRun, currentRun) {
 			continue
 		}
 		priorRuns = append(priorRuns, candidateRun)
@@ -2932,6 +2936,28 @@ func sameRunRepository(candidateRun, currentRun *v1alpha1.Run, resolvedRepositor
 		return runBelongsToRepo(candidateRun, resolvedRepository)
 	}
 	return candidateRun.Spec.Repo.URL != "" && candidateRun.Spec.Repo.URL == currentRun.Spec.Repo.URL
+}
+
+func sameRunTrendScope(candidateRun, currentRun *v1alpha1.Run) bool {
+	if candidateRun == nil || currentRun == nil {
+		return false
+	}
+	if strings.TrimSpace(candidateRun.Spec.Model) != strings.TrimSpace(currentRun.Spec.Model) {
+		return false
+	}
+
+	currentPullRequest := strings.TrimSpace(currentRun.Labels[consumer.LabelPR])
+	candidatePullRequest := strings.TrimSpace(candidateRun.Labels[consumer.LabelPR])
+	if currentPullRequest != "" {
+		return candidatePullRequest == currentPullRequest
+	}
+	if candidatePullRequest != "" {
+		return false
+	}
+
+	currentBranch := strings.TrimSpace(currentRun.Labels[consumer.LabelBranch])
+	candidateBranch := strings.TrimSpace(candidateRun.Labels[consumer.LabelBranch])
+	return candidateBranch == currentBranch
 }
 
 func verdictChipClass(verdict v1alpha1.ComparisonVerdict) string {
