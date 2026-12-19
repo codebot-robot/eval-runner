@@ -3513,12 +3513,13 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 		return evals
 	}
 
-	changedFiles, truncated, err := gitHubClient.ListPullRequestFiles(ctx, repoRef.Owner, repoRef.Name, pullRequestNumber)
+	prFiles, truncated, err := gitHubClient.ListPullRequestFiles(ctx, repoRef.Owner, repoRef.Name, pullRequestNumber)
 	if err != nil {
 		logger.Info("failed to list pull request files for seed PR affinity ordering; keeping manifest order",
 			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "error", err)
 		return evals
 	}
+	changedFiles, _ := splitPullRequestFiles(prFiles)
 
 	affinityByEvalID := make(map[string]string, len(evals))
 	matchedCount := 0
@@ -3528,7 +3529,7 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 			affinityByEvalID[evalStatus.ID] = v1alpha1.ComparisonEvalAffinityAlways
 			continue
 		}
-		evalAffinity := affinity.DetermineAffinity(manifestEval.Paths, manifestEval.Spec, changedFiles, truncated)
+		evalAffinity := affinity.DetermineAffinity(manifestEval.Paths, manifestEval.Spec, changedFiles, truncated, false)
 		affinityByEvalID[evalStatus.ID] = evalAffinity
 		if evalAffinity == v1alpha1.ComparisonEvalAffinityMatched {
 			matchedCount++

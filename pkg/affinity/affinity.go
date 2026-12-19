@@ -175,17 +175,53 @@ func containsToken(text, needle string) bool {
 	return false
 }
 
+// PatchText strips unified diff line markers ("+", "-", " ") from patch lines
+// so eval IDs at column 0 of deleted lines still sit on token boundaries.
+func PatchText(patch string) string {
+	if patch == "" {
+		return ""
+	}
+	lines := strings.Split(patch, "\n")
+	for i, line := range lines {
+		if len(line) == 0 || strings.HasPrefix(line, "@@") || strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "--- ") {
+			continue
+		}
+		switch line[0] {
+		case '+', '-', ' ':
+			lines[i] = line[1:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func containsTokenAny(texts []string, needle string) bool {
+	for _, text := range texts {
+		if containsToken(text, needle) {
+			return true
+		}
+	}
+	return false
+}
+
 // MentionedEvals returns the set of manifest eval IDs explicitly mentioned in
-// title or body (case-insensitively on token boundaries).
+// any of texts (such as PR title, description, commit messages, or diff patches),
+// matched case-insensitively on token boundaries.
 //
 // Each eval's full ID is matched on token boundaries. When an eval ID has a suite
 // prefix separated by "/", its trailing segment is also matched if it is at least
 // minMentionSuffixLength runes long and unique across evalIDs (not colliding with
 // another eval's full ID or trailing segment).
-func MentionedEvals(evalIDs []string, title, body string) map[string]bool {
-	lowerTitle := strings.ToLower(title)
-	lowerBody := strings.ToLower(body)
-	if len(evalIDs) == 0 || (strings.TrimSpace(lowerTitle) == "" && strings.TrimSpace(lowerBody) == "") {
+func MentionedEvals(evalIDs []string, texts ...string) map[string]bool {
+	if len(evalIDs) == 0 {
+		return nil
+	}
+	lowerTexts := make([]string, 0, len(texts))
+	for _, text := range texts {
+		if strings.TrimSpace(text) != "" {
+			lowerTexts = append(lowerTexts, strings.ToLower(text))
+		}
+	}
+	if len(lowerTexts) == 0 {
 		return nil
 	}
 
@@ -213,14 +249,14 @@ func MentionedEvals(evalIDs []string, title, body string) map[string]bool {
 		if lowerID == "" {
 			continue
 		}
-		matched := containsToken(lowerTitle, lowerID) || containsToken(lowerBody, lowerID)
+		matched := containsTokenAny(lowerTexts, lowerID)
 		if !matched {
 			if slash := strings.LastIndex(lowerID, "/"); slash >= 0 {
 				suffix := lowerID[slash+1:]
 				if _, collidesWithFull := fullIDs[suffix]; !collidesWithFull &&
 					utf8.RuneCountInString(suffix) >= minMentionSuffixLength &&
 					suffixCounts[suffix] == 1 {
-					matched = containsToken(lowerTitle, suffix) || containsToken(lowerBody, suffix)
+					matched = containsTokenAny(lowerTexts, suffix)
 				}
 			}
 		}
@@ -235,7 +271,7 @@ func MentionedEvals(evalIDs []string, title, body string) map[string]bool {
 }
 
 // DetermineAffinity computes the affinity label for an eval:
-//   - When explicitly mentioned in PR title or description (mentioned == true): "matched".
+//   - When explicitly mentioned in PR metadata, commit messages, or diff patches (mentioned == true): "matched".
 //   - When explicit taskPaths are empty: "matched" if the eval's spec path or enclosing
 //     directory matches a changed file, otherwise "always" (workdir is not implied).
 //   - When explicit taskPaths are declared: "matched" if changed files exceeded the cap

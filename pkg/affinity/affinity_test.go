@@ -299,6 +299,14 @@ func TestMentionedEvals(t *testing.T) {
 			body: "Targets `foo` specifically.",
 			want: []string{"foo"},
 		},
+		{
+			name: "commit message and unified diff patch lines match while substrings do not",
+			body: strings.Join([]string{
+				"test(eval): fix session-stop-fanout-reaches-card",
+				PatchText("@@ -1,4 +1,5 @@\n-kube-agents/foo-bar\n+suite-a/basic\n--foo\n+foobar\n+my_session-stop-fanout-reaches-card_v2"),
+			}, "\n"),
+			want: []string{"kube-agents/session-stop-fanout-reaches-card", "kube-agents/foo-bar", "suite-a/basic"},
+		},
 	}
 
 	for _, tc := range tests {
