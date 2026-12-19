@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
@@ -76,19 +77,77 @@ func MatchAny(patterns []string, files []string) bool {
 	return false
 }
 
-// DetermineAffinity computes the affinity label for a task:
-// - "always" if the task declares no path patterns (empty/nil paths; workdir is not implied)
-// - "matched" if changed files exceeded the cap (truncated == true)
-// - "matched" if any declared pattern matches at least one changed file
-// - "unmatched" if patterns were declared but none matched
-func DetermineAffinity(taskPaths []string, changedFiles []string, truncated bool) string {
+// SpecPatterns extracts implicit repository-relative glob patterns from an eval's spec.
+// Trailing framework selectors (such as "@task_fn") are stripped.
+// For a file inside a directory, it returns patterns matching the file and its enclosing
+// directory (dir/**). For a file at the repository root, it returns only the file itself.
+// Empty, absolute, traversal, URI, glob, or non-file specs return nil.
+func SpecPatterns(spec string) []string {
+	raw := strings.TrimSpace(spec)
+	if raw == "" {
+		return nil
+	}
+	for _, character := range raw {
+		if character < 0x20 || character == 0x7f {
+			return nil
+		}
+	}
+	raw = strings.ReplaceAll(raw, "\\", "/")
+	lastSlash := strings.LastIndex(raw, "/")
+	if at := strings.Index(raw[lastSlash+1:], "@"); at >= 0 {
+		raw = raw[:lastSlash+1+at]
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" ||
+		strings.Contains(raw, ":") ||
+		strings.HasPrefix(raw, "/") ||
+		strings.HasSuffix(raw, "/") ||
+		strings.ContainsAny(raw, "*?[{") {
+		return nil
+	}
+	segments := strings.Split(raw, "/")
+	for _, segment := range segments {
+		if segment == ".." {
+			return nil
+		}
+	}
+	if segments[len(segments)-1] == "." {
+		return nil
+	}
+	cleaned := path.Clean(raw)
+	if cleaned == "." || strings.HasPrefix(cleaned, "-") {
+		return nil
+	}
+	base := path.Base(cleaned)
+	ext := path.Ext(base)
+	if ext == "" || ext == "." || ext == base {
+		return nil
+	}
+	dir := path.Dir(cleaned)
+	if dir == "." {
+		return []string{cleaned}
+	}
+	return []string{cleaned, dir + "/**"}
+}
+
+// DetermineAffinity computes the affinity label for an eval:
+//   - When explicit taskPaths are empty: "matched" if the eval's spec path or enclosing
+//     directory matches a changed file, otherwise "always" (workdir is not implied).
+//   - When explicit taskPaths are declared: "matched" if changed files exceeded the cap
+//     (truncated == true) or any declared pattern or spec pattern matches a changed file,
+//     otherwise "unmatched".
+func DetermineAffinity(taskPaths []string, spec string, changedFiles []string, truncated bool) string {
+	specPatterns := SpecPatterns(spec)
 	if len(taskPaths) == 0 {
+		if len(specPatterns) > 0 && MatchAny(specPatterns, changedFiles) {
+			return v1alpha1.ComparisonEvalAffinityMatched
+		}
 		return v1alpha1.ComparisonEvalAffinityAlways
 	}
 	if truncated {
 		return v1alpha1.ComparisonEvalAffinityMatched
 	}
-	if MatchAny(taskPaths, changedFiles) {
+	if MatchAny(taskPaths, changedFiles) || (len(specPatterns) > 0 && MatchAny(specPatterns, changedFiles)) {
 		return v1alpha1.ComparisonEvalAffinityMatched
 	}
 	return v1alpha1.ComparisonEvalAffinityUnmatched

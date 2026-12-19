@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17179,6 +17180,99 @@ func TestComparisonReconciler_TaskAffinity(t *testing.T) {
 				t.Errorf("expected Completed summary.skipped 1, got %d", compTerminal.Status.Summary.Skipped)
 			}
 		})
+	})
+}
+
+func TestComparisonReconciler_AffinityOrderingAndSpecOnly(t *testing.T) {
+	t.Run("order mode ranks matched before always before unmatched and prune drops only unmatched", func(t *testing.T) {
+		r := &ComparisonReconciler{}
+		input := []string{"unmatched-1", "always-1", "matched-1", "always-2", "unmatched-2", "matched-2"}
+		affinityByEval := map[string]string{
+			"matched-1":   v1alpha1.ComparisonEvalAffinityMatched,
+			"matched-2":   v1alpha1.ComparisonEvalAffinityMatched,
+			"always-1":    v1alpha1.ComparisonEvalAffinityAlways,
+			"always-2":    v1alpha1.ComparisonEvalAffinityAlways,
+			"unmatched-1": v1alpha1.ComparisonEvalAffinityUnmatched,
+			"unmatched-2": v1alpha1.ComparisonEvalAffinityUnmatched,
+		}
+
+		wantOrder := []string{"matched-1", "matched-2", "always-1", "always-2", "unmatched-1", "unmatched-2"}
+		if got := r.applyAffinityToBatchTasks(input, affinityByEval, configkeys.AffinityModeOrder); !slices.Equal(got, wantOrder) {
+			t.Errorf("order mode = %v, want %v", got, wantOrder)
+		}
+		wantPrune := []string{"matched-1", "matched-2", "always-1", "always-2"}
+		if got := r.applyAffinityToBatchTasks(input, affinityByEval, configkeys.AffinityModePrune); !slices.Equal(got, wantPrune) {
+			t.Errorf("prune mode = %v, want %v", got, wantPrune)
+		}
+		if got := sortEvalStatusesByAffinity(nil); got != nil {
+			t.Errorf("sortEvalStatusesByAffinity(nil) = %v, want nil", got)
+		}
+		statuses := make([]v1alpha1.ComparisonEvalStatus, len(input))
+		for i, id := range input {
+			statuses[i] = v1alpha1.ComparisonEvalStatus{ID: id, Affinity: affinityByEval[id]}
+		}
+		gotStatusIDs := make([]string, len(statuses))
+		for i, status := range sortEvalStatusesByAffinity(statuses) {
+			gotStatusIDs[i] = status.ID
+		}
+		if !slices.Equal(gotStatusIDs, wantOrder) {
+			t.Errorf("sortEvalStatusesByAffinity = %v, want %v", gotStatusIDs, wantOrder)
+		}
+	})
+
+	t.Run("spec-only manifest resolves affinity and ranks matched ahead of always", func(t *testing.T) {
+		scheme := runtime.NewScheme()
+		_ = corev1.AddToScheme(scheme)
+		server := github.NewFakeGitHubServer()
+		defer server.Close()
+		server.SetPullRequestFiles("gke-labs", "kube-agents", 42, []string{"bench/tasks/task-b/verify.sh"})
+
+		fakeGCS := fakes.NewFakeStorageClient()
+		fakeGCS.Objects["test-bucket/runs/cand-sha/manifest.json"] = fakes.FakeObject{
+			Data: []byte(`{"evals":[{"id":"task-a","spec":"bench/tasks/task-a/task.yaml"},{"id":"task-b","spec":"bench/tasks/task-b/task.yaml"},{"id":"task-c","spec":"bench/tasks/task-c/task.yaml"}]}`),
+		}
+		sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakeGCS))
+		if err != nil {
+			t.Fatalf("create GCS sink: %v", err)
+		}
+		tokenSecret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: "github-token", Namespace: "eval-runner"},
+			Data:       map[string][]byte{"token": []byte("test-token")},
+		}
+		reconciler := &ComparisonReconciler{
+			Client:              fake.NewClientBuilder().WithScheme(scheme).WithObjects(tokenSecret).Build(),
+			ArtifactSink:        sink,
+			ControllerNamespace: "eval-runner",
+			GitHub:              GitHubConfig{GithubTokenSecret: "github-token"},
+			GitHubClientFactory: func(creds GitHubCredentials) github.Client { return server.Client(creds.Token) },
+		}
+		comp := &v1alpha1.Comparison{Spec: v1alpha1.ComparisonSpec{
+			PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/kube-agents", Number: 42, HeadSHA: "cand-sha", BaseSHA: "base-sha"},
+		}}
+		candRun := &v1alpha1.Run{Status: v1alpha1.RunStatus{
+			Discovery: &v1alpha1.RunDiscoveryStatus{ManifestPath: "gs://test-bucket/runs/cand-sha/manifest.json"},
+		}}
+
+		aff := reconciler.resolveAffinity(t.Context(), comp, candRun, &v1alpha1.Run{})
+		if !aff.active || aff.matchedCount != 1 {
+			t.Fatalf("resolveAffinity active=%v matchedCount=%d, want active=true matchedCount=1", aff.active, aff.matchedCount)
+		}
+		for id, want := range map[string]string{
+			"task-a": v1alpha1.ComparisonEvalAffinityAlways,
+			"task-b": v1alpha1.ComparisonEvalAffinityMatched,
+			"task-c": v1alpha1.ComparisonEvalAffinityAlways,
+		} {
+			if got := aff.taskAffinity[id]; got != want {
+				t.Errorf("taskAffinity[%q] = %q, want %q", id, got, want)
+			}
+		}
+		evalIDs := []string{"task-a", "task-b", "task-c"}
+		wantOrder := []string{"task-b", "task-a", "task-c"}
+		for _, mode := range []string{configkeys.AffinityModeOrder, configkeys.AffinityModePrune} {
+			if got := reconciler.applyAffinityToBatchTasks(evalIDs, aff.taskAffinity, mode); !slices.Equal(got, wantOrder) {
+				t.Errorf("mode %q: applyAffinityToBatchTasks = %v, want %v", mode, got, wantOrder)
+			}
+		}
 	})
 }
 

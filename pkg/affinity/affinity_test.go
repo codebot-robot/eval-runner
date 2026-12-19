@@ -15,6 +15,7 @@
 package affinity
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -123,13 +124,13 @@ func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 	changedFilesOutsideEval := []string{"docs/index.md"}
 	emptyChangedFiles := []string{}
 
-	if got := DetermineAffinity(taskWithoutPaths.Paths, changedFilesInEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesInEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with changed file in workdir, got %q", got)
 	}
-	if got := DetermineAffinity(taskWithoutPaths.Paths, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with changed file outside workdir, got %q", got)
 	}
-	if got := DetermineAffinity(taskWithoutPaths.Paths, emptyChangedFiles, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, emptyChangedFiles, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with no changed files, got %q", got)
 	}
 
@@ -139,7 +140,7 @@ func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 		Spec:    "eval.py@task",
 		Paths:   []string{},
 	}
-	if got := DetermineAffinity(taskWithEmptySlice.Paths, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithEmptySlice.Paths, taskWithEmptySlice.Spec, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for empty slice paths, got %q", got)
 	}
 }
@@ -148,28 +149,89 @@ func TestDetermineAffinity_MatchedAndUnmatched(t *testing.T) {
 	taskWithPaths := []string{"docs/**", "README.md"}
 
 	// Matched
-	if got := DetermineAffinity(taskWithPaths, []string{"docs/architecture.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"docs/architecture.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched', got %q", got)
 	}
-	if got := DetermineAffinity(taskWithPaths, []string{"README.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"README.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched', got %q", got)
 	}
 
 	// Unmatched
-	if got := DetermineAffinity(taskWithPaths, []string{"pkg/controller/run.go"}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"pkg/controller/run.go"}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
 		t.Errorf("expected 'unmatched', got %q", got)
 	}
-	if got := DetermineAffinity(taskWithPaths, []string{}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
 		t.Errorf("expected 'unmatched' for empty changed files, got %q", got)
 	}
 
 	// Truncated (cap exceeded): all tasks with paths are treated as matched
-	if got := DetermineAffinity(taskWithPaths, []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched' when truncated == true, got %q", got)
 	}
 	// Task with empty paths remains "always" even when truncated
-	if got := DetermineAffinity(nil, []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(nil, "", []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for empty paths when truncated == true, got %q", got)
+	}
+}
+
+func TestSpecPatterns(t *testing.T) {
+	tests := []struct {
+		spec string
+		want []string
+	}{
+		{"bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod/task.yaml", "bench/tasks/fix-pod/**"}},
+		{"./bench\\tasks\\fix-pod\\task.yaml", []string{"bench/tasks/fix-pod/task.yaml", "bench/tasks/fix-pod/**"}},
+		{"evals/docs_comprehension.py@readme_comprehension", []string{"evals/docs_comprehension.py", "evals/**"}},
+		{"docs.py@eval", []string{"docs.py"}},
+		{"", nil},
+		{"   ", nil},
+		{"@task_fn", nil},
+		{"terminal-bench/regex-log", nil},
+		{"inspect_evals/mmlu", nil},
+		{"alpha-prebuilt", nil},
+		{"/abs/path/task.yaml", nil},
+		{"../escape/task.yaml", nil},
+		{"bench/../other/task.yaml", nil},
+		{"https://example.com/task.yaml", nil},
+		{"alpine:3.21", nil},
+		{"bench/tasks/foo/", nil},
+		{"bench/tasks/.hidden", nil},
+		{"bench/tasks/*.yaml", nil},
+	}
+
+	for _, tc := range tests {
+		if got := SpecPatterns(tc.spec); !slices.Equal(got, tc.want) {
+			t.Errorf("SpecPatterns(%q) = %v, want %v", tc.spec, got, tc.want)
+		}
+	}
+}
+
+func TestDetermineAffinity_SpecMatching(t *testing.T) {
+	tests := []struct {
+		name         string
+		paths        []string
+		spec         string
+		changedFiles []string
+		truncated    bool
+		want         string
+	}{
+		{"spec file directly", nil, "bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod/task.yaml"}, false, v1alpha1.ComparisonEvalAffinityMatched},
+		{"sibling in spec dir", nil, "bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod/verify.sh"}, false, v1alpha1.ComparisonEvalAffinityMatched},
+		{"nested in spec dir", nil, "bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod/manifests/deploy.yaml"}, false, v1alpha1.ComparisonEvalAffinityMatched},
+		{"shared prefix sibling dir", nil, "bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod-2/task.yaml"}, false, v1alpha1.ComparisonEvalAffinityAlways},
+		{"strips @selector", nil, "evals/docs_comprehension.py@readme_comprehension", []string{"evals/datasets/questions.jsonl"}, false, v1alpha1.ComparisonEvalAffinityMatched},
+		{"truncated empty paths stays always", nil, "bench/tasks/fix-pod/task.yaml", []string{"unrelated.go"}, true, v1alpha1.ComparisonEvalAffinityAlways},
+		{"non-file spec ignored", nil, "terminal-bench/regex-log", []string{"terminal-bench/other/task.toml"}, false, v1alpha1.ComparisonEvalAffinityAlways},
+		{"explicit paths matches via spec", []string{"docs/**"}, "bench/tasks/fix-pod/task.yaml", []string{"bench/tasks/fix-pod/verify.sh"}, false, v1alpha1.ComparisonEvalAffinityMatched},
+		{"explicit paths unmatched when neither matches", []string{"docs/**"}, "bench/tasks/fix-pod/task.yaml", []string{"pkg/controller/run.go"}, false, v1alpha1.ComparisonEvalAffinityUnmatched},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DetermineAffinity(tc.paths, tc.spec, tc.changedFiles, tc.truncated); got != tc.want {
+				t.Errorf("DetermineAffinity(%v, %q, %v, %v) = %q, want %q", tc.paths, tc.spec, tc.changedFiles, tc.truncated, got, tc.want)
+			}
+		})
 	}
 }
 
