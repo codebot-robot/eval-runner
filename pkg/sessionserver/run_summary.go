@@ -31,6 +31,8 @@ import (
 	protov1alpha1 "github.com/gke-labs/eval-runner/proto/v1alpha1"
 )
 
+const labelTargetRepo = GroupName + "/target-repo"
+
 // RunStatsFilter filters materialized Run summaries queried from SQLite.
 type RunStatsFilter struct {
 	Namespace     string
@@ -45,6 +47,7 @@ type RunSummary struct {
 	Namespace       string    `json:"namespace"`
 	Name            string    `json:"name"`
 	RepositoryURL   string    `json:"repositoryURL"`
+	TargetRepo      string    `json:"targetRepo,omitempty"`
 	Commit          string    `json:"commit"`
 	Model           string    `json:"model"`
 	Phase           string    `json:"phase"`
@@ -78,10 +81,10 @@ func (a *runObjectAdapter) UpsertSummary(ctx context.Context, tx *sql.Tx, object
 	summary := extractRunSummary(run, updatedAt)
 	if _, err := tx.ExecContext(ctx,
 		`INSERT OR REPLACE INTO run_summaries (
-			namespace, name, repository_url, commit_sha, model, phase,
+			namespace, name, repository_url, target_repo, commit_sha, model, phase,
 			evals_total, evals_completed, evals_failed, mean_success_rate, total_cost_usd, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		summary.Namespace, summary.Name, summary.RepositoryURL, summary.Commit, summary.Model, summary.Phase,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		summary.Namespace, summary.Name, summary.RepositoryURL, summary.TargetRepo, summary.Commit, summary.Model, summary.Phase,
 		summary.EvalsTotal, summary.EvalsCompleted, summary.EvalsFailed,
 		nullFloat64(summary.MeanSuccessRate), nullFloat64(summary.TotalCostUSD),
 		summary.CreatedAt.Format(time.RFC3339), summary.UpdatedAt.Format(time.RFC3339),
@@ -148,6 +151,7 @@ func extractRunSummary(run *protov1alpha1.Run, updatedAt time.Time) RunSummary {
 		Namespace:     run.GetMetadata().GetNamespace(),
 		Name:          run.GetMetadata().GetName(),
 		RepositoryURL: run.GetSpec().GetRepo().GetUrl(),
+		TargetRepo:    strings.TrimSpace(run.GetMetadata().GetLabels()[labelTargetRepo]),
 		Commit:        run.GetSpec().GetRepo().GetCommit(),
 		Model:         run.GetSpec().GetModel(),
 		Phase:         runPhaseString(status.GetPhase()),
@@ -204,12 +208,44 @@ func applyEvalFallbacks(summary *RunSummary, evals []*protov1alpha1.EvalStatus, 
 	}
 }
 
+func ensureRunSummariesTargetRepoColumn(ctx context.Context, tx *sql.Tx) (bool, error) {
+	var columnCount int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM pragma_table_info('run_summaries') WHERE name = 'target_repo'`,
+	).Scan(&columnCount); err != nil {
+		return false, fmt.Errorf("inspecting run_summaries schema: %w", err)
+	}
+	if columnCount > 0 {
+		return false, nil
+	}
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE run_summaries ADD COLUMN target_repo TEXT NOT NULL DEFAULT ''`); err != nil {
+		return false, fmt.Errorf("adding target_repo column to run_summaries: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE run_summaries
+		SET target_repo = TRIM(COALESCE((
+			SELECT l.label_value FROM object_labels l
+			WHERE l.kind = ? AND l.namespace = run_summaries.namespace
+				AND l.name = run_summaries.name AND l.label_key = ?
+		), ''))`,
+		KindRun, labelTargetRepo,
+	); err != nil {
+		return false, fmt.Errorf("backfilling target_repo column in run_summaries: %w", err)
+	}
+	return true, nil
+}
+
 func backfillRunSummaries(ctx context.Context, db *sql.DB, nowFunc func() time.Time) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning run summary backfill transaction: %w", err)
 	}
 	defer rollbackTx(tx)
+
+	migrated, err := ensureRunSummariesTargetRepoColumn(ctx, tx)
+	if err != nil {
+		return err
+	}
 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT o.data FROM objects o WHERE o.kind = ? AND NOT EXISTS (
@@ -233,7 +269,7 @@ func backfillRunSummaries(ctx context.Context, db *sql.DB, nowFunc func() time.T
 	if rowsErr != nil {
 		return fmt.Errorf("iterating Run blobs for backfill: %w", rowsErr)
 	}
-	if len(blobs) == 0 {
+	if len(blobs) == 0 && !migrated {
 		return nil
 	}
 
@@ -354,21 +390,35 @@ func (s *Store) upsertArchivedRunSummary(ctx context.Context, run *protov1alpha1
 		return false, fmt.Errorf("checking live Run %s/%s during summary backfill: %w", namespace, name, err)
 	}
 
-	var existingUpdatedAtRaw string
+	var existingUpdatedAtRaw, existingTargetRepo string
 	err = tx.QueryRowContext(ctx,
-		`SELECT updated_at FROM run_summaries WHERE namespace = ? AND name = ?`,
+		`SELECT updated_at, target_repo FROM run_summaries WHERE namespace = ? AND name = ?`,
 		namespace, name,
-	).Scan(&existingUpdatedAtRaw)
+	).Scan(&existingUpdatedAtRaw, &existingTargetRepo)
 	if err == nil {
-		if !hasTimestamp {
-			return false, nil
+		isNewer := false
+		if hasTimestamp {
+			existingUpdatedAt, parseErr := time.Parse(time.RFC3339, existingUpdatedAtRaw)
+			if parseErr != nil {
+				return false, fmt.Errorf("parsing existing updated_at %q for %s/%s: %w", existingUpdatedAtRaw, namespace, name, parseErr)
+			}
+			isNewer = updatedAt.After(existingUpdatedAt)
 		}
-		existingUpdatedAt, parseErr := time.Parse(time.RFC3339, existingUpdatedAtRaw)
-		if parseErr != nil {
-			return false, fmt.Errorf("parsing existing updated_at %q for %s/%s: %w", existingUpdatedAtRaw, namespace, name, parseErr)
-		}
-		if !updatedAt.After(existingUpdatedAt) {
-			return false, nil
+		if !isNewer {
+			targetRepo := strings.TrimSpace(run.GetMetadata().GetLabels()[labelTargetRepo])
+			if existingTargetRepo != "" || targetRepo == "" {
+				return false, nil
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE run_summaries SET target_repo = ? WHERE namespace = ? AND name = ?`,
+				targetRepo, namespace, name,
+			); err != nil {
+				return false, fmt.Errorf("backfilling target_repo for archived run summary %s/%s: %w", namespace, name, err)
+			}
+			if err := tx.Commit(); err != nil {
+				return false, fmt.Errorf("committing target_repo backfill for %s/%s: %w", namespace, name, err)
+			}
+			return true, nil
 		}
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return false, fmt.Errorf("checking existing run summary %s/%s during backfill: %w", namespace, name, err)
@@ -462,7 +512,7 @@ func buildRunStatsQuery(filter RunStatsFilter) (string, []any) {
 			args = append(args, criterion[1])
 		}
 	}
-	query := `SELECT namespace, name, repository_url, commit_sha, model, phase,
+	query := `SELECT namespace, name, repository_url, target_repo, commit_sha, model, phase,
 		evals_total, evals_completed, evals_failed, mean_success_rate, total_cost_usd, created_at, updated_at
 	FROM run_summaries`
 	if len(conditions) > 0 {
@@ -478,7 +528,7 @@ func scanRunSummary(rows *sql.Rows) (RunSummary, error) {
 		rawCreatedAt, rawUpdatedAt  string
 	)
 	if err := rows.Scan(
-		&summary.Namespace, &summary.Name, &summary.RepositoryURL, &summary.Commit, &summary.Model, &summary.Phase,
+		&summary.Namespace, &summary.Name, &summary.RepositoryURL, &summary.TargetRepo, &summary.Commit, &summary.Model, &summary.Phase,
 		&summary.EvalsTotal, &summary.EvalsCompleted, &summary.EvalsFailed,
 		&meanSuccessRate, &runCostUSD, &rawCreatedAt, &rawUpdatedAt,
 	); err != nil {
