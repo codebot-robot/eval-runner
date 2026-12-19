@@ -53,10 +53,11 @@ type FakeGitHubServer struct {
 	comments       map[int64]*IssueComment
 	issueComments  map[string][]int64 // "owner/repo#number" -> comment IDs
 	checkRuns      map[int64]*FakeCheckRun
-	permissions    map[string]string       // "owner/repo/user" -> permission level
-	reactions      map[int64][]string      // commentID -> reactions
-	prFiles        map[string][]string     // "owner/repo#number" -> list of filenames
-	prs            map[string]*PullRequest // "owner/repo#number" -> pull request metadata
+	permissions    map[string]string            // "owner/repo/user" -> permission level
+	reactions      map[int64][]string           // commentID -> reactions
+	prFiles        map[string][]PullRequestFile // "owner/repo#number" -> changed files with optional patches
+	prCommits      map[string][]string          // "owner/repo#number" -> commit messages
+	prs            map[string]*PullRequest      // "owner/repo#number" -> pull request metadata
 	nextCommentID  int64
 	nextCheckRunID int64
 	currentUser    string
@@ -84,7 +85,8 @@ func NewFakeGitHubServer() *FakeGitHubServer {
 		checkRuns:      make(map[int64]*FakeCheckRun),
 		permissions:    make(map[string]string),
 		reactions:      make(map[int64][]string),
-		prFiles:        make(map[string][]string),
+		prFiles:        make(map[string][]PullRequestFile),
+		prCommits:      make(map[string][]string),
 		prs:            make(map[string]*PullRequest),
 		nextCommentID:  1000,
 		nextCheckRunID: 5000,
@@ -208,10 +210,28 @@ func (f *FakeGitHubServer) InjectPathError(method, pathPrefix string, statusCode
 
 // SetPullRequestFiles sets the list of files returned for GET /repos/{owner}/{repo}/pulls/{number}/files.
 func (f *FakeGitHubServer) SetPullRequestFiles(owner, repo string, number int, files []string) {
+	prFiles := make([]PullRequestFile, len(files))
+	for i, filename := range files {
+		prFiles[i] = PullRequestFile{Filename: filename}
+	}
+	f.SetPullRequestFilePatches(owner, repo, number, prFiles)
+}
+
+// SetPullRequestFilePatches sets changed files (including optional unified diff patches)
+// returned for GET /repos/{owner}/{repo}/pulls/{number}/files.
+func (f *FakeGitHubServer) SetPullRequestFilePatches(owner, repo string, number int, files []PullRequestFile) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(owner), strings.ToLower(repo), number)
-	f.prFiles[key] = append([]string(nil), files...)
+	f.prFiles[key] = append([]PullRequestFile(nil), files...)
+}
+
+// SetPullRequestCommitMessages sets commit messages returned for GET /repos/{owner}/{repo}/pulls/{number}/commits.
+func (f *FakeGitHubServer) SetPullRequestCommitMessages(owner, repo string, number int, messages []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(owner), strings.ToLower(repo), number)
+	f.prCommits[key] = append([]string(nil), messages...)
 }
 
 // SetPullRequest sets the metadata returned for GET /repos/{owner}/{repo}/pulls/{number}.
@@ -412,6 +432,12 @@ func (f *FakeGitHubServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 5a. List pull request commits: /repos/{owner}/{repo}/pulls/{number}/commits
+	if strings.HasPrefix(path, "/repos/") && strings.Contains(path, "/pulls/") && strings.HasSuffix(path, "/commits") && r.Method == http.MethodGet {
+		f.handleListPullRequestCommits(w, r)
+		return
+	}
+
 	// 5b. Get pull request: /repos/{owner}/{repo}/pulls/{number}
 	if strings.HasPrefix(path, "/repos/") && strings.Contains(path, "/pulls/") && r.Method == http.MethodGet {
 		f.handleGetPullRequest(w, r)
@@ -419,6 +445,28 @@ func (f *FakeGitHubServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.NotFound(w, r)
+}
+
+func (f *FakeGitHubServer) paginateSlice(w http.ResponseWriter, r *http.Request, total int) (int, int) {
+	perPage := 100
+	if perPageParam := r.URL.Query().Get("per_page"); perPageParam != "" {
+		if value, err := strconv.Atoi(perPageParam); err == nil && value > 0 {
+			perPage = value
+		}
+	}
+	page := 1
+	if pageParam := r.URL.Query().Get("page"); pageParam != "" {
+		if value, err := strconv.Atoi(pageParam); err == nil && value > 0 {
+			page = value
+		}
+	}
+	start := min((page-1)*perPage, total)
+	end := min(start+perPage, total)
+	if end < total {
+		nextURL := fmt.Sprintf("%s%s?page=%d&per_page=%d", f.server.URL, r.URL.Path, page+1, perPage)
+		w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", nextURL))
+	}
+	return start, end
 }
 
 func (f *FakeGitHubServer) handleGetPullRequest(w http.ResponseWriter, r *http.Request) {
@@ -449,52 +497,47 @@ func (f *FakeGitHubServer) handleListPullRequestFiles(w http.ResponseWriter, r *
 		http.NotFound(w, r)
 		return
 	}
-	owner := parts[1]
-	repo := parts[2]
 	number, err := strconv.Atoi(parts[4])
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 
-	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(owner), strings.ToLower(repo), number)
+	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(parts[1]), strings.ToLower(parts[2]), number)
 	files := f.prFiles[key]
-
-	perPage := 100
-	if pp := r.URL.Query().Get("per_page"); pp != "" {
-		if val, err := strconv.Atoi(pp); err == nil && val > 0 {
-			perPage = val
-		}
-	}
-	page := 1
-	if p := r.URL.Query().Get("page"); p != "" {
-		if val, err := strconv.Atoi(p); err == nil && val > 0 {
-			page = val
-		}
-	}
-
-	start := (page - 1) * perPage
-	if start > len(files) {
-		start = len(files)
-	}
-	end := start + perPage
-	if end > len(files) {
-		end = len(files)
-	}
-
-	if end < len(files) {
-		nextURL := fmt.Sprintf("%s%s?page=%d&per_page=%d", f.server.URL, r.URL.Path, page+1, perPage)
-		w.Header().Set("Link", fmt.Sprintf("<%s>; rel=\"next\"", nextURL))
-	}
-
-	var resp []pullRequestFileResponse
-	for _, filename := range files[start:end] {
-		resp = append(resp, pullRequestFileResponse{Filename: filename})
-	}
+	start, end := f.paginateSlice(w, r, len(files))
+	resp := files[start:end]
 	if resp == nil {
-		resp = []pullRequestFileResponse{}
+		resp = []PullRequestFile{}
+	}
+	writeJSONResponse(w, http.StatusOK, resp)
+}
+
+func (f *FakeGitHubServer) handleListPullRequestCommits(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	// ["repos", owner, repo, "pulls", number, "commits"]
+	if len(parts) != 6 || parts[0] != "repos" || parts[3] != "pulls" || parts[5] != "commits" {
+		http.NotFound(w, r)
+		return
+	}
+	number, err := strconv.Atoi(parts[4])
+	if err != nil {
+		http.NotFound(w, r)
+		return
 	}
 
+	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(parts[1]), strings.ToLower(parts[2]), number)
+	messages := f.prCommits[key]
+	start, end := f.paginateSlice(w, r, len(messages))
+	resp := make([]pullRequestCommitResponse, 0, end-start)
+	for _, message := range messages[start:end] {
+		var entry pullRequestCommitResponse
+		entry.Commit.Message = message
+		resp = append(resp, entry)
+	}
 	writeJSONResponse(w, http.StatusOK, resp)
 }
 

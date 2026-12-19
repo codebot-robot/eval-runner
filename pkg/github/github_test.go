@@ -2663,8 +2663,8 @@ func TestListPullRequestFiles_LinkPaging(t *testing.T) {
 		t.Fatalf("expected 150 files, got %d", len(got))
 	}
 	for i, f := range got {
-		if f != files[i] {
-			t.Errorf("file[%d] mismatch: got %q, want %q", i, f, files[i])
+		if f.Filename != files[i] {
+			t.Errorf("file[%d] mismatch: got %q, want %q", i, f.Filename, files[i])
 		}
 	}
 }
@@ -2694,9 +2694,90 @@ func TestListPullRequestFiles_Cap(t *testing.T) {
 		t.Fatalf("expected capped at %d files, got %d", MaxPullRequestFiles, len(got))
 	}
 	for i, f := range got {
-		if f != files[i] {
-			t.Errorf("file[%d] mismatch: got %q, want %q", i, f, files[i])
+		if f.Filename != files[i] {
+			t.Errorf("file[%d] mismatch: got %q, want %q", i, f.Filename, files[i])
 		}
+	}
+}
+
+func TestListPullRequestFiles_PatchesAndBudget(t *testing.T) {
+	server := NewFakeGitHubServer()
+	defer server.Close()
+
+	minified := "@@ -1 +1 @@\n+" + strings.Repeat("x", MaxPullRequestPatchBytes)
+	smallPatch := "@@ -1 +1,2 @@\n+kube-agents/session-stop-fanout-reaches-card\n"
+	fillBudget := strings.Repeat("a", MaxPullRequestPatchBytes-len("@@ -1 +1 @@")-len(smallPatch))
+	server.SetPullRequestFilePatches("gke-labs", "eval-runner", 45, []PullRequestFile{
+		{Filename: "binary.png", Patch: ""},
+		{Filename: "dist/bundle.min.js", Patch: minified},
+		{Filename: "hack/eval/nightly-cases.txt", Patch: smallPatch},
+		{Filename: "generated.go", Patch: fillBudget},
+		{Filename: "tail.go", Patch: "+kube-agents/after-budget\n"},
+	})
+
+	files, truncated, err := server.Client("test-token").ListPullRequestFiles(t.Context(), "gke-labs", "eval-runner", 45)
+	if err != nil {
+		t.Fatalf("ListPullRequestFiles error: %v", err)
+	}
+	if truncated || len(files) != 5 {
+		t.Fatalf("got %d files (truncated=%v), want 5 files (truncated=false)", len(files), truncated)
+	}
+	if files[0].Patch != "" || files[1].Patch != "@@ -1 +1 @@" || files[2].Patch != smallPatch {
+		t.Errorf("unexpected patches for first three files: %+v", files[:3])
+	}
+	totalBytes := 0
+	for _, file := range files {
+		totalBytes += len(file.Patch)
+	}
+	if totalBytes != MaxPullRequestPatchBytes {
+		t.Errorf("total patch bytes = %d, want %d", totalBytes, MaxPullRequestPatchBytes)
+	}
+	if files[4].Patch != "" {
+		t.Errorf("expected tail file patch to be omitted after byte budget exhausted, got %d bytes", len(files[4].Patch))
+	}
+}
+
+func TestListPullRequestCommitMessages(t *testing.T) {
+	server := NewFakeGitHubServer()
+	defer server.Close()
+
+	// Exceed both page size (100) and commit cap (MaxPullRequestCommits = 250).
+	messages := make([]string, MaxPullRequestCommits+10)
+	for i := range messages {
+		messages[i] = fmt.Sprintf("commit %03d", i)
+	}
+	server.SetPullRequestCommitMessages("gke-labs", "eval-runner", 46, messages)
+
+	got, err := server.Client("test-token").ListPullRequestCommitMessages(t.Context(), "gke-labs", "eval-runner", 46)
+	if err != nil {
+		t.Fatalf("ListPullRequestCommitMessages error: %v", err)
+	}
+	if len(got) != MaxPullRequestCommits || got[0] != "commit 000" || got[len(got)-1] != fmt.Sprintf("commit %03d", MaxPullRequestCommits-1) {
+		t.Fatalf("unexpected capped commits: len=%d first=%q last=%q", len(got), got[0], got[len(got)-1])
+	}
+
+	// Enforce total commit message byte budget without starving later short messages.
+	firstMessage := "test(eval): fix session-stop-fanout-reaches-card"
+	giantMessage := "auto-generated\n" + strings.Repeat("b", MaxPullRequestCommitMessageBytes)
+	shortMessage := "fix(eval): touch roster"
+	fillMessage := strings.Repeat("c", MaxPullRequestCommitMessageBytes-len(firstMessage)-len("auto-generated")-len(shortMessage))
+	server.SetPullRequestCommitMessages("gke-labs", "eval-runner", 47, []string{
+		firstMessage,
+		giantMessage,
+		shortMessage,
+		fillMessage,
+		"after budget",
+	})
+	bounded, err := server.Client("test-token").ListPullRequestCommitMessages(t.Context(), "gke-labs", "eval-runner", 47)
+	if err != nil {
+		t.Fatalf("ListPullRequestCommitMessages bounded error: %v", err)
+	}
+	totalBytes := 0
+	for _, message := range bounded {
+		totalBytes += len(message)
+	}
+	if len(bounded) != 4 || bounded[1] != "auto-generated" || bounded[2] != shortMessage || totalBytes != MaxPullRequestCommitMessageBytes {
+		t.Errorf("unexpected bounded commits: len=%d totalBytes=%d max=%d", len(bounded), totalBytes, MaxPullRequestCommitMessageBytes)
 	}
 }
 

@@ -60,12 +60,20 @@ type PullRequest struct {
 	Body   string `json:"body"`
 }
 
+// PullRequestFile represents a changed file in a pull request, including its
+// unified diff patch when provided by GitHub and within MaxPullRequestPatchBytes.
+type PullRequestFile struct {
+	Filename string `json:"filename"`
+	Patch    string `json:"patch,omitempty"`
+}
+
 // Client defines the interface for interacting with GitHub's PR comments and Check Runs.
 type Client interface {
 	CurrentUser(ctx context.Context) (string, error)
 	ListIssueComments(ctx context.Context, owner, repo string, number int) ([]IssueComment, error)
 	GetPullRequest(ctx context.Context, owner, repo string, number int) (*PullRequest, error)
-	ListPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]string, bool, error)
+	ListPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]PullRequestFile, bool, error)
+	ListPullRequestCommitMessages(ctx context.Context, owner, repo string, number int) ([]string, error)
 	CreateIssueComment(ctx context.Context, owner, repo string, number int, body string) (int64, error)
 	UpdateIssueComment(ctx context.Context, owner, repo string, commentID int64, body string) error
 	CreateCheckRun(ctx context.Context, owner, repo string, headSHA string, state CheckRunState) (int64, error)
@@ -78,6 +86,12 @@ type Client interface {
 const (
 	// MaxPullRequestFiles is the maximum number of changed files retrieved for a PR (300).
 	MaxPullRequestFiles = 300
+	// MaxPullRequestPatchBytes is the maximum total patch bytes retained across a PR's changed files.
+	MaxPullRequestPatchBytes = 256 * 1024
+	// MaxPullRequestCommits is the maximum number of commits retrieved for a PR (GitHub's API limit).
+	MaxPullRequestCommits = 250
+	// MaxPullRequestCommitMessageBytes is the maximum total commit message bytes retained for a PR.
+	MaxPullRequestCommitMessageBytes = 64 * 1024
 )
 
 // HasWriteAccess reports whether a GitHub collaborator permission level allows write operations.
@@ -577,8 +591,38 @@ func (c *HTTPClient) ListIssueComments(ctx context.Context, owner, repo string, 
 	return allComments, nil
 }
 
-type pullRequestFileResponse struct {
-	Filename string `json:"filename"`
+func (c *HTTPClient) validateNextLink(next string) error {
+	if strings.HasPrefix(next, "http://") || strings.HasPrefix(next, "https://") {
+		if !strings.HasPrefix(next, c.baseURL) {
+			return fmt.Errorf("refusing to follow link header outside base URL %q: %s", c.baseURL, next)
+		}
+	}
+	return nil
+}
+
+// takeWithinBudget returns text when it fits within *remaining bytes, or a copy
+// of the longest prefix ending at a newline or ASCII whitespace boundary so
+// truncation never splits a UTF-8 rune or identifier mid-token and never pins
+// the oversized backing string in memory. Only the kept byte length is deducted
+// from *remaining so later small entries can still use leftover budget.
+func takeWithinBudget(text string, remaining *int) string {
+	if *remaining <= 0 || text == "" {
+		return ""
+	}
+	if len(text) <= *remaining {
+		*remaining -= len(text)
+		return text
+	}
+	prefix := text[:*remaining]
+	cut := strings.LastIndexByte(prefix, '\n')
+	if cut <= 0 {
+		cut = strings.LastIndexAny(prefix, " \t\r")
+	}
+	if cut <= 0 {
+		return ""
+	}
+	*remaining -= cut
+	return strings.Clone(prefix[:cut])
 }
 
 // GetPullRequest fetches metadata (number, title, body) for a pull request.
@@ -591,26 +635,30 @@ func (c *HTTPClient) GetPullRequest(ctx context.Context, owner, repo string, num
 	return &resp, nil
 }
 
-// ListPullRequestFiles fetches changed files for a pull request, following Link pagination headers,
+// ListPullRequestFiles fetches changed files (and unified diff patches up to
+// MaxPullRequestPatchBytes total) for a pull request, following Link pagination headers,
 // up to MaxPullRequestFiles (300). If more files exist beyond the cap, truncated is returned as true.
-func (c *HTTPClient) ListPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]string, bool, error) {
+func (c *HTTPClient) ListPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]PullRequestFile, bool, error) {
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/files?per_page=100", owner, repo, number)
-	var allFiles []string
+	var allFiles []PullRequestFile
 	const maxPages = 100
 	truncated := false
+	remainingPatchBytes := MaxPullRequestPatchBytes
 	for page := 0; page < maxPages && path != ""; page++ {
-		var pageFiles []pullRequestFileResponse
+		var pageFiles []PullRequestFile
 		headers, err := c.doRequestHeader(ctx, http.MethodGet, path, nil, &pageFiles)
 		if err != nil {
 			return nil, false, err
 		}
-		for _, f := range pageFiles {
-			if len(allFiles) < MaxPullRequestFiles {
-				allFiles = append(allFiles, f.Filename)
-			} else {
+		for _, file := range pageFiles {
+			if len(allFiles) >= MaxPullRequestFiles {
 				truncated = true
 				break
 			}
+			allFiles = append(allFiles, PullRequestFile{
+				Filename: file.Filename,
+				Patch:    takeWithinBudget(file.Patch, &remainingPatchBytes),
+			})
 		}
 		if truncated {
 			break
@@ -621,15 +669,57 @@ func (c *HTTPClient) ListPullRequestFiles(ctx context.Context, owner, repo strin
 				truncated = true
 				break
 			}
-			if strings.HasPrefix(next, "http://") || strings.HasPrefix(next, "https://") {
-				if !strings.HasPrefix(next, c.baseURL) {
-					return nil, false, fmt.Errorf("refusing to follow link header outside base URL %q: %s", c.baseURL, next)
-				}
+			if err := c.validateNextLink(next); err != nil {
+				return nil, false, err
 			}
 		}
 		path = next
 	}
 	return allFiles, truncated, nil
+}
+
+type pullRequestCommitResponse struct {
+	Commit struct {
+		Message string `json:"message"`
+	} `json:"commit"`
+}
+
+// ListPullRequestCommitMessages fetches commit messages for a pull request,
+// following Link pagination headers up to MaxPullRequestCommits commits and
+// MaxPullRequestCommitMessageBytes total bytes.
+func (c *HTTPClient) ListPullRequestCommitMessages(ctx context.Context, owner, repo string, number int) ([]string, error) {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d/commits?per_page=100", owner, repo, number)
+	var messages []string
+	const maxPages = 100
+	seenCommits := 0
+	remainingBytes := MaxPullRequestCommitMessageBytes
+	for page := 0; page < maxPages && path != ""; page++ {
+		var pageCommits []pullRequestCommitResponse
+		headers, err := c.doRequestHeader(ctx, http.MethodGet, path, nil, &pageCommits)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range pageCommits {
+			if seenCommits >= MaxPullRequestCommits || remainingBytes <= 0 {
+				return messages, nil
+			}
+			seenCommits++
+			if message := takeWithinBudget(item.Commit.Message, &remainingBytes); message != "" {
+				messages = append(messages, message)
+			}
+		}
+		if seenCommits >= MaxPullRequestCommits || remainingBytes <= 0 {
+			break
+		}
+		next := parseNextLink(headers.Get("Link"))
+		if next != "" {
+			if err := c.validateNextLink(next); err != nil {
+				return nil, err
+			}
+		}
+		path = next
+	}
+	return messages, nil
 }
 
 type commentPayload struct {

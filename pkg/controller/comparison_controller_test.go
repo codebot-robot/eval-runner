@@ -17332,6 +17332,41 @@ func TestComparisonReconciler_AffinityOrderingAndSpecOnly(t *testing.T) {
 			mentionOnly.taskAffinity["terminal-bench/polyglot-c-py"] != v1alpha1.ComparisonEvalAffinityAlways {
 			t.Errorf("unexpected mention-only affinity: active=%v matched=%d tasks=%+v", mentionOnly.active, mentionOnly.matchedCount, mentionOnly.taskAffinity)
 		}
+
+		// Commit messages and diff patches match evals (skipping binary/omitted patches) and preserve always/unmatched tiers.
+		server.SetPullRequest("gke-labs", "kube-agents", 108, "Refactor roster", "Routine cleanup")
+		server.SetPullRequestCommitMessages("gke-labs", "kube-agents", 108, []string{"test(eval): fix session-stop-fanout-reaches-card"})
+		server.SetPullRequestFilePatches("gke-labs", "kube-agents", 108, []github.PullRequestFile{
+			{Filename: "assets/logo.png", Patch: ""},
+			{Filename: "hack/eval/nightly-cases.txt", Patch: "@@ -1,2 +1,2 @@\n-kube-agents/roster-eval\n+kube-agents/other_roster-eval_v2\n"},
+		})
+		commitPatchReconciler, commitPatchAff := resolve(t, server, 108, `{"evals":[`+
+			`{"id":"kube-agents/unmentioned-always","spec":"bench/tasks/a/task.yaml"},`+
+			`{"id":"kube-agents/unmentioned-scoped","paths":["docs/**"]},`+
+			`{"id":"kube-agents/session-stop-fanout-reaches-card","spec":"bench/tasks/b/task.yaml"},`+
+			`{"id":"kube-agents/roster-eval","paths":["docs/**"]}]}`)
+		if !commitPatchAff.active || commitPatchAff.matchedCount != 2 {
+			t.Fatalf("commit/patch resolveAffinity active=%v matchedCount=%d, want active=true matchedCount=2", commitPatchAff.active, commitPatchAff.matchedCount)
+		}
+		commitPatchIDs := []string{"kube-agents/unmentioned-always", "kube-agents/unmentioned-scoped", "kube-agents/session-stop-fanout-reaches-card", "kube-agents/roster-eval"}
+		wantCommitPatchOrder := []string{"kube-agents/session-stop-fanout-reaches-card", "kube-agents/roster-eval", "kube-agents/unmentioned-always", "kube-agents/unmentioned-scoped"}
+		if got := commitPatchReconciler.applyAffinityToBatchTasks(commitPatchIDs, commitPatchAff.taskAffinity, configkeys.AffinityModeOrder); !slices.Equal(got, wantCommitPatchOrder) {
+			t.Errorf("commit/patch order mode = %v, want %v", got, wantCommitPatchOrder)
+		}
+		if got := commitPatchReconciler.applyAffinityToBatchTasks(commitPatchIDs, commitPatchAff.taskAffinity, configkeys.AffinityModePrune); !slices.Equal(got, wantCommitPatchOrder[:3]) {
+			t.Errorf("commit/patch prune mode = %v, want %v", got, wantCommitPatchOrder[:3])
+		}
+
+		// Commit/patch fetch failures degrade cleanly to existing path + title/body matching.
+		server.SetPullRequest("gke-labs", "kube-agents", 109, "Fix regex-log handling", "")
+		server.InjectPathError(http.MethodGet, "/repos/gke-labs/kube-agents/pulls/109/files", http.StatusForbidden, `{"message":"rate limit"}`)
+		server.InjectPathError(http.MethodGet, "/repos/gke-labs/kube-agents/pulls/109/commits", http.StatusForbidden, `{"message":"rate limit"}`)
+		_, degraded := resolve(t, server, 109, `{"evals":[{"id":"terminal-bench/polyglot-c-py","spec":"terminal-bench/polyglot-c-py"},{"id":"terminal-bench/regex-log","spec":"terminal-bench/regex-log"}]}`)
+		if !degraded.active || degraded.matchedCount != 1 || (degraded.status != nil && degraded.status.FallbackReason != "") ||
+			degraded.taskAffinity["terminal-bench/regex-log"] != v1alpha1.ComparisonEvalAffinityMatched ||
+			degraded.taskAffinity["terminal-bench/polyglot-c-py"] != v1alpha1.ComparisonEvalAffinityAlways {
+			t.Errorf("unexpected degraded affinity: active=%v matched=%d status=%+v tasks=%+v", degraded.active, degraded.matchedCount, degraded.status, degraded.taskAffinity)
+		}
 	})
 }
 

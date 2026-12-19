@@ -152,10 +152,24 @@ const maxCachedAffinityEntries = 100
 
 type cachedPRFiles struct {
 	files          []string
+	patches        []string
 	truncated      bool
 	title          string
 	body           string
+	commitMessages []string
 	fallbackReason string
+}
+
+func splitPullRequestFiles(prFiles []github.PullRequestFile) ([]string, []string) {
+	files := make([]string, 0, len(prFiles))
+	var patches []string
+	for _, file := range prFiles {
+		files = append(files, file.Filename)
+		if file.Patch != "" {
+			patches = append(patches, file.Patch)
+		}
+	}
+	return files, patches
 }
 
 func (r *ComparisonReconciler) getCachedAffinity(key string) (cachedPRFiles, bool) {
@@ -536,7 +550,7 @@ func formatPullRequestFilesFallbackError(authErr, publicErr error) error {
 // private-repo access and higher rate limits, then falls back to a read-only
 // unauthenticated lookup when no credentials exist or an installation-scoped
 // token lacks access to a tracked public repository (HTTP 401/403/404).
-func (r *ComparisonReconciler) listPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]string, bool, error) {
+func (r *ComparisonReconciler) listPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]github.PullRequestFile, bool, error) {
 	ghClient, primaryErr := r.getGitHubClient(ctx)
 	if primaryErr == nil && ghClient != nil {
 		files, truncated, listErr := ghClient.ListPullRequestFiles(ctx, owner, repo, number)
@@ -591,6 +605,29 @@ func (r *ComparisonReconciler) getPullRequest(ctx context.Context, owner, repo s
 		return nil, primaryErr
 	}
 	return publicClient.GetPullRequest(ctx, owner, repo, number)
+}
+
+func (r *ComparisonReconciler) listPullRequestCommitMessages(ctx context.Context, owner, repo string, number int) ([]string, error) {
+	ghClient, primaryErr := r.getGitHubClient(ctx)
+	if primaryErr == nil && ghClient != nil {
+		messages, err := ghClient.ListPullRequestCommitMessages(ctx, owner, repo, number)
+		if err == nil {
+			return messages, nil
+		}
+		if httpClient, ok := ghClient.(*github.HTTPClient); ok && !httpClient.HasCredentials() {
+			return nil, err
+		}
+		if !isPullRequestFilesAuthOrNotFoundError(err) {
+			return nil, err
+		}
+		primaryErr = err
+	}
+
+	publicClient := r.getPublicGitHubClient(ghClient)
+	if publicClient == nil {
+		return nil, primaryErr
+	}
+	return publicClient.ListPullRequestCommitMessages(ctx, owner, repo, number)
 }
 
 func isTransientPermissionError(err error) bool {
@@ -1327,11 +1364,12 @@ func (r *ComparisonReconciler) buildTerminalAnnotations(
 		} else {
 			parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
 			if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-				files, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+				prFiles, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
 				if listErr != nil {
 					log.FromContext(ctx).V(1).Info("unable to list PR files for annotations", "error", listErr)
 					r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
 				} else {
+					files, _ := splitPullRequestFiles(prFiles)
 					changedFiles = files
 					r.recordCachedAffinity(cacheKey, cachedPRFiles{files: files, truncated: truncated})
 				}
@@ -2143,41 +2181,62 @@ func (r *ComparisonReconciler) resolveAffinity(
 		}
 	}
 
-	// 4. Fetch changed files (when path/spec signals exist) and PR title/body (best-effort) if not cached
+	// 4. Fetch changed files/patches, PR title/body, and commit messages if not cached
 	if !found {
 		parts := strings.Split(comp.Spec.PullRequest.Repository, "/")
 		validRepo := len(parts) == 2 && parts[0] != "" && parts[1] != ""
-		if hasPathSignals {
-			if !validRepo {
+		if !validRepo {
+			if hasPathSignals {
 				reason := fmt.Sprintf("invalid repository %q in pullRequest spec", comp.Spec.PullRequest.Repository)
 				logger.Info(reason)
 				r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: reason})
 				return r.fallbackAffinity(manifest, comp, reason)
 			}
-
-			files, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
-			if listErr != nil {
-				logger.Info("failed to list pull request files from GitHub; falling back to order mode with all tasks always", "error", listErr)
-				r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
-				return r.fallbackAffinity(manifest, comp, listErr.Error())
+		} else {
+			if hasPathSignals || comp.Spec.PullRequest.Number > 0 {
+				prFiles, truncated, listErr := r.listPullRequestFiles(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+				if listErr != nil {
+					if hasPathSignals {
+						logger.Info("failed to list pull request files from GitHub; falling back to order mode with all tasks always", "error", listErr)
+						r.recordCachedAffinity(cacheKey, cachedPRFiles{fallbackReason: listErr.Error()})
+						return r.fallbackAffinity(manifest, comp, listErr.Error())
+					}
+					logger.Info("unable to list pull request files for diff patch affinity; continuing without patch matching", "error", listErr)
+				} else {
+					files, patches := splitPullRequestFiles(prFiles)
+					cached.patches = patches
+					if hasPathSignals {
+						cached.files = files
+						cached.truncated = truncated
+					}
+				}
 			}
-			cached.files = files
-			cached.truncated = truncated
-		}
-
-		if validRepo && comp.Spec.PullRequest.Number > 0 {
-			pr, prErr := r.getPullRequest(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
-			if prErr != nil {
-				logger.Info("unable to fetch pull request title/body for affinity; continuing without mention matching", "error", prErr)
-			} else if pr != nil {
-				cached.title = pr.Title
-				cached.body = pr.Body
+			if comp.Spec.PullRequest.Number > 0 {
+				pr, prErr := r.getPullRequest(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+				if prErr != nil {
+					logger.Info("unable to fetch pull request title/body for affinity; continuing without mention matching", "error", prErr)
+				} else if pr != nil {
+					cached.title = pr.Title
+					cached.body = pr.Body
+				}
+				commitMessages, commitsErr := r.listPullRequestCommitMessages(ctx, parts[0], parts[1], comp.Spec.PullRequest.Number)
+				if commitsErr != nil {
+					logger.Info("unable to list pull request commits for affinity; continuing without commit message matching", "error", commitsErr)
+				} else {
+					cached.commitMessages = commitMessages
+				}
 			}
 		}
 		r.recordCachedAffinity(cacheKey, cached)
 	}
 
-	mentioned := affinity.MentionedEvals(evalIDs, cached.title, cached.body)
+	mentionTexts := make([]string, 0, 2+len(cached.commitMessages)+len(cached.patches))
+	mentionTexts = append(mentionTexts, cached.title, cached.body)
+	mentionTexts = append(mentionTexts, cached.commitMessages...)
+	for _, patch := range cached.patches {
+		mentionTexts = append(mentionTexts, affinity.PatchText(patch))
+	}
+	mentioned := affinity.MentionedEvals(evalIDs, mentionTexts...)
 	if !hasPathSignals && len(mentioned) == 0 && comp.Status.Affinity == nil {
 		return resolvedAffinity{mode: mode}
 	}
