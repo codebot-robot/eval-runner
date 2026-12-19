@@ -193,6 +193,10 @@ func prebuildRequiresKindCluster(prebuild v1alpha1.ManifestPrebuild) bool {
 	return false
 }
 
+func prebuildRequiresDinD(prebuild v1alpha1.ManifestPrebuild) bool {
+	return resourcesRequire(prebuild.Resources, v1alpha1.ResourceTypeDocker) || prebuildRequiresKindCluster(prebuild)
+}
+
 func prebuildPhaseByName(prebuilds []v1alpha1.PrebuildStatus) map[string]v1alpha1.PrebuildPhase {
 	phases := make(map[string]v1alpha1.PrebuildPhase, len(prebuilds))
 	for _, prebuild := range prebuilds {
@@ -619,6 +623,21 @@ func (r *RunReconciler) reconcilePrebuilds(
 	gracePeriod := r.evalGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 
+	var deferredKindPrebuilds map[string]bool
+	if !drainOnly && !isRunSuperseded(run) {
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
+			var releaseKindSlots func()
+			var reserveErr error
+			deferredKindPrebuilds, releaseKindSlots, reserveErr = r.reserveRankedKindPrebuildSlots(
+				ctx, run, manifest, supersededPrebuilds, sandboxesByPrebuild, maxKindSandboxes,
+			)
+			if reserveErr != nil {
+				return result, reserveErr
+			}
+			defer releaseKindSlots()
+		}
+	}
+
 	outcomes := make([]prebuildChildOutcome, len(run.Status.Prebuilds))
 	supersededByRun := ""
 	var waitGroup sync.WaitGroup
@@ -639,11 +658,12 @@ func (r *RunReconciler) reconcilePrebuilds(
 		}
 		switch prebuildStatus.Phase {
 		case v1alpha1.PrebuildPhasePending:
+			deferSandboxLaunch := deferredKindPrebuilds[prebuildStatus.Name]
 			waitGroup.Add(1)
-			go func(index int, status v1alpha1.PrebuildStatus) {
+			go func(index int, status v1alpha1.PrebuildStatus, deferLaunch bool) {
 				defer waitGroup.Done()
-				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes)
-			}(i, prebuildStatus)
+				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes, deferLaunch)
+			}(i, prebuildStatus, deferSandboxLaunch)
 		case v1alpha1.PrebuildPhaseRunning:
 			waitGroup.Add(1)
 			go func(index int, status v1alpha1.PrebuildStatus) {
@@ -729,6 +749,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 	sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
 	statusNow metav1.Time,
 	maxMessageBytes int,
+	deferSandboxLaunch bool,
 ) prebuildChildOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
 	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
@@ -819,6 +840,11 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 			outcome.result.waitingForOldSandbox = true
 			return outcome
 		}
+	}
+
+	if deferSandboxLaunch {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
 	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)

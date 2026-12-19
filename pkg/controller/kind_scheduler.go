@@ -19,16 +19,20 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	"k8s.io/apimachinery/pkg/types"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // allowedKindSlots returns how many of freeSlots ownRanked may claim without
-// displacing strictly higher-ROI competing kind evals, plus a deferral reason.
+// displacing strictly higher-ROI competing kind work, plus a deferral reason.
 func allowedKindSlots(ownRanked, competingRanked []scheduler.ScoredAction, freeSlots int) (int, string) {
 	allowed, deferredReason := 0, ""
 	for _, own := range ownRanked {
@@ -49,20 +53,41 @@ func allowedKindSlots(ownRanked, competingRanked []scheduler.ScoredAction, freeS
 	return allowed, deferredReason
 }
 
-// reserveRankedKindEvalSlots reserves free kind slots for pending kind evals,
-// deferring slots needed by strictly higher-ROI competing active Runs.
-func (r *RunReconciler) reserveRankedKindEvalSlots(
-	ctx context.Context, run *v1alpha1.Run, plan *evalSetPlan, availableSlots, maxKindSandboxes int,
-) (int, func(), error) {
-	pendingKindCount := countPendingKindEvals(run.Status.Evals, plan.manifestTasksByID)
-	if pendingKindCount == 0 {
-		return availableSlots, func() {}, nil
+func hasPendingPrebuilds(prebuilds []v1alpha1.PrebuildStatus) bool {
+	return slices.ContainsFunc(prebuilds, func(prebuild v1alpha1.PrebuildStatus) bool {
+		return prebuild.Phase == v1alpha1.PrebuildPhasePending
+	})
+}
+
+func (r *RunReconciler) listPrebuildSandboxesByRun(ctx context.Context, runNamespace string) (map[types.NamespacedName]map[string]sandboxv1beta1.Sandbox, error) {
+	var sandboxList sandboxv1beta1.SandboxList
+	if err := r.List(ctx, &sandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+		discovery.LabelRunNamespace: runNamespace,
+		discovery.LabelRole:         discovery.RolePrebuild,
+	}); err != nil {
+		return nil, fmt.Errorf("listing prebuild sandboxes for kind-slot scheduling: %w", err)
 	}
+	byRun := make(map[types.NamespacedName]map[string]sandboxv1beta1.Sandbox)
+	for _, sandbox := range sandboxList.Items {
+		runKey := types.NamespacedName{Namespace: sandbox.Labels[discovery.LabelRunNamespace], Name: sandbox.Labels[discovery.LabelRunName]}
+		if prebuildName := sandbox.Annotations[discovery.AnnotationPrebuildName]; runKey.Name != "" && prebuildName != "" {
+			if byRun[runKey] == nil {
+				byRun[runKey] = make(map[string]sandboxv1beta1.Sandbox)
+			}
+			byRun[runKey][prebuildName] = sandbox
+		}
+	}
+	return byRun, nil
+}
+
+func (r *RunReconciler) collectCompetingKindActions(ctx context.Context, run *v1alpha1.Run) ([]scheduler.ScoredAction, error) {
 	var runList v1alpha1.RunList
 	if err := r.runClient().List(ctx, &runList, client.InNamespace(run.Namespace)); err != nil {
-		return 0, nil, fmt.Errorf("listing active runs for kind-slot scheduling: %w", err)
+		return nil, fmt.Errorf("listing active runs for kind-slot scheduling: %w", err)
 	}
 	logger := logf.FromContext(ctx)
+	var prebuildSandboxesByRun map[types.NamespacedName]map[string]sandboxv1beta1.Sandbox
+	loadedPrebuildSandboxes := false
 	var competingRanked []scheduler.ScoredAction
 	for i := range runList.Items {
 		candidate := &runList.Items[i]
@@ -70,15 +95,34 @@ func (r *RunReconciler) reserveRankedKindEvalSlots(
 			candidate.Status.Phase != v1alpha1.RunPhaseRunning || isRunSuperseded(candidate) || countPendingEvals(candidate.Status.Evals) == 0 {
 			continue
 		}
-		if manifest, err := r.getOrLoadManifest(ctx, candidate); err != nil {
+		manifest, err := r.getOrLoadManifest(ctx, candidate)
+		if err != nil {
 			logger.V(1).Info("Skipping competing run in kind-slot scheduling; manifest unavailable", "run", run.Name, "competingRun", candidate.Name, "error", err)
-		} else if manifest != nil {
-			competingRanked = append(competingRanked, r.collectPendingKindEvalActions(candidate, buildEvalSetPlan(manifest))...)
+			continue
+		}
+		if manifest == nil {
+			continue
+		}
+		candidatePlan := buildEvalSetPlan(manifest)
+		competingRanked = append(competingRanked, r.collectPendingKindEvalActions(candidate, candidatePlan)...)
+		if hasPendingPrebuilds(candidate.Status.Prebuilds) {
+			if !loadedPrebuildSandboxes {
+				if prebuildSandboxesByRun, err = r.listPrebuildSandboxesByRun(ctx, run.Namespace); err != nil {
+					return nil, err
+				}
+				loadedPrebuildSandboxes = true
+			}
+			runKey := types.NamespacedName{Namespace: candidate.Namespace, Name: candidate.Name}
+			competingRanked = append(competingRanked, r.collectPendingKindPrebuildActions(candidate, candidatePlan, nil, prebuildSandboxesByRun[runKey])...)
 		}
 	}
 	slices.SortStableFunc(competingRanked, func(left, right scheduler.ScoredAction) int { return cmp.Compare(right.ROI, left.ROI) })
+	return competingRanked, nil
+}
 
-	desiredKindSlots := min(availableSlots, pendingKindCount)
+func (r *RunReconciler) reserveRankedKindSlots(
+	ctx context.Context, runName, kindLabel string, ownRanked, competingRanked []scheduler.ScoredAction, desiredKindSlots, maxKindSandboxes int,
+) (int, func(), error) {
 	var deferredReason string
 	var grantedKindSlots, activeKindSandboxes int
 	var release func()
@@ -86,7 +130,6 @@ func (r *RunReconciler) reserveRankedKindEvalSlots(
 	if len(competingRanked) == 0 {
 		grantedKindSlots, activeKindSandboxes, release, err = r.reserveGlobalKindSlots(ctx, desiredKindSlots, maxKindSandboxes)
 	} else {
-		ownRanked := r.collectPendingKindEvalActions(run, plan)
 		desiredKindSlots = min(desiredKindSlots, len(ownRanked))
 		grantedKindSlots, activeKindSandboxes, release, err = r.reserveGlobalSlots(
 			ctx, &r.reservedKindSlots, r.countActiveKindSandboxes, desiredKindSlots, maxKindSandboxes,
@@ -100,14 +143,133 @@ func (r *RunReconciler) reserveRankedKindEvalSlots(
 	if err != nil {
 		return 0, nil, err
 	}
+	logger := logf.FromContext(ctx)
 	if deferredReason != "" && grantedKindSlots < desiredKindSlots {
-		logger.V(1).Info("Deferring kind sandbox launch; higher-ROI competing kind work waiting",
-			"run", run.Name, "grantedKindSlots", grantedKindSlots, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes, "reason", deferredReason)
+		logger.V(1).Info("Deferring kind "+kindLabel+" launch; higher-ROI competing kind work waiting",
+			"run", runName, "grantedKindSlots", grantedKindSlots, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes, "reason", deferredReason)
 	} else if grantedKindSlots == 0 && desiredKindSlots > 0 {
-		logger.V(1).Info("Deferring kind sandbox launch; maxParallelKindSandboxes limit reached",
-			"run", run.Name, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes)
+		logger.V(1).Info("Deferring kind "+kindLabel+" launch; maxParallelKindSandboxes limit reached",
+			"run", runName, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes)
 	}
 	return grantedKindSlots, release, nil
+}
+
+// reserveRankedKindEvalSlots reserves free kind slots for pending kind evals,
+// deferring slots needed by strictly higher-ROI competing active Runs.
+func (r *RunReconciler) reserveRankedKindEvalSlots(
+	ctx context.Context, run *v1alpha1.Run, plan *evalSetPlan, availableSlots, maxKindSandboxes int,
+) (int, func(), error) {
+	pendingKindCount := countPendingKindEvals(run.Status.Evals, plan.manifestTasksByID)
+	if pendingKindCount == 0 {
+		return availableSlots, func() {}, nil
+	}
+	competingRanked, err := r.collectCompetingKindActions(ctx, run)
+	if err != nil {
+		return 0, nil, err
+	}
+	var ownRanked []scheduler.ScoredAction
+	if len(competingRanked) > 0 {
+		ownRanked = r.collectPendingKindEvalActions(run, plan)
+	}
+	return r.reserveRankedKindSlots(ctx, run.Name, "sandbox", ownRanked, competingRanked, min(availableSlots, pendingKindCount), maxKindSandboxes)
+}
+
+// reserveRankedKindPrebuildSlots reserves free kind slots for ready pending
+// kind-node prebuilds when competing Runs also have pending kind work,
+// returning the set of prebuild names that must defer sandbox creation.
+func (r *RunReconciler) reserveRankedKindPrebuildSlots(
+	ctx context.Context, run *v1alpha1.Run, manifest *v1alpha1.Manifest,
+	supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox, maxKindSandboxes int,
+) (map[string]bool, func(), error) {
+	if maxKindSandboxes <= 0 || isRunSuperseded(run) || !hasPendingPrebuilds(run.Status.Prebuilds) {
+		return nil, func() {}, nil
+	}
+	ownRanked := r.collectPendingKindPrebuildActions(run, buildEvalSetPlan(manifest), supersededPrebuilds, sandboxesByPrebuild)
+	if len(ownRanked) == 0 {
+		return nil, func() {}, nil
+	}
+	competingRanked, err := r.collectCompetingKindActions(ctx, run)
+	if err != nil || len(competingRanked) == 0 {
+		return nil, func() {}, err
+	}
+	grantedKindSlots, release, err := r.reserveRankedKindSlots(ctx, run.Name, "prebuild", ownRanked, competingRanked, len(ownRanked), maxKindSandboxes)
+	if err != nil || grantedKindSlots >= len(ownRanked) {
+		return nil, release, err
+	}
+	prefix := fmt.Sprintf("%s/%s/prebuild/", run.Namespace, run.Name)
+	deferred := make(map[string]bool, len(ownRanked)-grantedKindSlots)
+	for _, scored := range ownRanked[grantedKindSlots:] {
+		deferred[strings.TrimPrefix(scored.Action.ID, prefix)] = true
+	}
+	return deferred, release, nil
+}
+
+func (r *RunReconciler) evalSetSetupCost(evalSet v1alpha1.ManifestEvalSet, pool *evalSetPool) float64 {
+	if pool != nil && pool.timing != nil && pool.timing.Setup != nil &&
+		pool.timing.Setup.TotalDurationMilliseconds > 0 && pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount > 0 {
+		return float64(pool.timing.Setup.TotalDurationMilliseconds) / float64(pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount) / 1000.0
+	}
+	if len(evalSet.SetupCommand) > 0 {
+		return max(r.effectiveEvalSetSetupTimeout(evalSet).Seconds(), 0)
+	}
+	return 0
+}
+
+// collectPendingKindPrebuildActions scores ready pending kind-node prebuilds
+// based on the pending evals they unlock (counting cold evalSet setup once per
+// evalSet and warm for subsequent unlocked evals in the same evalSet).
+func (r *RunReconciler) collectPendingKindPrebuildActions(
+	run *v1alpha1.Run, plan *evalSetPlan, supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
+) []scheduler.ScoredAction {
+	if plan == nil || plan.manifest == nil || isRunSuperseded(run) || len(run.Status.Prebuilds) == 0 {
+		return nil
+	}
+	prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
+	evalSetPools := evalSetPoolsFromStatus(run.Status.EvalSetPools)
+	var candidates []scheduler.Action
+	for _, prebuildStatus := range run.Status.Prebuilds {
+		if prebuildStatus.Phase != v1alpha1.PrebuildPhasePending || supersededPrebuilds[prebuildStatus.Name] != "" {
+			continue
+		}
+		if existing, exists := sandboxesByPrebuild[prebuildStatus.Name]; exists && existing.DeletionTimestamp.IsZero() &&
+			existing.Annotations[discovery.AnnotationControllerInstance] == r.InstanceID {
+			continue
+		}
+		manifestPrebuild, isSyntheticImage, specErr := r.resolvePrebuildSpec(run, plan.manifest, prebuildStatus.Name)
+		if specErr != nil || !prebuildRequiresDinD(manifestPrebuild) {
+			continue
+		}
+		if !isSyntheticImage {
+			if requiredImagePrebuild := prebuildRequiredImagePrebuild(plan.manifest.Prebuilds[prebuildStatus.Name], plan.manifest); requiredImagePrebuild != "" &&
+				prebuildPhases[requiredImagePrebuild] != v1alpha1.PrebuildPhaseCompleted {
+				continue
+			}
+		}
+		seenEvalSet := make(map[string]bool)
+		var unlocked []scheduler.Action
+		for _, evalStatus := range run.Status.Evals {
+			manifestEval, exists := plan.manifestTasksByID[evalStatus.ID]
+			if evalStatus.Phase != v1alpha1.EvalPhasePending || !exists || !slices.Contains(plan.requiredPrebuildsByEvalID[evalStatus.ID], prebuildStatus.Name) {
+				continue
+			}
+			setupCost, warmSandbox := 0.0, false
+			if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
+				setupCost = r.evalSetSetupCost(plan.taskSetsByName[evalSetName], evalSetPools.pools[evalSetName])
+				warmSandbox = seenEvalSet[evalSetName]
+				seenEvalSet[evalSetName] = true
+			}
+			action := r.buildEvalKindAction(run, evalStatus, manifestEval, setupCost)
+			action.WarmSandbox = warmSandbox
+			unlocked = append(unlocked, action)
+		}
+		candidates = append(candidates, scheduler.Action{
+			ID:            fmt.Sprintf("%s/%s/prebuild/%s", run.Namespace, run.Name, prebuildStatus.Name),
+			Kind:          scheduler.ActionPrebuild,
+			ExecutionCost: max(r.effectivePrebuildTimeout(manifestPrebuild).Seconds(), 1),
+			Unlocked:      unlocked,
+		})
+	}
+	return scheduler.Rank(candidates).Ranked
 }
 
 // collectPendingKindEvalActions scores and caps a Run's ready pending kind
@@ -136,11 +298,7 @@ func (r *RunReconciler) collectPendingKindEvalActions(run *v1alpha1.Run, plan *e
 		pool := evalSetPools.getOrCreatePool(evalSetName)
 		if needed := min(desiredAdditionalTaskSetSandboxes(evalSet, pool, pendingReadyByEvalSet[evalSetName], r.maxEvalSetSetupFailures()), runAvailable); needed > 0 {
 			neededByEvalSet[evalSetName] = needed
-			if pool.timing != nil && pool.timing.Setup != nil && pool.timing.Setup.TotalDurationMilliseconds > 0 && pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount > 0 {
-				setupCostByEvalSet[evalSetName] = float64(pool.timing.Setup.TotalDurationMilliseconds) / float64(pool.timing.Setup.CompletedCount+pool.timing.Setup.FailedCount) / 1000.0
-			} else if len(evalSet.SetupCommand) > 0 {
-				setupCostByEvalSet[evalSetName] = max(r.effectiveEvalSetSetupTimeout(evalSet).Seconds(), 0)
-			}
+			setupCostByEvalSet[evalSetName] = r.evalSetSetupCost(evalSet, pool)
 		}
 	}
 	var candidates []scheduler.Action
