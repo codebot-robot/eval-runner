@@ -102,21 +102,41 @@ func runRepoRef(run *v1alpha1.Run) (RepoRef, bool) {
 	return RunRepoRef(run)
 }
 
+// parseTargetRepoLabel parses a sanitized target-repo label value into a RepoRef.
+// Labels replace "/" with "_" and may either include a host prefix (e.g.
+// "github.com_gke-labs_eval-runner") or omit it for github.com ("gke-labs_eval-runner").
+func parseTargetRepoLabel(labelValue string) (RepoRef, bool) {
+	labelValue = strings.TrimSpace(labelValue)
+	if labelValue == "" {
+		return RepoRef{}, false
+	}
+	slashed := strings.ReplaceAll(labelValue, "_", "/")
+	if ref, ok := forge.ParseRepoURL("https://" + slashed); ok {
+		return ref, true
+	}
+	return forge.RepoRefFromOwnerName(slashed)
+}
+
 // targetRepoMatches checks if a sanitized target-repo label value matches ref.
 func targetRepoMatches(labelVal string, ref RepoRef) bool {
-	if labelVal == "" {
+	labelVal = strings.TrimSpace(labelVal)
+	if labelVal == "" || ref.IsZero() {
 		return false
 	}
-	if strings.EqualFold(labelVal, consumer.SanitizeLabelValue(ref.Owner+"/"+ref.Name)) {
-		return true
-	}
-	if ref.Host != "" && !strings.EqualFold(ref.Host, "github.com") {
+	if ref.Host != "" {
 		if strings.EqualFold(labelVal, consumer.SanitizeLabelValue(ref.Host+"/"+ref.Owner+"/"+ref.Name)) {
 			return true
 		}
+		if ref.Owner == "-" && strings.EqualFold(labelVal, consumer.SanitizeLabelValue(ref.Host+"/"+ref.Name)) {
+			return true
+		}
 	}
-	ownerName := strings.ReplaceAll(labelVal, "_", "/")
-	if tRef, ok := forge.RepoRefFromOwnerName(ownerName); ok && tRef.Equal(ref) {
+	if strings.EqualFold(ref.Host, "github.com") || ref.Host == "" {
+		if strings.EqualFold(labelVal, consumer.SanitizeLabelValue(ref.Owner+"/"+ref.Name)) {
+			return true
+		}
+	}
+	if targetRef, ok := parseTargetRepoLabel(labelVal); ok && targetRef.Equal(ref) {
 		return true
 	}
 	return false
@@ -127,13 +147,7 @@ func TargetRepoRef(labels map[string]string) (RepoRef, bool) {
 	if labels == nil {
 		return RepoRef{}, false
 	}
-	if labelVal, ok := labels[consumer.LabelTargetRepo]; ok && labelVal != "" {
-		ownerName := strings.ReplaceAll(labelVal, "_", "/")
-		if ref, ok := forge.RepoRefFromOwnerName(ownerName); ok {
-			return ref, true
-		}
-	}
-	return RepoRef{}, false
+	return parseTargetRepoLabel(labels[consumer.LabelTargetRepo])
 }
 
 func targetRepoRef(run *v1alpha1.Run) (RepoRef, bool) {
@@ -143,22 +157,41 @@ func targetRepoRef(run *v1alpha1.Run) (RepoRef, bool) {
 	return TargetRepoRef(run.Labels)
 }
 
+// resolveRunRepoRef attributes a Run to its target-repo label when set, falling back
+// to sourceRef. When targetLabel already matches sourceRef, sourceRef is returned so
+// exact URL spelling (such as underscores in owner or repository names) is preserved.
+func resolveRunRepoRef(targetLabel string, sourceRef RepoRef, hasSource bool) (RepoRef, bool) {
+	targetLabel = strings.TrimSpace(targetLabel)
+	if targetLabel != "" {
+		if hasSource && targetRepoMatches(targetLabel, sourceRef) {
+			return sourceRef, true
+		}
+		return parseTargetRepoLabel(targetLabel)
+	}
+	return sourceRef, hasSource
+}
+
+func runAttributedRepoRef(run *v1alpha1.Run) (RepoRef, bool) {
+	if run == nil {
+		return RepoRef{}, false
+	}
+	sourceRef, hasSource := runRepoRef(run)
+	return resolveRunRepoRef(run.Labels[consumer.LabelTargetRepo], sourceRef, hasSource)
+}
+
 // runBelongsToRepo returns true if the Run belongs to the given repository ref.
-// A Run belongs to ref if its "evalrunner.gke-labs.dev/target-repo" label matches ref,
-// or runRepoRef matches ref, or (fallback for objects created before this change)
-// a Comparison in the namespace references the Run as candidate or baseline and its
-// spec.pullRequest.repository matches ref.
+// When the Run has a non-empty "evalrunner.gke-labs.dev/target-repo" label, that
+// target repository is authoritative and the Run does not also match its fork source.
+// Otherwise it falls back to runRepoRef and (for legacy runs) Comparison references.
 func runBelongsToRepo(run *v1alpha1.Run, ref RepoRef, comps ...v1alpha1.Comparison) bool {
 	if run == nil || ref.IsZero() {
 		return false
 	}
 
-	// 1. Target repo label match
+	// 1. Target repo label is authoritative when set
 	if run.Labels != nil {
-		if labelVal, ok := run.Labels[consumer.LabelTargetRepo]; ok && labelVal != "" {
-			if targetRepoMatches(labelVal, ref) {
-				return true
-			}
+		if labelVal := strings.TrimSpace(run.Labels[consumer.LabelTargetRepo]); labelVal != "" {
+			return targetRepoMatches(labelVal, ref)
 		}
 	}
 

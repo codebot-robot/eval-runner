@@ -57,13 +57,33 @@ func TestRunBelongsToRepo(t *testing.T) {
 		if !runBelongsToRepo(run, targetRef) {
 			t.Errorf("expected run with target-repo label to match target repository")
 		}
-		// Also still matches fork repository via runRepoRef
-		if !runBelongsToRepo(run, forkRef) {
-			t.Errorf("expected run with fork source repo to match fork repository")
+		// Must not also match fork repository when target-repo is explicitly set
+		if runBelongsToRepo(run, forkRef) {
+			t.Errorf("expected run with target-repo label not to match fork repository")
 		}
 		// Does not match unrelated repository
 		if runBelongsToRepo(run, otherRef) {
 			t.Errorf("expected run to not match unrelated repository")
+		}
+	})
+
+	t.Run("host-prefixed target-repo label", func(t *testing.T) {
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "base-prefixed",
+				Labels: map[string]string{
+					consumer.LabelTargetRepo: "github.com_gke-labs_eval-runner",
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo: v1alpha1.RepoSpec{URL: "https://github.com/codebot-robot/eval-runner.git"},
+			},
+		}
+		if !runBelongsToRepo(run, targetRef) {
+			t.Errorf("expected host-prefixed target-repo label to match target repository")
+		}
+		if runBelongsToRepo(run, forkRef) {
+			t.Errorf("expected host-prefixed target-repo label not to match fork repository")
 		}
 	})
 
