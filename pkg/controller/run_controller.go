@@ -399,6 +399,7 @@ type RunReconciler struct {
 
 	evalSlotsMu       sync.Mutex
 	reservedEvalSlots int
+	reservedKindSlots int
 
 	cfgMu sync.RWMutex
 }
@@ -2749,13 +2750,14 @@ func taskRequiresDinD(task v1alpha1.ManifestEval) bool {
 	return resourcesRequire(task.Resources, v1alpha1.ResourceTypeDocker) || taskRequiresKindCluster(task)
 }
 
-func hasPendingKindTask(tasks []v1alpha1.EvalStatus, manifestTasksByID map[string]v1alpha1.ManifestEval) bool {
-	for _, task := range tasks {
-		if task.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestTasksByID[task.ID]) {
-			return true
+func countPendingKindEvals(evals []v1alpha1.EvalStatus, manifestEvalsByID map[string]v1alpha1.ManifestEval) int {
+	count := 0
+	for _, eval := range evals {
+		if eval.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestEvalsByID[eval.ID]) {
+			count++
 		}
 	}
-	return false
+	return count
 }
 
 func capPendingKindTasks(
@@ -2801,58 +2803,70 @@ func isActiveEvalSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
 	return role == discovery.RoleSample || role == discovery.RoleEvalSet
 }
 
-func (r *RunReconciler) countActiveEvalSandboxes(ctx context.Context) (int, error) {
+func isActiveKindSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
+	return sandbox.DeletionTimestamp == nil &&
+		sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true"
+}
+
+func (r *RunReconciler) countActiveSandboxes(ctx context.Context, match func(*sandboxv1beta1.Sandbox) bool) (int, error) {
 	var allSandboxes sandboxv1beta1.SandboxList
 	if err := r.uncachedReader().List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
 		return 0, err
 	}
 	count := 0
 	for i := range allSandboxes.Items {
-		if isActiveEvalSandbox(&allSandboxes.Items[i]) {
+		if match(&allSandboxes.Items[i]) {
 			count++
 		}
 	}
 	return count, nil
 }
 
-func (r *RunReconciler) reserveGlobalEvalSlots(ctx context.Context, desiredSlots, globalMax int) (int, int, func(), error) {
+func (r *RunReconciler) countActiveEvalSandboxes(ctx context.Context) (int, error) {
+	return r.countActiveSandboxes(ctx, isActiveEvalSandbox)
+}
+
+func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
+	return r.countActiveSandboxes(ctx, isActiveKindSandbox)
+}
+
+func (r *RunReconciler) reserveGlobalSlots(
+	ctx context.Context,
+	reservedCounter *int,
+	countActive func(context.Context) (int, error),
+	desiredSlots int,
+	maxSlots int,
+) (int, int, func(), error) {
 	r.evalSlotsMu.Lock()
 	defer r.evalSlotsMu.Unlock()
 
-	activeEvalSandboxes, err := r.countActiveEvalSandboxes(ctx)
+	activeSandboxes, err := countActive(ctx)
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	remaining := globalMax - activeEvalSandboxes - r.reservedEvalSlots
-	if remaining <= 0 {
-		return 0, activeEvalSandboxes, func() {}, nil
+	remaining := maxSlots - activeSandboxes - *reservedCounter
+	if remaining <= 0 || desiredSlots <= 0 {
+		return 0, activeSandboxes, func() {}, nil
 	}
 	granted := min(desiredSlots, remaining)
-	r.reservedEvalSlots += granted
+	*reservedCounter += granted
 	release := func() {
 		r.evalSlotsMu.Lock()
 		if granted > 0 {
-			r.reservedEvalSlots -= granted
+			*reservedCounter -= granted
 			granted = 0
 		}
 		r.evalSlotsMu.Unlock()
 	}
-	return granted, activeEvalSandboxes, release, nil
+	return granted, activeSandboxes, release, nil
 }
 
-func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, error) {
-	var allSandboxes sandboxv1beta1.SandboxList
-	if err := r.List(ctx, &allSandboxes, client.InNamespace(r.sandboxNamespace())); err != nil {
-		return 0, err
-	}
-	count := 0
-	for i := range allSandboxes.Items {
-		sandbox := &allSandboxes.Items[i]
-		if sandbox.DeletionTimestamp == nil && sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true" {
-			count++
-		}
-	}
-	return count, nil
+func (r *RunReconciler) reserveGlobalEvalSlots(ctx context.Context, desiredSlots, globalMax int) (int, int, func(), error) {
+	return r.reserveGlobalSlots(ctx, &r.reservedEvalSlots, r.countActiveEvalSandboxes, desiredSlots, globalMax)
+}
+
+func (r *RunReconciler) reserveGlobalKindSlots(ctx context.Context, desiredSlots, maxKindSandboxes int) (int, int, func(), error) {
+	return r.reserveGlobalSlots(ctx, &r.reservedKindSlots, r.countActiveKindSandboxes, desiredSlots, maxKindSandboxes)
 }
 
 type gcpProjectConfig struct {
@@ -3813,14 +3827,23 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 		}
 	}
+	releaseGlobalKindSlots := func() {}
 	if availableSlots > 0 {
 		availableKindSlots := availableSlots
-		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && hasPendingKindTask(run.Status.Evals, evalSetPlan.manifestTasksByID) {
-			activeKindSandboxes, countErr := r.countActiveKindSandboxes(ctx)
-			if countErr != nil {
-				return ctrl.Result{}, countErr
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
+			if pendingKindCount := countPendingKindEvals(run.Status.Evals, evalSetPlan.manifestTasksByID); pendingKindCount > 0 {
+				grantedKindSlots, activeKindSandboxes, release, reserveErr := r.reserveGlobalKindSlots(ctx, min(availableSlots, pendingKindCount), maxKindSandboxes)
+				if reserveErr != nil {
+					return ctrl.Result{}, reserveErr
+				}
+				releaseGlobalKindSlots = release
+				defer releaseGlobalKindSlots()
+				availableKindSlots = grantedKindSlots
+				if availableKindSlots == 0 {
+					logger.V(1).Info("Deferring kind sandbox launch; maxParallelKindSandboxes limit reached",
+						"run", run.Name, "activeKindSandboxes", activeKindSandboxes, "maxParallelKindSandboxes", maxKindSandboxes)
+				}
 			}
-			availableKindSlots = min(availableSlots, max(0, maxKindSandboxes-activeKindSandboxes))
 		}
 
 		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
@@ -3883,6 +3906,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 		}
 	}
+	releaseGlobalKindSlots()
 	releaseGlobalEvalSlots()
 
 	// Check running standalone tasks concurrently: observe, bind service portal, decide, and advance async tasks.

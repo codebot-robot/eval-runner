@@ -4048,8 +4048,8 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	for _, eval := range dockerManifest.Evals {
 		dockerRun.Status.Evals = append(dockerRun.Status.Evals, v1alpha1.EvalStatus{ID: eval.ID, Phase: v1alpha1.EvalPhasePending})
 	}
-	if !hasPendingKindTask(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID) {
-		t.Fatalf("expected hasPendingKindTask to return true for pending docker eval")
+	if got := countPendingKindEvals(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID); got != 3 {
+		t.Fatalf("countPendingKindEvals for pending docker evals = %d, want 3", got)
 	}
 	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1)
 	if len(dockerAllocations.taskSetBootOrder) != 1 || dockerAllocations.taskSetBootOrder[0] != "docker-set" {
@@ -4114,6 +4114,89 @@ func TestRunReconciler_ReserveGlobalEvalSlots(t *testing.T) {
 		release()
 	}
 	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalEvalSlots(t.Context(), 4, 5)
+	if err != nil || grantedAfter != 3 {
+		t.Fatalf("after release: granted=%d, err=%v; want granted=3, err=nil", grantedAfter, err)
+	}
+	releaseAfter()
+}
+
+func TestRunReconciler_ReserveGlobalKindSlots(t *testing.T) {
+	scheme := setupScheme(t)
+	deletionTime := metav1.NewTime(time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC))
+	makeSandbox := func(name, role string, kindNode, deleting bool) *sandboxv1beta1.Sandbox {
+		meta := metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: role}}
+		if deleting {
+			meta.Finalizers = []string{"test.eval-runner/finalizer"}
+			meta.DeletionTimestamp = &deletionTime
+		}
+		var nodeSelector map[string]string
+		if kindNode {
+			nodeSelector = map[string]string{discovery.KindNodeSelectorLabel: "true"}
+		}
+		return &sandboxv1beta1.Sandbox{
+			ObjectMeta: meta,
+			Spec: sandboxv1beta1.SandboxSpec{
+				SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
+					PodTemplate: sandboxv1beta1.PodTemplate{
+						Spec: corev1.PodSpec{NodeSelector: nodeSelector},
+					},
+				},
+			},
+		}
+	}
+
+	// APIReader holds 2 active kind sandboxes plus 2 ignored ones (non-kind and deleting); cached Client is empty.
+	reconciler := &RunReconciler{
+		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		APIReader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			makeSandbox("active-kind-sample", discovery.RoleSample, true, false),
+			makeSandbox("active-kind-evalset", discovery.RoleEvalSet, true, false),
+			makeSandbox("active-non-kind", discovery.RoleSample, false, false),
+			makeSandbox("deleting-kind", discovery.RoleSample, true, true),
+		).Build(),
+		SandboxNamespace: "eval-runner-sandbox",
+	}
+
+	const workerCount = 8
+	startBarrier := make(chan struct{})
+	grantedCounts, releases := make([]int, workerCount), make([]func(), workerCount)
+	var waitGroup sync.WaitGroup
+	for workerIndex := range workerCount {
+		waitGroup.Add(1)
+		go func(index int) {
+			defer waitGroup.Done()
+			<-startBarrier
+			granted, active, release, err := reconciler.reserveGlobalKindSlots(t.Context(), 3, 5)
+			if err != nil || active != 2 {
+				t.Errorf("worker %d: active=%d, err=%v; want active=2, err=nil", index, active, err)
+				return
+			}
+			grantedCounts[index], releases[index] = granted, release
+		}(workerIndex)
+	}
+	close(startBarrier)
+	waitGroup.Wait()
+
+	totalGranted := 0
+	for _, granted := range grantedCounts {
+		totalGranted += granted
+	}
+	if totalGranted != 3 {
+		t.Fatalf("total granted across concurrent workers = %d, want 3 (cap=5, active=2)", totalGranted)
+	}
+
+	// Eval slot reservations remain independent while kind slots are saturated.
+	evalGranted, evalActive, releaseEval, err := reconciler.reserveGlobalEvalSlots(t.Context(), 2, 5)
+	if err != nil || evalActive != 3 || evalGranted != 2 {
+		t.Fatalf("reserveGlobalEvalSlots while kind slots full: granted=%d, active=%d, err=%v; want granted=2, active=3, err=nil", evalGranted, evalActive, err)
+	}
+	releaseEval()
+
+	for _, release := range releases {
+		release()
+		release()
+	}
+	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalKindSlots(t.Context(), 4, 5)
 	if err != nil || grantedAfter != 3 {
 		t.Fatalf("after release: granted=%d, err=%v; want granted=3, err=nil", grantedAfter, err)
 	}
