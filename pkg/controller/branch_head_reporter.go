@@ -109,7 +109,7 @@ func (r *RunReconciler) getGitHubClient(ctx context.Context) (github.Client, err
 		secretNames = append(secretNames, tokSec)
 	}
 
-	if len(secretNames) == 0 {
+	if len(secretNames) == 0 || r.Client == nil {
 		r.logNoCredsOnce(ctx)
 		return nil, nil
 	}

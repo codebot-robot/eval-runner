@@ -37,6 +37,8 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/modelclient/gemini"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/registryportal"
@@ -16186,4 +16188,160 @@ func TestRecreateDiscoverySandbox_ImageSelection(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInitializeTasksForRun_SeedPRAffinityOrdering(t *testing.T) {
+	evalIDs := func(statuses []v1alpha1.EvalStatus) []string {
+		ids := make([]string, len(statuses))
+		for i, status := range statuses {
+			ids[i] = status.ID
+		}
+		return ids
+	}
+
+	manifest := &v1alpha1.Manifest{
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "unmatched-1", Spec: "evals/u1.py@t", Paths: []string{"docs/**"}},
+			{ID: "always-1", Spec: "bench/tasks/always-1/task.yaml"},
+			{ID: "matched-paths", Spec: "evals/m1.py@t", Paths: []string{"pkg/controller/**"}},
+			{ID: "always-2", Spec: "bench/tasks/always-2/task.yaml"},
+			{ID: "unmatched-2", Spec: "evals/u2.py@t", Paths: []string{"site/**"}},
+			{ID: "matched-spec", Spec: "bench/tasks/fix-pod/task.yaml"},
+		},
+	}
+	manifestOrder := []string{"unmatched-1", "always-1", "matched-paths", "always-2", "unmatched-2", "matched-spec"}
+
+	server := github.NewFakeGitHubServer()
+	defer server.Close()
+	server.SetPullRequestFiles("gke-labs", "kube-agents", 42, []string{
+		"pkg/controller/run_controller.go",
+		"bench/tasks/fix-pod/verify.sh",
+	})
+	server.InjectPathError(http.MethodGet, "/repos/gke-labs/kube-agents/pulls/99/files", http.StatusInternalServerError, `{"message":"boom"}`)
+
+	newPRRun := func(pr string, explicitEvals []string) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "pr-42-seed",
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					consumer.LabelPR:         pr,
+					consumer.LabelRepo:       "fork-user_kube-agents",
+					consumer.LabelTargetRepo: "gke-labs_kube-agents",
+					consumer.LabelHeadSHA:    "abc1234",
+				},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/fork-user/kube-agents.git", Commit: "abc1234"},
+				Evals: explicitEvals,
+			},
+		}
+	}
+
+	reconciler := &RunReconciler{GitHubClient: server.Client("test-token")}
+
+	t.Run("orders matched before always before unmatched preserving relative order", func(t *testing.T) {
+		statuses := reconciler.initializeTasksForRun(t.Context(), newPRRun("42", nil), manifest)
+		want := []string{"matched-paths", "matched-spec", "always-1", "always-2", "unmatched-1", "unmatched-2"}
+		if got := evalIDs(statuses); !slices.Equal(got, want) {
+			t.Errorf("eval order = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("preserves explicit spec.evals order untouched", func(t *testing.T) {
+		explicit := []string{"unmatched-2", "always-1", "matched-spec"}
+		statuses := reconciler.initializeTasksForRun(t.Context(), newPRRun("42", explicit), manifest)
+		if got := evalIDs(statuses); !slices.Equal(got, explicit) {
+			t.Errorf("explicit eval order = %v, want %v", got, explicit)
+		}
+	})
+
+	t.Run("keeps manifest order for non-PR baseline run", func(t *testing.T) {
+		baselineRun := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "base-abc1234",
+				Namespace: "eval-runner",
+				Labels: map[string]string{
+					consumer.LabelBranch:     "main",
+					consumer.LabelTargetRepo: "gke-labs_kube-agents",
+				},
+			},
+			Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "abc1234"}},
+		}
+		statuses := reconciler.initializeTasksForRun(t.Context(), baselineRun, manifest)
+		if got := evalIDs(statuses); !slices.Equal(got, manifestOrder) {
+			t.Errorf("baseline eval order = %v, want %v", got, manifestOrder)
+		}
+	})
+
+	t.Run("orders matched evalSet earlier in readyTaskSetOrder", func(t *testing.T) {
+		sandboxResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+		evalSetManifest := &v1alpha1.Manifest{
+			EvalSets: []v1alpha1.ManifestEvalSet{
+				{Name: "set-a", Image: "alpine:3.21", Resources: sandboxResources},
+				{Name: "set-b", Image: "alpine:3.21", Resources: sandboxResources},
+			},
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "a-1", EvalSet: "set-a", Image: "alpine:3.21", Resources: sandboxResources, Command: []string{"true"}, Spec: "bench/tasks/a-1/task.yaml"},
+				{ID: "b-1", EvalSet: "set-b", Image: "alpine:3.21", Resources: sandboxResources, Command: []string{"true"}, Spec: "bench/tasks/b-1/task.yaml"},
+				{ID: "b-matched", EvalSet: "set-b", Image: "alpine:3.21", Resources: sandboxResources, Command: []string{"true"}, Spec: "bench/tasks/fix-pod/task.yaml"},
+			},
+		}
+		statuses := reconciler.initializeTasksForRun(t.Context(), newPRRun("42", nil), evalSetManifest)
+		wantEvals := []string{"b-matched", "a-1", "b-1"}
+		if got := evalIDs(statuses); !slices.Equal(got, wantEvals) {
+			t.Fatalf("evalSet run eval order = %v, want %v", got, wantEvals)
+		}
+		plan := buildEvalSetPlan(evalSetManifest)
+		_, readyTaskSetOrder := countReadyPendingTasksByTaskSet(statuses, plan, nil)
+		wantSetOrder := []string{"set-b", "set-a"}
+		if !slices.Equal(readyTaskSetOrder, wantSetOrder) {
+			t.Errorf("readyTaskSetOrder = %v, want %v", readyTaskSetOrder, wantSetOrder)
+		}
+	})
+
+	t.Run("falls back to manifest order on metadata or GitHub failures", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			reconciler *RunReconciler
+			run        *v1alpha1.Run
+		}{
+			{
+				name:       "invalid PR number",
+				reconciler: reconciler,
+				run:        newPRRun("not-a-number", nil),
+			},
+			{
+				name:       "unresolvable repository",
+				reconciler: reconciler,
+				run: &v1alpha1.Run{
+					ObjectMeta: metav1.ObjectMeta{Name: "pr-no-repo", Labels: map[string]string{consumer.LabelPR: "42"}},
+					Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://gitlab.example.com/org/repo.git"}},
+				},
+			},
+			{
+				name:       "missing GitHub client",
+				reconciler: &RunReconciler{},
+				run:        newPRRun("42", nil),
+			},
+			{
+				name:       "GitHub API error",
+				reconciler: reconciler,
+				run:        newPRRun("99", nil),
+			},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				statuses := testCase.reconciler.initializeTasksForRun(t.Context(), testCase.run, manifest)
+				if got := evalIDs(statuses); !slices.Equal(got, manifestOrder) {
+					t.Errorf("fallback eval order = %v, want %v", got, manifestOrder)
+				}
+				for _, status := range statuses {
+					if status.Phase != v1alpha1.EvalPhasePending {
+						t.Errorf("eval %q phase = %q, want Pending", status.ID, status.Phase)
+					}
+				}
+			})
+		}
+	})
 }
