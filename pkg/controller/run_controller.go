@@ -399,9 +399,11 @@ type RunReconciler struct {
 	mu     sync.RWMutex
 	tokens map[string]string // key: namespace/sandboxName -> bearer token
 
-	evalSlotsMu       sync.Mutex
-	reservedEvalSlots int
-	reservedKindSlots int
+	evalSlotsMu             sync.Mutex
+	reservedEvalSlots       int
+	reservedKindSlots       int
+	reservedGCPProjectSlots int
+	reservedGKEClusterSlots int
 
 	cfgMu sync.RWMutex
 }
@@ -3906,7 +3908,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	if availableSlots > 0 {
 		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
 		if len(allocations.taskSetBootOrder) > 0 {
-			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult); bootErr != nil {
+			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult, poolScheduler); bootErr != nil {
 				return ctrl.Result{}, bootErr
 			}
 		}
@@ -3932,7 +3934,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 			var startOutcomes map[string]pendingTaskStartOutcome
 			waitingForOldTaskSandbox := false
-			waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, evalSetPlan.imageCatalog, pendingDecisions, sandboxesByTask)
+			waitingForOldTaskSandbox, startOutcomes = r.executePendingTaskDecisions(ctx, run, manifest, evalSetPlan.imageCatalog, pendingDecisions, sandboxesByTask, poolScheduler)
 			waitingForOldSandbox = waitingForOldSandbox || waitingForOldTaskSandbox
 			if len(startOutcomes) > 0 {
 				statusNow := metav1.NewTime(r.now())
@@ -4383,6 +4385,7 @@ func (r *RunReconciler) executePendingTaskDecisions(
 	imageCatalog *manifestImageCatalog,
 	decisions []pendingTaskDecision,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
+	poolScheduler *resourceScheduler,
 ) (bool, map[string]pendingTaskStartOutcome) {
 	logger := log.FromContext(ctx)
 	waitingForOldSandbox := false
@@ -4410,7 +4413,7 @@ func (r *RunReconciler) executePendingTaskDecisions(
 			continue
 		}
 		hasManifestImages := imageCatalog != nil && len(imageCatalog.evals[decision.task.ID].requiredPrebuilds) > 0
-		outcome := r.startPendingTask(ctx, run, manifest, imageCatalog, decision.task, hasManifestImages, isInClusterImageRegistry, sandboxesByTask)
+		outcome := r.startPendingTask(ctx, run, manifest, imageCatalog, decision.task, hasManifestImages, isInClusterImageRegistry, sandboxesByTask, poolScheduler)
 		if outcome.waiting {
 			continue
 		}
@@ -4440,6 +4443,7 @@ func (r *RunReconciler) startPendingTask(
 	hasManifestImages bool,
 	isInClusterImageRegistry bool,
 	sandboxesByTask map[string]sandboxv1beta1.Sandbox,
+	poolScheduler *resourceScheduler,
 ) pendingTaskStartOutcome {
 	logger := log.FromContext(ctx)
 	taskID := task.ID
@@ -4497,7 +4501,12 @@ func (r *RunReconciler) startPendingTask(
 			gcpProject = task.GCPProject
 			knownProjectNumber = task.GCPProjectNumber
 		} else if gcpConfig.usePool {
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, r.buildEvalAction(run, task, *manifestTask, 0, false), "eval", taskID)
+			if !allowed {
+				return pendingTaskStartOutcome{waiting: true}
+			}
 			lease, leased, err := r.leaseGCPProject(ctx, leaseOwner)
+			releasePoolSlot()
 			if err != nil {
 				logger.Error(err, "Failed to lease pooled gcp project; leaving task pending", "task", taskID)
 				return pendingTaskStartOutcome{waiting: true}
@@ -4548,7 +4557,13 @@ func (r *RunReconciler) startPendingTask(
 			gkeCluster = task.GKECluster
 			gkeClusterEndpoint = task.GKEClusterEndpoint
 		} else {
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, r.buildEvalAction(run, task, *manifestTask, 0, false), "eval", taskID)
+			if !allowed {
+				cleanupAcquiredResources()
+				return pendingTaskStartOutcome{waiting: true}
+			}
 			entry, leased, err := r.leaseGKECluster(ctx, leaseOwner)
+			releasePoolSlot()
 			if err != nil {
 				cleanupAcquiredResources()
 				logger.Error(err, "Failed to lease pooled gke cluster; leaving task pending", "task", taskID)

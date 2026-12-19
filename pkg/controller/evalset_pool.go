@@ -2890,6 +2890,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 	plan *evalSetPlan,
 	bootOrder []string,
 	result *evalSetReconcileResult,
+	poolScheduler *resourceScheduler,
 ) error {
 	if len(bootOrder) == 0 {
 		return nil
@@ -2897,11 +2898,13 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 
 	logger := log.FromContext(ctx).WithValues("run", run.Name)
 	runPools := evalSetPoolsFromStatus(run.Status.EvalSetPools)
+	prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 	maxMessageBytes := r.maxMessageBytes()
 
 	var pendingBoots []pendingTaskSetSandboxBoot
 	stoppedTaskSets := make(map[string]bool)
 	registryReadyTaskSets := make(map[string]bool)
+	bootedCountByEvalSet := make(map[string]int)
 
 	_, isInClusterImageRegistry := r.resolveImageRegistry(run)
 
@@ -2967,6 +2970,14 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 			}
 		}
 
+		gatePooledLease := func(resourceType string) (func(), bool) {
+			action, ok := r.evalSetBootAction(run, plan, taskSetName, pool, prebuildPhases, bootedCountByEvalSet[taskSetName])
+			if !ok {
+				return func() {}, true
+			}
+			return poolScheduler.gatePooledResourceLease(ctx, resourceType, action, "evalSet", taskSetName)
+		}
+
 		if evalSetRequiresGCPProject(taskSet) {
 			gcpConfig, configErr := r.validateGCPProjectConfig(ctx)
 			if configErr != nil {
@@ -2976,7 +2987,13 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 			}
 			var knownProjectNumber string
 			if gcpConfig.usePool {
+				releasePoolSlot, allowed := gatePooledLease(v1alpha1.ResourceTypeGCPProject)
+				if !allowed {
+					result.waitingForPod, stoppedTaskSets[taskSetName] = true, true
+					continue
+				}
 				lease, leased, leaseErr := r.leaseGCPProject(ctx, leaseOwner)
+				releasePoolSlot()
 				if leaseErr != nil {
 					logger.Error(leaseErr, "Failed to lease pooled gcp project for taskSet; waiting", "taskSet", taskSetName)
 					result.waitingForPod = true
@@ -3032,7 +3049,14 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 				recordBootFailure(configErr.Error(), true)
 				continue
 			}
+			releasePoolSlot, allowed := gatePooledLease(v1alpha1.ResourceTypeGKECluster)
+			if !allowed {
+				cleanupAcquiredResources()
+				result.waitingForPod, stoppedTaskSets[taskSetName] = true, true
+				continue
+			}
 			entry, leased, leaseErr := r.leaseGKECluster(ctx, leaseOwner)
+			releasePoolSlot()
 			if leaseErr != nil {
 				cleanupAcquiredResources()
 				logger.Error(leaseErr, "Failed to lease pooled gke cluster for taskSet; waiting", "taskSet", taskSetName)
@@ -3116,6 +3140,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 			gkeCluster:        gkeCluster,
 			leasedGKECluster:  leasedGKECluster,
 		})
+		bootedCountByEvalSet[taskSetName]++
 	}
 
 	// Write-ahead persist reserved Booting sandbox entries before creating Sandbox CRs so
