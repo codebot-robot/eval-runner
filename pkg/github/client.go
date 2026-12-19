@@ -53,10 +53,18 @@ type CheckRunRef struct {
 	AppSlug    string `json:"app_slug,omitempty"`
 }
 
+// PullRequest represents metadata for a GitHub pull request.
+type PullRequest struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	Body   string `json:"body"`
+}
+
 // Client defines the interface for interacting with GitHub's PR comments and Check Runs.
 type Client interface {
 	CurrentUser(ctx context.Context) (string, error)
 	ListIssueComments(ctx context.Context, owner, repo string, number int) ([]IssueComment, error)
+	GetPullRequest(ctx context.Context, owner, repo string, number int) (*PullRequest, error)
 	ListPullRequestFiles(ctx context.Context, owner, repo string, number int) ([]string, bool, error)
 	CreateIssueComment(ctx context.Context, owner, repo string, number int, body string) (int64, error)
 	UpdateIssueComment(ctx context.Context, owner, repo string, commentID int64, body string) error
@@ -571,6 +579,16 @@ func (c *HTTPClient) ListIssueComments(ctx context.Context, owner, repo string, 
 
 type pullRequestFileResponse struct {
 	Filename string `json:"filename"`
+}
+
+// GetPullRequest fetches metadata (number, title, body) for a pull request.
+func (c *HTTPClient) GetPullRequest(ctx context.Context, owner, repo string, number int) (*PullRequest, error) {
+	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, number)
+	var resp PullRequest
+	if err := c.doRequest(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // ListPullRequestFiles fetches changed files for a pull request, following Link pagination headers,

@@ -544,6 +544,7 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 				"id": 4200,
 				"number": 42,
 				"title": "Fix something",
+				"body": "Targets kube-agents/session-stop-fanout-reaches-card",
 				"user": {"login": "alice"},
 				"head": {"ref": "fix-branch", "sha": "1111111111111111111111111111111111111111"},
 				"base": {"ref": "main", "sha": "0000000000000000000000000000000000000000"},
@@ -563,6 +564,7 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 				"id": 4200,
 				"number": 42,
 				"title": "Fix something",
+				"body": "Targets kube-agents/session-stop-fanout-reaches-card",
 				"user": {"login": "alice"},
 				"head": {"ref": "fix-branch", "sha": "1111111111111111111111111111111111111111"},
 				"base": {"ref": "main", "sha": "0000000000000000000000000000000000000000"},
@@ -583,7 +585,7 @@ func TestGitHubForge_ETagAndPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PullRequest failed: %v", err)
 	}
-	if cr == nil || cr.Number != 42 || cr.Title != "Fix something" || cr.Draft == nil || !*cr.Draft {
+	if cr == nil || cr.Number != 42 || cr.Title != "Fix something" || cr.Body != "Targets kube-agents/session-stop-fanout-reaches-card" || cr.Draft == nil || !*cr.Draft {
 		t.Fatalf("unexpected change request: %+v", cr)
 	}
 	if prHits != 1 {

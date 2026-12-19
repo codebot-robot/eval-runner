@@ -124,13 +124,13 @@ func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 	changedFilesOutsideEval := []string{"docs/index.md"}
 	emptyChangedFiles := []string{}
 
-	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesInEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesInEval, false, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with changed file in workdir, got %q", got)
 	}
-	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, changedFilesOutsideEval, false, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with changed file outside workdir, got %q", got)
 	}
-	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, emptyChangedFiles, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithoutPaths.Paths, taskWithoutPaths.Spec, emptyChangedFiles, false, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for nil paths with no changed files, got %q", got)
 	}
 
@@ -140,7 +140,7 @@ func TestWorkdirNotImpliedAndEmptyPathsAlways(t *testing.T) {
 		Spec:    "eval.py@task",
 		Paths:   []string{},
 	}
-	if got := DetermineAffinity(taskWithEmptySlice.Paths, taskWithEmptySlice.Spec, changedFilesOutsideEval, false); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(taskWithEmptySlice.Paths, taskWithEmptySlice.Spec, changedFilesOutsideEval, false, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for empty slice paths, got %q", got)
 	}
 }
@@ -149,28 +149,36 @@ func TestDetermineAffinity_MatchedAndUnmatched(t *testing.T) {
 	taskWithPaths := []string{"docs/**", "README.md"}
 
 	// Matched
-	if got := DetermineAffinity(taskWithPaths, "", []string{"docs/architecture.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"docs/architecture.md"}, false, false); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched', got %q", got)
 	}
-	if got := DetermineAffinity(taskWithPaths, "", []string{"README.md"}, false); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"README.md"}, false, false); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched', got %q", got)
 	}
 
 	// Unmatched
-	if got := DetermineAffinity(taskWithPaths, "", []string{"pkg/controller/run.go"}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"pkg/controller/run.go"}, false, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
 		t.Errorf("expected 'unmatched', got %q", got)
 	}
-	if got := DetermineAffinity(taskWithPaths, "", []string{}, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{}, false, false); got != v1alpha1.ComparisonEvalAffinityUnmatched {
 		t.Errorf("expected 'unmatched' for empty changed files, got %q", got)
 	}
 
 	// Truncated (cap exceeded): all tasks with paths are treated as matched
-	if got := DetermineAffinity(taskWithPaths, "", []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityMatched {
+	if got := DetermineAffinity(taskWithPaths, "", []string{"unrelated.txt"}, true, false); got != v1alpha1.ComparisonEvalAffinityMatched {
 		t.Errorf("expected 'matched' when truncated == true, got %q", got)
 	}
 	// Task with empty paths remains "always" even when truncated
-	if got := DetermineAffinity(nil, "", []string{"unrelated.txt"}, true); got != v1alpha1.ComparisonEvalAffinityAlways {
+	if got := DetermineAffinity(nil, "", []string{"unrelated.txt"}, true, false); got != v1alpha1.ComparisonEvalAffinityAlways {
 		t.Errorf("expected 'always' for empty paths when truncated == true, got %q", got)
+	}
+
+	// Mentioned in PR title/body always classifies as matched regardless of paths or changed files
+	if got := DetermineAffinity(taskWithPaths, "", []string{"pkg/controller/run.go"}, false, true); got != v1alpha1.ComparisonEvalAffinityMatched {
+		t.Errorf("expected 'matched' for mentioned eval with unmatched paths, got %q", got)
+	}
+	if got := DetermineAffinity(nil, "", []string{"pkg/controller/run.go"}, false, true); got != v1alpha1.ComparisonEvalAffinityMatched {
+		t.Errorf("expected 'matched' for mentioned eval with empty paths, got %q", got)
 	}
 }
 
@@ -228,8 +236,82 @@ func TestDetermineAffinity_SpecMatching(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := DetermineAffinity(tc.paths, tc.spec, tc.changedFiles, tc.truncated); got != tc.want {
-				t.Errorf("DetermineAffinity(%v, %q, %v, %v) = %q, want %q", tc.paths, tc.spec, tc.changedFiles, tc.truncated, got, tc.want)
+			if got := DetermineAffinity(tc.paths, tc.spec, tc.changedFiles, tc.truncated, false); got != tc.want {
+				t.Errorf("DetermineAffinity(%v, %q, %v, %v, false) = %q, want %q", tc.paths, tc.spec, tc.changedFiles, tc.truncated, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMentionedEvals(t *testing.T) {
+	manifestIDs := []string{
+		"kube-agents/session-stop-fanout-reaches-card",
+		"kube-agents/foo-bar",
+		"terminal-bench/fix-code-vulnerability",
+		"terminal-bench/fix-code-vulnerability/oracle",
+		"suite-a/shared-eval-name",
+		"suite-b/shared-eval-name",
+		"suite-a/test",
+		"suite-a/basic",
+		"foo",
+	}
+
+	tests := []struct {
+		name  string
+		title string
+		body  string
+		want  []string
+	}{
+		{
+			name:  "full ID case-insensitive with backticks and punctuation",
+			title: "Fix `KUBE-AGENTS/FOO-BAR` regression.",
+			want:  []string{"kube-agents/foo-bar"},
+		},
+		{
+			name: "full ID in quotes and markdown link",
+			body: "Targets \"kube-agents/foo-bar\" and [eval](https://dev.dotevals.com/evals/suite-a/shared-eval-name).",
+			want: []string{"kube-agents/foo-bar", "suite-a/shared-eval-name"},
+		},
+		{
+			name:  "unique long trailing suffix in title or body",
+			title: "fix fanout for session-stop-fanout-reaches-card",
+			want:  []string{"kube-agents/session-stop-fanout-reaches-card"},
+		},
+		{
+			name: "ambiguous or short suffixes ignored unless full ID named",
+			body: "Investigating shared-eval-name flakes in basic test; fixes `suite-a/basic`.",
+			want: []string{"suite-a/basic"},
+		},
+		{
+			name:  "slash boundaries reject oracle prefix, wrong suite, and file paths",
+			title: "Fix terminal-bench/fix-code-vulnerability/oracle",
+			body:  "Touched other-suite/session-stop-fanout-reaches-card and pkg/foo/bar.go.",
+			want:  []string{"terminal-bench/fix-code-vulnerability/oracle"},
+		},
+		{
+			name:  "substring inside unrelated identifier does not match",
+			title: "Refactor foobar and foo-bar_baz and myfoo",
+			body:  "Also session-stop-fanout-reaches-card2 and my-kube-agents/foo-bar.",
+			want:  nil,
+		},
+		{
+			name: "exact short full ID matches on token boundary",
+			body: "Targets `foo` specifically.",
+			want: []string{"foo"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MentionedEvals(manifestIDs, tc.title, tc.body)
+			var gotIDs []string
+			for _, id := range manifestIDs {
+				if got[id] {
+					gotIDs = append(gotIDs, id)
+				}
+			}
+			if !slices.Equal(gotIDs, tc.want) {
+				t.Errorf("MentionedEvals(title=%q, body=%q) = %v, want %v", tc.title, tc.body, gotIDs, tc.want)
 			}
 		})
 	}

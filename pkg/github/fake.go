@@ -53,9 +53,10 @@ type FakeGitHubServer struct {
 	comments       map[int64]*IssueComment
 	issueComments  map[string][]int64 // "owner/repo#number" -> comment IDs
 	checkRuns      map[int64]*FakeCheckRun
-	permissions    map[string]string   // "owner/repo/user" -> permission level
-	reactions      map[int64][]string  // commentID -> reactions
-	prFiles        map[string][]string // "owner/repo#number" -> list of filenames
+	permissions    map[string]string       // "owner/repo/user" -> permission level
+	reactions      map[int64][]string      // commentID -> reactions
+	prFiles        map[string][]string     // "owner/repo#number" -> list of filenames
+	prs            map[string]*PullRequest // "owner/repo#number" -> pull request metadata
 	nextCommentID  int64
 	nextCheckRunID int64
 	currentUser    string
@@ -84,6 +85,7 @@ func NewFakeGitHubServer() *FakeGitHubServer {
 		permissions:    make(map[string]string),
 		reactions:      make(map[int64][]string),
 		prFiles:        make(map[string][]string),
+		prs:            make(map[string]*PullRequest),
 		nextCommentID:  1000,
 		nextCheckRunID: 5000,
 		currentUser:    "test-user",
@@ -210,6 +212,14 @@ func (f *FakeGitHubServer) SetPullRequestFiles(owner, repo string, number int, f
 	defer f.mu.Unlock()
 	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(owner), strings.ToLower(repo), number)
 	f.prFiles[key] = append([]string(nil), files...)
+}
+
+// SetPullRequest sets the metadata returned for GET /repos/{owner}/{repo}/pulls/{number}.
+func (f *FakeGitHubServer) SetPullRequest(owner, repo string, number int, title, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := fmt.Sprintf("%s/%s#%d", strings.ToLower(owner), strings.ToLower(repo), number)
+	f.prs[key] = &PullRequest{Number: number, Title: title, Body: body}
 }
 
 // AddCommentWithAuthor creates a comment directly in the fake server under the given author.
@@ -402,7 +412,31 @@ func (f *FakeGitHubServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 5b. Get pull request: /repos/{owner}/{repo}/pulls/{number}
+	if strings.HasPrefix(path, "/repos/") && strings.Contains(path, "/pulls/") && r.Method == http.MethodGet {
+		f.handleGetPullRequest(w, r)
+		return
+	}
+
 	http.NotFound(w, r)
+}
+
+func (f *FakeGitHubServer) handleGetPullRequest(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) != 5 || parts[0] != "repos" || parts[3] != "pulls" {
+		http.NotFound(w, r)
+		return
+	}
+	number, err := strconv.Atoi(parts[4])
+	pr, ok := f.prs[fmt.Sprintf("%s/%s#%d", strings.ToLower(parts[1]), strings.ToLower(parts[2]), number)]
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSONResponse(w, http.StatusOK, pr)
 }
 
 func (f *FakeGitHubServer) handleListPullRequestFiles(w http.ResponseWriter, r *http.Request) {

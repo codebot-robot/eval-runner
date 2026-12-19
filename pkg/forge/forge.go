@@ -93,6 +93,7 @@ type ChangeRequest struct {
 	ID     ChangeRequestID `json:"id"`
 	Number int             `json:"number"`
 	Title  string          `json:"title"`
+	Body   string          `json:"body,omitempty"`
 	Author string          `json:"author"`
 	// Draft reports whether the change request is a draft. A nil value means
 	// the forge does not expose draft status (for example, gitremote).
