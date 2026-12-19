@@ -3572,6 +3572,87 @@ func TestPreviousTaskResults(t *testing.T) {
 	}
 }
 
+func TestPreviousEvalResults_TrendScope(t *testing.T) {
+	baseTime := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	forkRepoURL := "https://github.com/fork-user/eval-runner.git"
+	repoRef := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+
+	makeCompletedRun := func(name, url, model string, labels map[string]string, createdAt time.Time, rate float64) v1alpha1.Run {
+		rateCopy := rate
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				Labels:            labels,
+				CreationTimestamp: metav1.NewTime(createdAt),
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: url},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "eval/a", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: &rateCopy},
+				},
+			},
+		}
+	}
+
+	t.Run("baseline_ignores_pr_branch_and_model_mismatches", func(t *testing.T) {
+		matchingBaseline := makeCompletedRun("base-main-prev", repoURL, "model-a", map[string]string{consumer.LabelBranch: "main"}, baseTime.Add(-60*time.Minute), 0.40)
+		forkPRCandidate := makeCompletedRun("pr-42-fork", forkRepoURL, "model-a", map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, baseTime.Add(-50*time.Minute), 0.90)
+		sameRepoPRCandidate := makeCompletedRun("pr-43-same-repo", repoURL, "model-a", map[string]string{consumer.LabelPR: "43"}, baseTime.Add(-40*time.Minute), 0.85)
+		otherBranchRun := makeCompletedRun("base-release", repoURL, "model-a", map[string]string{consumer.LabelBranch: "release-1"}, baseTime.Add(-30*time.Minute), 0.80)
+		unlabeledBranchRun := makeCompletedRun("manual-no-branch", repoURL, "model-a", nil, baseTime.Add(-25*time.Minute), 0.75)
+		otherModelRun := makeCompletedRun("base-main-model-b", repoURL, "model-b", map[string]string{consumer.LabelBranch: "main"}, baseTime.Add(-20*time.Minute), 0.95)
+		emptyModelRun := makeCompletedRun("base-main-empty-model", repoURL, "", map[string]string{consumer.LabelBranch: "main"}, baseTime.Add(-15*time.Minute), 0.99)
+		currentRun := makeCompletedRun("base-main-current", repoURL, "model-a", map[string]string{consumer.LabelBranch: "main"}, baseTime, 0.60)
+
+		allRuns := []v1alpha1.Run{matchingBaseline, forkPRCandidate, sameRepoPRCandidate, otherBranchRun, unlabeledBranchRun, otherModelRun, emptyModelRun, currentRun}
+		got := previousEvalResults(&currentRun, allRuns, repoRef)
+		if result, ok := got["eval/a"]; !ok || result.runName != "base-main-prev" || result.rate != 0.40 {
+			t.Fatalf("got = (%+v, %v), want (base-main-prev, 0.40)", result, ok)
+		}
+	})
+
+	t.Run("pr_compares_only_against_same_pr_and_model", func(t *testing.T) {
+		baselineRun := makeCompletedRun("base-main", repoURL, "model-a", map[string]string{consumer.LabelBranch: "main"}, baseTime.Add(-50*time.Minute), 0.30)
+		otherPRRun := makeCompletedRun("pr-99-cand", forkRepoURL, "model-a", map[string]string{consumer.LabelPR: "99", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, baseTime.Add(-40*time.Minute), 0.80)
+		samePROtherModel := makeCompletedRun("pr-42-model-b", forkRepoURL, "model-b", map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, baseTime.Add(-30*time.Minute), 0.95)
+		currentPRRun := makeCompletedRun("pr-42-current", forkRepoURL, "model-a", map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, baseTime, 0.70)
+
+		gotWithoutPriorSamePR := previousEvalResults(&currentPRRun, []v1alpha1.Run{baselineRun, otherPRRun, samePROtherModel, currentPRRun}, repoRef)
+		if len(gotWithoutPriorSamePR) != 0 {
+			t.Fatalf("expected no prior result without matching PR and model, got %+v", gotWithoutPriorSamePR)
+		}
+
+		priorSamePR := makeCompletedRun("pr-42-prev", forkRepoURL, "model-a", map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, baseTime.Add(-45*time.Minute), 0.50)
+		gotWithPriorSamePR := previousEvalResults(&currentPRRun, []v1alpha1.Run{baselineRun, priorSamePR, otherPRRun, samePROtherModel, currentPRRun}, repoRef)
+		if result, ok := gotWithPriorSamePR["eval/a"]; !ok || result.runName != "pr-42-prev" || result.rate != 0.50 {
+			t.Fatalf("got = (%+v, %v), want (pr-42-prev, 0.50)", result, ok)
+		}
+	})
+
+	t.Run("empty_model_consistency", func(t *testing.T) {
+		priorEmptyModel := makeCompletedRun("run-empty-prev", repoURL, "", nil, baseTime.Add(-30*time.Minute), 0.25)
+		priorNamedModel := makeCompletedRun("run-model-a-prev", repoURL, "model-a", nil, baseTime.Add(-20*time.Minute), 0.90)
+		currentEmptyModel := makeCompletedRun("run-empty-current", repoURL, "", nil, baseTime, 0.50)
+		currentNamedModel := makeCompletedRun("run-model-a-current", repoURL, "model-a", nil, baseTime, 0.50)
+
+		gotEmpty := previousEvalResults(&currentEmptyModel, []v1alpha1.Run{priorEmptyModel, priorNamedModel, currentEmptyModel}, repoRef)
+		if result, ok := gotEmpty["eval/a"]; !ok || result.runName != "run-empty-prev" || result.rate != 0.25 {
+			t.Fatalf("empty model got = (%+v, %v), want (run-empty-prev, 0.25)", result, ok)
+		}
+
+		gotNamed := previousEvalResults(&currentNamedModel, []v1alpha1.Run{priorEmptyModel, currentNamedModel}, repoRef)
+		if len(gotNamed) != 0 {
+			t.Fatalf("expected named model not to match empty model prior run, got %+v", gotNamed)
+		}
+	})
+}
+
 func TestFormatByteSize(t *testing.T) {
 	tests := []struct {
 		name      string

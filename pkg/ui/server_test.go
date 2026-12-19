@@ -9125,6 +9125,68 @@ func TestServerRunDetail_NeutralCompletedAndTaskTrends(t *testing.T) {
 	}
 }
 
+func TestServerRunDetailTrends_ExcludesPRAndMismatchedRuns(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	forkRepoURL := "https://github.com/fork-user/eval-runner.git"
+
+	makeRun := func(name, url, model string, labels map[string]string, createdAt time.Time, rate float64) *v1alpha1.Run {
+		rateCopy := rate
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				Labels:            labels,
+				CreationTimestamp: metav1.NewTime(createdAt),
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: url, Commit: "1111111111111111111111111111111111111111"},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "eval/core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: int(rate * 10), SuccessRate: &rateCopy},
+				},
+			},
+		}
+	}
+
+	priorMain := makeRun("base-main-prior", repoURL, "model-a", map[string]string{consumer.LabelBranch: "main"}, now.Add(-40*time.Minute), 0.40)
+	forkPR := makeRun("pr-42-cand", forkRepoURL, "model-a", map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, now.Add(-30*time.Minute), 0.90)
+	otherBranch := makeRun("base-release-prior", repoURL, "model-a", map[string]string{consumer.LabelBranch: "release-1"}, now.Add(-25*time.Minute), 0.80)
+	otherModel := makeRun("base-main-model-b", repoURL, "model-b", map[string]string{consumer.LabelBranch: "main"}, now.Add(-20*time.Minute), 0.95)
+	currentMain := makeRun("base-main-current", repoURL, "model-a", map[string]string{consumer.LabelBranch: "main"}, now.Add(-10*time.Minute), 0.60)
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(priorMain, forkPR, otherBranch, otherModel, currentMain).
+		Build()
+	server := NewServer(Config{Client: fakeClient})
+
+	reqMain := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/base-main-current", nil)
+	wMain := httptest.NewRecorder()
+	server.ServeHTTP(wMain, reqMain)
+	if wMain.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for baseline run, got %d: %s", wMain.Code, wMain.Body.String())
+	}
+	mainBody := html.UnescapeString(wMain.Body.String())
+	if !strings.Contains(mainBody, `60% <span class="trend good" title="Previous run base-main-prior: 40%">▲ +20%</span>`) {
+		t.Errorf("expected baseline trend against base-main-prior (40%%), got:\n%s", mainBody)
+	}
+
+	reqPR := httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/runs/pr-42-cand", nil)
+	wPR := httptest.NewRecorder()
+	server.ServeHTTP(wPR, reqPR)
+	if wPR.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for PR run, got %d: %s", wPR.Code, wPR.Body.String())
+	}
+	prBody := html.UnescapeString(wPR.Body.String())
+	if strings.Contains(prBody, `class="trend `) {
+		t.Errorf("expected no trend indicator for PR run with no prior same-PR run, got:\n%s", prBody)
+	}
+}
+
 func TestServer_RunDetailAndSamplesSurfaceErrors(t *testing.T) {
 	scheme := newTestScheme(t)
 	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
