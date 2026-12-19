@@ -1128,6 +1128,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 	run *v1alpha1.Run,
 	plan *evalSetPlan,
 	drainPools bool,
+	poolScheduler *resourceScheduler,
 ) (evalSetReconcileResult, error) {
 	var result evalSetReconcileResult
 	if !plan.hasPooledTasks() && len(run.Status.EvalSetPools) == 0 {
@@ -1417,7 +1418,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 
 	// 7. Lease eligible ready pending tasks to Idle warm sandboxes, and drain excess Idle sandboxes.
 	if !drainPools && !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) {
-		if err := r.leasePendingTasksToIdleSandboxes(ctx, req, run, runPools, plan, prebuildPhases, sandboxesByName, &result); err != nil {
+		if err := r.leasePendingTasksToIdleSandboxes(ctx, req, run, runPools, plan, prebuildPhases, sandboxesByName, poolScheduler, &result); err != nil {
 			return result, err
 		}
 	}
@@ -2308,6 +2309,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 	plan *evalSetPlan,
 	prebuildPhases map[string]v1alpha1.PrebuildPhase,
 	sandboxesByName map[string]sandboxv1beta1.Sandbox,
+	poolScheduler *resourceScheduler,
 	result *evalSetReconcileResult,
 ) error {
 	logger := log.FromContext(ctx).WithValues("run", run.Name)
@@ -2470,9 +2472,9 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 		}
 	}
 
-	if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && len(dispatches) > 0 {
+	if len(dispatches) > 0 {
 		var yieldErr error
-		dispatches, yieldErr = r.yieldIdleWarmKindSandboxes(ctx, run, plan, dispatches, maxKindSandboxes, result)
+		dispatches, yieldErr = poolScheduler.yieldIdleWarmSandboxes(ctx, plan, dispatches, result)
 		if yieldErr != nil {
 			return yieldErr
 		}

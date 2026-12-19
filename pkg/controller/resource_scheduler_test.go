@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -30,20 +31,22 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-func TestKindSlotRanking_Pure(t *testing.T) {
+func TestResourceSlotRanking_Pure(t *testing.T) {
 	reconciler := &RunReconciler{Config: ClusterConfig{MaxParallelEvals: 4}}
 	manifestEval := v1alpha1.ManifestEval{ID: "k1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}}
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-5", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 5}}}
 	topUpRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "topup-3", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main", consumer.LabelTopUp: "3"}}}
 
-	prAction := reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	baseAction := reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	topUpAction := reconciler.buildEvalKindAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
 	if baseAction.ExecutionCost != 5*prAction.ExecutionCost || scheduler.Score(prAction).ROI <= scheduler.Score(baseAction).ROI {
 		t.Fatalf("unexpected sample-cost scaling: pr=(cost=%.1f roi=%.6f) base=(cost=%.1f roi=%.6f)", prAction.ExecutionCost, scheduler.Score(prAction).ROI, baseAction.ExecutionCost, scheduler.Score(baseAction).ROI)
 	}
@@ -51,21 +54,27 @@ func TestKindSlotRanking_Pure(t *testing.T) {
 		t.Fatalf("top-up action = (origin=%s existing=%d), want (branch-topup 0)", topUpAction.Origin, topUpAction.ExistingSamples)
 	}
 	competing := scheduler.Rank([]scheduler.Action{prAction}).Ranked
-	if allowed, reason := allowedKindSlots(scheduler.Rank([]scheduler.Action{baseAction, baseAction, baseAction}).Ranked, competing, 3); allowed != 2 || reason == "" {
-		t.Fatalf("allowedKindSlots(free=3, 1 higher) = (%d, %q), want (2, non-empty reason)", allowed, reason)
+	if allowed, reason := allowedPoolSlots(scheduler.Rank([]scheduler.Action{baseAction, baseAction, baseAction}).Ranked, competing, 3); allowed != 2 || reason == "" {
+		t.Fatalf("allowedPoolSlots(free=3, 1 higher) = (%d, %q), want (2, non-empty reason)", allowed, reason)
 	}
-	if allowed, _ := allowedKindSlots(competing, competing, 1); allowed != 1 {
-		t.Fatalf("allowedKindSlots(equal ROI, free=1) = %d, want 1", allowed)
+	if allowed, _ := allowedPoolSlots(competing, competing, 1); allowed != 1 {
+		t.Fatalf("allowedPoolSlots(equal ROI, free=1) = %d, want 1", allowed)
 	}
 }
 
-func TestKindSlotRanking_Reserve(t *testing.T) {
+func TestResourceSlotRanking_Reserve(t *testing.T) {
 	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
-	baseManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Resources: kindResources}, {ID: "k2", Resources: kindResources}, {ID: "k3", Resources: kindResources}}}
-	prManifest := &v1alpha1.Manifest{Evals: baseManifest.Evals[:1]}
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	baseManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{
+		{ID: "k1", Resources: kindResources}, {ID: "k2", Resources: kindResources}, {ID: "k3", Resources: kindResources}, {ID: "p1", Resources: plainResources},
+	}}
+	prKindManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Resources: kindResources}}}
+	prPlainManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "p1", Resources: plainResources}}}
 	baseline := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}},
-		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}, {ID: "k2", Phase: v1alpha1.EvalPhasePending}, {ID: "k3", Phase: v1alpha1.EvalPhasePending}}},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{
+			{ID: "k1", Phase: v1alpha1.EvalPhasePending}, {ID: "k2", Phase: v1alpha1.EvalPhasePending}, {ID: "k3", Phase: v1alpha1.EvalPhasePending}, {ID: "p1", Phase: v1alpha1.EvalPhasePending},
+		}},
 	}
 	zeroPendingRun := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{Name: "pr-done", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "99"}},
@@ -75,38 +84,71 @@ func TestKindSlotRanking_Reserve(t *testing.T) {
 
 	for _, testCase := range []struct {
 		name              string
+		globalMax         int
+		maxKind           int
+		prManifest        *v1alpha1.Manifest
+		prEvalID          string
 		prSuperseded      bool
+		reservedEvalSlots int
 		reservedKindSlots int
-		wantGranted       int
+		wantSandbox       int
+		wantKind          int
+		wantRunListCalls  int
+		wantLogContains   []string
 	}{
-		{name: "defers for PR and claims leftovers", wantGranted: 2},
-		{name: "accounts for reservedKindSlots", reservedKindSlots: 1, wantGranted: 1},
-		{name: "returns zero when cluster is full", reservedKindSlots: 3, wantGranted: 0},
-		{name: "ignores superseded PR", prSuperseded: true, wantGranted: 3},
+		{name: "dind defers for PR and claims leftovers", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 4, wantKind: 2, wantRunListCalls: 1, wantLogContains: []string{"dind", "waiting eval-runner/pr-42/eval/k1"}},
+		{name: "dind accounts for reservedKindSlots", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", reservedKindSlots: 1, wantSandbox: 4, wantKind: 1, wantRunListCalls: 1},
+		{name: "dind returns zero when cluster is full", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", reservedKindSlots: 3, wantSandbox: 4, wantKind: 0, wantRunListCalls: 1},
+		{name: "dind ignores superseded PR", maxKind: 3, prManifest: prKindManifest, prEvalID: "k1", prSuperseded: true, wantSandbox: 4, wantKind: 3, wantRunListCalls: 1},
+		{name: "sandbox defers for PR plain eval", globalMax: 3, prManifest: prPlainManifest, prEvalID: "p1", wantSandbox: 2, wantKind: 2, wantRunListCalls: 1, wantLogContains: []string{"sandbox", "waiting eval-runner/pr-42/eval/p1"}},
+		{name: "sandbox accounts for reservedEvalSlots", globalMax: 3, prManifest: prPlainManifest, prEvalID: "p1", reservedEvalSlots: 1, wantSandbox: 1, wantKind: 1, wantRunListCalls: 1},
+		{name: "both pools defer and scan runs once", globalMax: 3, maxKind: 2, prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 2, wantKind: 1, wantRunListCalls: 1, wantLogContains: []string{"sandbox", "dind"}},
+		{name: "unset limits skip run scan", prManifest: prKindManifest, prEvalID: "k1", wantSandbox: 4, wantKind: 4, wantRunListCalls: 0},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			prRun := &v1alpha1.Run{
 				ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}},
-				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: testCase.prEvalID, Phase: v1alpha1.EvalPhasePending}}},
 			}
 			if testCase.prSuperseded {
 				prRun.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionTypeSuperseded, Status: metav1.ConditionTrue, Reason: "Superseded"}}
 			}
+			runListCalls := 0
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline.DeepCopy(), prRun, zeroPendingRun.DeepCopy()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					List: func(ctx context.Context, clientWithWatch client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+						if _, isRunList := list.(*v1alpha1.RunList); isRunList {
+							runListCalls++
+						}
+						return clientWithWatch.List(ctx, list, opts...)
+					},
+				}).Build()
 			reconciler := &RunReconciler{
-				Client:            fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline.DeepCopy(), prRun, zeroPendingRun.DeepCopy()).Build(),
+				Client:            kubeClient,
 				SandboxNamespace:  "eval-runner-sandbox",
-				Config:            ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: 3},
+				Config:            ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: testCase.globalMax, MaxParallelKindSandboxes: testCase.maxKind},
+				reservedEvalSlots: testCase.reservedEvalSlots,
 				reservedKindSlots: testCase.reservedKindSlots,
 			}
 			reconciler.SetCachedManifest(baseline.Namespace, baseline.Name, baseManifest)
-			reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
-			granted, release, err := reconciler.reserveRankedKindEvalSlots(t.Context(), baseline, buildEvalSetPlan(baseManifest), 4, 3)
+			reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, testCase.prManifest)
+			var logMu sync.Mutex
+			var logs []string
+			ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
+			poolScheduler := reconciler.newResourceScheduler(baseline)
+			grantedSandbox, grantedKind, release, err := poolScheduler.reserveEvalSlots(ctx, buildEvalSetPlan(baseManifest), 4)
 			if err != nil {
-				t.Fatalf("reserveRankedKindEvalSlots: %v", err)
+				t.Fatalf("reserveEvalSlots: %v", err)
 			}
 			defer release()
-			if granted != testCase.wantGranted {
-				t.Fatalf("granted = %d, want %d", granted, testCase.wantGranted)
+			if grantedSandbox != testCase.wantSandbox || grantedKind != testCase.wantKind || runListCalls != testCase.wantRunListCalls {
+				t.Fatalf("got (sandbox=%d kind=%d runLists=%d), want (%d %d %d)", grantedSandbox, grantedKind, runListCalls, testCase.wantSandbox, testCase.wantKind, testCase.wantRunListCalls)
+			}
+			joinedLogs := strings.Join(logs, "\n")
+			for _, snippet := range testCase.wantLogContains {
+				if !strings.Contains(joinedLogs, snippet) {
+					t.Fatalf("logs %q missing %q", joinedLogs, snippet)
+				}
 			}
 		})
 	}
@@ -118,10 +160,10 @@ func TestWarmSandboxYield_Pure(t *testing.T) {
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}}
 
-	warmHigh := scheduler.Score(reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, true))
-	warmLow := scheduler.Score(reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, 300, true))
-	coldPRFast := scheduler.Score(reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false))
-	coldPRSlow := scheduler.Score(reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, false))
+	warmHigh := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, true))
+	warmLow := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, 300, true))
+	coldPRFast := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false))
+	coldPRSlow := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, false))
 	if warmHigh.MarginalCost != 120 || coldPRSlow.ROI >= warmHigh.ROI || coldPRFast.ROI <= warmHigh.ROI {
 		t.Fatalf("unexpected warm/cold ROI: warmHigh=(cost=%.0f roi=%.5f) coldSlow=%.5f coldFast=%.5f", warmHigh.MarginalCost, warmHigh.ROI, coldPRSlow.ROI, coldPRFast.ROI)
 	}
@@ -154,11 +196,15 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 			{ID: "plain-1", Image: "img:v1", Command: []string{"run"}, Resources: plainResources, EvalSet: "plain-set"},
 		},
 	}
-	kindSandboxCR := func(name string) *sandboxv1beta1.Sandbox {
+	evalSetSandboxCR := func(name string, kindNode bool) *sandboxv1beta1.Sandbox {
+		var nodeSelector map[string]string
+		if kindNode {
+			nodeSelector = map[string]string{discovery.KindNodeSelectorLabel: "true"}
+		}
 		return &sandboxv1beta1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox"},
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSet}},
 			Spec: sandboxv1beta1.SandboxSpec{SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
-				PodTemplate: sandboxv1beta1.PodTemplate{Spec: corev1.PodSpec{NodeSelector: map[string]string{discovery.KindNodeSelectorLabel: "true"}}},
+				PodTemplate: sandboxv1beta1.PodTemplate{Spec: corev1.PodSpec{NodeSelector: nodeSelector}},
 			}},
 		}
 	}
@@ -167,18 +213,24 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 
 	for _, testCase := range []struct {
 		name              string
+		globalMax         int
 		maxKind           int
 		reservedKindSlots int
 		lowSamplesDone    int
+		plainSamplesDone  int
+		prPlainOnly       bool
 		prSetupSeconds    *int
 		wantKeptEvals     []string
-		wantDeletedLow    bool
+		wantDeletedCR     string
 		wantStateChanged  bool
+		wantLogPool       string
 	}{
-		{name: "yields lowest warm-ROI sandbox when full", maxKind: 3, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedLow: true, wantStateChanged: true},
-		{name: "free slot covers competing PR", maxKind: 4, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
-		{name: "accounts for reservedKindSlots", maxKind: 4, reservedKindSlots: 1, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedLow: true, wantStateChanged: true},
-		{name: "keeps warm sandbox when competing cold setup lowers ROI", maxKind: 3, prSetupSeconds: &setup300, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
+		{name: "dind yields lowest warm-ROI sandbox when full", maxKind: 3, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedCR: "sb-low", wantStateChanged: true, wantLogPool: "dind"},
+		{name: "dind free slot covers competing PR", maxKind: 4, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
+		{name: "dind accounts for reservedKindSlots", maxKind: 4, reservedKindSlots: 1, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedCR: "sb-low", wantStateChanged: true, wantLogPool: "dind"},
+		{name: "dind keeps warm sandbox when competing cold setup lowers ROI", maxKind: 3, prSetupSeconds: &setup300, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
+		{name: "sandbox yields lowest warm-ROI plain sandbox when full", globalMax: 4, plainSamplesDone: 4, prPlainOnly: true, wantKeptEvals: []string{"k-high", "k-low"}, wantDeletedCR: "sb-plain", wantStateChanged: true, wantLogPool: "sandbox"},
+		{name: "both pools saturated yields single DinD sandbox without over-yielding plain", globalMax: 4, maxKind: 3, lowSamplesDone: 4, plainSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedCR: "sb-low", wantStateChanged: true, wantLogPool: "dind"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			baseline := &v1alpha1.Run{
@@ -187,18 +239,23 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 			}
 			prRun := &v1alpha1.Run{
 				ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}},
-				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "pr1", Phase: v1alpha1.EvalPhasePending}}},
 			}
-			prManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}}}
+			prResources := kindResources
+			if testCase.prPlainOnly {
+				prResources = plainResources
+			}
+			prManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "pr1", Image: "img:v1", Command: []string{"run"}, Resources: prResources}}}
 			if testCase.prSetupSeconds != nil {
-				prManifest.EvalSets = []v1alpha1.ManifestEvalSet{{Name: "pr-kind", Image: "img:v1", Resources: kindResources, SetupCommand: []string{"setup"}, SetupTimeoutSeconds: testCase.prSetupSeconds}}
+				prManifest.EvalSets = []v1alpha1.ManifestEvalSet{{Name: "pr-kind", Image: "img:v1", Resources: prResources, SetupCommand: []string{"setup"}, SetupTimeoutSeconds: testCase.prSetupSeconds}}
 				prManifest.Evals[0].EvalSet = "pr-kind"
 			}
-			busyCR, highCR, lowCR := kindSandboxCR("sb-busy"), kindSandboxCR("sb-high"), kindSandboxCR("sb-low")
-			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline, prRun, busyCR, highCR, lowCR).Build()
+			busyCR, highCR, lowCR, plainCR := evalSetSandboxCR("sb-busy", true), evalSetSandboxCR("sb-high", true), evalSetSandboxCR("sb-low", true), evalSetSandboxCR("sb-plain", false)
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline, prRun, busyCR, highCR, lowCR, plainCR).Build()
 			reconciler := &RunReconciler{
 				Client: kubeClient, SandboxNamespace: "eval-runner-sandbox",
-				Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: testCase.maxKind}, reservedKindSlots: testCase.reservedKindSlots,
+				Config:            ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: testCase.globalMax, MaxParallelKindSandboxes: testCase.maxKind},
+				reservedKindSlots: testCase.reservedKindSlots,
 			}
 			reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
 
@@ -207,16 +264,19 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 				"high": {sandboxID: "high", sandboxName: highCR.Name, state: v1alpha1.EvalSetSandboxStateIdle},
 				"low":  {sandboxID: "low", sandboxName: lowCR.Name, state: v1alpha1.EvalSetSandboxStateIdle},
 			}}
-			plainPool := &evalSetPool{taskSetName: "plain-set", sandboxes: map[string]*warmSandbox{"plain": {sandboxID: "plain", sandboxName: "sb-plain", state: v1alpha1.EvalSetSandboxStateIdle}}}
+			plainPool := &evalSetPool{taskSetName: "plain-set", sandboxes: map[string]*warmSandbox{"plain": {sandboxID: "plain", sandboxName: plainCR.Name, state: v1alpha1.EvalSetSandboxStateIdle}}}
 			dispatches := []pendingLeaseDispatch{
 				{taskSetName: "kind-set", pool: kindPool, warm: kindPool.sandboxes["high"], kubernetesSandbox: highCR, selectedTask: v1alpha1.EvalStatus{ID: "k-high"}, manifestTask: baseManifest.Evals[0]},
 				{taskSetName: "kind-set", pool: kindPool, warm: kindPool.sandboxes["low"], kubernetesSandbox: lowCR, selectedTask: v1alpha1.EvalStatus{ID: "k-low", SamplesDone: testCase.lowSamplesDone}, manifestTask: baseManifest.Evals[1]},
-				{taskSetName: "plain-set", pool: plainPool, warm: plainPool.sandboxes["plain"], selectedTask: v1alpha1.EvalStatus{ID: "plain-1"}, manifestTask: baseManifest.Evals[2]},
+				{taskSetName: "plain-set", pool: plainPool, warm: plainPool.sandboxes["plain"], kubernetesSandbox: plainCR, selectedTask: v1alpha1.EvalStatus{ID: "plain-1", SamplesDone: testCase.plainSamplesDone}, manifestTask: baseManifest.Evals[2]},
 			}
+			var logMu sync.Mutex
+			var logs []string
+			ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 			var result evalSetReconcileResult
-			kept, err := reconciler.yieldIdleWarmKindSandboxes(t.Context(), baseline, buildEvalSetPlan(baseManifest), dispatches, testCase.maxKind, &result)
+			kept, err := reconciler.newResourceScheduler(baseline).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(baseManifest), dispatches, &result)
 			if err != nil {
-				t.Fatalf("yieldIdleWarmKindSandboxes: %v", err)
+				t.Fatalf("yieldIdleWarmSandboxes: %v", err)
 			}
 			if len(kept) != len(testCase.wantKeptEvals) || result.stateChanged != testCase.wantStateChanged {
 				t.Fatalf("kept=%d (want %d), stateChanged=%v (want %v)", len(kept), len(testCase.wantKeptEvals), result.stateChanged, testCase.wantStateChanged)
@@ -229,16 +289,20 @@ func TestWarmSandboxYield_Reconcile(t *testing.T) {
 			if _, busyKept := kindPool.sandboxes["busy"]; !busyKept {
 				t.Fatal("busy sandbox was unexpectedly removed from pool")
 			}
-			_, lowInPool := kindPool.sandboxes["low"]
-			getErr := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: lowCR.Name}, &sandboxv1beta1.Sandbox{})
-			if testCase.wantDeletedLow != (!lowInPool && apierrors.IsNotFound(getErr)) {
-				t.Fatalf("low-ROI sandbox deleted=%v (inPool=%v getErr=%v), want %v", !lowInPool && apierrors.IsNotFound(getErr), lowInPool, getErr, testCase.wantDeletedLow)
+			if testCase.wantDeletedCR != "" {
+				getErr := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: testCase.wantDeletedCR}, &sandboxv1beta1.Sandbox{})
+				if !apierrors.IsNotFound(getErr) {
+					t.Fatalf("expected sandbox %q to be deleted, getErr=%v", testCase.wantDeletedCR, getErr)
+				}
+				if joinedLogs := strings.Join(logs, "\n"); !strings.Contains(joinedLogs, testCase.wantLogPool) || !strings.Contains(joinedLogs, "waiting eval-runner/pr-42/eval/pr1") {
+					t.Fatalf("yield logs %q missing pool %q or waiting reason", joinedLogs, testCase.wantLogPool)
+				}
 			}
 		})
 	}
 }
 
-func TestKindSlotRanking_PrebuildActionsAndGating(t *testing.T) {
+func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 	setupTimeout := 60
 	dockerResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeDocker}}
 	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
@@ -278,9 +342,10 @@ func TestKindSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 		baseRun.Status.Evals = append(baseRun.Status.Evals, v1alpha1.EvalStatus{ID: manifestEval.ID, EvalSet: manifestEval.EvalSet, Phase: phase})
 	}
 	scheme := setupScheme(t)
-	reconciler := &RunReconciler{InstanceID: "inst-1", Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: 2, ImageRegistry: "registry.example.com/evals"}}
+	reconciler := &RunReconciler{InstanceID: "inst-1", Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 4, MaxParallelKindSandboxes: 2, ImageRegistry: "registry.example.com/evals"}}
+	dindPool, _ := reconciler.newResourceScheduler(baseRun).poolByName(resourcePoolDinD)
 	sandboxes := map[string]sandboxv1beta1.Sandbox{"has-sandbox": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{discovery.AnnotationControllerInstance: "inst-1"}}}}
-	ranked := reconciler.collectPendingKindPrebuildRank(baseRun, buildEvalSetPlan(manifest), map[string]string{"superseded": "newer"}, sandboxes)
+	ranked := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes)
 	if len(ranked.Ranked) != 3 || len(ranked.Skipped) != 1 || ranked.Skipped[0].Action.ID != "eval-runner/base-run/prebuild/p-zero" {
 		t.Fatalf("rank = (%d ranked, %+v skipped), want 3 ranked and [p-zero] skipped", len(ranked.Ranked), ranked.Skipped)
 	}
@@ -288,38 +353,40 @@ func TestKindSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 		t.Fatalf("top action = %+v, want p-many with cold(60) then warm", many)
 	}
 	baseRun.Status.Prebuilds[0].Phase = v1alpha1.PrebuildPhaseCompleted
-	if after := reconciler.collectPendingKindPrebuildRank(baseRun, buildEvalSetPlan(manifest), map[string]string{"superseded": "newer"}, sandboxes); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
+	if after := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
 		t.Fatalf("after base complete: ranked = %+v, want 3 including needs-base", after.Ranked)
 	}
 
-	// 2. Gating: competing PR prebuild defers baseline evals and lower-ROI/zero-ROI prebuilds while leaving non-kind and no-competitor unchanged.
+	// 2. Gating: competing PR prebuild defers baseline evals and lower-ROI/zero-ROI DinD prebuilds while leaving non-DinD and no-competitor unchanged.
 	prManifest := &v1alpha1.Manifest{Prebuilds: map[string]v1alpha1.ManifestPrebuild{"pr-build": makePrebuild("builder:v1", kindResources)}, Evals: []v1alpha1.ManifestEval{makeEval("pr1", "", "pr-build", kindResources), makeEval("pr2", "", "pr-build", kindResources)}}
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Prebuilds: []v1alpha1.PrebuildStatus{{Name: "pr-build", Phase: v1alpha1.PrebuildPhasePending}}, Evals: []v1alpha1.EvalStatus{{ID: "pr1", Phase: v1alpha1.EvalPhasePending}, {ID: "pr2", Phase: v1alpha1.EvalPhasePending}}}}
 	baseRun.Status.Prebuilds = baseRun.Status.Prebuilds[1:5]
 	reconciler.Client = fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(baseRun, prRun).Build()
 	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
-	if granted, release, err := reconciler.reserveRankedKindEvalSlots(t.Context(), baseRun, buildEvalSetPlan(manifest), 4, 1); err != nil || granted != 0 {
-		t.Fatalf("reserveRankedKindEvalSlots = (%d, %v), want (0, nil)", granted, err)
+	reconciler.Config.MaxParallelKindSandboxes = 1
+	if _, grantedKind, release, err := reconciler.newResourceScheduler(baseRun).reserveEvalSlots(t.Context(), buildEvalSetPlan(manifest), 4); err != nil || grantedKind != 0 {
+		t.Fatalf("reserveEvalSlots = (kind=%d, %v), want (0, nil)", grantedKind, err)
 	} else {
 		release()
 	}
+	reconciler.Config.MaxParallelKindSandboxes = 2
 	var logMu sync.Mutex
 	var logs []string
 	ctx := log.IntoContext(t.Context(), funcr.New(func(prefix, args string) { logMu.Lock(); logs = append(logs, args); logMu.Unlock() }, funcr.Options{Verbosity: 1}))
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: baseRun.Namespace, Name: baseRun.Name}}
-	prebuildResult, err := reconciler.reconcilePrebuilds(ctx, req, baseRun, manifest, nil, false)
+	prebuildResult, err := reconciler.reconcilePrebuilds(ctx, req, baseRun, manifest, nil, false, reconciler.newResourceScheduler(baseRun))
 	if err != nil {
 		t.Fatalf("reconcilePrebuilds: %v", err)
 	}
 	phases, joinedLogs := prebuildPhaseByName(baseRun.Status.Prebuilds), strings.Join(logs, "\n")
 	if phases["p-many"] != v1alpha1.PrebuildPhaseRunning || phases["p-one"] != v1alpha1.PrebuildPhasePending || phases["p-zero"] != v1alpha1.PrebuildPhasePending || phases["p-cpu"] != v1alpha1.PrebuildPhaseRunning ||
-		!prebuildResult.waitingForPod || reconciler.reservedKindSlots != 0 || !strings.Contains(joinedLogs, "waiting eval-runner/pr-42/prebuild/pr-build") || !strings.Contains(joinedLogs, "no positive-value work unlocked") {
+		!prebuildResult.waitingForPod || reconciler.reservedKindSlots != 0 || !strings.Contains(joinedLogs, "dind") || !strings.Contains(joinedLogs, "waiting eval-runner/pr-42/prebuild/pr-build") || !strings.Contains(joinedLogs, "no positive-value work unlocked") {
 		t.Fatalf("phases=%v waitingForPod=%v reserved=%d logs=%v", phases, prebuildResult.waitingForPod, reconciler.reservedKindSlots, logs)
 	}
 	if err := reconciler.Delete(t.Context(), prRun); err != nil {
 		t.Fatalf("delete prRun: %v", err)
 	}
-	if _, err := reconciler.reconcilePrebuilds(ctx, req, baseRun, manifest, nil, false); err != nil {
+	if _, err := reconciler.reconcilePrebuilds(ctx, req, baseRun, manifest, nil, false, reconciler.newResourceScheduler(baseRun)); err != nil {
 		t.Fatalf("reconcilePrebuilds without competitor: %v", err)
 	}
 	if phases = prebuildPhaseByName(baseRun.Status.Prebuilds); phases["p-one"] != v1alpha1.PrebuildPhaseRunning || phases["p-zero"] != v1alpha1.PrebuildPhaseRunning {
