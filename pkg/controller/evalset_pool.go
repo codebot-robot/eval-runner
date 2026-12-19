@@ -2290,6 +2290,16 @@ func applyTaskSetSetupFailureTasks(status *v1alpha1.RunStatus, failedTasks map[s
 	status.Summary = ComputeRunSummary(status.Evals)
 }
 
+type pendingLeaseDispatch struct {
+	taskSetName       string
+	pool              *evalSetPool
+	warm              *warmSandbox
+	kubernetesSandbox *sandboxv1beta1.Sandbox
+	pod               *corev1.Pod
+	selectedTask      v1alpha1.EvalStatus
+	manifestTask      v1alpha1.ManifestEval
+}
+
 func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 	ctx context.Context,
 	req ctrl.Request,
@@ -2346,16 +2356,6 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 	idleByTaskSet := make(map[string][]idleLeaseCandidate)
 	for _, candidate := range idleCandidates {
 		idleByTaskSet[candidate.taskSetName] = append(idleByTaskSet[candidate.taskSetName], candidate)
-	}
-
-	type pendingLeaseDispatch struct {
-		taskSetName       string
-		pool              *evalSetPool
-		warm              *warmSandbox
-		kubernetesSandbox *sandboxv1beta1.Sandbox
-		pod               *corev1.Pod
-		selectedTask      v1alpha1.EvalStatus
-		manifestTask      v1alpha1.ManifestEval
 	}
 
 	type leaseDispatchOutcome struct {
@@ -2467,6 +2467,14 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				selectedTask:      *selectedTask,
 				manifestTask:      selectedManifestTask,
 			})
+		}
+	}
+
+	if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 && len(dispatches) > 0 {
+		var yieldErr error
+		dispatches, yieldErr = r.yieldIdleWarmKindSandboxes(ctx, run, plan, dispatches, maxKindSandboxes, result)
+		if yieldErr != nil {
+			return yieldErr
 		}
 	}
 

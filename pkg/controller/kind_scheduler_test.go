@@ -18,9 +18,14 @@ import (
 	"testing"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -31,9 +36,9 @@ func TestKindSlotRanking_Pure(t *testing.T) {
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-5", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 5}}}
 	topUpRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "topup-3", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main", consumer.LabelTopUp: "3"}}}
 
-	prAction := reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0)
-	baseAction := reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0)
-	topUpAction := reconciler.buildEvalKindAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0)
+	prAction := reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	baseAction := reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	topUpAction := reconciler.buildEvalKindAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
 	if baseAction.ExecutionCost != 5*prAction.ExecutionCost || scheduler.Score(prAction).ROI <= scheduler.Score(baseAction).ROI {
 		t.Fatalf("unexpected sample-cost scaling: pr=(cost=%.1f roi=%.6f) base=(cost=%.1f roi=%.6f)", prAction.ExecutionCost, scheduler.Score(prAction).ROI, baseAction.ExecutionCost, scheduler.Score(baseAction).ROI)
 	}
@@ -97,6 +102,132 @@ func TestKindSlotRanking_Reserve(t *testing.T) {
 			defer release()
 			if granted != testCase.wantGranted {
 				t.Fatalf("granted = %d, want %d", granted, testCase.wantGranted)
+			}
+		})
+	}
+}
+
+func TestWarmSandboxYield_Pure(t *testing.T) {
+	reconciler := &RunReconciler{Config: ClusterConfig{MaxParallelEvals: 4}}
+	manifestEval := v1alpha1.ManifestEval{ID: "k1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}}
+	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}}
+	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}}
+
+	warmHigh := scheduler.Score(reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, true))
+	warmLow := scheduler.Score(reconciler.buildEvalKindAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, 300, true))
+	coldPRFast := scheduler.Score(reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false))
+	coldPRSlow := scheduler.Score(reconciler.buildEvalKindAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, false))
+	if warmHigh.MarginalCost != 120 || coldPRSlow.ROI >= warmHigh.ROI || coldPRFast.ROI <= warmHigh.ROI {
+		t.Fatalf("unexpected warm/cold ROI: warmHigh=(cost=%.0f roi=%.5f) coldSlow=%.5f coldFast=%.5f", warmHigh.MarginalCost, warmHigh.ROI, coldPRSlow.ROI, coldPRFast.ROI)
+	}
+	candidates := []warmYieldCandidate{{index: 0, scored: warmHigh}, {index: 1, scored: warmLow}}
+	if yielded := selectWarmSandboxesToYield(candidates, []scheduler.ScoredAction{coldPRFast}, 0); len(yielded) != 1 || yielded[1] == "" {
+		t.Fatalf("yield(free=0, 1 fast PR) = %v, want only lowest-ROI index 1", yielded)
+	}
+	if yielded := selectWarmSandboxesToYield(candidates, []scheduler.ScoredAction{coldPRFast, coldPRSlow}, 1); len(yielded) != 1 || yielded[1] == "" {
+		t.Fatalf("yield(free=1, fast+slow PR) = %v, want only index 1 yielded to slow PR", yielded)
+	}
+	if yielded := selectWarmSandboxesToYield(candidates, []scheduler.ScoredAction{coldPRFast}, 1); len(yielded) != 0 {
+		t.Fatalf("yield(free=1 covers 1 PR) = %v, want empty", yielded)
+	}
+	if yielded := selectWarmSandboxesToYield([]warmYieldCandidate{{index: 0, scored: warmHigh}}, []scheduler.ScoredAction{warmHigh}, 0); len(yielded) != 0 {
+		t.Fatalf("yield(equal ROI) = %v, want empty", yielded)
+	}
+}
+
+func TestWarmSandboxYield_Reconcile(t *testing.T) {
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	baseManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{
+			{Name: "kind-set", Image: "img:v1", Resources: kindResources, SetupCommand: []string{"setup"}},
+			{Name: "plain-set", Image: "img:v1", Resources: plainResources},
+		},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "k-high", Image: "img:v1", Command: []string{"run"}, Resources: kindResources, EvalSet: "kind-set"},
+			{ID: "k-low", Image: "img:v1", Command: []string{"run"}, Resources: kindResources, EvalSet: "kind-set"},
+			{ID: "plain-1", Image: "img:v1", Command: []string{"run"}, Resources: plainResources, EvalSet: "plain-set"},
+		},
+	}
+	kindSandboxCR := func(name string) *sandboxv1beta1.Sandbox {
+		return &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox"},
+			Spec: sandboxv1beta1.SandboxSpec{SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
+				PodTemplate: sandboxv1beta1.PodTemplate{Spec: corev1.PodSpec{NodeSelector: map[string]string{discovery.KindNodeSelectorLabel: "true"}}},
+			}},
+		}
+	}
+	scheme := setupScheme(t)
+	setup300 := 300
+
+	for _, testCase := range []struct {
+		name              string
+		maxKind           int
+		reservedKindSlots int
+		lowSamplesDone    int
+		prSetupSeconds    *int
+		wantKeptEvals     []string
+		wantDeletedLow    bool
+		wantStateChanged  bool
+	}{
+		{name: "yields lowest warm-ROI sandbox when full", maxKind: 3, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedLow: true, wantStateChanged: true},
+		{name: "free slot covers competing PR", maxKind: 4, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
+		{name: "accounts for reservedKindSlots", maxKind: 4, reservedKindSlots: 1, lowSamplesDone: 4, wantKeptEvals: []string{"k-high", "plain-1"}, wantDeletedLow: true, wantStateChanged: true},
+		{name: "keeps warm sandbox when competing cold setup lowers ROI", maxKind: 3, prSetupSeconds: &setup300, wantKeptEvals: []string{"k-high", "k-low", "plain-1"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			baseline := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning},
+			}
+			prRun := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}},
+				Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}}},
+			}
+			prManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}}}
+			if testCase.prSetupSeconds != nil {
+				prManifest.EvalSets = []v1alpha1.ManifestEvalSet{{Name: "pr-kind", Image: "img:v1", Resources: kindResources, SetupCommand: []string{"setup"}, SetupTimeoutSeconds: testCase.prSetupSeconds}}
+				prManifest.Evals[0].EvalSet = "pr-kind"
+			}
+			busyCR, highCR, lowCR := kindSandboxCR("sb-busy"), kindSandboxCR("sb-high"), kindSandboxCR("sb-low")
+			kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baseline, prRun, busyCR, highCR, lowCR).Build()
+			reconciler := &RunReconciler{
+				Client: kubeClient, SandboxNamespace: "eval-runner-sandbox",
+				Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: testCase.maxKind}, reservedKindSlots: testCase.reservedKindSlots,
+			}
+			reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
+
+			kindPool := &evalSetPool{taskSetName: "kind-set", sandboxes: map[string]*warmSandbox{
+				"busy": {sandboxID: "busy", sandboxName: busyCR.Name, state: v1alpha1.EvalSetSandboxStateBusy},
+				"high": {sandboxID: "high", sandboxName: highCR.Name, state: v1alpha1.EvalSetSandboxStateIdle},
+				"low":  {sandboxID: "low", sandboxName: lowCR.Name, state: v1alpha1.EvalSetSandboxStateIdle},
+			}}
+			plainPool := &evalSetPool{taskSetName: "plain-set", sandboxes: map[string]*warmSandbox{"plain": {sandboxID: "plain", sandboxName: "sb-plain", state: v1alpha1.EvalSetSandboxStateIdle}}}
+			dispatches := []pendingLeaseDispatch{
+				{taskSetName: "kind-set", pool: kindPool, warm: kindPool.sandboxes["high"], kubernetesSandbox: highCR, selectedTask: v1alpha1.EvalStatus{ID: "k-high"}, manifestTask: baseManifest.Evals[0]},
+				{taskSetName: "kind-set", pool: kindPool, warm: kindPool.sandboxes["low"], kubernetesSandbox: lowCR, selectedTask: v1alpha1.EvalStatus{ID: "k-low", SamplesDone: testCase.lowSamplesDone}, manifestTask: baseManifest.Evals[1]},
+				{taskSetName: "plain-set", pool: plainPool, warm: plainPool.sandboxes["plain"], selectedTask: v1alpha1.EvalStatus{ID: "plain-1"}, manifestTask: baseManifest.Evals[2]},
+			}
+			var result evalSetReconcileResult
+			kept, err := reconciler.yieldIdleWarmKindSandboxes(t.Context(), baseline, buildEvalSetPlan(baseManifest), dispatches, testCase.maxKind, &result)
+			if err != nil {
+				t.Fatalf("yieldIdleWarmKindSandboxes: %v", err)
+			}
+			if len(kept) != len(testCase.wantKeptEvals) || result.stateChanged != testCase.wantStateChanged {
+				t.Fatalf("kept=%d (want %d), stateChanged=%v (want %v)", len(kept), len(testCase.wantKeptEvals), result.stateChanged, testCase.wantStateChanged)
+			}
+			for i, wantEval := range testCase.wantKeptEvals {
+				if kept[i].selectedTask.ID != wantEval {
+					t.Fatalf("kept[%d].eval = %q, want %q", i, kept[i].selectedTask.ID, wantEval)
+				}
+			}
+			if _, busyKept := kindPool.sandboxes["busy"]; !busyKept {
+				t.Fatal("busy sandbox was unexpectedly removed from pool")
+			}
+			_, lowInPool := kindPool.sandboxes["low"]
+			getErr := kubeClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner-sandbox", Name: lowCR.Name}, &sandboxv1beta1.Sandbox{})
+			if testCase.wantDeletedLow != (!lowInPool && apierrors.IsNotFound(getErr)) {
+				t.Fatalf("low-ROI sandbox deleted=%v (inPool=%v getErr=%v), want %v", !lowInPool && apierrors.IsNotFound(getErr), lowInPool, getErr, testCase.wantDeletedLow)
 			}
 		})
 	}
