@@ -2752,16 +2752,6 @@ func taskRequiresDinD(task v1alpha1.ManifestEval) bool {
 	return resourcesRequire(task.Resources, v1alpha1.ResourceTypeDocker) || taskRequiresKindCluster(task)
 }
 
-func countPendingKindEvals(evals []v1alpha1.EvalStatus, manifestEvalsByID map[string]v1alpha1.ManifestEval) int {
-	count := 0
-	for _, eval := range evals {
-		if eval.Phase == v1alpha1.EvalPhasePending && taskRequiresDinD(manifestEvalsByID[eval.ID]) {
-			count++
-		}
-	}
-	return count
-}
-
 func capPendingKindTasks(
 	tasks []v1alpha1.EvalStatus,
 	manifestTasksByID map[string]v1alpha1.ManifestEval,
@@ -2868,14 +2858,6 @@ func (r *RunReconciler) reserveGlobalSlots(
 		r.evalSlotsMu.Unlock()
 	}
 	return granted, activeSandboxes, release, nil
-}
-
-func (r *RunReconciler) reserveGlobalEvalSlots(ctx context.Context, desiredSlots, globalMax int) (int, int, func(), error) {
-	return r.reserveGlobalSlots(ctx, &r.reservedEvalSlots, r.countActiveEvalSandboxes, desiredSlots, globalMax, nil)
-}
-
-func (r *RunReconciler) reserveGlobalKindSlots(ctx context.Context, desiredSlots, maxKindSandboxes int) (int, int, func(), error) {
-	return r.reserveGlobalSlots(ctx, &r.reservedKindSlots, r.countActiveKindSandboxes, desiredSlots, maxKindSandboxes, nil)
 }
 
 type gcpProjectConfig struct {
@@ -3822,7 +3804,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	var reconcileErrs []error
 
-	prebuildResult, err := r.reconcilePrebuilds(ctx, req, run, manifest, supersede.supersededPrebuilds, supersede.state == supersedeDrain)
+	poolScheduler := r.newResourceScheduler(run)
+
+	prebuildResult, err := r.reconcilePrebuilds(ctx, req, run, manifest, supersede.supersededPrebuilds, supersede.state == supersedeDrain, poolScheduler)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -3832,7 +3816,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 
 	evalSetPlan := buildEvalSetPlan(manifest)
 	drainPools := supersede.state != supersedeNone || isRunSuperseded(run)
-	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan, drainPools)
+	taskSetResult, err := r.reconcileExistingEvalSetPools(ctx, req, run, evalSetPlan, drainPools, poolScheduler)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -3914,39 +3898,12 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 		availableSlots = 0
 	}
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
-	releaseGlobalEvalSlots := func() {}
-	if availableSlots > 0 {
-		if globalMax := r.globalMaxParallelEvals(); globalMax > 0 {
-			if pendingCount := countPendingEvals(run.Status.Evals); pendingCount == 0 {
-				availableSlots = 0
-			} else {
-				grantedSlots, activeEvalSandboxes, release, reserveErr := r.reserveGlobalEvalSlots(ctx, min(availableSlots, pendingCount), globalMax)
-				if reserveErr != nil {
-					return ctrl.Result{}, reserveErr
-				}
-				releaseGlobalEvalSlots = release
-				defer releaseGlobalEvalSlots()
-				availableSlots = grantedSlots
-				if availableSlots == 0 {
-					logger.V(1).Info("Deferring eval sandbox launch; globalMaxParallelEvals limit reached",
-						"run", run.Name, "activeEvalSandboxes", activeEvalSandboxes, "globalMaxParallelEvals", globalMax)
-				}
-			}
-		}
+	availableSlots, availableKindSlots, releaseEvalSlots, reserveErr := poolScheduler.reserveEvalSlots(ctx, evalSetPlan, availableSlots)
+	if reserveErr != nil {
+		return ctrl.Result{}, reserveErr
 	}
-	releaseGlobalKindSlots := func() {}
+	defer releaseEvalSlots()
 	if availableSlots > 0 {
-		availableKindSlots := availableSlots
-		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
-			grantedKindSlots, release, reserveErr := r.reserveRankedKindEvalSlots(ctx, run, evalSetPlan, availableSlots, maxKindSandboxes)
-			if reserveErr != nil {
-				return ctrl.Result{}, reserveErr
-			}
-			releaseGlobalKindSlots = release
-			defer releaseGlobalKindSlots()
-			availableKindSlots = grantedKindSlots
-		}
-
 		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
 		if len(allocations.taskSetBootOrder) > 0 {
 			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult); bootErr != nil {
@@ -4007,8 +3964,7 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 		}
 	}
-	releaseGlobalKindSlots()
-	releaseGlobalEvalSlots()
+	releaseEvalSlots()
 
 	// Check running standalone tasks concurrently: observe, bind service portal, decide, and advance async tasks.
 	now := r.now()

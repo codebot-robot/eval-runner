@@ -4048,8 +4048,8 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	for _, eval := range dockerManifest.Evals {
 		dockerRun.Status.Evals = append(dockerRun.Status.Evals, v1alpha1.EvalStatus{ID: eval.ID, Phase: v1alpha1.EvalPhasePending})
 	}
-	if got := countPendingKindEvals(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID); got != 3 {
-		t.Fatalf("countPendingKindEvals for pending docker evals = %d, want 3", got)
+	if got := countMatchingPendingEvals(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID, taskRequiresDinD); got != 3 {
+		t.Fatalf("countMatchingPendingEvals for pending docker evals = %d, want 3", got)
 	}
 	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1)
 	if len(dockerAllocations.taskSetBootOrder) != 1 || dockerAllocations.taskSetBootOrder[0] != "docker-set" {
@@ -4091,7 +4091,7 @@ func TestRunReconciler_ReserveGlobalEvalSlots(t *testing.T) {
 		go func(index int) {
 			defer waitGroup.Done()
 			<-startBarrier
-			granted, active, release, err := reconciler.reserveGlobalEvalSlots(t.Context(), 3, 5)
+			granted, active, release, err := reconciler.reserveGlobalSlots(t.Context(), &reconciler.reservedEvalSlots, reconciler.countActiveEvalSandboxes, 3, 5, nil)
 			if err != nil || active != 2 {
 				t.Errorf("worker %d: active=%d, err=%v; want active=2, err=nil", index, active, err)
 				return
@@ -4113,7 +4113,7 @@ func TestRunReconciler_ReserveGlobalEvalSlots(t *testing.T) {
 		release()
 		release()
 	}
-	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalEvalSlots(t.Context(), 4, 5)
+	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalSlots(t.Context(), &reconciler.reservedEvalSlots, reconciler.countActiveEvalSandboxes, 4, 5, nil)
 	if err != nil || grantedAfter != 3 {
 		t.Fatalf("after release: granted=%d, err=%v; want granted=3, err=nil", grantedAfter, err)
 	}
@@ -4166,7 +4166,7 @@ func TestRunReconciler_ReserveGlobalKindSlots(t *testing.T) {
 		go func(index int) {
 			defer waitGroup.Done()
 			<-startBarrier
-			granted, active, release, err := reconciler.reserveGlobalKindSlots(t.Context(), 3, 5)
+			granted, active, release, err := reconciler.reserveGlobalSlots(t.Context(), &reconciler.reservedKindSlots, reconciler.countActiveKindSandboxes, 3, 5, nil)
 			if err != nil || active != 2 {
 				t.Errorf("worker %d: active=%d, err=%v; want active=2, err=nil", index, active, err)
 				return
@@ -4186,9 +4186,9 @@ func TestRunReconciler_ReserveGlobalKindSlots(t *testing.T) {
 	}
 
 	// Eval slot reservations remain independent while kind slots are saturated.
-	evalGranted, evalActive, releaseEval, err := reconciler.reserveGlobalEvalSlots(t.Context(), 2, 5)
+	evalGranted, evalActive, releaseEval, err := reconciler.reserveGlobalSlots(t.Context(), &reconciler.reservedEvalSlots, reconciler.countActiveEvalSandboxes, 2, 5, nil)
 	if err != nil || evalActive != 3 || evalGranted != 2 {
-		t.Fatalf("reserveGlobalEvalSlots while kind slots full: granted=%d, active=%d, err=%v; want granted=2, active=3, err=nil", evalGranted, evalActive, err)
+		t.Fatalf("reserveGlobalSlots (eval) while kind slots full: granted=%d, active=%d, err=%v; want granted=2, active=3, err=nil", evalGranted, evalActive, err)
 	}
 	releaseEval()
 
@@ -4196,7 +4196,7 @@ func TestRunReconciler_ReserveGlobalKindSlots(t *testing.T) {
 		release()
 		release()
 	}
-	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalKindSlots(t.Context(), 4, 5)
+	grantedAfter, _, releaseAfter, err := reconciler.reserveGlobalSlots(t.Context(), &reconciler.reservedKindSlots, reconciler.countActiveKindSandboxes, 4, 5, nil)
 	if err != nil || grantedAfter != 3 {
 		t.Fatalf("after release: granted=%d, err=%v; want granted=3, err=nil", grantedAfter, err)
 	}

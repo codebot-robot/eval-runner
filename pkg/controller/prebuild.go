@@ -578,6 +578,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 	manifest *v1alpha1.Manifest,
 	supersededPrebuilds map[string]string,
 	drainOnly bool,
+	poolScheduler *resourceScheduler,
 ) (prebuildReconcileResult, error) {
 	var result prebuildReconcileResult
 	if len(run.Status.Prebuilds) == 0 {
@@ -623,14 +624,14 @@ func (r *RunReconciler) reconcilePrebuilds(
 	gracePeriod := r.evalGracePeriod()
 	maxMessageBytes := r.maxMessageBytes()
 
-	var deferredKindPrebuilds map[string]bool
-	if maxKindSandboxes := r.maxParallelKindSandboxes(); !drainOnly && !isRunSuperseded(run) && maxKindSandboxes > 0 {
-		var releaseKindSlots func()
+	var deferredPrebuilds map[string]bool
+	if !drainOnly && !isRunSuperseded(run) {
+		var releasePrebuildSlots func()
 		var reserveErr error
-		if deferredKindPrebuilds, releaseKindSlots, reserveErr = r.reserveRankedKindPrebuildSlots(ctx, run, manifest, supersededPrebuilds, sandboxesByPrebuild, maxKindSandboxes); reserveErr != nil {
+		if deferredPrebuilds, releasePrebuildSlots, reserveErr = poolScheduler.reservePrebuildSlots(ctx, manifest, supersededPrebuilds, sandboxesByPrebuild); reserveErr != nil {
 			return result, reserveErr
 		}
-		defer releaseKindSlots()
+		defer releasePrebuildSlots()
 	}
 
 	outcomes := make([]prebuildChildOutcome, len(run.Status.Prebuilds))
@@ -657,7 +658,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 			go func(index int, status v1alpha1.PrebuildStatus, deferLaunch bool) {
 				defer waitGroup.Done()
 				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes, deferLaunch)
-			}(i, prebuildStatus, deferredKindPrebuilds[prebuildStatus.Name])
+			}(i, prebuildStatus, deferredPrebuilds[prebuildStatus.Name])
 		case v1alpha1.PrebuildPhaseRunning:
 			waitGroup.Add(1)
 			go func(index int, status v1alpha1.PrebuildStatus) {
