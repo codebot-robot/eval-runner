@@ -2715,6 +2715,17 @@ func TestListPullRequestFiles_InjectableError(t *testing.T) {
 	}
 }
 
+func TestHTTPClient_Unauthenticated(t *testing.T) {
+	authenticated := NewHTTPClient(HTTPClientConfig{Token: "secret-token", BaseURL: "https://example.test/api"})
+	publicClient := authenticated.Unauthenticated()
+	if publicClient.HasCredentials() {
+		t.Fatal("expected Unauthenticated() client to have HasCredentials() == false")
+	}
+	if publicClient.BaseURL() != authenticated.BaseURL() {
+		t.Fatalf("BaseURL = %q, want %q", publicClient.BaseURL(), authenticated.BaseURL())
+	}
+}
+
 func TestRenderComparisonMarkdown_WithAffinity(t *testing.T) {
 	delta := 0.20
 	candMean := 0.80
