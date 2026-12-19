@@ -574,6 +574,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 	manifest *v1alpha1.Manifest,
 	supersededPrebuilds map[string]string,
 	drainOnly bool,
+	deferKindPrebuilds bool,
 ) (prebuildReconcileResult, error) {
 	var result prebuildReconcileResult
 	if len(run.Status.Prebuilds) == 0 {
@@ -642,7 +643,7 @@ func (r *RunReconciler) reconcilePrebuilds(
 			waitGroup.Add(1)
 			go func(index int, status v1alpha1.PrebuildStatus) {
 				defer waitGroup.Done()
-				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes)
+				outcomes[index] = r.reconcilePendingPrebuild(ctx, run, manifest, status, sandboxesByPrebuild, statusNow, maxMessageBytes, deferKindPrebuilds)
 			}(i, prebuildStatus)
 		case v1alpha1.PrebuildPhaseRunning:
 			waitGroup.Add(1)
@@ -729,6 +730,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 	sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
 	statusNow metav1.Time,
 	maxMessageBytes int,
+	deferKindPrebuilds bool,
 ) prebuildChildOutcome {
 	logger := log.FromContext(ctx).WithValues("run", run.Name, "prebuild", prebuildStatus.Name)
 	outcome := prebuildChildOutcome{prebuildName: prebuildStatus.Name}
@@ -798,6 +800,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 
 	// 3. Check for an existing sandbox or terminating pod with the same name.
 	sandboxName := discovery.PrebuildSandboxNameForRun(run.Name, prebuildStatus.Name)
+	existingOwnSandbox := false
 	if existingSandbox, exists := sandboxesByPrebuild[prebuildStatus.Name]; exists {
 		if !existingSandbox.DeletionTimestamp.IsZero() || existingSandbox.Annotations[discovery.AnnotationControllerInstance] != r.InstanceID {
 			sandboxCopy := existingSandbox
@@ -808,6 +811,7 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 			outcome.result.waitingForOldSandbox = true
 			return outcome
 		}
+		existingOwnSandbox = true
 	} else {
 		var existingPod corev1.Pod
 		podKey := types.NamespacedName{Namespace: r.sandboxNamespace(), Name: sandboxName}
@@ -821,9 +825,8 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		}
 	}
 
-	requiresDocker := resourcesRequire(manifestPrebuild.Resources, v1alpha1.ResourceTypeDocker)
 	requiresKindCluster := prebuildRequiresKindCluster(manifestPrebuild)
-	hasDockerDaemon := requiresDocker || requiresKindCluster
+	hasDockerDaemon := resourcesRequireDinD(manifestPrebuild.Resources)
 
 	var registryHost string
 	var buildKitCacheScope *buildkitcache.Scope
@@ -851,6 +854,26 @@ func (r *RunReconciler) reconcilePendingPrebuild(
 		if !registryReady {
 			outcome.result.waitingForPod = true
 			return outcome
+		}
+	}
+
+	if hasDockerDaemon && !existingOwnSandbox {
+		if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
+			if deferKindPrebuilds {
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+			granted, _, releaseKindSlot, reserveErr := r.reserveGlobalKindSlots(ctx, 1, maxKindSandboxes)
+			if reserveErr != nil {
+				logger.Error(reserveErr, "Failed to reserve kind sandbox slot for prebuild")
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+			if granted == 0 {
+				outcome.result.waitingForPod = true
+				return outcome
+			}
+			defer releaseKindSlot()
 		}
 	}
 

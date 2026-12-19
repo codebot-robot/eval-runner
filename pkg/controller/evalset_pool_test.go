@@ -4048,8 +4048,8 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	for _, eval := range dockerManifest.Evals {
 		dockerRun.Status.Evals = append(dockerRun.Status.Evals, v1alpha1.EvalStatus{ID: eval.ID, Phase: v1alpha1.EvalPhasePending})
 	}
-	if !hasPendingKindTask(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID) {
-		t.Fatalf("expected hasPendingKindTask to return true for pending docker eval")
+	if !hasPendingKindEval(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest)) {
+		t.Fatalf("expected hasPendingKindEval to return true for pending docker eval")
 	}
 	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1)
 	if len(dockerAllocations.taskSetBootOrder) != 1 || dockerAllocations.taskSetBootOrder[0] != "docker-set" {

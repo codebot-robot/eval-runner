@@ -1122,12 +1122,15 @@ func collectTrackedTaskSetSandboxNames(runPools *runEvalSetPools) map[string]str
 // When drainPools is true (for example, while yielding or draining for a
 // superseded branch baseline Run), Busy warm sandboxes finish their current
 // eval while all non-Busy sandboxes are torn down and no new evals are leased.
+// When yieldKindSlots > 0, up to that many non-Busy warm DinD sandboxes are
+// torn down (without aborting Busy evals) to free capacity for waiting PR runs.
 func (r *RunReconciler) reconcileExistingEvalSetPools(
 	ctx context.Context,
 	req ctrl.Request,
 	run *v1alpha1.Run,
 	plan *evalSetPlan,
 	drainPools bool,
+	yieldKindSlots int,
 ) (evalSetReconcileResult, error) {
 	var result evalSetReconcileResult
 	if !plan.hasPooledTasks() && len(run.Status.EvalSetPools) == 0 {
@@ -1264,13 +1267,21 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 			if !exists {
 				continue
 			}
+			sandboxShouldDrain := shouldDrain
+			if !sandboxShouldDrain && yieldKindSlots > 0 && taskSetExists && evalSetRequiresDinD(taskSet) &&
+				warm.state != v1alpha1.EvalSetSandboxStateBusy &&
+				warm.state != v1alpha1.EvalSetSandboxStateDeleting &&
+				warm.state != v1alpha1.EvalSetSandboxStateUnhealthy {
+				sandboxShouldDrain = true
+				yieldKindSlots--
+			}
 			advanceItems = append(advanceItems, warmSandboxAdvanceItem{
 				taskSetName:   taskSetName,
 				pool:          pool,
 				warm:          warm,
 				taskSet:       taskSet,
 				taskSetExists: taskSetExists,
-				shouldDrain:   shouldDrain,
+				shouldDrain:   sandboxShouldDrain,
 			})
 		}
 	}
@@ -1372,7 +1383,11 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 			continue
 		}
 
-		if drainPools || pendingReadyByTaskSet[transition.taskSet.Name] == 0 {
+		shouldYieldKind := yieldKindSlots > 0 && evalSetRequiresDinD(transition.taskSet)
+		if drainPools || pendingReadyByTaskSet[transition.taskSet.Name] == 0 || shouldYieldKind {
+			if shouldYieldKind && !drainPools && pendingReadyByTaskSet[transition.taskSet.Name] > 0 {
+				yieldKindSlots--
+			}
 			r.teardownWarmSandbox(ctx, run, transition.pool, warm, transition.kubernetesObject)
 			result.stateChanged = true
 			continue
