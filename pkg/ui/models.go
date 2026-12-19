@@ -906,7 +906,8 @@ type ComparisonEvalRow struct {
 	CIDotPx       float64
 	CILabel       string // e.g. "[+0.11, +0.35]"
 	StatusClass   string // good, bad, warn, neutral, pending
-	Label         string // improved, regressed, unchanged, inconclusive, running
+	Label         string // improved, regressed, unchanged, inconclusive, running, new
+	CandidateOnly bool   // true when eval exists only in the candidate Run (not in baseline)
 	Pairs         int
 	Wins          int
 	Losses        int
@@ -1021,6 +1022,150 @@ func ComparisonRows(comp *v1alpha1.Comparison) []ComparisonEvalRow {
 	return ComparisonRowsWithRuns(comp, nil, nil, RepoRef{}, "")
 }
 
+// evalSamplesLink builds a repo-scoped or legacy eval samples URL when runName is known.
+func evalSamplesLink(ref RepoRef, namespace, runName, evalID, linkNS string) string {
+	if runName == "" {
+		return ""
+	}
+	if ref.Host != "" {
+		return repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", runName, url.PathEscape(evalID)), linkNS)
+	}
+	return BuildEvalSamplesListLink(namespace, runName, evalID)
+}
+
+// candidateOnlyEvalLabel maps an unpaired candidate eval's phase to a "new" chip label and CSS class
+// so HTML and Markdown tables distinguish it from paired statistical labels.
+func candidateOnlyEvalLabel(phase v1alpha1.EvalPhase) (string, string) {
+	switch phase {
+	case v1alpha1.EvalPhaseRunning:
+		return "new (running)", "pending"
+	case v1alpha1.EvalPhasePending:
+		return "new (pending)", "neutral"
+	case v1alpha1.EvalPhaseFailed:
+		return "new (failed)", "bad"
+	case v1alpha1.EvalPhaseSkipped:
+		return "new (skipped)", "neutral"
+	case v1alpha1.EvalPhaseCompleted, "":
+		return "new", "neutral"
+	default:
+		return fmt.Sprintf("new (%s)", strings.ToLower(string(phase))), "neutral"
+	}
+}
+
+// candidateOnlyEvalRow projects a candidate-only EvalStatus into a comparison row with empty baseline/delta
+// fields so new evals remain visible without affecting paired verdict or delta calculations.
+func candidateOnlyEvalRow(eval v1alpha1.EvalStatus, candidateRunName, namespace string, ref RepoRef, linkNS string) ComparisonEvalRow {
+	candidateRate := "—"
+	rate := evalRate(eval)
+	if rate != nil {
+		candidateRate = fmt.Sprintf("%.2f", *rate)
+	}
+	samplesRun := eval.Samples
+	if samplesRun == 0 {
+		samplesRun = eval.SamplesDone
+	}
+	var candidateLink string
+	if rate != nil || eval.LogPath != "" || countValidEvalArtifacts(eval.Artifacts) > 0 {
+		candidateLink = evalSamplesLink(ref, namespace, candidateRunName, eval.ID, linkNS)
+	}
+	var latencyStr, candidateTokensStr, costStr, costTooltip string
+	if eval.Latency != nil && (eval.Latency.P50 > 0 || eval.Latency.P95 > 0) {
+		latencyStr = fmt.Sprintf("%.2fs / %.2fs", eval.Latency.P50, eval.Latency.P95)
+	}
+	if eval.Tokens != nil {
+		candidateTokensStr = fmt.Sprintf("%d", eval.Tokens.Total)
+	}
+	if eval.CostUSD != nil {
+		costStr = fmt.Sprintf("$%.4f", *eval.CostUSD)
+		costTooltip = FormatCostTooltip(eval.CostSource)
+	}
+	label, statusClass := candidateOnlyEvalLabel(eval.Phase)
+	return ComparisonEvalRow{
+		ID:              eval.ID,
+		BaseRate:        "—",
+		CandRate:        candidateRate,
+		Delta:           "—",
+		CILabel:         "—",
+		StatusClass:     statusClass,
+		Label:           label,
+		CandidateOnly:   true,
+		SamplesRun:      samplesRun,
+		Tokens:          eval.Tokens,
+		LatencyStr:      latencyStr,
+		CostStr:         costStr,
+		CostSource:      eval.CostSource,
+		CostTooltip:     costTooltip,
+		CandLatencyStr:  latencyStr,
+		CandTokensStr:   candidateTokensStr,
+		CandCostStr:     costStr,
+		CandCostTooltip: costTooltip,
+		CandSamplesLink: candidateLink,
+	}
+}
+
+// baselineEvalSet collects eval IDs known to exist in baseRun and reports whether baseline discovery
+// has enough information to identify candidate-only evals without mislabeling missing or pending runs.
+func baselineEvalSet(baseRun *v1alpha1.Run) (map[string]bool, bool) {
+	if baseRun == nil {
+		return nil, false
+	}
+	known := make(map[string]bool, len(baseRun.Status.Evals)+len(baseRun.Spec.Evals))
+	for _, eval := range baseRun.Status.Evals {
+		known[eval.ID] = true
+	}
+	for _, id := range baseRun.Spec.Evals {
+		known[id] = true
+	}
+	if baseRun.Status.Discovery != nil {
+		for _, id := range baseRun.Status.Discovery.EvalIDs {
+			known[id] = true
+		}
+	}
+	if len(known) > 0 {
+		return known, true
+	}
+	discovered := baseRun.Status.Discovery != nil ||
+		baseRun.Status.Phase == v1alpha1.RunPhaseDiscovered ||
+		baseRun.Status.Phase == v1alpha1.RunPhaseRunning ||
+		baseRun.Status.Phase == v1alpha1.RunPhaseCompleted
+	return known, discovered
+}
+
+// candidateOnlyEvalRows returns rows for evals present only in candRun (absent from comp.Status.Evals
+// and baseRun, and filtered by comp.Spec.Evals when non-empty).
+func candidateOnlyEvalRows(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run, candidateRunName string, seen map[string]bool, ref RepoRef, linkNS string) []ComparisonEvalRow {
+	if candRun == nil {
+		return nil
+	}
+	baselineKnown, baselineReady := baselineEvalSet(baseRun)
+	if !baselineReady {
+		return nil
+	}
+	var allowedEvals map[string]bool
+	if len(comp.Spec.Evals) > 0 {
+		allowedEvals = make(map[string]bool, len(comp.Spec.Evals))
+		for _, id := range comp.Spec.Evals {
+			allowedEvals[id] = true
+		}
+	}
+	namespace := comp.Namespace
+	if namespace == "" {
+		namespace = candRun.Namespace
+	}
+	var rows []ComparisonEvalRow
+	for _, candidateEval := range candRun.Status.Evals {
+		if seen[candidateEval.ID] || baselineKnown[candidateEval.ID] {
+			continue
+		}
+		if allowedEvals != nil && !allowedEvals[candidateEval.ID] {
+			continue
+		}
+		seen[candidateEval.ID] = true
+		rows = append(rows, candidateOnlyEvalRow(candidateEval, candidateRunName, namespace, ref, linkNS))
+	}
+	return rows
+}
+
 // ComparisonRowsWithRuns maps a Comparison resource and resolves eval latency,
 // tokens, and cost from the candidate and baseline Runs when available.
 // When ref has a non-empty Host, eval sample links use repoLink with linkNS.
@@ -1042,44 +1187,35 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		}
 	}
 
+	baseRunName := comp.Spec.Baseline.Run
+	if baseRunName == "" && baseRun != nil {
+		baseRunName = baseRun.Name
+	}
+	candRunName := comp.Spec.Candidate.Run
+	if candRunName == "" && candRun != nil {
+		candRunName = candRun.Name
+	}
+
+	seen := make(map[string]bool, len(comp.Status.Evals))
 	rows := make([]ComparisonEvalRow, 0, len(comp.Status.Evals))
 	for _, task := range comp.Status.Evals {
+		seen[task.ID] = true
 		leftPx, widthPx, dotPx, hasCI := CalculateComparisonBarGeometry(task.Delta, task.DeltaCI, 340.0)
 
 		baseRate := "—"
 		var baseLink string
-		baseRunName := comp.Spec.Baseline.Run
-		if baseRunName == "" && baseRun != nil {
-			baseRunName = baseRun.Name
-		}
-		if baseRunName != "" && (task.BaseRate != nil || task.SamplesRun > 0 || task.Pairs > 0) {
-			if task.BaseRate != nil {
-				baseRate = fmt.Sprintf("%.2f", *task.BaseRate)
-			}
-			if ref.Host != "" {
-				baseLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", baseRunName, url.PathEscape(task.ID)), linkNS)
-			} else {
-				baseLink = BuildEvalSamplesListLink(comp.Namespace, baseRunName, task.ID)
-			}
-		} else if task.BaseRate != nil {
+		if task.BaseRate != nil {
 			baseRate = fmt.Sprintf("%.2f", *task.BaseRate)
+			baseLink = evalSamplesLink(ref, comp.Namespace, baseRunName, task.ID, linkNS)
 		}
 
 		candRate := "—"
 		var candLink string
-		candRunName := comp.Spec.Candidate.Run
-		if candRunName == "" && candRun != nil {
-			candRunName = candRun.Name
-		}
 		if candRunName != "" && (task.CandidateRate != nil || task.SamplesRun > 0 || task.Pairs > 0) {
 			if task.CandidateRate != nil {
 				candRate = fmt.Sprintf("%.2f", *task.CandidateRate)
 			}
-			if ref.Host != "" {
-				candLink = repoLink(ref, fmt.Sprintf("/runs/%s/evals/%s/samples", candRunName, url.PathEscape(task.ID)), linkNS)
-			} else {
-				candLink = BuildEvalSamplesListLink(comp.Namespace, candRunName, task.ID)
-			}
+			candLink = evalSamplesLink(ref, comp.Namespace, candRunName, task.ID, linkNS)
 		} else if task.CandidateRate != nil {
 			candRate = fmt.Sprintf("%.2f", *task.CandidateRate)
 		}
@@ -1240,7 +1376,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 			CandSamplesLink: candLink,
 		})
 	}
-	return rows
+	return append(rows, candidateOnlyEvalRows(comp, baseRun, candRun, candRunName, seen, ref, linkNS)...)
 }
 
 // ComparisonSummaryData holds aggregate summary, headline, and footer data for a Comparison.
@@ -1728,6 +1864,7 @@ type ComparisonDetailView struct {
 	Metric        MetricFilter
 
 	Evals           []ComparisonEvalRow
+	NewEvalsCount   int
 	HasTokens       bool
 	HasLatency      bool
 	HasCost         bool
@@ -2640,9 +2777,13 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	hasLatency := false
 	hasCost := false
 	hasAffinity := false
+	newEvalsCount := 0
 	var totalTokens int
 	var totalReasoning int
 	for _, tr := range taskRows {
+		if tr.CandidateOnly {
+			newEvalsCount++
+		}
 		if tr.Tokens != nil {
 			hasTokens = true
 			totalTokens += tr.Tokens.Total
@@ -2723,6 +2864,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		Message:          comp.Status.Message,
 		Metric:           MetricFilterAll,
 		Evals:            taskRows,
+		NewEvalsCount:    newEvalsCount,
 		HasTokens:        hasTokens,
 		HasLatency:       hasLatency,
 		HasCost:          hasCost,

@@ -2009,6 +2009,103 @@ func TestComparisonRows(t *testing.T) {
 	})
 }
 
+func TestComparisonRowsWithRuns_CandidateOnlyAndNilBaseRate(t *testing.T) {
+	f := func(v float64) *float64 { return &v }
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-new-evals", Namespace: "eval-runner"},
+		Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-run"}, Candidate: v1alpha1.ComparisonRunRef{Run: "cand-run"}},
+		Status: v1alpha1.ComparisonStatus{
+			Phase: v1alpha1.ComparisonPhaseCompleted, Verdict: v1alpha1.ComparisonVerdictUnchanged,
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "shared/eval", BaseRate: f(0.50), CandidateRate: f(0.50), Delta: f(0.00), Label: v1alpha1.ComparisonEvalLabelUnchanged, Pairs: 10, SamplesRun: 10},
+				{ID: "shared/nil_base", CandidateRate: f(0.75), Label: v1alpha1.ComparisonEvalLabelInconclusive, Pairs: 4, SamplesRun: 8},
+			},
+		},
+	}
+	baseRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-run", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{
+			Discovery: &v1alpha1.RunDiscoveryStatus{EvalIDs: []string{"shared/eval", "shared/discovered_only"}},
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "shared/eval", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: f(0.50), Samples: 10},
+				{ID: "shared/base_failed", Phase: v1alpha1.EvalPhaseFailed},
+			},
+		},
+	}
+	candRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "cand-run", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "shared/eval", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: f(0.50), Samples: 10},
+				{ID: "shared/base_failed", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: f(1.0), Samples: 4},
+				{ID: "shared/discovered_only", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: f(0.90), Samples: 4},
+				{ID: "bench/new_scored", Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: f(0.80), Samples: 10, Tokens: &v1alpha1.EvalTokens{Total: 420}},
+				{ID: "bench/new_running", Phase: v1alpha1.EvalPhaseRunning, SamplesDone: 2},
+				{ID: "bench/new_failed", Phase: v1alpha1.EvalPhaseFailed, LogPath: "gs://bucket/cand/fail.json"},
+			},
+		},
+	}
+
+	view := NewComparisonDetailView(comp, baseRun, candRun, ref, "")
+	if view.Verdict != v1alpha1.ComparisonVerdictUnchanged || view.Deltas.Quality.Text != "0.0 pp" {
+		t.Fatalf("verdict/delta altered: verdict=%q delta=%q", view.Verdict, view.Deltas.Quality.Text)
+	}
+	if view.NewEvalsCount != 3 || len(view.Evals) != 5 {
+		t.Fatalf("got NewEvalsCount=%d len=%d, want 3 and 5", view.NewEvalsCount, len(view.Evals))
+	}
+	if r := view.Evals[1]; r.BaseRate != "—" || r.BaseSamplesLink != "" {
+		t.Errorf("nil BaseRate row = (%q, %q), want plain dash", r.BaseRate, r.BaseSamplesLink)
+	}
+	wantCandLink := "/github.com/gke-labs/eval-runner/runs/cand-run/evals/bench%2Fnew_scored/samples"
+	if r := view.Evals[2]; !r.CandidateOnly || r.BaseRate != "—" || r.BaseSamplesLink != "" || r.CandRate != "0.80" || r.CandSamplesLink != wantCandLink || r.Delta != "—" || r.Label != "new" || r.SamplesRun != 10 {
+		t.Errorf("unexpected new_scored row: %+v", r)
+	}
+	if r := view.Evals[3]; !r.CandidateOnly || r.Label != "new (running)" || r.StatusClass != "pending" || r.CandSamplesLink != "" {
+		t.Errorf("unexpected new_running row: %+v", r)
+	}
+	if r := view.Evals[4]; !r.CandidateOnly || r.Label != "new (failed)" || r.StatusClass != "bad" || r.CandSamplesLink == "" {
+		t.Errorf("unexpected new_failed row: %+v", r)
+	}
+
+	var buf bytes.Buffer
+	if err := tmplComparisonDetail.Execute(&buf, view); err != nil {
+		t.Fatalf("execute comparison detail template: %v", err)
+	}
+	rendered := buf.String()
+	for _, want := range []string{"3 new</span>", "bench/new_scored", "not in baseline", `<a href="` + wantCandLink + `">0.80</a>`} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("rendered HTML missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{`/runs/base-run/evals/shared%2Fnil_base/samples`, `/runs/base-run/evals/bench%2Fnew_scored/samples`, "shared/base_failed", "shared/discovered_only"} {
+		if strings.Contains(rendered, forbidden) {
+			t.Errorf("rendered HTML should not contain %q", forbidden)
+		}
+	}
+
+	// Nil or undiscovered baseline runs must not synthesize candidate-only rows; completed empty baselines do.
+	if rows := ComparisonRowsWithRuns(comp, nil, candRun, ref, ""); len(rows) != 2 {
+		t.Errorf("nil baseRun: got %d rows, want 2", len(rows))
+	}
+	pendingBase := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-run"}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhasePending}}
+	if rows := ComparisonRowsWithRuns(comp, pendingBase, candRun, ref, ""); len(rows) != 2 {
+		t.Errorf("pending undiscovered baseRun: got %d rows, want 2", len(rows))
+	}
+	emptyCompletedBase := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-run"}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted}}
+	if rows := ComparisonRowsWithRuns(comp, emptyCompletedBase, candRun, ref, ""); len(rows) != 7 {
+		t.Errorf("empty completed baseRun: got %d rows, want 7", len(rows))
+	}
+
+	// comp.Spec.Evals restricts which candidate-only evals are shown.
+	filteredComp := comp.DeepCopy()
+	filteredComp.Spec.Evals = []string{"shared/eval", "shared/nil_base", "bench/new_scored"}
+	if rows := ComparisonRowsWithRuns(filteredComp, baseRun, candRun, ref, ""); len(rows) != 3 || rows[2].ID != "bench/new_scored" {
+		t.Errorf("filtered rows = %+v, want only bench/new_scored added", rows)
+	}
+}
+
 func TestComparisonRows_SubTemplateConsumes(t *testing.T) {
 	baseRate := 0.50
 	candRate := 0.75

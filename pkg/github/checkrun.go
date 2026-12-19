@@ -198,8 +198,14 @@ func BuildCheckRunImages(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.R
 
 	trimmedUIBaseURL := strings.TrimRight(strings.TrimSpace(uiBaseURL), "/")
 	rows := ui.ComparisonRowsWithRuns(comp, baseRun, candRun, repoRef, "")
-	if len(rows) > 0 && len(rows) <= 3 {
-		for _, row := range rows {
+	var baselineRows []ui.ComparisonEvalRow
+	for _, row := range rows {
+		if !row.CandidateOnly {
+			baselineRows = append(baselineRows, row)
+		}
+	}
+	if len(baselineRows) > 0 && len(baselineRows) <= 3 {
+		for _, row := range baselineRows {
 			imgURL := fmt.Sprintf("%s%s/sparkline.svg?branch=%s&eval=%s&w=600&h=80",
 				trimmedUIBaseURL, repoRef.Path(), url.QueryEscape(baseBranch), url.QueryEscape(row.ID))
 			taskCaption := fmt.Sprintf("%s (%s)", row.ID, fmt.Sprintf(SparklineBranchCaptionFormat, baseBranch))
