@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
@@ -922,5 +923,37 @@ func TestBadgeEndpoints_MultiModelNoPoolingAndFilter(t *testing.T) {
 	}
 	if !strings.HasPrefix(neonResponse.Message, "30%") {
 		t.Errorf("model=neon badge message = %q, want prefix 30%%", neonResponse.Message)
+	}
+}
+
+func TestBadgeHandler_PROnlyRepoReturns404Unknown(t *testing.T) {
+	now := time.Now().UTC()
+	rate := 0.85
+
+	prRun := createTestRun("pr-42-candidate", "", "1111111111111111111111111111111111111111", now, []v1alpha1.EvalStatus{
+		{ID: "suite/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rate},
+	})
+	prRun.Labels = map[string]string{consumer.LabelPR: "42"}
+
+	basePRRun := createTestRun("base-pr-42", "main", "2222222222222222222222222222222222222222", now, []v1alpha1.EvalStatus{
+		{ID: "suite/task-1", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, SuccessRate: &rate},
+	})
+	basePRRun.Labels[consumer.LabelPR] = "42"
+
+	server := setupBadgeTestServer(t, prRun, basePRRun)
+
+	for _, path := range []string{
+		"/github.com/gke-labs/eval-runner/badge.svg",
+		"/github.com/gke-labs/eval-runner/sparkline.svg",
+		"/github.com/gke-labs/eval-runner/badge.json",
+	} {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Fatalf("GET %s: status = %d, want 404; body=%s", path, recorder.Code, recorder.Body.String())
+		}
+		if !strings.Contains(recorder.Body.String(), "unknown") {
+			t.Errorf("GET %s: expected unknown response, got:\n%s", path, recorder.Body.String())
+		}
 	}
 }

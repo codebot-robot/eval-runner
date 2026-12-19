@@ -19,12 +19,14 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -2441,4 +2443,100 @@ func TestRepoOverview_PerModelCostEfficiencyAndScoreVsCost(t *testing.T) {
 			t.Errorf("unexpected ZgotmplZ in rendered %s overview", name)
 		}
 	}
+}
+
+func TestBranchSeriesAndObservationsExcludePRRuns(t *testing.T) {
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	costBaseline, costPR := 0.20, 9.99
+
+	makeRun := func(name, branch, prNumber, model, commit string, phase v1alpha1.RunPhase, costUSD *float64, evals []v1alpha1.EvalStatus) v1alpha1.Run {
+		labels := map[string]string{consumer.LabelBranch: branch}
+		if prNumber != "" {
+			labels[consumer.LabelPR] = prNumber
+		}
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(now),
+				Labels:            labels,
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": now.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: repoURL, Commit: commit},
+				Model: model,
+			},
+			Status: v1alpha1.RunStatus{Phase: phase, CostUSD: costUSD, Evals: evals},
+		}
+	}
+
+	baselineRun := makeRun("base-main-1", "main", "", "gemini-4", "aaaa111111111111111111111111111111111111", v1alpha1.RunPhaseCompleted, &costBaseline, []v1alpha1.EvalStatus{
+		{ID: "suite/eval-a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9, CostUSD: &costBaseline},
+	})
+	prMainRun := makeRun("base-pr-42-main", "main", "42", "pr-only-model", "bbbb222222222222222222222222222222222222", v1alpha1.RunPhaseCompleted, &costPR, []v1alpha1.EvalStatus{
+		{ID: "suite/eval-a", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 1, CostUSD: &costPR},
+		{ID: "prsuite/eval-pr", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 1, CostUSD: &costPR},
+	})
+	prBranchRun := makeRun("base-pr-43-feature", "pr-feature", "43", "pr-branch-model", "cccc333333333333333333333333333333333333", v1alpha1.RunPhaseCompleted, &costPR, []v1alpha1.EvalStatus{
+		{ID: "prsuite/eval-branch", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 1},
+	})
+	prRunningRun := makeRun("base-pr-44-running", "main", "44", "gemini-4", "dddd444444444444444444444444444444444444", v1alpha1.RunPhaseRunning, nil, nil)
+
+	runs := []v1alpha1.Run{baselineRun, prMainRun, prBranchRun, prRunningRun}
+	observations := buildRepoObservations(runs, ref, "", "", "", false)
+
+	if observations.TotalRuns != 1 || len(observations.RepoRuns) != 1 || len(observations.MatchedSeries) != 1 {
+		t.Fatalf("expected 1 baseline run in observations, got total=%d repo=%d series=%d",
+			observations.TotalRuns, len(observations.RepoRuns), len(observations.MatchedSeries))
+	}
+	if !slices.Equal(observations.AvailableBranches, []string{"main"}) {
+		t.Errorf("AvailableBranches = %v, want [main]", observations.AvailableBranches)
+	}
+	if !slices.Equal(observations.AvailableModels, []string{"gemini-4"}) {
+		t.Errorf("AvailableModels = %v, want [gemini-4]", observations.AvailableModels)
+	}
+	if len(observations.InProgressRuns) != 0 {
+		t.Errorf("expected no in-progress baseline runs, got %d", len(observations.InProgressRuns))
+	}
+	if !slices.Equal(observations.AllEvalIDs, []string{"suite/eval-a"}) || !slices.Equal(observations.SortedSuites, []string{"suite"}) {
+		t.Errorf("unexpected evals=%v suites=%v", observations.AllEvalIDs, observations.SortedSuites)
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithLists(&v1alpha1.RunList{Items: runs}).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	checkHTTP := func(path string, wantStatus int, wantContains, wantAbsent []string) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != wantStatus {
+			t.Fatalf("GET %s: status = %d, want %d", path, recorder.Code, wantStatus)
+		}
+		body := recorder.Body.String()
+		for _, expected := range wantContains {
+			if !strings.Contains(body, expected) {
+				t.Errorf("GET %s: expected body to contain %q", path, expected)
+			}
+		}
+		for _, forbidden := range wantAbsent {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("GET %s: expected body not to contain %q", path, forbidden)
+			}
+		}
+	}
+
+	checkHTTP("/github.com/gke-labs/eval-runner", http.StatusOK,
+		[]string{"90.0%", "$0.20", "suite/eval-a"},
+		[]string{"pr-only-model", "pr-feature", "prsuite/eval-pr", "base-pr-44-running", "$9.99", "$10.19"},
+	)
+	checkHTTP("/github.com/gke-labs/eval-runner/evals/suite", http.StatusOK, []string{"aaaa111", "0.90"}, []string{"bbbb222", "pr-only-model"})
+	checkHTTP("/github.com/gke-labs/eval-runner/evals/prsuite", http.StatusNotFound, nil, nil)
+	checkHTTP("/github.com/gke-labs/eval-runner/eval/suite/eval-a", http.StatusOK, []string{"base-main-1"}, []string{"base-pr-42-main", "bbbb222"})
+	checkHTTP("/github.com/gke-labs/eval-runner/eval/prsuite/eval-pr", http.StatusNotFound, nil, nil)
+	checkHTTP("/series", http.StatusOK, []string{"main"}, []string{"pr-feature"})
+	checkHTTP("/github.com/gke-labs/eval-runner/series/main", http.StatusOK, []string{"base-main-1"}, []string{"base-pr-42-main", "base-pr-44-running"})
+	checkHTTP("/github.com/gke-labs/eval-runner/series/pr-feature", http.StatusNotFound, nil, nil)
+	checkHTTP("/github.com/gke-labs/eval-runner/badge.json", http.StatusOK, []string{`"message":"90%`}, nil)
 }
