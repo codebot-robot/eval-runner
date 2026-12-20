@@ -393,3 +393,106 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 		t.Fatalf("phases without competitor = %v, want p-one and p-zero Running", phases)
 	}
 }
+
+func TestPooledResourceScheduling(t *testing.T) {
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	scheme := setupScheme(t)
+	gcpResources, gkeResources, plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGCPProject}}, []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGKECluster}}, []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	clusterOne, clusterTwo := "projects/eval-fleet/locations/us-central1/clusters/c1", "projects/eval-fleet/locations/us-central1/clusters/c2"
+	makePooledResource := func(resourceType, resourceName, evalSet, sandboxName string, leased, labeled bool) *v1alpha1.PooledResource {
+		resource := &v1alpha1.PooledResource{ObjectMeta: metav1.ObjectMeta{Name: PooledResourceName(resourceType, resourceName), Namespace: "eval-runner"}, Spec: v1alpha1.PooledResourceSpec{Type: resourceType, ResourceName: resourceName}, Status: v1alpha1.PooledResourceStatus{State: v1alpha1.PooledResourceStateAvailable}}
+		if labeled {
+			resource.Labels = map[string]string{v1alpha1.LabelPooledResourceType: resourceType}
+		}
+		if leased {
+			resource.Status = v1alpha1.PooledResourceStatus{State: v1alpha1.PooledResourceStateLeased, RunName: "baseline", EvalSetName: evalSet, SandboxName: sandboxName}
+		}
+		return resource
+	}
+	baseManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "gcp-set", Image: "img:v1", Resources: gcpResources}, {Name: "gke-set", Image: "img:v1", Resources: gkeResources}, {Name: "plain-set", Image: "img:v1", Resources: plainResources}},
+		Evals:    []v1alpha1.ManifestEval{{ID: "g1", Resources: gcpResources}, {ID: "g2", Resources: gcpResources}, {ID: "g-low", Image: "img:v1", Command: []string{"run"}, Resources: gcpResources, EvalSet: "gcp-set"}, {ID: "k-low", Image: "img:v1", Command: []string{"run"}, Resources: gkeResources, EvalSet: "gke-set"}, {ID: "p-low", Image: "img:v1", Command: []string{"run"}, Resources: plainResources, EvalSet: "plain-set"}},
+	}
+	prManifest, basePlan := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "pr-gcp", Resources: gcpResources}, {ID: "pr-gke", Resources: gkeResources}}}, buildEvalSetPlan(baseManifest)
+
+	// 1. Live uncached (active, limit) snapshot, stale-cache fallback for config pools, and omitted empty types.
+	availableProject := makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-2", "", "", false, false)
+	liveClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-1", "", "", true, true), availableProject).Build()
+	staleReconciler := &RunReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).Build(), APIReader: liveClient, Config: ClusterConfig{GCPProjectPool: []string{"proj-1", "proj-2"}}, pooledResourcesSynced: true, pooledResourcesSyncedSignature: pooledResourcePoolSignature([]string{"proj-1", "proj-2"}, nil)}
+	staleScheduler := staleReconciler.newResourceScheduler(&v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner"}})
+	must(staleScheduler.ensurePools(t.Context()))
+	gcpPool, gcpExists := staleScheduler.poolByName(v1alpha1.ResourceTypeGCPProject)
+	_, gkeExists := staleScheduler.poolByName(v1alpha1.ResourceTypeGKECluster)
+	freeBefore, limitBefore, errBefore := staleReconciler.freeResourcePoolSlots(t.Context(), gcpPool)
+	must(liveClient.Delete(t.Context(), availableProject))
+	freeAfter, limitAfter, errAfter := staleReconciler.freeResourcePoolSlots(t.Context(), gcpPool)
+	allowedMissing, releaseMissing, errMissing := staleScheduler.reservePooledResourceLease(t.Context(), v1alpha1.ResourceTypeGKECluster, scheduler.Action{})
+	releaseMissing()
+	if !gcpExists || gkeExists || errBefore != nil || freeBefore != 1 || limitBefore != 2 || errAfter != nil || freeAfter != 0 || limitAfter != 1 || errMissing != nil || !allowedMissing {
+		t.Fatalf("live usage/discovery: gcp=%v gke=%v before=(%d/%d %v) after=(%d/%d %v) missing=(%v %v)", gcpExists, gkeExists, freeBefore, limitBefore, errBefore, freeAfter, limitAfter, errAfter, allowedMissing, errMissing)
+	}
+
+	// 2. Lease gating (standalone gcp-project + warm evalSet gke-cluster) reuses single Run scan and logs V(1) reason.
+	baseline := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "g1", Phase: v1alpha1.EvalPhasePending}, {ID: "g2", Phase: v1alpha1.EvalPhasePending}, {ID: "k-low", EvalSet: "gke-set", Phase: v1alpha1.EvalPhasePending}}}}
+	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "pr-gcp", Phase: v1alpha1.EvalPhasePending}, {ID: "pr-gke", Phase: v1alpha1.EvalPhasePending}}}}
+	runListCalls := 0
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.PooledResource{}).WithObjects(baseline, prRun, makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-1", "", "", false, true), makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-2", "", "", false, true), makePooledResource(v1alpha1.ResourceTypeGKECluster, clusterOne, "", "", false, true)).WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, isRunList := list.(*v1alpha1.RunList); isRunList {
+			runListCalls++
+		}
+		return underlying.List(ctx, list, opts...)
+	}}).Build()
+	reconciler := &RunReconciler{Client: kubeClient, APIReader: kubeClient, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 6}}
+	reconciler.SetCachedManifest(baseline.Namespace, baseline.Name, baseManifest)
+	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, prManifest)
+	var logs []string
+	ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
+	poolScheduler := reconciler.newResourceScheduler(baseline)
+	_, _, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
+	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], 0, false))
+	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], 0, false))
+	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0)
+	allowedCluster, releaseCluster, errCluster := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, evalSetAction)
+	baselineRunListCalls := runListCalls
+	allowedPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, reconciler.buildEvalAction(prRun, prRun.Status.Evals[1], prManifest.Evals[1], 0, false))
+	combineReleases([]func(){releaseSandbox, releaseFirst, releaseSecond, releaseCluster, releasePR})()
+	if joined := strings.Join(logs, "\n"); errSandbox != nil || errFirst != nil || errSecond != nil || errCluster != nil || errPR != nil || !ok || !allowedFirst || allowedSecond || allowedCluster || !allowedPR || baselineRunListCalls != 1 || !strings.Contains(joined, "gcp-project") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gcp") || !strings.Contains(joined, "gke-cluster") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gke") {
+		t.Fatalf("gating=(first:%v second:%v cluster:%v pr:%v ok:%v runLists:%d errs:%v/%v/%v/%v/%v logs:%q)", allowedFirst, allowedSecond, allowedCluster, allowedPR, ok, baselineRunListCalls, errSandbox, errFirst, errSecond, errCluster, errPR, joined)
+	}
+
+	// 3. Saturated gcp-project/gke-cluster pools yield idle warm evalSet sandboxes, release leases, keep Busy/plain intact.
+	newSandbox := func(name string) *sandboxv1beta1.Sandbox {
+		return &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSet}}}
+	}
+	busySandbox, gcpIdleSandbox, gkeIdleSandbox, plainSandbox := newSandbox("sb-busy"), newSandbox("sb-gcp-idle"), newSandbox("sb-gke-idle"), newSandbox("sb-plain")
+	gcpIdleResource, gkeLeasedResource, gkeFreeResource := makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-idle", "gcp-set", gcpIdleSandbox.Name, true, true), makePooledResource(v1alpha1.ResourceTypeGKECluster, clusterOne, "gke-set", gkeIdleSandbox.Name, true, true), makePooledResource(v1alpha1.ResourceTypeGKECluster, clusterTwo, "", "", false, true)
+	prRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "pr-gcp", Phase: v1alpha1.EvalPhasePending}}
+	yieldClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}, &v1alpha1.PooledResource{}).WithObjects(baseline, prRun, busySandbox, gcpIdleSandbox, gkeIdleSandbox, plainSandbox, makePooledResource(v1alpha1.ResourceTypeGCPProject, "proj-busy", "gcp-set", busySandbox.Name, true, true), gcpIdleResource, gkeLeasedResource, gkeFreeResource).Build()
+	reconciler.Client, reconciler.APIReader, reconciler.Config.GlobalMaxParallelEvals = yieldClient, yieldClient, 4
+	gcpEvalSetPool := &evalSetPool{taskSetName: "gcp-set", sandboxes: map[string]*warmSandbox{"busy": {sandboxID: "busy", sandboxName: busySandbox.Name, state: v1alpha1.EvalSetSandboxStateBusy, gcpProject: "proj-busy"}, "idle": {sandboxID: "idle", sandboxName: gcpIdleSandbox.Name, state: v1alpha1.EvalSetSandboxStateIdle, gcpProject: "proj-idle"}}}
+	gkeIdleWarm, plainIdleWarm := &warmSandbox{sandboxID: "idle", sandboxName: gkeIdleSandbox.Name, state: v1alpha1.EvalSetSandboxStateIdle, gkeCluster: clusterOne}, &warmSandbox{sandboxID: "idle", sandboxName: plainSandbox.Name, state: v1alpha1.EvalSetSandboxStateIdle}
+	dispatches := []pendingLeaseDispatch{{taskSetName: "gcp-set", pool: gcpEvalSetPool, warm: gcpEvalSetPool.sandboxes["idle"], kubernetesSandbox: gcpIdleSandbox, selectedTask: v1alpha1.EvalStatus{ID: "g-low", SamplesDone: 4}, manifestTask: baseManifest.Evals[2]}, {taskSetName: "gke-set", pool: &evalSetPool{taskSetName: "gke-set", sandboxes: map[string]*warmSandbox{"idle": gkeIdleWarm}}, warm: gkeIdleWarm, kubernetesSandbox: gkeIdleSandbox, selectedTask: v1alpha1.EvalStatus{ID: "k-low", SamplesDone: 4}, manifestTask: baseManifest.Evals[3]}, {taskSetName: "plain-set", pool: &evalSetPool{taskSetName: "plain-set", sandboxes: map[string]*warmSandbox{"idle": plainIdleWarm}}, warm: plainIdleWarm, kubernetesSandbox: plainSandbox, selectedTask: v1alpha1.EvalStatus{ID: "p-low", SamplesDone: 4}, manifestTask: baseManifest.Evals[4]}}
+	var gcpResult, gkeResult evalSetReconcileResult
+	var released v1alpha1.PooledResource
+	logs = nil
+	keptGCP, errGCP := reconciler.newResourceScheduler(baseline).yieldIdleWarmSandboxes(ctx, basePlan, dispatches, &gcpResult)
+	must(yieldClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: gcpIdleResource.Name}, &released))
+	if errGCP != nil || !gcpResult.stateChanged || len(keptGCP) != 2 || keptGCP[0].selectedTask.ID != "k-low" || keptGCP[1].selectedTask.ID != "p-low" || gcpEvalSetPool.sandboxes["busy"] == nil || released.Status.State != v1alpha1.PooledResourceStateAvailable || !strings.Contains(strings.Join(logs, "\n"), "gcp-project") {
+		t.Fatalf("gcp yield: kept=%d changed=%v busy=%v state=%q err=%v logs=%v", len(keptGCP), gcpResult.stateChanged, gcpEvalSetPool.sandboxes["busy"] != nil, released.Status.State, errGCP, logs)
+	}
+	prRun.Status.Evals, reconciler.Config.GlobalMaxParallelEvals = []v1alpha1.EvalStatus{{ID: "pr-gke", Phase: v1alpha1.EvalPhasePending}}, 0
+	must(yieldClient.Status().Update(t.Context(), prRun))
+	keptFree, errFree := reconciler.newResourceScheduler(baseline).yieldIdleWarmSandboxes(ctx, basePlan, dispatches[1:2], &evalSetReconcileResult{})
+	must(yieldClient.Delete(t.Context(), gkeFreeResource))
+	logs = nil
+	keptGKE, errGKE := reconciler.newResourceScheduler(baseline).yieldIdleWarmSandboxes(ctx, basePlan, dispatches[1:2], &gkeResult)
+	must(yieldClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: gkeLeasedResource.Name}, &released))
+	if errFree != nil || len(keptFree) != 1 || errGKE != nil || !gkeResult.stateChanged || len(keptGKE) != 0 || released.Status.State != v1alpha1.PooledResourceStateAvailable || !strings.Contains(strings.Join(logs, "\n"), "gke-cluster") {
+		t.Fatalf("gke yield: free=(%d %v) sat=(%d %v %v) state=%q logs=%v", len(keptFree), errFree, len(keptGKE), gkeResult.stateChanged, errGKE, released.Status.State, logs)
+	}
+}

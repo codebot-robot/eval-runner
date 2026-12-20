@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
@@ -38,6 +39,7 @@ type resourcePool struct {
 	limit           int
 	reserved        *int
 	countActive     func(context.Context) (int, error)
+	countUsage      func(context.Context) (active int, limit int, err error)
 	matchesEval     func(v1alpha1.ManifestEval) bool
 	matchesEvalSet  func(v1alpha1.ManifestEvalSet) bool
 	matchesPrebuild func(v1alpha1.ManifestPrebuild) bool
@@ -50,6 +52,7 @@ type resourceScheduler struct {
 	reconciler *RunReconciler
 	run        *v1alpha1.Run
 	pools      []resourcePool
+	poolsReady bool
 	competing  map[string][]scheduler.ScoredAction
 	scanned    bool
 }
@@ -71,6 +74,64 @@ func (r *RunReconciler) newResourceScheduler(run *v1alpha1.Run) *resourceSchedul
 		})
 	}
 	return &resourceScheduler{reconciler: r, run: run, pools: pools}
+}
+
+func (r *RunReconciler) countPooledResources(ctx context.Context, reader client.Reader) (map[string][2]int, error) {
+	var list v1alpha1.PooledResourceList
+	if err := reader.List(ctx, &list, client.InNamespace(r.controllerNamespace())); err != nil {
+		return nil, fmt.Errorf("listing PooledResources for resource scheduling: %w", err)
+	}
+	counts := make(map[string][2]int, 2)
+	for i := range list.Items {
+		if item := &list.Items[i]; item.DeletionTimestamp.IsZero() {
+			resourceType := cmp.Or(strings.TrimSpace(item.Labels[v1alpha1.LabelPooledResourceType]), strings.TrimSpace(item.Spec.Type))
+			usage := counts[resourceType]
+			usage[1]++
+			if item.Status.State != "" && item.Status.State != v1alpha1.PooledResourceStateAvailable {
+				usage[0]++
+			}
+			counts[resourceType] = usage
+		}
+	}
+	return counts, nil
+}
+
+func (s *resourceScheduler) ensurePools(ctx context.Context) error {
+	if s.poolsReady || s.reconciler.cachedReader() == nil {
+		s.poolsReady = true
+		return nil
+	}
+	r := s.reconciler
+	if err := r.ensureConfigPooledResourcesSynced(ctx); err != nil {
+		logf.FromContext(ctx).V(1).Info("Skipping config PooledResource sync during resource scheduling", "error", err)
+	}
+	r.cfgMu.RLock()
+	hasConfigGCP, hasConfigGKE := len(r.Config.GCPProjectPool) > 0, len(r.Config.GKEClusterPool) > 0
+	r.cfgMu.RUnlock()
+	counts, err := r.countPooledResources(ctx, r.cachedReader())
+	// Fall back to uncached APIReader if newly synced config pools are not yet in the informer cache.
+	if err == nil && r.Client != nil && r.APIReader != nil && ((hasConfigGCP && counts[v1alpha1.ResourceTypeGCPProject][1] == 0) || (hasConfigGKE && counts[v1alpha1.ResourceTypeGKECluster][1] == 0)) {
+		counts, err = r.countPooledResources(ctx, r.APIReader)
+	}
+	if err != nil {
+		return err
+	}
+	var pooled []resourcePool
+	for _, spec := range []resourcePool{
+		{name: v1alpha1.ResourceTypeGCPProject, reserved: &r.reservedGCPProjectSlots, matchesEval: taskRequiresGCPProject, matchesEvalSet: evalSetRequiresGCPProject},
+		{name: v1alpha1.ResourceTypeGKECluster, reserved: &r.reservedGKEClusterSlots, matchesEval: taskRequiresGKECluster, matchesEvalSet: evalSetRequiresGKECluster},
+	} {
+		if counts[spec.name][1] > 0 {
+			resourceType := spec.name
+			spec.countUsage = func(ctx context.Context) (int, int, error) {
+				live, err := r.countPooledResources(ctx, r.uncachedReader())
+				return live[resourceType][0], live[resourceType][1], err
+			}
+			pooled = append(pooled, spec)
+		}
+	}
+	s.pools, s.poolsReady = append(pooled, s.pools...), true
+	return nil
 }
 
 func (s *resourceScheduler) poolByName(name string) (resourcePool, bool) {
@@ -144,14 +205,15 @@ func selectWarmSandboxesToYield(candidates []warmYieldCandidate, competingRanked
 	return yielded
 }
 
-func (r *RunReconciler) freeResourcePoolSlots(ctx context.Context, pool resourcePool) (int, error) {
+func (r *RunReconciler) freeResourcePoolSlots(ctx context.Context, pool resourcePool) (int, int, error) {
 	r.evalSlotsMu.Lock()
 	defer r.evalSlotsMu.Unlock()
-	activeSandboxes, err := pool.countActive(ctx)
-	if err != nil {
-		return 0, err
+	if pool.countUsage != nil {
+		activeSlots, limit, err := pool.countUsage(ctx)
+		return max(limit-activeSlots-*pool.reserved, 0), limit, err
 	}
-	return max(pool.limit-activeSandboxes-*pool.reserved, 0), nil
+	activeSandboxes, err := pool.countActive(ctx)
+	return max(pool.limit-activeSandboxes-*pool.reserved, 0), pool.limit, err
 }
 
 // yieldIdleWarmSandboxes tears down idle warm sandboxes about to lease their
@@ -160,8 +222,11 @@ func (r *RunReconciler) freeResourcePoolSlots(ctx context.Context, pool resource
 func (s *resourceScheduler) yieldIdleWarmSandboxes(
 	ctx context.Context, plan *evalSetPlan, dispatches []pendingLeaseDispatch, result *evalSetReconcileResult,
 ) ([]pendingLeaseDispatch, error) {
-	if len(dispatches) == 0 || len(s.pools) == 0 {
+	if len(dispatches) == 0 {
 		return dispatches, nil
+	}
+	if err := s.ensurePools(ctx); err != nil || len(s.pools) == 0 {
+		return dispatches, err
 	}
 	yielded := make(map[int]warmYieldDecision)
 	for _, pool := range s.pools {
@@ -190,13 +255,13 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 			}
 			continue
 		}
-		freeSlots, err := s.reconciler.freeResourcePoolSlots(ctx, pool)
+		freeSlots, limit, err := s.reconciler.freeResourcePoolSlots(ctx, pool)
 		if err != nil {
 			return nil, err
 		}
 		effectiveFree := freeSlots + freedFromPool
 		for index, reason := range selectWarmSandboxesToYield(candidates, competingRanked, effectiveFree) {
-			yielded[index] = warmYieldDecision{poolName: pool.name, freeSlots: effectiveFree, limit: pool.limit, reason: reason}
+			yielded[index] = warmYieldDecision{poolName: pool.name, freeSlots: effectiveFree, limit: limit, reason: reason}
 		}
 	}
 	if len(yielded) == 0 {
@@ -231,6 +296,9 @@ func (s *resourceScheduler) competingActions(ctx context.Context, poolName strin
 }
 
 func (s *resourceScheduler) scanCompetingActions(ctx context.Context) error {
+	if err := s.ensurePools(ctx); err != nil {
+		return err
+	}
 	var runList v1alpha1.RunList
 	if err := s.reconciler.runClient().List(ctx, &runList, client.InNamespace(s.run.Namespace)); err != nil {
 		return fmt.Errorf("listing active runs for resource scheduling: %w", err)
@@ -358,6 +426,77 @@ func (s *resourceScheduler) reservePoolSlots(
 			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", activeSlots, "limit", pool.limit)
 	}
 	return grantedSlots, release, nil
+}
+
+// reservePooledResourceLease gates leasing a PooledResource of poolName against
+// strictly higher-ROI competing actions while holding an in-memory reservation across the lease call.
+func (s *resourceScheduler) reservePooledResourceLease(ctx context.Context, poolName string, action scheduler.Action) (bool, func(), error) {
+	noop := func() {}
+	if s == nil {
+		return true, noop, nil
+	}
+	if err := s.ensurePools(ctx); err != nil {
+		return false, nil, err
+	}
+	pool, exists := s.poolByName(poolName)
+	if !exists {
+		return true, noop, nil
+	}
+	competingRanked, err := s.competingActions(ctx, pool.name)
+	ownScored := scheduler.Score(action)
+	if err != nil || len(competingRanked) == 0 || competingRanked[0].ROI <= ownScored.ROI {
+		return err == nil, noop, err
+	}
+	r := s.reconciler
+	r.evalSlotsMu.Lock()
+	defer r.evalSlotsMu.Unlock()
+	active, limit, err := pool.countUsage(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	remaining := limit - active - *pool.reserved
+	if allowed, reason := allowedPoolSlots([]scheduler.ScoredAction{ownScored}, competingRanked, max(remaining, 0)); remaining <= 0 || allowed <= 0 {
+		logf.FromContext(ctx).V(1).Info("Deferring pooled resource launch; higher-ROI competing work waiting",
+			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", active, "limit", limit, "reason", reason)
+		return false, noop, nil
+	}
+	*pool.reserved++
+	var releaseOnce sync.Once
+	return true, func() {
+		releaseOnce.Do(func() { r.evalSlotsMu.Lock(); *pool.reserved--; r.evalSlotsMu.Unlock() })
+	}, nil
+}
+
+func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolName string, action scheduler.Action, ownerKey, ownerName string) (func(), bool) {
+	allowed, release, err := s.reservePooledResourceLease(ctx, poolName, action)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "Failed to schedule pooled resource lease; waiting", ownerKey, ownerName, "resourcePool", poolName)
+		return nil, false
+	}
+	return release, allowed
+}
+
+// evalSetBootAction returns the bootIndex-th highest-ROI ready pending eval action for booting a cold sandbox in evalSetName.
+func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int) (scheduler.Action, bool) {
+	evalSet, exists := plan.taskSetsByName[evalSetName]
+	if !exists {
+		return scheduler.Action{}, false
+	}
+	setupCost := r.evalSetSetupCost(evalSet, pool)
+	var candidates []scheduler.Action
+	for _, evalStatus := range run.Status.Evals {
+		if manifestEval, ok := plan.manifestTasksByID[evalStatus.ID]; ok && evalStatus.Phase == v1alpha1.EvalPhasePending && plan.pooledTaskSetByTaskID[evalStatus.ID] == evalSetName && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, setupCost, false))
+		}
+	}
+	result := scheduler.Rank(candidates)
+	if len(result.Ranked) > 0 {
+		return result.Ranked[min(bootIndex, len(result.Ranked)-1)].Action, true
+	}
+	if len(result.Skipped) > 0 {
+		return result.Skipped[0].Action, true
+	}
+	return scheduler.Action{}, false
 }
 
 // listPrebuildSandboxesByRun indexes namespace prebuild sandboxes once per reconcile so ready checks avoid per-Run Lists.
