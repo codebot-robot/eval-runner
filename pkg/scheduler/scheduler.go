@@ -38,6 +38,7 @@ const (
 	OriginPullRequest          WorkOrigin = "pull-request"
 	OriginPullRequestUnmatched WorkOrigin = "pull-request-unmatched"
 	OriginBranchHead           WorkOrigin = "branch-head"
+	OriginPullRequestBackfill  WorkOrigin = "pull-request-backfill"
 	OriginBranchTopUp          WorkOrigin = "branch-top-up"
 )
 
@@ -46,6 +47,7 @@ var originWeights = map[WorkOrigin]float64{
 	OriginPullRequest:          2.0,
 	OriginPullRequestUnmatched: 1.2,
 	OriginBranchHead:           1.0,
+	OriginPullRequestBackfill:  0.6,
 	OriginBranchTopUp:          0.5,
 }
 

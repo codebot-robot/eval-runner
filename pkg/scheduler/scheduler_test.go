@@ -25,13 +25,14 @@ func TestRank_UrgencyAndSampleDecay(t *testing.T) {
 	result := Rank([]Action{
 		{ID: "topup-high-n", Origin: OriginBranchTopUp, ExistingSamples: 32, ExecutionCost: 100},
 		{ID: "topup-fresh", Origin: OriginBranchTopUp, ExecutionCost: 100},
+		{ID: "pr-backfill-fresh", Origin: OriginPullRequestBackfill, ExecutionCost: 100},
 		{ID: "pr-matched-high-n", Origin: OriginPullRequestMatched, ExistingSamples: 32, ExecutionCost: 100},
 		{ID: "baseline-fresh", Origin: OriginBranchHead, ExecutionCost: 100},
 		{ID: "pr-unmatched-fresh", Origin: OriginPullRequestUnmatched, ExecutionCost: 100},
 		{ID: "pr-matched-fresh", Origin: OriginPullRequestMatched, ExecutionCost: 100},
 	})
 
-	want := []string{"pr-matched-fresh", "pr-unmatched-fresh", "baseline-fresh", "topup-fresh", "pr-matched-high-n", "topup-high-n"}
+	want := []string{"pr-matched-fresh", "pr-unmatched-fresh", "baseline-fresh", "pr-backfill-fresh", "topup-fresh", "pr-matched-high-n", "topup-high-n"}
 	if got := actionIDs(result.Ranked); !slices.Equal(got, want) || len(result.Skipped) != 0 {
 		t.Fatalf("got ranked=%v skipped=%v, want ranked=%v", got, actionIDs(result.Skipped), want)
 	}

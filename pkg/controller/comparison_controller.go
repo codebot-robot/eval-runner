@@ -78,6 +78,8 @@ const (
 
 	// RoleCandidate identifies the candidate run in a batch pair.
 	RoleCandidate = "candidate"
+	// RoleCandidateBackfill identifies a bounded backfill Run for unrun candidate-only evals.
+	RoleCandidateBackfill = "candidate-backfill"
 	// RoleBaseline identifies the baseline run in a batch pair.
 	RoleBaseline = "baseline"
 )
@@ -2332,7 +2334,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 			for i := range runList.Items {
 				run := &runList.Items[i]
-				if run.Labels[LabelRole] != RoleCandidate {
+				if run.Labels[LabelRole] != RoleCandidate && run.Labels[LabelRole] != RoleCandidateBackfill {
 					continue
 				}
 				if cRun != nil && !isStaleBatchRun(run, cRun) {
@@ -2453,6 +2455,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		// If extra samples were requested (e.g. via /eval more), the comparison has work
 		// to evaluate and is no longer terminal; proceed to batch execution.
 		if comp.Spec.ExtraSamples <= comp.Status.ExtraSamplesApplied {
+			var fetchedBaselineRun, fetchedCandidateRun *v1alpha1.Run
 			// Check if GitHub reporting is still pending for this terminal comparison.
 			// Only skip if reporting is disabled or a permanent failure message was recorded.
 			needsReporting := comp.Spec.PullRequest != nil &&
@@ -2465,6 +2468,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					baseErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRun)
 					candErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRun)
 					if baseErr == nil && candErr == nil {
+						fetchedBaselineRun, fetchedCandidateRun = &bRun, &cRun
 						prevReporting := comp.Status.Reporting.DeepCopy()
 						reportErr := r.reportToGitHub(ctx, &comp, &bRun, &cRun)
 						if !equality.Semantic.DeepEqual(prevReporting, comp.Status.Reporting) {
@@ -2492,6 +2496,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 							return ctrl.Result{}, fmt.Errorf("failed to get candidate run %s: %w", comp.Spec.Candidate.Run, candErr)
 						}
 					}
+				}
+			}
+
+			if comp.Status.Phase == v1alpha1.ComparisonPhaseCompleted {
+				if err := r.reconcileCandidateOnlyBackfill(ctx, &comp, fetchedBaselineRun, fetchedCandidateRun); err != nil {
+					return ctrl.Result{}, err
 				}
 			}
 
@@ -4253,6 +4263,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			if result.RequeueAfter == 0 || remaining < result.RequeueAfter {
 				result.RequeueAfter = remaining
 			}
+		}
+	}
+
+	if phase == v1alpha1.ComparisonPhaseCompleted {
+		if err := r.reconcileCandidateOnlyBackfill(ctx, &comp, &baselineRun, &candidateRun); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 

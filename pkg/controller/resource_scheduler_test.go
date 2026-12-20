@@ -42,13 +42,20 @@ func TestResourceSlotRanking_Pure(t *testing.T) {
 	manifestEval := v1alpha1.ManifestEval{ID: "k1", Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}}
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-5", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 5}}}
+	headRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
+	backfillRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1-bf", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1", LabelRole: RoleCandidateBackfill}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
 	topUpRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "topup-3", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main", consumer.LabelTopUp: "3"}}}
 
 	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
 	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	headAction := reconciler.buildEvalAction(headRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	backfillAction := reconciler.buildEvalAction(backfillRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
 	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
 	if baseAction.ExecutionCost != 5*prAction.ExecutionCost || scheduler.Score(prAction).ROI <= scheduler.Score(baseAction).ROI {
 		t.Fatalf("unexpected sample-cost scaling: pr=(cost=%.1f roi=%.6f) base=(cost=%.1f roi=%.6f)", prAction.ExecutionCost, scheduler.Score(prAction).ROI, baseAction.ExecutionCost, scheduler.Score(baseAction).ROI)
+	}
+	if backfillAction.Origin != scheduler.OriginPullRequestBackfill || scheduler.Score(backfillAction).ROI >= scheduler.Score(headAction).ROI || scheduler.Score(backfillAction).ROI <= scheduler.Score(topUpAction).ROI {
+		t.Fatalf("unexpected backfill ROI: backfill=(origin=%s roi=%.6f) head=%.6f topup=%.6f", backfillAction.Origin, scheduler.Score(backfillAction).ROI, scheduler.Score(headAction).ROI, scheduler.Score(topUpAction).ROI)
 	}
 	if topUpAction.Origin != scheduler.OriginBranchTopUp || topUpAction.ExistingSamples != 0 {
 		t.Fatalf("top-up action = (origin=%s existing=%d), want (branch-topup 0)", topUpAction.Origin, topUpAction.ExistingSamples)
