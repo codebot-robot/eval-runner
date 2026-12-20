@@ -1976,11 +1976,21 @@ func (s *Server) runsByName(ctx context.Context, ns string) map[string]*v1alpha1
 	return runs
 }
 
+func parseComparisonDetailName(rawName string) (name string, wantJSON, wantMarkdown bool) {
+	if trimmed, ok := strings.CutSuffix(rawName, ".json"); ok {
+		return trimmed, true, false
+	}
+	if trimmed, ok := strings.CutSuffix(rawName, ".md"); ok {
+		return trimmed, false, true
+	}
+	return rawName, false, false
+}
+
 func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ns := r.PathValue("namespace")
 	rawName := r.PathValue("name")
-	name, wantMarkdown := strings.CutSuffix(rawName, ".md")
+	name, wantJSON, wantMarkdown := parseComparisonDetailName(rawName)
 	if !isValidNamespace(ns) || !isValidResourceName(name) {
 		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, rawName), nil)
 		return
@@ -2006,11 +2016,15 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if wantMarkdown {
+	switch {
+	case wantJSON:
+		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{})
+		writeDetailJSON(w, view)
+	case wantMarkdown:
 		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{})
-		return
+	default:
+		s.renderComparisonDetail(w, r, &comp, ns, RepoRef{})
 	}
-	s.renderComparisonDetail(w, r, &comp, ns, RepoRef{})
 }
 
 func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Request) {
@@ -2020,7 +2034,7 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	rawName := r.PathValue("name")
-	name, wantMarkdown := strings.CutSuffix(rawName, ".md")
+	name, wantJSON, wantMarkdown := parseComparisonDetailName(rawName)
 	if !isValidResourceName(name) {
 		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid comparison name: %q", rawName), nil)
 		return
@@ -2052,11 +2066,15 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if wantMarkdown {
+	switch {
+	case wantJSON:
+		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref)
+		writeDetailJSON(w, view)
+	case wantMarkdown:
 		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref)
-		return
+	default:
+		s.renderComparisonDetail(w, r, &comp, ns, ref)
 	}
-	s.renderComparisonDetail(w, r, &comp, ns, ref)
 }
 
 func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef) (ComparisonDetailView, *v1alpha1.Run, *v1alpha1.Run) {
