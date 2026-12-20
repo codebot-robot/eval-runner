@@ -1132,6 +1132,17 @@ func baselineEvalSet(baseRun *v1alpha1.Run) (map[string]bool, bool) {
 	return known, discovered
 }
 
+func comparisonAllowedEvals(comparison *v1alpha1.Comparison) map[string]bool {
+	if comparison == nil || len(comparison.Spec.Evals) == 0 {
+		return nil
+	}
+	allowed := make(map[string]bool, len(comparison.Spec.Evals))
+	for _, id := range comparison.Spec.Evals {
+		allowed[id] = true
+	}
+	return allowed
+}
+
 // candidateOnlyEvalRows returns rows for evals present only in candRun (absent from comp.Status.Evals
 // and baseRun, and filtered by comp.Spec.Evals when non-empty).
 func candidateOnlyEvalRows(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run, candidateRunName string, seen map[string]bool, ref RepoRef, linkNS string) []ComparisonEvalRow {
@@ -1142,13 +1153,7 @@ func candidateOnlyEvalRows(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 	if !baselineReady {
 		return nil
 	}
-	var allowedEvals map[string]bool
-	if len(comp.Spec.Evals) > 0 {
-		allowedEvals = make(map[string]bool, len(comp.Spec.Evals))
-		for _, id := range comp.Spec.Evals {
-			allowedEvals[id] = true
-		}
-	}
+	allowedEvals := comparisonAllowedEvals(comp)
 	namespace := comp.Namespace
 	if namespace == "" {
 		namespace = candRun.Namespace
@@ -1165,6 +1170,56 @@ func candidateOnlyEvalRows(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 		rows = append(rows, candidateOnlyEvalRow(candidateEval, candidateRunName, namespace, ref, linkNS))
 	}
 	return rows
+}
+
+func manifestEvalSet(manifest *v1alpha1.Manifest) map[string]bool {
+	ids := make(map[string]bool, len(manifest.Evals))
+	for _, eval := range manifest.Evals {
+		if eval.ID != "" {
+			ids[eval.ID] = true
+		}
+	}
+	return ids
+}
+
+// applyComparisonManifestNewEvals reconciles view's candidate-only new evals against the full
+// normalized baseline and candidate manifests. Any CandidateOnly row present in baselineManifest (which
+// can happen when Run.Status.Discovery.EvalIDs was capped at 50) is removed, and candidate-only
+// eval IDs absent from the comparison table are recorded in view.UnrunNewEvals.
+func applyComparisonManifestNewEvals(comparison *v1alpha1.Comparison, baselineManifest, candidateManifest *v1alpha1.Manifest, view *ComparisonDetailView) {
+	if comparison == nil || baselineManifest == nil || candidateManifest == nil || view == nil {
+		return
+	}
+	baselineIDs := manifestEvalSet(baselineManifest)
+	allowedEvals := comparisonAllowedEvals(comparison)
+
+	filteredRows := view.Evals[:0]
+	pairedOrExecuted := make(map[string]bool, len(view.Evals))
+	executedNewCount := 0
+	for _, row := range view.Evals {
+		if row.CandidateOnly && baselineIDs[row.ID] {
+			continue
+		}
+		filteredRows = append(filteredRows, row)
+		pairedOrExecuted[row.ID] = true
+		if row.CandidateOnly {
+			executedNewCount++
+		}
+	}
+	view.Evals = filteredRows
+	view.NewEvalsCount = executedNewCount
+
+	var unrun []string
+	for id := range manifestEvalSet(candidateManifest) {
+		if baselineIDs[id] || pairedOrExecuted[id] || (allowedEvals != nil && !allowedEvals[id]) {
+			continue
+		}
+		unrun = append(unrun, id)
+	}
+	sort.Strings(unrun)
+
+	view.UnrunNewEvals = unrun
+	view.DiscoveredNewEvalsCount = executedNewCount + len(unrun)
 }
 
 // ComparisonRowsWithRuns maps a Comparison resource and resolves eval latency,
@@ -1871,6 +1926,9 @@ type ComparisonDetailView struct {
 	HasCost         bool
 	HasAffinity     bool
 	AffinityMatched int
+
+	DiscoveredNewEvalsCount int
+	UnrunNewEvals           []string
 
 	Batches []ComparisonBatchRow
 	Actions []ComparisonActionRow

@@ -2080,6 +2080,7 @@ func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, 
 	view := NewComparisonDetailView(comp, baseRunPtr, candRunPtr, ref, linkNS)
 	view.Version = s.cfg.Version
 	view.Metric = parseMetricFilter(r)
+	s.populateComparisonManifestNewEvals(ctx, comp, baseRunPtr, candRunPtr, ns, &view)
 	s.populateComparisonHistories(ctx, comp, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

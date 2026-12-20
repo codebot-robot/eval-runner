@@ -2134,7 +2134,8 @@ const comparisonDetailTemplate = `
         <div class="verdict">
           <span class="chip {{ .VerdictChip }}" style="font-size:16px;padding:4px 14px"><span class="dot"></span>{{ .Verdict }}</span>
           <span class="verdict-headline">{{ .Headline }}</span>{{ if .HasAffinity }}
-          <span class="chip neutral" style="font-size:13px;padding:2px 8px">{{ .AffinityMatched }} matched</span>{{ end }}
+          <span class="chip neutral" style="font-size:13px;padding:2px 8px">{{ .AffinityMatched }} matched</span>{{ end }}{{ if .UnrunNewEvals }}
+          <span class="chip warn" style="font-size:13px;padding:2px 8px" title="Only a subset of newly added evals in the candidate manifest were executed">{{ .NewEvalsCount }} of {{ .DiscoveredNewEvalsCount }} new evals run</span>{{ end }}
         </div>
         {{- if .ModelsDiffer }}
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--muted)">
@@ -2228,7 +2229,7 @@ const comparisonDetailTemplate = `
         {{ end }}
 
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0 8px;gap:12px">
-          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons{{ if gt .NewEvalsCount 0 }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Evals present only in the candidate run (excluded from paired verdict and delta)">{{ .NewEvalsCount }} new</span>{{ end }}</h2>
+          <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons{{ if .UnrunNewEvals }} <span class="chip warn" style="font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Only a subset of evals added in the candidate manifest were executed (excluded from paired verdict and delta)">{{ .NewEvalsCount }} of {{ .DiscoveredNewEvalsCount }} new evals run</span>{{ else if gt .NewEvalsCount 0 }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Evals present only in the candidate run (excluded from paired verdict and delta)">{{ .NewEvalsCount }} new</span>{{ end }}</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
             <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
@@ -2240,6 +2241,16 @@ const comparisonDetailTemplate = `
         </div>
 
         {{ template "comparison_table" . }}
+        {{- if .UnrunNewEvals }}
+        <details style="margin-top:16px;border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:6px;background:var(--canvas);padding:10px 14px">
+          <summary style="cursor:pointer;font-size:14px;font-weight:600;color:var(--ink)">New evals not run <span class="chip warn" style="font-size:12px;padding:1px 8px;margin-left:6px">{{ len .UnrunNewEvals }} not run</span><span style="font-size:12px;font-weight:400;color:var(--muted);margin-left:8px">{{ .NewEvalsCount }} of {{ .DiscoveredNewEvalsCount }} new evals run</span></summary>
+          <ul class="mono" style="margin:10px 0 2px;padding-left:20px;font-size:13px;color:var(--ink-2);line-height:1.6">
+            {{- range .UnrunNewEvals }}
+            <li>{{ . }}</li>
+            {{- end }}
+          </ul>
+        </details>
+        {{- end }}
         {{- if .Actions }}
         <ul style="margin:16px 0 0;padding-left:20px;font-size:14px;color:var(--ink-2)">
           {{ range .Actions }}
