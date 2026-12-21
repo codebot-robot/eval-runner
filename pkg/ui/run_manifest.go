@@ -28,6 +28,7 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -272,4 +273,53 @@ func (s *Server) renderRunManifest(w http.ResponseWriter, r *http.Request, run *
 	if err := tmplRunManifest.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 	}
+}
+
+// loadParsedRunManifest fetches and parses a Run's discovered manifest for best-effort
+// comparison enrichment so callers can degrade gracefully without aborting page rendering.
+func (s *Server) loadParsedRunManifest(ctx context.Context, run *v1alpha1.Run, namespace string) (*v1alpha1.Manifest, []byte, bool) {
+	if run == nil || run.Status.Discovery == nil || run.Status.Discovery.ManifestPath == "" {
+		return nil, nil, false
+	}
+	manifestPath := run.Status.Discovery.ManifestPath
+	result := s.loadRunManifest(ctx, run, namespace, manifestPath)
+	if result.httpStatus != 0 {
+		if result.httpStatus != http.StatusBadGateway {
+			log.Printf("skipping manifest %s for %s/%s (%d): %s", manifestPath, namespace, run.Name, result.httpStatus, result.rawMessage)
+		}
+		return nil, nil, false
+	}
+	manifest, err := discovery.ParseManifest(result.data)
+	if err != nil {
+		log.Printf("failed to parse manifest %s for %s/%s: %v", manifestPath, namespace, run.Name, err)
+		return nil, nil, false
+	}
+	return manifest, result.data, true
+}
+
+// populateComparisonManifestNewEvals loads the full baseline and candidate manifests from
+// artifact storage to surface discovered-but-unrun candidate-only evals beyond the 50-entry
+// Run.Status.Discovery.EvalIDs cap, leaving view unchanged when manifests cannot be loaded.
+func (s *Server) populateComparisonManifestNewEvals(ctx context.Context, comparison *v1alpha1.Comparison, baselineRun, candidateRun *v1alpha1.Run, namespace string, view *ComparisonDetailView) {
+	if !s.hasArtifactStorage() || comparison == nil || baselineRun == nil || candidateRun == nil || view == nil ||
+		baselineRun.Status.Discovery == nil || candidateRun.Status.Discovery == nil {
+		return
+	}
+	baselineDiscovery, candidateDiscovery := baselineRun.Status.Discovery, candidateRun.Status.Discovery
+	if baselineDiscovery.ManifestPath == "" || candidateDiscovery.ManifestPath == "" {
+		return
+	}
+	if view.NewEvalsCount == 0 && (baselineDiscovery.ManifestPath == candidateDiscovery.ManifestPath ||
+		(baselineDiscovery.ManifestHash != "" && baselineDiscovery.ManifestHash == candidateDiscovery.ManifestHash)) {
+		return
+	}
+	baselineManifest, baselineData, ok := s.loadParsedRunManifest(ctx, baselineRun, namespace)
+	if !ok {
+		return
+	}
+	candidateManifest, candidateData, ok := s.loadParsedRunManifest(ctx, candidateRun, namespace)
+	if !ok || (view.NewEvalsCount == 0 && bytes.Equal(baselineData, candidateData)) {
+		return
+	}
+	applyComparisonManifestNewEvals(comparison, baselineManifest, candidateManifest, view)
 }
