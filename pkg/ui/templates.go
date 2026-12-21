@@ -2118,6 +2118,9 @@ const comparisonDetailTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .Name }} · Comparison · eval-runner</title>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
   <style>` + baseCSS + reasonCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
