@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1978,9 +1979,10 @@ func (s *Server) runsByName(ctx context.Context, ns string) map[string]*v1alpha1
 func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ns := r.PathValue("namespace")
-	name := r.PathValue("name")
+	rawName := r.PathValue("name")
+	name, wantMarkdown := strings.CutSuffix(rawName, ".md")
 	if !isValidNamespace(ns) || !isValidResourceName(name) {
-		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, name), nil)
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, rawName), nil)
 		return
 	}
 
@@ -1999,11 +2001,15 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if ref, ok := comparisonRepoRef(ctx, &comp, s.readerFor(ns)); ok && !ref.IsZero() {
-		target := s.redirectURLWithQuery(ref.Path()+"/comparisons/"+name, r, ns)
+		target := s.redirectURLWithQuery(ref.Path()+"/comparisons/"+rawName, r, ns)
 		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 
+	if wantMarkdown {
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{})
+		return
+	}
 	s.renderComparisonDetail(w, r, &comp, ns, RepoRef{})
 }
 
@@ -2013,9 +2019,10 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
 	}
-	name := r.PathValue("name")
+	rawName := r.PathValue("name")
+	name, wantMarkdown := strings.CutSuffix(rawName, ".md")
 	if !isValidResourceName(name) {
-		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid comparison name: %q", name), nil)
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid comparison name: %q", rawName), nil)
 		return
 	}
 	ns, err := s.namespaceFor(r)
@@ -2045,47 +2052,73 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	if wantMarkdown {
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref)
+		return
+	}
 	s.renderComparisonDetail(w, r, &comp, ns, ref)
+}
+
+func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef) (ComparisonDetailView, *v1alpha1.Run, *v1alpha1.Run) {
+	linkNamespace := s.linkNamespace(namespace)
+	// Fetch baseline and candidate Run resources to discover commits and sample counts
+	var baselineRun, candidateRun *v1alpha1.Run
+	if comparison.Spec.Baseline.Run != "" {
+		var run v1alpha1.Run
+		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Spec.Baseline.Run}, &run); err != nil {
+			if !apierrors.IsNotFound(err) {
+				log.Printf("failed to get baseline run %s/%s: %v", namespace, comparison.Spec.Baseline.Run, err)
+			}
+		} else {
+			baselineRun = &run
+		}
+	}
+
+	if comparison.Spec.Candidate.Run != "" {
+		var run v1alpha1.Run
+		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Spec.Candidate.Run}, &run); err != nil {
+			if !apierrors.IsNotFound(err) {
+				log.Printf("failed to get candidate run %s/%s: %v", namespace, comparison.Spec.Candidate.Run, err)
+			}
+		} else {
+			candidateRun = &run
+		}
+	}
+
+	view := NewComparisonDetailView(comparison, baselineRun, candidateRun, repoRef, linkNamespace)
+	s.populateComparisonManifestNewEvals(ctx, comparison, baselineRun, candidateRun, namespace, &view)
+	return view, baselineRun, candidateRun
 }
 
 func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, comp *v1alpha1.Comparison, ns string, ref RepoRef) {
 	ctx := r.Context()
-	linkNS := s.linkNamespace(ns)
-	// Fetch baseline and candidate Run resources to discover commits and sample counts
-	var baseRunPtr, candRunPtr *v1alpha1.Run
-	if comp.Spec.Baseline.Run != "" {
-		var baseRun v1alpha1.Run
-		if err := s.readerFor(ns).Get(ctx, types.NamespacedName{Namespace: ns, Name: comp.Spec.Baseline.Run}, &baseRun); err != nil {
-			if !apierrors.IsNotFound(err) {
-				// Non-fatal lookup error, continue with run name reference
-				_ = err
-			}
-		} else {
-			baseRunPtr = &baseRun
-		}
-	}
-
-	if comp.Spec.Candidate.Run != "" {
-		var candRun v1alpha1.Run
-		if err := s.readerFor(ns).Get(ctx, types.NamespacedName{Namespace: ns, Name: comp.Spec.Candidate.Run}, &candRun); err != nil {
-			if !apierrors.IsNotFound(err) {
-				// Non-fatal lookup error, continue with run name reference
-				_ = err
-			}
-		} else {
-			candRunPtr = &candRun
-		}
-	}
-
-	view := NewComparisonDetailView(comp, baseRunPtr, candRunPtr, ref, linkNS)
+	view, _, _ := s.buildComparisonDetailView(ctx, comp, ns, ref)
 	view.Version = s.cfg.Version
 	view.Metric = parseMetricFilter(r)
-	s.populateComparisonManifestNewEvals(ctx, comp, baseRunPtr, candRunPtr, ns, &view)
 	s.populateComparisonHistories(ctx, comp, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplComparisonDetail.Execute(w, view); err != nil {
 		httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
+	}
+}
+
+func (s *Server) renderComparisonDetailMarkdown(w http.ResponseWriter, r *http.Request, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef) {
+	ctx := r.Context()
+	linkNamespace := s.linkNamespace(namespace)
+	view, baselineRun, candidateRun := s.buildComparisonDetailView(ctx, comparison, namespace, repoRef)
+	markdown := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{
+		Comparison:   comparison,
+		BaselineRun:  baselineRun,
+		CandidateRun: candidateRun,
+		HTMLURL:      comparisonDetailURL(repoRef, comparison.Name, "", linkNamespace, cmp.Or(comparison.Namespace, namespace)),
+	})
+
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, markdown); err != nil {
+		log.Printf("failed to write comparison markdown for %s/%s: %v", namespace, comparison.Name, err)
 	}
 }
 

@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/url"
@@ -1911,6 +1912,7 @@ type ComparisonDetailView struct {
 	Name          string
 	Namespace     string
 	LinkNamespace string
+	MarkdownLink  string
 	Verdict       v1alpha1.ComparisonVerdict
 	VerdictChip   string
 	Headline      string // e.g. "3f9c2e1 vs a81d0c4 · P(improvement) = 0.98"
@@ -2824,6 +2826,20 @@ func formatEvalsAdded(count int) string {
 	return fmt.Sprintf("%d evals added", count)
 }
 
+// comparisonDetailURL returns a repo-scoped comparison detail URL with suffix, falling back to /comparisons/{namespace}/{name}{suffix} when repoRef is unset.
+func comparisonDetailURL(repoRef RepoRef, name, suffix, linkNamespace, legacyNamespace string) string {
+	if name == "" {
+		return ""
+	}
+	if repoRef.Host != "" {
+		return repoLink(repoRef, "/comparisons/"+name+suffix, linkNamespace)
+	}
+	if namespace := cmp.Or(legacyNamespace, linkNamespace); namespace != "" {
+		return fmt.Sprintf("/comparisons/%s/%s%s", namespace, name, suffix)
+	}
+	return ""
+}
+
 // NewComparisonDetailView constructs a ComparisonDetailView from a Comparison and optional Runs.
 func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run, ref RepoRef, linkNS string) ComparisonDetailView {
 	if comp == nil {
@@ -2915,6 +2931,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		Name:             comp.Name,
 		Namespace:        comp.Namespace,
 		LinkNamespace:    linkNS,
+		MarkdownLink:     comparisonDetailURL(ref, comp.Name, ".md", linkNS, comp.Namespace),
 		Verdict:          comp.Status.Verdict,
 		VerdictChip:      verdictChipClass(comp.Status.Verdict),
 		Headline:         summary.Headline,
