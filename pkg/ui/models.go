@@ -552,30 +552,30 @@ const (
 
 // SuiteStratumView formats per-stratum coverage and score details for a modeled full-suite estimate.
 type SuiteStratumView struct {
-	Name           string
-	EvaluatedEvals int
-	TotalEvals     int
-	WeightPercent  string
-	CandidateScore string
-	Delta          string
+	Name           string `json:"name"`
+	EvaluatedEvals int    `json:"evaluatedEvals,omitempty"`
+	TotalEvals     int    `json:"totalEvals,omitempty"`
+	WeightPercent  string `json:"weightPercent,omitempty"`
+	CandidateScore string `json:"candidateScore,omitempty"`
+	Delta          string `json:"delta,omitempty"`
 }
 
 // SuiteEstimateView formats an unbiased full-suite score and optional delta modeled from a
 // prioritized eval subset for RunDetailView and ComparisonDetailView.
 type SuiteEstimateView struct {
-	Score                 string // e.g. "91.0%"
-	ScoreCI               string // e.g. "[76.4%, 93.7%]"
-	ScoreMethodTooltip    string
-	BaselineScore         string // e.g. "88.6%"
-	Delta                 string // e.g. "+2.4 pp"
-	DeltaCI               string // e.g. "[-1.8 pp, +6.1 pp]"
-	DeltaMethodTooltip    string
-	CoverageText          string // e.g. "48 / 433 evals evaluated"
-	CoveragePercent       string // e.g. "11.1%"
-	EvaluatedEvals        int
-	TotalEvals            int
-	HasFullStrataCoverage bool
-	Strata                []SuiteStratumView
+	Score                 string             `json:"score,omitempty"`   // e.g. "91.0%"
+	ScoreCI               string             `json:"scoreCI,omitempty"` // e.g. "[76.4%, 93.7%]"
+	ScoreMethodTooltip    string             `json:"-"`
+	BaselineScore         string             `json:"baselineScore,omitempty"` // e.g. "88.6%"
+	Delta                 string             `json:"delta,omitempty"`         // e.g. "+2.4 pp"
+	DeltaCI               string             `json:"deltaCI,omitempty"`       // e.g. "[-1.8 pp, +6.1 pp]"
+	DeltaMethodTooltip    string             `json:"-"`
+	CoverageText          string             `json:"coverageText,omitempty"`    // e.g. "48 / 433 evals evaluated"
+	CoveragePercent       string             `json:"coveragePercent,omitempty"` // e.g. "11.1%"
+	EvaluatedEvals        int                `json:"evaluatedEvals,omitempty"`
+	TotalEvals            int                `json:"totalEvals,omitempty"`
+	HasFullStrataCoverage bool               `json:"hasFullStrataCoverage,omitempty"`
+	Strata                []SuiteStratumView `json:"strata,omitempty"`
 }
 
 // NewSuiteEstimateView builds a formatted UI view model from a SuiteEstimateStatus when the
@@ -898,51 +898,57 @@ type ComparisonTableView struct {
 
 // ComparisonEvalRow represents a single eval row in the PR-comment table.
 type ComparisonEvalRow struct {
-	ID            string
-	BaseRate      string // e.g. "0.61"
-	CandRate      string // e.g. "0.84"
-	Delta         string // e.g. "+0.23"
-	HasCI         bool
-	CILeftPx      float64
-	CIWidthPx     float64
-	CIDotPx       float64
-	CILabel       string // e.g. "[+0.11, +0.35]"
-	StatusClass   string // good, bad, warn, neutral, pending
-	Label         string // improved, regressed, unchanged, inconclusive, running, new
-	CandidateOnly bool   // true when eval exists only in the candidate Run (not in baseline)
-	Pairs         int
-	Wins          int
-	Losses        int
-	Ties          int
-	PImprovement  *float64
-	DroppedCand   int
-	DroppedBase   int
-	SamplesRun    int
-	Decision      string
-	SuggestedNext int
-	Tokens        *v1alpha1.EvalTokens
-	Affinity      string // always, matched, unmatched
-	LatencyStr    string
-	CostStr       string
-	CostSource    v1alpha1.CostSource
-	CostTooltip   string
+	ID            string               `json:"id"`
+	BaseRate      string               `json:"-"` // e.g. "0.61"
+	CandRate      string               `json:"-"` // e.g. "0.84"
+	Delta         string               `json:"-"` // e.g. "+0.23"
+	HasCI         bool                 `json:"-"`
+	CILeftPx      float64              `json:"-"`
+	CIWidthPx     float64              `json:"-"`
+	CIDotPx       float64              `json:"-"`
+	CILabel       string               `json:"-"`                       // e.g. "[+0.11, +0.35]"
+	StatusClass   string               `json:"-"`                       // good, bad, warn, neutral, pending
+	Label         string               `json:"label,omitempty"`         // improved, regressed, unchanged, inconclusive, running, new
+	CandidateOnly bool                 `json:"candidateOnly,omitempty"` // true when eval exists only in the candidate Run (not in baseline)
+	Pairs         int                  `json:"pairs,omitempty"`
+	Wins          int                  `json:"wins,omitempty"`
+	Losses        int                  `json:"losses,omitempty"`
+	Ties          int                  `json:"ties,omitempty"`
+	PImprovement  *float64             `json:"pImprovement,omitempty"`
+	DroppedCand   int                  `json:"droppedCandidate,omitempty"`
+	DroppedBase   int                  `json:"droppedBaseline,omitempty"`
+	SamplesRun    int                  `json:"samplesRun,omitempty"`
+	Decision      string               `json:"decision,omitempty"`
+	SuggestedNext int                  `json:"suggestedNext,omitempty"`
+	Tokens        *v1alpha1.EvalTokens `json:"tokens,omitempty"`
+	Affinity      string               `json:"affinity,omitempty"` // always, matched, unmatched
+	LatencyStr    string               `json:"-"`
+	CostStr       string               `json:"-"`
+	CostSource    v1alpha1.CostSource  `json:"costSource,omitempty"`
+	CostTooltip   string               `json:"-"`
 
 	// Multi-metric comparison fields
-	BaseLatencyStr  string // e.g. "8.50s / 12.00s"
-	CandLatencyStr  string // e.g. "6.01s / 9.78s"
-	DeltaLatencyStr string // e.g. "-2.49s"
+	BaseLatencyStr  string `json:"-"` // e.g. "8.50s / 12.00s"
+	CandLatencyStr  string `json:"-"` // e.g. "6.01s / 9.78s"
+	DeltaLatencyStr string `json:"-"` // e.g. "-2.49s"
 
-	BaseTokensStr  string // e.g. "3200"
-	CandTokensStr  string // e.g. "4399"
-	DeltaTokensStr string // e.g. "+1199"
+	BaseTokensStr  string `json:"-"` // e.g. "3200"
+	CandTokensStr  string `json:"-"` // e.g. "4399"
+	DeltaTokensStr string `json:"-"` // e.g. "+1199"
 
-	BaseCostStr     string // e.g. "$0.0010"
-	BaseCostTooltip string
-	CandCostStr     string // e.g. "$0.0013"
-	CandCostTooltip string
-	DeltaCostStr    string // e.g. "+$0.0003"
-	BaseSamplesLink string // link to baseline task samples list
-	CandSamplesLink string // link to candidate task samples list
+	BaseCostStr     string `json:"-"` // e.g. "$0.0010"
+	BaseCostTooltip string `json:"-"`
+	CandCostStr     string `json:"-"` // e.g. "$0.0013"
+	CandCostTooltip string `json:"-"`
+	DeltaCostStr    string `json:"-"`                              // e.g. "+$0.0003"
+	BaseSamplesLink string `json:"baseSamplesLink,omitempty"`      // link to baseline task samples list
+	CandSamplesLink string `json:"candidateSamplesLink,omitempty"` // link to candidate task samples list
+
+	BaseRateValue      *float64                          `json:"baseRate,omitempty"`
+	CandidateRateValue *float64                          `json:"candidateRate,omitempty"`
+	DeltaValue         *float64                          `json:"delta,omitempty"`
+	DeltaCI            *v1alpha1.DeltaConfidenceInterval `json:"deltaCI,omitempty"`
+	CostUSD            *float64                          `json:"costUSD,omitempty"`
 }
 
 // FormatCostTooltip returns a human-readable tooltip describing the cost provenance.
@@ -1102,6 +1108,9 @@ func candidateOnlyEvalRow(eval v1alpha1.EvalStatus, candidateRunName, namespace 
 		CandCostStr:     costStr,
 		CandCostTooltip: costTooltip,
 		CandSamplesLink: candidateLink,
+
+		CandidateRateValue: rate,
+		CostUSD:            eval.CostUSD,
 	}
 }
 
@@ -1431,6 +1440,12 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 			DeltaCostStr:    deltaCostStr,
 			BaseSamplesLink: baseLink,
 			CandSamplesLink: candLink,
+
+			BaseRateValue:      task.BaseRate,
+			CandidateRateValue: task.CandidateRate,
+			DeltaValue:         task.Delta,
+			DeltaCI:            task.DeltaCI,
+			CostUSD:            costUSD,
 		})
 	}
 	return append(rows, candidateOnlyEvalRows(comp, baseRun, candRun, candRunName, seen, ref, linkNS)...)
@@ -1848,12 +1863,12 @@ func anyDefaultCostSource(comp *v1alpha1.Comparison, candRun, baseRun *v1alpha1.
 
 // ComparisonBatchRow represents a single batch execution row in the comparison detail view.
 type ComparisonBatchRow struct {
-	Index        int
-	Phase        v1alpha1.ComparisonPhase
-	PhaseChip    string // e.g. "good", "pending", "bad", "neutral"
-	SampleRange  string // e.g. "1-8" or "—"
-	CandidateRun string
-	BaselineRun  string
+	Index        int                      `json:"index"`
+	Phase        v1alpha1.ComparisonPhase `json:"phase,omitempty"`
+	PhaseChip    string                   `json:"-"`                     // e.g. "good", "pending", "bad", "neutral"
+	SampleRange  string                   `json:"sampleRange,omitempty"` // e.g. "1-8" or "—"
+	CandidateRun string                   `json:"candidateRun,omitempty"`
+	BaselineRun  string                   `json:"baselineRun,omitempty"`
 }
 
 // ComparisonBatches extracts structured batch rows from a Comparison status.
@@ -1881,9 +1896,16 @@ func ComparisonBatches(comp *v1alpha1.Comparison) []ComparisonBatchRow {
 
 // ComparisonActionRow represents an actionable recommendation for a comparison eval.
 type ComparisonActionRow struct {
-	EvalID        string
-	SuggestedNext int
-	ShowEvalID    bool
+	EvalID        string `json:"evalID"`
+	SuggestedNext int    `json:"suggestedNext,omitempty"`
+	ShowEvalID    bool   `json:"-"`
+}
+
+// ComparisonPullRequest extends PullRequestSpec with UI state and URL fields on ComparisonDetailView.
+type ComparisonPullRequest struct {
+	*v1alpha1.PullRequestSpec
+	State string `json:"state,omitempty"`
+	URL   string `json:"url,omitempty"`
 }
 
 // ComparisonActions returns structured action hints for inconclusive evals in a Comparison.
@@ -1905,85 +1927,92 @@ func ComparisonActions(comp *v1alpha1.Comparison) []ComparisonActionRow {
 	return actions
 }
 
-// ComparisonDetailView is the view model for the /comparisons/<ns>/<name> detail page.
+// ComparisonDetailView is the view model for the /comparisons/<ns>/<name> detail page and .json endpoint.
 type ComparisonDetailView struct {
-	ActiveTab     NavTab
-	Repo          RepoRef
-	Name          string
-	Namespace     string
-	LinkNamespace string
-	MarkdownLink  string
-	Verdict       v1alpha1.ComparisonVerdict
-	VerdictChip   string
-	Headline      string // e.g. "3f9c2e1 vs a81d0c4 · P(improvement) = 0.98"
-	PImprovement  string // e.g. "0.98"
-	SummaryPath   string
-	Message       string
-	Metric        MetricFilter
+	ActiveTab         NavTab                     `json:"-"`
+	Repo              RepoRef                    `json:"-"`
+	Name              string                     `json:"name"`
+	Namespace         string                     `json:"namespace,omitempty"`
+	LinkNamespace     string                     `json:"-"`
+	MarkdownLink      string                     `json:"-"`
+	JSONLink          string                     `json:"-"`
+	Phase             v1alpha1.ComparisonPhase   `json:"phase,omitempty"`
+	Verdict           v1alpha1.ComparisonVerdict `json:"verdict,omitempty"`
+	VerdictChip       string                     `json:"-"`
+	Headline          string                     `json:"-"` // e.g. "3f9c2e1 vs a81d0c4 · P(improvement) = 0.98"
+	PImprovement      string                     `json:"-"` // e.g. "0.98"
+	PImprovementValue *float64                   `json:"pImprovement,omitempty"`
+	SummaryPath       string                     `json:"summaryPath,omitempty"`
+	Message           string                     `json:"message,omitempty"`
+	PullRequest       *ComparisonPullRequest     `json:"pullRequest,omitempty"`
+	Metric            MetricFilter               `json:"-"`
 
-	Evals           []ComparisonEvalRow
-	NewEvalsCount   int
-	HasTokens       bool
-	HasLatency      bool
-	HasCost         bool
-	HasAffinity     bool
-	AffinityMatched int
+	Evals           []ComparisonEvalRow `json:"evals,omitempty"`
+	NewEvalsCount   int                 `json:"newEvalsCount,omitempty"`
+	HasTokens       bool                `json:"-"`
+	HasLatency      bool                `json:"-"`
+	HasCost         bool                `json:"-"`
+	HasAffinity     bool                `json:"-"`
+	AffinityMatched int                 `json:"affinityMatched,omitempty"`
 
-	DiscoveredNewEvalsCount int
-	UnrunNewEvals           []string
+	DiscoveredNewEvalsCount int      `json:"discoveredNewEvalsCount,omitempty"`
+	UnrunNewEvals           []string `json:"unrunNewEvals,omitempty"`
 
-	Batches []ComparisonBatchRow
-	Actions []ComparisonActionRow
+	Batches []ComparisonBatchRow  `json:"batches,omitempty"`
+	Actions []ComparisonActionRow `json:"actions,omitempty"`
 
 	// Deltas are the Quality, Tokens and Cost changes from the baseline Run to the candidate Run.
-	Deltas RunDeltas
+	Deltas RunDeltas `json:"-"`
 
 	// RegressedEvals lists evals labeled regressed, most negative delta first.
-	RegressedEvals []RegressedEvalRow
+	RegressedEvals []RegressedEvalRow `json:"-"`
 	// EvaluatedEvals counts the evals in status.evals that were not skipped.
-	EvaluatedEvals int
+	EvaluatedEvals int `json:"evaluatedEvals,omitempty"`
 
 	// SuiteEstimate holds the modeled full-suite score, delta, and coverage when evaluated on a subset.
-	SuiteEstimate *SuiteEstimateView
+	SuiteEstimate *SuiteEstimateView `json:"suiteEstimate,omitempty"`
 
 	// Summary contains aggregate comparison headline and footer data.
-	Summary ComparisonSummaryData
+	Summary ComparisonSummaryData `json:"-"`
 
 	// Version is the application/controller version.
-	Version string
+	Version string `json:"-"`
 
 	// Footer data
-	BaseRun          string
-	BaseCommit       string
-	BaseCommitShort  string
-	CandRun          string
-	CandCommit       string
-	CandCommitShort  string
-	BaselineModel    string
-	CandidateModel   string
-	ModelsDiffer     bool
-	IsPRComparison   bool
-	BaselineLabel    string
-	CandidateLabel   string
-	TotalSamples     int
-	TotalPairs       int
-	TotalDroppedCand int
-	TotalDroppedBase int
-	CostUSD          *float64
-	PossibleSamples  int
-	SamplesSummary   string
+	BaseRun          string               `json:"baselineRun,omitempty"`
+	BaseRunLink      string               `json:"baselineRunLink,omitempty"`
+	BaseCommit       string               `json:"baselineCommit,omitempty"`
+	BaseCommitShort  string               `json:"-"`
+	CandRun          string               `json:"candidateRun,omitempty"`
+	CandRunLink      string               `json:"candidateRunLink,omitempty"`
+	CandCommit       string               `json:"candidateCommit,omitempty"`
+	CandCommitShort  string               `json:"-"`
+	BaselineModel    string               `json:"baselineModel,omitempty"`
+	CandidateModel   string               `json:"candidateModel,omitempty"`
+	ModelsDiffer     bool                 `json:"-"`
+	IsPRComparison   bool                 `json:"-"`
+	BaselineLabel    string               `json:"-"`
+	CandidateLabel   string               `json:"-"`
+	TotalSamples     int                  `json:"totalSamples,omitempty"`
+	TotalPairs       int                  `json:"totalPairs,omitempty"`
+	TotalDroppedCand int                  `json:"totalDroppedCandidate,omitempty"`
+	TotalDroppedBase int                  `json:"totalDroppedBaseline,omitempty"`
+	CostUSD          *float64             `json:"costUSD,omitempty"`
+	Tokens           *v1alpha1.EvalTokens `json:"tokens,omitempty"`
+	PossibleSamples  int                  `json:"possibleSamples,omitempty"`
+	SamplesSummary   string               `json:"-"`
 
 	// Histories contains per-eval CI history points and inline SVG for evals with pairs >= 2.
-	Histories []ComparisonEvalHistory
+	Histories []ComparisonEvalHistory `json:"-"`
 
 	// HistoryNote is set when comparison history cannot be loaded (e.g. "artifact storage unavailable" or "history not available").
-	HistoryNote string
+	HistoryNote string `json:"-"`
 
-	TotalCostStr   string
-	BudgetStr      string
-	BudgetNote     string
-	TotalTokensStr string
-	LatencySummary string
+	TotalCostStr   string `json:"-"`
+	BudgetStr      string `json:"-"`
+	BudgetNote     string `json:"-"`
+	TotalTokensStr string `json:"-"`
+	LatencySummary string `json:"-"`
 }
 
 // TableView converts ComparisonDetailView to a ComparisonTableView for the comparison_table sub-template.
@@ -2853,16 +2882,21 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	hasCost := false
 	hasAffinity := false
 	newEvalsCount := 0
-	var totalTokens int
-	var totalReasoning int
+	var totalTokens *v1alpha1.EvalTokens
 	for _, tr := range taskRows {
 		if tr.CandidateOnly {
 			newEvalsCount++
 		}
 		if tr.Tokens != nil {
 			hasTokens = true
-			totalTokens += tr.Tokens.Total
-			totalReasoning += tr.Tokens.Reasoning
+			if totalTokens == nil {
+				totalTokens = &v1alpha1.EvalTokens{}
+			}
+			totalTokens.Input += tr.Tokens.Input
+			totalTokens.Output += tr.Tokens.Output
+			totalTokens.Total += tr.Tokens.Total
+			totalTokens.Reasoning += tr.Tokens.Reasoning
+			totalTokens.CacheRead += tr.Tokens.CacheRead
 		}
 		if tr.CandLatencyStr != "" || tr.BaseLatencyStr != "" || tr.LatencyStr != "" {
 			hasLatency = true
@@ -2875,12 +2909,13 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		}
 	}
 
+	costUSD := summary.CostUSD
+	if costUSD == nil && candRun != nil {
+		costUSD = candRun.Status.CostUSD
+	}
 	var totalCostUSD float64
-	if summary.CostUSD != nil {
-		totalCostUSD = *summary.CostUSD
-		hasCost = true
-	} else if candRun != nil && candRun.Status.CostUSD != nil {
-		totalCostUSD = *candRun.Status.CostUSD
+	if costUSD != nil {
+		totalCostUSD = *costUSD
 		hasCost = true
 	}
 
@@ -2912,11 +2947,11 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	}
 
 	var totalTokensFormatted string
-	if hasTokens {
-		if totalReasoning > 0 {
-			totalTokensFormatted = fmt.Sprintf("%d (+%d R)", totalTokens, totalReasoning)
+	if hasTokens && totalTokens != nil {
+		if totalTokens.Reasoning > 0 {
+			totalTokensFormatted = fmt.Sprintf("%d (+%d R)", totalTokens.Total, totalTokens.Reasoning)
 		} else {
-			totalTokensFormatted = fmt.Sprintf("%d", totalTokens)
+			totalTokensFormatted = fmt.Sprintf("%d", totalTokens.Total)
 		}
 	}
 
@@ -2925,57 +2960,80 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		affinityMatched = comp.Status.Summary.AffinityMatched
 	}
 
+	var pullRequest *ComparisonPullRequest
+	if comp.Spec.PullRequest != nil {
+		pullRequest = &ComparisonPullRequest{
+			PullRequestSpec: comp.Spec.PullRequest,
+			State:           strings.TrimSpace(comp.Labels[consumer.LabelPRState]),
+			URL:             BuildGitHubPRURL(comp.Spec.PullRequest.Repository, comp.Spec.PullRequest.Number),
+		}
+	}
+	var baseRunLink, candRunLink string
+	if summary.BaseRun != "" {
+		baseRunLink = runLink(ref, summary.BaseRun, linkNS, comp.Namespace)
+	}
+	if summary.CandRun != "" {
+		candRunLink = runLink(ref, summary.CandRun, linkNS, comp.Namespace)
+	}
+
 	return ComparisonDetailView{
-		ActiveTab:        NavTabComparisons,
-		Repo:             ref,
-		Name:             comp.Name,
-		Namespace:        comp.Namespace,
-		LinkNamespace:    linkNS,
-		MarkdownLink:     comparisonDetailURL(ref, comp.Name, ".md", linkNS, comp.Namespace),
-		Verdict:          comp.Status.Verdict,
-		VerdictChip:      verdictChipClass(comp.Status.Verdict),
-		Headline:         summary.Headline,
-		PImprovement:     summary.PImprovement,
-		SummaryPath:      comp.Status.SummaryPath,
-		Message:          comp.Status.Message,
-		Metric:           MetricFilterAll,
-		Evals:            taskRows,
-		NewEvalsCount:    newEvalsCount,
-		HasTokens:        hasTokens,
-		HasLatency:       hasLatency,
-		HasCost:          hasCost,
-		HasAffinity:      hasAffinity,
-		AffinityMatched:  affinityMatched,
-		TotalCostStr:     totalCostFormatted,
-		BudgetStr:        budgetFormatted,
-		BudgetNote:       budgetNote,
-		TotalTokensStr:   totalTokensFormatted,
-		Batches:          ComparisonBatches(comp),
-		Actions:          ComparisonActions(comp),
-		Deltas:           ComputeRunDeltas(comp, baseRun, candRun),
-		RegressedEvals:   RegressedEvalRows(comp),
-		EvaluatedEvals:   evaluatedEvalCount(comp),
-		SuiteEstimate:    NewSuiteEstimateView(comp.Status.SuiteEstimate),
-		Summary:          summary,
-		BaseRun:          summary.BaseRun,
-		BaseCommit:       summary.BaseCommit,
-		BaseCommitShort:  summary.BaseCommitShort,
-		CandRun:          summary.CandRun,
-		CandCommit:       summary.CandCommit,
-		CandCommitShort:  summary.CandCommitShort,
-		BaselineModel:    summary.BaselineModel,
-		CandidateModel:   summary.CandidateModel,
-		ModelsDiffer:     summary.ModelsDiffer,
-		IsPRComparison:   summary.IsPRComparison,
-		BaselineLabel:    summary.BaselineLabel,
-		CandidateLabel:   summary.CandidateLabel,
-		TotalSamples:     summary.TotalSamples,
-		TotalPairs:       summary.TotalPairs,
-		TotalDroppedCand: summary.TotalDroppedCand,
-		TotalDroppedBase: summary.TotalDroppedBase,
-		CostUSD:          summary.CostUSD,
-		PossibleSamples:  summary.PossibleSamples,
-		SamplesSummary:   summary.SamplesSummary,
+		ActiveTab:         NavTabComparisons,
+		Repo:              ref,
+		Name:              comp.Name,
+		Namespace:         comp.Namespace,
+		LinkNamespace:     linkNS,
+		MarkdownLink:      comparisonDetailURL(ref, comp.Name, ".md", linkNS, comp.Namespace),
+		JSONLink:          detailJSONLink(ref, "comparisons", comp.Name, linkNS, comp.Namespace),
+		Phase:             comp.Status.Phase,
+		Verdict:           comp.Status.Verdict,
+		VerdictChip:       verdictChipClass(comp.Status.Verdict),
+		Headline:          summary.Headline,
+		PImprovement:      summary.PImprovement,
+		PImprovementValue: comp.Status.PImprovement,
+		SummaryPath:       comp.Status.SummaryPath,
+		Message:           comp.Status.Message,
+		PullRequest:       pullRequest,
+		Metric:            MetricFilterAll,
+		Evals:             taskRows,
+		NewEvalsCount:     newEvalsCount,
+		HasTokens:         hasTokens,
+		HasLatency:        hasLatency,
+		HasCost:           hasCost,
+		HasAffinity:       hasAffinity,
+		AffinityMatched:   affinityMatched,
+		TotalCostStr:      totalCostFormatted,
+		BudgetStr:         budgetFormatted,
+		BudgetNote:        budgetNote,
+		TotalTokensStr:    totalTokensFormatted,
+		Batches:           ComparisonBatches(comp),
+		Actions:           ComparisonActions(comp),
+		Deltas:            ComputeRunDeltas(comp, baseRun, candRun),
+		RegressedEvals:    RegressedEvalRows(comp),
+		EvaluatedEvals:    evaluatedEvalCount(comp),
+		SuiteEstimate:     NewSuiteEstimateView(comp.Status.SuiteEstimate),
+		Summary:           summary,
+		BaseRun:           summary.BaseRun,
+		BaseRunLink:       baseRunLink,
+		BaseCommit:        summary.BaseCommit,
+		BaseCommitShort:   summary.BaseCommitShort,
+		CandRun:           summary.CandRun,
+		CandRunLink:       candRunLink,
+		CandCommit:        summary.CandCommit,
+		CandCommitShort:   summary.CandCommitShort,
+		BaselineModel:     summary.BaselineModel,
+		CandidateModel:    summary.CandidateModel,
+		ModelsDiffer:      summary.ModelsDiffer,
+		IsPRComparison:    summary.IsPRComparison,
+		BaselineLabel:     summary.BaselineLabel,
+		CandidateLabel:    summary.CandidateLabel,
+		TotalSamples:      summary.TotalSamples,
+		TotalPairs:        summary.TotalPairs,
+		TotalDroppedCand:  summary.TotalDroppedCand,
+		TotalDroppedBase:  summary.TotalDroppedBase,
+		CostUSD:           costUSD,
+		Tokens:            totalTokens,
+		PossibleSamples:   summary.PossibleSamples,
+		SamplesSummary:    summary.SamplesSummary,
 	}
 }
 

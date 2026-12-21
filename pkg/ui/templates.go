@@ -2121,6 +2121,9 @@ const comparisonDetailTemplate = `
   {{- if .MarkdownLink }}
   <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
   {{- end }}
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   <style>` + baseCSS + reasonCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
