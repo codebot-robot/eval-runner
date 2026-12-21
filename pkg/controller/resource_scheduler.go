@@ -686,7 +686,9 @@ func (r *RunReconciler) buildEvalAction(
 	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, setupCost float64, warmSandbox bool,
 ) scheduler.Action {
 	origin := scheduler.OriginBranchHead
-	if run.Labels[consumer.LabelPR] != "" {
+	if run.Labels[LabelRole] == RoleCandidateBackfill {
+		origin = scheduler.OriginPullRequestBackfill
+	} else if run.Labels[consumer.LabelPR] != "" {
 		origin = scheduler.OriginPullRequest
 	} else if run.Labels[consumer.LabelTopUp] != "" {
 		origin = scheduler.OriginBranchTopUp
