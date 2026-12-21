@@ -119,19 +119,7 @@ func TruncateNoteIDLists(notes string) string {
 // EscapeCell sanitizes an untrusted string for use in Markdown tables and comment text:
 // collapses newlines, HTML-escapes raw tags (<, >), and escapes Markdown formatting characters.
 func EscapeCell(s string) string {
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, "<", "&lt;")
-	s = strings.ReplaceAll(s, ">", "&gt;")
-	s = strings.ReplaceAll(s, "|", `\|`)
-	s = strings.ReplaceAll(s, "`", `\`+"`")
-	s = strings.ReplaceAll(s, "*", `\*`)
-	s = strings.ReplaceAll(s, "_", `\_`)
-	s = strings.ReplaceAll(s, "[", `\[`)
-	s = strings.ReplaceAll(s, "]", `\]`)
-	return s
+	return ui.EscapeMarkdownCell(s)
 }
 
 // ComparisonNotes extracts the single-line notes to render under the verdict in PR comments:
@@ -590,23 +578,7 @@ func RenderComparisonMarkdown(comp *v1alpha1.Comparison, baseRun, candRun *v1alp
 // FormatSuiteEstimateMarkdown formats a single-line markdown summary of a modeled full-suite
 // score and delta from a prioritized eval subset, or returns empty when not a subset estimate.
 func FormatSuiteEstimateMarkdown(estimate *v1alpha1.SuiteEstimateStatus) string {
-	if estimate == nil || !estimate.IsSubset || estimate.TotalEvals <= 0 {
-		return ""
-	}
-	var builder strings.Builder
-	fmt.Fprintf(&builder, "Estimated full-suite score: **%.1f%%** (95%% CI `[%.1f%%, %.1f%%]`",
-		estimate.Score*100.0, estimate.ScoreCI.Lower*100.0, estimate.ScoreCI.Upper*100.0)
-	if estimate.Delta != nil {
-		fmt.Fprintf(&builder, ", Δ **%+.1f pp**", *estimate.Delta*100.0)
-		if estimate.DeltaCI != nil {
-			fmt.Fprintf(&builder, " `[%+.1f pp, %+.1f pp]`", estimate.DeltaCI.Lower*100.0, estimate.DeltaCI.Upper*100.0)
-		}
-	}
-	fmt.Fprintf(&builder, ") — **%d / %d evals evaluated** (modeled from stratified subset)", estimate.EvaluatedEvals, estimate.TotalEvals)
-	if !estimate.HasFullStrataCoverage {
-		builder.WriteString(" · *partial strata coverage*")
-	}
-	return builder.String()
+	return ui.FormatSuiteEstimateMarkdown(estimate)
 }
 
 // RenderCheckRunText renders the markdown text body for a GitHub Check Run:
