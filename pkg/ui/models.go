@@ -467,44 +467,51 @@ func formatDurationSeconds(seconds float64) string {
 	return fmt.Sprintf("%dh %dm", hours, remainingMinutes)
 }
 
-// RunEvalRow represents a single eval in the /runs/<ns>/<name> detail view.
+// RunEvalRow represents a single eval in the /runs/<ns>/<name> detail view and .json endpoint.
 type RunEvalRow struct {
-	ID                   string
-	Phase                v1alpha1.EvalPhase
-	PhaseChip            string // good, bad, warn, neutral, pending
-	RateStr              string // e.g. "84%"
-	TrendText            string // e.g. "▲ +10%" or "▼ -10%"
-	TrendClass           string // "good", "bad", or empty
-	TrendTitle           string // e.g. "Previous run run-1: 74%"
-	HasCI                bool
-	CILeftPx             float64
-	CIWidthPx            float64
-	CIDotPx              float64
-	CILabel              string // e.g. "[0.72, 0.95]"
-	Samples              int
-	Successes            int
-	Method               string // e.g. "wilson", "t"
-	LogPath              string // text path or URI
-	SamplesLink          string // e.g. "/runs/<ns>/<name>/evals/<eval>/samples"
-	Message              string
-	ErrorSamples         int
-	ErrorSummary         string
-	SampleRange          string // e.g. "samples 9-16"
-	SamplesDone          int
-	SamplesPlanned       int
-	ProgressPct          float64
-	ProgressText         string // e.g. "8 of 96 samples"
-	LatencyStr           string // e.g. "6.01s / 9.78s"
-	TokensStr            string // e.g. "4399"
-	InputTokens          string
-	OutputTokens         string
-	ReasoningStr         string // e.g. "133"
-	CacheReadStr         string // e.g. "0"
-	CostStr              string // e.g. "$0.0013"
-	CostSource           v1alpha1.CostSource
-	CostTooltip          string // "default prices" or "configmap prices"
-	ArtifactsUnavailable bool
-	ArtifactCount        int
+	ID                   string                       `json:"id"`
+	EvalSet              string                       `json:"evalSet,omitempty"`
+	Phase                v1alpha1.EvalPhase           `json:"phase,omitempty"`
+	PhaseChip            string                       `json:"-"` // good, bad, warn, neutral, pending
+	RateStr              string                       `json:"-"` // e.g. "84%"
+	SuccessRate          *float64                     `json:"successRate,omitempty"`
+	MeanScore            *float64                     `json:"meanScore,omitempty"`
+	SuccessRateCI        *v1alpha1.ConfidenceInterval `json:"successRateCI,omitempty"`
+	TrendText            string                       `json:"-"` // e.g. "▲ +10%" or "▼ -10%"
+	TrendClass           string                       `json:"-"` // "good", "bad", or empty
+	TrendTitle           string                       `json:"-"` // e.g. "Previous run run-1: 74%"
+	HasCI                bool                         `json:"-"`
+	CILeftPx             float64                      `json:"-"`
+	CIWidthPx            float64                      `json:"-"`
+	CIDotPx              float64                      `json:"-"`
+	CILabel              string                       `json:"-"` // e.g. "[0.72, 0.95]"
+	Samples              int                          `json:"samples,omitempty"`
+	Successes            int                          `json:"successes,omitempty"`
+	Method               string                       `json:"-"`                     // e.g. "wilson", "t"
+	LogPath              string                       `json:"logPath,omitempty"`     // text path or URI
+	SamplesLink          string                       `json:"samplesLink,omitempty"` // e.g. "/runs/<ns>/<name>/evals/<eval>/samples"
+	Message              string                       `json:"message,omitempty"`
+	ErrorSamples         int                          `json:"errorSamples,omitempty"`
+	ErrorSummary         string                       `json:"errorSummary,omitempty"`
+	SampleRange          string                       `json:"sampleRange,omitempty"` // e.g. "samples 9-16"
+	SamplesDone          int                          `json:"samplesDone,omitempty"`
+	SamplesPlanned       int                          `json:"samplesPlanned,omitempty"`
+	ProgressPct          float64                      `json:"-"`
+	ProgressText         string                       `json:"-"` // e.g. "8 of 96 samples"
+	Latency              *v1alpha1.EvalLatency        `json:"latency,omitempty"`
+	LatencyStr           string                       `json:"-"` // e.g. "6.01s / 9.78s"
+	Tokens               *v1alpha1.EvalTokens         `json:"tokens,omitempty"`
+	TokensStr            string                       `json:"-"` // e.g. "4399"
+	InputTokens          string                       `json:"-"`
+	OutputTokens         string                       `json:"-"`
+	ReasoningStr         string                       `json:"-"` // e.g. "133"
+	CacheReadStr         string                       `json:"-"` // e.g. "0"
+	CostUSD              *float64                     `json:"costUSD,omitempty"`
+	CostStr              string                       `json:"-"` // e.g. "$0.0013"
+	CostSource           v1alpha1.CostSource          `json:"costSource,omitempty"`
+	CostTooltip          string                       `json:"-"` // "default prices" or "configmap prices"
+	ArtifactsUnavailable bool                         `json:"-"`
+	ArtifactCount        int                          `json:"artifactCount,omitempty"`
 }
 
 // LogURL returns a browsable web URL for the eval's LogPath if it is a gs:// or http(s):// URI.
@@ -646,50 +653,55 @@ func formatSuiteStrataViews(strata []v1alpha1.SuiteStratumStatus) []SuiteStratum
 	return views
 }
 
-// RunDetailView is the view model for the /runs/<ns>/<name> detail page.
+// RunDetailView is the view model for the /runs/<ns>/<name> detail page and .json endpoint.
 type RunDetailView struct {
-	ActiveTab       NavTab
-	Repo            RepoRef
-	Name            string
-	Namespace       string
-	LinkNamespace   string
-	Phase           v1alpha1.RunPhase
-	PhaseChip       string
-	RepoURL         string
-	Commit          string
-	CommitShort     string
-	Model           string
-	Age             string
-	ArtifactsPrefix string
-	ArtifactFooter  string
-	Version         string
-	Message         string
-	Metric          MetricFilter
-	TotalCost       string
-	LatencySummary  string
-	TokensSummary   string
+	ActiveTab       NavTab               `json:"-"`
+	Repo            RepoRef              `json:"-"`
+	Name            string               `json:"name"`
+	Namespace       string               `json:"namespace,omitempty"`
+	LinkNamespace   string               `json:"-"`
+	JSONLink        string               `json:"-"`
+	Phase           v1alpha1.RunPhase    `json:"phase,omitempty"`
+	PhaseChip       string               `json:"-"`
+	RepoURL         string               `json:"repoURL,omitempty"`
+	Commit          string               `json:"commit,omitempty"`
+	CommitShort     string               `json:"-"`
+	Model           string               `json:"model,omitempty"`
+	Age             string               `json:"-"`
+	ArtifactsPrefix string               `json:"artifactsPrefix,omitempty"`
+	ArtifactFooter  string               `json:"-"`
+	Version         string               `json:"-"`
+	Message         string               `json:"message,omitempty"`
+	Metric          MetricFilter         `json:"-"`
+	TotalCost       string               `json:"-"`
+	CostUSD         *float64             `json:"costUSD,omitempty"`
+	LatencySummary  string               `json:"-"`
+	TokensSummary   string               `json:"-"`
+	Tokens          *v1alpha1.EvalTokens `json:"tokens,omitempty"`
 
 	// Discovered manifest
-	ManifestPath        string
-	ManifestLink        string
-	RawManifestLink     string
-	ManifestUnavailable bool
+	ManifestPath        string `json:"manifestPath,omitempty"`
+	ManifestLink        string `json:"manifestLink,omitempty"`
+	RawManifestLink     string `json:"rawManifestLink,omitempty"`
+	ManifestUnavailable bool   `json:"-"`
 
 	// Summary
-	EvalsSummary      string
-	EvalsCompleted    int
-	EvalsFailed       int
-	EvalsTotal        int
-	TotalSamples      int
-	ErrorEvals        int
-	TotalErrorSamples int
-	SampleRange       string // e.g. "samples 9-16"
-	MeanSuccessRate   string
-	SuccessRateRange  string
-	CompactRates      string
-	SuiteEstimate     *SuiteEstimateView
+	EvalsSummary          string               `json:"-"`
+	EvalsCompleted        int                  `json:"evalsCompleted,omitempty"`
+	EvalsFailed           int                  `json:"evalsFailed,omitempty"`
+	EvalsTotal            int                  `json:"evalsTotal,omitempty"`
+	TotalSamples          int                  `json:"totalSamples,omitempty"`
+	ErrorEvals            int                  `json:"errorEvals,omitempty"`
+	TotalErrorSamples     int                  `json:"totalErrorSamples,omitempty"`
+	SampleRange           string               `json:"sampleRange,omitempty"` // e.g. "samples 9-16"
+	MeanSuccessRate       string               `json:"-"`
+	MeanSuccessRateValue  *float64             `json:"meanSuccessRate,omitempty"`
+	SuccessRateRange      string               `json:"-"`
+	SuccessRateRangeValue *v1alpha1.ScoreRange `json:"successRateRange,omitempty"`
+	CompactRates          string               `json:"-"`
+	SuiteEstimate         *SuiteEstimateView   `json:"suiteEstimate,omitempty"`
 
-	Evals []RunEvalRow
+	Evals []RunEvalRow `json:"evals,omitempty"`
 }
 
 // ComparisonListItem represents a single comparison row in the /comparisons list view.

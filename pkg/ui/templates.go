@@ -1529,6 +1529,9 @@ const runDetailTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .Name }} · Run · eval-runner</title>
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   {{- if eq .Phase "Running" }}
   <meta http-equiv="refresh" content="15">
   {{- end }}
