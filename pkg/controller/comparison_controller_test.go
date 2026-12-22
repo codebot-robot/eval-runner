@@ -20245,3 +20245,177 @@ func TestComparisonReconciler_SameCommitModelChange_StaleBatchHandling(t *testin
 		}
 	})
 }
+
+func TestComparisonReconciler_RepeatableCommandEvalExtraSamples(t *testing.T) {
+	scheme := setupScheme(t)
+	const (
+		namespace = "eval-runner"
+		repoURL   = "https://github.com/gke-labs/kube-agents.git"
+		modelName = "mockllm/model"
+	)
+
+	storeSingleSample := func(fakeStorage *fakes.FakeStorageClient, commit, runName, evalID string, score float64) string {
+		key := fmt.Sprintf("test-bucket/runs/%s/%s/%s/log.json", commit, runName, evalID)
+		fakeStorage.Objects[key] = fakes.FakeObject{
+			Data: makeSyntheticInspectLogWithDataset(evalID, []stats.SampleScore{{ID: "1", Score: score}}, 1),
+		}
+		return "gs://" + key
+	}
+
+	completedStatus := func(fakeStorage *fakes.FakeStorageClient, commit, runName, evalID string, score float64, sampleRange *v1alpha1.SampleRange, discovery *v1alpha1.RunDiscoveryStatus) v1alpha1.RunStatus {
+		return v1alpha1.RunStatus{
+			Phase:     v1alpha1.RunPhaseCompleted,
+			Discovery: discovery,
+			Evals: []v1alpha1.EvalStatus{{
+				ID: evalID, Phase: v1alpha1.EvalPhaseCompleted,
+				LogPath: storeSingleSample(fakeStorage, commit, runName, evalID, score),
+				Samples: 1, PossibleSamples: 1, SampleRange: sampleRange,
+			}},
+		}
+	}
+
+	setupFixture := func(t *testing.T, comparisonName string, eval v1alpha1.ManifestEval, extraSamples int) (client.Client, *fakes.FakeStorageClient, *ComparisonReconciler, ctrl.Request) {
+		t.Helper()
+		fakeStorage := fakes.NewFakeStorageClient()
+		sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakeStorage))
+		if err != nil {
+			t.Fatalf("create GCS sink: %v", err)
+		}
+		rawManifest, err := json.Marshal(v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{eval}})
+		if err != nil {
+			t.Fatalf("marshal manifest: %v", err)
+		}
+		manifestKey := "test-bucket/runs/cand-commit/manifest.json"
+		fakeStorage.Objects[manifestKey] = fakes.FakeObject{Data: rawManifest}
+
+		sampleRange := &v1alpha1.SampleRange{Start: 1, End: 8}
+		makeSeedRun := func(name, commit string, score float64, discovery *v1alpha1.RunDiscoveryStatus) *v1alpha1.Run {
+			return &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec: v1alpha1.RunSpec{
+					Repo:        v1alpha1.RepoSpec{URL: repoURL, Commit: commit},
+					Model:       modelName,
+					SampleRange: sampleRange,
+				},
+				Status: completedStatus(fakeStorage, commit, name, eval.ID, score, sampleRange, discovery),
+			}
+		}
+		baselineRun := makeSeedRun(comparisonName+"-base", "base-commit", 0.0, nil)
+		candidateRun := makeSeedRun(comparisonName+"-cand", "cand-commit", 1.0, &v1alpha1.RunDiscoveryStatus{ManifestPath: "gs://" + manifestKey})
+		comparison := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: comparisonName, Namespace: namespace, UID: types.UID(comparisonName + "-uid")},
+			Spec: v1alpha1.ComparisonSpec{
+				Baseline:     v1alpha1.ComparisonRunRef{Run: baselineRun.Name},
+				Candidate:    v1alpha1.ComparisonRunRef{Run: candidateRun.Name},
+				Sampling:     &v1alpha1.ComparisonSamplingSpec{BatchSize: 8, MaxSamplesPerEval: 64},
+				ExtraSamples: extraSamples,
+			},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baselineRun, candidateRun, comparison).WithStatusSubresource(baselineRun, candidateRun, comparison).Build()
+		reconciler := &ComparisonReconciler{Client: fakeClient, Scheme: scheme, ArtifactSink: sink}
+		request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: comparisonName}}
+		return fakeClient, fakeStorage, reconciler, request
+	}
+
+	reconcileAndGet := func(t *testing.T, fakeClient client.Client, reconciler *ComparisonReconciler, request ctrl.Request) v1alpha1.Comparison {
+		t.Helper()
+		if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+			t.Fatalf("reconcile failed: %v", err)
+		}
+		var comparison v1alpha1.Comparison
+		if err := fakeClient.Get(t.Context(), request.NamespacedName, &comparison); err != nil {
+			t.Fatalf("get comparison: %v", err)
+		}
+		return comparison
+	}
+
+	t.Run("NoAutoLoopThenExtraSamplesRunsOneTrialPerBatch", func(t *testing.T) {
+		eval := v1alpha1.ManifestEval{
+			ID: "k8s/fix-pod", Spec: "k8s/fix-pod",
+			Command:   []string{"bash", "run.sh"},
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		}
+		fakeClient, fakeStorage, reconciler, request := setupFixture(t, "cmd-comp", eval, 0)
+
+		// Without extraSamples, automatic adaptive batching must stop after batch 1.
+		comparison := reconcileAndGet(t, fakeClient, reconciler, request)
+		if comparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(comparison.Status.Batches) != 1 {
+			t.Fatalf("expected completion after batch 1 without extraSamples, got phase=%s batches=%d", comparison.Status.Phase, len(comparison.Status.Batches))
+		}
+
+		// Request 2 extra samples: schedules 2 separate 1-trial batches (batches 2 and 3).
+		comparison.Spec.ExtraSamples = 2
+		if err := fakeClient.Update(t.Context(), &comparison); err != nil {
+			t.Fatalf("update extraSamples: %v", err)
+		}
+
+		batch1Key := ComputeBatchKey(repoURL, "base-commit", modelName, []string{eval.ID}, v1alpha1.SampleRange{Start: 1, End: 8})
+		seenBatchKeys := map[string]bool{batch1Key: true}
+		trialScores := []struct{ baseline, candidate float64 }{{0.0, 1.0}, {1.0, 1.0}}
+
+		for index, scores := range trialScores {
+			batchIndex, wantStart := index+2, 9+index
+			comparison = reconcileAndGet(t, fakeClient, reconciler, request)
+			sampleRange := comparison.Status.Batches[batchIndex-1].SampleRange
+			if comparison.Status.Phase != v1alpha1.ComparisonPhaseRunning || comparison.Status.ExtraSamplesApplied != index+1 ||
+				len(comparison.Status.Batches) != batchIndex || sampleRange == nil || sampleRange.Start != wantStart || sampleRange.End != wantStart {
+				t.Fatalf("batch %d state mismatch: phase=%s applied=%d batches=%d range=%+v", batchIndex, comparison.Status.Phase, comparison.Status.ExtraSamplesApplied, len(comparison.Status.Batches), sampleRange)
+			}
+
+			completeBatchRun := func(name, commit string, score float64) v1alpha1.Run {
+				var run v1alpha1.Run
+				if err := fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &run); err != nil {
+					t.Fatalf("get batch %d run %s: %v", batchIndex, name, err)
+				}
+				run.Status = completedStatus(fakeStorage, commit, run.Name, eval.ID, score, sampleRange, nil)
+				if err := fakeClient.Status().Update(t.Context(), &run); err != nil {
+					t.Fatalf("complete batch %d run %s: %v", batchIndex, name, err)
+				}
+				return run
+			}
+			batchBaselineRun := completeBatchRun(comparison.Status.Batches[batchIndex-1].BaselineRun, "base-commit", scores.baseline)
+			completeBatchRun(comparison.Status.Batches[batchIndex-1].CandidateRun, "cand-commit", scores.candidate)
+
+			batchKey := batchBaselineRun.Labels[LabelBatchKey]
+			if batchKey == "" || seenBatchKeys[batchKey] {
+				t.Fatalf("batch %d baseline key %q missing or collided", batchIndex, batchKey)
+			}
+			seenBatchKeys[batchKey] = true
+		}
+
+		comparison = reconcileAndGet(t, fakeClient, reconciler, request)
+		if comparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted || comparison.Status.ExtraSamplesApplied != 2 || len(comparison.Status.Batches) != 3 {
+			t.Fatalf("final status mismatch: phase=%s applied=%d batches=%d", comparison.Status.Phase, comparison.Status.ExtraSamplesApplied, len(comparison.Status.Batches))
+		}
+		if len(comparison.Status.Evals) != 1 || comparison.Status.Evals[0].Pairs != 3 || comparison.Status.Evals[0].SamplesRun != 3 {
+			t.Fatalf("final eval status = %+v, want 3 pairs and 3 samplesRun", comparison.Status.Evals)
+		}
+
+		var artifact ComparisonArtifact
+		if err := json.Unmarshal(fakeStorage.Objects["test-bucket/comparisons/cmd-comp.json"].Data, &artifact); err != nil {
+			t.Fatalf("unmarshal comparison artifact: %v", err)
+		}
+		wantPairs := []PairedSampleScore{
+			{ID: "1", BaseScore: 0.0, CandidateScore: 1.0, Delta: 1.0},
+			{ID: "1", BaseScore: 0.0, CandidateScore: 1.0, Delta: 1.0},
+			{ID: "1", BaseScore: 1.0, CandidateScore: 1.0, Delta: 0.0},
+		}
+		if len(artifact.Evals) != 1 || !slices.Equal(artifact.Evals[0].PairsTable, wantPairs) {
+			t.Fatalf("artifact pairsTable = %+v, want %+v", artifact.Evals[0].PairsTable, wantPairs)
+		}
+	})
+
+	t.Run("FiniteInspectSingleSampleStillRejectedAsExhausted", func(t *testing.T) {
+		eval := v1alpha1.ManifestEval{ID: "docs/single_sample", Spec: "evals/doc.py@single"}
+		fakeClient, _, reconciler, request := setupFixture(t, "insp-comp", eval, 2)
+
+		comparison := reconcileAndGet(t, fakeClient, reconciler, request)
+		if comparison.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(comparison.Status.Batches) != 1 || comparison.Status.ExtraSamplesApplied != 2 {
+			t.Fatalf("expected finite Inspect eval to stay exhausted, got phase=%s batches=%d applied=%d", comparison.Status.Phase, len(comparison.Status.Batches), comparison.Status.ExtraSamplesApplied)
+		}
+		condition := meta.FindStatusCondition(comparison.Status.Conditions, v1alpha1.ConditionTypeExtraSamples)
+		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals {
+			t.Fatalf("expected ExtraSamples=False/%s, got %+v", v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals, condition)
+		}
+	})
+}

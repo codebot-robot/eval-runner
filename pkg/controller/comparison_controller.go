@@ -2023,6 +2023,17 @@ func (r *ComparisonReconciler) loadManifest(ctx context.Context, candRun, baseRu
 	return discovery.ParseManifest(data)
 }
 
+// isRepeatableCommandEval reports whether an eval is a single-sample command-only
+// sandbox eval that may run additional paired trials when extraSamples is explicitly
+// requested, without affecting automatic adaptive batching or finite-dataset Inspect
+// eval exhaustion.
+func isRepeatableCommandEval(manifest *v1alpha1.Manifest, evalID string, singleSamplePerBatch bool, possibleSamples, numPairs int, failed bool) bool {
+	if failed || numPairs == 0 || !singleSamplePerBatch || possibleSamples > 1 {
+		return false
+	}
+	return isCommandOnlySandboxTask(findManifestTask(manifest, evalID))
+}
+
 func (r *ComparisonReconciler) effectiveAffinityMode() string {
 	if strings.ToLower(strings.TrimSpace(r.affinityMode())) == configkeys.AffinityModePrune {
 		return configkeys.AffinityModePrune
@@ -2916,6 +2927,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		candCostUSD     *float64
 		baseCostUSD     *float64
 		possibleSamples int
+		singleSample    bool
 		exhausted       bool
 		failed          bool
 		budgetStopped   bool
@@ -2934,6 +2946,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		var allBaseLatencies []float64
 		var allTaskLatencies []float64
 		taskPossibleSamples := 0
+		completedBatches := 0
+		singleSamplePerBatch := true
 		candInputSum, candOutputSum := 0, 0
 		candReasoningSum, candCacheReadSum, candCacheWriteSum := 0, 0, 0
 		hasCandTokens := false
@@ -3163,6 +3177,11 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				}
 			}
 
+			completedBatches++
+			if len(candScores) != 1 || len(baseScores) != 1 {
+				singleSamplePerBatch = false
+			}
+
 			allCandScores = append(allCandScores, candScores...)
 			allBaseScores = append(allBaseScores, baseScores...)
 		}
@@ -3278,6 +3297,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			candCostUSD:     candCost,
 			baseCostUSD:     baseCost,
 			possibleSamples: taskPossibleSamples,
+			singleSample:    completedBatches > 0 && singleSamplePerBatch,
 			exhausted:       taskExhausted,
 			failed:          taskFailed,
 			est:             est,
@@ -3613,10 +3633,27 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	noEligibleExtraTasks := false
 	var noEligibleDetailMsg string
 	if extraRequested {
+		if subsetManifest == nil {
+			loadedManifest, manifestErr := r.loadManifest(ctx, &candidateRun, &baselineRun)
+			if manifestErr != nil {
+				if !artifacts.IsNotFound(manifestErr) {
+					return ctrl.Result{}, manifestErr
+				}
+				logger.V(1).Info("manifest not found while checking repeatable evals for extraSamples", "error", manifestErr)
+			} else {
+				subsetManifest = loadedManifest
+			}
+		}
+
 		var undecidedTasks []string
 		var decidedTasks []string
+		repeatableEvals := make(map[string]bool, len(taskEvals))
 		for _, te := range taskEvals {
-			if te.exhausted || te.failed {
+			repeatable := isRepeatableCommandEval(subsetManifest, te.taskID, te.singleSample, te.possibleSamples, te.est.NumPairs, te.failed)
+			if repeatable {
+				repeatableEvals[te.taskID] = true
+			}
+			if te.failed || (te.exhausted && !repeatable) {
 				continue
 			}
 			if te.dec.Label == stats.EvalLabelInconclusive {
@@ -3634,9 +3671,17 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 
 		if len(extraTasks) > 0 {
+			allRepeatableCommand := true
+			for _, evalID := range extraTasks {
+				if !repeatableEvals[evalID] {
+					allRepeatableCommand = false
+					break
+				}
+			}
+
 			nextBatchIndex := len(batches) + 1
 			lastBatch := batches[len(batches)-1]
-			nextStart := 1
+			nextStart := nextBatchIndex
 			if lastBatch.SampleRange != nil {
 				nextStart = lastBatch.SampleRange.End + 1
 			}
@@ -3647,6 +3692,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			extraRemaining := comp.Spec.ExtraSamples - comp.Status.ExtraSamplesApplied
 			if extraRemaining < batchSize {
 				batchSize = extraRemaining
+			}
+			if allRepeatableCommand {
+				batchSize = 1
 			}
 			nextEnd := nextStart + batchSize - 1
 
@@ -3892,24 +3940,17 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			PImprovement: te.est.PImprovement,
 		})
 
-		// Build paired table for artifact
-		candMap := make(map[string]float64)
-		for _, s := range te.candScores {
-			candMap[s.ID] = s.Score
-		}
-		baseMap := make(map[string]float64, len(te.baseScores))
+		// Build paired table for artifact using FIFO pairing per sample ID to match stats.ComparePaired.
+		baseQueue := make(map[string][]float64, len(te.baseScores))
 		for _, s := range te.baseScores {
-			baseMap[s.ID] = s.Score
+			baseQueue[s.ID] = append(baseQueue[s.ID], s.Score)
 		}
 
 		var pairsTable []PairedSampleScore
-		seen := make(map[string]bool, len(te.candScores))
 		for _, s := range te.candScores {
-			if seen[s.ID] {
-				continue
-			}
-			seen[s.ID] = true
-			if bScore, ok := baseMap[s.ID]; ok {
+			if scores := baseQueue[s.ID]; len(scores) > 0 {
+				bScore := scores[0]
+				baseQueue[s.ID] = scores[1:]
 				pairsTable = append(pairsTable, PairedSampleScore{
 					ID:             s.ID,
 					BaseScore:      bScore,
