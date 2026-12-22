@@ -1274,9 +1274,10 @@ func (s *Server) renderRepoRuns(w http.ResponseWriter, r *http.Request, ns strin
 func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ns := r.PathValue("namespace")
-	name := r.PathValue("name")
+	rawName := r.PathValue("name")
+	name, wantJSON := strings.CutSuffix(rawName, ".json")
 	if !isValidNamespace(ns) || !isValidResourceName(name) {
-		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, name), nil)
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, rawName), nil)
 		return
 	}
 
@@ -1295,16 +1296,20 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ref, ok := targetRepoRef(&run); ok && !ref.IsZero() {
-		target := s.redirectURLWithQuery(ref.Path()+"/runs/"+name, r, ns)
+		target := s.redirectURLWithQuery(ref.Path()+"/runs/"+rawName, r, ns)
 		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 	if ref, ok := runRepoRef(&run); ok && !ref.IsZero() {
-		target := s.redirectURLWithQuery(ref.Path()+"/runs/"+name, r, ns)
+		target := s.redirectURLWithQuery(ref.Path()+"/runs/"+rawName, r, ns)
 		http.Redirect(w, r, target, http.StatusPermanentRedirect)
 		return
 	}
 
+	if wantJSON {
+		writeDetailJSON(w, s.buildRunDetailView(ctx, &run, ns, RepoRef{}))
+		return
+	}
 	s.renderRunDetail(w, r, &run, ns, RepoRef{})
 }
 
@@ -1314,9 +1319,10 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
 	}
-	name := r.PathValue("name")
+	rawName := r.PathValue("name")
+	name, wantJSON := strings.CutSuffix(rawName, ".json")
 	if !isValidResourceName(name) {
-		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid run name: %q", name), nil)
+		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid run name: %q", rawName), nil)
 		return
 	}
 	ns, err := s.namespaceFor(r)
@@ -1353,32 +1359,21 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if wantJSON {
+		writeDetailJSON(w, s.buildRunDetailView(ctx, &run, ns, ref))
+		return
+	}
 	s.renderRunDetail(w, r, &run, ns, ref)
 }
 
-func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef) {
+func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns string, ref RepoRef) RunDetailView {
 	name := run.Name
 	linkNS := s.linkNamespace(ns)
-	// Parse metric filter query param
-	metricFilter := parseMetricFilter(r)
-
-	// Prepare eval rows
-	var priorEvalResults map[string]previousEvalResult
-	if len(run.Status.Evals) > 0 {
-		var runList v1alpha1.RunList
-		if err := s.readerFor(ns).List(r.Context(), &runList, client.InNamespace(ns)); err != nil {
-			log.Printf("failed to list runs in namespace %s for eval trends: %v", ns, err)
-		} else {
-			priorEvalResults = previousEvalResults(run, runList.Items, ref)
-		}
-	}
 
 	evalRows := make([]RunEvalRow, 0, len(run.Status.Evals))
 	var totalCostUSD float64
 	var hasCost bool
-	var totalTokens int
-	var totalReasoningTokens int
-	var hasTokens bool
+	var totalTokens *v1alpha1.EvalTokens
 	var sumP50, sumP95 float64
 	var countLatency int
 	var errorEvals int
@@ -1391,12 +1386,8 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		leftPx, widthPx, dotPx, hasCI := CalculateRunBarGeometry(eval.SuccessRate, eval.MeanScore, eval.SuccessRateCI, 240.0)
 
 		rateStr := "—"
-		var trendText, trendClass, trendTitle string
 		if rate := evalRate(eval); rate != nil {
 			rateStr = formatPassRatePercent(*rate)
-			if previous, ok := priorEvalResults[eval.ID]; ok {
-				trendText, trendClass, trendTitle = evalTrend(*rate, previous)
-			}
 		}
 
 		ciLabel := "—"
@@ -1458,7 +1449,9 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 
 		var latStr string = "—"
+		var evalLatency *v1alpha1.EvalLatency
 		if eval.Latency != nil && (eval.Latency.P50 > 0 || eval.Latency.P95 > 0) {
+			evalLatency = eval.Latency
 			latStr = fmt.Sprintf("%.2fs / %.2fs", eval.Latency.P50, eval.Latency.P95)
 			sumP50 += eval.Latency.P50
 			sumP95 += eval.Latency.P95
@@ -1471,13 +1464,18 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		var reasoningStr string = "—"
 		var cacheReadStr string = "—"
 		if eval.Tokens != nil {
-			hasTokens = true
-			totalTokens += eval.Tokens.Total
+			if totalTokens == nil {
+				totalTokens = &v1alpha1.EvalTokens{}
+			}
+			totalTokens.Input += eval.Tokens.Input
+			totalTokens.Output += eval.Tokens.Output
+			totalTokens.Total += eval.Tokens.Total
+			totalTokens.Reasoning += eval.Tokens.Reasoning
+			totalTokens.CacheRead += eval.Tokens.CacheRead
 			tokensStr = fmt.Sprintf("%d", eval.Tokens.Total)
 			inTokensStr = fmt.Sprintf("%d", eval.Tokens.Input)
 			outTokensStr = fmt.Sprintf("%d", eval.Tokens.Output)
 			if eval.Tokens.Reasoning > 0 {
-				totalReasoningTokens += eval.Tokens.Reasoning
 				reasoningStr = fmt.Sprintf("%d", eval.Tokens.Reasoning)
 			}
 			if eval.Tokens.CacheRead > 0 {
@@ -1496,12 +1494,13 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 
 		evalRows = append(evalRows, RunEvalRow{
 			ID:                   eval.ID,
+			EvalSet:              eval.EvalSet,
 			Phase:                eval.Phase,
 			PhaseChip:            evalPhaseChipClass(eval.Phase),
 			RateStr:              rateStr,
-			TrendText:            trendText,
-			TrendClass:           trendClass,
-			TrendTitle:           trendTitle,
+			SuccessRate:          eval.SuccessRate,
+			MeanScore:            eval.MeanScore,
+			SuccessRateCI:        eval.SuccessRateCI,
 			HasCI:                hasCI,
 			CILeftPx:             leftPx,
 			CIWidthPx:            widthPx,
@@ -1520,12 +1519,15 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 			SamplesPlanned:       samplesPlanned,
 			ProgressPct:          progressPct,
 			ProgressText:         progressText,
+			Latency:              evalLatency,
 			LatencyStr:           latStr,
+			Tokens:               eval.Tokens,
 			TokensStr:            tokensStr,
 			InputTokens:          inTokensStr,
 			OutputTokens:         outTokensStr,
 			ReasoningStr:         reasoningStr,
 			CacheReadStr:         cacheReadStr,
+			CostUSD:              eval.CostUSD,
 			CostStr:              costStr,
 			CostSource:           eval.CostSource,
 			CostTooltip:          costTooltip,
@@ -1537,17 +1539,17 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
 		evalIDs := run.Status.Discovery.EvalIDs
 		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) && run.Status.Discovery.ManifestPath != "" {
-			manifestBytes, loadErr := s.artifactSink.Load(r.Context(), run.Status.Discovery.ManifestPath)
+			manifestBytes, loadErr := s.artifactSink.Load(ctx, run.Status.Discovery.ManifestPath)
 			if loadErr != nil {
-				// Fall back to capped evalIDs
+				log.Printf("failed to load discovery manifest %q for run %s/%s: %v", run.Status.Discovery.ManifestPath, ns, name, loadErr)
 			} else {
-				var m v1alpha1.Manifest
-				if parseErr := json.Unmarshal(manifestBytes, &m); parseErr != nil {
-					// Fall back to status.discovery.evalIDs
+				var manifest v1alpha1.Manifest
+				if parseErr := json.Unmarshal(manifestBytes, &manifest); parseErr != nil {
+					log.Printf("failed to parse discovery manifest %q for run %s/%s: %v", run.Status.Discovery.ManifestPath, ns, name, parseErr)
 				} else {
 					var allIDs []string
-					for _, e := range m.Evals {
-						allIDs = append(allIDs, e.ID)
+					for _, eval := range manifest.Evals {
+						allIDs = append(allIDs, eval.ID)
 					}
 					evalIDs = allIDs
 				}
@@ -1569,7 +1571,9 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 	evalsTotal := 0
 	totalSamples := 0
 	meanSuccessRate := ""
+	var meanSuccessRateValue *float64
 	successRateRange := ""
+	var successRateRangeValue *v1alpha1.ScoreRange
 	compactRates := ""
 
 	if run.Status.Summary != nil {
@@ -1579,9 +1583,11 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		evalsTotal = run.Status.Summary.EvalsTotal
 		totalSamples = run.Status.Summary.TotalSamples
 		if run.Status.Summary.MeanSuccessRate != nil {
+			meanSuccessRateValue = run.Status.Summary.MeanSuccessRate
 			meanSuccessRate = fmt.Sprintf("%.2f", *run.Status.Summary.MeanSuccessRate)
 		}
 		if run.Status.Summary.SuccessRateRange != nil {
+			successRateRangeValue = run.Status.Summary.SuccessRateRange
 			successRateRange = fmt.Sprintf("[%.2f, %.2f]", run.Status.Summary.SuccessRateRange.Min, run.Status.Summary.SuccessRateRange.Max)
 		}
 		compactRates = run.Status.Summary.Rates
@@ -1602,17 +1608,22 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 	}
 
+	costUSD := run.Status.CostUSD
+	if costUSD == nil && hasCost {
+		sum := totalCostUSD
+		costUSD = &sum
+	}
 	var totalCostFormatted string
 	if hasCost {
 		totalCostFormatted = fmt.Sprintf("$%.4f", totalCostUSD)
 	}
 
 	var totalTokensFormatted string
-	if hasTokens {
-		if totalReasoningTokens > 0 {
-			totalTokensFormatted = fmt.Sprintf("%d (+%d R)", totalTokens, totalReasoningTokens)
+	if totalTokens != nil {
+		if totalTokens.Reasoning > 0 {
+			totalTokensFormatted = fmt.Sprintf("%d (+%d R)", totalTokens.Total, totalTokens.Reasoning)
 		} else {
-			totalTokensFormatted = fmt.Sprintf("%d", totalTokens)
+			totalTokensFormatted = fmt.Sprintf("%d", totalTokens.Total)
 		}
 	}
 
@@ -1639,7 +1650,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		}
 	}
 
-	view := RunDetailView{
+	return RunDetailView{
 		ActiveTab:         NavTabRuns,
 		Repo:              ref,
 		Name:              run.Name,
@@ -1653,10 +1664,7 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		Model:             run.Spec.Model,
 		Age:               FormatAge(run.CreationTimestamp),
 		ArtifactsPrefix:   run.Status.Artifacts,
-		ArtifactFooter:    FormatArtifactFooter(s.ArtifactSink()),
-		Version:           s.cfg.Version,
 		Message:           run.Status.Message,
-		Metric:            metricFilter,
 		TotalCost:         totalCostFormatted,
 		TokensSummary:     totalTokensFormatted,
 		LatencySummary:    latencySummaryFormatted,
@@ -1674,11 +1682,48 @@ func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1
 		SuiteEstimate:     suiteEstimate,
 		Evals:             evalRows,
 
+		JSONLink:              detailJSONLink(ref, "runs", run.Name, linkNS, ns),
+		CostUSD:               costUSD,
+		Tokens:                totalTokens,
+		MeanSuccessRateValue:  meanSuccessRateValue,
+		SuccessRateRangeValue: successRateRangeValue,
+
 		ManifestPath:        manifestPath,
 		ManifestLink:        manifestLink,
 		RawManifestLink:     rawManifestLink,
 		ManifestUnavailable: manifestUnavailable,
 	}
+}
+
+func (s *Server) populateRunEvalTrends(ctx context.Context, run *v1alpha1.Run, namespace string, repoRef RepoRef, view *RunDetailView) {
+	if len(run.Status.Evals) == 0 {
+		return
+	}
+	var runList v1alpha1.RunList
+	if err := s.readerFor(namespace).List(ctx, &runList, client.InNamespace(namespace)); err != nil {
+		log.Printf("failed to list runs in namespace %s for eval trends: %v", namespace, err)
+		return
+	}
+	priorEvalResults := previousEvalResults(run, runList.Items, repoRef)
+	for index, eval := range run.Status.Evals {
+		if index >= len(view.Evals) {
+			break
+		}
+		if rate := evalRate(eval); rate != nil {
+			if previous, ok := priorEvalResults[eval.ID]; ok {
+				view.Evals[index].TrendText, view.Evals[index].TrendClass, view.Evals[index].TrendTitle = evalTrend(*rate, previous)
+			}
+		}
+	}
+}
+
+func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef) {
+	ctx := r.Context()
+	view := s.buildRunDetailView(ctx, run, ns, ref)
+	view.ArtifactFooter = FormatArtifactFooter(s.ArtifactSink())
+	view.Version = s.cfg.Version
+	view.Metric = parseMetricFilter(r)
+	s.populateRunEvalTrends(ctx, run, ns, ref, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplRunDetail.Execute(w, view); err != nil {

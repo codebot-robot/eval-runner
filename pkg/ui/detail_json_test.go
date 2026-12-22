@@ -158,3 +158,122 @@ func TestComparisonDetailJSONEndpoints(t *testing.T) {
 		}
 	}
 }
+
+func TestRunDetailJSONEndpoints(t *testing.T) {
+	floatPointer := func(value float64) *float64 { return &value }
+	repoRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pr-42-bbbb222",
+			Namespace: "eval-runner",
+			Labels:    map[string]string{consumer.LabelTargetRepo: "gke-labs_eval-runner"},
+		},
+		Spec: v1alpha1.RunSpec{
+			Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "bbbb222222222222"},
+			Model: "google/gemini-2.5-pro",
+		},
+		Status: v1alpha1.RunStatus{
+			Phase:   v1alpha1.RunPhaseCompleted,
+			Message: "done",
+			Discovery: &v1alpha1.RunDiscoveryStatus{
+				EvalCount:    2,
+				ManifestPath: "gs://bucket/runs/bbbb222/manifest.json",
+			},
+			Summary: &v1alpha1.RunSummary{
+				Evals:            "2/2",
+				EvalsCompleted:   2,
+				EvalsTotal:       2,
+				TotalSamples:     10,
+				MeanSuccessRate:  floatPointer(0.8),
+				SuccessRateRange: &v1alpha1.ScoreRange{Min: 0.7, Max: 0.9},
+				SuiteEstimate:    &v1alpha1.SuiteEstimateStatus{Score: 0.85, EvaluatedEvals: 2, TotalEvals: 4, IsSubset: true},
+			},
+			Evals: []v1alpha1.EvalStatus{
+				{
+					ID:            "docs/readme",
+					EvalSet:       "docs",
+					Phase:         v1alpha1.EvalPhaseCompleted,
+					Samples:       10,
+					Successes:     8,
+					MeanScore:     floatPointer(0.8),
+					SuccessRate:   floatPointer(0.8),
+					SuccessRateCI: &v1alpha1.ConfidenceInterval{Lower: 0.5, Upper: 0.95, Confidence: 0.95, Method: "wilson"},
+					CostUSD:       floatPointer(0.15),
+					Tokens:        &v1alpha1.EvalTokens{Input: 1000, Output: 500, Total: 1500},
+					Latency:       &v1alpha1.EvalLatency{P50: 4.5, P95: 9.2},
+					ErrorSamples:  1,
+					ErrorSummary:  "rate limited",
+					LogPath:       "gs://bucket/runs/bbbb222/docs-readme.eval",
+				},
+				{ID: "docs/pending", Phase: v1alpha1.EvalPhasePending},
+			},
+		},
+	}
+	legacyRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "legacy-run", Namespace: "eval-runner"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhasePending},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(repoRun, legacyRun).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner", ArtifactSink: &artifacts.LocalDirStore{BaseDir: t.TempDir()}})
+	get := func(path string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		return recorder
+	}
+
+	response := get("/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.json")
+	rawJSON := response.Body.String()
+	var view RunDetailView
+	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json; charset=utf-8" || strings.Contains(rawJSON, "<") || json.Unmarshal(response.Body.Bytes(), &view) != nil {
+		t.Fatalf("run JSON: status=%d contentType=%q body=%s", response.Code, response.Header().Get("Content-Type"), rawJSON)
+	}
+	for _, forbidden := range []string{`"ActiveTab"`, `"PhaseChip"`, `"CommitShort"`, `"RateStr"`, `"CILeftPx"`, `"CIWidthPx"`, `"CIDotPx"`, `"TokensStr"`, `"CostStr"`, `"ArtifactFooter"`, `"ManifestUnavailable"`} {
+		if strings.Contains(rawJSON, forbidden) {
+			t.Errorf("HTML-only field %s leaked into JSON: %s", forbidden, rawJSON)
+		}
+	}
+	if view.Phase != v1alpha1.RunPhaseCompleted || view.Model != "google/gemini-2.5-pro" ||
+		view.RawManifestLink != "/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222/manifest.json" ||
+		view.EvalsCompleted != 2 || view.MeanSuccessRateValue == nil || *view.MeanSuccessRateValue != 0.8 ||
+		view.SuccessRateRangeValue == nil || view.SuccessRateRangeValue.Max != 0.9 ||
+		view.CostUSD == nil || *view.CostUSD != 0.15 || view.Tokens == nil || view.Tokens.Total != 1500 ||
+		view.ErrorEvals != 1 || view.TotalErrorSamples != 1 || view.SuiteEstimate == nil {
+		t.Fatalf("unexpected RunDetailView JSON: %+v", view)
+	}
+	if len(view.Evals) != 2 || view.Evals[0].EvalSet != "docs" || view.Evals[0].SuccessRateCI == nil ||
+		view.Evals[0].Latency == nil || view.Evals[0].Latency.P50 != 4.5 ||
+		view.Evals[0].ErrorSummary != "rate limited" || view.Evals[0].SamplesLink == "" || view.Evals[1].SamplesLink != "" {
+		t.Errorf("unexpected run evals: %+v", view.Evals)
+	}
+
+	if redirect := get("/runs/eval-runner/pr-42-bbbb222.json"); redirect.Code != http.StatusPermanentRedirect || redirect.Header().Get("Location") != "/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.json" {
+		t.Errorf("legacy redirect = %d %q, want 308 to repo .json", redirect.Code, redirect.Header().Get("Location"))
+	}
+	if legacy := get("/runs/eval-runner/legacy-run.json"); legacy.Code != http.StatusOK || strings.Contains(legacy.Body.String(), `"manifestPath"`) || strings.Contains(legacy.Body.String(), `"costUSD"`) || strings.Contains(legacy.Body.String(), `"evals"`) {
+		t.Errorf("legacy run JSON: status=%d body=%s", legacy.Code, legacy.Body.String())
+	}
+
+	for _, pair := range [][2]string{
+		{"/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222", "/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.json"},
+		{"/runs/eval-runner/legacy-run", "/runs/eval-runner/legacy-run.json"},
+	} {
+		wantTag := `<link rel="alternate" type="application/json" href="` + pair[1] + `">`
+		if htmlResponse := get(pair[0]); htmlResponse.Code != http.StatusOK || !strings.Contains(htmlResponse.Body.String(), wantTag) {
+			t.Errorf("GET %s (status=%d) missing %s", pair[0], htmlResponse.Code, wantTag)
+		}
+	}
+	for _, check := range []struct {
+		path string
+		want int
+	}{
+		{"/github.com/gke-labs/eval-runner/runs/.json", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.json?namespace=BAD_NS", http.StatusBadRequest},
+		{"/runs/BAD_NS/legacy-run.json", http.StatusBadRequest},
+		{"/github.com/gke-labs/eval-runner/runs/missing.json", http.StatusNotFound},
+		{"/github.com/other/repo/runs/pr-42-bbbb222.json", http.StatusNotFound},
+	} {
+		if got := get(check.path); got.Code != check.want {
+			t.Errorf("GET %s = %d, want %d", check.path, got.Code, check.want)
+		}
+	}
+}
