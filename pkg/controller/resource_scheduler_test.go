@@ -46,11 +46,17 @@ func TestResourceSlotRanking_Pure(t *testing.T) {
 	backfillRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1-bf", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1", LabelRole: RoleCandidateBackfill}}, Spec: v1alpha1.RunSpec{SampleRange: &v1alpha1.SampleRange{Start: 1, End: 1}}}
 	topUpRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "topup-3", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main", consumer.LabelTopUp: "3"}}}
 
-	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	headAction := reconciler.buildEvalAction(headRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	backfillAction := reconciler.buildEvalAction(backfillRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
-	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false)
+	prMatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, 0, false)
+	prAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityAlways, 0, false)
+	prUnmatchedAction := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityUnmatched, 0, false)
+	baseAction := reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
+	headAction := reconciler.buildEvalAction(headRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
+	backfillAction := reconciler.buildEvalAction(backfillRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, v1alpha1.ComparisonEvalAffinityMatched, 0, false)
+	topUpAction := reconciler.buildEvalAction(topUpRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false)
+	if prUnknown := reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false); prMatchedAction.Origin != scheduler.OriginPullRequestMatched || prAction.Origin != scheduler.OriginPullRequest || prUnknown.Origin != scheduler.OriginPullRequest || prUnmatchedAction.Origin != scheduler.OriginPullRequestUnmatched ||
+		scheduler.Score(prMatchedAction).ROI <= scheduler.Score(prAction).ROI || scheduler.Score(prAction).ROI <= scheduler.Score(prUnmatchedAction).ROI || scheduler.Score(prUnmatchedAction).ROI <= scheduler.Score(headAction).ROI {
+		t.Fatalf("unexpected PR affinity mapping/ROI: matched=%s always=%s unknown=%s unmatched=%s", prMatchedAction.Origin, prAction.Origin, prUnknown.Origin, prUnmatchedAction.Origin)
+	}
 	if baseAction.ExecutionCost != 5*prAction.ExecutionCost || scheduler.Score(prAction).ROI <= scheduler.Score(baseAction).ROI {
 		t.Fatalf("unexpected sample-cost scaling: pr=(cost=%.1f roi=%.6f) base=(cost=%.1f roi=%.6f)", prAction.ExecutionCost, scheduler.Score(prAction).ROI, baseAction.ExecutionCost, scheduler.Score(baseAction).ROI)
 	}
@@ -167,10 +173,10 @@ func TestWarmSandboxYield_Pure(t *testing.T) {
 	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-1", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "1"}}}
 	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}}
 
-	warmHigh := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, true))
-	warmLow := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, 300, true))
-	coldPRFast := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 0, false))
-	coldPRSlow := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, 300, false))
+	warmHigh := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 300, true))
+	warmLow := scheduler.Score(reconciler.buildEvalAction(baseRun, v1alpha1.EvalStatus{ID: "k2", SamplesDone: 4}, manifestEval, "", 300, true))
+	coldPRFast := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 0, false))
+	coldPRSlow := scheduler.Score(reconciler.buildEvalAction(prRun, v1alpha1.EvalStatus{ID: "k1"}, manifestEval, "", 300, false))
 	if warmHigh.MarginalCost != 120 || coldPRSlow.ROI >= warmHigh.ROI || coldPRFast.ROI <= warmHigh.ROI {
 		t.Fatalf("unexpected warm/cold ROI: warmHigh=(cost=%.0f roi=%.5f) coldSlow=%.5f coldFast=%.5f", warmHigh.MarginalCost, warmHigh.ROI, coldPRSlow.ROI, coldPRFast.ROI)
 	}
@@ -352,7 +358,7 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 	reconciler := &RunReconciler{InstanceID: "inst-1", Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 4, MaxParallelKindSandboxes: 2, ImageRegistry: "registry.example.com/evals"}}
 	dindPool, _ := reconciler.newResourceScheduler(baseRun).poolByName(resourcePoolDinD)
 	sandboxes := map[string]sandboxv1beta1.Sandbox{"has-sandbox": {ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{discovery.AnnotationControllerInstance: "inst-1"}}}}
-	ranked := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes)
+	ranked := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil)
 	if len(ranked.Ranked) != 3 || len(ranked.Skipped) != 1 || ranked.Skipped[0].Action.ID != "eval-runner/base-run/prebuild/p-zero" {
 		t.Fatalf("rank = (%d ranked, %+v skipped), want 3 ranked and [p-zero] skipped", len(ranked.Ranked), ranked.Skipped)
 	}
@@ -360,7 +366,7 @@ func TestResourceSlotRanking_PrebuildActionsAndGating(t *testing.T) {
 		t.Fatalf("top action = %+v, want p-many with cold(60) then warm", many)
 	}
 	baseRun.Status.Prebuilds[0].Phase = v1alpha1.PrebuildPhaseCompleted
-	if after := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
+	if after := reconciler.collectPendingPrebuildRank(baseRun, buildEvalSetPlan(manifest), dindPool, map[string]string{"superseded": "newer"}, sandboxes, nil); len(after.Ranked) != 3 || after.Ranked[2].Action.ID != "eval-runner/base-run/prebuild/p-one" {
 		t.Fatalf("after base complete: ranked = %+v, want 3 including needs-base", after.Ranked)
 	}
 
@@ -461,12 +467,12 @@ func TestPooledResourceScheduling(t *testing.T) {
 	ctx := log.IntoContext(t.Context(), funcr.New(func(_, args string) { logs = append(logs, args) }, funcr.Options{Verbosity: 1}))
 	poolScheduler := reconciler.newResourceScheduler(baseline)
 	_, _, releaseSandbox, errSandbox := poolScheduler.reserveEvalSlots(ctx, basePlan, 4)
-	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], 0, false))
-	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], 0, false))
-	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0)
+	allowedFirst, releaseFirst, errFirst := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[0], baseManifest.Evals[0], "", 0, false))
+	allowedSecond, releaseSecond, errSecond := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, reconciler.buildEvalAction(baseline, baseline.Status.Evals[1], baseManifest.Evals[1], "", 0, false))
+	evalSetAction, ok := reconciler.evalSetBootAction(baseline, basePlan, "gke-set", &evalSetPool{taskSetName: "gke-set"}, nil, 0, nil)
 	allowedCluster, releaseCluster, errCluster := poolScheduler.reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, evalSetAction)
 	baselineRunListCalls := runListCalls
-	allowedPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, reconciler.buildEvalAction(prRun, prRun.Status.Evals[1], prManifest.Evals[1], 0, false))
+	allowedPR, releasePR, errPR := reconciler.newResourceScheduler(prRun).reservePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, reconciler.buildEvalAction(prRun, prRun.Status.Evals[1], prManifest.Evals[1], "", 0, false))
 	combineReleases([]func(){releaseSandbox, releaseFirst, releaseSecond, releaseCluster, releasePR})()
 	if joined := strings.Join(logs, "\n"); errSandbox != nil || errFirst != nil || errSecond != nil || errCluster != nil || errPR != nil || !ok || !allowedFirst || allowedSecond || allowedCluster || !allowedPR || baselineRunListCalls != 1 || !strings.Contains(joined, "gcp-project") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gcp") || !strings.Contains(joined, "gke-cluster") || !strings.Contains(joined, "waiting eval-runner/pr-42/eval/pr-gke") {
 		t.Fatalf("gating=(first:%v second:%v cluster:%v pr:%v ok:%v runLists:%d errs:%v/%v/%v/%v/%v logs:%q)", allowedFirst, allowedSecond, allowedCluster, allowedPR, ok, baselineRunListCalls, errSandbox, errFirst, errSecond, errCluster, errPR, joined)
@@ -501,5 +507,99 @@ func TestPooledResourceScheduling(t *testing.T) {
 	must(yieldClient.Get(t.Context(), types.NamespacedName{Namespace: "eval-runner", Name: gkeLeasedResource.Name}, &released))
 	if errFree != nil || len(keptFree) != 1 || errGKE != nil || !gkeResult.stateChanged || len(keptGKE) != 0 || released.Status.State != v1alpha1.PooledResourceStateAvailable || !strings.Contains(strings.Join(logs, "\n"), "gke-cluster") {
 		t.Fatalf("gke yield: free=(%d %v) sat=(%d %v %v) state=%q logs=%v", len(keptFree), errFree, len(keptGKE), gkeResult.stateChanged, errGKE, released.Status.State, logs)
+	}
+}
+
+func TestResourceScheduling_PullRequestAffinity(t *testing.T) {
+	ctx, scheme, setup180 := t.Context(), setupScheme(t), 180
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	evalManifest := func(evalID string) *v1alpha1.Manifest {
+		return &v1alpha1.Manifest{EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-set", Image: "img:v1", Resources: kindResources, SetupCommand: []string{"setup"}, SetupTimeoutSeconds: &setup180}}, Evals: []v1alpha1.ManifestEval{{ID: evalID, EvalSet: "kind-set", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}}}
+	}
+
+	// Pure comparisonEvalAffinity edge cases: stale ObservedCandidateRun, head SHA mismatch, and FallbackReason.
+	seedRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-30-newsha", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "30"}}, Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "newsha"}}}
+	staleComparison := &v1alpha1.Comparison{Spec: v1alpha1.ComparisonSpec{Candidate: v1alpha1.ComparisonRunRef{Run: seedRun.Name}, PullRequest: &v1alpha1.PullRequestSpec{HeadSHA: "newsha"}}, Status: v1alpha1.ComparisonStatus{ObservedCandidateRun: "pr-30-oldsha", Evals: []v1alpha1.ComparisonEvalStatus{{ID: "e1", Affinity: v1alpha1.ComparisonEvalAffinityUnmatched}}}}
+	if _, resolved := comparisonEvalAffinity(staleComparison, seedRun); resolved {
+		t.Fatalf("stale ObservedCandidateRun should not resolve")
+	}
+	staleComparison.Status.ObservedCandidateRun, staleComparison.Spec.PullRequest.HeadSHA = seedRun.Name, "oldsha"
+	if _, resolved := comparisonEvalAffinity(staleComparison, seedRun); resolved {
+		t.Fatalf("mismatched HeadSHA should not resolve")
+	}
+	staleComparison.Spec.PullRequest.HeadSHA, staleComparison.Status.Affinity = "newsha", &v1alpha1.ComparisonAffinityStatus{FallbackReason: "github-error"}
+	if affinities, resolved := comparisonEvalAffinity(staleComparison, seedRun); !resolved || len(affinities) != 0 {
+		t.Fatalf("FallbackReason = (%v, %v), want (nil, true)", affinities, resolved)
+	}
+
+	// Slot allocation, prebuild ranking, warm-sandbox yielding, RoleBaseline exclusion, and seed cache fallback/eviction.
+	matchedRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-10-aaaaaaa", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "10"}}, Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "aaaaaaa"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "e-matched", Phase: v1alpha1.EvalPhasePending}}}}
+	otherSeedRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-11-ccccccc", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "11"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "e-always", Phase: v1alpha1.EvalPhasePending}}}}
+	unmatchedRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-20-b2-cand", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "20", LabelComparison: "pr-20"}}, Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "bbbbbbb"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "e-unmatched", Phase: v1alpha1.EvalPhasePending}}}}
+	matchedComparison := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "pr-10", Namespace: "eval-runner"}, Spec: v1alpha1.ComparisonSpec{Candidate: v1alpha1.ComparisonRunRef{Run: matchedRun.Name}}, Status: v1alpha1.ComparisonStatus{ObservedCandidateRun: matchedRun.Name, Evals: []v1alpha1.ComparisonEvalStatus{{ID: "e-matched", Affinity: v1alpha1.ComparisonEvalAffinityMatched}}}}
+	unmatchedComparison := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "pr-20", Namespace: "eval-runner"}, Status: v1alpha1.ComparisonStatus{Evals: []v1alpha1.ComparisonEvalStatus{{ID: "e-unmatched", Affinity: v1alpha1.ComparisonEvalAffinityUnmatched}}}}
+	warmSandboxCR := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sb-warm", Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSet}}, Spec: sandboxv1beta1.SandboxSpec{SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{PodTemplate: sandboxv1beta1.PodTemplate{Spec: corev1.PodSpec{NodeSelector: map[string]string{discovery.KindNodeSelectorLabel: "true"}}}}}}
+	comparisonListCalls := 0
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(matchedRun, otherSeedRun, unmatchedRun, matchedComparison, unmatchedComparison).
+		WithInterceptorFuncs(interceptor.Funcs{List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*v1alpha1.ComparisonList); ok {
+				comparisonListCalls++
+			}
+			return underlying.List(ctx, list, opts...)
+		}}).Build()
+	reconciler := &RunReconciler{Client: kubeClient, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: 1}}
+	matchedManifest, alwaysManifest, unmatchedManifest := evalManifest("e-matched"), evalManifest("e-always"), evalManifest("e-unmatched")
+	reconciler.SetCachedManifest(matchedRun.Namespace, matchedRun.Name, matchedManifest)
+	reconciler.SetCachedManifest(otherSeedRun.Namespace, otherSeedRun.Name, alwaysManifest)
+	reconciler.SetCachedManifest(unmatchedRun.Namespace, unmatchedRun.Name, unmatchedManifest)
+
+	_, grantedUnmatched, releaseUnmatched, errUnmatched := reconciler.newResourceScheduler(unmatchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(unmatchedManifest), 4)
+	releaseUnmatched()
+	unmatchedComparisonLists := comparisonListCalls
+	_, grantedMatched, releaseMatched, errMatched := reconciler.newResourceScheduler(matchedRun).reserveEvalSlots(ctx, buildEvalSetPlan(matchedManifest), 4)
+	releaseMatched()
+	if errUnmatched != nil || errMatched != nil || grantedUnmatched != 0 || grantedMatched != 1 || unmatchedComparisonLists != 1 {
+		t.Fatalf("slot affinity: unmatched=(%d %v) matched=(%d %v) comparisonLists=%d", grantedUnmatched, errUnmatched, grantedMatched, errMatched, unmatchedComparisonLists)
+	}
+
+	prebuildManifest := &v1alpha1.Manifest{
+		Prebuilds: map[string]v1alpha1.ManifestPrebuild{"prebuild-unmatched": {Image: "builder:v1", Command: []string{"build"}, TimeoutSeconds: 120, Resources: kindResources}, "prebuild-matched": {Image: "builder:v1", Command: []string{"build"}, TimeoutSeconds: 120, Resources: kindResources}},
+		Evals:     []v1alpha1.ManifestEval{{ID: "e-unmatched", Image: "img:v1", Command: []string{"run"}, Prebuild: "prebuild-unmatched", Resources: kindResources}, {ID: "e-matched", Image: "img:v1", Command: []string{"run"}, Prebuild: "prebuild-matched", Resources: kindResources}},
+	}
+	prebuildRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-10-prebuild", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "10"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Prebuilds: []v1alpha1.PrebuildStatus{{Name: "prebuild-unmatched", Phase: v1alpha1.PrebuildPhasePending}, {Name: "prebuild-matched", Phase: v1alpha1.PrebuildPhasePending}}, Evals: []v1alpha1.EvalStatus{{ID: "e-unmatched", Phase: v1alpha1.EvalPhasePending}, {ID: "e-matched", Phase: v1alpha1.EvalPhasePending}}}}
+	dindPool, _ := reconciler.newResourceScheduler(prebuildRun).poolByName(resourcePoolDinD)
+	if prebuildRank := reconciler.collectPendingPrebuildRank(prebuildRun, buildEvalSetPlan(prebuildManifest), dindPool, nil, nil, map[string]string{"e-matched": v1alpha1.ComparisonEvalAffinityMatched, "e-unmatched": v1alpha1.ComparisonEvalAffinityUnmatched}); len(prebuildRank.Ranked) != 2 || prebuildRank.Ranked[0].Action.ID != "eval-runner/pr-10-prebuild/prebuild/prebuild-matched" || prebuildRank.Ranked[0].ROI <= prebuildRank.Ranked[1].ROI {
+		t.Fatalf("prebuild affinity ranking = %+v, want prebuild-matched first", prebuildRank.Ranked)
+	}
+
+	if err := kubeClient.Create(ctx, warmSandboxCR.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	warmPool := &evalSetPool{taskSetName: "kind-set", sandboxes: map[string]*warmSandbox{"w": {sandboxID: "w", sandboxName: warmSandboxCR.Name, state: v1alpha1.EvalSetSandboxStateIdle}}}
+	dispatch := []pendingLeaseDispatch{{taskSetName: "kind-set", pool: warmPool, warm: warmPool.sandboxes["w"], kubernetesSandbox: warmSandboxCR, selectedTask: v1alpha1.EvalStatus{ID: "e-unmatched"}, manifestTask: unmatchedManifest.Evals[0]}}
+	var yieldResult evalSetReconcileResult
+	if kept, err := reconciler.newResourceScheduler(unmatchedRun).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(unmatchedManifest), dispatch, &yieldResult); err != nil || len(kept) != 0 || !yieldResult.stateChanged {
+		t.Fatalf("warm unmatched yield = (kept=%d changed=%v err=%v), want yielded", len(kept), yieldResult.stateChanged, err)
+	}
+	unmatchedComparison.Status.Evals[0].Affinity = v1alpha1.ComparisonEvalAffinityMatched
+	if err := kubeClient.Update(ctx, unmatchedComparison); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Create(ctx, warmSandboxCR.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	warmPool.sandboxes["w"] = &warmSandbox{sandboxID: "w", sandboxName: warmSandboxCR.Name, state: v1alpha1.EvalSetSandboxStateIdle}
+	if kept, err := reconciler.newResourceScheduler(unmatchedRun).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(unmatchedManifest), dispatch, &evalSetReconcileResult{}); err != nil || len(kept) != 1 {
+		t.Fatalf("warm matched yield = (kept=%d err=%v), want kept", len(kept), err)
+	}
+
+	baselineRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-20-b2-base", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "20", LabelComparison: "pr-20", LabelRole: RoleBaseline}}}
+	reconciler.setCachedEvalAffinity(seedRun.Namespace+"/"+seedRun.Name, map[string]string{"e1": v1alpha1.ComparisonEvalAffinityMatched})
+	if got := reconciler.newResourceScheduler(seedRun).evalAffinityForRun(ctx, seedRun)["e1"]; got != v1alpha1.ComparisonEvalAffinityMatched || reconciler.newResourceScheduler(baselineRun).evalAffinityForRun(ctx, baselineRun) != nil {
+		t.Fatalf("seed cache / baseline guard failed: seed=%q", got)
+	}
+	reconciler.evictCachedManifest(seedRun.Namespace + "/" + seedRun.Name)
+	if got := reconciler.getCachedEvalAffinity(seedRun.Namespace + "/" + seedRun.Name); got != nil {
+		t.Fatalf("cached eval affinity not evicted: %v", got)
 	}
 }

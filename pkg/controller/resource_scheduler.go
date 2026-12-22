@@ -26,6 +26,9 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -55,6 +58,10 @@ type resourceScheduler struct {
 	poolsReady bool
 	competing  map[string][]scheduler.ScoredAction
 	scanned    bool
+
+	runAffinities             map[string]map[string]string
+	comparisonsLoaded         bool
+	comparisonsByCandidateRun map[string]*v1alpha1.Comparison
 }
 
 func (r *RunReconciler) newResourceScheduler(run *v1alpha1.Run) *resourceScheduler {
@@ -243,7 +250,7 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 				freedFromPool++
 				continue
 			}
-			candidates = append(candidates, warmYieldCandidate{index: i, scored: scheduler.Score(s.reconciler.buildEvalAction(s.run, dispatch.selectedTask, dispatch.manifestTask, 0, true))})
+			candidates = append(candidates, warmYieldCandidate{index: i, scored: scheduler.Score(s.reconciler.buildEvalAction(s.run, dispatch.selectedTask, dispatch.manifestTask, s.evalAffinityForRun(ctx, s.run)[dispatch.selectedTask.ID], 0, true))})
 		}
 		if len(candidates) == 0 {
 			continue
@@ -323,10 +330,11 @@ func (s *resourceScheduler) scanCompetingActions(ctx context.Context) error {
 					return err
 				}
 			}
+			candidateAffinity := s.evalAffinityForRun(ctx, candidate)
 			for _, pool := range s.pools {
-				competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingEvalActions(candidate, candidatePlan, pool)...)
+				competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingEvalActions(candidate, candidatePlan, pool, candidateAffinity)...)
 				if pendingPrebuilds && pool.matchesPrebuild != nil {
-					competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingPrebuildRank(candidate, candidatePlan, pool, nil, prebuildSandboxesByRun[candidate.Name]).Ranked...)
+					competingByPool[pool.name] = append(competingByPool[pool.name], s.reconciler.collectPendingPrebuildRank(candidate, candidatePlan, pool, nil, prebuildSandboxesByRun[candidate.Name], candidateAffinity).Ranked...)
 				}
 			}
 		}
@@ -391,7 +399,7 @@ func (s *resourceScheduler) reserveEvalPoolSlots(ctx context.Context, plan *eval
 	}
 	var ownRanked []scheduler.ScoredAction
 	if len(competingRanked) > 0 {
-		ownRanked = s.reconciler.collectPendingEvalActions(s.run, plan, pool)
+		ownRanked = s.reconciler.collectPendingEvalActions(s.run, plan, pool, s.evalAffinityForRun(ctx, s.run))
 	}
 	return s.reservePoolSlots(ctx, pool, "eval sandbox", ownRanked, competingRanked, desiredSlots)
 }
@@ -477,7 +485,7 @@ func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolNam
 }
 
 // evalSetBootAction returns the bootIndex-th highest-ROI ready pending eval action for booting a cold sandbox in evalSetName.
-func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int) (scheduler.Action, bool) {
+func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string) (scheduler.Action, bool) {
 	evalSet, exists := plan.taskSetsByName[evalSetName]
 	if !exists {
 		return scheduler.Action{}, false
@@ -486,7 +494,7 @@ func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, 
 	var candidates []scheduler.Action
 	for _, evalStatus := range run.Status.Evals {
 		if manifestEval, ok := plan.manifestTasksByID[evalStatus.ID]; ok && evalStatus.Phase == v1alpha1.EvalPhasePending && plan.pooledTaskSetByTaskID[evalStatus.ID] == evalSetName && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, setupCost, false))
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, false))
 		}
 	}
 	result := scheduler.Rank(candidates)
@@ -539,7 +547,7 @@ func (s *resourceScheduler) reservePrebuildSlots(
 		if plan == nil {
 			plan = buildEvalSetPlan(manifest)
 		}
-		ownResult := s.reconciler.collectPendingPrebuildRank(s.run, plan, pool, supersededPrebuilds, sandboxesByPrebuild)
+		ownResult := s.reconciler.collectPendingPrebuildRank(s.run, plan, pool, supersededPrebuilds, sandboxesByPrebuild, s.evalAffinityForRun(ctx, s.run))
 		if len(ownResult.Ranked)+len(ownResult.Skipped) == 0 {
 			continue
 		}
@@ -593,7 +601,7 @@ func (r *RunReconciler) evalSetSetupCost(evalSet v1alpha1.ManifestEvalSet, pool 
 
 // collectPendingPrebuildRank ranks ready pending prebuilds matching pool from unlocked pending evals (cold setup once per evalSet, warm thereafter).
 func (r *RunReconciler) collectPendingPrebuildRank(
-	run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox,
+	run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, supersededPrebuilds map[string]string, sandboxesByPrebuild map[string]sandboxv1beta1.Sandbox, evalAffinity map[string]string,
 ) scheduler.Result {
 	if pool.matchesPrebuild == nil {
 		return scheduler.Result{}
@@ -624,7 +632,7 @@ func (r *RunReconciler) collectPendingPrebuildRank(
 			if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
 				setupCost, warmSandbox, seenEvalSet[evalSetName] = r.evalSetSetupCost(plan.taskSetsByName[evalSetName], evalSetPools.pools[evalSetName]), seenEvalSet[evalSetName], true
 			}
-			unlocked = append(unlocked, r.buildEvalAction(run, evalStatus, manifestEval, setupCost, warmSandbox))
+			unlocked = append(unlocked, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, warmSandbox))
 		}
 		candidates = append(candidates, scheduler.Action{ID: fmt.Sprintf("%s/%s/prebuild/%s", run.Namespace, run.Name, prebuildStatus.Name), Kind: scheduler.ActionPrebuild, ExecutionCost: max(r.effectivePrebuildTimeout(manifestPrebuild).Seconds(), 1), Unlocked: unlocked})
 	}
@@ -633,7 +641,7 @@ func (r *RunReconciler) collectPendingPrebuildRank(
 
 // collectPendingEvalActions scores and caps a Run's ready pending evals
 // matching pool (pooled evalSets and standalone evals) to its remaining slot budget.
-func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool) []scheduler.ScoredAction {
+func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalSetPlan, pool resourcePool, evalAffinity map[string]string) []scheduler.ScoredAction {
 	if pool.matchesEval == nil && pool.matchesEvalSet == nil {
 		return nil
 	}
@@ -664,6 +672,7 @@ func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalS
 		}
 	}
 	var candidates []scheduler.Action
+	pooledByEvalSet := make(map[string][]scheduler.Action, len(neededByEvalSet))
 	for _, evalStatus := range run.Status.Evals {
 		manifestEval, exists := plan.manifestTasksByID[evalStatus.ID]
 		if evalStatus.Phase != v1alpha1.EvalPhasePending || !exists {
@@ -671,25 +680,132 @@ func (r *RunReconciler) collectPendingEvalActions(run *v1alpha1.Run, plan *evalS
 		}
 		if evalSetName, pooled := plan.pooledTaskSetByTaskID[evalStatus.ID]; pooled {
 			if neededByEvalSet[evalSetName] > 0 && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-				candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, setupCostByEvalSet[evalSetName], false))
-				neededByEvalSet[evalSetName]--
+				pooledByEvalSet[evalSetName] = append(pooledByEvalSet[evalSetName], r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCostByEvalSet[evalSetName], false))
 			}
 		} else if pool.matchesEval != nil && pool.matchesEval(manifestEval) && arePrebuildsReady(plan.requiredPrebuildsByEvalID[evalStatus.ID], prebuildPhases) {
-			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, 0, false))
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], 0, false))
+		}
+	}
+	for _, evalSetName := range readyEvalSetOrder {
+		if rankedActions := scheduler.Rank(pooledByEvalSet[evalSetName]).Ranked; len(rankedActions) > 0 {
+			for _, scored := range rankedActions[:min(len(rankedActions), neededByEvalSet[evalSetName])] {
+				candidates = append(candidates, scored.Action)
+			}
 		}
 	}
 	ranked := scheduler.Rank(candidates).Ranked
 	return ranked[:min(len(ranked), runAvailable)]
 }
 
+// evalAffinityForRun resolves PR eval affinity once per Run per reconcile from the
+// owning Comparison status via the informer cache, falling back to cached seed PR
+// affinity when Comparison status is not yet populated or stale.
+func (s *resourceScheduler) evalAffinityForRun(ctx context.Context, run *v1alpha1.Run) map[string]string {
+	if s == nil || s.reconciler == nil || s.run == nil || run == nil ||
+		run.Labels[LabelRole] == RoleCandidateBackfill || run.Labels[LabelRole] == RoleBaseline || run.Labels[consumer.LabelPR] == "" {
+		return nil
+	}
+	runKey := run.Namespace + "/" + run.Name
+	if cached, exists := s.runAffinities[runKey]; exists {
+		return cached
+	}
+	affinities, resolved := comparisonEvalAffinity(s.findComparisonForRun(ctx, run), run)
+	if !resolved {
+		affinities = s.reconciler.getCachedEvalAffinity(runKey)
+	}
+	if s.runAffinities == nil {
+		s.runAffinities = make(map[string]map[string]string)
+	}
+	s.runAffinities[runKey] = affinities
+	return affinities
+}
+
+func (s *resourceScheduler) findComparisonForRun(ctx context.Context, run *v1alpha1.Run) *v1alpha1.Comparison {
+	reader := s.reconciler.cachedReader()
+	if reader == nil {
+		return nil
+	}
+	namespace := cmp.Or(run.Namespace, s.run.Namespace)
+	if comparisonName := strings.TrimSpace(run.Labels[LabelComparison]); comparisonName != "" {
+		var comparison v1alpha1.Comparison
+		if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparisonName}, &comparison); err != nil {
+			if !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+				logf.FromContext(ctx).V(1).Info("Unable to read Comparison for PR affinity scheduling; falling back to default PR priority", "run", run.Name, "comparison", comparisonName, "error", err)
+			}
+			return nil
+		}
+		if comparison.DeletionTimestamp.IsZero() {
+			return &comparison
+		}
+		return nil
+	}
+	if namespace != s.run.Namespace {
+		return nil
+	}
+	if !s.comparisonsLoaded {
+		s.comparisonsLoaded = true
+		var comparisonList v1alpha1.ComparisonList
+		if err := reader.List(ctx, &comparisonList, client.InNamespace(s.run.Namespace)); err != nil {
+			if !meta.IsNoMatchError(err) {
+				logf.FromContext(ctx).V(1).Info("Unable to list Comparisons for PR affinity scheduling; falling back to default PR priority", "run", s.run.Name, "error", err)
+			}
+			return nil
+		}
+		s.comparisonsByCandidateRun = make(map[string]*v1alpha1.Comparison, len(comparisonList.Items))
+		for i := range comparisonList.Items {
+			comparison := &comparisonList.Items[i]
+			candidateRun := comparison.Spec.Candidate.Run
+			if existing := s.comparisonsByCandidateRun[candidateRun]; comparison.DeletionTimestamp.IsZero() && candidateRun != "" && (existing == nil || comparison.CreationTimestamp.After(existing.CreationTimestamp.Time)) {
+				s.comparisonsByCandidateRun[candidateRun] = comparison
+			}
+		}
+	}
+	return s.comparisonsByCandidateRun[run.Name]
+}
+
+// comparisonEvalAffinity extracts per-eval affinity from Comparison status.
+// Stale ObservedCandidateRun or head SHA returns resolved=false so callers can fall
+// back to the seed cache, while FallbackReason returns (nil, true) so degraded
+// Comparisons explicitly use default PR priority instead of stale cached affinity.
+func comparisonEvalAffinity(comparison *v1alpha1.Comparison, run *v1alpha1.Run) (map[string]string, bool) {
+	if comparison == nil || !comparison.DeletionTimestamp.IsZero() {
+		return nil, false
+	}
+	observedCandidate := comparison.Status.ObservedCandidateRun
+	if observedCandidate == "" && len(comparison.Status.Batches) > 0 {
+		observedCandidate = comparison.Status.Batches[0].CandidateRun
+	}
+	if (observedCandidate != "" && comparison.Spec.Candidate.Run != "" && observedCandidate != comparison.Spec.Candidate.Run) ||
+		(comparison.Spec.PullRequest != nil && comparison.Spec.PullRequest.HeadSHA != "" && run.Spec.Repo.Commit != "" && !strings.EqualFold(comparison.Spec.PullRequest.HeadSHA, run.Spec.Repo.Commit)) {
+		return nil, false
+	}
+	if comparison.Status.Affinity != nil && comparison.Status.Affinity.FallbackReason != "" {
+		return nil, true
+	}
+	affinities := make(map[string]string, len(comparison.Status.Evals))
+	for _, evalStatus := range comparison.Status.Evals {
+		if evalStatus.ID != "" && evalStatus.Affinity != "" {
+			affinities[evalStatus.ID] = evalStatus.Affinity
+		}
+	}
+	return affinities, len(affinities) > 0
+}
+
 func (r *RunReconciler) buildEvalAction(
-	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, setupCost float64, warmSandbox bool,
+	run *v1alpha1.Run, evalStatus v1alpha1.EvalStatus, manifestEval v1alpha1.ManifestEval, evalAffinity string, setupCost float64, warmSandbox bool,
 ) scheduler.Action {
 	origin := scheduler.OriginBranchHead
 	if run.Labels[LabelRole] == RoleCandidateBackfill {
 		origin = scheduler.OriginPullRequestBackfill
 	} else if run.Labels[consumer.LabelPR] != "" {
-		origin = scheduler.OriginPullRequest
+		switch evalAffinity {
+		case v1alpha1.ComparisonEvalAffinityMatched:
+			origin = scheduler.OriginPullRequestMatched
+		case v1alpha1.ComparisonEvalAffinityUnmatched:
+			origin = scheduler.OriginPullRequestUnmatched
+		default:
+			origin = scheduler.OriginPullRequest
+		}
 	} else if run.Labels[consumer.LabelTopUp] != "" {
 		origin = scheduler.OriginBranchTopUp
 	}

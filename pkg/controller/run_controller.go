@@ -379,6 +379,7 @@ type RunReconciler struct {
 
 	manifestCacheLock sync.RWMutex
 	manifestCache     map[string]*v1alpha1.Manifest
+	evalAffinityCache map[string]map[string]string
 
 	sessionNudgeLock sync.Mutex
 	sessionNudges    map[types.NamespacedName]sessionNudgeRecord
@@ -1139,6 +1140,24 @@ func (r *RunReconciler) setCachedManifest(key string, m *v1alpha1.Manifest) {
 	r.manifestCache[key] = m
 }
 
+func (r *RunReconciler) getCachedEvalAffinity(key string) map[string]string {
+	r.manifestCacheLock.RLock()
+	defer r.manifestCacheLock.RUnlock()
+	return r.evalAffinityCache[key]
+}
+
+func (r *RunReconciler) setCachedEvalAffinity(key string, affinities map[string]string) {
+	if len(affinities) == 0 {
+		return
+	}
+	r.manifestCacheLock.Lock()
+	defer r.manifestCacheLock.Unlock()
+	if r.evalAffinityCache == nil {
+		r.evalAffinityCache = make(map[string]map[string]string)
+	}
+	r.evalAffinityCache[key] = affinities
+}
+
 const defaultSessionRecoveryNudgeInterval = 30 * time.Second
 
 type sessionNudgeRecord struct {
@@ -1194,9 +1213,8 @@ func (r *RunReconciler) forgetSessionNudgesForRun(runKey string) {
 
 func (r *RunReconciler) evictCachedManifest(key string) {
 	r.manifestCacheLock.Lock()
-	if r.manifestCache != nil {
-		delete(r.manifestCache, key)
-	}
+	delete(r.manifestCache, key)
+	delete(r.evalAffinityCache, key)
 	r.manifestCacheLock.Unlock()
 	r.cleanupRunVerifyStaging(key)
 	r.evictCachedSuiteHistory(key)
@@ -3526,6 +3544,9 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 			matchedCount++
 		}
 	}
+	if run.Name != "" {
+		r.setCachedEvalAffinity(run.Namespace+"/"+run.Name, affinityByEvalID)
+	}
 
 	ordered := sortByAffinity(evals, func(evalStatus v1alpha1.EvalStatus) string {
 		return affinityByEvalID[evalStatus.ID]
@@ -4501,7 +4522,7 @@ func (r *RunReconciler) startPendingTask(
 			gcpProject = task.GCPProject
 			knownProjectNumber = task.GCPProjectNumber
 		} else if gcpConfig.usePool {
-			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, r.buildEvalAction(run, task, *manifestTask, 0, false), "eval", taskID)
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGCPProject, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], 0, false), "eval", taskID)
 			if !allowed {
 				return pendingTaskStartOutcome{waiting: true}
 			}
@@ -4557,7 +4578,7 @@ func (r *RunReconciler) startPendingTask(
 			gkeCluster = task.GKECluster
 			gkeClusterEndpoint = task.GKEClusterEndpoint
 		} else {
-			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, r.buildEvalAction(run, task, *manifestTask, 0, false), "eval", taskID)
+			releasePoolSlot, allowed := poolScheduler.gatePooledResourceLease(ctx, v1alpha1.ResourceTypeGKECluster, r.buildEvalAction(run, task, *manifestTask, poolScheduler.evalAffinityForRun(ctx, run)[taskID], 0, false), "eval", taskID)
 			if !allowed {
 				cleanupAcquiredResources()
 				return pendingTaskStartOutcome{waiting: true}
