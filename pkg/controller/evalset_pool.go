@@ -2971,7 +2971,7 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 		}
 
 		gatePooledLease := func(resourceType string) (func(), bool) {
-			action, ok := r.evalSetBootAction(run, plan, taskSetName, pool, prebuildPhases, bootedCountByEvalSet[taskSetName])
+			action, ok := r.evalSetBootAction(run, plan, taskSetName, pool, prebuildPhases, bootedCountByEvalSet[taskSetName], poolScheduler.evalAffinityForRun(ctx, run))
 			if !ok {
 				return func() {}, true
 			}
