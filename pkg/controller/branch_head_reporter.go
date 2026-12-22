@@ -47,6 +47,12 @@ func (r *RunReconciler) gitHubTokenSecret() string {
 	return r.Config.GitHub.GithubTokenSecret
 }
 
+func (r *RunReconciler) rateLimitFloorPercent() int {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.Config.GitHub.RateLimitFloorPercent
+}
+
 func (r *RunReconciler) uiBaseURL() string {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()

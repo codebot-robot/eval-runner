@@ -36,7 +36,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
-	"github.com/gke-labs/eval-runner/pkg/affinity"
 	"github.com/gke-labs/eval-runner/pkg/agent"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
@@ -374,6 +373,8 @@ type RunReconciler struct {
 	cachedAppMu   sync.Mutex
 	cachedAppKey  string
 	cachedAppAuth *github.AppTokenProvider
+
+	publicGitHub publicGitHubClientCache
 
 	pkiMu sync.Mutex
 
@@ -3454,6 +3455,15 @@ func indexManifestEvals(manifest *v1alpha1.Manifest) map[string]v1alpha1.Manifes
 	return manifestMap
 }
 
+func (r *RunReconciler) pullRequestLookupConfig() pullRequestLookupConfig {
+	return pullRequestLookupConfig{
+		getPrimaryClient:      r.getGitHubClient,
+		baseURL:               r.GitHubBaseURL,
+		rateLimitFloorPercent: r.rateLimitFloorPercent(),
+		allowDefaultBaseURL:   r.Client != nil,
+	}
+}
+
 func (r *RunReconciler) orderSeedPREvalsByAffinity(
 	ctx context.Context,
 	run *v1alpha1.Run,
@@ -3465,22 +3475,6 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 	}
 	rawPullRequestNumber := strings.TrimSpace(run.Labels[consumer.LabelPR])
 	if rawPullRequestNumber == "" {
-		return evals
-	}
-
-	manifestEvalsByID := indexManifestEvals(manifest)
-	hasAffinitySignals := false
-	for _, evalStatus := range evals {
-		manifestEval, exists := manifestEvalsByID[evalStatus.ID]
-		if !exists {
-			continue
-		}
-		if len(manifestEval.Paths) > 0 || len(affinity.SpecPatterns(manifestEval.Spec)) > 0 {
-			hasAffinitySignals = true
-			break
-		}
-	}
-	if !hasAffinitySignals {
 		return evals
 	}
 
@@ -3497,34 +3491,27 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 		return evals
 	}
 
-	gitHubClient, err := r.getGitHubClient(ctx)
-	if err != nil || gitHubClient == nil {
-		logger.Info("GitHub client unavailable for seed PR affinity ordering; keeping manifest order",
-			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "error", err)
-		return evals
+	manifestEvalsByID := indexManifestEvals(manifest)
+	manifestEvals := make([]v1alpha1.ManifestEval, len(evals))
+	for i, evalStatus := range evals {
+		if manifestEval, exists := manifestEvalsByID[evalStatus.ID]; exists {
+			manifestEvals[i] = manifestEval
+		} else {
+			manifestEvals[i] = v1alpha1.ManifestEval{ID: evalStatus.ID}
+		}
 	}
+	hasPathSignals := hasPathAffinitySignals(manifestEvals)
 
-	prFiles, truncated, err := gitHubClient.ListPullRequestFiles(ctx, repoRef.Owner, repoRef.Name, pullRequestNumber)
-	if err != nil {
+	signals := fetchPullRequestAffinitySignals(ctx, &r.publicGitHub, r.pullRequestLookupConfig(), repoRef.Owner, repoRef.Name, pullRequestNumber, hasPathSignals)
+	if signals.fallbackReason != "" {
 		logger.Info("failed to list pull request files for seed PR affinity ordering; keeping manifest order",
-			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "error", err)
+			"run", run.Name, "repo", repoRef.Owner+"/"+repoRef.Name, "pr", pullRequestNumber, "reason", signals.fallbackReason)
 		return evals
 	}
-	changedFiles, _ := splitPullRequestFiles(prFiles)
 
-	affinityByEvalID := make(map[string]string, len(evals))
-	matchedCount := 0
-	for _, evalStatus := range evals {
-		manifestEval, exists := manifestEvalsByID[evalStatus.ID]
-		if !exists {
-			affinityByEvalID[evalStatus.ID] = v1alpha1.ComparisonEvalAffinityAlways
-			continue
-		}
-		evalAffinity := affinity.DetermineAffinity(manifestEval.Paths, manifestEval.Spec, changedFiles, truncated, false)
-		affinityByEvalID[evalStatus.ID] = evalAffinity
-		if evalAffinity == v1alpha1.ComparisonEvalAffinityMatched {
-			matchedCount++
-		}
+	affinityByEvalID, matchedCount, mentionedCount := evaluatePullRequestAffinity(manifestEvals, signals)
+	if !hasPathSignals && mentionedCount == 0 {
+		return evals
 	}
 
 	ordered := sortByAffinity(evals, func(evalStatus v1alpha1.EvalStatus) string {
@@ -3534,9 +3521,10 @@ func (r *RunReconciler) orderSeedPREvalsByAffinity(
 		"run", run.Name,
 		"repo", repoRef.Owner+"/"+repoRef.Name,
 		"pr", pullRequestNumber,
-		"changedFiles", len(changedFiles),
-		"truncated", truncated,
+		"changedFiles", len(signals.files),
+		"truncated", signals.truncated,
 		"matchedEvals", matchedCount,
+		"mentionedEvals", mentionedCount,
 		"totalEvals", len(ordered))
 	return ordered
 }
