@@ -16300,7 +16300,97 @@ func TestInitializeTasksForRun_SeedPRAffinityOrdering(t *testing.T) {
 		}
 	})
 
+	t.Run("orders evals mentioned in PR title, body, commits, and diff patches first", func(t *testing.T) {
+		server.SetPullRequest("gke-labs", "kube-agents", 71, "Fix title-target-eval", "Also covers `body-target-eval`.")
+		server.SetPullRequestCommitMessages("gke-labs", "kube-agents", 71, []string{"test: cover commit-target-eval"})
+		server.SetPullRequestFilePatches("gke-labs", "kube-agents", 71, []github.PullRequestFile{
+			{Filename: "hack/roster.txt", Patch: "@@ -1 +1 @@\n-kube-agents/patch-target-eval\n+kube-agents/other\n"},
+		})
+
+		mentionOnlyManifest := &v1alpha1.Manifest{
+			Evals: []v1alpha1.ManifestEval{
+				{ID: "kube-agents/unmatched-a", Spec: "kube-agents/unmatched-a"},
+				{ID: "kube-agents/title-target-eval", Spec: "kube-agents/title-target-eval"},
+				{ID: "kube-agents/unmatched-b", Spec: "kube-agents/unmatched-b"},
+				{ID: "kube-agents/body-target-eval", Spec: "kube-agents/body-target-eval"},
+				{ID: "kube-agents/commit-target-eval", Spec: "kube-agents/commit-target-eval"},
+				{ID: "kube-agents/patch-target-eval", Spec: "kube-agents/patch-target-eval"},
+			},
+		}
+		statuses := reconciler.initializeTasksForRun(t.Context(), newPRRun("71", nil), mentionOnlyManifest)
+		want := []string{
+			"kube-agents/title-target-eval",
+			"kube-agents/body-target-eval",
+			"kube-agents/commit-target-eval",
+			"kube-agents/patch-target-eval",
+			"kube-agents/unmatched-a",
+			"kube-agents/unmatched-b",
+		}
+		if got := evalIDs(statuses); !slices.Equal(got, want) {
+			t.Errorf("mention-only eval order = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("falls back to unauthenticated public GitHub lookup on 401/403/404 or missing credentials", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			token        string
+			authStatus   int
+			expectedAuth []string
+		}{
+			{name: "auth_401_fallback", token: "scoped-token", authStatus: http.StatusUnauthorized, expectedAuth: []string{"Bearer scoped-token", ""}},
+			{name: "auth_403_fallback", token: "scoped-token", authStatus: http.StatusForbidden, expectedAuth: []string{"Bearer scoped-token", ""}},
+			{name: "auth_404_fallback", token: "scoped-token", authStatus: http.StatusNotFound, expectedAuth: []string{"Bearer scoped-token", ""}},
+			{name: "no_credentials", token: "", expectedAuth: []string{""}},
+		}
+		for _, testCase := range cases {
+			t.Run(testCase.name, func(t *testing.T) {
+				var filesAuthHeaders []string
+				publicServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					auth := r.Header.Get("Authorization")
+					if strings.HasSuffix(r.URL.Path, "/files") {
+						filesAuthHeaders = append(filesAuthHeaders, auth)
+					}
+					if auth != "" {
+						http.Error(w, `{"message":"Resource not accessible by integration"}`, testCase.authStatus)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/files"):
+						_, _ = w.Write([]byte(`[{"filename":"pkg/controller/run_controller.go"}]`))
+					case strings.HasSuffix(r.URL.Path, "/commits"):
+						_, _ = w.Write([]byte(`[{"commit":{"message":"fix matched-spec"}}]`))
+					default:
+						_, _ = w.Write([]byte(`{"number":42,"title":"mention unmatched-2","body":""}`))
+					}
+				}))
+				defer publicServer.Close()
+
+				publicReconciler := &RunReconciler{}
+				if testCase.token != "" {
+					publicReconciler.GitHubClient = github.NewHTTPClient(github.HTTPClientConfig{
+						Token: testCase.token, BaseURL: publicServer.URL, HTTPClient: publicServer.Client(),
+					})
+				} else {
+					publicReconciler.GitHubBaseURL = publicServer.URL
+				}
+
+				statuses := publicReconciler.initializeTasksForRun(t.Context(), newPRRun("42", nil), manifest)
+				want := []string{"matched-paths", "unmatched-2", "matched-spec", "always-1", "always-2", "unmatched-1"}
+				if got := evalIDs(statuses); !slices.Equal(got, want) {
+					t.Errorf("public fallback eval order = %v, want %v", got, want)
+				}
+				if !slices.Equal(filesAuthHeaders, testCase.expectedAuth) {
+					t.Errorf("files Authorization headers = %q, want %q", filesAuthHeaders, testCase.expectedAuth)
+				}
+			})
+		}
+	})
+
 	t.Run("falls back to manifest order on metadata or GitHub failures", func(t *testing.T) {
+		stubClient := &stubFailingGitHubClient{err: &github.PermanentError{StatusCode: http.StatusForbidden, Message: "forbidden"}}
+		stubReconciler := &RunReconciler{GitHubClient: stubClient}
 		cases := []struct {
 			name       string
 			reconciler *RunReconciler
@@ -16325,6 +16415,11 @@ func TestInitializeTasksForRun_SeedPRAffinityOrdering(t *testing.T) {
 				run:        newPRRun("42", nil),
 			},
 			{
+				name:       "non-HTTPClient stub avoids live fallback",
+				reconciler: stubReconciler,
+				run:        newPRRun("42", nil),
+			},
+			{
 				name:       "GitHub API error",
 				reconciler: reconciler,
 				run:        newPRRun("99", nil),
@@ -16343,5 +16438,17 @@ func TestInitializeTasksForRun_SeedPRAffinityOrdering(t *testing.T) {
 				}
 			})
 		}
+		if stubReconciler.publicGitHub.client != nil {
+			t.Errorf("expected no public fallback HTTPClient to be created for non-HTTPClient stub")
+		}
 	})
+}
+
+type stubFailingGitHubClient struct {
+	github.Client
+	err error
+}
+
+func (c *stubFailingGitHubClient) ListPullRequestFiles(context.Context, string, string, int) ([]github.PullRequestFile, bool, error) {
+	return nil, false, c.err
 }
