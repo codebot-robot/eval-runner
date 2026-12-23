@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13228,9 +13229,7 @@ func TestReconcile_HungStoreManifestStepTimesOutAndFailsRun(t *testing.T) {
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
-		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
-		},
+		ManifestBytes: []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`),
 	}
 
 	hungCh := make(chan struct{})
@@ -13344,9 +13343,7 @@ func TestReconcile_StoreManifestErrorSurfacedVerbatim(t *testing.T) {
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
-		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
-		},
+		ManifestBytes: []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`),
 	}
 
 	fakeErr := errors.New("credentials: cannot fetch token: dial tcp 169.254.169.254:80: connect: connection refused")
@@ -13571,9 +13568,7 @@ func TestReconcile_StoreManifestGraceWindowSurfacesSinkError(t *testing.T) {
 		ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
 			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
 		},
-		ReadFileFn: func(ctx context.Context, path string) ([]byte, error) {
-			return []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`), nil
-		},
+		ManifestBytes: []byte(`{"evals":[{"id":"task-1","spec":"eval.py@task1"}]}`),
 	}
 
 	graceErr := errors.New("gcs retry exhausted: dial tcp 169.254.169.254:80: connect: connection refused")
@@ -16451,4 +16446,147 @@ type stubFailingGitHubClient struct {
 
 func (c *stubFailingGitHubClient) ListPullRequestFiles(context.Context, string, string, int) ([]github.PullRequestFile, bool, error) {
 	return nil, false, c.err
+}
+
+func TestReconcileDiscovery_RepositoryConfig(t *testing.T) {
+	validManifest := []byte(`{"evals":[{"id":"smoke","spec":"eval.py@smoke"}]}`)
+
+	reconcileDiscovery := func(t *testing.T, fakeClient *sandboxclient.FakeClient) (*discoveringRunFixture, v1alpha1.Run) {
+		t.Helper()
+		fixture := newDiscoveringRunFixture(t, fakeClient)
+		if _, err := fixture.reconciler.Reconcile(t.Context(), fixture.req); err != nil {
+			t.Fatalf("Reconcile error: %v", err)
+		}
+		var updatedRun v1alpha1.Run
+		if err := fixture.client.Get(t.Context(), fixture.req.NamespacedName, &updatedRun); err != nil {
+			t.Fatalf("get Run: %v", err)
+		}
+		return fixture, updatedRun
+	}
+
+	t.Run("valid config persisted in manifest and loaded by downstream callers", func(t *testing.T) {
+		fakeClient := &sandboxclient.FakeClient{
+			ManifestBytes: validManifest,
+			ConfigBytes:   []byte("pullRequests:\n  matchedEvals:\n    minSamples: 3\n"),
+		}
+		fixture, updatedRun := reconcileDiscovery(t, fakeClient)
+		if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered || updatedRun.Status.Message != "" {
+			t.Fatalf("phase=%s message=%q, want Discovered with empty message", updatedRun.Status.Phase, updatedRun.Status.Message)
+		}
+		if !slices.Contains(fakeClient.ReadFileCalls, discovery.DiscoveryConfigReadPath) {
+			t.Errorf("ReadFileCalls = %v, want %q", fakeClient.ReadFileCalls, discovery.DiscoveryConfigReadPath)
+		}
+
+		fixture.reconciler.evictCachedManifest(updatedRun.Namespace + "/" + updatedRun.Name)
+		reloaded, err := fixture.reconciler.getOrLoadManifest(t.Context(), &updatedRun)
+		if err != nil {
+			t.Fatalf("getOrLoadManifest error: %v", err)
+		}
+		if got := reloaded.Config.MatchedEvalMinSamples(); got != 3 {
+			t.Errorf("reloaded.Config.MatchedEvalMinSamples() = %d, want 3", got)
+		}
+		comparisonManifest, err := (&ComparisonReconciler{ArtifactSink: fixture.reconciler.ArtifactSink}).loadManifest(t.Context(), &updatedRun, nil)
+		if err != nil {
+			t.Fatalf("ComparisonReconciler.loadManifest error: %v", err)
+		}
+		if got := comparisonManifest.Config.MatchedEvalMinSamples(); got != 3 {
+			t.Errorf("ComparisonReconciler manifest MatchedEvalMinSamples() = %d, want 3", got)
+		}
+	})
+
+	t.Run("absent config clears manifest config and succeeds without error noise", func(t *testing.T) {
+		manifestWithInlineConfig := []byte(`{"evals":[{"id":"smoke","spec":"eval.py@smoke"}],"config":{"pullRequests":{"matchedEvals":{"minSamples":9}}}}`)
+		fixture, updatedRun := reconcileDiscovery(t, &sandboxclient.FakeClient{ManifestBytes: manifestWithInlineConfig})
+		if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered || updatedRun.Status.Message != "" {
+			t.Fatalf("phase=%s message=%q, want Discovered with empty message", updatedRun.Status.Phase, updatedRun.Status.Message)
+		}
+		rawManifest, err := fixture.reconciler.ArtifactSink.Load(t.Context(), updatedRun.Status.Discovery.ManifestPath)
+		if err != nil {
+			t.Fatalf("Load manifest: %v", err)
+		}
+		if strings.Contains(string(rawManifest), `"config"`) {
+			t.Errorf("stored manifest unexpectedly contains config field: %s", string(rawManifest))
+		}
+		fixture.reconciler.evictCachedManifest(updatedRun.Namespace + "/" + updatedRun.Name)
+		reloaded, err := fixture.reconciler.getOrLoadManifest(t.Context(), &updatedRun)
+		if err != nil {
+			t.Fatalf("getOrLoadManifest error: %v", err)
+		}
+		if reloaded.Config != nil {
+			t.Errorf("reloaded.Config = %+v, want nil", reloaded.Config)
+		}
+	})
+
+	t.Run("harbor fallback also persists repository config", func(t *testing.T) {
+		fakeClient := &sandboxclient.FakeClient{
+			ConfigBytes: []byte("pullRequests:\n  matchedEvals:\n    minSamples: 5\n"),
+			ExecFn: func(call int, ctx context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+				if len(cfg.Command) >= 3 && strings.Contains(cfg.Command[2], "./.evals/list") {
+					return &sandboxclient.ExecuteResult{ExitCode: 127, Stderr: "sh: 1: ./.evals/list: not found"}, nil
+				}
+				if len(cfg.Command) >= 3 && strings.Contains(cfg.Command[2], "*/task.toml") {
+					return &sandboxclient.ExecuteResult{
+						ExitCode: 0,
+						Stdout:   buildHarborDiscoveryStdout("regex-log\t0\t0\t1", "[environment]\ndocker_image = \"img:v1\"\ncpus = 1\n"),
+					}, nil
+				}
+				return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+			},
+		}
+		fixture, updatedRun := reconcileDiscovery(t, fakeClient)
+		if updatedRun.Status.Phase != v1alpha1.RunPhaseDiscovered {
+			t.Fatalf("phase = %s, want Discovered (message: %s)", updatedRun.Status.Phase, updatedRun.Status.Message)
+		}
+		fixture.reconciler.evictCachedManifest(updatedRun.Namespace + "/" + updatedRun.Name)
+		reloaded, err := fixture.reconciler.getOrLoadManifest(t.Context(), &updatedRun)
+		if err != nil {
+			t.Fatalf("getOrLoadManifest error: %v", err)
+		}
+		if got := reloaded.Config.MatchedEvalMinSamples(); got != 5 {
+			t.Errorf("harbor reloaded.Config.MatchedEvalMinSamples() = %d, want 5", got)
+		}
+	})
+
+	failureCases := []struct {
+		name                string
+		fakeClient          *sandboxclient.FakeClient
+		wantMessageContains []string
+	}{
+		{
+			name:                "invalid config",
+			fakeClient:          &sandboxclient.FakeClient{ManifestBytes: validManifest, ConfigBytes: []byte("unknownField: true\n")},
+			wantMessageContains: []string{".evals/config.yaml", "unknown field"},
+		},
+		{
+			name:                "oversized config",
+			fakeClient:          &sandboxclient.FakeClient{ManifestBytes: validManifest, ConfigBytes: bytes.Repeat([]byte(" "), int(discovery.MaxRepositoryConfigBytes)+1)},
+			wantMessageContains: []string{".evals/config.yaml", "65536"},
+		},
+		{
+			name: "non-404 read error fails discovery",
+			fakeClient: &sandboxclient.FakeClient{
+				ReadFileFn: func(_ context.Context, path string) ([]byte, error) {
+					if path == discovery.DiscoveryManifestReadPath {
+						return validManifest, nil
+					}
+					return nil, errors.New("HTTP GET /out/config.yaml failed with status 500")
+				},
+			},
+			wantMessageContains: []string{".evals/config.yaml", "status 500"},
+		},
+	}
+
+	for _, testCase := range failureCases {
+		t.Run("failure/"+testCase.name, func(t *testing.T) {
+			_, updatedRun := reconcileDiscovery(t, testCase.fakeClient)
+			if updatedRun.Status.Phase != v1alpha1.RunPhaseFailed {
+				t.Fatalf("phase = %s, want %s", updatedRun.Status.Phase, v1alpha1.RunPhaseFailed)
+			}
+			for _, want := range testCase.wantMessageContains {
+				if !strings.Contains(updatedRun.Status.Message, want) {
+					t.Errorf("status.message = %q, want substring %q", updatedRun.Status.Message, want)
+				}
+			}
+		})
+	}
 }

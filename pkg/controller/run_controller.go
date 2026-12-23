@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -1012,14 +1013,26 @@ func (r *RunReconciler) fetchOrCloneRepositoryWithRetry(
 }
 
 func readFileWithTimeout(ctx context.Context, client sandboxclient.Client, path string) ([]byte, error) {
+	return readFileWithLimitAndTimeout(ctx, client, path, 0)
+}
+
+func readFileWithLimitAndTimeout(ctx context.Context, client sandboxclient.Client, path string, limit int64) ([]byte, error) {
 	type result struct {
 		data []byte
 		err  error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		data, err := sandboxclient.ReadFile(ctx, client, path)
-		ch <- result{data: data, err: err}
+		var buffer bytes.Buffer
+		if _, err := client.ReadFileTo(ctx, path, &buffer, limit); err != nil {
+			ch <- result{err: err}
+			return
+		}
+		if buffer.Len() == 0 {
+			ch <- result{data: []byte{}}
+			return
+		}
+		ch <- result{data: buffer.Bytes()}
 	}()
 
 	select {
@@ -2200,6 +2213,12 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		}
 	}
 
+	repositoryConfig, configErr := r.loadDiscoveryRepositoryConfig(ctx, run.Status.DiscoveryDeadline, sbClient)
+	if configErr != nil {
+		return r.failRun(ctx, &run, &sandbox, configErr.Error())
+	}
+	manifest.Config = repositoryConfig
+
 	if err := discovery.ValidateManifest(manifest); err != nil {
 		return r.failRun(ctx, &run, &sandbox, fmt.Sprintf("Manifest validation failed: %v", err))
 	}
@@ -2361,6 +2380,38 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	r.cleanupAuthToken(ctx, run.Namespace, run.Name, sandboxKey)
 
 	return ctrl.Result{Requeue: true}, nil
+}
+
+// loadDiscoveryRepositoryConfig reads, parses, and validates the optional staged
+// /out/config.yaml from the discovery sandbox. When the file is absent it returns
+// (nil, nil); read, size-limit, parse, and validation failures return an error.
+func (r *RunReconciler) loadDiscoveryRepositoryConfig(
+	ctx context.Context,
+	deadline *metav1.Time,
+	sandboxClient sandboxclient.Client,
+) (*v1alpha1.RepositoryConfig, error) {
+	configCtx, configCancel := r.stepContext(ctx, deadline, r.discoveryStepTimeout())
+	configBytes, readErr := readFileWithLimitAndTimeout(configCtx, sandboxClient, discovery.DiscoveryConfigReadPath, discovery.MaxRepositoryConfigBytes)
+	configCancel()
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, nil
+		}
+		if isStepTimeout(configCtx, readErr) {
+			return nil, fmt.Errorf("step load .evals/config.yaml failed: sandbox did not report completion")
+		}
+		var limitErr *discovery.LimitError
+		if errors.As(readErr, &limitErr) {
+			return nil, fmt.Errorf("step load .evals/config.yaml failed: repository config exceeds %d byte limit: %w", discovery.MaxRepositoryConfigBytes, limitErr)
+		}
+		return nil, fmt.Errorf("step load .evals/config.yaml failed: %w", readErr)
+	}
+
+	config, parseErr := discovery.ParseRepositoryConfig(configBytes)
+	if parseErr != nil {
+		return nil, fmt.Errorf("step load .evals/config.yaml failed: %w", parseErr)
+	}
+	return config, nil
 }
 
 func (r *RunReconciler) shouldCloneRepoInInitContainer(run *v1alpha1.Run, mode v1alpha1.ManifestRepoCheckoutMode) bool {
