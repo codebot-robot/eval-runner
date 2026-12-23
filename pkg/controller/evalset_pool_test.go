@@ -47,6 +47,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
+	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 )
 
 type perPodSandboxClientFactory struct {
@@ -6116,13 +6117,31 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	plan := buildEvalSetPlan(&v1alpha1.Manifest{EvalSets: []v1alpha1.ManifestEvalSet{evalSet}, Evals: []v1alpha1.ManifestEval{{ID: "eval-1", Spec: "eval.py@t1", Image: "suite:v1", Command: []string{"./run.sh"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: evalSet.Name}}})
 	sandboxName := discovery.EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1")
 	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, adoptingRun).WithStatusSubresource(run, adoptingRun).Build()
-	reconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", SandboxClient: &sandboxclient.FakeClient{}, Now: func() time.Time { return now }, Config: ClusterConfig{WarmEvalSetIdleTTL: 10 * time.Minute}}
+	portalClient := &fakeServicePortalClient{}
+	reconciler := &RunReconciler{
+		Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient: &sandboxclient.FakeClient{}, ServicePortalClient: portalClient,
+		Now: func() time.Time { return now },
+		Config: ClusterConfig{
+			WarmEvalSetIdleTTL: 10 * time.Minute,
+			ServicePortal: ServicePortalOptions{
+				ServicePortalControllerOptions: ServicePortalControllerOptions{
+					AllowedHosts:     DefaultServicePortalAllowedHosts,
+					AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
+				},
+			},
+		},
+	}
 	ownerSandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{
 		Name: sandboxName, Namespace: "eval-runner-sandbox",
 		Labels:      map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace},
 		Annotations: map[string]string{discovery.AnnotationEvalSetName: evalSet.Name, discovery.AnnotationEvalSetSandboxID: "1", discovery.AnnotationEvalSetFingerprint: reconciler.resolveEvalSetSandboxRuntime(run, plan, evalSet).fingerprint},
 	}}
-	ownerPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.10", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	ownerPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox", UID: "owner-pod-uid-1"},
+		Spec:       corev1.PodSpec{NodeName: "worker-node-1"},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.10", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+	}
 	authSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(sandboxName), Namespace: "eval-runner"}, Data: map[string][]byte{"token": []byte("test-token")}}
 	for _, object := range []client.Object{ownerSandbox, ownerPod, authSecret} {
 		must(kubeClient.Create(ctx, object))
@@ -6142,8 +6161,8 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	ownerPod.OwnerReferences = []metav1.OwnerReference{{UID: ownerSandbox.UID, Controller: ptr.To(true)}}
 	must(kubeClient.Update(ctx, ownerSandbox))
 	must(kubeClient.Update(ctx, ownerPod))
-	if outcome := reconcileBoot(); !outcome.result.waitingForPod {
-		t.Fatalf("expected waitingForPod while companion mock pod is missing")
+	if outcome := reconcileBoot(); !outcome.result.waitingForPod || len(portalClient.binds) != 0 {
+		t.Fatalf("expected waitingForPod with zero portal binds while companion mock pod is missing, binds=%d", len(portalClient.binds))
 	}
 	var mockSandbox sandboxv1beta1.Sandbox
 	must(kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: mockSandboxName}, &mockSandbox))
@@ -6164,7 +6183,7 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	setMockStatus := func(status corev1.PodStatus) { mockPod.Status = status; must(kubeClient.Status().Update(ctx, mockPod)) }
 	readyMockStatus := corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.2.20", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 	unreadyMockStatus := corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.2.20", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}}
-	for _, blocked := range []corev1.PodStatus{unreadyMockStatus, {Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}} {
+	for _, blocked := range []corev1.PodStatus{{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}, unreadyMockStatus} {
 		setMockStatus(blocked)
 		if outcome := reconcileBoot(); !outcome.result.waitingForPod || warm.state != v1alpha1.EvalSetSandboxStateBooting {
 			t.Fatalf("blocked mock outcome = (%v, %s), want (true, Booting)", outcome.result.waitingForPod, warm.state)
@@ -6173,6 +6192,22 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	setMockStatus(readyMockStatus)
 	if outcome := reconcileBoot(); warm.state != v1alpha1.EvalSetSandboxStateSettingUp || !outcome.result.pollingAsync {
 		t.Fatalf("ready mock outcome = (state=%s, polling=%v), want (SettingUp, true)", warm.state, outcome.result.pollingAsync)
+	}
+	if len(portalClient.binds) != 1 || portalClient.binds[0].podUID != string(ownerPod.UID) {
+		t.Fatalf("expected 1 scoped portal bind for %s, got %+v", ownerPod.UID, portalClient.binds)
+	}
+	if matched := portalClient.binds[0].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.20:8080" {
+		t.Fatalf("bound mock route = %+v, want BackendUrl http://10.0.2.20:8080", matched)
+	}
+	// Companion mock PodIP change triggers a clean re-bind with the updated BackendUrl; unchanged IP does not re-bind.
+	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.20"}); waiting || err != nil || len(portalClient.binds) != 1 {
+		t.Fatalf("unchanged mock IP should not re-bind: waiting=%v err=%v binds=%d", waiting, err, len(portalClient.binds))
+	}
+	if waiting, err := reconciler.ensureTaskSetServicePortalBound(ctx, run, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.33"}); waiting || err != nil || len(portalClient.binds) != 2 {
+		t.Fatalf("changed mock IP should re-bind: waiting=%v err=%v binds=%d", waiting, err, len(portalClient.binds))
+	}
+	if matched := portalClient.binds[1].policy.Match(portalsv1.ProtocolHTTPS, "github.test", 443); matched == nil || matched.GetHttps().GetEffects().GetBackendUrl() != "http://10.0.2.33:8080" {
+		t.Fatalf("re-bound mock route = %+v, want BackendUrl http://10.0.2.33:8080", matched)
 	}
 
 	// Unready mock blocks idle dispatch and parking; Ready mock allows parking (watch returns nil) and adoption (watch routes to adoptingRun); ImagePullBackOff fails boot.
@@ -6210,5 +6245,22 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	warm.state = v1alpha1.EvalSetSandboxStateBooting
 	if outcome := reconcileBoot(); !outcome.removeFromPool || !strings.Contains(outcome.setupFailureReason, "ImagePullBackOff") || !apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(ownerSandbox), &sandboxv1beta1.Sandbox{})) {
 		t.Fatalf("boot failure outcome = (remove=%v, reason=%q), want warm sandbox deleted with ImagePullBackOff", outcome.removeFromPool, outcome.setupFailureReason)
+	}
+
+	// Disabling Service Portal fails mock evalSet boot and bind cleanly rather than leaking mocked hostnames.
+	noPortalRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-mock-no-portal", Namespace: "eval-runner", UID: "uid-no-portal"},
+		Spec:       v1alpha1.RunSpec{Repo: repoSpec, Model: "mock/model"},
+		Status:     v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhasePending}}},
+	}
+	must(kubeClient.Create(ctx, noPortalRun))
+	noPortalReconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Now: func() time.Time { return now }}
+	if _, err := noPortalReconciler.ensureTaskSetServicePortalBound(ctx, noPortalRun, evalSet, warm, ownerPod, map[string]string{"github": "10.0.2.20"}); err == nil || !strings.Contains(err.Error(), "requires service portal") {
+		t.Fatalf("expected ensureTaskSetServicePortalBound error without service portal, got %v", err)
+	}
+	var bootResult evalSetReconcileResult
+	must(noPortalReconciler.bootEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(noPortalRun)}, noPortalRun, plan, []string{evalSet.Name}, &bootResult, noPortalReconciler.newResourceScheduler(noPortalRun)))
+	if noPortalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(noPortalRun.Status.Evals[0].Message, "requires service portal") {
+		t.Fatalf("expected mock evalSet boot without service portal to fail eval cleanly, got phase=%s msg=%q", noPortalRun.Status.Evals[0].Phase, noPortalRun.Status.Evals[0].Message)
 	}
 }

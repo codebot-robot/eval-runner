@@ -5057,7 +5057,7 @@ func (r *RunReconciler) observeRunningTask(
 		observation.servicePortalBound = isServicePortalPodBound(task.ServicePortalBoundPodUID, pod)
 		if observation.servicePortalEnabled && observation.servicePortalBound {
 			if len(requiredOAuthSecretNames) > 0 {
-				expiresAt, needsRefresh, inspectErr := r.inspectServicePortalOAuthTokenExpiry(ctx, run, string(pod.UID), requiredOAuthSecretNames)
+				expiresAt, needsRefresh, inspectErr := r.inspectServicePortalBinding(ctx, run, string(pod.UID), requiredOAuthSecretNames, nil)
 				if inspectErr != nil {
 					return observation, inspectErr
 				}

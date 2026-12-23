@@ -34,6 +34,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	"golang.org/x/oauth2"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -155,6 +156,7 @@ type fakeServicePortalClient struct {
 	binds    []recordedServicePortalBind
 	gets     []string
 	bindings map[string]map[string]*portalsv1.SecretMetadata
+	policies map[string]*portalsv1.EgressPolicy
 	bindErr  error
 	getErr   error
 }
@@ -200,11 +202,15 @@ func (portal *fakeServicePortalClient) Bind(_ context.Context, request *portalsv
 	if portal.bindings == nil {
 		portal.bindings = make(map[string]map[string]*portalsv1.SecretMetadata)
 	}
+	if portal.policies == nil {
+		portal.policies = make(map[string]*portalsv1.EgressPolicy)
+	}
 	storedMetadata := make(map[string]*portalsv1.SecretMetadata, len(copiedMetadata))
 	for key, meta := range copiedMetadata {
 		storedMetadata[key] = cloneSecretMetadata(meta)
 	}
 	portal.bindings[request.GetPodUid()] = storedMetadata
+	portal.policies[request.GetPodUid()] = proto.CloneOf(request.GetPolicy())
 	return nil
 }
 
@@ -228,6 +234,7 @@ func (portal *fakeServicePortalClient) Get(_ context.Context, podUID string) (*p
 	}
 	return &portalsv1.GetResponse{
 		PodUid:         podUID,
+		Policy:         proto.CloneOf(portal.policies[podUID]),
 		Bound:          true,
 		SecretMetadata: copiedMetadata,
 	}, nil

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -549,11 +550,76 @@ func (options ServicePortalOptions) Validate() error {
 	return options.CachingServicePortalOptions.Validate()
 }
 
+type servicePortalMockRoute struct {
+	protocol   v1alpha1.ManifestMockProtocol
+	hostnames  []string
+	port       int32
+	backendURL string
+}
+
 type leasedSandboxResources struct {
 	gcpProject         string
 	gcpProjectNumber   string
 	gkeCluster         string
 	gkeClusterEndpoint string
+	mockRoutes         []servicePortalMockRoute
+}
+
+func normalizeServicePortalHost(host string) string {
+	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+}
+
+func mockRouteEffectivePort(isHTTP bool, port int32) int32 {
+	if port > 0 {
+		return port
+	}
+	if isHTTP {
+		return 80
+	}
+	return 443
+}
+
+// buildEvalSetMockPortalRoutes resolves declared evalSet mock routes to plain-HTTP BackendUrls
+// and a deterministic mock-IP key, returning ready=false until every mock pod has a PodIP.
+func buildEvalSetMockPortalRoutes(
+	mocks []v1alpha1.ManifestMockService,
+	mockPodIPs map[string]string,
+) ([]servicePortalMockRoute, string, bool) {
+	if len(mocks) == 0 {
+		return nil, "", true
+	}
+	var routes []servicePortalMockRoute
+	keyParts := make([]string, 0, len(mocks))
+	for _, mock := range mocks {
+		podIP := strings.TrimSpace(mockPodIPs[mock.Name])
+		if podIP == "" {
+			return nil, "", false
+		}
+		keyParts = append(keyParts, mock.Name+"="+podIP)
+		for _, route := range mock.Routes {
+			hostnames := make([]string, 0, len(route.Hostnames))
+			for _, hostname := range route.Hostnames {
+				if normalized := normalizeServicePortalHost(hostname); normalized != "" && !slices.Contains(hostnames, normalized) {
+					hostnames = append(hostnames, normalized)
+				}
+			}
+			if len(hostnames) == 0 || route.TargetPort <= 0 {
+				continue
+			}
+			var port int32
+			if route.Port != nil {
+				port = *route.Port
+			}
+			routes = append(routes, servicePortalMockRoute{
+				protocol:   route.Protocol,
+				hostnames:  hostnames,
+				port:       port,
+				backendURL: "http://" + net.JoinHostPort(podIP, strconv.Itoa(int(route.TargetPort))),
+			})
+		}
+	}
+	slices.Sort(keyParts)
+	return routes, strings.Join(keyParts, ","), true
 }
 
 func resourcesRequire(resources []v1alpha1.ManifestResource, resourceType string) bool {
@@ -567,7 +633,7 @@ func resourcesRequire(resources []v1alpha1.ManifestResource, resourceType string
 
 // buildServicePortalEgressPolicy constructs an EgressPolicy proto for the given service portal options,
 // optional Run (for isolated per-repository OCI registry routing), optional model credential rule,
-// and optional leased GCP/GKE sandbox resources.
+// and optional leased GCP/GKE sandbox resources and evalSet mock routes.
 func buildServicePortalEgressPolicy(
 	options ServicePortalOptions,
 	run *v1alpha1.Run,
@@ -575,10 +641,12 @@ func buildServicePortalEgressPolicy(
 	leased *leasedSandboxResources,
 ) *portalsv1.EgressPolicy {
 	var gcpProject, gcpProjectNumber, gkeClusterEndpoint string
+	var mockRoutes []servicePortalMockRoute
 	if leased != nil {
 		gcpProject = strings.TrimSpace(leased.gcpProject)
 		gcpProjectNumber = strings.TrimSpace(leased.gcpProjectNumber)
 		gkeClusterEndpoint = strings.TrimSpace(leased.gkeClusterEndpoint)
+		mockRoutes = leased.mockRoutes
 	}
 	hasGCPAccessToken := gcpProject != ""
 	httpHosts := append([]string(nil), options.AllowedHTTPHosts...)
@@ -790,40 +858,117 @@ func buildServicePortalEgressPolicy(
 		}
 	}
 
-	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && gcpCredentialRule == nil && gcpMetadataRule == nil && gkeCredentialRule == nil && credentialRule == nil {
+	mockRules, mockPatternsByPort := buildMockEgressRules(mockRoutes)
+	if len(httpHosts) == 0 && len(httpsHosts) == 0 && len(cachingServicePortalRules) == 0 && gcpCredentialRule == nil && gcpMetadataRule == nil && gkeCredentialRule == nil && credentialRule == nil && len(mockRules) == 0 {
 		return &portalsv1.EgressPolicy{}
 	}
 	var rules []*portalsv1.EgressRule
+	appendRule := func(rule *portalsv1.EgressRule) {
+		if filtered := filterRuleByMocks(rule, mockPatternsByPort); filtered != nil {
+			rules = append(rules, filtered)
+		}
+	}
 	if len(httpHosts) > 0 {
-		rules = append(rules, &portalsv1.EgressRule{
-			Http: &portalsv1.HttpRule{
-				Hostnames: httpHosts,
-			},
-		})
+		appendRule(&portalsv1.EgressRule{Http: &portalsv1.HttpRule{Hostnames: httpHosts}})
 	}
 	if len(httpsHosts) > 0 {
-		rules = append(rules, &portalsv1.EgressRule{
-			Https: &portalsv1.HttpsRule{
-				Hostnames: httpsHosts,
-			},
-		})
+		appendRule(&portalsv1.EgressRule{Https: &portalsv1.HttpsRule{Hostnames: httpsHosts}})
 	}
-	rules = append(rules, cachingServicePortalRules...)
-	if gcpCredentialRule != nil {
-		rules = append(rules, gcpCredentialRule)
+	for _, cachingRule := range cachingServicePortalRules {
+		appendRule(cachingRule)
 	}
-	if gcpMetadataRule != nil {
-		rules = append(rules, gcpMetadataRule)
-	}
-	if gkeCredentialRule != nil {
-		rules = append(rules, gkeCredentialRule)
-	}
-	if credentialRule != nil {
-		rules = append(rules, credentialRule)
-	}
+	appendRule(gcpCredentialRule)
+	appendRule(gcpMetadataRule)
+	appendRule(gkeCredentialRule)
+	appendRule(credentialRule)
+	rules = append(rules, mockRules...)
 	return &portalsv1.EgressPolicy{
 		Rules: rules,
 	}
+}
+
+func buildMockEgressRules(mockRoutes []servicePortalMockRoute) ([]*portalsv1.EgressRule, map[int32][]string) {
+	if len(mockRoutes) == 0 {
+		return nil, nil
+	}
+	var mockRules []*portalsv1.EgressRule
+	patternsByPort := make(map[int32][]string)
+	for _, route := range mockRoutes {
+		if len(route.hostnames) == 0 || strings.TrimSpace(route.backendURL) == "" {
+			continue
+		}
+		isHTTP := route.protocol == v1alpha1.MockProtocolHTTP
+		defaultPort := mockRouteEffectivePort(isHTTP, 0)
+		effectivePort := mockRouteEffectivePort(isHTTP, route.port)
+		patternsByPort[effectivePort] = append(patternsByPort[effectivePort], route.hostnames...)
+		var ports *portalsv1.Ports
+		if effectivePort != defaultPort {
+			ports = &portalsv1.Ports{Numbers: []int32{effectivePort}}
+		}
+		effects := &portalsv1.HttpRuleEffects{BackendUrl: strings.TrimSpace(route.backendURL)}
+		if isHTTP {
+			mockRules = append(mockRules, &portalsv1.EgressRule{Http: &portalsv1.HttpRule{Hostnames: append([]string(nil), route.hostnames...), Ports: ports, Effects: effects}})
+		} else {
+			mockRules = append(mockRules, &portalsv1.EgressRule{Https: &portalsv1.HttpsRule{Hostnames: append([]string(nil), route.hostnames...), Ports: ports, Effects: effects}})
+		}
+	}
+	return mockRules, patternsByPort
+}
+
+// filterRuleByMocks strips hostnames overridden by mock rules on matching ports from an existing
+// allow, caching, credential, or metadata rule so EgressPolicy.Validate sees no ties and mocks cannot leak.
+func filterRuleByMocks(rule *portalsv1.EgressRule, mockPatternsByPort map[int32][]string) *portalsv1.EgressRule {
+	if rule == nil || len(mockPatternsByPort) == 0 {
+		return rule
+	}
+	var hosts *[]string
+	var ports []int32
+	defaultPort := int32(443)
+	if httpRule := rule.GetHttp(); httpRule != nil {
+		hosts, ports, defaultPort = &httpRule.Hostnames, httpRule.GetPorts().GetNumbers(), 80
+	} else if httpsRule := rule.GetHttps(); httpsRule != nil {
+		hosts, ports = &httpsRule.Hostnames, httpsRule.GetPorts().GetNumbers()
+	} else {
+		return rule
+	}
+	if len(ports) == 0 {
+		ports = []int32{defaultPort}
+	}
+	for _, port := range ports {
+		*hosts = filterOutMockOverriddenHosts(*hosts, mockPatternsByPort[port])
+	}
+	if len(*hosts) == 0 {
+		return nil
+	}
+	return rule
+}
+
+func mockPatternCoversHost(mockPattern, host string) bool {
+	if mockPattern == host {
+		return true
+	}
+	suffix, ok := strings.CutPrefix(mockPattern, "*.")
+	if !ok {
+		return false
+	}
+	prefix, matched := strings.CutSuffix(host, "."+suffix)
+	return matched && prefix != "" && !strings.Contains(prefix, ".")
+}
+
+// filterOutMockOverriddenHosts removes hosts equal to or covered by a mock wildcard pattern
+// so EgressPolicy.Validate sees no ties and allow/credential rules cannot bypass mocks.
+func filterOutMockOverriddenHosts(hosts, mockPatterns []string) []string {
+	if len(hosts) == 0 || len(mockPatterns) == 0 {
+		return hosts
+	}
+	var filtered []string
+	for _, host := range hosts {
+		normalized := normalizeServicePortalHost(host)
+		if !slices.ContainsFunc(mockPatterns, func(pattern string) bool { return mockPatternCoversHost(pattern, normalized) }) {
+			filtered = append(filtered, host)
+		}
+	}
+	return filtered
 }
 
 func isGKELocationWildcardHost(normalizedHost string) bool {
@@ -1072,6 +1217,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 		bound.gkeClusterEndpoint = gkeClusterEndpoint
 	}
 
+	bound.mockRoutes = leasedResources.mockRoutes
 	r.cfgMu.RLock()
 	configuredImageRegistry := r.Config.ImageRegistry
 	r.cfgMu.RUnlock()
@@ -1287,13 +1433,44 @@ func servicePortalTokenRefreshDelay(
 	return remaining, true
 }
 
-func (r *RunReconciler) inspectServicePortalOAuthTokenExpiry(
+// servicePortalPolicyMatchesMockRoutes verifies that every desired mock route
+// (protocol, effective port, hostname) is present in policy with its current BackendUrl
+// so companion mock PodIP changes trigger a clean re-bind.
+func servicePortalPolicyMatchesMockRoutes(policy *portalsv1.EgressPolicy, mockRoutes []servicePortalMockRoute) bool {
+	if policy == nil {
+		return false
+	}
+	for _, route := range mockRoutes {
+		isHTTP := route.protocol == v1alpha1.MockProtocolHTTP
+		defaultPort, effectivePort := mockRouteEffectivePort(isHTTP, 0), mockRouteEffectivePort(isHTTP, route.port)
+		for _, hostname := range route.hostnames {
+			if !slices.ContainsFunc(policy.GetRules(), func(rule *portalsv1.EgressRule) bool {
+				httpRule, httpsRule := rule.GetHttp(), rule.GetHttps()
+				if (isHTTP && httpRule == nil) || (!isHTTP && httpsRule == nil) {
+					return false
+				}
+				hostnames, ports, backendURL := httpsRule.GetHostnames(), httpsRule.GetPorts().GetNumbers(), httpsRule.GetEffects().GetBackendUrl()
+				if isHTTP {
+					hostnames, ports, backendURL = httpRule.GetHostnames(), httpRule.GetPorts().GetNumbers(), httpRule.GetEffects().GetBackendUrl()
+				}
+				portMatch := (len(ports) == 0 && effectivePort == defaultPort) || slices.Contains(ports, effectivePort)
+				return portMatch && backendURL == route.backendURL && slices.Contains(hostnames, hostname)
+			}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *RunReconciler) inspectServicePortalBinding(
 	ctx context.Context,
 	run *v1alpha1.Run,
 	podUID string,
 	requiredSecretNames []string,
+	mockRoutes []servicePortalMockRoute,
 ) (time.Time, bool, error) {
-	if len(requiredSecretNames) == 0 {
+	if len(requiredSecretNames) == 0 && len(mockRoutes) == 0 {
 		return time.Time{}, false, nil
 	}
 	getContext, getCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.servicePortalBindTimeout())
@@ -1304,6 +1481,12 @@ func (r *RunReconciler) inspectServicePortalOAuthTokenExpiry(
 	}
 	if response == nil || !response.GetBound() {
 		return time.Time{}, true, nil
+	}
+	if len(mockRoutes) > 0 && !servicePortalPolicyMatchesMockRoutes(response.GetPolicy(), mockRoutes) {
+		return time.Time{}, true, nil
+	}
+	if len(requiredSecretNames) == 0 {
+		return time.Time{}, false, nil
 	}
 	earliestExpiresAt, ok := earliestSecretMetadataExpiresAt(response.GetSecretMetadata(), requiredSecretNames)
 	if !ok {

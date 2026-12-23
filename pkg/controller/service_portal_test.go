@@ -18,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -2036,4 +2038,106 @@ func TestPrepareServicePortalBinding_ModelCacheBackendURLPerRunToken(t *testing.
 			t.Fatalf("expected real API key %q, got %q", realGeminiKey, string(secrets[credential.CredentialName].GetValue()))
 		}
 	})
+}
+
+func TestBuildServicePortalEgressPolicy_EvalSetMockRoutes(t *testing.T) {
+	ruleBackendURL := func(rule *portalsv1.EgressRule) string {
+		if httpRule := rule.GetHttp(); httpRule != nil {
+			return httpRule.GetEffects().GetBackendUrl()
+		}
+		return rule.GetHttps().GetEffects().GetBackendUrl()
+	}
+	options := ServicePortalOptions{
+		ServicePortalControllerOptions: ServicePortalControllerOptions{
+			AllowedHosts:     append(slices.Clone(DefaultServicePortalAllowedHosts), "pypi.org", "files.pypi.org"),
+			AllowedHTTPHosts: slices.Clone(DefaultServicePortalAllowedHTTPHosts),
+		},
+		CachingServicePortalOptions: CachingServicePortalOptions{HTTPCacheServicePortalEnabled: true},
+	}
+	mocks := []v1alpha1.ManifestMockService{
+		{
+			Name: "github",
+			Routes: []v1alpha1.ManifestMockRoute{
+				{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.com", "api.github.com"}, TargetPort: 8080},
+				{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"*.pypi.org", "pypi.org"}, TargetPort: 8081},
+				{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"169.254.169.254", "deb.debian.org"}, TargetPort: 18080},
+				{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"token-broker.internal"}, Port: ptr.To[int32](8080), TargetPort: 9090},
+				{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.com"}, Port: ptr.To[int32](8443), TargetPort: 8443},
+			},
+		},
+		{Name: "ipv6-mock", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"ipv6.test"}, TargetPort: 9443}}},
+	}
+	routes, mockKey, ready := buildEvalSetMockPortalRoutes(mocks, map[string]string{"github": "10.244.0.15", "ipv6-mock": "fd00::10"})
+	if !ready || mockKey != "github=10.244.0.15,ipv6-mock=fd00::10" {
+		t.Fatalf("buildEvalSetMockPortalRoutes() = (ready=%v, key=%q)", ready, mockKey)
+	}
+	policy := buildServicePortalEgressPolicy(options, nil, nil, &leasedSandboxResources{mockRoutes: routes})
+	if err := policy.Validate(); err != nil {
+		t.Fatalf("mock policy.Validate() error: %v", err)
+	}
+	for _, check := range []struct {
+		protocol portalsv1.Protocol
+		host     string
+		port     int32
+		wantURL  string
+	}{
+		{portalsv1.ProtocolHTTPS, "github.com", 443, "http://10.244.0.15:8080"},
+		{portalsv1.ProtocolHTTPS, "api.github.com", 443, "http://10.244.0.15:8080"},
+		{portalsv1.ProtocolHTTPS, "github.com", 8443, "http://10.244.0.15:8443"},
+		{portalsv1.ProtocolHTTPS, "pypi.org", 443, "http://10.244.0.15:8081"},
+		{portalsv1.ProtocolHTTPS, "files.pypi.org", 443, "http://10.244.0.15:8081"},
+		{portalsv1.ProtocolHTTP, "169.254.169.254", 80, "http://10.244.0.15:18080"},
+		{portalsv1.ProtocolHTTP, "deb.debian.org", 80, "http://10.244.0.15:18080"},
+		{portalsv1.ProtocolHTTP, "token-broker.internal", 8080, "http://10.244.0.15:9090"},
+		{portalsv1.ProtocolHTTPS, "ipv6.test", 443, "http://[fd00::10]:9443"},
+	} {
+		if matched := policy.Match(check.protocol, check.host, check.port); matched == nil || ruleBackendURL(matched) != check.wantURL {
+			t.Errorf("Match(%s, %s, %d) = %+v, want %q", check.protocol, check.host, check.port, matched, check.wantURL)
+		}
+	}
+	if policy.Match(portalsv1.ProtocolHTTP, "token-broker.internal", 80) != nil {
+		t.Errorf("expected non-default port mock route not to allow port 80")
+	}
+	if unmocked := policy.Match(portalsv1.ProtocolHTTPS, "codeload.github.com", 443); unmocked == nil || ruleBackendURL(unmocked) != "" {
+		t.Errorf("expected unmocked subdomain on default allowlist, got %+v", unmocked)
+	}
+	if plain := buildServicePortalEgressPolicy(options, nil, nil, nil).Match(portalsv1.ProtocolHTTPS, "github.com", 443); plain == nil || ruleBackendURL(plain) != "" {
+		t.Errorf("expected policy without mocks unaffected, got %+v", plain)
+	}
+
+	// Mocking GCP/GKE/model credential or metadata hosts strips matching rules without ties or header leaks.
+	credRoutes, _, _ := buildEvalSetMockPortalRoutes([]v1alpha1.ManifestMockService{{
+		Name: "cloud-mock",
+		Routes: []v1alpha1.ManifestMockRoute{
+			{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"*.googleapis.com", "api.openai.com"}, TargetPort: 8080},
+			{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"gke.example.test"}, Port: ptr.To[int32](8443), TargetPort: 8443},
+			{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"169.254.169.254", "metadata.google.internal"}, TargetPort: 18080},
+		},
+	}}, map[string]string{"cloud-mock": "10.244.0.25"})
+	credPolicy := buildServicePortalEgressPolicy(options, nil, &ServicePortalModelCredential{
+		Host: "api.openai.com", Protocol: "https", Header: "Authorization", Prefix: "Bearer ", CredentialName: "openai-api-key",
+	}, &leasedSandboxResources{
+		gcpProject: "proj-1", gcpProjectNumber: "12345", gkeClusterEndpoint: "https://gke.example.test:8443", mockRoutes: credRoutes,
+	})
+	if err := credPolicy.Validate(); err != nil {
+		t.Fatalf("credential+mock policy.Validate() error: %v", err)
+	}
+	for _, check := range []struct {
+		protocol portalsv1.Protocol
+		host     string
+		port     int32
+		wantURL  string
+	}{
+		{portalsv1.ProtocolHTTPS, "storage.googleapis.com", 443, "http://10.244.0.25:8080"},
+		{portalsv1.ProtocolHTTPS, "api.openai.com", 443, "http://10.244.0.25:8080"},
+		{portalsv1.ProtocolHTTPS, "gke.example.test", 8443, "http://10.244.0.25:8443"},
+		{portalsv1.ProtocolHTTP, "169.254.169.254", 80, "http://10.244.0.25:18080"},
+	} {
+		if matched := credPolicy.Match(check.protocol, check.host, check.port); matched == nil || ruleBackendURL(matched) != check.wantURL || len(matched.GetHttps().GetEffects().GetReplaceHeaders()) != 0 {
+			t.Errorf("mocked host %s:%d = %+v, want %q without ReplaceHeaders", check.host, check.port, matched, check.wantURL)
+		}
+	}
+	if matched := credPolicy.Match(portalsv1.ProtocolHTTPS, "us-docker.pkg.dev", 443); matched == nil || len(matched.GetHttps().GetEffects().GetReplaceHeaders()) == 0 {
+		t.Errorf("unmocked GCP host should retain ReplaceHeaders, got %+v", matched)
+	}
 }
