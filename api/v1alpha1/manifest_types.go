@@ -277,10 +277,74 @@ type ManifestEvalSet struct {
 	// +optional
 	MaxSandboxes *int `json:"maxSandboxes,omitempty"`
 
+	// Mocks declares optional companion plain-HTTP mock services run alongside
+	// warm sandboxes for this eval set and routed through the Service Portal.
+	// +optional
+	Mocks []ManifestMockService `json:"mocks,omitempty"`
+
 	// Evals lists the evals belonging to this eval set.
 	// Cleared after normalization flattens them into Manifest.Evals.
 	// +optional
 	Evals []ManifestEval `json:"evals,omitempty"`
+}
+
+// ManifestMockProtocol is the intercepted client protocol for a mock service route.
+// +kubebuilder:validation:Enum=http;https
+type ManifestMockProtocol string
+
+const (
+	MockProtocolHTTP  ManifestMockProtocol = "http"
+	MockProtocolHTTPS ManifestMockProtocol = "https"
+)
+
+// ManifestMockRoute maps intercepted sandbox egress traffic to a plain-HTTP mock targetPort.
+type ManifestMockRoute struct {
+	// Protocol is "http" (default port 80) or "https" (default port 443, TLS terminated by Service Portal).
+	Protocol ManifestMockProtocol `json:"protocol"`
+	// Hostnames lists one or more lowercase DNS hostnames or single-label wildcards (e.g. "*.example.test").
+	Hostnames []string `json:"hostnames"`
+	// Port is the optional intercepted destination port (1-65535); defaults to 80 (http) or 443 (https).
+	// +optional
+	Port *int32 `json:"port,omitempty"`
+	// TargetPort is the plain-HTTP container port on the mock service (1-65535).
+	TargetPort int32 `json:"targetPort"`
+}
+
+// ManifestMockHTTPEndpoint describes a plain-HTTP path and port on a companion mock service.
+type ManifestMockHTTPEndpoint struct {
+	// Path is the absolute HTTP path (e.g. "/healthz" or "/_admin/reset").
+	Path string `json:"path"`
+	// Port is the plain-HTTP container port on the mock service (1-65535).
+	Port int32 `json:"port"`
+}
+
+// ManifestMockService describes a companion plain-HTTP mock service declared on a ManifestEvalSet.
+type ManifestMockService struct {
+	// Name is the unique DNS-1123 label for this mock service within the eval set.
+	Name string `json:"name"`
+	// Image is the container image reference (mutually exclusive with ImageBuild).
+	// +optional
+	Image string `json:"image,omitempty"`
+	// ImageBuild is an inline container image build spec (mutually exclusive with Image).
+	// +optional
+	ImageBuild *ManifestImageBuild `json:"imageBuild,omitempty"`
+	// Args specifies optional container arguments.
+	// +optional
+	Args []string `json:"args,omitempty"`
+	// Env specifies optional container environment variables.
+	// +optional
+	Env map[string]string `json:"env,omitempty"`
+	// Limits specifies optional CPU and memory limits ("cpu", "memory").
+	// +optional
+	Limits corev1.ResourceList `json:"limits,omitempty"`
+	// Routes lists one or more Service Portal routes targeting this mock service.
+	Routes []ManifestMockRoute `json:"routes"`
+	// Readiness configures an optional HTTP readiness check endpoint.
+	// +optional
+	Readiness *ManifestMockHTTPEndpoint `json:"readiness,omitempty"`
+	// Reset configures an optional HTTP reset hook invoked between evals on warm sandboxes.
+	// +optional
+	Reset *ManifestMockHTTPEndpoint `json:"reset,omitempty"`
 }
 
 // ManifestPrebuild describes an optional named prebuild script declared in .evals/list
