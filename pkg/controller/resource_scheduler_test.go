@@ -16,6 +16,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -23,6 +24,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
@@ -601,5 +603,136 @@ func TestResourceScheduling_PullRequestAffinity(t *testing.T) {
 	reconciler.evictCachedManifest(seedRun.Namespace + "/" + seedRun.Name)
 	if got := reconciler.getCachedEvalAffinity(seedRun.Namespace + "/" + seedRun.Name); got != nil {
 		t.Fatalf("cached eval affinity not evicted: %v", got)
+	}
+}
+
+func TestRankPendingEvals_WithinRun(t *testing.T) {
+	ctx, scheme := t.Context(), setupScheme(t)
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	timeout60, timeout300 := 60, 300
+
+	// 1. Pure ranking: affinity, execution cost, sample count, equal-ROI order preservation, immutability, and planSlotAllocations Phase 2.
+	pureReconciler := &RunReconciler{Config: ClusterConfig{MaxParallelEvals: 4}}
+	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-50", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "50"}}}
+	pureManifest := map[string]v1alpha1.ManifestEval{
+		"z-unmatched": {ID: "z-unmatched", Resources: plainResources}, "z-equal": {ID: "z-equal", Resources: plainResources},
+		"a-equal": {ID: "a-equal", Resources: plainResources}, "slow-matched": {ID: "slow-matched", TimeoutSeconds: &timeout300, Resources: plainResources},
+		"fast-matched": {ID: "fast-matched", TimeoutSeconds: &timeout60, Resources: plainResources}, "sampled-matched": {ID: "sampled-matched", Resources: plainResources},
+	}
+	input := []v1alpha1.EvalStatus{
+		{ID: "z-unmatched", Phase: v1alpha1.EvalPhasePending}, {ID: "z-equal", Phase: v1alpha1.EvalPhasePending},
+		{ID: "a-equal", Phase: v1alpha1.EvalPhasePending}, {ID: "slow-matched", Phase: v1alpha1.EvalPhasePending},
+		{ID: "fast-matched", Phase: v1alpha1.EvalPhasePending}, {ID: "sampled-matched", Phase: v1alpha1.EvalPhasePending, SamplesDone: 4},
+	}
+	affinities := map[string]string{
+		"z-unmatched": v1alpha1.ComparisonEvalAffinityUnmatched, "z-equal": v1alpha1.ComparisonEvalAffinityAlways,
+		"a-equal": v1alpha1.ComparisonEvalAffinityAlways, "slow-matched": v1alpha1.ComparisonEvalAffinityMatched,
+		"fast-matched": v1alpha1.ComparisonEvalAffinityMatched, "sampled-matched": v1alpha1.ComparisonEvalAffinityMatched,
+	}
+	ranked := pureReconciler.rankPendingEvals(prRun, input, pureManifest, affinities, true)
+	gotIDs := make([]string, len(ranked))
+	for i, evalStatus := range ranked {
+		gotIDs[i] = evalStatus.ID
+	}
+	wantIDs := []string{"fast-matched", "z-equal", "a-equal", "slow-matched", "z-unmatched", "sampled-matched"}
+	if !slices.Equal(gotIDs, wantIDs) || input[0].ID != "z-unmatched" {
+		t.Fatalf("rankPendingEvals = %v (input[0]=%q), want %v", gotIDs, input[0].ID, wantIDs)
+	}
+
+	slotManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "plain-set", Image: "img:v1", Resources: plainResources}},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "pooled-1", EvalSet: "plain-set", Image: "img:v1", Command: []string{"run"}, Resources: plainResources},
+			{ID: "standalone-plain", Image: "img:v1", Command: []string{"run"}, Resources: plainResources},
+			{ID: "standalone-kind", Image: "img:v1", Command: []string{"run"}, Resources: kindResources},
+		},
+	}
+	slotRun := &v1alpha1.Run{
+		ObjectMeta: prRun.ObjectMeta,
+		Status: v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{
+			{ID: "pooled-1", EvalSet: "plain-set", Phase: v1alpha1.EvalPhasePending},
+			{ID: "standalone-plain", Phase: v1alpha1.EvalPhasePending}, {ID: "standalone-kind", Phase: v1alpha1.EvalPhasePending},
+		}},
+	}
+	if allocations := pureReconciler.planSlotAllocations(slotRun, buildEvalSetPlan(slotManifest), 2, 1, map[string]string{
+		"standalone-plain": v1alpha1.ComparisonEvalAffinityUnmatched, "standalone-kind": v1alpha1.ComparisonEvalAffinityMatched,
+	}); allocations.standaloneSlots != 1 || allocations.standaloneKindSlots != 1 {
+		t.Fatalf("planSlotAllocations = %+v, want standaloneSlots=1 standaloneKindSlots=1", allocations)
+	}
+
+	// 2. Single Reconcile exercises both idle warm evalSet dispatch and standalone launch with one shared Comparison lookup.
+	manifest := &v1alpha1.Manifest{EvalSets: []v1alpha1.ManifestEvalSet{{Name: "suite", Image: "img:v1", Resources: plainResources, SetupCommand: []string{"setup"}}}}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-77-cand", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "77", LabelComparison: "pr-77"}},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "aaaaaaa"}},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, EvalSetPools: []v1alpha1.EvalSetPoolStatus{{Name: "suite", Sandboxes: []v1alpha1.EvalSetSandboxStatus{
+			{SandboxID: "1", SandboxName: "sandbox-1", State: v1alpha1.EvalSetSandboxStateIdle},
+			{SandboxID: "2", SandboxName: "sandbox-2", State: v1alpha1.EvalSetSandboxStateIdle},
+		}}}},
+	}
+	comparison := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "pr-77", Namespace: "eval-runner"}}
+	var wantOrder []string
+	for _, group := range []struct{ prefix, evalSet string }{{"p-", "suite"}, {"s-", ""}} {
+		for _, spec := range []struct{ suffix, affinity string }{
+			{"unmatched", v1alpha1.ComparisonEvalAffinityUnmatched}, {"equal-z", v1alpha1.ComparisonEvalAffinityAlways},
+			{"equal-a", v1alpha1.ComparisonEvalAffinityAlways}, {"matched", v1alpha1.ComparisonEvalAffinityMatched},
+		} {
+			evalID := group.prefix + spec.suffix
+			wantOrder = append(wantOrder, evalID)
+			manifest.Evals = append(manifest.Evals, v1alpha1.ManifestEval{ID: evalID, EvalSet: group.evalSet, Image: "img:v1", Command: []string{"run"}, Resources: plainResources})
+			run.Status.Evals = append(run.Status.Evals, v1alpha1.EvalStatus{ID: evalID, EvalSet: group.evalSet, Phase: v1alpha1.EvalPhasePending})
+			comparison.Status.Evals = append(comparison.Status.Evals, v1alpha1.ComparisonEvalStatus{ID: evalID, Affinity: spec.affinity})
+		}
+	}
+	makeReadySandboxAndPod := func(name, ip string) (*sandboxv1beta1.Sandbox, *corev1.Pod) {
+		return &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRole: discovery.RoleEvalSet}}},
+			&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: ip, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	}
+	sandbox1, pod1 := makeReadySandboxAndPod("sandbox-1", "10.0.0.1")
+	sandbox2, pod2 := makeReadySandboxAndPod("sandbox-2", "10.0.0.2")
+	comparisonReads := 0
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(run, comparison, sandbox1, pod1, sandbox2, pod2).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, underlying client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1alpha1.Comparison); ok {
+					comparisonReads++
+				}
+				return underlying.Get(ctx, key, obj, opts...)
+			},
+			List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*v1alpha1.ComparisonList); ok {
+					comparisonReads++
+				}
+				return underlying.List(ctx, list, opts...)
+			},
+		}).Build()
+	reconciler := &RunReconciler{
+		Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+		Config:        ClusterConfig{MaxParallelEvals: 4, GlobalMaxParallelEvals: 4},
+		ClientFactory: &perPodSandboxClientFactory{onNew: func(string) *sandboxclient.FakeClient { return &sandboxclient.FakeClient{} }},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: run.Namespace, Name: run.Name}}
+	if _, err := reconciler.Reconcile(ctx, request); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var updatedRun v1alpha1.Run
+	if err := kubeClient.Get(ctx, request.NamespacedName, &updatedRun); err != nil {
+		t.Fatalf("get updated run: %v", err)
+	}
+	var runningIDs, pendingIDs, gotOrder []string
+	for _, evalStatus := range updatedRun.Status.Evals {
+		gotOrder = append(gotOrder, evalStatus.ID)
+		if evalStatus.Phase == v1alpha1.EvalPhaseRunning {
+			runningIDs = append(runningIDs, evalStatus.ID)
+		} else if evalStatus.Phase == v1alpha1.EvalPhasePending {
+			pendingIDs = append(pendingIDs, evalStatus.ID)
+		}
+	}
+	wantRunning := []string{"p-equal-z", "p-matched", "s-equal-z", "s-matched"}
+	wantPending := []string{"p-unmatched", "p-equal-a", "s-unmatched", "s-equal-a"}
+	if !slices.Equal(runningIDs, wantRunning) || !slices.Equal(pendingIDs, wantPending) || !slices.Equal(gotOrder, wantOrder) || comparisonReads != 1 {
+		t.Fatalf("running=%v pending=%v order=%v comparisonReads=%d, want running=%v pending=%v unchanged order and 1 lookup", runningIDs, pendingIDs, gotOrder, comparisonReads, wantRunning, wantPending)
 	}
 }

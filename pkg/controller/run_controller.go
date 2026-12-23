@@ -3915,7 +3915,11 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	}
 	defer releaseEvalSlots()
 	if availableSlots > 0 {
-		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots)
+		var evalAffinity map[string]string
+		if countPendingEvals(standaloneTasks) > 1 {
+			evalAffinity = poolScheduler.evalAffinityForRun(ctx, run)
+		}
+		allocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableKindSlots, evalAffinity)
 		if len(allocations.taskSetBootOrder) > 0 {
 			if bootErr := r.bootEvalSetSandboxes(ctx, req, run, evalSetPlan, allocations.taskSetBootOrder, &taskSetResult, poolScheduler); bootErr != nil {
 				return ctrl.Result{}, bootErr
@@ -3928,9 +3932,9 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 			}
 			prebuildPhases := prebuildPhaseByName(run.Status.Prebuilds)
 			requiredPrebuildsByEval := evalSetPlan.requiredPrebuildsByEvalID
-			candidateStandaloneTasks := standaloneTasks
+			candidateStandaloneTasks := r.rankPendingEvals(run, standaloneTasks, evalSetPlan.manifestTasksByID, evalAffinity, false)
 			if allocations.standaloneKindSlots < allocations.standaloneSlots {
-				candidateStandaloneTasks = capPendingKindTasks(standaloneTasks, evalSetPlan.manifestTasksByID, requiredPrebuildsByEval, prebuildPhases, allocations.standaloneKindSlots)
+				candidateStandaloneTasks = capPendingKindTasks(candidateStandaloneTasks, evalSetPlan.manifestTasksByID, requiredPrebuildsByEval, prebuildPhases, allocations.standaloneKindSlots)
 			}
 			pendingDecisions := decidePendingTasks(
 				candidateStandaloneTasks,

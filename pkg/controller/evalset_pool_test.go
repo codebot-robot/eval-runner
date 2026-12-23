@@ -3938,7 +3938,7 @@ func TestPlanSlotAllocations_ConcurrencyCaps(t *testing.T) {
 				run.Status.EvalSetPools = []v1alpha1.EvalSetPoolStatus{{Name: "kind-set", Sandboxes: sandboxes}}
 			}
 
-			allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots)
+			allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), testCase.availableSlots, testCase.availableKindSlots, nil)
 			bootCounts := make(map[string]int)
 			for _, taskSetName := range allocations.taskSetBootOrder {
 				bootCounts[taskSetName]++
@@ -4051,7 +4051,7 @@ func TestTaskSetPool_MaxParallelKindSandboxesAcrossRuns(t *testing.T) {
 	if got := countMatchingPendingEvals(dockerRun.Status.Evals, buildEvalSetPlan(dockerManifest).manifestTasksByID, taskRequiresDinD); got != 3 {
 		t.Fatalf("countMatchingPendingEvals for pending docker evals = %d, want 3", got)
 	}
-	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1)
+	dockerAllocations := reconciler.planSlotAllocations(dockerRun, buildEvalSetPlan(dockerManifest), 8, 1, nil)
 	if len(dockerAllocations.taskSetBootOrder) != 1 || dockerAllocations.taskSetBootOrder[0] != "docker-set" {
 		t.Fatalf("docker evalSet allocations = %+v, want 1 boot capped by availableKindSlots=1", dockerAllocations)
 	}
@@ -4817,7 +4817,7 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 
 		// Phase 1 gives 0-active set-b its 1st slot, Phase 2 gives standalone-1 a slot,
 		// Phase 3 water-fills set-b (1 -> 2) before scaling set-a (2 -> 3).
-		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 4, 4)
+		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 4, 4, nil)
 		wantOrder := []string{"set-b", "set-b", "set-a"}
 		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
 			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
@@ -4849,7 +4849,7 @@ func TestPlanSlotAllocations_WaterFillingAndStandaloneFairness(t *testing.T) {
 		}
 
 		// 3 kind slots: kind-a (1st), kind-b (1st), then standalone-kind (not starved by kind-a scaling to 2).
-		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 5, 3)
+		allocations := reconciler.planSlotAllocations(run, buildEvalSetPlan(manifest), 5, 3, nil)
 		wantOrder := []string{"kind-a", "kind-b", "plain-c"}
 		if !slices.Equal(allocations.taskSetBootOrder, wantOrder) {
 			t.Fatalf("bootOrder = %v, want %v", allocations.taskSetBootOrder, wantOrder)
