@@ -77,8 +77,8 @@ func loadNetworkPolicies(t *testing.T) []networkingv1.NetworkPolicy {
 
 func TestSandboxNetworkPolicies(t *testing.T) {
 	policies := loadNetworkPolicies(t)
-	if len(policies) != 1 {
-		t.Fatalf("expected 1 NetworkPolicy in k8s/sandbox-networkpolicy.yaml, got %d", len(policies))
+	if len(policies) != 2 {
+		t.Fatalf("expected 2 NetworkPolicies in k8s/sandbox-networkpolicy.yaml, got %d", len(policies))
 	}
 
 	ingressPolicy := &policies[0]
@@ -129,6 +129,59 @@ func TestSandboxNetworkPolicies(t *testing.T) {
 	for portNum, found := range expectedPorts {
 		if !found {
 			t.Errorf("missing expected ingress port %d", portNum)
+		}
+	}
+
+	mockPolicy := &policies[1]
+	if mockPolicy.Name != "eval-runner-evalset-mock" || mockPolicy.Namespace != DefaultSandboxNamespace {
+		t.Fatalf("unexpected mock policy metadata: %s/%s", mockPolicy.Namespace, mockPolicy.Name)
+	}
+	if mockPolicy.Spec.PodSelector.MatchLabels[LabelRole] != RoleEvalSetMock || mockPolicy.Spec.PodSelector.MatchLabels[LabelSandbox] != "" {
+		t.Fatalf("unexpected mock podSelector: %+v", mockPolicy.Spec.PodSelector.MatchLabels)
+	}
+	if len(mockPolicy.Spec.PolicyTypes) != 2 || mockPolicy.Spec.PolicyTypes[0] != networkingv1.PolicyTypeIngress || mockPolicy.Spec.PolicyTypes[1] != networkingv1.PolicyTypeEgress {
+		t.Fatalf("expected policyTypes [Ingress Egress], got %v", mockPolicy.Spec.PolicyTypes)
+	}
+	if len(mockPolicy.Spec.Egress) != 0 {
+		t.Fatalf("expected empty egress rules (offline mocks), got %+v", mockPolicy.Spec.Egress)
+	}
+	if len(mockPolicy.Spec.Ingress) != 1 {
+		t.Fatalf("expected 1 mock ingress rule, got %d", len(mockPolicy.Spec.Ingress))
+	}
+	var hasController, hasPortalAgent bool
+	allowedNodeCIDRs := map[string]bool{
+		"10.0.0.0/8":     false,
+		"172.16.0.0/12":  false,
+		"192.168.0.0/16": false,
+		"100.64.0.0/10":  false,
+	}
+	for _, peer := range mockPolicy.Spec.Ingress[0].From {
+		if peer.PodSelector != nil && peer.PodSelector.MatchLabels[LabelSandbox] != "" {
+			t.Fatalf("mock policy must never allow ingress from %s pods: %+v", LabelSandbox, peer)
+		}
+		if peer.IPBlock != nil {
+			if _, expected := allowedNodeCIDRs[peer.IPBlock.CIDR]; !expected {
+				t.Fatalf("unexpected mock ingress ipBlock CIDR: %+v", peer.IPBlock)
+			}
+			allowedNodeCIDRs[peer.IPBlock.CIDR] = true
+		}
+		if peer.NamespaceSelector != nil && peer.PodSelector != nil {
+			namespace := peer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
+			appLabel := peer.PodSelector.MatchLabels["app"]
+			if namespace == "eval-runner" && appLabel == "eval-runner-controller" {
+				hasController = true
+			}
+			if namespace == "service-portal-system" && appLabel == "portal-node-agent" {
+				hasPortalAgent = true
+			}
+		}
+	}
+	if !hasController || !hasPortalAgent {
+		t.Fatalf("mock policy missing expected ingress peers (controller=%v, portalAgent=%v)", hasController, hasPortalAgent)
+	}
+	for cidr, found := range allowedNodeCIDRs {
+		if !found {
+			t.Errorf("mock policy missing expected node CIDR %s", cidr)
 		}
 	}
 }

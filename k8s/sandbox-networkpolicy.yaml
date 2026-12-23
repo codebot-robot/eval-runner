@@ -36,3 +36,43 @@ spec:
       port: 28080
     - protocol: TCP
       port: 9090
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: eval-runner-evalset-mock
+  namespace: eval-runner-sandbox
+spec:
+  podSelector:
+    matchLabels:
+      evalrunner.gke-labs.dev/role: evalset-mock
+  policyTypes:
+  - Ingress
+  - Egress
+  egress: []
+  ingress:
+  - from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: eval-runner
+      podSelector:
+        matchLabels:
+          app: eval-runner-controller
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: service-portal-system
+      podSelector:
+        matchLabels:
+          app: portal-node-agent
+    # portal-node-agent runs with hostNetwork: true, so cross-node proxy traffic
+    # arrives from node IPs and the controller has no ClusterRole to list nodes.
+    # Untrusted sandbox pods are blocked from reaching mock pod IPs directly by
+    # eval-runner-sandbox-egress and host-side PORTAL_EG_<iface> netfilter rules.
+    - ipBlock:
+        cidr: 10.0.0.0/8
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16
+    - ipBlock:
+        cidr: 100.64.0.0/10
