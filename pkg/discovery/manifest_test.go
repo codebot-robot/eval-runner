@@ -670,16 +670,27 @@ func TestDiscoveryPathsAgreement(t *testing.T) {
 			DiscoveryManifestReadPath, SandboxWorkspaceRoot, resolvedPath, DiscoveryManifestWritePath)
 	}
 
-	// Verify that DiscoveryCommand creates the parent directory and writes to DiscoveryManifestWritePath
-	expectedCmd := discoveryCommand(DiscoveryManifestWorkspaceDir, DiscoveryManifestWritePath)
+	// Verify that DiscoveryConfigReadPath resolves under SandboxWorkspaceRoot to DiscoveryConfigWritePath
+	resolvedConfigPath := filepath.Clean(filepath.Join(SandboxWorkspaceRoot, DiscoveryConfigReadPath))
+	if resolvedConfigPath != DiscoveryConfigWritePath {
+		t.Errorf("Config read path %q under %s resolved to %q, but write path is %q",
+			DiscoveryConfigReadPath, SandboxWorkspaceRoot, resolvedConfigPath, DiscoveryConfigWritePath)
+	}
+
+	// Verify that DiscoveryCommand creates the parent directory and writes to DiscoveryManifestWritePath and DiscoveryConfigWritePath
+	expectedCmd := discoveryCommand(DiscoveryManifestWorkspaceDir, DiscoveryManifestWritePath, DiscoveryConfigWritePath)
 	if DiscoveryCommand != expectedCmd {
 		t.Errorf("DiscoveryCommand mismatch: got %q, want %q", DiscoveryCommand, expectedCmd)
 	}
 
-	// Verify directory and filename match write path
+	// Verify directory and filename match write paths
 	expectedWritePath := filepath.Join(DiscoveryManifestWorkspaceDir, DiscoveryManifestFilename)
 	if DiscoveryManifestWritePath != expectedWritePath {
 		t.Errorf("DiscoveryManifestWritePath %q does not match %q", DiscoveryManifestWritePath, expectedWritePath)
+	}
+	expectedConfigWritePath := filepath.Join(DiscoveryManifestWorkspaceDir, DiscoveryConfigFilename)
+	if DiscoveryConfigWritePath != expectedConfigWritePath {
+		t.Errorf("DiscoveryConfigWritePath %q does not match %q", DiscoveryConfigWritePath, expectedConfigWritePath)
 	}
 }
 
@@ -3764,7 +3775,8 @@ func TestDiscoveryCommand_StaticManifestPrecedence(t *testing.T) {
 
 			outDir := filepath.Join(t.TempDir(), "out")
 			outFile := filepath.Join(outDir, DiscoveryManifestFilename)
-			command := exec.Command("sh", "-c", discoveryCommand(outDir, outFile))
+			configOutFile := filepath.Join(outDir, DiscoveryConfigFilename)
+			command := exec.Command("sh", "-c", discoveryCommand(outDir, outFile, configOutFile))
 			command.Dir = repoDir
 			err := command.Run()
 			if testCase.wantExit != 0 {
@@ -3776,6 +3788,9 @@ func TestDiscoveryCommand_StaticManifestPrecedence(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatalf("discoveryCommand failed: %v", err)
+			}
+			if _, statErr := os.Stat(configOutFile); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("expected no staged config file when absent, stat err = %v", statErr)
 			}
 			data, err := os.ReadFile(outFile)
 			if err != nil {

@@ -46,8 +46,8 @@ var (
 		".evals/manifest.json",
 	}
 
-	// DiscoveryCommand is the shell command used to discover evals and write the manifest file.
-	DiscoveryCommand = discoveryCommand(SandboxOutDirectory, DiscoveryManifestWritePath)
+	// DiscoveryCommand is the shell command used to discover evals and stage optional repository config.
+	DiscoveryCommand = discoveryCommand(SandboxOutDirectory, DiscoveryManifestWritePath, DiscoveryConfigWritePath)
 
 	maxEvalResourceLimits = map[corev1.ResourceName]struct {
 		capQuantity resource.Quantity
@@ -77,16 +77,23 @@ const (
 	DiscoveryManifestReadPath = "/out/manifest.json"
 )
 
-func discoveryCommand(outDirectory, writePath string) string {
+func discoveryCommand(outDirectory, manifestWritePath, configWritePath string) string {
 	return fmt.Sprintf(`mkdir -p %s || exit $?
 out=%s
+config_out=%s
+rm -f "$config_out" || exit $?
+for cfg in %s; do
+  if [ -e "$cfg" ] || [ -L "$cfg" ]; then cat "$cfg" > "$config_out" || exit $?; break; fi
+done
 if [ -e .evals/list ] || [ -L .evals/list ]; then ./.evals/list > "$out"; exit $?; fi
 for f in %s; do
   if [ -e "$f" ] || [ -L "$f" ]; then cat "$f" > "$out"; exit $?; fi
 done
 ./.evals/list > "$out"`,
 		shellSingleQuote(outDirectory),
-		shellSingleQuote(writePath),
+		shellSingleQuote(manifestWritePath),
+		shellSingleQuote(configWritePath),
+		strings.Join(RepositoryConfigPaths, " "),
 		strings.Join(StaticManifestPaths, " "),
 	)
 }
@@ -193,6 +200,10 @@ func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.Manifest
 func ValidateManifest(m *v1alpha1.Manifest) error {
 	if m == nil {
 		return fmt.Errorf("manifest cannot be nil")
+	}
+
+	if err := ValidateRepositoryConfig(m.Config); err != nil {
+		return err
 	}
 
 	declaredImages, err := validateManifestImages("images", m.Images)
