@@ -112,6 +112,12 @@ const (
 	// RoleEvalSet is the role value for reusable warm evalSet sandboxes.
 	RoleEvalSet = "evalset"
 
+	// RoleEvalSetMock is the role value for isolated companion mock sandboxes owned by warm evalSet sandboxes.
+	RoleEvalSetMock = "evalset-mock"
+
+	// EvalSetMockContainerName is the container name used in companion mock sandboxes.
+	EvalSetMockContainerName = "mock"
+
 	// RoleGitMirror is the role value for the controller-managed PVC-backed git-mirror sandbox.
 	RoleGitMirror               = "git-mirror"
 	DefaultGitMirrorSandboxName = "git-mirror"
@@ -129,6 +135,9 @@ const (
 
 	// AnnotationEvalSetName tracks the manifest evalSet name on a warm evalSet sandbox.
 	AnnotationEvalSetName = "evalrunner.gke-labs.dev/eval-set-name"
+
+	// AnnotationEvalSetMockName tracks the manifest mock service name on a companion mock sandbox.
+	AnnotationEvalSetMockName = "evalrunner.gke-labs.dev/eval-set-mock-name"
 
 	// AnnotationEvalSetSandboxID tracks the pool sandbox identifier on a warm evalSet sandbox.
 	AnnotationEvalSetSandboxID = "evalrunner.gke-labs.dev/eval-set-sandbox-id"
@@ -452,6 +461,20 @@ func EvalSetSandboxNameForRun(runName, evalSetName, sandboxID string) string {
 	return namedResourceForRun("evalset-", runName, identifier, evalSetName+"/"+sandboxID)
 }
 
+// EvalSetMockSandboxName deterministically generates a valid Kubernetes resource name
+// for a companion mock Sandbox CR owned by a warm evalSet Sandbox CR (DNS-1123 label, max 63 characters).
+func EvalSetMockSandboxName(evalSetSandboxName, mockName string) string {
+	const maxLength = 63
+	fullName := evalSetSandboxName + "-mock-" + mockName
+	if len(fullName) <= maxLength {
+		return fullName
+	}
+	sum := sha256.Sum256([]byte(evalSetSandboxName + "/" + mockName))
+	hashSuffix := "-" + hex.EncodeToString(sum[:4])
+	maxPrefixLength := maxLength - len(hashSuffix)
+	return strings.TrimRight(fullName[:maxPrefixLength], "-") + hashSuffix
+}
+
 // EvalSetCompatibilitySpec captures the repository, commit, evalSet identity, and resolved
 // runtime contract that determine whether a warm evalSet sandbox can be safely reused.
 type EvalSetCompatibilitySpec struct {
@@ -752,6 +775,144 @@ func BuildEvalSetSandbox(run *v1alpha1.Run, evalSetName, sandboxID string, cfg E
 	}
 	cfg.SandboxEval = true
 	return buildWorkloadSandbox(run, EvalSetSandboxNameForRun(run.Name, evalSetName, sandboxID), RoleEvalSet, annotations, cfg)
+}
+
+// EvalSetMockResourceLimits returns bounded CPU and memory limits for a companion mock container.
+func EvalSetMockResourceLimits(mock v1alpha1.ManifestMockService) corev1.ResourceList {
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:    resource.MustParse(v1alpha1.DefaultEvalCPULimit),
+		corev1.ResourceMemory: resource.MustParse(v1alpha1.DefaultEvalMemoryLimit),
+	}
+	if cpu, ok := mock.Limits[corev1.ResourceCPU]; ok && !cpu.IsZero() {
+		limits[corev1.ResourceCPU] = cpu.DeepCopy()
+	}
+	if memory, ok := mock.Limits[corev1.ResourceMemory]; ok && !memory.IsZero() {
+		limits[corev1.ResourceMemory] = memory.DeepCopy()
+	}
+	return limits
+}
+
+// BuildEvalSetMockSandbox constructs an isolated companion mock Sandbox CR owned by ownerSandbox.
+// Companion mock pods run without cluster credentials, sandboxd, DinD/Kata scheduling requirements,
+// or Run labels so they survive warm-sandbox handoff and are garbage-collected with ownerSandbox.
+func BuildEvalSetMockSandbox(
+	ownerSandbox *sandboxv1beta1.Sandbox,
+	evalSetName string,
+	mock v1alpha1.ManifestMockService,
+	resolvedImage string,
+	controllerInstance string,
+) (*sandboxv1beta1.Sandbox, error) {
+	if ownerSandbox == nil || strings.TrimSpace(ownerSandbox.Name) == "" || ownerSandbox.UID == "" {
+		return nil, fmt.Errorf("owner evalSet sandbox must have a non-empty name and UID")
+	}
+	if strings.TrimSpace(mock.Name) == "" {
+		return nil, fmt.Errorf("companion mock name must be non-empty")
+	}
+	image := strings.TrimSpace(resolvedImage)
+	if image == "" {
+		image = strings.TrimSpace(mock.Image)
+	}
+	if image == "" {
+		return nil, fmt.Errorf("companion mock %q must have a resolved container image", mock.Name)
+	}
+
+	namespace := ownerSandbox.Namespace
+	if namespace == "" {
+		namespace = DefaultSandboxNamespace
+	}
+	ownerReferences := []metav1.OwnerReference{{
+		APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox",
+		Name: ownerSandbox.Name, UID: ownerSandbox.UID,
+		Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
+	}}
+	labels := map[string]string{LabelRole: RoleEvalSetMock}
+	annotations := map[string]string{
+		AnnotationEvalSetName:     evalSetName,
+		AnnotationEvalSetMockName: mock.Name,
+	}
+	if controllerInstance != "" {
+		annotations[AnnotationControllerInstance] = controllerInstance
+	}
+
+	limits := EvalSetMockResourceLimits(mock)
+	cpuRequest := resource.MustParse("50m")
+	if cpuLimit := limits[corev1.ResourceCPU]; cpuRequest.Cmp(cpuLimit) > 0 {
+		cpuRequest = cpuLimit.DeepCopy()
+	}
+	memoryRequest := resource.MustParse("64Mi")
+	if memoryLimit := limits[corev1.ResourceMemory]; memoryRequest.Cmp(memoryLimit) > 0 {
+		memoryRequest = memoryLimit.DeepCopy()
+	}
+
+	var environmentVariables []corev1.EnvVar
+	for _, key := range slices.Sorted(maps.Keys(mock.Env)) {
+		environmentVariables = append(environmentVariables, corev1.EnvVar{Name: key, Value: mock.Env[key]})
+	}
+
+	portSet := make(map[int32]struct{}, len(mock.Routes)+2)
+	for _, route := range mock.Routes {
+		if route.TargetPort > 0 {
+			portSet[route.TargetPort] = struct{}{}
+		}
+	}
+	if mock.Readiness != nil && mock.Readiness.Port > 0 {
+		portSet[mock.Readiness.Port] = struct{}{}
+	}
+	if mock.Reset != nil && mock.Reset.Port > 0 {
+		portSet[mock.Reset.Port] = struct{}{}
+	}
+	var containerPorts []corev1.ContainerPort
+	for _, port := range slices.Sorted(maps.Keys(portSet)) {
+		containerPorts = append(containerPorts, corev1.ContainerPort{ContainerPort: port, Protocol: corev1.ProtocolTCP})
+	}
+
+	var readinessProbe *corev1.Probe
+	var probePath string
+	var probePort int32
+	if mock.Readiness != nil {
+		probePath, probePort = mock.Readiness.Path, mock.Readiness.Port
+	} else if len(mock.Routes) > 0 {
+		probePath, probePort = "/", mock.Routes[0].TargetPort
+	}
+	if probePort > 0 {
+		readinessProbe = &corev1.Probe{
+			ProbeHandler:        corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: probePath, Port: intstr.FromInt32(probePort)}},
+			InitialDelaySeconds: 1, PeriodSeconds: 1, TimeoutSeconds: 2, SuccessThreshold: 1, FailureThreshold: 3,
+		}
+	}
+
+	return &sandboxv1beta1.Sandbox{
+		TypeMeta: metav1.TypeMeta{APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: EvalSetMockSandboxName(ownerSandbox.Name, mock.Name), Namespace: namespace,
+			Labels: labels, Annotations: annotations, OwnerReferences: ownerReferences,
+		},
+		Spec: sandboxv1beta1.SandboxSpec{
+			SandboxBlueprint: sandboxv1beta1.SandboxBlueprint{
+				PodTemplate: sandboxv1beta1.PodTemplate{
+					ObjectMeta: sandboxv1beta1.PodMetadata{Labels: maps.Clone(labels), Annotations: maps.Clone(annotations)},
+					Spec: corev1.PodSpec{
+						AutomountServiceAccountToken: ptr.To(false),
+						EnableServiceLinks:           ptr.To(false),
+						RestartPolicy:                corev1.RestartPolicyNever,
+						SecurityContext:              &corev1.PodSecurityContext{SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
+						Containers: []corev1.Container{{
+							Name: EvalSetMockContainerName, Image: image, Args: slices.Clone(mock.Args),
+							Env: environmentVariables, Ports: containerPorts, ReadinessProbe: readinessProbe,
+							SecurityContext: &corev1.SecurityContext{
+								AllowPrivilegeEscalation: ptr.To(false),
+								SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+							},
+							Resources: corev1.ResourceRequirements{
+								Requests: corev1.ResourceList{corev1.ResourceCPU: cpuRequest, corev1.ResourceMemory: memoryRequest},
+								Limits:   limits,
+							},
+						}},
+					},
+				},
+			},
+		},
+	}, nil
 }
 
 func buildWorkloadSandbox(

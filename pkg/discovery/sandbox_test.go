@@ -31,6 +31,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 )
 
 func assertRestrictedPodSecurityContext(t *testing.T, securityContext *corev1.PodSecurityContext) {
@@ -3053,5 +3054,100 @@ func TestEvalSetCompatibilityFingerprint(t *testing.T) {
 		if got := EvalSetCompatibilityFingerprint(mutated); got == mockBaseline {
 			t.Errorf("mutating %s did not change compatibility fingerprint (%q)", name, got)
 		}
+	}
+}
+
+func TestBuildEvalSetMockSandbox(t *testing.T) {
+	ownerSandbox := &sandboxv1beta1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "evalset-run-1-kind-suite-1",
+			Namespace: "eval-runner-sandbox",
+			UID:       "owner-uid-1",
+		},
+	}
+	mockService := v1alpha1.ManifestMockService{
+		Name:   "github",
+		Image:  "mock-github",
+		Args:   []string{"--seed=default"},
+		Env:    map[string]string{"B": "2", "A": "1"},
+		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("25m")},
+		Routes: []v1alpha1.ManifestMockRoute{
+			{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.com"}, TargetPort: 8080},
+			{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"tokens.test"}, TargetPort: 18080},
+		},
+		Readiness: &v1alpha1.ManifestMockHTTPEndpoint{Path: "/healthz", Port: 8080},
+		Reset:     &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset", Port: 9091},
+	}
+
+	if _, err := BuildEvalSetMockSandbox(&sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "missing-uid"}}, "kind-suite", mockService, "mock-github:v1", ""); err == nil {
+		t.Fatalf("expected error when owner sandbox UID is empty")
+	}
+
+	mockSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", mockService, "registry.local/mock-github:sha1", "controller-1")
+	if err != nil {
+		t.Fatalf("BuildEvalSetMockSandbox returned unexpected error: %v", err)
+	}
+	if mockSandbox.Namespace != ownerSandbox.Namespace || mockSandbox.Name != EvalSetMockSandboxName(ownerSandbox.Name, mockService.Name) {
+		t.Fatalf("unexpected metadata: %s/%s", mockSandbox.Namespace, mockSandbox.Name)
+	}
+	if len(mockSandbox.OwnerReferences) != 1 || mockSandbox.OwnerReferences[0].UID != ownerSandbox.UID ||
+		mockSandbox.OwnerReferences[0].Name != ownerSandbox.Name || mockSandbox.OwnerReferences[0].Kind != "Sandbox" ||
+		!ptr.Deref(mockSandbox.OwnerReferences[0].Controller, false) {
+		t.Fatalf("unexpected ownerReferences: %+v", mockSandbox.OwnerReferences)
+	}
+	if mockSandbox.Labels[LabelRole] != RoleEvalSetMock || mockSandbox.Labels[LabelSandbox] != "" ||
+		mockSandbox.Labels[LabelRunName] != "" || mockSandbox.Labels[LabelServicePortalIntercept] != "" {
+		t.Fatalf("unexpected labels: %+v", mockSandbox.Labels)
+	}
+	if mockSandbox.Annotations[AnnotationEvalSetName] != "kind-suite" || mockSandbox.Annotations[AnnotationEvalSetMockName] != "github" ||
+		mockSandbox.Annotations[AnnotationControllerInstance] != "controller-1" {
+		t.Fatalf("unexpected annotations: %+v", mockSandbox.Annotations)
+	}
+
+	podSpec := mockSandbox.Spec.PodTemplate.Spec
+	if podSpec.AutomountServiceAccountToken == nil || *podSpec.AutomountServiceAccountToken ||
+		podSpec.RuntimeClassName != nil || len(podSpec.NodeSelector) != 0 || len(podSpec.Tolerations) != 0 || len(podSpec.InitContainers) != 0 {
+		t.Fatalf("unexpected podSpec isolation settings: %+v", podSpec)
+	}
+	if len(podSpec.Containers) != 1 || podSpec.Containers[0].Name != EvalSetMockContainerName || podSpec.Containers[0].Image != "registry.local/mock-github:sha1" {
+		t.Fatalf("unexpected containers: %+v", podSpec.Containers)
+	}
+	container := podSpec.Containers[0]
+	if container.Resources.Limits.Cpu().String() != "25m" || container.Resources.Requests.Cpu().String() != "25m" ||
+		container.Resources.Limits.Memory().String() != v1alpha1.DefaultEvalMemoryLimit {
+		t.Fatalf("unexpected resources: %+v", container.Resources)
+	}
+	if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet == nil ||
+		container.ReadinessProbe.HTTPGet.Path != "/healthz" || container.ReadinessProbe.HTTPGet.Port.IntVal != 8080 {
+		t.Fatalf("unexpected readinessProbe: %+v", container.ReadinessProbe)
+	}
+	if len(container.Ports) != 3 || container.Ports[0].ContainerPort != 8080 || container.Ports[1].ContainerPort != 9091 || container.Ports[2].ContainerPort != 18080 {
+		t.Fatalf("unexpected ports: %+v", container.Ports)
+	}
+	if len(container.Env) != 2 || container.Env[0].Name != "A" || container.Env[1].Name != "B" {
+		t.Fatalf("expected sorted env vars, got %+v", container.Env)
+	}
+
+	// Default readiness probe falls back to "/" on the first targetPort when readiness is omitted.
+	defaultMock := v1alpha1.ManifestMockService{
+		Name:   "metadata",
+		Image:  "ghcr.io/example/mock-metadata:v1",
+		Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"metadata.test"}, TargetPort: 8081}},
+	}
+	defaultSandbox, err := BuildEvalSetMockSandbox(ownerSandbox, "kind-suite", defaultMock, "", "")
+	if err != nil {
+		t.Fatalf("BuildEvalSetMockSandbox default mock error: %v", err)
+	}
+	defaultProbe := defaultSandbox.Spec.PodTemplate.Spec.Containers[0].ReadinessProbe
+	if defaultProbe == nil || defaultProbe.HTTPGet == nil || defaultProbe.HTTPGet.Path != "/" || defaultProbe.HTTPGet.Port.IntVal != 8081 {
+		t.Fatalf("unexpected fallback readinessProbe: %+v", defaultProbe)
+	}
+
+	// Long owner/mock names truncate deterministically to <= 63 chars without colliding.
+	longOwnerName := strings.Repeat("a", 58)
+	firstMockName := EvalSetMockSandboxName(longOwnerName, "mock-a")
+	secondMockName := EvalSetMockSandboxName(longOwnerName, "mock-b")
+	if len(firstMockName) > 63 || len(secondMockName) > 63 || firstMockName == secondMockName {
+		t.Fatalf("unexpected long mock sandbox names: %q (%d), %q (%d)", firstMockName, len(firstMockName), secondMockName, len(secondMockName))
 	}
 }
