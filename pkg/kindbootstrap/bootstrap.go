@@ -92,6 +92,15 @@ const (
 
 	// PolicyName is the metadata.name of the MutatingAdmissionPolicy and its binding.
 	PolicyName = "service-portal-ca-trust"
+
+	// ClusterCAConfigMapNamespace is the namespace of the published kind CA ConfigMap.
+	ClusterCAConfigMapNamespace = "kube-public"
+
+	// ClusterCAConfigMapName is the name of the published kind CA ConfigMap.
+	ClusterCAConfigMapName = "service-portal-ca"
+
+	// ClusterCABundleKey is the data key used in the published kind CA ConfigMap.
+	ClusterCABundleKey = "ca.crt"
 )
 
 const kindConfigYAML = `kind: Cluster
@@ -280,6 +289,9 @@ if [ -z "$policy_api_version" ]; then
 fi
 
 sed "s|admissionregistration.k8s.io/v1alpha1|${policy_api_version}|g" "$policy_file" | kubectl --context "$kubectl_context" apply -f -
+
+ca_configmap_manifest="$(kubectl --context "$kubectl_context" create configmap service-portal-ca --namespace kube-public --from-file="ca.crt=${ca_certificate_path}" --dry-run=client -o yaml)"
+printf '%s\n' "$ca_configmap_manifest" | kubectl --context "$kubectl_context" apply -f -
 `
 
 // KindConfigYAML returns the kind.x-k8s.io/v1alpha4 Cluster configuration
@@ -296,8 +308,9 @@ func ServicePortalCAPolicyYAML() string {
 }
 
 // TrustServicePortalScript returns the POSIX sh helper that installs the service
-// portal CA on all kind nodes and applies the MutatingAdmissionPolicy with the
-// cluster's served admissionregistration API version.
+// portal CA on all kind nodes, applies the MutatingAdmissionPolicy with the
+// cluster's served admissionregistration API version, and publishes the CA bundle
+// ConfigMap in kube-public.
 func TrustServicePortalScript() string {
 	return trustServicePortalScript
 }

@@ -315,12 +315,15 @@ echo "$*" >> %s
 echo "$*" >> %s
 if [ "$1" = "--context" ] && [ "$3" = "api-resources" ]; then
   cat %s
+elif [ "$1" = "--context" ] && [ "$3" = "create" ]; then
+  printf 'kind: SyntheticManifest\ncommand: %%s\n' "$*"
 elif [ "$1" = "--context" ] && [ "$3" = "apply" ]; then
-  cat > %s
+  printf '\n---\n' >> %s
+  cat >> %s
 else
   exit 1
 fi
-`, kubectlLogPath, apiResourcesFile, appliedManifestPath)
+`, kubectlLogPath, apiResourcesFile, appliedManifestPath, appliedManifestPath)
 			if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
 				t.Fatalf("write fake kubectl: %v", err)
 			}
@@ -371,8 +374,10 @@ fi
 			wantContext := "kind-" + testCase.expectedCluster
 			wantAPIResourcesCall := "--context " + wantContext + " api-resources --api-group=admissionregistration.k8s.io --no-headers"
 			wantApplyCall := "--context " + wantContext + " apply -f -"
-			if len(kubectlLines) != 2 || kubectlLines[0] != wantAPIResourcesCall || kubectlLines[1] != wantApplyCall {
-				t.Errorf("kubectl invocations = %q, want [%q %q]", kubectlLines, wantAPIResourcesCall, wantApplyCall)
+			wantConfigMapCall := fmt.Sprintf("--context %s create configmap %s --namespace %s --from-file=%s=%s --dry-run=client -o yaml",
+				wantContext, ClusterCAConfigMapName, ClusterCAConfigMapNamespace, ClusterCABundleKey, caCertificatePath)
+			if len(kubectlLines) != 4 || kubectlLines[0] != wantAPIResourcesCall || kubectlLines[1] != wantApplyCall || kubectlLines[2] != wantConfigMapCall || kubectlLines[3] != wantApplyCall {
+				t.Errorf("kubectl invocations = %q", kubectlLines)
 			}
 
 			appliedBytes, err := os.ReadFile(appliedManifestPath)
@@ -383,6 +388,9 @@ fi
 			wantAPIVersionLine := "apiVersion: " + testCase.expectedAPIVersion
 			if count := strings.Count(applied, wantAPIVersionLine); count != 2 {
 				t.Errorf("applied manifest has %d occurrences of %q, want 2: %s", count, wantAPIVersionLine, applied)
+			}
+			if !strings.Contains(applied, wantConfigMapCall) {
+				t.Errorf("applied manifests missing ConfigMap apply: %s", applied)
 			}
 		})
 	}
@@ -422,12 +430,15 @@ if [ "$1" = "--context" ] && [ "$3" = "api-resources" ]; then
     exit 1
   fi
   echo 'mutatingadmissionpolicies admissionregistration.k8s.io/v1beta1 false MutatingAdmissionPolicy'
+elif [ "$1" = "--context" ] && [ "$3" = "create" ]; then
+  printf 'kind: SyntheticManifest\ncommand: %%s\n' "$*"
 elif [ "$1" = "--context" ] && [ "$3" = "apply" ]; then
-  cat > %s
+  printf '\n---\n' >> %s
+  cat >> %s
 else
   exit 1
 fi
-`, kubectlLogPath, attemptFile, attemptFile, attemptFile, appliedManifestPath)
+`, kubectlLogPath, attemptFile, attemptFile, attemptFile, appliedManifestPath, appliedManifestPath)
 		if err := os.WriteFile(filepath.Join(binDir, "kubectl"), []byte(fakeKubectl), 0o755); err != nil {
 			t.Fatalf("write fake kubectl: %v", err)
 		}
@@ -449,12 +460,12 @@ fi
 			t.Fatalf("read kubectl log: %v", err)
 		}
 		kubectlLines := strings.Split(strings.TrimSpace(string(kubectlLogBytes)), "\n")
-		if len(kubectlLines) != 4 {
-			t.Fatalf("expected 4 kubectl calls (3 api-resources + 1 apply), got %d: %q", len(kubectlLines), kubectlLines)
+		if len(kubectlLines) != 6 {
+			t.Fatalf("expected 6 kubectl calls (3 api-resources + policy apply + configmap create/apply), got %d: %q", len(kubectlLines), kubectlLines)
 		}
 		wantApplyCall := "--context kind-blip-cluster apply -f -"
-		if kubectlLines[3] != wantApplyCall {
-			t.Errorf("final kubectl call = %q, want %q", kubectlLines[3], wantApplyCall)
+		if kubectlLines[3] != wantApplyCall || kubectlLines[5] != wantApplyCall {
+			t.Errorf("kubectl apply calls = [%q %q], want %q", kubectlLines[3], kubectlLines[5], wantApplyCall)
 		}
 
 		appliedBytes, err := os.ReadFile(appliedManifestPath)
@@ -563,6 +574,52 @@ fi
 		}
 		if !strings.Contains(string(output), "MutatingAdmissionPolicy API not found") {
 			t.Errorf("expected helpful error message, got: %s", output)
+		}
+	})
+
+	t.Run("publishes kube-public/service-portal-ca ConfigMap idempotently across re-runs", func(t *testing.T) {
+		runDir := t.TempDir()
+		binDir := filepath.Join(runDir, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatalf("mkdir bin: %v", err)
+		}
+		caCertificatePath := filepath.Join(runDir, "tls.crt")
+		if err := os.WriteFile(caCertificatePath, []byte("FAKE-CA-CERT"), 0o644); err != nil {
+			t.Fatalf("write CA cert: %v", err)
+		}
+		appliedPath := filepath.Join(runDir, "applied.yaml")
+		for name, body := range map[string]string{
+			"kind":   "echo rerun-cluster-control-plane\n",
+			"docker": "exit 0\n",
+			"kubectl": fmt.Sprintf(
+				"case \"$1:$3\" in\n  --context:api-resources) echo 'mutatingadmissionpolicies admissionregistration.k8s.io/v1beta1 false MutatingAdmissionPolicy' ;;\n  --context:create) printf 'applied: %%s\\n' \"$*\" ;;\n  --context:apply) cat >> %s ;;\n  *) exit 1 ;;\nesac\n",
+				appliedPath,
+			),
+		} {
+			if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+				t.Fatalf("write fake %s: %v", name, err)
+			}
+		}
+
+		wantConfigMap := fmt.Sprintf("applied: --context kind-rerun-cluster create configmap %s --namespace %s --from-file=%s=%s --dry-run=client -o yaml",
+			ClusterCAConfigMapName, ClusterCAConfigMapNamespace, ClusterCABundleKey, caCertificatePath)
+		for runIndex := range 2 {
+			command := exec.Command("sh", scriptPath, "rerun-cluster")
+			command.Env = []string{
+				"PATH=" + binDir + ":/usr/bin:/bin",
+				"EVAL_SERVICE_PORTAL_CA_CERT=" + caCertificatePath,
+				"EVAL_KIND_CA_POLICY=" + policyPath,
+			}
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("run %d failed: %v: %s", runIndex, err, output)
+			}
+		}
+		appliedBytes, err := os.ReadFile(appliedPath)
+		if err != nil {
+			t.Fatalf("read applied manifests: %v", err)
+		}
+		if count := strings.Count(string(appliedBytes), wantConfigMap); count != 2 {
+			t.Errorf("ConfigMap apply count = %d, want 2:\n%s", count, string(appliedBytes))
 		}
 	})
 }
