@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -1048,7 +1049,14 @@ func parkedSandboxIdleSince(sandbox *sandboxv1beta1.Sandbox) time.Time {
 
 func (r *RunReconciler) deleteParkedWarmSandbox(ctx context.Context, sandbox *sandboxv1beta1.Sandbox, reason string) (bool, error) {
 	deleted := true
-	if err := r.Delete(ctx, sandbox); err != nil {
+	var deleteOptions []client.DeleteOption
+	if sandbox.ResourceVersion != "" {
+		deleteOptions = append(deleteOptions, client.Preconditions{ResourceVersion: &sandbox.ResourceVersion})
+	}
+	if err := r.Delete(ctx, sandbox, deleteOptions...); err != nil {
+		if apierrors.IsConflict(err) {
+			return false, nil
+		}
 		if !apierrors.IsNotFound(err) {
 			return false, err
 		}
@@ -1061,6 +1069,49 @@ func (r *RunReconciler) deleteParkedWarmSandbox(ctx context.Context, sandbox *sa
 			"sandbox", sandbox.Name, "evalSet", sandbox.Annotations[discovery.AnnotationEvalSetName], "reason", reason)
 	}
 	return deleted, nil
+}
+
+// reclaimParkedWarmSandboxesForPool deletes up to count oldest parked warm evalSet
+// sandboxes occupying poolName (matched by match). Must be called without holding evalSlotsMu.
+func (r *RunReconciler) reclaimParkedWarmSandboxesForPool(
+	ctx context.Context, poolName string, match func(*sandboxv1beta1.Sandbox) bool, count int,
+) (int, error) {
+	reader := r.uncachedReader()
+	if count <= 0 || match == nil || r.Client == nil || reader == nil {
+		return 0, nil
+	}
+	var list sandboxv1beta1.SandboxList
+	if err := reader.List(ctx, &list, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+		discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelEvalSetParked: "true",
+	}); err != nil {
+		return 0, fmt.Errorf("listing parked warm evalSet sandboxes for pool %s: %w", poolName, err)
+	}
+	var candidates []*sandboxv1beta1.Sandbox
+	for i := range list.Items {
+		if sandbox := &list.Items[i]; sandbox.DeletionTimestamp.IsZero() && discovery.IsParkedEvalSetSandbox(sandbox) && match(sandbox) {
+			candidates = append(candidates, sandbox)
+		}
+	}
+	slices.SortFunc(candidates, func(left, right *sandboxv1beta1.Sandbox) int {
+		return cmp.Or(
+			parkedSandboxIdleSince(left).Compare(parkedSandboxIdleSince(right)),
+			left.CreationTimestamp.Time.Compare(right.CreationTimestamp.Time),
+			cmp.Compare(left.Name, right.Name),
+		)
+	})
+	reason, reclaimed := fmt.Sprintf("resource pool %s pressure", poolName), 0
+	var errs []error
+	for _, sandbox := range candidates {
+		if reclaimed >= count {
+			break
+		}
+		if deleted, deleteErr := r.deleteParkedWarmSandbox(ctx, sandbox, reason); deleteErr != nil {
+			errs = append(errs, fmt.Errorf("reclaiming parked sandbox %s for pool %s: %w", sandbox.Name, poolName, deleteErr))
+		} else if deleted {
+			reclaimed++
+		}
+	}
+	return reclaimed, errors.Join(errs...)
 }
 
 // ReclaimParkedWarmSandboxes deletes parked warm evalSet sandboxes whose idle TTL has expired
