@@ -354,6 +354,12 @@ const (
 	// MaxAgentMaxSteps is the maximum allowed model turn limit for an agent eval.
 	MaxAgentMaxSteps = 1000
 
+	// MinPullRequestEvalSamples is the minimum allowed per-eval sample floor in repository config.
+	MinPullRequestEvalSamples = 1
+
+	// MaxPullRequestEvalSamples is the maximum allowed per-eval sample floor in repository config.
+	MaxPullRequestEvalSamples = DefaultMaxSamplesPerEval
+
 	// DefaultEvalCPULimit is the fallback CPU limit applied to a sandbox eval container when unset.
 	DefaultEvalCPULimit = "500m"
 
@@ -366,6 +372,41 @@ const (
 	// MaxEvalMemoryLimit is the maximum allowed memory limit for a sandbox eval (64Gi).
 	MaxEvalMemoryLimit = "64Gi"
 )
+
+// RepositoryConfig declares optional repository-level evaluation policy loaded from
+// .evals/config.yaml (or .evals/config.yml).
+type RepositoryConfig struct {
+	// PullRequests configures optional evaluation policy for pull requests.
+	// +optional
+	PullRequests *PullRequestPolicy `json:"pullRequests,omitempty"`
+}
+
+// PullRequestPolicy configures repository-level evaluation policy for pull requests.
+type PullRequestPolicy struct {
+	// MatchedEvals configures optional policy for evals matched to a pull request
+	// (via changed-file paths, spec files, or PR mentions).
+	// +optional
+	MatchedEvals *PullRequestEvalPolicy `json:"matchedEvals,omitempty"`
+}
+
+// PullRequestEvalPolicy configures sampling policy for a subset of evals on pull requests.
+type PullRequestEvalPolicy struct {
+	// MinSamples is an optional minimum number of samples required for each matching eval
+	// on pull requests, applied as a floor underneath statistical confidence stopping.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=64
+	// +optional
+	MinSamples *int `json:"minSamples,omitempty"`
+}
+
+// MatchedEvalMinSamples returns the configured minimum sample floor for PR-matched evals,
+// or 0 when unset.
+func (c *RepositoryConfig) MatchedEvalMinSamples() int {
+	if c == nil || c.PullRequests == nil || c.PullRequests.MatchedEvals == nil || c.PullRequests.MatchedEvals.MinSamples == nil {
+		return 0
+	}
+	return *c.PullRequests.MatchedEvals.MinSamples
+}
 
 // Manifest is the parsed output of .evals/list.
 type Manifest struct {
@@ -384,4 +425,8 @@ type Manifest struct {
 	// and optional setup/reset commands.
 	// +optional
 	EvalSets []ManifestEvalSet `json:"evalSets,omitempty"`
+
+	// Config holds optional repository-level evaluation policy discovered from .evals/config.yaml.
+	// +optional
+	Config *RepositoryConfig `json:"config,omitempty"`
 }
