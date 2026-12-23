@@ -367,6 +367,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"sandboxRuntimeClassName":       "gvisor",
 			"dindSandboxRuntimeClassName":   "kata-qemu",
 			"evalGracePeriod":               "30s",
+			"warmEvalSetIdleTTL":            "10m",
 			"githubTokenSecret":             "gh-token",
 			"githubAppSecret":               "gh-app",
 			"uiBaseURL":                     "https://ui",

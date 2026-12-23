@@ -134,6 +134,12 @@ const (
 	// AnnotationEvalSetFingerprint tracks the deterministic compatibility fingerprint of a warm evalSet sandbox.
 	AnnotationEvalSetFingerprint = "evalrunner.gke-labs.dev/eval-set-fingerprint"
 
+	// LabelEvalSetParked marks an unclaimed warm evalSet sandbox parked for cross-Run reuse.
+	LabelEvalSetParked = "evalrunner.gke-labs.dev/eval-set-parked"
+
+	// AnnotationEvalSetIdleSince tracks the RFC3339Nano timestamp when a warm evalSet sandbox was parked.
+	AnnotationEvalSetIdleSince = "evalrunner.gke-labs.dev/eval-set-idle-since"
+
 	// AnnotationControllerInstance tracks the controller instance that created the sandbox.
 	AnnotationControllerInstance = "evalrunner.gke-labs.dev/controller-instance"
 
@@ -638,6 +644,14 @@ func BuildPrebuildSandbox(run *v1alpha1.Run, prebuildName string, cfg EvalSandbo
 	}
 	cfg.SandboxEval = true
 	return buildWorkloadSandbox(run, PrebuildSandboxNameForRun(run.Name, prebuildName), RolePrebuild, annotations, cfg)
+}
+
+// IsParkedEvalSetSandbox reports whether sandbox is an unclaimed warm evalSet sandbox parked for reuse.
+func IsParkedEvalSetSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
+	return sandbox != nil &&
+		sandbox.Labels[LabelRole] == RoleEvalSet &&
+		sandbox.Labels[LabelEvalSetParked] == "true" &&
+		sandbox.Labels[LabelRunName] == ""
 }
 
 // BuildEvalSetSandbox constructs the Sandbox CR for a reusable warm evalSet sandbox for a Run.

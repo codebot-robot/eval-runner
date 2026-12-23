@@ -28,6 +28,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -5747,5 +5748,141 @@ func TestEvalSetPool_DockerResource(t *testing.T) {
 	}
 	if isEvalEligibleForEvalSetPool(noDockerEval, evalSet, nil) {
 		t.Errorf("expected eval without docker resource to be ineligible for docker evalSet pool")
+	}
+}
+
+func TestEvalSetPool_ParkAndReclaim(t *testing.T) {
+	ctx, scheme := t.Context(), setupScheme(t)
+	now := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name:         "kind-suite",
+		SetupCommand: []string{"./setup.sh"},
+		ResetCommand: []string{"./reset.sh"},
+	}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-park", Namespace: "eval-runner", UID: "uid-park"},
+		Spec:       v1alpha1.RunSpec{Model: "mock/model"},
+	}
+	sandboxName := discovery.EvalSetSandboxNameForRun(run.Name, evalSet.Name, "s1")
+	sandbox := &sandboxv1beta1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: sandboxName, Namespace: "eval-runner-sandbox", UID: "sb-uid-1",
+			Labels: map[string]string{
+				discovery.LabelRole:         discovery.RoleEvalSet,
+				discovery.LabelRunName:      run.Name,
+				discovery.LabelRunNamespace: run.Namespace,
+				discovery.LabelRunUID:       string(run.UID),
+			},
+			Annotations: map[string]string{
+				discovery.AnnotationEvalSetName:        evalSet.Name,
+				discovery.AnnotationEvalSetSandboxID:   "s1",
+				discovery.AnnotationEvalSetFingerprint: "fp-abc",
+			},
+		},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: sandboxName, Namespace: "eval-runner-sandbox",
+			OwnerReferences: []metav1.OwnerReference{{UID: sandbox.UID, Controller: ptr.To(true)}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.9.1"},
+	}
+	authSecret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(sandboxName), Namespace: "eval-runner"},
+		Data:       map[string][]byte{"token": []byte("test-token")},
+	}
+	tlsSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pki.ServerSecretName(sandboxName), Namespace: "eval-runner-sandbox"}}
+
+	var preParkResets int
+	podClient := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, cfg sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			if slices.Equal(cfg.Command, evalSet.ResetCommand) {
+				preParkResets++
+			}
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, sandbox, pod, authSecret, tlsSecret).Build()
+	reconciler := &RunReconciler{
+		Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", SandboxClient: podClient,
+		Now:    func() time.Time { return now },
+		Config: ClusterConfig{WarmEvalSetIdleTTL: 10 * time.Minute},
+	}
+
+	// Eligibility guards: missing setupCommand, exclusive pooled leases, and draining runs are never parked.
+	if reconciler.isWarmSandboxParkEligible(run, v1alpha1.ManifestEvalSet{Name: "no-setup"}, &warmSandbox{}, false) ||
+		reconciler.isWarmSandboxParkEligible(run, v1alpha1.ManifestEvalSet{Name: "gcp", SetupCommand: []string{"s"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}}, &warmSandbox{}, false) ||
+		reconciler.isWarmSandboxParkEligible(run, v1alpha1.ManifestEvalSet{Name: "gke", SetupCommand: []string{"s"}}, &warmSandbox{gkeCluster: "c1"}, false) ||
+		reconciler.isWarmSandboxParkEligible(run, evalSet, &warmSandbox{}, true) {
+		t.Fatalf("expected ineligible warm sandboxes to return false")
+	}
+
+	// Park runs pre-park resetCommand once, clears Run ownership, stamps parked/idleSince, preserves secrets, and survives deleteAllSandboxesForRun.
+	warm := &warmSandbox{sandboxID: "s1", sandboxName: sandboxName, state: v1alpha1.EvalSetSandboxStateIdle}
+	pool := &evalSetPool{taskSetName: evalSet.Name, sandboxes: map[string]*warmSandbox{"s1": warm}}
+	if !reconciler.parkOrTeardownWarmSandbox(ctx, run, pool, warm, evalSet, sandbox, pod, true, false) || len(pool.sandboxes) != 0 {
+		t.Fatalf("expected warm sandbox parked and removed from pool, remaining=%d", len(pool.sandboxes))
+	}
+	var parked sandboxv1beta1.Sandbox
+	if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(sandbox), &parked); err != nil {
+		t.Fatalf("get parked sandbox: %v", err)
+	}
+	// Retry on already-parked sandbox is idempotent and does not re-run resetCommand.
+	if alreadyParked, _ := reconciler.parkWarmSandbox(ctx, run, evalSet, warm, &parked, pod, true); !alreadyParked || preParkResets != 1 {
+		t.Fatalf("idempotent park = (%v, resets=%d), want (true, 1)", alreadyParked, preParkResets)
+	}
+	if err := reconciler.deleteAllSandboxesForRun(ctx, run.Namespace, run.Name); err != nil {
+		t.Fatalf("deleteAllSandboxesForRun: %v", err)
+	}
+	if !discovery.IsParkedEvalSetSandbox(&parked) || parked.Labels[discovery.LabelRunName] != "" || parked.Labels[discovery.LabelRunNamespace] != "" || parked.Labels[discovery.LabelRunUID] != "" ||
+		parkedSandboxIdleSince(&parked).IsZero() {
+		t.Fatalf("unexpected parked metadata: labels=%+v annotations=%+v", parked.Labels, parked.Annotations)
+	}
+	for _, secret := range []client.Object{authSecret, tlsSecret} {
+		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(secret), &corev1.Secret{}); err != nil {
+			t.Fatalf("expected secret %s preserved while parked: %v", secret.GetName(), err)
+		}
+	}
+
+	// Within TTL: healthy parked sandbox is kept; past TTL: sandbox and secrets are reclaimed.
+	if reclaimed, err := reconciler.ReclaimParkedWarmSandboxes(ctx); err != nil || reclaimed != 0 {
+		t.Fatalf("within TTL reclaim = (%d, %v), want (0, nil)", reclaimed, err)
+	}
+	now = now.Add(10 * time.Minute)
+	if reclaimed, err := reconciler.ReclaimParkedWarmSandboxes(ctx); err != nil || reclaimed != 1 {
+		t.Fatalf("expired TTL reclaim = (%d, %v), want (1, nil)", reclaimed, err)
+	}
+	for _, key := range []client.Object{sandbox, authSecret, tlsSecret} {
+		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(key), key.DeepCopyObject().(client.Object)); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected expired %s deleted, err=%v", key.GetName(), err)
+		}
+	}
+
+	// Unhealthy pod: reclaimed immediately even before TTL expiry.
+	unhealthy := parked.DeepCopy()
+	unhealthy.ResourceVersion, unhealthy.Name, unhealthy.UID = "", "sb-unhealthy-parked", "sb-uid-2"
+	unhealthy.Annotations[discovery.AnnotationEvalSetIdleSince] = now.UTC().Format(time.RFC3339Nano)
+	failedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: unhealthy.Name, Namespace: "eval-runner-sandbox",
+			OwnerReferences: []metav1.OwnerReference{{UID: unhealthy.UID, Controller: ptr.To(true)}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodFailed},
+	}
+	unhealthyAuth := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(unhealthy.Name), Namespace: "eval-runner"}}
+	unhealthyTLS := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pki.ServerSecretName(unhealthy.Name), Namespace: "eval-runner-sandbox"}}
+	for _, obj := range []client.Object{unhealthy, failedPod, unhealthyAuth, unhealthyTLS} {
+		if err := kubeClient.Create(ctx, obj); err != nil {
+			t.Fatalf("create %s: %v", obj.GetName(), err)
+		}
+	}
+	if reclaimed, err := reconciler.ReclaimParkedWarmSandboxes(ctx); err != nil || reclaimed != 1 {
+		t.Fatalf("unhealthy pod reclaim = (%d, %v), want (1, nil)", reclaimed, err)
+	}
+	for _, key := range []client.Object{unhealthy, unhealthyAuth, unhealthyTLS} {
+		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(key), key.DeepCopyObject().(client.Object)); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected unhealthy %s deleted, err=%v", key.GetName(), err)
+		}
 	}
 }

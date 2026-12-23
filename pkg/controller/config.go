@@ -64,6 +64,8 @@ const (
 	DefaultMaxSamplesPerEval = 64
 	// DefaultCohort is the built-in default cohort identifier for created Runs.
 	DefaultCohort = "default"
+	// DefaultWarmEvalSetIdleTTL is the built-in default idle TTL for parked warm evalSet sandboxes.
+	DefaultWarmEvalSetIdleTTL = 10 * time.Minute
 	// DefaultSessionServerServiceName is the Kubernetes Service name for the in-cluster sessionserver.
 	DefaultSessionServerServiceName = "eval-runner-sessionserver"
 
@@ -235,6 +237,7 @@ type ClusterConfig struct {
 	ImageRegistry               string               `desc:"Container image registry host (or host/prefix) for pushing and pulling built manifest images"`
 	EvalGracePeriod             time.Duration        `desc:"Grace period before failing a Running eval whose sandbox is missing"`
 	ComparisonTTL               time.Duration        `options:"-"`
+	WarmEvalSetIdleTTL          time.Duration        `options:"-"`
 	AffinityMode                string               `desc:"Changed-file eval affinity mode (order or prune)"`
 	SandboxEgressHosts          []string             `desc:"Comma-separated allow-list of FQDN hostnames for sandbox HTTPS egress"`
 	Repositories                []syncer.RepoConfig  `options:"-"`
@@ -277,6 +280,7 @@ func (clusterConfig *ClusterConfig) InitDefaults() {
 	clusterConfig.PollProgressInterval = DefaultPollProgressInterval
 	clusterConfig.SandboxdImage = discovery.SandboxdImage
 	clusterConfig.EvalGracePeriod = DefaultEvalGracePeriod
+	clusterConfig.WarmEvalSetIdleTTL = DefaultWarmEvalSetIdleTTL
 	clusterConfig.AffinityMode = configkeys.AffinityModeOrder
 	clusterConfig.SandboxEgressHosts = discovery.CloneSandboxEgressHosts(discovery.DefaultSandboxEgressHosts)
 	clusterConfig.DefaultCohort = DefaultCohort
@@ -325,6 +329,7 @@ type Options struct {
 	GlobalMaxParallelEvals   options.OptionalLimit       `desc:"Maximum number of eval sandboxes to run concurrently across all Runs (0 = unlimited)"`
 	MaxParallelKindSandboxes options.OptionalPositiveInt `desc:"Maximum number of DinD (docker and kind-cluster) sandboxes to run concurrently (defaults to maxParallelEvals)"`
 	ComparisonTTL            options.DisableableDuration `desc:"TTL duration for retaining Completed Comparisons (default 0 = disabled)"`
+	WarmEvalSetIdleTTL       options.DisableableDuration `desc:"Idle TTL duration for retaining parked warm evalSet sandboxes (0 or none = disabled)"`
 	DefaultBudgetUSD         options.OptionalBudgetUSD   `desc:"Default comparison budget in USD across all evals and batches (0 = unlimited)"`
 	HeadTopUpInterval        options.DisableableDuration `desc:"Interval between periodic head top-up Runs (0 = disabled)"`
 	HeadMaxSamplesPerEval    options.OptionalPositiveInt `desc:"Maximum samples per eval for head top-ups (defaults to defaultMaxSamplesPerEval)"`
@@ -332,6 +337,17 @@ type Options struct {
 	HeadTopUpMaxEvals        options.OptionalLimit       `desc:"Maximum number of Evals to select on head top-up Runs (0 = full suite)"`
 
 	StrictConfig bool `desc:"Fail startup if eval-runner-config contains unrecognised keys"`
+}
+
+var _ options.Defaulter = (*Options)(nil)
+
+// InitDefaults populates non-zero built-in defaults on Options fields not embedded from ClusterConfig.
+func (controllerOptions *Options) InitDefaults() {
+	controllerOptions.ClusterConfig.InitDefaults()
+	controllerOptions.GitHubOptions.InitDefaults()
+	controllerOptions.ServicePortal.InitDefaults()
+	controllerOptions.CachingServicePortalOptions.InitDefaults()
+	controllerOptions.WarmEvalSetIdleTTL = options.DisableableDuration{Value: DefaultWarmEvalSetIdleTTL}
 }
 
 // NormalizeAndValidate trims strings, applies disabled sentinels ("none" / "disabled"),
@@ -464,6 +480,9 @@ func (controllerOptions *Options) NormalizeAndValidate() error {
 	if controllerOptions.ComparisonTTL.Value < 0 {
 		return fmt.Errorf("invalid comparisonTTL %v: duration cannot be negative", controllerOptions.ComparisonTTL.Value)
 	}
+	if controllerOptions.WarmEvalSetIdleTTL.Value < 0 {
+		return fmt.Errorf("invalid warmEvalSetIdleTTL %v: duration cannot be negative", controllerOptions.WarmEvalSetIdleTTL.Value)
+	}
 	if controllerOptions.DefaultBatchSize <= 0 {
 		return fmt.Errorf("invalid defaultBatchSize %d: must be a positive integer", controllerOptions.DefaultBatchSize)
 	}
@@ -518,6 +537,7 @@ func (controllerOptions Options) ToClusterConfig() ClusterConfig {
 		cfg.MaxParallelKindSandboxes = *controllerOptions.MaxParallelKindSandboxes.Value
 	}
 	cfg.ComparisonTTL = controllerOptions.ComparisonTTL.Value
+	cfg.WarmEvalSetIdleTTL = controllerOptions.WarmEvalSetIdleTTL.Value
 	cfg.DefaultBudgetUSD = controllerOptions.DefaultBudgetUSD.Clone()
 	cfg.HeadTopUpInterval = controllerOptions.HeadTopUpInterval.Value
 	cfg.HeadMaxSamplesPerEval = cfg.DefaultMaxSamplesPerEval
@@ -865,6 +885,7 @@ func LogEffectiveClusterSettings(logger logr.Logger, resolved ClusterConfig) {
 		"artifactBucket", resolved.ArtifactBucket,
 		"artifactDir", resolved.ArtifactDir,
 		"comparisonTTL", resolved.ComparisonTTL,
+		"warmEvalSetIdleTTL", resolved.WarmEvalSetIdleTTL,
 		"discoveryDeadline", resolved.DiscoveryDeadline,
 		"executionDeadline", resolved.ExecutionDeadline,
 		"githubTokenSecret", resolved.GitHub.GithubTokenSecret,

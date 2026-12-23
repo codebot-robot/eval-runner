@@ -1039,6 +1039,12 @@ func (r *RunReconciler) evalGracePeriod() time.Duration {
 	return DefaultEvalGracePeriod
 }
 
+func (r *RunReconciler) warmEvalSetIdleTTL() time.Duration {
+	r.cfgMu.RLock()
+	defer r.cfgMu.RUnlock()
+	return r.Config.WarmEvalSetIdleTTL
+}
+
 func (r *RunReconciler) maxParallelEvals() int {
 	r.cfgMu.RLock()
 	defer r.cfgMu.RUnlock()
@@ -2695,7 +2701,7 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 	r.cleanupAuthToken(ctx, runNamespace, runName, discoverySBKey)
 
 	var sandboxList sandboxv1beta1.SandboxList
-	if err := r.List(ctx, &sandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+	if err := r.uncachedReader().List(ctx, &sandboxList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
 		discovery.LabelRunName:      runName,
 		discovery.LabelRunNamespace: runNamespace,
 	}); err != nil {
@@ -2704,6 +2710,9 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 	var deleteErrs []error
 	for i := range sandboxList.Items {
 		sb := &sandboxList.Items[i]
+		if discovery.IsParkedEvalSetSandbox(sb) {
+			continue
+		}
 		sbKey := types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}
 		taskID := sb.Annotations[discovery.AnnotationEvalID]
 		if taskID != "" {
@@ -8530,6 +8539,9 @@ func (r *RunReconciler) StartDiscoveryWatchdog(ctx context.Context) error {
 		case <-ticker.C:
 			if _, err := r.CheckDiscoveryDeadlines(ctx); err != nil {
 				log.FromContext(ctx).V(1).Info("Watchdog check encountered error", "error", err)
+			}
+			if _, err := r.ReclaimParkedWarmSandboxes(ctx); err != nil {
+				log.FromContext(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error", "error", err)
 			}
 		}
 	}
