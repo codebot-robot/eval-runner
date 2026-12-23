@@ -75,6 +75,9 @@ const (
 	// DiscoveryManifestReadPath is the relative path from sandboxd's root-dir (/var/lib/eval-runner) used by REST ReadFile.
 	// Since sandboxd runs with --root-dir=/var/lib/eval-runner, requesting /out/manifest.json resolves to /var/lib/eval-runner/out/manifest.json.
 	DiscoveryManifestReadPath = "/out/manifest.json"
+
+	gcpMetadataServerIP       = "169.254.169.254"
+	gcpMetadataServerHostname = "metadata.google.internal"
 )
 
 func discoveryCommand(outDirectory, manifestWritePath, configWritePath string) string {
@@ -453,8 +456,12 @@ func validateManifestEvalSets(
 }
 
 func hasSandboxResource(resources []v1alpha1.ManifestResource) bool {
+	return hasResourceType(resources, v1alpha1.ResourceTypeSandbox)
+}
+
+func hasResourceType(resources []v1alpha1.ManifestResource, resourceType string) bool {
 	for _, manifestResource := range resources {
-		if manifestResource.Type == v1alpha1.ResourceTypeSandbox {
+		if manifestResource.Type == resourceType {
 			return true
 		}
 	}
@@ -932,6 +939,7 @@ func validateResourceLimits(subject string, limits corev1.ResourceList) error {
 }
 
 func validateEvalSetMocks(evalSet v1alpha1.ManifestEvalSet) error {
+	hasGCPProject := hasResourceType(evalSet.Resources, v1alpha1.ResourceTypeGCPProject)
 	seenNames := make(map[string]struct{}, len(evalSet.Mocks))
 	routesByPort := make(map[int32][]string)
 	for i, mock := range evalSet.Mocks {
@@ -977,7 +985,7 @@ func validateEvalSetMocks(evalSet v1alpha1.ManifestEvalSet) error {
 			return fmt.Errorf("%s must specify at least one route", subject)
 		}
 		for routeIndex, route := range mock.Routes {
-			if err := validateMockRoute(fmt.Sprintf("%s route[%d]", subject, routeIndex), route, routesByPort); err != nil {
+			if err := validateMockRoute(fmt.Sprintf("%s route[%d]", subject, routeIndex), route, hasGCPProject, routesByPort); err != nil {
 				return err
 			}
 		}
@@ -995,7 +1003,7 @@ func validateEvalSetMocks(evalSet v1alpha1.ManifestEvalSet) error {
 	return nil
 }
 
-func validateMockRoute(subject string, route v1alpha1.ManifestMockRoute, routesByPort map[int32][]string) error {
+func validateMockRoute(subject string, route v1alpha1.ManifestMockRoute, hasGCPProject bool, routesByPort map[int32][]string) error {
 	var effectivePort int32
 	switch route.Protocol {
 	case v1alpha1.MockProtocolHTTP:
@@ -1018,8 +1026,15 @@ func validateMockRoute(subject string, route v1alpha1.ManifestMockRoute, routesB
 		return fmt.Errorf("%s must specify at least one hostname", subject)
 	}
 	for _, hostname := range route.Hostnames {
-		if !isValidMockHostnamePattern(hostname) {
+		if hostname == gcpMetadataServerIP {
+			if route.Protocol != v1alpha1.MockProtocolHTTP || effectivePort != 80 {
+				return fmt.Errorf("%s has invalid hostname %q: only allowed on %q routes on port 80", subject, hostname, v1alpha1.MockProtocolHTTP)
+			}
+		} else if !isValidMockHostnamePattern(hostname) {
 			return fmt.Errorf("%s has invalid hostname %q", subject, hostname)
+		}
+		if hasGCPProject && effectivePort == 80 && (hostname == gcpMetadataServerIP || mockHostnamePatternsOverlap(hostname, gcpMetadataServerHostname)) {
+			return fmt.Errorf("%s has conflicting route for hostname %q on port %d: conflicts with %q resource GCE metadata server route", subject, hostname, effectivePort, v1alpha1.ResourceTypeGCPProject)
 		}
 		for _, existing := range routesByPort[effectivePort] {
 			if existing == hostname {
