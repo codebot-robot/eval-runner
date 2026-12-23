@@ -400,6 +400,9 @@ func validateManifestEvalSets(
 		if err := ValidateEvalSetResources(evalSet); err != nil {
 			return nil, nil, err
 		}
+		if err := validateEvalSetMocks(evalSet); err != nil {
+			return nil, nil, err
+		}
 		if len(evalSet.SetupCommand) > 0 {
 			if strings.TrimSpace(evalSet.SetupCommand[0]) == "" {
 				return nil, nil, fmt.Errorf("evalSet %q has invalid setupCommand: executable must be non-blank", evalSet.Name)
@@ -893,22 +896,178 @@ func validateManifestResources(subject string, resources []v1alpha1.ManifestReso
 			continue
 		}
 
-		for _, resourceName := range slices.Sorted(maps.Keys(manifestResource.Limits)) {
-			quantity := manifestResource.Limits[resourceName]
-			limitCap, supported := maxEvalResourceLimits[resourceName]
-			if !supported {
-				return fmt.Errorf("%s has invalid resource limit %q with value %q: unsupported resource key", subject, string(resourceName), quantity.String())
-			}
+		if err := validateResourceLimits(subject, manifestResource.Limits); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-			if quantity.Sign() <= 0 {
-				return fmt.Errorf("%s has invalid %s %q: must be positive", subject, string(resourceName), quantity.String())
+func validateResourceLimits(subject string, limits corev1.ResourceList) error {
+	for _, resourceName := range slices.Sorted(maps.Keys(limits)) {
+		quantity := limits[resourceName]
+		limitCap, supported := maxEvalResourceLimits[resourceName]
+		if !supported {
+			return fmt.Errorf("%s has invalid resource limit %q with value %q: unsupported resource key", subject, string(resourceName), quantity.String())
+		}
+		if quantity.Sign() <= 0 {
+			return fmt.Errorf("%s has invalid %s %q: must be positive", subject, string(resourceName), quantity.String())
+		}
+		if quantity.Cmp(limitCap.capQuantity) > 0 {
+			return fmt.Errorf("%s has invalid %s %q: exceeds maximum allowed %s", subject, string(resourceName), quantity.String(), limitCap.capString)
+		}
+	}
+	return nil
+}
+
+func validateEvalSetMocks(evalSet v1alpha1.ManifestEvalSet) error {
+	seenNames := make(map[string]struct{}, len(evalSet.Mocks))
+	routesByPort := make(map[int32][]string)
+	for i, mock := range evalSet.Mocks {
+		if validationErrors := validation.IsDNS1123Label(mock.Name); len(validationErrors) > 0 {
+			return fmt.Errorf("evalSet %q mock at index %d has invalid name %q: %s", evalSet.Name, i, mock.Name, strings.Join(validationErrors, "; "))
+		}
+		if _, exists := seenNames[mock.Name]; exists {
+			return fmt.Errorf("evalSet %q has duplicate mock name %q at index %d", evalSet.Name, mock.Name, i)
+		}
+		seenNames[mock.Name] = struct{}{}
+
+		subject := fmt.Sprintf("evalSet %q mock %q", evalSet.Name, mock.Name)
+		hasImage, hasImageBuild := strings.TrimSpace(mock.Image) != "", mock.ImageBuild != nil
+		if !hasImage && !hasImageBuild {
+			return fmt.Errorf("%s must specify either image or imageBuild", subject)
+		}
+		if hasImage && hasImageBuild {
+			return fmt.Errorf("%s specifies both image and imageBuild: only one may be set", subject)
+		}
+		if hasImage {
+			if mock.Image != strings.TrimSpace(mock.Image) || containsWhitespaceOrControl(mock.Image) {
+				return fmt.Errorf("%s has invalid image %q: must not contain whitespace or control characters", subject, mock.Image)
 			}
-			if quantity.Cmp(limitCap.capQuantity) > 0 {
-				return fmt.Errorf("%s has invalid %s %q: exceeds maximum allowed %s", subject, string(resourceName), quantity.String(), limitCap.capString)
+			if err := validateManifestContainerImage(subject, mock.Image); err != nil {
+				return err
+			}
+		} else if err := ValidateManifestImageBuild(subject+" imageBuild", *mock.ImageBuild); err != nil {
+			return err
+		}
+
+		for _, key := range slices.Sorted(maps.Keys(mock.Env)) {
+			if validationErrors := validation.IsEnvVarName(key); len(validationErrors) > 0 {
+				return fmt.Errorf("%s has invalid env key %q: %s", subject, key, strings.Join(validationErrors, "; "))
+			}
+			if strings.ContainsRune(mock.Env[key], 0) {
+				return fmt.Errorf("%s env %q must not contain NUL bytes", subject, key)
+			}
+		}
+		if err := validateResourceLimits(subject, mock.Limits); err != nil {
+			return err
+		}
+		if len(mock.Routes) == 0 {
+			return fmt.Errorf("%s must specify at least one route", subject)
+		}
+		for routeIndex, route := range mock.Routes {
+			if err := validateMockRoute(fmt.Sprintf("%s route[%d]", subject, routeIndex), route, routesByPort); err != nil {
+				return err
+			}
+		}
+		if mock.Readiness != nil {
+			if err := validateMockHTTPEndpoint(subject+" readiness", *mock.Readiness); err != nil {
+				return err
+			}
+		}
+		if mock.Reset != nil {
+			if err := validateMockHTTPEndpoint(subject+" reset", *mock.Reset); err != nil {
+				return err
 			}
 		}
 	}
 	return nil
+}
+
+func validateMockRoute(subject string, route v1alpha1.ManifestMockRoute, routesByPort map[int32][]string) error {
+	var effectivePort int32
+	switch route.Protocol {
+	case v1alpha1.MockProtocolHTTP:
+		effectivePort = 80
+	case v1alpha1.MockProtocolHTTPS:
+		effectivePort = 443
+	default:
+		return fmt.Errorf("%s has invalid protocol %q: must be %q or %q", subject, route.Protocol, v1alpha1.MockProtocolHTTP, v1alpha1.MockProtocolHTTPS)
+	}
+	if route.Port != nil {
+		if !isValidTCPPort(*route.Port) {
+			return fmt.Errorf("%s has invalid port %d: must be between 1 and 65535", subject, *route.Port)
+		}
+		effectivePort = *route.Port
+	}
+	if !isValidTCPPort(route.TargetPort) {
+		return fmt.Errorf("%s has invalid targetPort %d: must be between 1 and 65535", subject, route.TargetPort)
+	}
+	if len(route.Hostnames) == 0 {
+		return fmt.Errorf("%s must specify at least one hostname", subject)
+	}
+	for _, hostname := range route.Hostnames {
+		if !isValidMockHostnamePattern(hostname) {
+			return fmt.Errorf("%s has invalid hostname %q", subject, hostname)
+		}
+		for _, existing := range routesByPort[effectivePort] {
+			if existing == hostname {
+				return fmt.Errorf("%s has duplicate route for hostname %q on port %d", subject, hostname, effectivePort)
+			}
+			if mockHostnamePatternsOverlap(existing, hostname) {
+				return fmt.Errorf("%s has overlapping route for hostname %q (conflicts with %q) on port %d", subject, hostname, existing, effectivePort)
+			}
+		}
+		routesByPort[effectivePort] = append(routesByPort[effectivePort], hostname)
+	}
+	return nil
+}
+
+func validateMockHTTPEndpoint(subject string, endpoint v1alpha1.ManifestMockHTTPEndpoint) error {
+	if !isValidTCPPort(endpoint.Port) {
+		return fmt.Errorf("%s has invalid port %d: must be between 1 and 65535", subject, endpoint.Port)
+	}
+	if !strings.HasPrefix(endpoint.Path, "/") || strings.HasPrefix(endpoint.Path, "//") {
+		return fmt.Errorf("%s has invalid path %q: must be an absolute path starting with a single '/'", subject, endpoint.Path)
+	}
+	if containsWhitespaceOrControl(endpoint.Path) || strings.ContainsAny(endpoint.Path, "\\?#%") {
+		return fmt.Errorf("%s has invalid path %q: contains forbidden characters", subject, endpoint.Path)
+	}
+	if slices.Contains(strings.Split(endpoint.Path, "/"), "..") {
+		return fmt.Errorf("%s has invalid path %q: must not contain '..' path segments", subject, endpoint.Path)
+	}
+	return nil
+}
+
+func isValidTCPPort(port int32) bool { return port >= 1 && port <= 65535 }
+
+func isValidMockHostnamePattern(raw string) bool {
+	host, wildcard := strings.CutPrefix(raw, "*.")
+	if (wildcard && !strings.Contains(host, ".")) || len(validation.IsDNS1123Subdomain(host)) > 0 {
+		return false
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if len(label) > validation.DNS1123LabelMaxLength {
+			return false
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}
+
+func mockHostnamePatternsOverlap(first, second string) bool {
+	matchWildcard := func(pattern, host string) bool {
+		suffix, ok := strings.CutPrefix(pattern, "*.")
+		if !ok {
+			return false
+		}
+		prefix, matched := strings.CutSuffix(host, "."+suffix)
+		return matched && prefix != "" && !strings.Contains(prefix, ".")
+	}
+	return first == second || matchWildcard(first, second) || matchWildcard(second, first)
 }
 
 // EvalResourceLimits returns an eval's effective limits as a corev1.ResourceList.
