@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
@@ -43,6 +42,7 @@ type resourcePool struct {
 	reserved        *int
 	countActive     func(context.Context) (int, error)
 	countUsage      func(context.Context) (active int, limit int, err error)
+	matchSandbox    func(*sandboxv1beta1.Sandbox) bool
 	matchesEval     func(v1alpha1.ManifestEval) bool
 	matchesEvalSet  func(v1alpha1.ManifestEvalSet) bool
 	matchesPrebuild func(v1alpha1.ManifestPrebuild) bool
@@ -71,13 +71,15 @@ func (r *RunReconciler) newResourceScheduler(run *v1alpha1.Run) *resourceSchedul
 	if maxKindSandboxes := r.maxParallelKindSandboxes(); maxKindSandboxes > 0 {
 		pools = append(pools, resourcePool{
 			name: resourcePoolDinD, limit: maxKindSandboxes, reserved: &r.reservedKindSlots,
-			countActive: r.countActiveKindSandboxes, matchesEval: taskRequiresDinD, matchesEvalSet: evalSetRequiresDinD, matchesPrebuild: prebuildRequiresDinD,
+			countActive: r.countActiveKindSandboxes, matchSandbox: isActiveKindSandbox,
+			matchesEval: taskRequiresDinD, matchesEvalSet: evalSetRequiresDinD, matchesPrebuild: prebuildRequiresDinD,
 		})
 	}
 	if globalMax := r.globalMaxParallelEvals(); globalMax > 0 {
 		pools = append(pools, resourcePool{
 			name: v1alpha1.ResourceTypeSandbox, limit: globalMax, reserved: &r.reservedEvalSlots,
-			countActive: r.countActiveEvalSandboxes, matchesEval: func(v1alpha1.ManifestEval) bool { return true }, matchesEvalSet: func(v1alpha1.ManifestEvalSet) bool { return true },
+			countActive: r.countActiveEvalSandboxes, matchSandbox: isActiveEvalSandbox,
+			matchesEval: func(v1alpha1.ManifestEval) bool { return true }, matchesEvalSet: func(v1alpha1.ManifestEvalSet) bool { return true },
 		})
 	}
 	return &resourceScheduler{reconciler: r, run: run, pools: pools}
@@ -158,18 +160,23 @@ func combineReleases(releases []func()) func() {
 	}
 }
 
+func countHigherROI(ranked []scheduler.ScoredAction, threshold float64) int {
+	higher := 0
+	for _, action := range ranked {
+		if action.ROI <= threshold {
+			break
+		}
+		higher++
+	}
+	return higher
+}
+
 // allowedPoolSlots returns how many of freeSlots ownRanked may claim without
 // displacing strictly higher-ROI competing work on a resource pool, plus a deferral reason.
 func allowedPoolSlots(ownRanked, competingRanked []scheduler.ScoredAction, freeSlots int) (int, string) {
 	allowed, deferredReason := 0, ""
 	for _, own := range ownRanked {
-		higherOther := 0
-		for _, competing := range competingRanked {
-			if competing.ROI <= own.ROI {
-				break
-			}
-			higherOther++
-		}
+		higherOther := countHigherROI(competingRanked, own.ROI)
 		if higherOther+allowed < freeSlots {
 			allowed++
 		} else if deferredReason == "" && higherOther > 0 {
@@ -212,20 +219,56 @@ func selectWarmSandboxesToYield(candidates []warmYieldCandidate, competingRanked
 	return yielded
 }
 
-func (r *RunReconciler) freeResourcePoolSlots(ctx context.Context, pool resourcePool) (int, int, error) {
-	r.evalSlotsMu.Lock()
-	defer r.evalSlotsMu.Unlock()
-	if pool.countUsage != nil {
-		activeSlots, limit, err := pool.countUsage(ctx)
-		return max(limit-activeSlots-*pool.reserved, 0), limit, err
+// warmYieldReclaimCount returns how many parked sandboxes must be reclaimed to
+// avoid yielding any active idle warm sandbox candidate on a saturated pool.
+func warmYieldReclaimCount(candidates []warmYieldCandidate, competingRanked []scheduler.ScoredAction, rawEffectiveFree int) int {
+	if len(candidates) == 0 || len(competingRanked) == 0 {
+		return 0
 	}
-	activeSandboxes, err := pool.countActive(ctx)
-	return max(pool.limit-activeSandboxes-*pool.reserved, 0), pool.limit, err
+	minCandidateROI := candidates[0].scored.ROI
+	for _, candidate := range candidates[1:] {
+		minCandidateROI = min(minCandidateROI, candidate.scored.ROI)
+	}
+	return max(countHigherROI(competingRanked, minCandidateROI)-rawEffectiveFree, 0)
+}
+
+func (r *RunReconciler) resourcePoolRemainingSlots(ctx context.Context, pool resourcePool) (int, int, error) {
+	var activeSlots, limit int
+	var err error
+	if pool.countUsage != nil {
+		activeSlots, limit, err = pool.countUsage(ctx)
+	} else {
+		activeSlots, err = pool.countActive(ctx)
+		limit = pool.limit
+	}
+	if err != nil {
+		return 0, limit, err
+	}
+	r.evalSlotsMu.Lock()
+	reserved := *pool.reserved
+	r.evalSlotsMu.Unlock()
+	return limit - activeSlots - reserved, limit, nil
+}
+
+func (s *resourceScheduler) reclaimParkedSandboxesForPool(ctx context.Context, pool resourcePool, reclaimNeeded int, failOnZeroError bool) (int, error) {
+	if reclaimNeeded <= 0 || pool.matchSandbox == nil {
+		return 0, nil
+	}
+	reclaimed, err := s.reconciler.reclaimParkedWarmSandboxesForPool(ctx, pool.name, pool.matchSandbox, reclaimNeeded)
+	if err != nil {
+		if reclaimed == 0 && failOnZeroError {
+			return 0, err
+		}
+		logf.FromContext(ctx).V(1).Info("Parked warm evalSet sandbox reclamation encountered error",
+			"run", s.run.Name, "resourcePool", pool.name, "reclaimed", reclaimed, "error", err)
+	}
+	return reclaimed, nil
 }
 
 // yieldIdleWarmSandboxes tears down idle warm sandboxes about to lease their
 // next eval when strictly higher-ROI competing work exceeds free capacity on
-// any saturated resource pool they occupy, returning remaining dispatches.
+// any saturated resource pool they occupy (reclaiming parked warm sandboxes first),
+// returning remaining dispatches.
 func (s *resourceScheduler) yieldIdleWarmSandboxes(
 	ctx context.Context, plan *evalSetPlan, dispatches []pendingLeaseDispatch, result *evalSetReconcileResult,
 ) ([]pendingLeaseDispatch, error) {
@@ -262,12 +305,26 @@ func (s *resourceScheduler) yieldIdleWarmSandboxes(
 			}
 			continue
 		}
-		freeSlots, limit, err := s.reconciler.freeResourcePoolSlots(ctx, pool)
+		remaining, limit, err := s.reconciler.resourcePoolRemainingSlots(ctx, pool)
 		if err != nil {
 			return nil, err
 		}
-		effectiveFree := freeSlots + freedFromPool
-		for index, reason := range selectWarmSandboxesToYield(candidates, competingRanked, effectiveFree) {
+		effectiveFree := max(remaining, 0) + freedFromPool
+		toYield := selectWarmSandboxesToYield(candidates, competingRanked, effectiveFree)
+		if len(toYield) > 0 {
+			reclaimed, reclaimErr := s.reclaimParkedSandboxesForPool(ctx, pool, warmYieldReclaimCount(candidates, competingRanked, remaining+freedFromPool), true)
+			if reclaimErr != nil {
+				return nil, reclaimErr
+			}
+			if reclaimed > 0 {
+				if remaining, limit, err = s.reconciler.resourcePoolRemainingSlots(ctx, pool); err != nil {
+					return nil, err
+				}
+				effectiveFree = max(remaining, 0) + freedFromPool
+				toYield = selectWarmSandboxesToYield(candidates, competingRanked, effectiveFree)
+			}
+		}
+		for index, reason := range toYield {
 			yielded[index] = warmYieldDecision{poolName: pool.name, freeSlots: effectiveFree, limit: limit, reason: reason}
 		}
 	}
@@ -404,26 +461,66 @@ func (s *resourceScheduler) reserveEvalPoolSlots(ctx context.Context, plan *eval
 	return s.reservePoolSlots(ctx, pool, "eval sandbox", ownRanked, competingRanked, desiredSlots)
 }
 
-// reservePoolSlots atomically claims free pool slots against competing ROI work and logs deferrals at V(1).
+// neededPoolSlots returns the minimum free slots required for ownRanked[:desiredSlots]
+// to be granted without displacing strictly higher-ROI competing actions.
+func neededPoolSlots(ownRanked, competingRanked []scheduler.ScoredAction, desiredSlots int) int {
+	if desiredSlots <= 0 || len(competingRanked) == 0 || len(ownRanked) == 0 {
+		return max(desiredSlots, 0)
+	}
+	needed := 0
+	for i, own := range ownRanked[:min(desiredSlots, len(ownRanked))] {
+		needed = max(needed, countHigherROI(competingRanked, own.ROI)+i+1)
+	}
+	return needed
+}
+
+// reservePoolSlots atomically claims free pool slots against competing ROI work,
+// reclaiming oldest parked warm evalSet sandboxes occupying the pool before deferring.
 func (s *resourceScheduler) reservePoolSlots(
 	ctx context.Context, pool resourcePool, workloadLabel string, ownRanked, competingRanked []scheduler.ScoredAction, desiredSlots int,
 ) (int, func(), error) {
-	var deferredReason string
-	var budget func(int) int
 	if len(competingRanked) > 0 {
 		desiredSlots = min(desiredSlots, len(ownRanked))
-		budget = func(remaining int) int {
-			allowed, reason := allowedPoolSlots(ownRanked, competingRanked, remaining)
-			deferredReason = reason
-			return allowed
-		}
 	}
 	if desiredSlots <= 0 {
 		return 0, func() {}, nil
 	}
-	grantedSlots, activeSlots, release, err := s.reconciler.reserveGlobalSlots(ctx, pool.reserved, pool.countActive, desiredSlots, pool.limit, budget)
-	if err != nil {
-		return 0, nil, err
+	var grantedSlots, activeSlots int
+	var deferredReason string
+	var releases []func()
+	for attempt := range 2 {
+		deferredReason = ""
+		remainingDesired := desiredSlots - grantedSlots
+		remainingOwn := ownRanked[min(grantedSlots, len(ownRanked)):]
+		var budget func(int) int
+		if len(competingRanked) > 0 {
+			budget = func(remaining int) int {
+				allowed, reason := allowedPoolSlots(remainingOwn, competingRanked, remaining)
+				deferredReason = reason
+				return allowed
+			}
+		}
+		granted, active, release, err := s.reconciler.reserveGlobalSlots(ctx, pool.reserved, pool.countActive, remainingDesired, pool.limit, budget)
+		if err != nil {
+			combineReleases(releases)()
+			return 0, nil, err
+		}
+		grantedSlots, activeSlots, releases = grantedSlots+granted, active, append(releases, release)
+		if grantedSlots >= desiredSlots || attempt > 0 || pool.matchSandbox == nil {
+			break
+		}
+		s.reconciler.evalSlotsMu.Lock()
+		reserved := *pool.reserved
+		s.reconciler.evalSlotsMu.Unlock()
+		reclaimNeeded := neededPoolSlots(ownRanked[min(grantedSlots, len(ownRanked)):], competingRanked, desiredSlots-grantedSlots) - (pool.limit - activeSlots - reserved)
+		reclaimed, reclaimErr := s.reclaimParkedSandboxesForPool(ctx, pool, reclaimNeeded, grantedSlots == 0)
+		if reclaimErr != nil {
+			combineReleases(releases)()
+			return 0, nil, reclaimErr
+		}
+		if reclaimed == 0 {
+			break
+		}
 	}
 	logger := logf.FromContext(ctx)
 	if deferredReason != "" && grantedSlots < desiredSlots {
@@ -433,7 +530,7 @@ func (s *resourceScheduler) reservePoolSlots(
 		logger.V(1).Info("Deferring "+workloadLabel+" launch; resource pool limit reached",
 			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", activeSlots, "limit", pool.limit)
 	}
-	return grantedSlots, release, nil
+	return grantedSlots, combineReleases(releases), nil
 }
 
 // reservePooledResourceLease gates leasing a PooledResource of poolName against
@@ -455,24 +552,24 @@ func (s *resourceScheduler) reservePooledResourceLease(ctx context.Context, pool
 	if err != nil || len(competingRanked) == 0 || competingRanked[0].ROI <= ownScored.ROI {
 		return err == nil, noop, err
 	}
-	r := s.reconciler
-	r.evalSlotsMu.Lock()
-	defer r.evalSlotsMu.Unlock()
-	active, limit, err := pool.countUsage(ctx)
+	var deferredReason string
+	granted, active, limit, release, err := s.reconciler.reservePoolCapacity(ctx, pool.reserved, pool.countUsage, 1, func(remaining int) int {
+		allowed, reason := allowedPoolSlots([]scheduler.ScoredAction{ownScored}, competingRanked, remaining)
+		deferredReason = reason
+		return allowed
+	})
 	if err != nil {
 		return false, nil, err
 	}
-	remaining := limit - active - *pool.reserved
-	if allowed, reason := allowedPoolSlots([]scheduler.ScoredAction{ownScored}, competingRanked, max(remaining, 0)); remaining <= 0 || allowed <= 0 {
+	if granted <= 0 {
+		if deferredReason == "" {
+			_, deferredReason = allowedPoolSlots([]scheduler.ScoredAction{ownScored}, competingRanked, 0)
+		}
 		logf.FromContext(ctx).V(1).Info("Deferring pooled resource launch; higher-ROI competing work waiting",
-			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", active, "limit", limit, "reason", reason)
+			"run", s.run.Name, "resourcePool", pool.name, "activeSlots", active, "limit", limit, "reason", deferredReason)
 		return false, noop, nil
 	}
-	*pool.reserved++
-	var releaseOnce sync.Once
-	return true, func() {
-		releaseOnce.Do(func() { r.evalSlotsMu.Lock(); *pool.reserved--; r.evalSlotsMu.Unlock() })
-	}, nil
+	return true, release, nil
 }
 
 func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolName string, action scheduler.Action, ownerKey, ownerName string) (func(), bool) {

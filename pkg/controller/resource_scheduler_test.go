@@ -20,10 +20,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
+	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 	"github.com/gke-labs/eval-runner/pkg/scheduler"
 	"github.com/go-logr/logr/funcr"
@@ -443,9 +445,9 @@ func TestPooledResourceScheduling(t *testing.T) {
 	must(staleScheduler.ensurePools(t.Context()))
 	gcpPool, gcpExists := staleScheduler.poolByName(v1alpha1.ResourceTypeGCPProject)
 	_, gkeExists := staleScheduler.poolByName(v1alpha1.ResourceTypeGKECluster)
-	freeBefore, limitBefore, errBefore := staleReconciler.freeResourcePoolSlots(t.Context(), gcpPool)
+	freeBefore, limitBefore, errBefore := staleReconciler.resourcePoolRemainingSlots(t.Context(), gcpPool)
 	must(liveClient.Delete(t.Context(), availableProject))
-	freeAfter, limitAfter, errAfter := staleReconciler.freeResourcePoolSlots(t.Context(), gcpPool)
+	freeAfter, limitAfter, errAfter := staleReconciler.resourcePoolRemainingSlots(t.Context(), gcpPool)
 	allowedMissing, releaseMissing, errMissing := staleScheduler.reservePooledResourceLease(t.Context(), v1alpha1.ResourceTypeGKECluster, scheduler.Action{})
 	releaseMissing()
 	if !gcpExists || gkeExists || errBefore != nil || freeBefore != 1 || limitBefore != 2 || errAfter != nil || freeAfter != 0 || limitAfter != 1 || errMissing != nil || !allowedMissing {
@@ -735,4 +737,145 @@ func TestRankPendingEvals_WithinRun(t *testing.T) {
 	if !slices.Equal(runningIDs, wantRunning) || !slices.Equal(pendingIDs, wantPending) || !slices.Equal(gotOrder, wantOrder) || comparisonReads != 1 {
 		t.Fatalf("running=%v pending=%v order=%v comparisonReads=%d, want running=%v pending=%v unchanged order and 1 lookup", runningIDs, pendingIDs, gotOrder, comparisonReads, wantRunning, wantPending)
 	}
+}
+
+func TestParkedWarmSandboxPressureReclamation(t *testing.T) {
+	ctx, scheme, baseTime := t.Context(), setupScheme(t), time.Date(2026, 12, 23, 17, 0, 0, 0, time.UTC)
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	plainResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}
+	makeSandbox := func(name string, kindNode bool, labels, annotations map[string]string) *sandboxv1beta1.Sandbox {
+		sandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", Labels: labels, Annotations: annotations}}
+		if kindNode {
+			sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{discovery.KindNodeSelectorLabel: "true"}
+		}
+		return sandbox
+	}
+	makeParked := func(name string, kindNode bool, idleSince time.Time) []client.Object {
+		return []client.Object{
+			makeSandbox(name, kindNode, map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelEvalSetParked: "true"}, map[string]string{
+				discovery.AnnotationEvalSetName: "suite", discovery.AnnotationEvalSetSandboxID: name, discovery.AnnotationEvalSetIdleSince: idleSince.UTC().Format(time.RFC3339Nano),
+			}),
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(name), Namespace: "eval-runner"}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pki.ServerSecretName(name), Namespace: "eval-runner-sandbox"}},
+		}
+	}
+	parkedPlain, parkedKindOld, parkedKindNew := makeParked("parked-plain-oldest", false, baseTime), makeParked("parked-kind-old", true, baseTime.Add(time.Minute)), makeParked("parked-kind-new", true, baseTime.Add(2*time.Minute))
+	activeKind := makeSandbox("active-kind", true, map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: "other-run"}, nil)
+	baselineRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelBranch: "main"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}}}}
+	kindManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "k1", Resources: kindResources}}}
+	var reconciler *RunReconciler
+	assertUnlocked := func(operation string) {
+		if reconciler == nil {
+			return
+		}
+		if !reconciler.evalSlotsMu.TryLock() {
+			t.Errorf("evalSlotsMu held during live Kubernetes %s RPC", operation)
+			return
+		}
+		reconciler.evalSlotsMu.Unlock()
+	}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(append(append(append([]client.Object{baselineRun, activeKind}, parkedPlain...), parkedKindOld...), parkedKindNew...)...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, underlying client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				assertUnlocked("List")
+				return underlying.List(ctx, list, opts...)
+			},
+			Delete: func(ctx context.Context, underlying client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				assertUnlocked("Delete")
+				return underlying.Delete(ctx, obj, opts...)
+			},
+		}).Build()
+	assertExists := func(wantExists bool, groups ...[]client.Object) {
+		t.Helper()
+		for _, objects := range groups {
+			for _, obj := range objects {
+				if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(obj), obj.DeepCopyObject().(client.Object)); (wantExists && err != nil) || (!wantExists && !apierrors.IsNotFound(err)) {
+					t.Fatalf("object %s wantExists=%v, err=%v", obj.GetName(), wantExists, err)
+				}
+			}
+		}
+	}
+	reconciler = &RunReconciler{Client: kubeClient, SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{MaxParallelEvals: 4, MaxParallelKindSandboxes: 3}}
+
+	// 1. Counts include parked sandboxes; saturated dind pool reclaims oldest DinD parked sandbox + secrets without holding evalSlotsMu.
+	evalCount, evalErr := reconciler.countActiveEvalSandboxes(ctx)
+	kindCount, kindErr := reconciler.countActiveKindSandboxes(ctx)
+	_, grantedKind, releaseKind, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(kindManifest), 1)
+	if evalErr != nil || evalCount != 4 || kindErr != nil || kindCount != 3 || err != nil || grantedKind != 1 {
+		t.Fatalf("dind reserve = (eval=%d/%v kind=%d/%v granted=%d/%v), want (4, 3, 1)", evalCount, evalErr, kindCount, kindErr, grantedKind, err)
+	}
+	releaseKind()
+	assertExists(false, parkedKindOld)
+	assertExists(true, parkedPlain, parkedKindNew, []client.Object{activeKind})
+
+	// 2. Saturated globalMaxParallelEvals reclaims parked sandboxes before ROI deferral, then preserves ROI deferral once none remain.
+	prRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner", Labels: map[string]string{consumer.LabelPR: "42"}}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "p1", Phase: v1alpha1.EvalPhasePending}}}}
+	plainManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "p1", Resources: plainResources}}}
+	if err := kubeClient.Create(ctx, prRun); err != nil {
+		t.Fatal(err)
+	}
+	baselineRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "p1", Phase: v1alpha1.EvalPhasePending}}
+	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, plainManifest)
+	reconciler.Config.MaxParallelKindSandboxes, reconciler.Config.GlobalMaxParallelEvals = 0, 3
+	grantedSandbox, _, releaseSandbox, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
+	if err != nil || grantedSandbox != 1 {
+		t.Fatalf("reserveEvalSlots(sandbox with parked + PR) = (%d, %v), want (1, nil)", grantedSandbox, err)
+	}
+	releaseSandbox()
+	assertExists(false, parkedPlain, parkedKindNew)
+	reconciler.Config.GlobalMaxParallelEvals = 2
+	grantedDeferred, _, releaseDeferred, err := reconciler.newResourceScheduler(baselineRun).reserveEvalSlots(ctx, buildEvalSetPlan(plainManifest), 1)
+	if err != nil || grantedDeferred != 0 {
+		t.Fatalf("reserveEvalSlots(no parked + PR) = (%d, %v), want (0, nil)", grantedDeferred, err)
+	}
+	releaseDeferred()
+
+	// 3. yieldIdleWarmSandboxes reclaims parked sandbox before yielding active warm sandbox, then yields when none remain.
+	parkedYield := makeParked("parked-kind-yield", true, baseTime)
+	activeWarm := makeSandbox("active-warm", true, map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: baselineRun.Name}, nil)
+	for _, obj := range append(parkedYield, activeWarm) {
+		if err := kubeClient.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prRun.Status.Evals = []v1alpha1.EvalStatus{{ID: "k1", Phase: v1alpha1.EvalPhasePending}}
+	if err := kubeClient.Delete(ctx, activeKind); err != nil {
+		t.Fatal(err)
+	}
+	if err := kubeClient.Update(ctx, prRun); err != nil {
+		t.Fatal(err)
+	}
+	reconciler.SetCachedManifest(prRun.Namespace, prRun.Name, kindManifest)
+	reconciler.Config.GlobalMaxParallelEvals, reconciler.Config.MaxParallelKindSandboxes = 0, 2
+	yieldManifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-set", Image: "img:v1", Resources: kindResources, SetupCommand: []string{"setup"}}},
+		Evals:    []v1alpha1.ManifestEval{{ID: "k-low", EvalSet: "kind-set", Image: "img:v1", Command: []string{"run"}, Resources: kindResources}},
+	}
+	warmPool := &evalSetPool{taskSetName: "kind-set", sandboxes: map[string]*warmSandbox{"w": {sandboxID: "w", sandboxName: activeWarm.Name, state: v1alpha1.EvalSetSandboxStateIdle}}}
+	dispatch := []pendingLeaseDispatch{{taskSetName: "kind-set", pool: warmPool, warm: warmPool.sandboxes["w"], kubernetesSandbox: activeWarm, selectedTask: v1alpha1.EvalStatus{ID: "k-low", SamplesDone: 4}, manifestTask: yieldManifest.Evals[0]}}
+	var keepResult, yieldResult evalSetReconcileResult
+	kept, keepErr := reconciler.newResourceScheduler(baselineRun).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(yieldManifest), dispatch, &keepResult)
+	assertExists(false, parkedYield)
+	assertExists(true, []client.Object{activeWarm})
+	if err := kubeClient.Create(ctx, makeSandbox("active-kind-2", true, map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: "other-run"}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	keptAfter, yieldErr := reconciler.newResourceScheduler(baselineRun).yieldIdleWarmSandboxes(ctx, buildEvalSetPlan(yieldManifest), dispatch, &yieldResult)
+	if keepErr != nil || len(kept) != 1 || keepResult.stateChanged || yieldErr != nil || len(keptAfter) != 0 || !yieldResult.stateChanged {
+		t.Fatalf("yield = (withParked=%d/%v/%v withoutParked=%d/%v/%v)", len(kept), keepResult.stateChanged, keepErr, len(keptAfter), yieldResult.stateChanged, yieldErr)
+	}
+	assertExists(false, []client.Object{activeWarm})
+
+	// 4. Concurrent releases on every retry safely defer with 0 granted instead of overbooking with a stale count.
+	grantedStale, activeStale, releaseStale, err := reconciler.reserveGlobalSlots(ctx, &reconciler.reservedKindSlots, func(context.Context) (int, error) {
+		reconciler.evalSlotsMu.Lock()
+		reconciler.evalSlotsReleaseGeneration++
+		reconciler.evalSlotsMu.Unlock()
+		return 1, nil
+	}, 1, 2, nil)
+	if err != nil || grantedStale != 0 || activeStale != 1 {
+		t.Fatalf("reserveGlobalSlots(concurrent releases) = (granted=%d active=%d err=%v), want (0, 1, nil)", grantedStale, activeStale, err)
+	}
+	releaseStale()
 }

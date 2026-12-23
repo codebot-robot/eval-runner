@@ -408,6 +408,8 @@ type RunReconciler struct {
 	reservedGCPProjectSlots int
 	reservedGKEClusterSlots int
 
+	evalSlotsReleaseGeneration uint64
+
 	cfgMu sync.RWMutex
 }
 
@@ -2869,7 +2871,7 @@ func countPendingEvals(evals []v1alpha1.EvalStatus) int {
 }
 
 func isActiveEvalSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
-	if sandbox.DeletionTimestamp != nil {
+	if !sandbox.DeletionTimestamp.IsZero() {
 		return false
 	}
 	role := sandbox.Labels[discovery.LabelRole]
@@ -2877,7 +2879,7 @@ func isActiveEvalSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
 }
 
 func isActiveKindSandbox(sandbox *sandboxv1beta1.Sandbox) bool {
-	return sandbox.DeletionTimestamp == nil &&
+	return sandbox.DeletionTimestamp.IsZero() &&
 		sandbox.Spec.PodTemplate.Spec.NodeSelector[discovery.KindNodeSelectorLabel] == "true"
 }
 
@@ -2903,42 +2905,63 @@ func (r *RunReconciler) countActiveKindSandboxes(ctx context.Context) (int, erro
 	return r.countActiveSandboxes(ctx, isActiveKindSandbox)
 }
 
-func (r *RunReconciler) reserveGlobalSlots(
-	ctx context.Context,
-	reservedCounter *int,
-	countActive func(context.Context) (int, error),
-	desiredSlots int,
-	maxSlots int,
-	budget func(remaining int) int,
-) (int, int, func(), error) {
-	r.evalSlotsMu.Lock()
-	defer r.evalSlotsMu.Unlock()
-
-	activeSandboxes, err := countActive(ctx)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	remaining := maxSlots - activeSandboxes - *reservedCounter
-	if remaining <= 0 || desiredSlots <= 0 {
-		return 0, activeSandboxes, func() {}, nil
-	}
-	if budget != nil {
-		desiredSlots = min(desiredSlots, budget(remaining))
-		if desiredSlots <= 0 {
-			return 0, activeSandboxes, func() {}, nil
-		}
-	}
-	granted := min(desiredSlots, remaining)
-	*reservedCounter += granted
-	release := func() {
+func (r *RunReconciler) reservePoolCapacity(
+	ctx context.Context, reservedCounter *int, countUsage func(context.Context) (int, int, error),
+	desiredSlots int, budget func(remaining int) int,
+) (int, int, int, func(), error) {
+	var lastActive, lastLimit int
+	for range 3 {
 		r.evalSlotsMu.Lock()
-		if granted > 0 {
-			*reservedCounter -= granted
-			granted = 0
+		startReleaseGeneration := r.evalSlotsReleaseGeneration
+		r.evalSlotsMu.Unlock()
+
+		activeSlots, limit, err := countUsage(ctx)
+		if err != nil {
+			return 0, 0, limit, nil, err
+		}
+		lastActive, lastLimit = activeSlots, limit
+
+		r.evalSlotsMu.Lock()
+		if r.evalSlotsReleaseGeneration != startReleaseGeneration {
+			r.evalSlotsMu.Unlock()
+			continue
+		}
+		remaining := limit - activeSlots - *reservedCounter
+		granted := 0
+		if remaining > 0 && desiredSlots > 0 {
+			allowed := desiredSlots
+			if budget != nil {
+				allowed = min(allowed, budget(remaining))
+			}
+			granted = max(min(allowed, remaining), 0)
+			*reservedCounter += granted
 		}
 		r.evalSlotsMu.Unlock()
+		if granted == 0 {
+			return 0, activeSlots, limit, func() {}, nil
+		}
+		var releaseOnce sync.Once
+		return granted, activeSlots, limit, func() {
+			releaseOnce.Do(func() {
+				r.evalSlotsMu.Lock()
+				*reservedCounter -= granted
+				r.evalSlotsReleaseGeneration++
+				r.evalSlotsMu.Unlock()
+			})
+		}, nil
 	}
-	return granted, activeSandboxes, release, nil
+	return 0, lastActive, lastLimit, func() {}, nil
+}
+
+func (r *RunReconciler) reserveGlobalSlots(
+	ctx context.Context, reservedCounter *int, countActive func(context.Context) (int, error),
+	desiredSlots, maxSlots int, budget func(remaining int) int,
+) (int, int, func(), error) {
+	granted, active, _, release, err := r.reservePoolCapacity(ctx, reservedCounter, func(ctx context.Context) (int, int, error) {
+		count, err := countActive(ctx)
+		return count, maxSlots, err
+	}, desiredSlots, budget)
+	return granted, active, release, err
 }
 
 type gcpProjectConfig struct {
