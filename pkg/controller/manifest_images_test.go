@@ -1191,3 +1191,96 @@ func TestManifestImages_EvalShadowingEvalSetImageBuildsAndOverridingNamedEvalSet
 		t.Errorf("app/override EVAL_IMAGES = %+v, want only {db-mock: %q}", resolvedNamed, wantCustomDBRef)
 	}
 }
+
+func TestManifestImages_EvalSetMockImageBuilds(t *testing.T) {
+	manifest, err := discovery.ParseManifest([]byte(`{
+  "images": [{"name": "named-mock:v1", "context": "mocks/named"}],
+  "evalSets": [
+    {
+      "name": "mock-suite", "image": "eval-base:v1", "resources": [{"type": "sandbox"}],
+      "mocks": [
+        {"name": "github", "image": "ghcr.io/example/mock-github:v1", "routes": [{"protocol": "https", "hostnames": ["api.github.com"], "targetPort": 8080}]},
+        {"name": "token-broker", "imageBuild": {"context": "mocks/token-broker", "dockerfile": "Dockerfile"}, "routes": [{"protocol": "http", "hostnames": ["tokens.test"], "port": 8080, "targetPort": 8080}]},
+        {"name": "named-service", "image": "named-mock:v1", "routes": [{"protocol": "http", "hostnames": ["named.test"], "targetPort": 9090}]}
+      ],
+      "evals": [
+        {"id": "mock/pooled", "spec": "mock/pooled", "command": ["pytest", "pooled.py"]},
+        {"id": "mock/override", "spec": "mock/override", "image": "python:3.12-slim", "command": ["pytest", "override.py"]}
+      ]
+    },
+    {
+      "name": "other-suite", "image": "eval-base:v1", "resources": [{"type": "sandbox"}],
+      "mocks": [{"name": "unused", "imageBuild": {"context": "mocks/unused"}, "routes": [{"protocol": "http", "hostnames": ["unused.test"], "targetPort": 8080}]}],
+      "evals": [{"id": "other/1", "spec": "other/1", "command": ["pytest", "other.py"]}]
+    }
+  ]
+}`))
+	if err != nil || discovery.ValidateManifest(manifest) != nil {
+		t.Fatalf("ParseManifest/ValidateManifest failed: parse=%v validate=%v", err, discovery.ValidateManifest(manifest))
+	}
+
+	tokenBuild := v1alpha1.ManifestImageBuild{Context: "mocks/token-broker", Dockerfile: "Dockerfile"}
+	wantPrebuilds := []string{syntheticImagePrebuildName("named-mock:v1"), syntheticScopedImagePrebuildName(tokenBuild)}
+	slices.Sort(wantPrebuilds)
+
+	plan := buildEvalSetPlan(manifest)
+	if !plan.isPooledTask("mock/pooled") || plan.isPooledTask("mock/override") {
+		t.Fatalf("unexpected pool eligibility: pooled=%v override=%v", plan.isPooledTask("mock/pooled"), plan.isPooledTask("mock/override"))
+	}
+	if got := initializePrebuilds([]v1alpha1.EvalStatus{{ID: "mock/override", Phase: v1alpha1.EvalPhasePending}}, manifest); len(got) != 0 {
+		t.Fatalf("expected no mock prebuilds for non-pooled override eval, got %+v", got)
+	}
+	pooledEvals := []v1alpha1.EvalStatus{{ID: "mock/pooled", Phase: v1alpha1.EvalPhasePending}}
+	var gotPrebuilds []string
+	for _, status := range initializePrebuilds(pooledEvals, manifest) {
+		gotPrebuilds = append(gotPrebuilds, status.Name)
+	}
+	if !reflect.DeepEqual(gotPrebuilds, wantPrebuilds) {
+		t.Fatalf("initializePrebuilds(mock/pooled) = %v, want %v", gotPrebuilds, wantPrebuilds)
+	}
+
+	mockSuite := plan.taskSetsByName["mock-suite"]
+	if active := activeEvalSetImagePrebuilds(pooledEvals, plan, mockSuite); !reflect.DeepEqual(active, wantPrebuilds) {
+		t.Fatalf("activeEvalSetImagePrebuilds = %v, want %v", active, wantPrebuilds)
+	}
+	phases := map[string]v1alpha1.PrebuildPhase{wantPrebuilds[0]: v1alpha1.PrebuildPhaseCompleted, wantPrebuilds[1]: v1alpha1.PrebuildPhaseRunning}
+	if readyCounts, _ := countReadyPendingTasksByTaskSet(pooledEvals, plan, phases); readyCounts["mock-suite"] != 0 {
+		t.Fatalf("expected mock-suite gated while mock prebuild running, got %+v", readyCounts)
+	}
+	phases[wantPrebuilds[1]] = v1alpha1.PrebuildPhaseCompleted
+	if readyCounts, _ := countReadyPendingTasksByTaskSet(pooledEvals, plan, phases); readyCounts["mock-suite"] != 1 {
+		t.Fatalf("expected mock-suite ready once mock prebuilds complete, got %+v", readyCounts)
+	}
+
+	portalOptions := ServicePortalOptions{RegistryServicePortalEnabled: true, ServicePortalsNamespace: registryportal.DefaultNamespace}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-evalset-mock-images", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "commit-mock-1"}},
+		Status:     v1alpha1.RunStatus{Evals: pooledEvals},
+	}
+	reconciler := &RunReconciler{InstanceID: "controller-1", SandboxNamespace: "eval-runner-sandbox", Config: ClusterConfig{ServicePortal: portalOptions}}
+	if image, named := reconciler.resolveEvalSetSandboxImages(run, pooledEvals, plan, mockSuite); image != "eval-base:v1" || len(named) != 0 {
+		t.Errorf("resolveEvalSetSandboxImages = (%q, %+v), want (eval-base:v1, empty)", image, named)
+	}
+	pullPrefix := portalOptions.RegistryPullProxyPrefixForRun(run)
+	wantMockImages := map[string]string{
+		"github":        "ghcr.io/example/mock-github:v1",
+		"token-broker":  resolvedScopedImageReference(pullPrefix, run, tokenBuild),
+		"named-service": resolvedManifestImageReference(pullPrefix, run, "named-mock:v1"),
+	}
+	if got := reconciler.resolveEvalSetMockImages(run, plan, mockSuite); !reflect.DeepEqual(got, wantMockImages) {
+		t.Errorf("resolveEvalSetMockImages = %+v, want %+v", got, wantMockImages)
+	}
+	warmSandbox := reconciler.buildTaskSetSandbox(run, plan, mockSuite, "1", discovery.EvalSetSandboxNameForRun(run.Name, mockSuite.Name, "1"), "token", nil)
+	if _, leaked := envMapForContainer(warmSandbox.Spec.PodTemplate.Spec.Containers[0])[discovery.EvalImagesEnvironmentVariable]; leaked {
+		t.Errorf("mock images should not be injected into sandbox EVAL_IMAGES")
+	}
+	wantFingerprint := discovery.EvalSetCompatibilityFingerprint(discovery.EvalSetCompatibilitySpec{
+		RepoURL: run.Spec.Repo.URL, RepoCommit: run.Spec.Repo.Commit, EvalSetName: mockSuite.Name,
+		Image: mockSuite.Image, Resources: mockSuite.Resources, ImageRegistry: portalOptions.RegistryServicePortalHostForRun(run),
+		Mocks: mockSuite.Mocks, ResolvedMockImages: wantMockImages,
+	})
+	if got := warmSandbox.Annotations[discovery.AnnotationEvalSetFingerprint]; got != wantFingerprint {
+		t.Errorf("warm sandbox fingerprint = %q, want %q", got, wantFingerprint)
+	}
+}

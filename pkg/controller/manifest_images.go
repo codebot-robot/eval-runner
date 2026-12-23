@@ -44,6 +44,7 @@ type plannedManifestImageBuild struct {
 type scopedImageSelection struct {
 	primaryPrebuild   string
 	namedPrebuilds    map[string]string
+	mockPrebuilds     map[string]string
 	requiredPrebuilds []string
 }
 
@@ -222,11 +223,28 @@ func (catalog *manifestImageCatalog) collectEvalSetImages(
 		primaryPrebuild = catalog.resolveNamedImage(trimmedImage, nil, evalSetScoped)
 	}
 
-	required := collectRequiredPrebuilds(primaryPrebuild, named)
-	if primaryPrebuild != "" || len(named) > 0 || len(required) > 0 {
+	mockPrebuilds := make(map[string]string)
+	for _, mock := range evalSet.Mocks {
+		if mock.Name == "" {
+			continue
+		}
+		var mockPrebuild string
+		if mock.ImageBuild != nil {
+			mockPrebuild = catalog.registerScopedBuild(*mock.ImageBuild)
+		} else if trimmedImage := strings.TrimSpace(mock.Image); trimmedImage != "" {
+			mockPrebuild = catalog.resolveNamedImage(trimmedImage, nil, evalSetScoped)
+		}
+		if mockPrebuild != "" {
+			mockPrebuilds[mock.Name] = mockPrebuild
+		}
+	}
+
+	required := collectRequiredPrebuilds(primaryPrebuild, named, slices.Collect(maps.Values(mockPrebuilds))...)
+	if primaryPrebuild != "" || len(named) > 0 || len(mockPrebuilds) > 0 || len(required) > 0 {
 		catalog.evalSets[evalSet.Name] = scopedImageSelection{
 			primaryPrebuild:   primaryPrebuild,
 			namedPrebuilds:    nonEmptyMap(named),
+			mockPrebuilds:     nonEmptyMap(mockPrebuilds),
 			requiredPrebuilds: required,
 		}
 	}
@@ -350,8 +368,15 @@ func evalPrebuildsByIDFromCatalog(manifest *v1alpha1.Manifest, catalog *manifest
 			needed[eval.Prebuild] = struct{}{}
 		}
 		if eval.EvalSet != "" {
-			if evalSet := evalSetsByName[eval.EvalSet]; evalSet != nil && evalSet.Prebuild != "" {
-				needed[evalSet.Prebuild] = struct{}{}
+			if evalSet := evalSetsByName[eval.EvalSet]; evalSet != nil {
+				if evalSet.Prebuild != "" {
+					needed[evalSet.Prebuild] = struct{}{}
+				}
+				if isEvalEligibleForEvalSetPool(eval, *evalSet, catalog) {
+					for _, mockPrebuild := range catalog.evalSets[evalSet.Name].mockPrebuilds {
+						needed[mockPrebuild] = struct{}{}
+					}
+				}
 			}
 		}
 		for _, imagePrebuild := range catalog.evals[eval.ID].requiredPrebuilds {
@@ -665,6 +690,43 @@ func (r *RunReconciler) resolveEvalSetSandboxImages(
 		}
 	}
 	return containerImage, resolvedNamed
+}
+
+// resolveEvalSetMockImages resolves each companion mock's container image keyed by mock name,
+// returning pull-registry references for built mocks and trimmed mock.Image for prebuilt mocks.
+func (r *RunReconciler) resolveEvalSetMockImages(
+	run *v1alpha1.Run,
+	plan *evalSetPlan,
+	evalSet v1alpha1.ManifestEvalSet,
+) map[string]string {
+	if len(evalSet.Mocks) == 0 {
+		return nil
+	}
+	var catalog *manifestImageCatalog
+	var mockPrebuilds map[string]string
+	if plan != nil && plan.imageCatalog != nil {
+		catalog = plan.imageCatalog
+		mockPrebuilds = catalog.evalSets[evalSet.Name].mockPrebuilds
+	}
+	resolved := make(map[string]string, len(evalSet.Mocks))
+	for _, mock := range evalSet.Mocks {
+		if mock.Name == "" {
+			continue
+		}
+		imageReference := strings.TrimSpace(mock.Image)
+		if prebuildName := mockPrebuilds[mock.Name]; prebuildName != "" {
+			if builtReference := r.resolvedPullReference(run, catalog, prebuildName); builtReference != "" {
+				imageReference = builtReference
+			}
+		}
+		if imageReference != "" {
+			resolved[mock.Name] = imageReference
+		}
+	}
+	if len(resolved) == 0 {
+		return nil
+	}
+	return resolved
 }
 
 func (r *RunReconciler) resolvePrebuildSpec(
