@@ -6057,3 +6057,158 @@ func TestEvalSetPool_AdoptParkedWarmSandbox(t *testing.T) {
 		t.Fatalf("expected conflict fallback to sandbox-third, got %+v", runConflict.Status.EvalSetPools)
 	}
 }
+
+func TestEvalSetMockFailureReason(t *testing.T) {
+	ownerSandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "eval-warm-1", Namespace: "eval-runner-sandbox", UID: "owner-uid-1"}}
+	mockSandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{
+		Name:            discovery.EvalSetMockSandboxName(ownerSandbox.Name, "github"),
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox", Name: ownerSandbox.Name, UID: ownerSandbox.UID, Controller: ptr.To(true)}},
+	}}
+	waitingPod := func(reason string) *corev1.Pod {
+		return &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{Name: "mock", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}}}}
+	}
+	wrongOwner := mockSandbox.DeepCopy()
+	wrongOwner.OwnerReferences[0].UID = "other-uid"
+	for _, testCase := range []struct {
+		name, want      string
+		mock            *sandboxv1beta1.Sandbox
+		pod             *corev1.Pod
+		allowMissingPod bool
+	}{
+		{"ImagePullBackOff", "ImagePullBackOff", mockSandbox, waitingPod("ImagePullBackOff"), true},
+		{"ErrImagePull", "ErrImagePull", mockSandbox, waitingPod("ErrImagePull"), true},
+		{"CreateContainerConfigError", "CreateContainerConfigError", mockSandbox, waitingPod("CreateContainerConfigError"), true},
+		{"ContainerCreating", "", mockSandbox, waitingPod("ContainerCreating"), true},
+		{"terminated", "exit code 2", mockSandbox, &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "mock", State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 2}}}}}}, true},
+		{"wrong owner", "not owned", wrongOwner, nil, true},
+		{"missing pod", "pod missing", mockSandbox, nil, false},
+	} {
+		got := evalSetMockFailureReason("github", ownerSandbox, testCase.mock, testCase.pod, testCase.allowMissingPod)
+		if (testCase.want == "") != (got == "") || !strings.Contains(got, testCase.want) {
+			t.Errorf("%s: got %q, want substring %q", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
+	ctx, scheme, now := t.Context(), setupScheme(t), time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name: "mock-suite", Image: "suite:v1", SetupCommand: []string{"./setup.sh"},
+		Mocks: []v1alpha1.ManifestMockService{{Name: "github", Image: "mock-github:v1", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.test"}, TargetPort: 8080}}}},
+	}
+	repoSpec := v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: "sha-mock"}
+	run := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-mock", Namespace: "eval-runner", UID: "uid-run"},
+		Spec:       v1alpha1.RunSpec{Repo: repoSpec, Model: "mock/model"},
+		Status:     v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhasePending}}},
+	}
+	adoptingRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "run-adopt-mock", Namespace: "eval-runner", UID: "uid-adopt"},
+		Spec:       v1alpha1.RunSpec{Repo: repoSpec, Model: "mock/model"},
+		Status:     v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhasePending}}},
+	}
+	plan := buildEvalSetPlan(&v1alpha1.Manifest{EvalSets: []v1alpha1.ManifestEvalSet{evalSet}, Evals: []v1alpha1.ManifestEval{{ID: "eval-1", Spec: "eval.py@t1", Image: "suite:v1", Command: []string{"./run.sh"}, Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}}, EvalSet: evalSet.Name}}})
+	sandboxName := discovery.EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1")
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run, adoptingRun).WithStatusSubresource(run, adoptingRun).Build()
+	reconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", SandboxClient: &sandboxclient.FakeClient{}, Now: func() time.Time { return now }, Config: ClusterConfig{WarmEvalSetIdleTTL: 10 * time.Minute}}
+	ownerSandbox := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{
+		Name: sandboxName, Namespace: "eval-runner-sandbox",
+		Labels:      map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace},
+		Annotations: map[string]string{discovery.AnnotationEvalSetName: evalSet.Name, discovery.AnnotationEvalSetSandboxID: "1", discovery.AnnotationEvalSetFingerprint: reconciler.resolveEvalSetSandboxRuntime(run, plan, evalSet).fingerprint},
+	}}
+	ownerPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox"}, Status: corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.1.10", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	authSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(sandboxName), Namespace: "eval-runner"}, Data: map[string][]byte{"token": []byte("test-token")}}
+	for _, object := range []client.Object{ownerSandbox, ownerPod, authSecret} {
+		must(kubeClient.Create(ctx, object))
+	}
+	warm := &warmSandbox{sandboxID: "1", sandboxName: sandboxName, state: v1alpha1.EvalSetSandboxStateBooting}
+	pool := &evalSetPool{taskSetName: evalSet.Name, sandboxes: map[string]*warmSandbox{"1": warm}}
+	mockSandboxName := discovery.EvalSetMockSandboxName(sandboxName, "github")
+	reconcileBoot := func() warmSandboxAdvanceOutcome {
+		return reconciler.reconcileBootingWarmSandbox(ctx, run, plan, pool, warm, evalSet, map[string]sandboxv1beta1.Sandbox{sandboxName: *ownerSandbox}, now, time.Minute)
+	}
+
+	// Empty owner UID guard blocks mock creation; populated UID creates companion mock Sandbox CR.
+	if outcome := reconcileBoot(); !outcome.result.waitingForPod || !apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: mockSandboxName}, &sandboxv1beta1.Sandbox{})) {
+		t.Fatalf("expected empty UID guard to wait without creating mock sandbox")
+	}
+	ownerSandbox.UID = "owner-uid-1"
+	ownerPod.OwnerReferences = []metav1.OwnerReference{{UID: ownerSandbox.UID, Controller: ptr.To(true)}}
+	must(kubeClient.Update(ctx, ownerSandbox))
+	must(kubeClient.Update(ctx, ownerPod))
+	if outcome := reconcileBoot(); !outcome.result.waitingForPod {
+		t.Fatalf("expected waitingForPod while companion mock pod is missing")
+	}
+	var mockSandbox sandboxv1beta1.Sandbox
+	must(kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: mockSandboxName}, &mockSandbox))
+	mockSandbox.UID = "mock-uid-1"
+	must(kubeClient.Update(ctx, &mockSandbox))
+
+	// Watch mapping resolves both companion mock Sandbox and Pod to owning Run; unready/empty-IP gates setupCommand.
+	mockPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: mockSandboxName, Namespace: "eval-runner-sandbox", Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSetMock},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: sandboxv1beta1.GroupVersion.String(), Kind: "Sandbox", Name: mockSandbox.Name, UID: mockSandbox.UID, Controller: ptr.To(true)}},
+	}}
+	must(kubeClient.Create(ctx, mockPod))
+	for _, watched := range []client.Object{&mockSandbox, mockPod} {
+		if requests := reconciler.enqueueRunForSandboxOrPod(ctx, watched); len(requests) != 1 || requests[0].Name != run.Name || requests[0].Namespace != run.Namespace {
+			t.Fatalf("enqueueRunForSandboxOrPod(%T) = %+v, want [%s/%s]", watched, requests, run.Namespace, run.Name)
+		}
+	}
+	setMockStatus := func(status corev1.PodStatus) { mockPod.Status = status; must(kubeClient.Status().Update(ctx, mockPod)) }
+	readyMockStatus := corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.2.20", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
+	unreadyMockStatus := corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.2.20", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionFalse}}}
+	for _, blocked := range []corev1.PodStatus{unreadyMockStatus, {Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}} {
+		setMockStatus(blocked)
+		if outcome := reconcileBoot(); !outcome.result.waitingForPod || warm.state != v1alpha1.EvalSetSandboxStateBooting {
+			t.Fatalf("blocked mock outcome = (%v, %s), want (true, Booting)", outcome.result.waitingForPod, warm.state)
+		}
+	}
+	setMockStatus(readyMockStatus)
+	if outcome := reconcileBoot(); warm.state != v1alpha1.EvalSetSandboxStateSettingUp || !outcome.result.pollingAsync {
+		t.Fatalf("ready mock outcome = (state=%s, polling=%v), want (SettingUp, true)", warm.state, outcome.result.pollingAsync)
+	}
+
+	// Unready mock blocks idle dispatch and parking; Ready mock allows parking (watch returns nil) and adoption (watch routes to adoptingRun); ImagePullBackOff fails boot.
+	warm.state = v1alpha1.EvalSetSandboxStateIdle
+	setMockStatus(unreadyMockStatus)
+	var leaseResult evalSetReconcileResult
+	must(reconciler.leasePendingTasksToIdleSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(run)}, run, &runEvalSetPools{pools: map[string]*evalSetPool{evalSet.Name: pool}}, plan, nil, map[string]sandboxv1beta1.Sandbox{sandboxName: *ownerSandbox}, reconciler.newResourceScheduler(run), &leaseResult))
+	if !leaseResult.waitingForPod || run.Status.Evals[0].Phase != v1alpha1.EvalPhasePending {
+		t.Fatalf("expected unready mock to block idle dispatch, result=%+v phase=%s", leaseResult, run.Status.Evals[0].Phase)
+	}
+	if parked, _ := reconciler.parkWarmSandbox(ctx, run, evalSet, warm, ownerSandbox, ownerPod, false); parked {
+		t.Fatalf("expected parkWarmSandbox to refuse parking while companion mock is unready")
+	}
+	setMockStatus(readyMockStatus)
+	if parked, _ := reconciler.parkWarmSandbox(ctx, run, evalSet, warm, ownerSandbox, ownerPod, false); !parked {
+		t.Fatalf("expected parkWarmSandbox to succeed once companion mock is ready")
+	}
+	if requests := reconciler.enqueueRunForSandboxOrPod(ctx, mockPod); len(requests) != 0 {
+		t.Fatalf("parked sandbox watch requests = %+v, want empty", requests)
+	}
+	setMockStatus(unreadyMockStatus)
+	if adopted, adoptErr := reconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(adoptingRun)}, adoptingRun, plan, 1, &evalSetReconcileResult{}, nil); adoptErr != nil || adopted != 0 {
+		t.Fatalf("expected unready mock to block adoption, got (adopted=%d, err=%v)", adopted, adoptErr)
+	}
+	setMockStatus(readyMockStatus)
+	if adopted, adoptErr := reconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(adoptingRun)}, adoptingRun, plan, 1, &evalSetReconcileResult{}, nil); adoptErr != nil || adopted != 1 {
+		t.Fatalf("expected ready mock to allow adoption, got (adopted=%d, err=%v)", adopted, adoptErr)
+	}
+	must(kubeClient.Get(ctx, client.ObjectKeyFromObject(&mockSandbox), &sandboxv1beta1.Sandbox{}))
+	if requests := reconciler.enqueueRunForSandboxOrPod(ctx, mockPod); len(requests) != 1 || requests[0].Name != adoptingRun.Name {
+		t.Fatalf("adopted mock pod watch requests = %+v, want [%s/%s]", requests, adoptingRun.Namespace, adoptingRun.Name)
+	}
+	must(kubeClient.Get(ctx, client.ObjectKeyFromObject(ownerSandbox), ownerSandbox))
+	setMockStatus(corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{Name: "mock", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}}}}})
+	warm.state = v1alpha1.EvalSetSandboxStateBooting
+	if outcome := reconcileBoot(); !outcome.removeFromPool || !strings.Contains(outcome.setupFailureReason, "ImagePullBackOff") || !apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(ownerSandbox), &sandboxv1beta1.Sandbox{})) {
+		t.Fatalf("boot failure outcome = (remove=%v, reason=%q), want warm sandbox deleted with ImagePullBackOff", outcome.removeFromPool, outcome.setupFailureReason)
+	}
+}

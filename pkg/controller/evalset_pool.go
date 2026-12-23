@@ -977,7 +977,7 @@ func (r *RunReconciler) parkWarmSandbox(
 	if discovery.IsParkedEvalSetSandbox(kubernetesSandbox) {
 		return true, nil
 	}
-	if warmSandboxPodFailureReason(kubernetesSandbox, pod) != "" ||
+	if reason, waitForMocks := r.checkWarmSandboxHealth(ctx, evalSet, kubernetesSandbox, pod, true); reason != "" || waitForMocks ||
 		strings.TrimSpace(kubernetesSandbox.Annotations[discovery.AnnotationEvalSetFingerprint]) == "" {
 		return false, nil
 	}
@@ -1389,6 +1389,122 @@ func warmSandboxPodFailureReason(sandbox *sandboxv1beta1.Sandbox, pod *corev1.Po
 		return fmt.Sprintf("warm taskSet sandbox finished unexpectedly: %s", finishedCondition.Message)
 	}
 	return ""
+}
+
+// evalSetMockFailureReason detects hard companion mock failures including fatal container waiting
+// states (e.g. ImagePullBackOff, ErrImagePull) so warm evalSet boot fails fast instead of waiting
+// for pod termination or the run execution deadline.
+func evalSetMockFailureReason(mockName string, ownerSandbox, mockSandbox *sandboxv1beta1.Sandbox, mockPod *corev1.Pod, allowMissingPod bool) string {
+	switch {
+	case mockSandbox == nil:
+		return fmt.Sprintf("companion mock %q sandbox missing", mockName)
+	case !mockSandbox.DeletionTimestamp.IsZero():
+		return fmt.Sprintf("companion mock %q sandbox is terminating", mockName)
+	case ownerSandbox != nil && ownerSandbox.UID != "":
+		if controllerRef := metav1.GetControllerOf(mockSandbox); controllerRef == nil || controllerRef.UID != ownerSandbox.UID {
+			return fmt.Sprintf("companion mock %q sandbox is not owned by warm sandbox %q", mockName, ownerSandbox.Name)
+		}
+	}
+	if finished := meta.FindStatusCondition(mockSandbox.Status.Conditions, string(sandboxv1beta1.SandboxConditionFinished)); finished != nil && finished.Status == metav1.ConditionTrue {
+		return fmt.Sprintf("companion mock %q sandbox finished unexpectedly: %s", mockName, finished.Message)
+	}
+	if mockPod == nil {
+		if allowMissingPod {
+			return ""
+		}
+		return fmt.Sprintf("companion mock %q pod missing or terminating", mockName)
+	}
+	for statusGroup, statuses := range [][]corev1.ContainerStatus{mockPod.Status.InitContainerStatuses, mockPod.Status.ContainerStatuses} {
+		for _, status := range statuses {
+			if waiting := status.State.Waiting; waiting != nil {
+				switch waiting.Reason {
+				case "ImagePullBackOff", "ErrImagePull", "ErrImageNeverPull", "InvalidImageName",
+					"CrashLoopBackOff", "CreateContainerConfigError", "CreateContainerError", "RunContainerError", "StartError":
+					return fmt.Sprintf("companion mock %q: container %s waiting: %s", mockName, status.Name, strings.TrimSuffix(waiting.Reason+": "+strings.TrimSpace(waiting.Message), ": "))
+				}
+			}
+			if terminated := status.State.Terminated; terminated != nil && (terminated.ExitCode != 0 || statusGroup == 1) {
+				if terminated.ExitCode != 0 {
+					return fmt.Sprintf("companion mock %q: %s", mockName, cmp.Or(strings.TrimSpace(terminated.Message), fmt.Sprintf("container %s failed with exit code %d", status.Name, terminated.ExitCode)))
+				}
+				return fmt.Sprintf("companion mock %q: container %s exited unexpectedly", mockName, status.Name)
+			}
+		}
+	}
+	switch mockPod.Status.Phase {
+	case corev1.PodFailed:
+		return fmt.Sprintf("companion mock %q: %s", mockName, cmp.Or(strings.TrimSpace(mockPod.Status.Message), taskPodFailureMessage(mockPod)))
+	case corev1.PodSucceeded:
+		return fmt.Sprintf("companion mock %q pod succeeded unexpectedly", mockName)
+	}
+	return ""
+}
+
+// reconcileEvalSetMocks observes (and during boot creates) companion mock Sandbox CRs using the
+// provided reader (cached r.Client on the reconcile hot path, uncached reader during parked
+// adoption). Creation is guarded on non-empty ownerSandbox.UID so every companion mock carries a
+// valid OwnerReference for automatic garbage collection.
+func (r *RunReconciler) reconcileEvalSetMocks(
+	ctx context.Context, reader client.Reader, run *v1alpha1.Run, plan *evalSetPlan,
+	evalSet v1alpha1.ManifestEvalSet, ownerSandbox *sandboxv1beta1.Sandbox, createMissing bool,
+) (string, bool, error) {
+	if len(evalSet.Mocks) == 0 || (!createMissing && ownerSandbox == nil) {
+		return "", false, nil
+	}
+	if createMissing && (ownerSandbox == nil || ownerSandbox.UID == "") {
+		return "", true, nil
+	}
+	namespace := cmp.Or(ownerSandbox.Namespace, r.sandboxNamespace())
+	var resolvedMockImages map[string]string
+	if createMissing {
+		resolvedMockImages = r.resolveEvalSetMockImages(run, plan, evalSet)
+	}
+	notReady := false
+	for _, mock := range evalSet.Mocks {
+		var mockSandbox sandboxv1beta1.Sandbox
+		if err := reader.Get(ctx, types.NamespacedName{Namespace: namespace, Name: discovery.EvalSetMockSandboxName(ownerSandbox.Name, mock.Name)}, &mockSandbox); err != nil {
+			if !apierrors.IsNotFound(err) {
+				return "", false, err
+			}
+			if !createMissing {
+				return fmt.Sprintf("companion mock %q sandbox missing", mock.Name), false, nil
+			}
+			desiredMock, buildErr := discovery.BuildEvalSetMockSandbox(ownerSandbox, evalSet.Name, mock, resolvedMockImages[mock.Name], r.InstanceID)
+			if buildErr != nil {
+				return fmt.Sprintf("failed to build companion mock %q sandbox: %v", mock.Name, buildErr), false, nil
+			}
+			if createErr := r.Create(ctx, desiredMock); createErr != nil && !apierrors.IsAlreadyExists(createErr) {
+				return fmt.Sprintf("failed to create companion mock %q sandbox: %v", mock.Name, createErr), false, nil
+			}
+			notReady = true
+			continue
+		}
+		mockPod, err := r.observeSandboxPod(ctx, reader, &mockSandbox)
+		if err != nil {
+			return "", false, err
+		}
+		if reason := evalSetMockFailureReason(mock.Name, ownerSandbox, &mockSandbox, mockPod, createMissing); reason != "" {
+			return reason, false, nil
+		}
+		if mockPod == nil || !isPodReady(mockPod) || mockPod.Status.PodIP == "" {
+			notReady = true
+		}
+	}
+	return "", notReady, nil
+}
+
+func (r *RunReconciler) checkWarmSandboxHealth(
+	ctx context.Context, evalSet v1alpha1.ManifestEvalSet, ownerSandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, requireMocksReady bool,
+) (string, bool) {
+	if reason := warmSandboxPodFailureReason(ownerSandbox, pod); reason != "" {
+		return reason, false
+	}
+	failureReason, notReady, err := r.reconcileEvalSetMocks(ctx, r.Client, nil, nil, evalSet, ownerSandbox, false)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "Failed to observe companion mocks for warm evalSet sandbox", "evalSet", evalSet.Name, "sandbox", ownerSandbox.Name)
+		return "", true
+	}
+	return failureReason, failureReason == "" && requireMocksReady && notReady
 }
 
 func collectTrackedTaskSetSandboxNames(runPools *runEvalSetPools) map[string]struct{} {
@@ -1851,7 +1967,7 @@ func (r *RunReconciler) advanceWarmSandbox(
 		if item.shouldDrain {
 			return teardownFromList()
 		}
-		return r.reconcileBootingWarmSandbox(ctx, run, item.pool, item.warm, item.taskSet, sandboxesByName, now, gracePeriod)
+		return r.reconcileBootingWarmSandbox(ctx, run, plan, item.pool, item.warm, item.taskSet, sandboxesByName, now, gracePeriod)
 
 	case v1alpha1.EvalSetSandboxStateSettingUp:
 		if item.shouldDrain {
@@ -1890,10 +2006,13 @@ func (r *RunReconciler) advanceWarmSandbox(
 			outcome.result.waitingForPod = true
 			return outcome
 		}
-		if reason := warmSandboxPodFailureReason(kubernetesSandbox, pod); reason != "" {
-			logger.Info("Idle warm taskSet sandbox became unhealthy; deleting", "reason", reason)
+		if reason, waitForMocks := r.checkWarmSandboxHealth(ctx, item.taskSet, kubernetesSandbox, pod, true); reason != "" {
+			logger.Info("Idle warm evalSet sandbox became unhealthy; deleting", "reason", reason)
 			outcome.removeFromPool, outcome.teardownTiming = r.deleteWarmSandboxResources(ctx, run, item.taskSet.Name, item.warm, kubernetesSandbox)
 			outcome.result.stateChanged = true
+			return outcome
+		} else if waitForMocks {
+			outcome.result.waitingForPod = true
 			return outcome
 		}
 		waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, item.taskSet, item.warm, pod)
@@ -1913,6 +2032,7 @@ func (r *RunReconciler) advanceWarmSandbox(
 func (r *RunReconciler) reconcileBootingWarmSandbox(
 	ctx context.Context,
 	run *v1alpha1.Run,
+	plan *evalSetPlan,
 	pool *evalSetPool,
 	warm *warmSandbox,
 	taskSet v1alpha1.ManifestEvalSet,
@@ -1949,13 +2069,21 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 		}
 		return failSetup(nil, fmt.Sprintf("taskSet %q sandbox missing while booting", taskSet.Name))
 	}
-	if pod == nil {
+	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" && (pod != nil || !kubernetesSandbox.DeletionTimestamp.IsZero()) {
+		return failSetup(kubernetesSandbox, failureReason)
+	}
+	mockFailureReason, mocksNotReady, mockErr := r.reconcileEvalSetMocks(ctx, r.Client, run, plan, taskSet, kubernetesSandbox, true)
+	if mockErr != nil {
+		logger.Error(mockErr, "Failed to observe companion mock sandboxes while booting")
 		outcome.result.waitingForPod = true
 		return outcome
 	}
-
-	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-		return failSetup(kubernetesSandbox, failureReason)
+	if mockFailureReason != "" {
+		return failSetup(kubernetesSandbox, mockFailureReason)
+	}
+	if pod == nil {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 
 	// Bind service portal egress policy once the pod has been scheduled to a node.
@@ -1971,7 +2099,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	}
 
 	sandboxReady := meta.IsStatusConditionTrue(kubernetesSandbox.Status.Conditions, string(sandboxv1beta1.SandboxConditionReady))
-	if (!sandboxReady && !isPodReady(pod)) || pod.Status.PodIP == "" {
+	if (!sandboxReady && !isPodReady(pod)) || pod.Status.PodIP == "" || mocksNotReady {
 		outcome.result.waitingForPod = true
 		return outcome
 	}
@@ -2069,8 +2197,11 @@ func (r *RunReconciler) reconcileSettingUpWarmSandbox(
 		outcome.result.waitingForPod = true
 		return outcome
 	}
-	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
+	if failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, false); failureReason != "" {
 		return failSetup(kubernetesSandbox, failureReason)
+	} else if waitForMocks {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
@@ -2157,7 +2288,8 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 	task, taskExists := tasksByID[warm.currentTaskID]
 	if !taskExists || task.Phase != v1alpha1.EvalPhaseRunning {
 		kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, warm, sandboxesByName)
-		markUnhealthy := observeErr != nil || warmSandboxPodFailureReason(kubernetesSandbox, pod) != ""
+		failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, true)
+		markUnhealthy := observeErr != nil || failureReason != "" || waitForMocks
 		if observeErr != nil {
 			logger.Error(observeErr, "Failed to observe warm taskSet sandbox for non-running task; marking unhealthy")
 		}
@@ -2189,8 +2321,11 @@ func (r *RunReconciler) reconcileBusyWarmSandbox(
 		return outcome
 	}
 
-	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
+	if failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, false); failureReason != "" {
 		return handleInfrastructureFailure(failureReason)
+	} else if waitForMocks {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
@@ -2391,8 +2526,8 @@ func (r *RunReconciler) startWarmSandboxReset(
 		return outcome
 	}
 
-	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-		logger.Info("Warm taskSet sandbox unhealthy before reset; deleting", "reason", failureReason)
+	if failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, true); failureReason != "" || waitForMocks {
+		logger.Info("Warm evalSet sandbox unhealthy before reset; deleting", "reason", cmp.Or(failureReason, "companion mock not ready"))
 		return teardown()
 	}
 
@@ -2466,9 +2601,12 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 		return outcome
 	}
 
-	if failureReason := warmSandboxPodFailureReason(kubernetesSandbox, pod); failureReason != "" {
-		logger.Info("Resetting warm taskSet sandbox became unhealthy; deleting", "reason", failureReason)
+	if failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, false); failureReason != "" {
+		logger.Info("Resetting warm evalSet sandbox became unhealthy; deleting", "reason", failureReason)
 		return teardown()
+	} else if waitForMocks {
+		outcome.result.waitingForPod = true
+		return outcome
 	}
 	waitingForPod, bindErr := r.ensureTaskSetServicePortalBound(ctx, run, taskSet, warm, pod)
 	if waitingForPod {
@@ -2730,10 +2868,13 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				result.waitingForPod = true
 				continue
 			}
-			if failureReason := warmSandboxPodFailureReason(candidate.kubernetesSandbox, candidate.pod); failureReason != "" {
-				logger.Info("Idle warm taskSet sandbox unhealthy before leasing task; deleting", "sandbox", candidate.warm.sandboxName, "reason", failureReason)
+			if failureReason, waitForMocks := r.checkWarmSandboxHealth(ctx, plan.taskSetsByName[taskSetName], candidate.kubernetesSandbox, candidate.pod, true); failureReason != "" {
+				logger.Info("Idle warm evalSet sandbox unhealthy before leasing eval; deleting", "sandbox", candidate.warm.sandboxName, "reason", failureReason)
 				r.teardownWarmSandbox(ctx, run, candidate.pool, candidate.warm, candidate.kubernetesSandbox)
 				result.stateChanged = true
+				continue
+			} else if waitForMocks {
+				result.waitingForPod = true
 				continue
 			}
 			if r.ServicePortalClient != nil {
@@ -3346,6 +3487,12 @@ func (r *RunReconciler) adoptParkedEvalSetSandboxes(
 			} else if !hasAuth {
 				continue
 			}
+			if failureReason, notReady, mockErr := r.reconcileEvalSetMocks(ctx, reader, nil, nil, plan.taskSetsByName[evalSetName], candidate, false); mockErr != nil {
+				logger.Error(mockErr, "Failed to observe companion mocks for parked warm evalSet sandbox; skipping candidate", "evalSet", evalSetName, "sandbox", candidate.Name)
+				continue
+			} else if failureReason != "" || notReady {
+				continue
+			}
 
 			nextSandboxID, claimed := strconv.FormatInt(int64(pool.nextSandboxSequence+1), 10), candidate.DeepCopy()
 			delete(claimed.Labels, discovery.LabelEvalSetParked)
@@ -3709,6 +3856,11 @@ func (r *RunReconciler) bootEvalSetSandboxes(
 				result.stateChanged = true
 				failedTaskSets[boot.taskSetName] = true
 				continue
+			}
+			if len(boot.taskSet.Mocks) > 0 && boot.desiredSandbox.UID != "" {
+				if failureReason, _, mockErr := r.reconcileEvalSetMocks(ctx, r.Client, run, plan, boot.taskSet, boot.desiredSandbox, true); mockErr != nil || failureReason != "" {
+					logger.Info("Deferred companion mock boot error to next reconcile", "evalSet", boot.taskSetName, "sandbox", boot.sandboxName, "reason", failureReason, "error", mockErr)
+				}
 			}
 
 			result.waitingForPod = true
