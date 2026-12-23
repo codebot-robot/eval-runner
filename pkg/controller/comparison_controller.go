@@ -1454,13 +1454,128 @@ func ComputeBatchKey(repoURL, commit, model string, tasks []string, window v1alp
 	return fmt.Sprintf("%x", h)[:32]
 }
 
-func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, namespace, repoURL, commit, model string, tasks []string, window v1alpha1.SampleRange) (*v1alpha1.Run, error) {
+// baselineReuseOptions controls baseline Run reuse for a Comparison batch:
+// allowRepeatable enables fallback beyond LabelBatchKey for single-sample
+// command evals, excludeRuns prevents reusing a Run across batches of one
+// Comparison, and preferOwnerUID keeps stale-read batch recovery idempotent.
+type baselineReuseOptions struct {
+	allowRepeatable bool
+	excludeRuns     map[string]struct{}
+	preferOwnerUID  types.UID
+}
+
+func sameRepoURL(left, right string) bool {
+	if left == "" || right == "" {
+		return false
+	}
+	if left == right {
+		return true
+	}
+	leftRef, leftOK := forge.ParseRepoURL(left)
+	rightRef, rightOK := forge.ParseRepoURL(right)
+	return leftOK && rightOK && leftRef.Equal(rightRef)
+}
+
+func usedBatchRunNames(comparison *v1alpha1.Comparison, batches []v1alpha1.ComparisonBatchStatus) map[string]struct{} {
+	used := make(map[string]struct{}, len(batches)*2+2)
+	if comparison != nil {
+		used[comparison.Spec.Baseline.Run], used[comparison.Spec.Candidate.Run] = struct{}{}, struct{}{}
+	}
+	for _, batch := range batches {
+		used[batch.BaselineRun], used[batch.CandidateRun] = struct{}{}, struct{}{}
+	}
+	delete(used, "")
+	return used
+}
+
+func baselineRunCompletedEvals(run *v1alpha1.Run, evals []string, expectedPrefix string, singleSampleOnly bool) bool {
+	if len(evals) == 0 {
+		return false
+	}
+	evalsByID := make(map[string]v1alpha1.EvalStatus, len(run.Status.Evals))
+	for _, evalStatus := range run.Status.Evals {
+		evalsByID[evalStatus.ID] = evalStatus
+	}
+	for _, evalID := range evals {
+		evalStatus, ok := evalsByID[evalID]
+		if !ok || evalStatus.Phase != v1alpha1.EvalPhaseCompleted || evalStatus.LogPath == "" ||
+			(expectedPrefix != "" && !strings.HasPrefix(evalStatus.LogPath, expectedPrefix)) ||
+			(singleSampleOnly && (evalStatus.Samples > 1 || evalStatus.PossibleSamples > 1)) {
+			return false
+		}
+	}
+	return true
+}
+
+// selectBaselineCandidate chooses a deterministic Run for reuse, preferring
+// Runs already carrying preferOwnerUID so stale-read recovery re-selects the
+// Run bound on an earlier reconcile, then ordering by creation time and name.
+func selectBaselineCandidate(runs []*v1alpha1.Run, preferOwnerUID types.UID) *v1alpha1.Run {
+	if len(runs) == 0 {
+		return nil
+	}
+	hasOwner := func(run *v1alpha1.Run) bool {
+		for _, ref := range run.OwnerReferences {
+			if preferOwnerUID != "" && ref.UID == preferOwnerUID {
+				return true
+			}
+		}
+		return false
+	}
+	sort.Slice(runs, func(i, j int) bool {
+		left, right := runs[i], runs[j]
+		if leftOwned, rightOwned := hasOwner(left), hasOwner(right); leftOwned != rightOwned {
+			return leftOwned
+		}
+		if !left.CreationTimestamp.Equal(&right.CreationTimestamp) {
+			return left.CreationTimestamp.Before(&right.CreationTimestamp)
+		}
+		return left.Name < right.Name
+	})
+	return runs[0]
+}
+
+// isRepeatableBatchRun reports whether a recovered candidate batch Run only
+// schedules single-sample command-only sandbox evals, keeping finite-dataset
+// Inspect batches on exact LabelBatchKey matching during recovery.
+func (r *ComparisonReconciler) isRepeatableBatchRun(ctx context.Context, candidateSeed, baselineSeed, candidateBatch *v1alpha1.Run, manifestCache **v1alpha1.Manifest) bool {
+	if candidateBatch == nil || len(candidateBatch.Spec.Evals) == 0 ||
+		(candidateBatch.Spec.SampleRange != nil && candidateBatch.Spec.SampleRange.Start != candidateBatch.Spec.SampleRange.End) {
+		return false
+	}
+	if *manifestCache == nil {
+		*manifestCache = r.loadManifestBestEffort(ctx, candidateSeed, baselineSeed)
+	}
+	if *manifestCache == nil {
+		return false
+	}
+	for _, evalID := range candidateBatch.Spec.Evals {
+		if !isCommandOnlySandboxTask(findManifestTask(*manifestCache, evalID)) {
+			return false
+		}
+		for _, seed := range []*v1alpha1.Run{candidateSeed, baselineSeed} {
+			if evalStatus := findTaskStatus(seed.Status.Evals, evalID); evalStatus != nil && (evalStatus.Samples > 1 || evalStatus.PossibleSamples > 1) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, namespace, repoURL, commit, model string, evals []string, window v1alpha1.SampleRange, options baselineReuseOptions) (*v1alpha1.Run, error) {
 	logger := log.FromContext(ctx)
-	batchKey := ComputeBatchKey(repoURL, commit, model, tasks, window)
+	isEligible := func(run *v1alpha1.Run) bool {
+		if run == nil || run.Status.Phase != v1alpha1.RunPhaseCompleted || run.DeletionTimestamp != nil ||
+			run.Labels[LabelPR] != "" || strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay") {
+			return false
+		}
+		_, excluded := options.excludeRuns[run.Name]
+		return !excluded
+	}
 
 	var runList v1alpha1.RunList
 	if err := r.runClient().List(ctx, &runList, client.InNamespace(namespace), client.MatchingLabels{
-		LabelBatchKey: batchKey,
+		LabelBatchKey: ComputeBatchKey(repoURL, commit, model, evals, window),
 	}); err != nil {
 		return nil, fmt.Errorf("failed to list runs by batch-key: %w", err)
 	}
@@ -1469,35 +1584,39 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 	if r.ArtifactSink != nil {
 		expectedPrefix = r.ArtifactSink.ArtifactPrefix(commit)
 	}
+	var exactMatches []*v1alpha1.Run
 	for i := range runList.Items {
 		run := &runList.Items[i]
-		if run.Status.Phase == v1alpha1.RunPhaseCompleted && run.DeletionTimestamp == nil {
-			taskMap := make(map[string]v1alpha1.EvalStatus, len(run.Status.Evals))
-			for _, t := range run.Status.Evals {
-				taskMap[t.ID] = t
-			}
-
-			allMatch := len(tasks) > 0
-			for _, taskID := range tasks {
-				task, ok := taskMap[taskID]
-				if !ok || task.Phase != v1alpha1.EvalPhaseCompleted || task.LogPath == "" {
-					allMatch = false
-					break
-				}
-				if expectedPrefix != "" && !strings.HasPrefix(task.LogPath, expectedPrefix) {
-					allMatch = false
-					break
-				}
-			}
-			if !allMatch {
-				logger.V(1).Info("skipping baseline run whose task log paths do not match sink artifact prefix", "run", run.Name, "expectedPrefix", expectedPrefix)
-				continue
-			}
-			return run, nil
+		if !isEligible(run) {
+			continue
 		}
+		if !baselineRunCompletedEvals(run, evals, expectedPrefix, false) {
+			logger.V(1).Info("skipping baseline run whose eval log paths do not match sink artifact prefix", "run", run.Name, "expectedPrefix", expectedPrefix)
+			continue
+		}
+		exactMatches = append(exactMatches, run)
+	}
+	if matched := selectBaselineCandidate(exactMatches, options.preferOwnerUID); matched != nil {
+		return matched, nil
+	}
+	if !options.allowRepeatable || repoURL == "" || commit == "" || model == "" {
+		return nil, nil
 	}
 
-	return nil, nil
+	var allRuns v1alpha1.RunList
+	if err := r.runClient().List(ctx, &allRuns, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("failed to list runs for baseline reuse: %w", err)
+	}
+	var candidates []*v1alpha1.Run
+	for i := range allRuns.Items {
+		run := &allRuns.Items[i]
+		if isEligible(run) &&
+			run.Spec.Repo.Commit == commit && run.Spec.Model == model && sameRepoURL(run.Spec.Repo.URL, repoURL) &&
+			baselineRunCompletedEvals(run, evals, expectedPrefix, true) {
+			candidates = append(candidates, run)
+		}
+	}
+	return selectBaselineCandidate(candidates, options.preferOwnerUID), nil
 }
 
 func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *v1alpha1.Run, comp *v1alpha1.Comparison) error {
@@ -1559,13 +1678,14 @@ func (r *ComparisonReconciler) ensureBatchRun(
 	tasks []string,
 	window v1alpha1.SampleRange,
 	batchIndex int,
+	reuseOptions baselineReuseOptions,
 ) (string, error) {
 	logger := log.FromContext(ctx)
 
 	var batchKey string
 	if role == RoleBaseline {
 		batchKey = ComputeBatchKey(templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
-		existingBase, err := r.findCompletedBaselineRun(ctx, comp.Namespace, templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window)
+		existingBase, err := r.findCompletedBaselineRun(ctx, comp.Namespace, templateRun.Spec.Repo.URL, templateRun.Spec.Repo.Commit, templateRun.Spec.Model, tasks, window, reuseOptions)
 		if err != nil {
 			return "", fmt.Errorf("failed looking up baseline run for reuse: %w", err)
 		}
@@ -2430,6 +2550,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
+	var subsetManifest *v1alpha1.Manifest
+	usedRuns := usedBatchRunNames(&comp, batches)
+
 	// Check if any subsequent batch Runs already exist on the cluster (for idempotency and state recovery)
 	for k := len(batches) + 1; ; k++ {
 		candName := fmt.Sprintf("%s-b%d-cand", comp.Name, k)
@@ -2463,7 +2586,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 		if !baseFound && cRun.Spec.SampleRange != nil {
 			// Baseline may have been disambiguated (when an older shared baseline Run occupied
-			// <comp>-b<k>-base) or reused from another Comparison via batch-key.
+			// <comp>-b<k>-base) or reused from another Comparison or branch top-up Run.
 			baseBatchKey := ComputeBatchKey(baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
 			disambiguatedBaseName := disambiguatedBaselineBatchRunName(comp.Name, k, baseBatchKey)
 			if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: disambiguatedBaseName}, &bRun); err == nil {
@@ -2476,7 +2599,12 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				return ctrl.Result{}, fmt.Errorf("failed looking up batch run %q: %w", disambiguatedBaseName, err)
 			}
 			if !baseFound {
-				reused, lerr := r.findCompletedBaselineRun(ctx, comp.Namespace, baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange)
+				reuseOptions := baselineReuseOptions{
+					allowRepeatable: r.isRepeatableBatchRun(ctx, &candidateRun, &baselineRun, &cRun, &subsetManifest),
+					excludeRuns:     usedRuns,
+					preferOwnerUID:  comp.UID,
+				}
+				reused, lerr := r.findCompletedBaselineRun(ctx, comp.Namespace, baselineRun.Spec.Repo.URL, baselineRun.Spec.Repo.Commit, baselineRun.Spec.Model, cRun.Spec.Evals, *cRun.Spec.SampleRange, reuseOptions)
 				if lerr != nil {
 					return ctrl.Result{}, lerr
 				}
@@ -2498,6 +2626,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			CandidateRun: candName,
 			BaselineRun:  baseName,
 		})
+		usedRuns[candName] = struct{}{}
+		usedRuns[baseName] = struct{}{}
 	}
 
 	type batchRunPair struct {
@@ -2691,7 +2821,6 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	// All current batch Runs are terminal; perform pairing and comparison
 	aff := r.resolveAffinity(ctx, &comp, &candidateRun, &baselineRun)
 
-	var subsetManifest *v1alpha1.Manifest
 	taskIDs, unexecuted, candidateFailed := determineCompletedTaskIDs(&comp, &baselineRun, &candidateRun)
 	skippedNotPlanned := determineSkippedTaskIDs(&comp, &baselineRun, &candidateRun)
 
@@ -2789,8 +2918,15 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				continue
 			}
 
-			// Check if this batch intended to run taskID
-			taskInBatch := runIncludesTask(pair.candRun, taskID) || runIncludesTask(pair.baseRun, taskID)
+			// Check if this batch intended to run taskID. For subsequent batches, the
+			// candidate batch Run carries the exact scheduled eval list even if the
+			// reused baseline Run covered a broader set of evals.
+			var taskInBatch bool
+			if batchIdx > 0 && len(pair.candRun.Spec.Evals) > 0 {
+				taskInBatch = runIncludesTask(pair.candRun, taskID)
+			} else {
+				taskInBatch = runIncludesTask(pair.candRun, taskID) || runIncludesTask(pair.baseRun, taskID)
+			}
 			if !taskInBatch {
 				// Task was not part of this batch (e.g. stopped in an earlier batch)
 				continue
@@ -3304,7 +3440,10 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				tasksToRun = r.applyAffinityToBatchTasks(continueTasks, aff.taskAffinity, aff.mode)
 			}
 
-			baseRunName, err := r.ensureBatchRun(ctx, &comp, &baselineRun, RoleBaseline, tasksToRun, batchRange, nextBatchIndex)
+			baseRunName, err := r.ensureBatchRun(ctx, &comp, &baselineRun, RoleBaseline, tasksToRun, batchRange, nextBatchIndex, baselineReuseOptions{
+				excludeRuns:    usedBatchRunNames(&comp, batches),
+				preferOwnerUID: comp.UID,
+			})
 			if err != nil {
 				if isBatchRunTerminating(err) {
 					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
@@ -3312,7 +3451,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				return ctrl.Result{}, err
 			}
 
-			candCloneName, err := r.ensureBatchRun(ctx, &comp, &candidateRun, RoleCandidate, tasksToRun, batchRange, nextBatchIndex)
+			candCloneName, err := r.ensureBatchRun(ctx, &comp, &candidateRun, RoleCandidate, tasksToRun, batchRange, nextBatchIndex, baselineReuseOptions{})
 			if err != nil {
 				if isBatchRunTerminating(err) {
 					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
@@ -3532,7 +3671,11 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				tasksToRun = r.applyAffinityToBatchTasks(extraTasks, aff.taskAffinity, aff.mode)
 			}
 
-			baseRunName, err := r.ensureBatchRun(ctx, &comp, &baselineRun, RoleBaseline, tasksToRun, batchRange, nextBatchIndex)
+			baseRunName, err := r.ensureBatchRun(ctx, &comp, &baselineRun, RoleBaseline, tasksToRun, batchRange, nextBatchIndex, baselineReuseOptions{
+				allowRepeatable: allRepeatableCommand,
+				excludeRuns:     usedBatchRunNames(&comp, batches),
+				preferOwnerUID:  comp.UID,
+			})
 			if err != nil {
 				if isBatchRunTerminating(err) {
 					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
@@ -3540,7 +3683,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				return ctrl.Result{}, err
 			}
 
-			candCloneName, err := r.ensureBatchRun(ctx, &comp, &candidateRun, RoleCandidate, tasksToRun, batchRange, nextBatchIndex)
+			candCloneName, err := r.ensureBatchRun(ctx, &comp, &candidateRun, RoleCandidate, tasksToRun, batchRange, nextBatchIndex, baselineReuseOptions{})
 			if err != nil {
 				if isBatchRunTerminating(err) {
 					return ctrl.Result{RequeueAfter: 15 * time.Second}, nil
