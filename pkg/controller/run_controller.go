@@ -8656,34 +8656,50 @@ func (r *RunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	controllerBuilder = controllerBuilder.
 		Watches(
 			&sandboxv1beta1.Sandbox{},
-			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-				runName := obj.GetLabels()[discovery.LabelRunName]
-				runNS := obj.GetLabels()[discovery.LabelRunNamespace]
-				if runName != "" && runNS != "" {
-					return []reconcile.Request{
-						{NamespacedName: types.NamespacedName{Namespace: runNS, Name: runName}},
-					}
-				}
-				return nil
-			}),
+			handler.EnqueueRequestsFromMapFunc(r.enqueueRunForSandboxOrPod),
 		).
 		Watches(
 			&corev1.Pod{},
-			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
-				runName := obj.GetLabels()[discovery.LabelRunName]
-				runNS := obj.GetLabels()[discovery.LabelRunNamespace]
-				if runName != "" && runNS != "" {
-					return []reconcile.Request{
-						{NamespacedName: types.NamespacedName{Namespace: runNS, Name: runName}},
-					}
-				}
-				return nil
-			}),
+			handler.EnqueueRequestsFromMapFunc(r.enqueueRunForSandboxOrPod),
 		)
 	if r.RunEvents != nil {
 		controllerBuilder = controllerBuilder.WatchesRawSource(r.RunEvents)
 	}
 	return controllerBuilder.Complete(r)
+}
+
+// enqueueRunForSandboxOrPod maps Sandbox and Pod watch events to their owning Run.
+// Companion mock Sandboxes and Pods omit Run labels so they survive warm sandbox handoff,
+// so they resolve through up to two same-namespace Sandbox OwnerReferences via cached reads.
+func (r *RunReconciler) enqueueRunForSandboxOrPod(ctx context.Context, obj client.Object) []reconcile.Request {
+	runRequest := func(labels map[string]string) []reconcile.Request {
+		if runName, runNamespace := labels[discovery.LabelRunName], labels[discovery.LabelRunNamespace]; runName != "" && runNamespace != "" {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: runNamespace, Name: runName}}}
+		}
+		return nil
+	}
+	if obj == nil {
+		return nil
+	}
+	if requests := runRequest(obj.GetLabels()); len(requests) > 0 || obj.GetLabels()[discovery.LabelRole] != discovery.RoleEvalSetMock {
+		return requests
+	}
+	current := obj
+	for range 2 {
+		ownerRef := metav1.GetControllerOf(current)
+		if ownerRef == nil || ownerRef.Kind != "Sandbox" {
+			return nil
+		}
+		var parentSandbox sandboxv1beta1.Sandbox
+		if err := r.Get(ctx, types.NamespacedName{Namespace: current.GetNamespace(), Name: ownerRef.Name}, &parentSandbox); err != nil || (ownerRef.UID != "" && parentSandbox.UID != "" && parentSandbox.UID != ownerRef.UID) {
+			return nil
+		}
+		if requests := runRequest(parentSandbox.Labels); len(requests) > 0 {
+			return requests
+		}
+		current = &parentSandbox
+	}
+	return nil
 }
 
 func truncateHostList(hosts []string, limit int) []string {
