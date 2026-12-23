@@ -19,6 +19,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -961,8 +964,8 @@ func (r *RunReconciler) isWarmSandboxParkEligible(run *v1alpha1.Run, evalSet v1a
 
 // parkWarmSandbox detaches a healthy warm evalSet sandbox from its originating Run
 // so follow-up Runs can reuse its setupCommand state without cold-booting. When
-// needsReset is true and resetCommand is configured, it runs resetCommand first so
-// parked sandboxes are always clean; any failure falls back to teardown.
+// needsReset is true and resetCommand or mock reset hooks are configured, it runs
+// them first so parked sandboxes are always clean; any failure falls back to teardown.
 func (r *RunReconciler) parkWarmSandbox(
 	ctx context.Context, run *v1alpha1.Run, evalSet v1alpha1.ManifestEvalSet, warm *warmSandbox,
 	kubernetesSandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, needsReset bool,
@@ -978,7 +981,8 @@ func (r *RunReconciler) parkWarmSandbox(
 	if discovery.IsParkedEvalSetSandbox(kubernetesSandbox) {
 		return true, nil
 	}
-	if reason, waitForMocks, _ := r.checkWarmSandboxHealth(ctx, evalSet, kubernetesSandbox, pod, true); reason != "" || waitForMocks ||
+	reason, waitForMocks, mockPodIPs := r.checkWarmSandboxHealth(ctx, evalSet, kubernetesSandbox, pod, true)
+	if reason != "" || waitForMocks ||
 		strings.TrimSpace(kubernetesSandbox.Annotations[discovery.AnnotationEvalSetFingerprint]) == "" {
 		return false, nil
 	}
@@ -1016,6 +1020,30 @@ func (r *RunReconciler) parkWarmSandbox(
 			return false, &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0), failed: true}
 		}
 		resetTiming = &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0)}
+	}
+	if needsReset && evalSetHasMockResetHooks(evalSet) {
+		mockResetStartedAt := r.now()
+		totalDuration := func() time.Duration {
+			duration := max(r.now().Sub(mockResetStartedAt), 0)
+			if resetTiming != nil {
+				duration += resetTiming.duration
+			}
+			return duration
+		}
+		if len(evalSet.ResetCommand) > 0 {
+			var mockReason string
+			var mockNotReady bool
+			mockReason, mockNotReady, mockPodIPs = r.checkWarmSandboxHealth(ctx, evalSet, kubernetesSandbox, pod, true)
+			if mockReason != "" || mockNotReady {
+				logger.Info("Pre-park companion mock unhealthy before reset; tearing down warm evalSet sandbox", "reason", cmp.Or(mockReason, "companion mock not ready"))
+				return false, &evalSetStepTimingObservation{duration: totalDuration(), failed: true}
+			}
+		}
+		if err := r.resetEvalSetMocks(ctx, run, evalSet, mockPodIPs); err != nil {
+			logger.Error(err, "Pre-park mock reset hook failed; tearing down warm evalSet sandbox")
+			return false, &evalSetStepTimingObservation{duration: totalDuration(), failed: true}
+		}
+		resetTiming = &evalSetStepTimingObservation{duration: totalDuration()}
 	}
 
 	parked := kubernetesSandbox.DeepCopy()
@@ -1523,6 +1551,96 @@ func (r *RunReconciler) checkWarmSandboxHealth(
 	return failureReason, failureReason == "" && requireMocksReady && notReady, mockPodIPs
 }
 
+// defaultEvalSetMockResetHTTPClient issues direct cluster-network POST requests
+// to companion mock pods. Redirects are disabled so untrusted mock containers
+// cannot redirect controller requests to cluster-internal services or metadata
+// endpoints, and Proxy is unset to bypass any environment HTTP proxy.
+var defaultEvalSetMockResetHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		DialContext:     (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		IdleConnTimeout: 30 * time.Second,
+		MaxIdleConns:    32,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+func evalSetHasMockResetHooks(evalSet v1alpha1.ManifestEvalSet) bool {
+	for _, mock := range evalSet.Mocks {
+		if mock.Reset != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func evalSetMockResetURL(podIP string, reset v1alpha1.ManifestMockHTTPEndpoint) (string, error) {
+	trimmedIP := strings.TrimSpace(podIP)
+	if net.ParseIP(trimmedIP) == nil {
+		return "", fmt.Errorf("invalid companion mock pod IP %q", podIP)
+	}
+	if reset.Port < 1 || reset.Port > 65535 {
+		return "", fmt.Errorf("invalid mock reset port %d", reset.Port)
+	}
+	if !strings.HasPrefix(reset.Path, "/") || strings.HasPrefix(reset.Path, "//") {
+		return "", fmt.Errorf("invalid mock reset path %q", reset.Path)
+	}
+	return "http://" + net.JoinHostPort(trimmedIP, strconv.Itoa(int(reset.Port))) + reset.Path, nil
+}
+
+// resetEvalSetMocks issues a direct cluster-network HTTP POST to every declared
+// mock reset endpoint on the evalSet, enforcing a per-reset timeout bounded by
+// the evalSet's reset timeout and the Run's ExecutionDeadline and requiring a
+// 2xx response.
+func (r *RunReconciler) resetEvalSetMocks(
+	ctx context.Context, run *v1alpha1.Run, evalSet v1alpha1.ManifestEvalSet, mockPodIPs map[string]string,
+) error {
+	if !evalSetHasMockResetHooks(evalSet) {
+		return nil
+	}
+	logger := log.FromContext(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name)
+	resetTimeout := r.effectiveEvalSetResetTimeout(evalSet)
+	for _, mock := range evalSet.Mocks {
+		if mock.Reset == nil {
+			continue
+		}
+		resetURL, err := evalSetMockResetURL(mockPodIPs[mock.Name], *mock.Reset)
+		if err != nil {
+			return fmt.Errorf("mock %q reset hook: %w", mock.Name, err)
+		}
+		resetContext, resetCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, resetTimeout)
+		request, requestErr := http.NewRequestWithContext(resetContext, http.MethodPost, resetURL, nil)
+		if requestErr != nil {
+			resetCancel()
+			return fmt.Errorf("mock %q reset request %s: %w", mock.Name, resetURL, requestErr)
+		}
+		response, postErr := defaultEvalSetMockResetHTTPClient.Do(request)
+		if postErr != nil {
+			resetCancel()
+			return fmt.Errorf("mock %q reset POST %s failed: %w", mock.Name, resetURL, postErr)
+		}
+		bodySnippet, readErr := io.ReadAll(io.LimitReader(response.Body, 512))
+		if closeErr := response.Body.Close(); closeErr != nil {
+			logger.V(1).Info("Failed to close companion mock reset response body", "mock", mock.Name, "url", resetURL, "error", closeErr)
+		}
+		resetCancel()
+		if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+			if readErr != nil {
+				logger.V(1).Info("Failed to read companion mock reset error body", "mock", mock.Name, "url", resetURL, "statusCode", response.StatusCode, "error", readErr)
+			}
+			if detail := strings.TrimSpace(string(bodySnippet)); detail != "" {
+				return fmt.Errorf("mock %q reset POST %s returned HTTP %d: %s", mock.Name, resetURL, response.StatusCode, detail)
+			}
+			return fmt.Errorf("mock %q reset POST %s returned HTTP %d", mock.Name, resetURL, response.StatusCode)
+		}
+		if readErr != nil {
+			return fmt.Errorf("mock %q reset POST %s response read failed: %w", mock.Name, resetURL, readErr)
+		}
+	}
+	return nil
+}
+
 func collectTrackedTaskSetSandboxNames(runPools *runEvalSetPools) map[string]struct{} {
 	trackedNames := make(map[string]struct{})
 	for _, pool := range runPools.pools {
@@ -1815,7 +1933,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 			continue
 		}
 
-		if len(transition.taskSet.ResetCommand) == 0 {
+		if len(transition.taskSet.ResetCommand) == 0 && !evalSetHasMockResetHooks(transition.taskSet) {
 			warm.state = v1alpha1.EvalSetSandboxStateIdle
 			result.stateChanged = true
 			continue
@@ -2547,7 +2665,8 @@ func (r *RunReconciler) startWarmSandboxReset(
 		return outcome
 	}
 
-	if failureReason, waitForMocks, _ := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, true); failureReason != "" || waitForMocks {
+	failureReason, waitForMocks, mockPodIPs := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, true)
+	if failureReason != "" || waitForMocks {
 		logger.Info("Warm evalSet sandbox unhealthy before reset; deleting", "reason", cmp.Or(failureReason, "companion mock not ready"))
 		return teardown()
 	}
@@ -2556,6 +2675,21 @@ func (r *RunReconciler) startWarmSandboxReset(
 	failReset := func() warmSandboxAdvanceOutcome {
 		outcome.resetTiming = &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0), failed: true}
 		return teardown()
+	}
+
+	if len(taskSet.ResetCommand) == 0 {
+		if err := r.resetEvalSetMocks(ctx, run, taskSet, mockPodIPs); err != nil {
+			logger.Error(err, "Warm evalSet mock reset hook failed; tearing down for replacement")
+			return failReset()
+		}
+		warm.resetCount++
+		warm.state = v1alpha1.EvalSetSandboxStateIdle
+		warm.executionID = ""
+		warm.stepStartedAt = nil
+		outcome.resetTiming = &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0)}
+		outcome.result.stateChanged = true
+		logger.Info("Completed warm evalSet mock reset hooks")
+		return outcome
 	}
 
 	clientContext, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
@@ -2616,7 +2750,7 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 		return outcome
 	}
 	teardown := func() warmSandboxAdvanceOutcome {
-		outcome.resetTiming = &evalSetStepTimingObservation{duration: warmSandboxStepDuration(warm, now), failed: true}
+		outcome.resetTiming = &evalSetStepTimingObservation{duration: warmSandboxStepDuration(warm, r.now()), failed: true}
 		outcome.removeFromPool, outcome.teardownTiming = r.deleteWarmSandboxResources(ctx, run, taskSet.Name, warm, kubernetesSandbox)
 		outcome.result.stateChanged = true
 		return outcome
@@ -2682,8 +2816,19 @@ func (r *RunReconciler) reconcileResettingWarmSandbox(
 			logger.Info("Warm taskSet sandbox resetCommand failed; tearing down for replacement", "exitCode", pollStatus.ExitCode, "output", outputTail)
 			return teardown()
 		}
+		if evalSetHasMockResetHooks(taskSet) {
+			mockReason, mockNotReady, freshMockPodIPs := r.checkWarmSandboxHealth(ctx, taskSet, kubernetesSandbox, pod, true)
+			if mockReason != "" || mockNotReady {
+				logger.Info("Warm evalSet companion mock unhealthy before mock reset; tearing down for replacement", "reason", cmp.Or(mockReason, "companion mock not ready"))
+				return teardown()
+			}
+			if err := r.resetEvalSetMocks(ctx, run, taskSet, freshMockPodIPs); err != nil {
+				logger.Error(err, "Warm evalSet mock reset hook failed; tearing down for replacement")
+				return teardown()
+			}
+		}
 		logger.Info("Warm taskSet sandbox resetCommand completed successfully")
-		outcome.resetTiming = &evalSetStepTimingObservation{duration: warmSandboxStepDuration(warm, now)}
+		outcome.resetTiming = &evalSetStepTimingObservation{duration: warmSandboxStepDuration(warm, r.now())}
 		warm.state = v1alpha1.EvalSetSandboxStateIdle
 		warm.executionID = ""
 		warm.stepStartedAt = nil

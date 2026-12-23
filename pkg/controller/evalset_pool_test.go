@@ -18,10 +18,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -6263,4 +6267,161 @@ func TestEvalSetPool_CompanionMockLifecycleAndWatchMapping(t *testing.T) {
 	if noPortalRun.Status.Evals[0].Phase != v1alpha1.EvalPhaseFailed || !strings.Contains(noPortalRun.Status.Evals[0].Message, "requires service portal") {
 		t.Fatalf("expected mock evalSet boot without service portal to fail eval cleanly, got phase=%s msg=%q", noPortalRun.Status.Evals[0].Phase, noPortalRun.Status.Evals[0].Message)
 	}
+}
+
+func TestEvalSetPool_MockResetHooks(t *testing.T) {
+	ctx, scheme := t.Context(), setupScheme(t)
+	now := time.Date(2026, 12, 23, 21, 0, 0, 0, time.UTC)
+
+	var (
+		resetStatus   atomic.Int32
+		resetDelay    atomic.Bool
+		resetCalls    atomic.Int32
+		redirectHit   atomic.Bool
+		lastMethod    atomic.Value
+		lastPath      atomic.Value
+		unblockServer = make(chan struct{})
+	)
+	resetStatus.Store(http.StatusNoContent)
+	mockServer := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/redirect-target" {
+			redirectHit.Store(true)
+			responseWriter.WriteHeader(http.StatusOK)
+			return
+		}
+		resetCalls.Add(1)
+		lastMethod.Store(request.Method)
+		lastPath.Store(request.URL.Path)
+		if resetDelay.Load() {
+			select {
+			case <-request.Context().Done():
+			case <-unblockServer:
+			}
+			return
+		}
+		statusCode := int(resetStatus.Load())
+		if statusCode == http.StatusFound {
+			responseWriter.Header().Set("Location", "/redirect-target")
+		}
+		responseWriter.WriteHeader(statusCode)
+	}))
+	defer func() {
+		close(unblockServer)
+		mockServer.Close()
+	}()
+	mockHost, mockPortText, err := net.SplitHostPort(mockServer.Listener.Addr().String())
+	if err != nil {
+		t.Fatalf("split mock server address: %v", err)
+	}
+	mockPortNumber, err := strconv.Atoi(mockPortText)
+	if err != nil {
+		t.Fatalf("parse mock server port: %v", err)
+	}
+
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name: "mock-suite", Image: "suite:v1", SetupCommand: []string{"./setup.sh"}, ResetTimeoutSeconds: ptr.To(5),
+		Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		Mocks: []v1alpha1.ManifestMockService{
+			{Name: "github", Image: "mock-github:v1", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"github.com"}, TargetPort: 8080}}, Reset: &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset", Port: int32(mockPortNumber)}},
+			{Name: "metadata", Image: "mock-meta:v1", Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"169.254.169.254"}, TargetPort: 8081}}},
+		},
+	}
+	evalSetWithCommand := evalSet
+	evalSetWithCommand.ResetCommand = []string{"./reset.sh"}
+
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-mock-reset", Namespace: "eval-runner", UID: "uid-run-mock-reset"}, Spec: v1alpha1.RunSpec{Model: "mock/model"}}
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(run).Build()
+	podClient := &sandboxclient.FakeClient{}
+	reconciler := &RunReconciler{
+		Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox",
+		SandboxClient: podClient, ServicePortalClient: &fakeServicePortalClient{},
+		Now: func() time.Time { return now }, Config: ClusterConfig{WarmEvalSetIdleTTL: 10 * time.Minute},
+	}
+	seedSandbox := func(sandboxID string) (*sandboxv1beta1.Sandbox, *corev1.Pod, *warmSandbox) {
+		t.Helper()
+		name := discovery.EvalSetSandboxNameForRun(run.Name, evalSet.Name, sandboxID)
+		owner := &sandboxv1beta1.Sandbox{ObjectMeta: metav1.ObjectMeta{
+			Name: name, Namespace: "eval-runner-sandbox", UID: types.UID("uid-" + name),
+			Labels:      map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelRunName: run.Name, discovery.LabelRunNamespace: run.Namespace, discovery.LabelRunUID: string(run.UID)},
+			Annotations: map[string]string{discovery.AnnotationEvalSetFingerprint: "fp-mock-reset"},
+		}}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner-sandbox", UID: types.UID("pod-" + name), OwnerReferences: []metav1.OwnerReference{{UID: owner.UID, Controller: ptr.To(true)}}},
+			Spec:       corev1.PodSpec{NodeName: "node-1"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.5.1", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+		}
+		authSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(name), Namespace: run.Namespace}, Data: map[string][]byte{"token": []byte("test-token")}}
+		objects := []client.Object{owner, pod, authSecret}
+		for _, mock := range evalSet.Mocks {
+			mockSandbox, buildErr := discovery.BuildEvalSetMockSandbox(owner, evalSet.Name, mock, mock.Image, "")
+			if buildErr != nil {
+				t.Fatalf("build mock %s: %v", mock.Name, buildErr)
+			}
+			mockSandbox.UID = types.UID("uid-" + mockSandbox.Name)
+			mockPod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: mockSandbox.Name, Namespace: mockSandbox.Namespace, OwnerReferences: []metav1.OwnerReference{{UID: mockSandbox.UID, Controller: ptr.To(true)}}},
+				Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: mockHost, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
+			}
+			objects = append(objects, mockSandbox, mockPod)
+		}
+		for _, object := range objects {
+			if createErr := kubeClient.Create(ctx, object); createErr != nil {
+				t.Fatalf("create %T %s: %v", object, object.GetName(), createErr)
+			}
+		}
+		return owner, pod, &warmSandbox{sandboxID: sandboxID, sandboxName: name, state: v1alpha1.EvalSetSandboxStateIdle}
+	}
+	assertDeleted := func(owner *sandboxv1beta1.Sandbox, outcome warmSandboxAdvanceOutcome, label string) {
+		t.Helper()
+		if !outcome.removeFromPool || outcome.resetTiming == nil || !outcome.resetTiming.failed || !apierrors.IsNotFound(kubeClient.Get(ctx, client.ObjectKeyFromObject(owner), &sandboxv1beta1.Sandbox{})) {
+			t.Fatalf("%s: outcome = %+v, want warm sandbox deleted with failed reset timing", label, outcome)
+		}
+	}
+
+	// Mock-only reset (no resetCommand) issues POST to reset hook and transitions directly to Idle.
+	owner1, pod1, warm1 := seedSandbox("s1")
+	pool := &evalSetPool{taskSetName: evalSet.Name, sandboxes: map[string]*warmSandbox{"s1": warm1}}
+	outcome := reconciler.startWarmSandboxReset(ctx, run, pool, warm1, evalSet, owner1, pod1)
+	if outcome.removeFromPool || warm1.state != v1alpha1.EvalSetSandboxStateIdle || warm1.resetCount != 1 || outcome.resetTiming == nil || outcome.resetTiming.failed || resetCalls.Load() != 1 || lastMethod.Load() != http.MethodPost || lastPath.Load() != "/_admin/reset" {
+		t.Fatalf("mock-only reset: outcome=%+v warm=%+v calls=%d method=%v path=%v", outcome, warm1, resetCalls.Load(), lastMethod.Load(), lastPath.Load())
+	}
+
+	// Paired resetCommand + mock reset runs mock reset after resetCommand completes; pre-park reset also invokes mock hook and fails closed on 500.
+	startedAt := metav1.NewTime(now.Add(-2 * time.Second))
+	warm1.state, warm1.executionID, warm1.stepStartedAt = v1alpha1.EvalSetSandboxStateResetting, "reset-exec-1", &startedAt
+	podClient.SetAsyncTaskStatus("reset-exec-1", sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	outcome = reconciler.reconcileResettingWarmSandbox(ctx, run, pool, warm1, evalSetWithCommand, map[string]sandboxv1beta1.Sandbox{owner1.Name: *owner1}, now)
+	if outcome.removeFromPool || warm1.state != v1alpha1.EvalSetSandboxStateIdle || resetCalls.Load() != 2 {
+		t.Fatalf("paired reset: outcome=%+v state=%s calls=%d", outcome, warm1.state, resetCalls.Load())
+	}
+	if parked, timing := reconciler.parkWarmSandbox(ctx, run, evalSet, warm1, owner1, pod1, true); !parked || timing == nil || timing.failed || resetCalls.Load() != 3 {
+		t.Fatalf("pre-park mock reset: parked=%v timing=%+v calls=%d", parked, timing, resetCalls.Load())
+	}
+	ownerParkFail, podParkFail, warmParkFail := seedSandbox("s-park-fail")
+	resetStatus.Store(http.StatusInternalServerError)
+	if parked, timing := reconciler.parkWarmSandbox(ctx, run, evalSet, warmParkFail, ownerParkFail, podParkFail, true); parked || timing == nil || !timing.failed {
+		t.Fatalf("pre-park 500: parked=%v timing=%+v, want failure", parked, timing)
+	}
+
+	// Non-2xx (302 redirect not followed, and 500 after resetCommand) and timeouts tear down the warm sandbox.
+	ownerRedirect, podRedirect, warmRedirect := seedSandbox("s-redirect")
+	resetStatus.Store(http.StatusFound)
+	assertDeleted(ownerRedirect, reconciler.startWarmSandboxReset(ctx, run, pool, warmRedirect, evalSet, ownerRedirect, podRedirect), "redirect reset")
+	if redirectHit.Load() {
+		t.Fatalf("expected 302 redirect not to be followed")
+	}
+	ownerPairedFail, _, warmPairedFail := seedSandbox("s-paired-fail")
+	warmPairedFail.state, warmPairedFail.executionID, warmPairedFail.stepStartedAt = v1alpha1.EvalSetSandboxStateResetting, "reset-exec-fail", &startedAt
+	podClient.SetAsyncTaskStatus("reset-exec-fail", sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0})
+	resetStatus.Store(http.StatusInternalServerError)
+	assertDeleted(ownerPairedFail, reconciler.reconcileResettingWarmSandbox(ctx, run, pool, warmPairedFail, evalSetWithCommand, map[string]sandboxv1beta1.Sandbox{ownerPairedFail.Name: *ownerPairedFail}, now), "paired mock failure")
+
+	ownerTimeout, podTimeout, warmTimeout := seedSandbox("s-timeout")
+	resetDelay.Store(true)
+	deadline := metav1.NewTime(now.Add(80 * time.Millisecond))
+	runWithDeadline := run.DeepCopy()
+	runWithDeadline.Status.ExecutionDeadline = &deadline
+	outcome = reconciler.startWarmSandboxReset(ctx, runWithDeadline, pool, warmTimeout, evalSet, ownerTimeout, podTimeout)
+	resetDelay.Store(false)
+	assertDeleted(ownerTimeout, outcome, "timeout reset")
 }
