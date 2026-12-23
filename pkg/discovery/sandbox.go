@@ -19,7 +19,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -128,6 +130,9 @@ const (
 
 	// AnnotationEvalSetSandboxID tracks the pool sandbox identifier on a warm evalSet sandbox.
 	AnnotationEvalSetSandboxID = "evalrunner.gke-labs.dev/eval-set-sandbox-id"
+
+	// AnnotationEvalSetFingerprint tracks the deterministic compatibility fingerprint of a warm evalSet sandbox.
+	AnnotationEvalSetFingerprint = "evalrunner.gke-labs.dev/eval-set-fingerprint"
 
 	// AnnotationControllerInstance tracks the controller instance that created the sandbox.
 	AnnotationControllerInstance = "evalrunner.gke-labs.dev/controller-instance"
@@ -409,11 +414,27 @@ func PrebuildSandboxNameForRun(runName, prebuildName string) string {
 	return namedResourceForRun("prebuild-", runName, prebuildName, prebuildName)
 }
 
-// EvalSetAuthSecretNameForRun deterministically generates a valid Kubernetes resource name
-// for a Run's warm evalSet sandbox auth Secret (DNS-1123 label, max 63 characters).
+// EvalSetAuthSecretNameForRun deterministically generates the legacy run-keyed Kubernetes
+// resource name for a warm evalSet sandbox auth Secret (retained for backward-compatible
+// lookup and cleanup across controller upgrades).
 func EvalSetAuthSecretNameForRun(runName, evalSetName, sandboxID string) string {
 	identifier := evalSetName + "-" + sandboxID
 	return namedResourceForRun("evalset-auth-", runName, identifier, runName+"/"+evalSetName+"/"+sandboxID)
+}
+
+// EvalSetAuthSecretNameForSandbox deterministically generates a valid Kubernetes resource name
+// for a warm evalSet sandbox auth Secret keyed by sandbox name (DNS-1123 label, max 63 characters).
+func EvalSetAuthSecretNameForSandbox(sandboxName string) string {
+	const prefix = "sb-auth-"
+	const maxLength = 63
+	fullName := prefix + sandboxName
+	if len(fullName) <= maxLength {
+		return fullName
+	}
+	sum := sha256.Sum256([]byte(sandboxName))
+	hashSuffix := "-" + hex.EncodeToString(sum[:4])
+	maxBaseLength := maxLength - len(prefix) - len(hashSuffix)
+	return prefix + strings.TrimRight(sandboxName[:maxBaseLength], "-") + hashSuffix
 }
 
 // EvalSetSandboxNameForRun deterministically generates a valid Kubernetes resource name
@@ -421,6 +442,88 @@ func EvalSetAuthSecretNameForRun(runName, evalSetName, sandboxID string) string 
 func EvalSetSandboxNameForRun(runName, evalSetName, sandboxID string) string {
 	identifier := evalSetName + "-" + sandboxID
 	return namedResourceForRun("evalset-", runName, identifier, evalSetName+"/"+sandboxID)
+}
+
+// EvalSetCompatibilitySpec captures the repository, commit, evalSet identity, and resolved
+// runtime contract that determine whether a warm evalSet sandbox can be safely reused.
+type EvalSetCompatibilitySpec struct {
+	RepoURL                string
+	RepoCommit             string
+	EvalSetName            string
+	Image                  string
+	SetupCommand           []string
+	ResetCommand           []string
+	Resources              []v1alpha1.ManifestResource
+	RepoCheckout           v1alpha1.ManifestRepoCheckoutMode
+	PrebuildInputHash      string
+	ImageRegistry          string
+	ResolvedImages         map[string]string
+	ServicePortalIntercept bool
+}
+
+// EvalSetCompatibilityFingerprint computes a deterministic lowercase hex SHA-256 fingerprint
+// over the exact repository URL, commit SHA, evalSet name, and resolved runtime contract.
+func EvalSetCompatibilityFingerprint(spec EvalSetCompatibilitySpec) string {
+	hasher := sha256.New()
+	writeHashedString(hasher, "evalset-compatibility/v1")
+	writeHashedString(hasher, spec.RepoURL)
+	writeHashedString(hasher, spec.RepoCommit)
+	writeHashedString(hasher, spec.EvalSetName)
+	writeHashedString(hasher, strings.TrimSpace(spec.Image))
+
+	writeHashedSlice := func(values []string) {
+		writeHashedString(hasher, strconv.Itoa(len(values)))
+		for _, value := range values {
+			writeHashedString(hasher, value)
+		}
+	}
+	writeHashedSlice(spec.SetupCommand)
+	writeHashedSlice(spec.ResetCommand)
+
+	resourceTypes := make([]string, 0, len(spec.Resources))
+	for _, manifestResource := range spec.Resources {
+		resourceTypes = append(resourceTypes, manifestResource.Type)
+	}
+	slices.Sort(resourceTypes)
+	resourceTypes = slices.Compact(resourceTypes)
+	writeHashedSlice(resourceTypes)
+
+	writeHashedResourceList := func(limits corev1.ResourceList) {
+		keys := slices.Sorted(maps.Keys(limits))
+		writeHashedString(hasher, strconv.Itoa(len(keys)))
+		for _, key := range keys {
+			quantity := limits[key]
+			mantissa, exponent := quantity.AsCanonicalBytes(nil)
+			writeHashedString(hasher, string(key))
+			writeHashedString(hasher, string(mantissa)+"e"+strconv.FormatInt(int64(exponent), 10))
+		}
+	}
+	writeHashedResourceList(sandboxResourceLimits(spec.Resources))
+
+	var dockerLimits corev1.ResourceList
+	if slices.Contains(resourceTypes, v1alpha1.ResourceTypeDocker) ||
+		slices.Contains(resourceTypes, v1alpha1.ResourceTypeKindCluster) {
+		dockerLimits = dockerSidecarResourceLimits(spec.Resources)
+	}
+	writeHashedResourceList(dockerLimits)
+
+	repoCheckout := spec.RepoCheckout
+	if repoCheckout == "" {
+		repoCheckout = v1alpha1.RepoCheckoutAlways
+	}
+	writeHashedString(hasher, string(repoCheckout))
+	writeHashedString(hasher, strings.TrimSpace(spec.PrebuildInputHash))
+	writeHashedString(hasher, strings.TrimSpace(spec.ImageRegistry))
+
+	imageKeys := slices.Sorted(maps.Keys(spec.ResolvedImages))
+	writeHashedString(hasher, strconv.Itoa(len(imageKeys)))
+	for _, key := range imageKeys {
+		writeHashedString(hasher, key)
+		writeHashedString(hasher, spec.ResolvedImages[key])
+	}
+
+	writeHashedString(hasher, strconv.FormatBool(spec.ServicePortalIntercept))
+	return hex.EncodeToString(hasher.Sum(nil))
 }
 
 func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
@@ -515,6 +618,7 @@ type EvalSandboxConfig struct {
 	ImageRegistry          string
 	ResolvedImages         map[string]string
 	PrebuildInputHash      string
+	EvalSetFingerprint     string
 	BuildKitCache          *buildkitcache.Scope
 }
 
@@ -541,6 +645,9 @@ func BuildEvalSetSandbox(run *v1alpha1.Run, evalSetName, sandboxID string, cfg E
 	annotations := map[string]string{
 		AnnotationEvalSetName:      evalSetName,
 		AnnotationEvalSetSandboxID: sandboxID,
+	}
+	if fingerprint := strings.TrimSpace(cfg.EvalSetFingerprint); fingerprint != "" {
+		annotations[AnnotationEvalSetFingerprint] = fingerprint
 	}
 	cfg.SandboxEval = true
 	return buildWorkloadSandbox(run, EvalSetSandboxNameForRun(run.Name, evalSetName, sandboxID), RoleEvalSet, annotations, cfg)

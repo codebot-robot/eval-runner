@@ -1886,6 +1886,15 @@ func TestBuildEvalSetSandbox(t *testing.T) {
 		},
 	}
 
+	fingerprint := EvalSetCompatibilityFingerprint(EvalSetCompatibilitySpec{
+		RepoURL:                run.Spec.Repo.URL,
+		RepoCommit:             run.Spec.Repo.Commit,
+		EvalSetName:            evalSet.Name,
+		Image:                  evalSet.Image,
+		Resources:              evalSet.Resources,
+		ImageRegistry:          "registry.service-portal.local",
+		ServicePortalIntercept: true,
+	})
 	sandbox := BuildEvalSetSandbox(run, evalSet.Name, "1", EvalSandboxConfig{
 		Namespace:              "eval-runner-sandbox",
 		ControllerInstance:     "controller-1",
@@ -1897,6 +1906,7 @@ func TestBuildEvalSetSandbox(t *testing.T) {
 		Limits:                 EvalSetResourceLimits(evalSet),
 		ServicePortalIntercept: true,
 		ImageRegistry:          "registry.service-portal.local",
+		EvalSetFingerprint:     fingerprint,
 	})
 
 	if sandbox.Name != EvalSetSandboxNameForRun(run.Name, evalSet.Name, "1") {
@@ -1916,6 +1926,9 @@ func TestBuildEvalSetSandbox(t *testing.T) {
 	}
 	if sandbox.Annotations[AnnotationEvalSetSandboxID] != "1" {
 		t.Errorf("AnnotationEvalSetSandboxID = %q, want 1", sandbox.Annotations[AnnotationEvalSetSandboxID])
+	}
+	if sandbox.Annotations[AnnotationEvalSetFingerprint] != fingerprint {
+		t.Errorf("AnnotationEvalSetFingerprint = %q, want %q", sandbox.Annotations[AnnotationEvalSetFingerprint], fingerprint)
 	}
 	if sandbox.Annotations[AnnotationControllerInstance] != "controller-1" {
 		t.Errorf("AnnotationControllerInstance = %q, want controller-1", sandbox.Annotations[AnnotationControllerInstance])
@@ -2898,5 +2911,93 @@ func TestSandboxRuntimeClassName(t *testing.T) {
 			}
 			assertRuntimeClass(t, podSpec.RuntimeClassName, testCase.want)
 		})
+	}
+}
+
+func TestEvalSetAuthSecretNameForSandbox(t *testing.T) {
+	shortName := EvalSetAuthSecretNameForSandbox("evalset-run1-suite-1-abcdef01")
+	if shortName != "sb-auth-evalset-run1-suite-1-abcdef01" {
+		t.Errorf("shortName = %q, want sb-auth-evalset-run1-suite-1-abcdef01", shortName)
+	}
+	longSandboxA := strings.Repeat("a", 58) + "-1111"
+	longSandboxB := strings.Repeat("a", 58) + "-2222"
+	nameA := EvalSetAuthSecretNameForSandbox(longSandboxA)
+	nameB := EvalSetAuthSecretNameForSandbox(longSandboxB)
+	if len(nameA) > 63 || len(nameB) > 63 {
+		t.Fatalf("secret names exceed 63 chars: %q (%d), %q (%d)", nameA, len(nameA), nameB, len(nameB))
+	}
+	if nameA != EvalSetAuthSecretNameForSandbox(longSandboxA) {
+		t.Errorf("EvalSetAuthSecretNameForSandbox is not deterministic")
+	}
+	if nameA == nameB {
+		t.Errorf("distinct long sandbox names collided: %q", nameA)
+	}
+}
+
+func TestEvalSetCompatibilityFingerprint(t *testing.T) {
+	newLimits := func(cpu, memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	baseSpec := func() EvalSetCompatibilitySpec {
+		return EvalSetCompatibilitySpec{
+			RepoURL:      "https://github.com/example/repo.git",
+			RepoCommit:   "0123456789abcdef",
+			EvalSetName:  "kind-suite",
+			Image:        "registry.local/suite:v1",
+			SetupCommand: []string{"./setup.sh", "--fast"},
+			ResetCommand: []string{"./reset.sh"},
+			Resources: []v1alpha1.ManifestResource{
+				{Type: v1alpha1.ResourceTypeSandbox, Limits: newLimits("2", "4Gi")},
+				{Type: v1alpha1.ResourceTypeKindCluster, Limits: newLimits("4", "8Gi")},
+			},
+			RepoCheckout:           v1alpha1.RepoCheckoutAlways,
+			PrebuildInputHash:      "hash-abc",
+			ImageRegistry:          "registry.local",
+			ResolvedImages:         map[string]string{"app": "registry.local/app:sha1", "sidecar": "registry.local/sidecar:sha2"},
+			ServicePortalIntercept: true,
+		}
+	}
+
+	baseline := EvalSetCompatibilityFingerprint(baseSpec())
+	if len(baseline) != 64 {
+		t.Fatalf("fingerprint length = %d, want 64 (%q)", len(baseline), baseline)
+	}
+
+	equivalent := baseSpec()
+	equivalent.RepoCheckout = ""
+	equivalent.Resources = []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeKindCluster, Limits: newLimits("4000m", "8192Mi")},
+		{Type: v1alpha1.ResourceTypeSandbox, Limits: newLimits("2000m", "4096Mi")},
+	}
+	if got := EvalSetCompatibilityFingerprint(equivalent); got != baseline {
+		t.Errorf("canonical equivalent spec produced %q, want %q", got, baseline)
+	}
+
+	mutations := map[string]func(*EvalSetCompatibilitySpec){
+		"repoURL":      func(spec *EvalSetCompatibilitySpec) { spec.RepoURL = "https://github.com/other/repo.git" },
+		"repoCommit":   func(spec *EvalSetCompatibilitySpec) { spec.RepoCommit = "fedcba9876543210" },
+		"evalSetName":  func(spec *EvalSetCompatibilitySpec) { spec.EvalSetName = "other-suite" },
+		"image":        func(spec *EvalSetCompatibilitySpec) { spec.Image = "registry.local/suite:v2" },
+		"setupCommand": func(spec *EvalSetCompatibilitySpec) { spec.SetupCommand = []string{"./setup.sh --fast"} },
+		"resetCommand": func(spec *EvalSetCompatibilitySpec) { spec.ResetCommand = []string{"./reset-v2.sh"} },
+		"resourceType": func(spec *EvalSetCompatibilitySpec) { spec.Resources[1].Type = v1alpha1.ResourceTypeDocker },
+		"sandboxLimits": func(spec *EvalSetCompatibilitySpec) {
+			spec.Resources[0].Limits[corev1.ResourceCPU] = resource.MustParse("3")
+		},
+		"dockerLimits": func(spec *EvalSetCompatibilitySpec) {
+			spec.Resources[1].Limits[corev1.ResourceMemory] = resource.MustParse("12Gi")
+		},
+		"repoCheckout":           func(spec *EvalSetCompatibilitySpec) { spec.RepoCheckout = v1alpha1.RepoCheckoutNone },
+		"prebuildInputHash":      func(spec *EvalSetCompatibilitySpec) { spec.PrebuildInputHash = "hash-def" },
+		"imageRegistry":          func(spec *EvalSetCompatibilitySpec) { spec.ImageRegistry = "other-registry.local" },
+		"resolvedImages":         func(spec *EvalSetCompatibilitySpec) { spec.ResolvedImages["app"] = "registry.local/app:sha2" },
+		"servicePortalIntercept": func(spec *EvalSetCompatibilitySpec) { spec.ServicePortalIntercept = false },
+	}
+	for name, mutate := range mutations {
+		mutated := baseSpec()
+		mutate(&mutated)
+		if got := EvalSetCompatibilityFingerprint(mutated); got == baseline {
+			t.Errorf("mutating %s did not change compatibility fingerprint (%q)", name, got)
+		}
 	}
 }

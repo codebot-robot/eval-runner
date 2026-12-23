@@ -2715,7 +2715,7 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 		}
 		taskSetName := sb.Annotations[discovery.AnnotationEvalSetName]
 		taskSetSandboxID := sb.Annotations[discovery.AnnotationEvalSetSandboxID]
-		if taskSetName != "" && taskSetSandboxID != "" {
+		if sb.Labels[discovery.LabelRole] == discovery.RoleEvalSet || (taskSetName != "" && taskSetSandboxID != "") {
 			r.cleanupEvalSetAuthToken(ctx, runNamespace, runName, taskSetName, taskSetSandboxID, sbKey)
 		}
 		if err := r.Delete(ctx, sb); err != nil && !apierrors.IsNotFound(err) {
