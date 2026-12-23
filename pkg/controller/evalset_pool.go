@@ -39,7 +39,6 @@ import (
 	sandboxv1beta1 "sigs.k8s.io/agent-sandbox/api/v1beta1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -643,6 +642,13 @@ func (runPools *runEvalSetPools) sortedPoolNames() []string {
 	return names
 }
 
+func (r *RunReconciler) legacyEvalSetAuthSecretNamespace(runNamespace string) string {
+	if runNamespace != "" {
+		return runNamespace
+	}
+	return r.controllerNamespace()
+}
+
 func (r *RunReconciler) ensureTaskSetAuthToken(
 	ctx context.Context,
 	run *v1alpha1.Run,
@@ -650,17 +656,17 @@ func (r *RunReconciler) ensureTaskSetAuthToken(
 	sandboxID string,
 	sandboxKey types.NamespacedName,
 ) (string, error) {
+	if sandboxKey.Name == "" {
+		return "", fmt.Errorf("evalSet sandbox name is required for auth secret")
+	}
 	if token, ok := r.getAuthToken(sandboxKey.String()); ok && token != "" {
 		return token, nil
 	}
 
-	secretNamespace := run.Namespace
-	if secretNamespace == "" {
-		secretNamespace = discovery.DefaultControllerNamespace
+	secretKey := types.NamespacedName{
+		Namespace: r.controllerNamespace(),
+		Name:      discovery.EvalSetAuthSecretNameForSandbox(sandboxKey.Name),
 	}
-	secretName := discovery.EvalSetAuthSecretNameForRun(run.Name, taskSetName, sandboxID)
-	secretKey := types.NamespacedName{Namespace: secretNamespace, Name: secretName}
-
 	reader := r.uncachedReader()
 	var secret corev1.Secret
 	if err := reader.Get(ctx, secretKey, &secret); err == nil {
@@ -670,44 +676,33 @@ func (r *RunReconciler) ensureTaskSetAuthToken(
 			return token, nil
 		}
 	} else if !apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("failed to get taskSet auth secret: %w", err)
+		return "", fmt.Errorf("failed to get evalSet auth secret: %w", err)
 	}
 
-	token, err := generateAuthToken()
+	// Preserve backward-compatible lookup for warm sandboxes booted with a legacy
+	// run-named auth secret prior to controller upgrade.
+	if run != nil && run.Name != "" && taskSetName != "" && sandboxID != "" {
+		legacySecretKey := types.NamespacedName{
+			Namespace: r.legacyEvalSetAuthSecretNamespace(run.Namespace),
+			Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, taskSetName, sandboxID),
+		}
+		if err := reader.Get(ctx, legacySecretKey, &secret); err == nil {
+			if tokenBytes, ok := secret.Data["token"]; ok && len(tokenBytes) > 0 {
+				token := string(tokenBytes)
+				r.setAuthToken(sandboxKey.String(), token)
+				return token, nil
+			}
+		} else if !apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("failed to get legacy evalSet auth secret: %w", err)
+		}
+	}
+
+	// Omit a single-Run controller OwnerReference so warm sandboxes and their auth
+	// secrets are bound to sandbox identity rather than the originating Run.
+	token, err := ensureAuthTokenSecret(ctx, r.Client, r.APIReader, secretKey, nil)
 	if err != nil {
 		return "", err
 	}
-
-	secret = corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: secretNamespace,
-		},
-		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			"token": []byte(token),
-		},
-	}
-	if r.Scheme != nil && r.RunClient == nil {
-		if err := controllerutil.SetControllerReference(run, &secret, r.Scheme); err != nil {
-			return "", fmt.Errorf("failed to set controller reference on taskSet auth secret: %w", err)
-		}
-	}
-
-	if err := r.Create(ctx, &secret); err != nil {
-		if !apierrors.IsAlreadyExists(err) {
-			return "", fmt.Errorf("failed to create taskSet auth secret: %w", err)
-		}
-		if getErr := reader.Get(ctx, secretKey, &secret); getErr != nil {
-			return "", fmt.Errorf("failed to get existing taskSet auth secret: %w", getErr)
-		}
-		tokenBytes, ok := secret.Data["token"]
-		if !ok || len(tokenBytes) == 0 {
-			return "", fmt.Errorf("existing taskSet auth secret %s lacks a token", secretKey)
-		}
-		token = string(tokenBytes)
-	}
-
 	r.setAuthToken(sandboxKey.String(), token)
 	return token, nil
 }
@@ -720,26 +715,30 @@ func (r *RunReconciler) cleanupEvalSetAuthToken(
 	sandboxID string,
 	sandboxKey types.NamespacedName,
 ) {
+	logger := log.FromContext(ctx)
 	r.deleteAuthToken(sandboxKey.String())
 	if err := r.pki().DeleteServerCertSecret(ctx, sandboxKey.Name); err != nil {
-		logger := log.FromContext(ctx)
-		logger.V(1).Info("Failed to delete taskSet server cert secret", "sandbox", sandboxKey.Name, "error", err)
+		logger.V(1).Info("Failed to delete evalSet server cert secret", "sandbox", sandboxKey.Name, "error", err)
 	}
-	if runNamespace == "" {
-		runNamespace = discovery.DefaultControllerNamespace
+	deleteAuthSecret := func(namespace, secretName string) {
+		if secretName == "" {
+			return
+		}
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      secretName,
+				Namespace: namespace,
+			},
+		}
+		if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+			logger.V(1).Info("Failed to delete evalSet auth secret", "secret", secret.Name, "error", err)
+		}
 	}
-	if taskSetName == "" || sandboxID == "" {
-		return
+	if sandboxKey.Name != "" {
+		deleteAuthSecret(r.controllerNamespace(), discovery.EvalSetAuthSecretNameForSandbox(sandboxKey.Name))
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      discovery.EvalSetAuthSecretNameForRun(runName, taskSetName, sandboxID),
-			Namespace: runNamespace,
-		},
-	}
-	if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-		logger := log.FromContext(ctx)
-		logger.V(1).Info("Failed to delete taskSet auth secret", "secret", secret.Name, "error", err)
+	if runName != "" && taskSetName != "" && sandboxID != "" {
+		deleteAuthSecret(r.legacyEvalSetAuthSecretNamespace(runNamespace), discovery.EvalSetAuthSecretNameForRun(runName, taskSetName, sandboxID))
 	}
 }
 
@@ -772,6 +771,22 @@ func (r *RunReconciler) buildTaskSetSandbox(
 
 	dindStorageClass, dindStorageSize := r.dindStorageConfig()
 	sandboxRuntimeClassName, dindSandboxRuntimeClassName := r.sandboxRuntimeClassNames()
+	prebuildHash := prebuildInputHash(run, taskSet.Prebuild)
+	servicePortalIntercept := r.ServicePortalClient != nil
+	fingerprint := discovery.EvalSetCompatibilityFingerprint(discovery.EvalSetCompatibilitySpec{
+		RepoURL:                run.Spec.Repo.URL,
+		RepoCommit:             run.Spec.Repo.Commit,
+		EvalSetName:            taskSet.Name,
+		Image:                  resolvedEvalSetImage,
+		SetupCommand:           taskSet.SetupCommand,
+		ResetCommand:           taskSet.ResetCommand,
+		Resources:              taskSet.Resources,
+		RepoCheckout:           taskSet.RepoCheckout,
+		PrebuildInputHash:      prebuildHash,
+		ImageRegistry:          imageRegistry,
+		ResolvedImages:         evalSetResolvedImages,
+		ServicePortalIntercept: servicePortalIntercept,
+	})
 
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
@@ -794,10 +809,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		KindCluster:            requiresKindCluster,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
-		ServicePortalIntercept: r.ServicePortalClient != nil,
+		ServicePortalIntercept: servicePortalIntercept,
 		ImageRegistry:          imageRegistry,
 		ResolvedImages:         evalSetResolvedImages,
-		PrebuildInputHash:      prebuildInputHash(run, taskSet.Prebuild),
+		PrebuildInputHash:      prebuildHash,
+		EvalSetFingerprint:     fingerprint,
 	})
 }
 

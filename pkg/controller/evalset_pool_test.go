@@ -43,6 +43,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
+	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
 )
 
@@ -257,6 +258,27 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 		t.Fatalf("expected 0 standalone sample sandboxes for pooled taskSet")
 	}
 	warmSandboxName := sandboxes[0].Name
+	if sandboxes[0].Annotations[discovery.AnnotationEvalSetFingerprint] == "" {
+		t.Fatalf("expected %s annotation on warm evalSet sandbox", discovery.AnnotationEvalSetFingerprint)
+	}
+	authSecretKey := types.NamespacedName{
+		Namespace: run.Namespace,
+		Name:      discovery.EvalSetAuthSecretNameForSandbox(warmSandboxName),
+	}
+	var liveAuthSecret corev1.Secret
+	if err := kubeClient.Get(t.Context(), authSecretKey, &liveAuthSecret); err != nil {
+		t.Fatalf("expected sandbox-keyed auth secret %s to exist: %v", authSecretKey.Name, err)
+	}
+	if len(liveAuthSecret.OwnerReferences) != 0 {
+		t.Errorf("expected warm evalSet auth secret to omit Run OwnerReferences, got %+v", liveAuthSecret.OwnerReferences)
+	}
+	tlsSecretKey := types.NamespacedName{
+		Namespace: "eval-runner-sandbox",
+		Name:      pki.ServerSecretName(warmSandboxName),
+	}
+	if err := kubeClient.Get(t.Context(), tlsSecretKey, &corev1.Secret{}); err != nil {
+		t.Fatalf("expected server TLS secret %s to exist: %v", tlsSecretKey.Name, err)
+	}
 	createReadySandboxPodWithNode(t, kubeClient, warmSandboxName, "pod-uid-1", "node-1", "10.0.0.10")
 
 	// Drive reconciliation until Run completes.
@@ -303,17 +325,16 @@ func TestTaskSetPool_ReusesWarmSandboxAcrossMultipleTasksWithCleanOutAndReset(t 
 		}
 	}
 
-	// Verify warm sandbox and auth secret were cleaned up on drain/completion.
+	// Verify warm sandbox, auth secret, and TLS cert secret were cleaned up on drain/completion.
 	if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 		t.Errorf("expected 0 remaining warm sandboxes after drain, got %d", len(remaining))
 	}
 	var authSecret corev1.Secret
-	authSecretKey := types.NamespacedName{
-		Namespace: run.Namespace,
-		Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "kind-suite", "1"),
-	}
 	if err := kubeClient.Get(t.Context(), authSecretKey, &authSecret); err == nil {
-		t.Errorf("expected taskSet auth secret %s to be deleted after drain", authSecretKey.Name)
+		t.Errorf("expected evalSet auth secret %s to be deleted after drain", authSecretKey.Name)
+	}
+	if err := kubeClient.Get(t.Context(), tlsSecretKey, &corev1.Secret{}); err == nil {
+		t.Errorf("expected evalSet TLS cert secret %s to be deleted after drain", tlsSecretKey.Name)
 	}
 }
 
@@ -994,13 +1015,21 @@ func TestTaskSetPool_CleanupOnExecutionDeadlineAndRunDeletion(t *testing.T) {
 		if remaining := listTaskSetSandboxes(t, kubeClient); len(remaining) != 0 {
 			t.Errorf("expected 0 warm sandboxes after Run deletion, got %d", len(remaining))
 		}
+		deletedSandboxName := discovery.EvalSetSandboxNameForRun(run.Name, "delete-set", "1")
 		var authSecret corev1.Secret
 		authSecretKey := types.NamespacedName{
 			Namespace: run.Namespace,
-			Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "delete-set", "1"),
+			Name:      discovery.EvalSetAuthSecretNameForSandbox(deletedSandboxName),
 		}
 		if err := kubeClient.Get(t.Context(), authSecretKey, &authSecret); err == nil {
-			t.Errorf("expected taskSet auth secret %s deleted on Run deletion", authSecretKey.Name)
+			t.Errorf("expected evalSet auth secret %s deleted on Run deletion", authSecretKey.Name)
+		}
+		tlsSecretKey := types.NamespacedName{
+			Namespace: "eval-runner-sandbox",
+			Name:      pki.ServerSecretName(deletedSandboxName),
+		}
+		if err := kubeClient.Get(t.Context(), tlsSecretKey, &corev1.Secret{}); err == nil {
+			t.Errorf("expected evalSet TLS cert secret %s deleted on Run deletion", tlsSecretKey.Name)
 		}
 	})
 }
@@ -2303,6 +2332,18 @@ func TestTaskSetPool_ControllerRestartResumesWarmSandboxFromRunStatus(t *testing
 		if len(servicePortalClient.binds) != 1 || servicePortalClient.binds[0].podUID != "pod-restart-idle-uid" {
 			t.Errorf("expected service portal policy re-bound once for pod-restart-idle-uid, got %+v", servicePortalClient.binds)
 		}
+		if err := kubeClient.Get(t.Context(), types.NamespacedName{
+			Namespace: run.Namespace,
+			Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "restart-idle-set", "1"),
+		}, &corev1.Secret{}); err == nil {
+			t.Errorf("expected legacy run-named auth secret to be cleaned up when warm sandbox is deleted")
+		}
+		if err := kubeClient.Get(t.Context(), types.NamespacedName{
+			Namespace: run.Namespace,
+			Name:      discovery.EvalSetAuthSecretNameForSandbox(existingSandbox.Name),
+		}, &corev1.Secret{}); err == nil {
+			t.Errorf("expected no duplicate sandbox-keyed auth secret to be created when legacy secret exists")
+		}
 	})
 
 	t.Run("resumes in-flight Busy warm sandbox without restarting task or re-running setupCommand", func(t *testing.T) {
@@ -2860,10 +2901,11 @@ func TestTaskSetPool_WriteAheadPersistBeforeSandboxCreate(t *testing.T) {
 		}
 
 		for _, sandboxID := range []string{"1", "2"} {
+			sandboxName := discovery.EvalSetSandboxNameForRun(run.Name, "rollback-set", sandboxID)
 			var authSecret corev1.Secret
 			err := kubeClient.Get(t.Context(), types.NamespacedName{
 				Namespace: run.Namespace,
-				Name:      discovery.EvalSetAuthSecretNameForRun(run.Name, "rollback-set", sandboxID),
+				Name:      discovery.EvalSetAuthSecretNameForSandbox(sandboxName),
 			}, &authSecret)
 			if err == nil {
 				t.Errorf("expected reserved auth secret for sandbox %s cleaned up on rollback", sandboxID)
