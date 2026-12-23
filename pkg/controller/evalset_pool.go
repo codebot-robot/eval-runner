@@ -760,6 +760,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 	}
 
 	resolvedEvalSetImage, evalSetResolvedImages := r.resolveEvalSetSandboxImages(run, run.Status.Evals, plan, taskSet)
+	resolvedMockImages := r.resolveEvalSetMockImages(run, plan, taskSet)
 
 	var imageRegistry string
 	if len(evalSetResolvedImages) > 0 || evalSetHasDeclaredImages(plan, taskSet) {
@@ -786,6 +787,8 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		PrebuildInputHash:      prebuildHash,
 		ImageRegistry:          imageRegistry,
 		ResolvedImages:         evalSetResolvedImages,
+		Mocks:                  taskSet.Mocks,
+		ResolvedMockImages:     resolvedMockImages,
 		ServicePortalIntercept: servicePortalIntercept,
 	})
 

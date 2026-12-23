@@ -3000,4 +3000,58 @@ func TestEvalSetCompatibilityFingerprint(t *testing.T) {
 			t.Errorf("mutating %s did not change compatibility fingerprint (%q)", name, got)
 		}
 	}
+
+	mockSpec := func() EvalSetCompatibilitySpec {
+		spec := baseSpec()
+		spec.Mocks = []v1alpha1.ManifestMockService{
+			{
+				Name: "github", Image: "ghcr.io/example/mock-github:v1", Args: []string{"--seed=default"},
+				Env: map[string]string{"LOG_LEVEL": "info"}, Limits: newLimits("1", "512Mi"),
+				Routes:    []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"api.github.com", "github.com"}, TargetPort: 8080}},
+				Readiness: &v1alpha1.ManifestMockHTTPEndpoint{Path: "/healthz", Port: 8080},
+				Reset:     &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset", Port: 8080},
+			},
+			{
+				Name: "token-broker", ImageBuild: &v1alpha1.ManifestImageBuild{Context: "mocks/token-broker"},
+				Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTP, Hostnames: []string{"tokens.test"}, Port: ptr.To[int32](8080), TargetPort: 8080}},
+			},
+		}
+		spec.ResolvedMockImages = map[string]string{"github": "ghcr.io/example/mock-github:v1", "token-broker": "registry.local/eval-images/repo/spec-abc:sha1"}
+		return spec
+	}
+	mockBaseline := EvalSetCompatibilityFingerprint(mockSpec())
+	if mockBaseline == baseline {
+		t.Fatalf("adding mocks did not change compatibility fingerprint (%q)", mockBaseline)
+	}
+
+	mockEquivalent := mockSpec()
+	mockEquivalent.Mocks[0], mockEquivalent.Mocks[1] = mockEquivalent.Mocks[1], mockEquivalent.Mocks[0]
+	mockEquivalent.Mocks[1].Limits = newLimits("1000m", "536870912")
+	mockEquivalent.Mocks[1].Routes[0].Port = ptr.To[int32](443)
+	mockEquivalent.Mocks[1].Routes[0].Hostnames = []string{"github.com", "api.github.com"}
+	delete(mockEquivalent.ResolvedMockImages, "github")
+	if got := EvalSetCompatibilityFingerprint(mockEquivalent); got != mockBaseline {
+		t.Errorf("canonical equivalent mock spec produced %q, want %q", got, mockBaseline)
+	}
+
+	for name, mutate := range map[string]func(*EvalSetCompatibilitySpec){
+		"mockResolvedImage": func(spec *EvalSetCompatibilitySpec) {
+			spec.ResolvedMockImages["token-broker"] = "registry.local/eval-images/repo/spec-def:sha2"
+		},
+		"mockArgs": func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Args = []string{"--seed=alt"} },
+		"mockEnv":  func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Env["LOG_LEVEL"] = "debug" },
+		"mockLimits": func(spec *EvalSetCompatibilitySpec) {
+			spec.Mocks[0].Limits[corev1.ResourceCPU] = resource.MustParse("2")
+		},
+		"mockRoutePort":  func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Routes[0].TargetPort = 9090 },
+		"mockRouteHosts": func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Routes[0].Hostnames = []string{"github.com"} },
+		"mockReadiness":  func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Readiness.Path = "/readyz" },
+		"mockReset":      func(spec *EvalSetCompatibilitySpec) { spec.Mocks[0].Reset = nil },
+	} {
+		mutated := mockSpec()
+		mutate(&mutated)
+		if got := EvalSetCompatibilityFingerprint(mutated); got == mockBaseline {
+			t.Errorf("mutating %s did not change compatibility fingerprint (%q)", name, got)
+		}
+	}
 }

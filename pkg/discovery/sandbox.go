@@ -15,10 +15,12 @@
 package discovery
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"maps"
 	"regexp"
 	"slices"
@@ -464,6 +466,8 @@ type EvalSetCompatibilitySpec struct {
 	PrebuildInputHash      string
 	ImageRegistry          string
 	ResolvedImages         map[string]string
+	Mocks                  []v1alpha1.ManifestMockService
+	ResolvedMockImages     map[string]string
 	ServicePortalIntercept bool
 }
 
@@ -477,14 +481,8 @@ func EvalSetCompatibilityFingerprint(spec EvalSetCompatibilitySpec) string {
 	writeHashedString(hasher, spec.EvalSetName)
 	writeHashedString(hasher, strings.TrimSpace(spec.Image))
 
-	writeHashedSlice := func(values []string) {
-		writeHashedString(hasher, strconv.Itoa(len(values)))
-		for _, value := range values {
-			writeHashedString(hasher, value)
-		}
-	}
-	writeHashedSlice(spec.SetupCommand)
-	writeHashedSlice(spec.ResetCommand)
+	writeHashedStringSlice(hasher, spec.SetupCommand)
+	writeHashedStringSlice(hasher, spec.ResetCommand)
 
 	resourceTypes := make([]string, 0, len(spec.Resources))
 	for _, manifestResource := range spec.Resources {
@@ -492,26 +490,16 @@ func EvalSetCompatibilityFingerprint(spec EvalSetCompatibilitySpec) string {
 	}
 	slices.Sort(resourceTypes)
 	resourceTypes = slices.Compact(resourceTypes)
-	writeHashedSlice(resourceTypes)
+	writeHashedStringSlice(hasher, resourceTypes)
 
-	writeHashedResourceList := func(limits corev1.ResourceList) {
-		keys := slices.Sorted(maps.Keys(limits))
-		writeHashedString(hasher, strconv.Itoa(len(keys)))
-		for _, key := range keys {
-			quantity := limits[key]
-			mantissa, exponent := quantity.AsCanonicalBytes(nil)
-			writeHashedString(hasher, string(key))
-			writeHashedString(hasher, string(mantissa)+"e"+strconv.FormatInt(int64(exponent), 10))
-		}
-	}
-	writeHashedResourceList(sandboxResourceLimits(spec.Resources))
+	writeHashedResourceList(hasher, sandboxResourceLimits(spec.Resources))
 
 	var dockerLimits corev1.ResourceList
 	if slices.Contains(resourceTypes, v1alpha1.ResourceTypeDocker) ||
 		slices.Contains(resourceTypes, v1alpha1.ResourceTypeKindCluster) {
 		dockerLimits = dockerSidecarResourceLimits(spec.Resources)
 	}
-	writeHashedResourceList(dockerLimits)
+	writeHashedResourceList(hasher, dockerLimits)
 
 	repoCheckout := spec.RepoCheckout
 	if repoCheckout == "" {
@@ -521,15 +509,114 @@ func EvalSetCompatibilityFingerprint(spec EvalSetCompatibilitySpec) string {
 	writeHashedString(hasher, strings.TrimSpace(spec.PrebuildInputHash))
 	writeHashedString(hasher, strings.TrimSpace(spec.ImageRegistry))
 
-	imageKeys := slices.Sorted(maps.Keys(spec.ResolvedImages))
-	writeHashedString(hasher, strconv.Itoa(len(imageKeys)))
-	for _, key := range imageKeys {
-		writeHashedString(hasher, key)
-		writeHashedString(hasher, spec.ResolvedImages[key])
-	}
-
+	writeHashedStringMap(hasher, spec.ResolvedImages)
 	writeHashedString(hasher, strconv.FormatBool(spec.ServicePortalIntercept))
+
+	if len(spec.Mocks) > 0 {
+		writeHashedEvalSetMocks(hasher, spec.Mocks, spec.ResolvedMockImages)
+	}
 	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+func writeHashedStringSlice(hasher hash.Hash, values []string) {
+	writeHashedString(hasher, strconv.Itoa(len(values)))
+	for _, value := range values {
+		writeHashedString(hasher, value)
+	}
+}
+
+func writeHashedStringMap(hasher hash.Hash, values map[string]string) {
+	keys := slices.Sorted(maps.Keys(values))
+	writeHashedString(hasher, strconv.Itoa(len(keys)))
+	for _, key := range keys {
+		writeHashedString(hasher, key)
+		writeHashedString(hasher, values[key])
+	}
+}
+
+func writeHashedResourceList(hasher hash.Hash, limits corev1.ResourceList) {
+	keys := slices.Sorted(maps.Keys(limits))
+	writeHashedString(hasher, strconv.Itoa(len(keys)))
+	for _, key := range keys {
+		quantity := limits[key]
+		mantissa, exponent := quantity.AsCanonicalBytes(nil)
+		writeHashedString(hasher, string(key))
+		writeHashedString(hasher, string(mantissa)+"e"+strconv.FormatInt(int64(exponent), 10))
+	}
+}
+
+func mockRouteEffectivePort(route v1alpha1.ManifestMockRoute) int32 {
+	if route.Port != nil {
+		return *route.Port
+	}
+	switch route.Protocol {
+	case v1alpha1.MockProtocolHTTP:
+		return 80
+	case v1alpha1.MockProtocolHTTPS:
+		return 443
+	default:
+		return 0
+	}
+}
+
+func writeHashedEvalSetMocks(hasher hash.Hash, mocks []v1alpha1.ManifestMockService, resolvedMockImages map[string]string) {
+	writeHashedString(hasher, "evalset-mocks/v1")
+	sortedMocks := slices.Clone(mocks)
+	slices.SortFunc(sortedMocks, func(first, second v1alpha1.ManifestMockService) int {
+		return cmp.Compare(first.Name, second.Name)
+	})
+	writeHashedString(hasher, strconv.Itoa(len(sortedMocks)))
+	for _, mock := range sortedMocks {
+		writeHashedString(hasher, mock.Name)
+		mockImage := cmp.Or(strings.TrimSpace(resolvedMockImages[mock.Name]), strings.TrimSpace(mock.Image))
+		if mockImage == "" && mock.ImageBuild != nil {
+			mockImage = "imageBuild:" + ImageBuildSpecFingerprint(*mock.ImageBuild)
+		}
+		writeHashedString(hasher, mockImage)
+		writeHashedStringSlice(hasher, mock.Args)
+		writeHashedStringMap(hasher, mock.Env)
+		writeHashedResourceList(hasher, mock.Limits)
+
+		type canonicalMockRoute struct {
+			protocol      string
+			effectivePort int32
+			targetPort    int32
+			hostnames     []string
+		}
+		routes := make([]canonicalMockRoute, 0, len(mock.Routes))
+		for _, route := range mock.Routes {
+			hostnames := slices.Clone(route.Hostnames)
+			slices.Sort(hostnames)
+			routes = append(routes, canonicalMockRoute{
+				protocol: string(route.Protocol), effectivePort: mockRouteEffectivePort(route),
+				targetPort: route.TargetPort, hostnames: slices.Compact(hostnames),
+			})
+		}
+		slices.SortFunc(routes, func(first, second canonicalMockRoute) int {
+			return cmp.Or(
+				cmp.Compare(first.protocol, second.protocol),
+				cmp.Compare(first.effectivePort, second.effectivePort),
+				cmp.Compare(first.targetPort, second.targetPort),
+				slices.Compare(first.hostnames, second.hostnames),
+			)
+		})
+		writeHashedString(hasher, strconv.Itoa(len(routes)))
+		for _, route := range routes {
+			writeHashedString(hasher, route.protocol)
+			writeHashedString(hasher, strconv.FormatInt(int64(route.effectivePort), 10))
+			writeHashedString(hasher, strconv.FormatInt(int64(route.targetPort), 10))
+			writeHashedStringSlice(hasher, route.hostnames)
+		}
+		for _, endpoint := range []*v1alpha1.ManifestMockHTTPEndpoint{mock.Readiness, mock.Reset} {
+			if endpoint == nil {
+				writeHashedString(hasher, "none")
+				continue
+			}
+			writeHashedString(hasher, "http")
+			writeHashedString(hasher, endpoint.Path)
+			writeHashedString(hasher, strconv.FormatInt(int64(endpoint.Port), 10))
+		}
+	}
 }
 
 func namedResourceForRun(prefix, runName, identifier, hashInput string) string {
