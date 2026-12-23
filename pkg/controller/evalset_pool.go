@@ -2378,7 +2378,8 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 			continue
 		}
 
-		// Collect eligible ready Pending tasks for this taskSet in run.Status.Tasks order.
+		// Collect eligible ready Pending tasks for this taskSet, ranked by warm
+		// scheduler ROI while preserving run.Status.Evals order on equal ROI.
 		var pendingTasks []v1alpha1.EvalStatus
 		for _, task := range run.Status.Evals {
 			if task.Phase != v1alpha1.EvalPhasePending {
@@ -2394,6 +2395,9 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				continue
 			}
 			pendingTasks = append(pendingTasks, task)
+		}
+		if len(pendingTasks) > 1 {
+			pendingTasks = r.rankPendingEvals(run, pendingTasks, plan.manifestTasksByID, poolScheduler.evalAffinityForRun(ctx, run), true)
 		}
 
 		taskIndex := 0
@@ -2709,6 +2713,7 @@ func (r *RunReconciler) planSlotAllocations(
 	plan *evalSetPlan,
 	availableSlots int,
 	availableKindSlots int,
+	evalAffinity map[string]string,
 ) slotAllocationPlan {
 	if availableSlots <= 0 {
 		return slotAllocationPlan{}
@@ -2785,25 +2790,24 @@ func (r *RunReconciler) planSlotAllocations(
 
 	// Phase 2: Allocate slots to ready standalone tasks so they are not starved
 	// behind multi-sandbox scale-out within taskSets.
+	var readyStandaloneEvals []v1alpha1.EvalStatus
+	for _, task := range run.Status.Evals {
+		if task.Phase != v1alpha1.EvalPhasePending || plan.isPooledTask(task.ID) {
+			continue
+		}
+		if requiredPrebuilds := plan.requiredPrebuildsByEvalID[task.ID]; len(requiredPrebuilds) > 0 && !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
+			continue
+		}
+		readyStandaloneEvals = append(readyStandaloneEvals, task)
+	}
+	readyStandaloneEvals = r.rankPendingEvals(run, readyStandaloneEvals, plan.manifestTasksByID, evalAffinity, false)
 	standaloneSlots := 0
 	standaloneKindSlots := 0
-	for _, task := range run.Status.Evals {
+	for _, task := range readyStandaloneEvals {
 		if remainingSlots <= 0 {
 			break
 		}
-		if task.Phase != v1alpha1.EvalPhasePending {
-			continue
-		}
-		if plan.isPooledTask(task.ID) {
-			continue
-		}
-		manifestTask, exists := plan.manifestTasksByID[task.ID]
-		if requiredPrebuilds := plan.requiredPrebuildsByEvalID[task.ID]; len(requiredPrebuilds) > 0 {
-			if !arePrebuildsReady(requiredPrebuilds, prebuildPhases) {
-				continue
-			}
-		}
-		if exists && taskRequiresDinD(manifestTask) {
+		if manifestTask, exists := plan.manifestTasksByID[task.ID]; exists && taskRequiresDinD(manifestTask) {
 			if remainingKindSlots <= 0 {
 				continue
 			}

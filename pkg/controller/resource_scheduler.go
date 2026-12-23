@@ -830,3 +830,37 @@ func (r *RunReconciler) buildEvalAction(
 		ExecutionCost: perSampleCost * float64(additional), SetupCost: setupCost, WarmSandbox: warmSandbox, Superseded: isRunSuperseded(run),
 	}
 }
+
+// rankPendingEvals returns a copy of evals with pending items ordered by
+// descending scheduler ROI while preserving existing slice order on equal ROI.
+func (r *RunReconciler) rankPendingEvals(
+	run *v1alpha1.Run,
+	evals []v1alpha1.EvalStatus,
+	manifestEvalsByID map[string]v1alpha1.ManifestEval,
+	evalAffinity map[string]string,
+	warmSandbox bool,
+) []v1alpha1.EvalStatus {
+	if countPendingEvals(evals) <= 1 {
+		return evals
+	}
+	type scoredEval struct {
+		eval v1alpha1.EvalStatus
+		roi  float64
+	}
+	scored := make([]scoredEval, len(evals))
+	for i, evalStatus := range evals {
+		roi := 0.0
+		if evalStatus.Phase == v1alpha1.EvalPhasePending {
+			roi = scheduler.Score(r.buildEvalAction(run, evalStatus, manifestEvalsByID[evalStatus.ID], evalAffinity[evalStatus.ID], 0, warmSandbox)).ROI
+		}
+		scored[i] = scoredEval{eval: evalStatus, roi: roi}
+	}
+	slices.SortStableFunc(scored, func(left, right scoredEval) int {
+		return cmp.Compare(right.roi, left.roi)
+	})
+	ranked := make([]v1alpha1.EvalStatus, len(evals))
+	for i, item := range scored {
+		ranked[i] = item.eval
+	}
+	return ranked
+}
