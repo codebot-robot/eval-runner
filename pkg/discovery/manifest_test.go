@@ -3916,9 +3916,81 @@ evalSets:
 		{"uppercase hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
 			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"API.github.com"}
 		}, "invalid hostname"},
-		{"IP literal hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
+		{"IP literal hostname on HTTPS", func(sets *[]v1alpha1.ManifestEvalSet) {
 			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
 		}, "invalid hostname"},
+		{"metadata IP on HTTPS port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Port = port(80)
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, "invalid hostname"},
+		{"metadata IP on HTTP non-80 port", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Port = port(8080)
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, "invalid hostname"},
+		{"arbitrary IP literal on HTTP", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"10.0.0.1"}
+		}, "invalid hostname"},
+		{"wildcard on metadata IP", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"*.169.254.169.254"}
+		}, "invalid hostname"},
+		{"metadata IP and hostname on HTTP default port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254", "metadata.google.internal"}
+		}, ""},
+		{"metadata IP on HTTP explicit port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Port = port(80)
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, ""},
+		{"duplicate metadata IP across mocks on port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+			other := validMock()
+			other.Name = "metadata"
+			other.Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			other.Routes[0].Port = port(80)
+			other.Routes[0].Hostnames = []string{"169.254.169.254"}
+			(*sets)[0].Mocks = append((*sets)[0].Mocks, other)
+		}, "duplicate route"},
+		{"metadata IP conflicts with gcp-project default port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, "gcp-project"},
+		{"metadata IP conflicts with gcp-project explicit port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Port = port(80)
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, "gcp-project"},
+		{"metadata hostname conflicts with gcp-project default port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"metadata.google.internal"}
+		}, "gcp-project"},
+		{"metadata wildcard conflicts with gcp-project port 80", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes[0].Protocol = v1alpha1.MockProtocolHTTP
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"*.google.internal"}
+		}, "gcp-project"},
+		{"metadata hostname on HTTPS port 80 conflicts with gcp-project", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes[0].Port = port(80)
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"metadata.google.internal"}
+		}, "gcp-project"},
+		{"metadata hostname on non-80 ports allowed with gcp-project", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+			(*sets)[0].Mocks[0].Routes = []v1alpha1.ManifestMockRoute{
+				{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"metadata.google.internal"}, TargetPort: 8080},
+				{Protocol: v1alpha1.MockProtocolHTTP, Port: port(8080), Hostnames: []string{"metadata.google.internal"}, TargetPort: 8081},
+			}
+		}, ""},
+		{"unrelated mock allowed with gcp-project", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Resources = []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeGCPProject}}
+		}, ""},
 		{"localhost hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
 			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"localhost"}
 		}, "invalid hostname"},
