@@ -39,6 +39,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/artifacts/gcs"
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
+	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/stats"
@@ -15997,7 +15998,7 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			ArtifactSink: sink,
 		}
 
-		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window)
+		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window, baselineReuseOptions{})
 		if err != nil {
 			t.Fatalf("findCompletedBaselineRun failed: %v", err)
 		}
@@ -16050,7 +16051,7 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			ArtifactSink: sink,
 		}
 
-		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window)
+		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window, baselineReuseOptions{})
 		if err != nil {
 			t.Fatalf("findCompletedBaselineRun failed: %v", err)
 		}
@@ -16094,7 +16095,7 @@ func TestComparisonReconciler_BaselineReuse_MatchedTasksValidation(t *testing.T)
 			ArtifactSink: sink,
 		}
 
-		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window)
+		found, err := reconciler.findCompletedBaselineRun(t.Context(), "eval-runner", repoURL, commit, model, tasks, window, baselineReuseOptions{})
 		if err != nil {
 			t.Fatalf("findCompletedBaselineRun failed: %v", err)
 		}
@@ -18258,7 +18259,7 @@ func TestEnsureBatchRun_InheritsLabels(t *testing.T) {
 	window := v1alpha1.SampleRange{Start: 9, End: 16}
 
 	// 1. Candidate batch Run
-	candBatchRunName, err := r.ensureBatchRun(t.Context(), comp, candTemplate, RoleCandidate, tasks, window, 2)
+	candBatchRunName, err := r.ensureBatchRun(t.Context(), comp, candTemplate, RoleCandidate, tasks, window, 2, baselineReuseOptions{})
 	if err != nil {
 		t.Fatalf("ensureBatchRun for candidate failed: %v", err)
 	}
@@ -18288,7 +18289,7 @@ func TestEnsureBatchRun_InheritsLabels(t *testing.T) {
 	}
 
 	// 2. Baseline batch Run
-	baseBatchRunName, err := r.ensureBatchRun(t.Context(), comp, baseTemplate, RoleBaseline, tasks, window, 2)
+	baseBatchRunName, err := r.ensureBatchRun(t.Context(), comp, baseTemplate, RoleBaseline, tasks, window, 2, baselineReuseOptions{})
 	if err != nil {
 		t.Fatalf("ensureBatchRun for baseline failed: %v", err)
 	}
@@ -18334,7 +18335,7 @@ func TestEnsureBatchRun_InheritsLabels(t *testing.T) {
 			Model: "mockllm/model",
 		},
 	}
-	legacyBatchRunName, err := r.ensureBatchRun(t.Context(), comp, legacyTemplate, RoleCandidate, tasks, window, 3)
+	legacyBatchRunName, err := r.ensureBatchRun(t.Context(), comp, legacyTemplate, RoleCandidate, tasks, window, 3, baselineReuseOptions{})
 	if err != nil {
 		t.Fatalf("ensureBatchRun for legacy template failed: %v", err)
 	}
@@ -19306,7 +19307,7 @@ func TestComparisonReconciler_BatchDiscovery_StaleExtensionRunWithDifferentCommi
 	}
 
 	// 2. Verify ensureBatchRun refuses to adopt stale existingRun and returns an explicit error
-	_, err := f.reconciler.ensureBatchRun(ctx, &curComp, f.cand2Run, RoleCandidate, []string{f.taskID}, v1alpha1.SampleRange{Start: 2, End: 2}, 2)
+	_, err := f.reconciler.ensureBatchRun(ctx, &curComp, f.cand2Run, RoleCandidate, []string{f.taskID}, v1alpha1.SampleRange{Start: 2, End: 2}, 2, baselineReuseOptions{})
 	if err == nil || !strings.Contains(err.Error(), "stale batch run") || !strings.Contains(err.Error(), "cleanup pending") {
 		t.Fatalf("expected stale batch run error, got %v", err)
 	}
@@ -19320,7 +19321,7 @@ func TestComparisonReconciler_BatchDiscovery_StaleExtensionRunWithDifferentCommi
 	if err := f.client.Delete(ctx, staleBatch2Run); err != nil {
 		t.Fatalf("delete run with finalizer failed: %v", err)
 	}
-	_, err = f.reconciler.ensureBatchRun(ctx, &curComp, f.cand2Run, RoleCandidate, []string{f.taskID}, v1alpha1.SampleRange{Start: 2, End: 2}, 2)
+	_, err = f.reconciler.ensureBatchRun(ctx, &curComp, f.cand2Run, RoleCandidate, []string{f.taskID}, v1alpha1.SampleRange{Start: 2, End: 2}, 2, baselineReuseOptions{})
 	if err == nil || !strings.Contains(err.Error(), "waiting for cleanup") {
 		t.Fatalf("expected terminating batch run error, got %v", err)
 	}
@@ -20418,4 +20419,165 @@ func TestComparisonReconciler_RepeatableCommandEvalExtraSamples(t *testing.T) {
 			t.Fatalf("expected ExtraSamples=False/%s, got %+v", v1alpha1.ConditionReasonExtraSamplesNoEligibleEvals, condition)
 		}
 	})
+
+	t.Run("ReusesTopUpBaselinesAndRecoversIdempotently", func(t *testing.T) {
+		requireNoError := func(err error) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		commandEval := v1alpha1.ManifestEval{
+			ID: "k8s/fix-pod", Spec: "k8s/fix-pod",
+			Command:   []string{"bash", "run.sh"},
+			Resources: []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}},
+		}
+		otherEval := v1alpha1.ManifestEval{ID: "docs/already-done", Spec: "evals/doc.py@done"}
+		fakeClient, fakeStorage, reconciler, request := setupFixture(t, "reuse-comp", commandEval, 3)
+
+		// Add a second decided eval so broader top-up Runs verify unscheduled evals stay intact.
+		rawManifest, err := json.Marshal(v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{commandEval, otherEval}})
+		requireNoError(err)
+		fakeStorage.Objects["test-bucket/runs/cand-commit/manifest.json"] = fakes.FakeObject{Data: rawManifest}
+		for _, seed := range []struct{ name, commit string }{{"reuse-comp-base", "base-commit"}, {"reuse-comp-cand", "cand-commit"}} {
+			var seedRun v1alpha1.Run
+			requireNoError(fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: seed.name}, &seedRun))
+			seedRun.Status.Evals = append(seedRun.Status.Evals, v1alpha1.EvalStatus{
+				ID: otherEval.ID, Phase: v1alpha1.EvalPhaseCompleted,
+				LogPath: storeSingleSample(fakeStorage, seed.commit, seed.name, otherEval.ID, 1.0), Samples: 1, PossibleSamples: 1,
+			})
+			requireNoError(fakeClient.Status().Update(t.Context(), &seedRun))
+		}
+		createTopUpRun := func(name, url string, score float64) *v1alpha1.Run {
+			topUpRun := &v1alpha1.Run{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+				Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: url, Commit: "base-commit"}, Model: modelName},
+				Status: v1alpha1.RunStatus{
+					Phase: v1alpha1.RunPhaseCompleted,
+					Evals: []v1alpha1.EvalStatus{
+						{ID: commandEval.ID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: storeSingleSample(fakeStorage, "base-commit", name, commandEval.ID, score), Samples: 1, PossibleSamples: 1},
+						{ID: otherEval.ID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: storeSingleSample(fakeStorage, "base-commit", name, otherEval.ID, 1.0), Samples: 1, PossibleSamples: 1},
+					},
+				},
+			}
+			requireNoError(fakeClient.Create(t.Context(), topUpRun))
+			return topUpRun
+		}
+		createTopUpRun("base-abc-2", strings.TrimSuffix(repoURL, ".git"), 0.0)
+		createTopUpRun("base-abc-3", repoURL, 1.0)
+		completeCandidateBatch := func(name string, sampleRange *v1alpha1.SampleRange) {
+			var run v1alpha1.Run
+			requireNoError(fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: name}, &run))
+			run.Status = completedStatus(fakeStorage, "cand-commit", name, commandEval.ID, 1.0, sampleRange, nil)
+			requireNoError(fakeClient.Status().Update(t.Context(), &run))
+		}
+
+		// Batch 2 reuses base-abc-2 (no -b2-base created) with a non-controller OwnerReference.
+		comparison := reconcileAndGet(t, fakeClient, reconciler, request)
+		if len(comparison.Status.Batches) != 2 || comparison.Status.Batches[1].BaselineRun != "base-abc-2" {
+			t.Fatalf("batch 2 = %+v, want baseline base-abc-2", comparison.Status.Batches)
+		}
+		if err := fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: "reuse-comp-b2-base"}, &v1alpha1.Run{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("expected no reuse-comp-b2-base, got err=%v", err)
+		}
+		var reusedRun v1alpha1.Run
+		requireNoError(fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: "base-abc-2"}, &reusedRun))
+		if !slices.ContainsFunc(reusedRun.OwnerReferences, func(ref metav1.OwnerReference) bool {
+			return ref.UID == comparison.UID && ref.Kind == "Comparison" && ref.Controller != nil && !*ref.Controller
+		}) {
+			t.Fatalf("expected non-controller OwnerReference on base-abc-2, got %+v", reusedRun.OwnerReferences)
+		}
+
+		// Batch 3 reuses base-abc-3 without double-reusing base-abc-2; stale-read recovery keeps owned runs ahead of earlier unowned runs.
+		completeCandidateBatch(comparison.Status.Batches[1].CandidateRun, comparison.Status.Batches[1].SampleRange)
+		comparison = reconcileAndGet(t, fakeClient, reconciler, request)
+		lateUnowned := createTopUpRun("base-0-late", repoURL, 0.0)
+		comparison.Status.Batches = comparison.Status.Batches[:1]
+		requireNoError(fakeClient.Status().Update(t.Context(), &comparison))
+		comparison = reconcileAndGet(t, fakeClient, reconciler, request)
+		if len(comparison.Status.Batches) != 3 || comparison.Status.Batches[1].BaselineRun != "base-abc-2" || comparison.Status.Batches[2].BaselineRun != "base-abc-3" {
+			t.Fatalf("recovered batches = %+v, want [reuse-comp-base, base-abc-2, base-abc-3]", comparison.Status.Batches)
+		}
+
+		// Batch 4 falls back to reuse-comp-b4-base once unused baselines are exhausted and keeps otherEval intact.
+		requireNoError(fakeClient.Delete(t.Context(), lateUnowned))
+		completeCandidateBatch(comparison.Status.Batches[2].CandidateRun, comparison.Status.Batches[2].SampleRange)
+		comparison = reconcileAndGet(t, fakeClient, reconciler, request)
+		if len(comparison.Status.Batches) != 4 || comparison.Status.Batches[3].BaselineRun != "reuse-comp-b4-base" {
+			t.Fatalf("batch 4 = %+v, want reuse-comp-b4-base", comparison.Status.Batches)
+		}
+		for _, evalStatus := range comparison.Status.Evals {
+			if evalStatus.ID == otherEval.ID && evalStatus.Pairs != 1 {
+				t.Fatalf("expected unscheduled %s to keep 1 pair, got %+v", otherEval.ID, evalStatus)
+			}
+		}
+	})
+}
+
+func TestFindCompletedBaselineRun_RepeatableReuseFilters(t *testing.T) {
+	scheme := setupScheme(t)
+	sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakes.NewFakeStorageClient()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const (
+		namespace = "eval-runner"
+		repoURL   = "https://github.com/gke-labs/kube-agents.git"
+		baseSHA   = "base-commit"
+		modelName = "mockllm/model"
+		evalID    = "k8s/fix-pod"
+		ownerUID  = types.UID("comp-uid")
+	)
+	makeBaseline := func(runNamespace, name, url, commit, model, logCommit string, samples, possible int, labels, annotations map[string]string, ownerRefs []metav1.OwnerReference) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: runNamespace, Labels: labels, Annotations: annotations, OwnerReferences: ownerRefs},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: url, Commit: commit}, Model: model},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{{
+					ID: evalID, Phase: v1alpha1.EvalPhaseCompleted,
+					LogPath: fmt.Sprintf("gs://test-bucket/runs/%s/%s/%s/log.json", logCommit, name, evalID),
+					Samples: samples, PossibleSamples: possible,
+				}},
+			},
+		}
+	}
+
+	objects := []client.Object{
+		makeBaseline(namespace, "base-0-pr", repoURL, baseSHA, modelName, baseSHA, 1, 1, map[string]string{LabelPR: "42"}, nil, nil),
+		makeBaseline(namespace, "base-0-replay", repoURL, baseSHA, modelName, baseSHA, 1, 1, nil, map[string]string{discovery.AnnotationModelCacheMode: "replay"}, nil),
+		makeBaseline(namespace, "base-0-commit", repoURL, "other-sha", modelName, "other-sha", 1, 1, nil, nil, nil),
+		makeBaseline(namespace, "base-0-model", repoURL, baseSHA, "other/model", baseSHA, 1, 1, nil, nil, nil),
+		makeBaseline(namespace, "base-0-prefix", repoURL, baseSHA, modelName, "wrong-sha", 1, 1, nil, nil, nil),
+		makeBaseline("other-ns", "base-0-ns", repoURL, baseSHA, modelName, baseSHA, 1, 1, nil, nil, nil),
+		makeBaseline(namespace, "base-0-limit1-finite", repoURL, baseSHA, modelName, baseSHA, 1, 16, nil, nil, nil),
+		makeBaseline(namespace, "base-1-excluded", repoURL, baseSHA, modelName, baseSHA, 1, 1, nil, nil, nil),
+		makeBaseline(namespace, "base-2-unowned", strings.TrimSuffix(repoURL, ".git"), baseSHA, modelName, baseSHA, 1, 1, nil, nil, nil),
+		makeBaseline(namespace, "base-3-owned", repoURL, baseSHA, modelName, baseSHA, 1, 1, nil, nil, []metav1.OwnerReference{{UID: ownerUID}}),
+	}
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	reconciler := &ComparisonReconciler{Client: fakeClient, Scheme: scheme, ArtifactSink: sink}
+	window := v1alpha1.SampleRange{Start: 9, End: 9}
+	options := baselineReuseOptions{allowRepeatable: true, excludeRuns: map[string]struct{}{"base-1-excluded": {}}, preferOwnerUID: ownerUID}
+
+	found, err := reconciler.findCompletedBaselineRun(t.Context(), namespace, repoURL, baseSHA, modelName, []string{evalID}, window, options)
+	if err != nil || found == nil || found.Name != "base-3-owned" {
+		t.Fatalf("with preferOwnerUID got (%v, %v), want base-3-owned", found, err)
+	}
+	options.excludeRuns["base-3-owned"] = struct{}{}
+	found, err = reconciler.findCompletedBaselineRun(t.Context(), namespace, repoURL, baseSHA, modelName, []string{evalID}, window, options)
+	if err != nil || found == nil || found.Name != "base-2-unowned" {
+		t.Fatalf("after excluding owned got (%v, %v), want base-2-unowned", found, err)
+	}
+	if found, err = reconciler.findCompletedBaselineRun(t.Context(), namespace, repoURL, baseSHA, "", []string{evalID}, window, options); err != nil || found != nil {
+		t.Fatalf("with empty model got (%v, %v), want nil", found, err)
+	}
+	// Finite Inspect mode (allowRepeatable=false) and Inspect recovery must still require exact LabelBatchKey.
+	if found, err = reconciler.findCompletedBaselineRun(t.Context(), namespace, repoURL, baseSHA, modelName, []string{evalID}, window, baselineReuseOptions{}); err != nil || found != nil {
+		t.Fatalf("with allowRepeatable=false got (%v, %v), want nil", found, err)
+	}
+	inspectManifest := &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "docs/multi", Spec: "evals/doc.py@multi"}}}
+	inspectBatch := &v1alpha1.Run{Spec: v1alpha1.RunSpec{Evals: []string{"docs/multi"}, SampleRange: &v1alpha1.SampleRange{Start: 5, End: 5}}}
+	if reconciler.isRepeatableBatchRun(t.Context(), &v1alpha1.Run{}, &v1alpha1.Run{}, inspectBatch, &inspectManifest) {
+		t.Fatalf("expected finite Inspect batch to stay on exact LabelBatchKey recovery")
+	}
 }
