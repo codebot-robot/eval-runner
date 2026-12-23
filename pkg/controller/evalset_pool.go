@@ -124,6 +124,7 @@ type warmSandboxAdvanceItem struct {
 	taskSet       v1alpha1.ManifestEvalSet
 	taskSetExists bool
 	shouldDrain   bool
+	drainPools    bool
 }
 
 type warmSandboxAdvanceOutcome struct {
@@ -921,6 +922,192 @@ func (r *RunReconciler) teardownWarmSandbox(
 	return true
 }
 
+// isWarmSandboxParkEligible reports whether a warm evalSet sandbox can be safely
+// retained for cross-Run reuse instead of deleted. Only sandboxes with a setupCommand
+// and no exclusive pooled-resource lease (gcp-project/gke-cluster) on non-draining,
+// non-superseded Runs within deadline are eligible.
+func (r *RunReconciler) isWarmSandboxParkEligible(run *v1alpha1.Run, evalSet v1alpha1.ManifestEvalSet, warm *warmSandbox, drainPools bool) bool {
+	return r.warmEvalSetIdleTTL() > 0 && !drainPools && warm != nil && len(evalSet.SetupCommand) > 0 &&
+		!isRunSuperseded(run) && !r.isExecutionDeadlineExceeded(run.Status.ExecutionDeadline) &&
+		warm.gcpProject == "" && warm.gkeCluster == "" &&
+		!evalSetRequiresGCPProject(evalSet) && !evalSetRequiresGKECluster(evalSet)
+}
+
+// parkWarmSandbox detaches a healthy warm evalSet sandbox from its originating Run
+// so follow-up Runs can reuse its setupCommand state without cold-booting. When
+// needsReset is true and resetCommand is configured, it runs resetCommand first so
+// parked sandboxes are always clean; any failure falls back to teardown.
+func (r *RunReconciler) parkWarmSandbox(
+	ctx context.Context, run *v1alpha1.Run, evalSet v1alpha1.ManifestEvalSet, warm *warmSandbox,
+	kubernetesSandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, needsReset bool,
+) (bool, *evalSetStepTimingObservation) {
+	logger := log.FromContext(ctx).WithValues("run", run.Name, "evalSet", evalSet.Name, "sandbox", warm.sandboxName)
+	if kubernetesSandbox == nil || pod == nil {
+		var observeErr error
+		if kubernetesSandbox, pod, observeErr = r.observeTaskSetSandboxAndPod(ctx, warm, nil); observeErr != nil {
+			logger.Error(observeErr, "Failed to observe warm evalSet sandbox before parking; tearing down")
+			return false, nil
+		}
+	}
+	if discovery.IsParkedEvalSetSandbox(kubernetesSandbox) {
+		return true, nil
+	}
+	if warmSandboxPodFailureReason(kubernetesSandbox, pod) != "" ||
+		strings.TrimSpace(kubernetesSandbox.Annotations[discovery.AnnotationEvalSetFingerprint]) == "" {
+		return false, nil
+	}
+
+	var resetTiming *evalSetStepTimingObservation
+	if needsReset && len(evalSet.ResetCommand) > 0 {
+		resetStartedAt := r.now()
+		clientCtx, clientCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
+		sandboxClient, clientErr := r.newTaskSetSandboxClient(clientCtx, run, evalSet.Name, warm.sandboxID, kubernetesSandbox, pod)
+		clientCancel()
+		if clientErr != nil {
+			logger.Error(clientErr, "Failed to connect to warm evalSet sandbox for pre-park reset; tearing down")
+			return false, &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0), failed: true}
+		}
+		defer func() {
+			if closeErr := sandboxClient.Close(); closeErr != nil {
+				logger.V(1).Info("Failed to close evalSet sandbox client after pre-park reset", "error", closeErr)
+			}
+		}()
+
+		resetCtx, resetCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.effectiveEvalSetResetTimeout(evalSet))
+		workingDir := resolveSandboxWorkingDir(resetCtx, run, evalSet.RepoCheckout, evalSet.Workdir, evalPhaseCommand, sandboxClient)
+		execResult, execErr := executeSandboxWithTimeout(resetCtx, sandboxClient, sandboxclient.ProcessConfig{
+			Command: evalSet.ResetCommand,
+			Cwd:     workingDir,
+			Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, evalSet.Prebuild)),
+		})
+		resetCancel()
+		if execErr != nil || execResult == nil || execResult.ExitCode != 0 {
+			exitCode := int32(-1)
+			if execResult != nil {
+				exitCode = execResult.ExitCode
+			}
+			logger.Info("Pre-park resetCommand failed; tearing down warm evalSet sandbox", "exitCode", exitCode, "error", execErr)
+			return false, &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0), failed: true}
+		}
+		resetTiming = &evalSetStepTimingObservation{duration: max(r.now().Sub(resetStartedAt), 0)}
+	}
+
+	parked := kubernetesSandbox.DeepCopy()
+	if parked.Labels == nil {
+		parked.Labels = make(map[string]string)
+	}
+	delete(parked.Labels, discovery.LabelRunName)
+	delete(parked.Labels, discovery.LabelRunNamespace)
+	delete(parked.Labels, discovery.LabelRunUID)
+	parked.Labels[discovery.LabelEvalSetParked] = "true"
+	if parked.Annotations == nil {
+		parked.Annotations = make(map[string]string)
+	}
+	parked.Annotations[discovery.AnnotationEvalSetIdleSince] = r.now().UTC().Format(time.RFC3339Nano)
+	if err := r.Patch(ctx, parked, client.MergeFrom(kubernetesSandbox)); err != nil {
+		logger.Error(err, "Failed to park warm evalSet sandbox; tearing down")
+		return false, resetTiming
+	}
+	logger.Info("Parked idle warm evalSet sandbox for reuse")
+	return true, resetTiming
+}
+
+func (r *RunReconciler) parkOrTeardownWarmSandbox(
+	ctx context.Context, run *v1alpha1.Run, pool *evalSetPool, warm *warmSandbox, evalSet v1alpha1.ManifestEvalSet,
+	kubernetesSandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod, needsReset, drainPools bool,
+) bool {
+	if r.isWarmSandboxParkEligible(run, evalSet, warm, drainPools) {
+		parked, resetTiming := r.parkWarmSandbox(ctx, run, evalSet, warm, kubernetesSandbox, pod, needsReset)
+		if resetTiming != nil {
+			pool.recordResetTiming(resetTiming.duration, resetTiming.failed)
+		}
+		if parked {
+			delete(pool.sandboxes, warm.sandboxID)
+			return true
+		}
+	}
+	return r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
+}
+
+// parkedSandboxIdleSince parses AnnotationEvalSetIdleSince and falls back to
+// CreationTimestamp when missing or malformed so a bad annotation can never prevent TTL expiry.
+func parkedSandboxIdleSince(sandbox *sandboxv1beta1.Sandbox) time.Time {
+	raw := strings.TrimSpace(sandbox.Annotations[discovery.AnnotationEvalSetIdleSince])
+	if raw == "" {
+		return sandbox.CreationTimestamp.Time
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return sandbox.CreationTimestamp.Time
+	}
+	return parsed
+}
+
+func (r *RunReconciler) deleteParkedWarmSandbox(ctx context.Context, sandbox *sandboxv1beta1.Sandbox, reason string) (bool, error) {
+	deleted := true
+	if err := r.Delete(ctx, sandbox); err != nil {
+		if !apierrors.IsNotFound(err) {
+			return false, err
+		}
+		deleted = false
+	}
+	r.cleanupEvalSetAuthToken(ctx, "", "", sandbox.Annotations[discovery.AnnotationEvalSetName],
+		sandbox.Annotations[discovery.AnnotationEvalSetSandboxID], types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name})
+	if deleted {
+		log.FromContext(ctx).Info("Reclaimed parked warm evalSet sandbox",
+			"sandbox", sandbox.Name, "evalSet", sandbox.Annotations[discovery.AnnotationEvalSetName], "reason", reason)
+	}
+	return deleted, nil
+}
+
+// ReclaimParkedWarmSandboxes deletes parked warm evalSet sandboxes whose idle TTL has expired
+// or whose underlying pod is missing, terminating, or failed, cleaning up their auth and TLS secrets.
+func (r *RunReconciler) ReclaimParkedWarmSandboxes(ctx context.Context) (int, error) {
+	reader := r.uncachedReader()
+	if reader == nil {
+		return 0, nil
+	}
+	var list sandboxv1beta1.SandboxList
+	if err := reader.List(ctx, &list, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+		discovery.LabelRole:          discovery.RoleEvalSet,
+		discovery.LabelEvalSetParked: "true",
+	}); err != nil {
+		return 0, fmt.Errorf("listing parked warm evalSet sandboxes: %w", err)
+	}
+	now, ttl := r.now(), r.warmEvalSetIdleTTL()
+	reclaimed := 0
+	var errs []error
+	for i := range list.Items {
+		sandbox := &list.Items[i]
+		if !sandbox.DeletionTimestamp.IsZero() || !discovery.IsParkedEvalSetSandbox(sandbox) {
+			continue
+		}
+		reason := ""
+		idleSince := parkedSandboxIdleSince(sandbox)
+		if ttl <= 0 {
+			reason = "parking disabled"
+		} else if !idleSince.IsZero() && !now.Before(idleSince.Add(ttl)) {
+			reason = "idle TTL expired"
+		} else {
+			pod, podErr := r.observeSandboxPod(ctx, reader, sandbox)
+			if podErr != nil {
+				errs = append(errs, fmt.Errorf("observing parked sandbox %s pod: %w", sandbox.Name, podErr))
+				continue
+			}
+			reason = warmSandboxPodFailureReason(sandbox, pod)
+		}
+		if reason == "" {
+			continue
+		}
+		if deleted, deleteErr := r.deleteParkedWarmSandbox(ctx, sandbox, reason); deleteErr != nil {
+			errs = append(errs, fmt.Errorf("reclaiming parked sandbox %s: %w", sandbox.Name, deleteErr))
+		} else if deleted {
+			reclaimed++
+		}
+	}
+	return reclaimed, errors.Join(errs...)
+}
+
 func (r *RunReconciler) ensureTaskSetServicePortalBound(
 	ctx context.Context,
 	run *v1alpha1.Run,
@@ -1080,22 +1267,27 @@ func (r *RunReconciler) observeTaskSetSandboxAndPod(
 		return nil, nil, nil
 	}
 
-	podName := sandboxPointer.Name
-	if annotatedPodName := sandboxPointer.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; annotatedPodName != "" {
+	pod, err := r.observeSandboxPod(ctx, r.Client, sandboxPointer)
+	return sandboxPointer, pod, err
+}
+
+func (r *RunReconciler) observeSandboxPod(ctx context.Context, reader client.Reader, sandbox *sandboxv1beta1.Sandbox) (*corev1.Pod, error) {
+	podName := sandbox.Name
+	if annotatedPodName := sandbox.Annotations[sandboxv1beta1.SandboxPodNameAnnotation]; annotatedPodName != "" {
 		podName = annotatedPodName
 	}
 	var pod corev1.Pod
-	podKey := types.NamespacedName{Namespace: sandboxPointer.Namespace, Name: podName}
-	if err := r.Get(ctx, podKey, &pod); err != nil {
+	podKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: podName}
+	if err := reader.Get(ctx, podKey, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
-			return sandboxPointer, nil, nil
+			return nil, nil
 		}
-		return sandboxPointer, nil, err
+		return nil, err
 	}
-	if !isUsableSandboxPod(&pod, sandboxPointer.UID) {
-		return sandboxPointer, nil, nil
+	if !isUsableSandboxPod(&pod, sandbox.UID) {
+		return nil, nil
 	}
-	return sandboxPointer, &pod, nil
+	return &pod, nil
 }
 
 func warmSandboxPodFailureReason(sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod) string {
@@ -1198,6 +1390,16 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 				}
 			}
 			sandboxKey := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
+			var liveSandbox sandboxv1beta1.Sandbox
+			if getErr := r.uncachedReader().Get(ctx, sandboxKey, &liveSandbox); getErr != nil {
+				if !apierrors.IsNotFound(getErr) {
+					logger.V(1).Info("Deferring orphan cleanup for evalSet sandbox after live lookup error", "sandbox", sandbox.Name, "evalSet", taskSetName, "error", getErr)
+				}
+				continue
+			}
+			if discovery.IsParkedEvalSetSandbox(&liveSandbox) || liveSandbox.Labels[discovery.LabelRunName] != run.Name {
+				continue
+			}
 			sandboxID := sandbox.Annotations[discovery.AnnotationEvalSetSandboxID]
 			if err := r.Delete(ctx, &sandbox); err != nil && !apierrors.IsNotFound(err) {
 				logger.Error(err, "Failed to delete orphaned taskSet sandbox", "sandbox", sandbox.Name)
@@ -1288,6 +1490,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 				taskSet:       taskSet,
 				taskSetExists: taskSetExists,
 				shouldDrain:   shouldDrain,
+				drainPools:    drainPools,
 			})
 		}
 	}
@@ -1390,7 +1593,7 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 		}
 
 		if drainPools || pendingReadyByTaskSet[transition.taskSet.Name] == 0 {
-			r.teardownWarmSandbox(ctx, run, transition.pool, warm, transition.kubernetesObject)
+			r.parkOrTeardownWarmSandbox(ctx, run, transition.pool, warm, transition.taskSet, transition.kubernetesObject, transition.pod, true, drainPools)
 			result.stateChanged = true
 			continue
 		}
@@ -1439,13 +1642,14 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 		}
 	}
 
-	// 8. Final drain sweep: delete any non-Busy warm sandboxes for taskSets with zero remaining ready pending tasks.
+	// 8. Final drain sweep: park or delete any non-Busy warm sandboxes for taskSets with zero remaining ready pending tasks.
 	pendingReadyByTaskSet, _ = countReadyPendingTasksByTaskSet(run.Status.Evals, plan, prebuildPhases)
 	for _, taskSetName := range runPools.sortedPoolNames() {
 		if !drainPools && pendingReadyByTaskSet[taskSetName] > 0 {
 			continue
 		}
 		pool := runPools.pools[taskSetName]
+		evalSet, evalSetExists := plan.taskSetsByName[taskSetName]
 		for _, sandboxID := range pool.sortedSandboxIDs() {
 			warm := pool.sandboxes[sandboxID]
 			if warm.state == v1alpha1.EvalSetSandboxStateBusy {
@@ -1456,7 +1660,11 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 				copied := listed
 				kubernetesSandbox = &copied
 			}
-			r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
+			if warm.state == v1alpha1.EvalSetSandboxStateIdle && evalSetExists {
+				r.parkOrTeardownWarmSandbox(ctx, run, pool, warm, evalSet, kubernetesSandbox, nil, false, drainPools)
+			} else {
+				r.teardownWarmSandbox(ctx, run, pool, warm, kubernetesSandbox)
+			}
 			result.stateChanged = true
 		}
 	}
@@ -1577,6 +1785,17 @@ func (r *RunReconciler) advanceWarmSandbox(
 
 	case v1alpha1.EvalSetSandboxStateIdle:
 		if item.shouldDrain {
+			if r.isWarmSandboxParkEligible(run, item.taskSet, item.warm, item.drainPools) {
+				kubernetesSandbox, pod, observeErr := r.observeTaskSetSandboxAndPod(ctx, item.warm, sandboxesByName)
+				if observeErr != nil {
+					log.FromContext(ctx).Error(observeErr, "Failed to observe idle warm evalSet sandbox before parking; tearing down",
+						"run", run.Name, "evalSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
+				} else if parked, _ := r.parkWarmSandbox(ctx, run, item.taskSet, item.warm, kubernetesSandbox, pod, false); parked {
+					outcome.removeFromPool = true
+					outcome.result.stateChanged = true
+					return outcome
+				}
+			}
 			return teardownFromList()
 		}
 		logger := log.FromContext(ctx).WithValues("run", run.Name, "taskSet", item.taskSet.Name, "sandbox", item.warm.sandboxName)
@@ -2473,8 +2692,8 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 			}
 
 			if selectedTask == nil {
-				// No more pending tasks for this taskSet; drain this excess idle sandbox.
-				r.teardownWarmSandbox(ctx, run, candidate.pool, candidate.warm, candidate.kubernetesSandbox)
+				// No more pending tasks for this taskSet; park or drain this excess idle sandbox.
+				r.parkOrTeardownWarmSandbox(ctx, run, candidate.pool, candidate.warm, plan.taskSetsByName[taskSetName], candidate.kubernetesSandbox, candidate.pod, false, false)
 				result.stateChanged = true
 				continue
 			}
