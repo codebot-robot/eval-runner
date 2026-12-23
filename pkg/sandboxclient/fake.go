@@ -84,6 +84,7 @@ type FakeClient struct {
 	InspectStderr string
 	InspectLog    []byte
 	ManifestBytes []byte
+	ConfigBytes   []byte
 
 	ReadFileCalls   []string
 	ReadFileFn      func(ctx context.Context, path string) ([]byte, error)
@@ -138,6 +139,7 @@ func (f *FakeClient) readFileWithLimit(ctx context.Context, filePath string, lim
 	fn := f.ReadFileFn
 	inspectLog := f.InspectLog
 	manifestBytes := f.ManifestBytes
+	configBytes := f.ConfigBytes
 	listStdout := f.ListStdout
 	effectiveLimit := limit
 	if effectiveLimit <= 0 {
@@ -174,6 +176,18 @@ func (f *FakeClient) readFileWithLimit(ctx context.Context, filePath string, lim
 			}
 			return data, nil
 		}
+	}
+	if filePath == discovery.DiscoveryConfigReadPath {
+		if configBytes == nil {
+			return nil, fmt.Errorf("file %q not found (HTTP 404): %w", filePath, os.ErrNotExist)
+		}
+		if effectiveLimit > 0 && int64(len(configBytes)) > effectiveLimit {
+			return nil, &discovery.LimitError{
+				Stream: "file",
+				Limit:  effectiveLimit,
+			}
+		}
+		return configBytes, nil
 	}
 	if inspectLog != nil {
 		if effectiveLimit > 0 && int64(len(inspectLog)) > effectiveLimit {
