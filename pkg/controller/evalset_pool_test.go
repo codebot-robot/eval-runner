@@ -5749,3 +5749,51 @@ func TestEvalSetPool_DockerResource(t *testing.T) {
 		t.Errorf("expected eval without docker resource to be ineligible for docker evalSet pool")
 	}
 }
+
+func TestEvalSetPool_GCEMetadataResource(t *testing.T) {
+	metadataResources := []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeKindCluster},
+		{Type: v1alpha1.ResourceTypeGCEMetadata},
+	}
+	evalSet := v1alpha1.ManifestEvalSet{
+		Name:         "metadata-suite",
+		Image:        "kind-eval:v1",
+		Resources:    metadataResources,
+		SetupCommand: []string{"./setup.sh"},
+		MaxSandboxes: ptr.To(1),
+	}
+
+	matchingEval := v1alpha1.ManifestEval{
+		ID:        "metadata/matching",
+		Image:     "kind-eval:v1",
+		Command:   []string{"./eval.sh"},
+		Resources: metadataResources,
+		EvalSet:   "metadata-suite",
+	}
+	if !isSandboxTask(matchingEval) {
+		t.Fatalf("expected sandbox + kind-cluster + gce-metadata eval to be recognized as a sandbox task")
+	}
+	if !isEvalEligibleForEvalSetPool(matchingEval, evalSet, nil) {
+		t.Fatalf("expected matching gce-metadata eval to be eligible for gce-metadata evalSet pool")
+	}
+
+	noMetadataEval := matchingEval
+	noMetadataEval.Resources = []v1alpha1.ManifestResource{
+		{Type: v1alpha1.ResourceTypeSandbox},
+		{Type: v1alpha1.ResourceTypeKindCluster},
+	}
+	if isEvalEligibleForEvalSetPool(noMetadataEval, evalSet, nil) {
+		t.Errorf("expected eval without gce-metadata to be ineligible for gce-metadata evalSet pool")
+	}
+
+	env := warmSandboxEvalEnv("mockllm/model", &warmSandbox{}, "", true)
+	if env[discovery.GCEMetadataHostEnvironmentVariable] != discovery.GCEMetadataServerIP {
+		t.Errorf("warmSandboxEvalEnv GCE_METADATA_HOST = %q, want %q", env[discovery.GCEMetadataHostEnvironmentVariable], discovery.GCEMetadataServerIP)
+	}
+	for _, unexpected := range []string{"GOOGLE_CLOUD_PROJECT", "CLOUDSDK_AUTH_ACCESS_TOKEN", "GOOGLE_OAUTH_ACCESS_TOKEN"} {
+		if _, exists := env[unexpected]; exists {
+			t.Errorf("warmSandboxEvalEnv unexpectedly set %s for gce-metadata-only sandbox", unexpected)
+		}
+	}
+}

@@ -251,6 +251,9 @@ func isEvalEligibleForEvalSetPool(manifestEval v1alpha1.ManifestEval, evalSet v1
 	if taskRequiresGKECluster(manifestEval) != evalSetRequiresGKECluster(evalSet) {
 		return false
 	}
+	if resourcesRequire(manifestEval.Resources, v1alpha1.ResourceTypeGCEMetadata) != resourcesRequire(evalSet.Resources, v1alpha1.ResourceTypeGCEMetadata) {
+		return false
+	}
 	if !equality.Semantic.DeepEqual(discovery.EvalResourceLimits(manifestEval), discovery.EvalSetResourceLimits(evalSet)) {
 		return false
 	}
@@ -294,15 +297,17 @@ func evalSetRequiresGKECluster(taskSet v1alpha1.ManifestEvalSet) bool {
 	return false
 }
 
-func warmSandboxEvalEnv(model string, warm *warmSandbox, prebuildInputHash string) map[string]string {
+func warmSandboxEvalEnv(model string, warm *warmSandbox, prebuildInputHash string, gceMetadata bool) map[string]string {
 	if warm == nil {
 		return evalProcessEnv(evalProcessEnvOptions{
 			model:             model,
+			gceMetadata:       gceMetadata,
 			prebuildInputHash: prebuildInputHash,
 		})
 	}
 	return evalProcessEnv(evalProcessEnvOptions{
 		model:              model,
+		gceMetadata:        gceMetadata,
 		gcpProject:         warm.gcpProject,
 		gkeCluster:         warm.gkeCluster,
 		gkeClusterEndpoint: warm.gkeClusterEndpoint,
@@ -807,6 +812,7 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		DindStorageClass:       dindStorageClass,
 		DindStorageSize:        dindStorageSize,
 		KindCluster:            requiresKindCluster,
+		GCEMetadata:            resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeGCEMetadata),
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
 		ServicePortalIntercept: servicePortalIntercept,
@@ -1723,7 +1729,7 @@ func (r *RunReconciler) reconcileBootingWarmSandbox(
 	startErr := sandboxClient.StartAsync(startContext, setupExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.SetupCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild)),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild), r.ServicePortalClient != nil && resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeGCEMetadata)),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -2118,7 +2124,7 @@ func (r *RunReconciler) startWarmSandboxReset(
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
 		Command: taskSet.ResetCommand,
 		Cwd:     workingDirectory,
-		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild)),
+		Env:     warmSandboxEvalEnv(run.Spec.Model, warm, prebuildInputHash(run, taskSet.Prebuild), r.ServicePortalClient != nil && resourcesRequire(taskSet.Resources, v1alpha1.ResourceTypeGCEMetadata)),
 	})
 	startCancel()
 	if startErr != nil && !errors.Is(startErr, sandboxclient.ErrAsyncTaskAlreadyExists) {
@@ -2555,7 +2561,7 @@ func (r *RunReconciler) leasePendingTasksToIdleSandboxes(
 				startErr := sandboxClient.StartAsync(startContext, executionID, sandboxclient.ProcessConfig{
 					Command: item.manifestTask.Command,
 					Cwd:     workingDirectory,
-					Env:     warmSandboxEvalEnv(run.Spec.Model, item.warm, prebuildInputHash(run, evalPrebuild)),
+					Env:     warmSandboxEvalEnv(run.Spec.Model, item.warm, prebuildInputHash(run, evalPrebuild), r.ServicePortalClient != nil && resourcesRequire(item.manifestTask.Resources, v1alpha1.ResourceTypeGCEMetadata)),
 				})
 				startCancel()
 				if closeErr := sandboxClient.Close(); closeErr != nil {

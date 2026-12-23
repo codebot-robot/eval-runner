@@ -1263,6 +1263,44 @@ func TestBuildServicePortalEgressPolicy_GCPMetadata(t *testing.T) {
 		}
 	})
 
+	t.Run("gce-metadata stub without gcp-project routes metadata hosts and strips override headers without GCP OAuth2 rules", func(t *testing.T) {
+		options := ServicePortalOptions{
+			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
+			AllowedHosts:     DefaultServicePortalAllowedHosts,
+		}
+		policy := buildServicePortalEgressPolicy(options, nil, nil, &leasedSandboxResources{
+			gceMetadata: true,
+		})
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("policy.Validate() failed: %v", err)
+		}
+		if gcpRule := policy.Match(portalsv1.ProtocolHTTPS, "cloudresourcemanager.googleapis.com", 443); gcpRule != nil && gcpRule.GetHttps().GetEffects() != nil {
+			t.Fatalf("expected no GCP OAuth2 ReplaceHeaders rule for gce-metadata-only sandbox, got %+v", gcpRule)
+		}
+		for _, host := range []string{"169.254.169.254", "metadata.google.internal"} {
+			matched := policy.Match(portalsv1.ProtocolHTTP, host, 80)
+			if matched == nil || matched.GetHttp() == nil || matched.GetHttp().GetEffects() == nil {
+				t.Fatalf("expected HTTP metadata rule matching %s:80, got %v", host, matched)
+			}
+			if gotBackend := matched.GetHttp().GetEffects().GetBackendUrl(); gotBackend != wantBackendURL {
+				t.Errorf("%s BackendUrl = %q, want %q", host, gotBackend, wantBackendURL)
+			}
+			requestHeaders := http.Header{
+				"X-Service-Portal-Project-ID":            {"spoofed-project"},
+				"X-Service-Portal-Numeric-Project-ID":    {"999999999999"},
+				"X-Service-Portal-Service-Account-Email": {"spoofed@evil.invalid"},
+			}
+			if err := matched.ApplyEffects(requestHeaders, nil); err != nil {
+				t.Fatalf("%s ApplyEffects() failed: %v", host, err)
+			}
+			for _, header := range []string{"X-Service-Portal-Project-ID", "X-Service-Portal-Numeric-Project-ID", "X-Service-Portal-Service-Account-Email"} {
+				if got := requestHeaders.Get(header); got != "" {
+					t.Errorf("%s %s = %q, want empty", host, header, got)
+				}
+			}
+		}
+	})
+
 	t.Run("omitted for non-gcp-project and gke-cluster-only sandboxes", func(t *testing.T) {
 		options := ServicePortalOptions{
 			AllowedHTTPHosts: DefaultServicePortalAllowedHTTPHosts,
@@ -1585,6 +1623,33 @@ func TestPrepareServicePortalBinding(t *testing.T) {
 		}
 		if err := policy.Validate(); err != nil {
 			t.Fatalf("generated policy invalid: %v", err)
+		}
+	})
+
+	t.Run("sandbox eval with gce-metadata routes metadata stub without leasing gcp-project or minting OAuth token", func(t *testing.T) {
+		run := &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: "run-gce-metadata", Namespace: "eval-runner"},
+			Spec:       v1alpha1.RunSpec{Model: "mockllm/model"},
+		}
+		policy, secrets, _, err := reconciler.prepareServicePortalBinding(
+			t.Context(),
+			run,
+			`eval "kube-agents/metadata-only"`,
+			options,
+			[]v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeGCEMetadata}},
+			nil,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if err := policy.Validate(); err != nil {
+			t.Fatalf("generated policy invalid: %v", err)
+		}
+		if _, hasGCPToken := secrets[gcpAccessTokenCredentialName]; hasGCPToken {
+			t.Fatalf("expected no %s secret for gce-metadata-only sandbox", gcpAccessTokenCredentialName)
+		}
+		if matched := policy.Match(portalsv1.ProtocolHTTP, "169.254.169.254", 80); matched == nil || matched.GetHttp().GetEffects().GetBackendUrl() != gcpMetadataBackendURL {
+			t.Fatalf("expected metadata stub HTTP rule for 169.254.169.254:80, got %v", matched)
 		}
 	})
 

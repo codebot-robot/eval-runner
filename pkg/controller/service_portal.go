@@ -550,6 +550,7 @@ func (options ServicePortalOptions) Validate() error {
 }
 
 type leasedSandboxResources struct {
+	gceMetadata        bool
 	gcpProject         string
 	gcpProjectNumber   string
 	gkeCluster         string
@@ -574,8 +575,10 @@ func buildServicePortalEgressPolicy(
 	modelCredential *ServicePortalModelCredential,
 	leased *leasedSandboxResources,
 ) *portalsv1.EgressPolicy {
+	var gceMetadata bool
 	var gcpProject, gcpProjectNumber, gkeClusterEndpoint string
 	if leased != nil {
+		gceMetadata = leased.gceMetadata
 		gcpProject = strings.TrimSpace(leased.gcpProject)
 		gcpProjectNumber = strings.TrimSpace(leased.gcpProjectNumber)
 		gkeClusterEndpoint = strings.TrimSpace(leased.gkeClusterEndpoint)
@@ -681,10 +684,18 @@ func buildServicePortalEgressPolicy(
 				},
 			},
 		}
+	}
 
+	if hasGCPAccessToken || gceMetadata {
 		for _, metadataHost := range gcpMetadataHosts {
 			httpHosts = filterOutHostname(httpHosts, metadataHost)
 		}
+		var serviceAccountEmail string
+		if hasGCPAccessToken {
+			serviceAccountEmail = gcpTaskServiceAccountEmail(gcpProject)
+		}
+		// Always set the per-pod metadata override headers (to empty strings when no GCP project
+		// is leased) so sandboxes cannot spoof X-Service-Portal-* headers against gcemetadata-service-portal.
 		gcpMetadataRule = &portalsv1.EgressRule{
 			Http: &portalsv1.HttpRule{
 				Hostnames: append([]string(nil), gcpMetadataHosts...),
@@ -701,7 +712,7 @@ func buildServicePortalEgressPolicy(
 						},
 						{
 							Header: gcpMetadataServiceAccountEmailHeader,
-							Value:  gcpTaskServiceAccountEmail(gcpProject),
+							Value:  serviceAccountEmail,
 						},
 					},
 				},
@@ -1022,6 +1033,7 @@ func (r *RunReconciler) prepareServicePortalBinding(
 	}
 
 	var bound leasedSandboxResources
+	bound.gceMetadata = resourcesRequire(requiredResources, v1alpha1.ResourceTypeGCEMetadata)
 	var mintedGCPToken *portalsv1.Secret
 	if resourcesRequire(requiredResources, v1alpha1.ResourceTypeGCPProject) {
 		gcpProject := strings.TrimSpace(leasedResources.gcpProject)

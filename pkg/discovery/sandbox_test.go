@@ -2413,6 +2413,53 @@ func TestBuildWorkloadSandbox_EvalOutDirectoryEnv(t *testing.T) {
 	}
 }
 
+func TestBuildWorkloadSandbox_GCEMetadataEnv(t *testing.T) {
+	run := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "run-meta", Namespace: "eval-runner"}}
+	baseConfig := EvalSandboxConfig{
+		Namespace:       "eval-runner",
+		Image:           "eval-image:v1",
+		AuthTokenDigest: AuthTokenDigest("token"),
+		SandboxEval:     true,
+	}
+
+	testCases := []struct {
+		name        string
+		evalSet     bool
+		gceMetadata bool
+		intercept   bool
+		wantSet     bool
+	}{
+		{name: "eval with gce-metadata and service portal", gceMetadata: true, intercept: true, wantSet: true},
+		{name: "evalSet with gce-metadata and service portal", evalSet: true, gceMetadata: true, intercept: true, wantSet: true},
+		{name: "eval with gce-metadata without service portal", gceMetadata: true, intercept: false, wantSet: false},
+		{name: "eval without gce-metadata", gceMetadata: false, intercept: true, wantSet: false},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			cfg := baseConfig
+			cfg.GCEMetadata = testCase.gceMetadata
+			cfg.ServicePortalIntercept = testCase.intercept
+			var container corev1.Container
+			if testCase.evalSet {
+				container = BuildEvalSetSandbox(run, "meta-set", "1", cfg).Spec.PodTemplate.Spec.Containers[0]
+			} else {
+				container = BuildEvalSandbox(run, "meta-eval", cfg).Spec.PodTemplate.Spec.Containers[0]
+			}
+			var gotValue string
+			var gotSet bool
+			for _, envVar := range container.Env {
+				if envVar.Name == GCEMetadataHostEnvironmentVariable {
+					gotValue, gotSet = envVar.Value, true
+				}
+			}
+			if gotSet != testCase.wantSet || (testCase.wantSet && gotValue != GCEMetadataServerIP) {
+				t.Errorf("%s = (%q, %v), want (%q, %v)", GCEMetadataHostEnvironmentVariable, gotValue, gotSet, GCEMetadataServerIP, testCase.wantSet)
+			}
+		})
+	}
+}
+
 func TestBuildWorkloadSandbox_Docker(t *testing.T) {
 	run := &v1alpha1.Run{
 		ObjectMeta: metav1.ObjectMeta{

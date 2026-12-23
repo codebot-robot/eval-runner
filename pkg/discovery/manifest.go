@@ -195,7 +195,7 @@ func applyEvalSetDefaults(eval *v1alpha1.ManifestEval, evalSet v1alpha1.Manifest
 // - Each eval's Workdir (if set) must be relative and not contain '..'
 // - Each eval specifying command requires a non-blank image or imageBuild
 // - Each eval specifying sandbox resource requires a non-blank image or imageBuild
-// - Each eval specifying gcp-project or gke-cluster resource must not set limits (limits are only valid on sandbox, docker, or kind-cluster)
+// - Each eval specifying gce-metadata, gcp-project, or gke-cluster resource must not set limits (limits are only valid on sandbox, docker, or kind-cluster)
 // - Each eval's Prebuild (if set) must reference an existing key in Manifest.Prebuilds
 func ValidateManifest(m *v1alpha1.Manifest) error {
 	if m == nil {
@@ -290,7 +290,7 @@ func ValidateManifest(m *v1alpha1.Manifest) error {
 			if manifestResource.Type == v1alpha1.ResourceTypeSandbox && !hasImage && !hasImageBuild {
 				return fmt.Errorf("eval %q specifies sandbox resource without image: sandbox resource requires a non-blank image or imageBuild", id)
 			}
-			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster) && len(manifestResource.Limits) > 0 {
+			if (manifestResource.Type == v1alpha1.ResourceTypeGCPProject || manifestResource.Type == v1alpha1.ResourceTypeGKECluster || manifestResource.Type == v1alpha1.ResourceTypeGCEMetadata) && len(manifestResource.Limits) > 0 {
 				return fmt.Errorf("eval %q has invalid limits %v on %s resource: limits are only valid on sandbox, docker, or kind-cluster resources", id, manifestResource.Limits, manifestResource.Type)
 			}
 		}

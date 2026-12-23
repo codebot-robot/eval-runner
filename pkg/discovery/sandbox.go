@@ -207,6 +207,13 @@ const (
 	// sandboxes pointing at the canonical mounted output directory (/out).
 	EvalOutDirectoryEnvironmentVariable = "EVAL_OUT_DIR"
 
+	// GCEMetadataHostEnvironmentVariable is the environment variable injected into eval and evalSet
+	// sandboxes opting into the synthetic GCE metadata stub.
+	GCEMetadataHostEnvironmentVariable = "GCE_METADATA_HOST"
+
+	// GCEMetadataServerIP is the link-local address intercepted for the GCE metadata server stub.
+	GCEMetadataServerIP = "169.254.169.254"
+
 	// DefaultDockerInDockerCPURequest is the default CPU request for the dind sidecar container.
 	DefaultDockerInDockerCPURequest = "2"
 
@@ -612,6 +619,7 @@ type EvalSandboxConfig struct {
 	DindStorageClass       string
 	DindStorageSize        string
 	KindCluster            bool
+	GCEMetadata            bool
 	GKECluster             *GKEClusterConfig
 	Limits                 corev1.ResourceList
 	ServicePortalIntercept bool
@@ -766,6 +774,12 @@ func buildWorkloadSandbox(
 					Value: model,
 				})
 			}
+		}
+		if cfg.GCEMetadata && cfg.ServicePortalIntercept {
+			evalEnvironmentVariables = append(evalEnvironmentVariables, corev1.EnvVar{
+				Name:  GCEMetadataHostEnvironmentVariable,
+				Value: GCEMetadataServerIP,
+			})
 		}
 	}
 

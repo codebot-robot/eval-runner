@@ -20,7 +20,7 @@ import (
 
 // ManifestResource describes a resource needed by an eval.
 type ManifestResource struct {
-	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gcp-project, gke-cluster).
+	// Type is the resource type (e.g., docker, kind-cluster, kubernetes-namespace, sandbox, gce-metadata, gcp-project, gke-cluster).
 	Type string `json:"type"`
 
 	// Limits specifies the maximum resource limits for the eval sandbox container or docker/kind-cluster DinD sidecar.
@@ -35,6 +35,10 @@ const (
 
 	// ResourceTypeDocker indicates the eval requires a Docker-in-Docker sidecar providing a Docker daemon.
 	ResourceTypeDocker = "docker"
+
+	// ResourceTypeGCEMetadata indicates the eval opts into the synthetic GCE metadata server stub
+	// via the Service Portal without leasing a GCP project or injecting GCP OAuth2 credentials.
+	ResourceTypeGCEMetadata = "gce-metadata"
 
 	// ResourceTypeGCPProject indicates the eval requires a leased GCP project from the controller pool.
 	ResourceTypeGCPProject = "gcp-project"

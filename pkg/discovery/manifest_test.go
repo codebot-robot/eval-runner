@@ -545,6 +545,40 @@ func TestValidateManifest(t *testing.T) {
 			expectError: true,
 		},
 		{
+			name: "sandbox and gce-metadata resources with image pass validation",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:    "eval-sandbox-gce-metadata",
+						Spec:  "test.py@eval",
+						Image: "eval-image:v1",
+						Resources: []v1alpha1.ManifestResource{
+							{Type: v1alpha1.ResourceTypeSandbox},
+							{Type: v1alpha1.ResourceTypeGCEMetadata},
+						},
+					},
+				},
+			},
+			expectError: false,
+		},
+		{
+			name: "gce-metadata resource with limits fails validation",
+			manifest: &v1alpha1.Manifest{
+				Evals: []v1alpha1.ManifestEval{
+					{
+						ID:    "eval-sandbox-gce-metadata-limits",
+						Spec:  "test.py@eval",
+						Image: "eval-image:v1",
+						Resources: []v1alpha1.ManifestResource{
+							{Type: v1alpha1.ResourceTypeSandbox},
+							{Type: v1alpha1.ResourceTypeGCEMetadata, Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
+						},
+					},
+				},
+			},
+			expectError: true,
+		},
+		{
 			name: "standalone kind-cluster resource passes validation without image",
 			manifest: &v1alpha1.Manifest{
 				Evals: []v1alpha1.ManifestEval{

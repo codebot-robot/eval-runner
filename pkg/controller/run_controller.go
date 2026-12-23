@@ -2727,14 +2727,14 @@ func (r *RunReconciler) deleteAllSandboxesForRun(ctx context.Context, runNamespa
 }
 
 // isSandboxTask returns true if the task declares sandbox and optionally docker,
-// gcp-project, gke-cluster, and/or kind-cluster (and no other resource types).
+// gce-metadata, gcp-project, gke-cluster, and/or kind-cluster (and no other resource types).
 func isSandboxTask(task v1alpha1.ManifestEval) bool {
 	hasSandbox := false
 	for _, resource := range task.Resources {
 		switch resource.Type {
 		case v1alpha1.ResourceTypeSandbox:
 			hasSandbox = true
-		case v1alpha1.ResourceTypeDocker, v1alpha1.ResourceTypeGCPProject, v1alpha1.ResourceTypeGKECluster, v1alpha1.ResourceTypeKindCluster:
+		case v1alpha1.ResourceTypeDocker, v1alpha1.ResourceTypeGCEMetadata, v1alpha1.ResourceTypeGCPProject, v1alpha1.ResourceTypeGKECluster, v1alpha1.ResourceTypeKindCluster:
 		default:
 			return false
 		}
@@ -3316,16 +3316,27 @@ func evalModelEnv(model string) map[string]string {
 
 type evalProcessEnvOptions struct {
 	model              string
+	gceMetadata        bool
 	gcpProject         string
 	gkeCluster         string
 	gkeClusterEndpoint string
 	prebuildInputHash  string
 }
 
+func gceMetadataEvalEnv(enabled bool) map[string]string {
+	if !enabled {
+		return nil
+	}
+	return map[string]string{
+		discovery.GCEMetadataHostEnvironmentVariable: discovery.GCEMetadataServerIP,
+	}
+}
+
 func evalProcessEnv(options evalProcessEnvOptions) map[string]string {
 	return mergeTaskEnv(
 		evalOutDirectoryEnv(),
 		evalModelEnv(options.model),
+		gceMetadataEvalEnv(options.gceMetadata),
 		gcpProjectTaskEnv(options.gcpProject),
 		gkeClusterTaskEnv(options.gkeCluster, options.gkeClusterEndpoint),
 		prebuildInputHashEnv(options.prebuildInputHash),
@@ -4680,6 +4691,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 	var taskLimits corev1.ResourceList
 	var dockerLimits corev1.ResourceList
 	var evalResolvedImages map[string]string
+	var gceMetadata bool
 	hasManifestImages := false
 	if manifestTask != nil {
 		taskImage, evalResolvedImages = r.resolveEvalSandboxImages(run, imageCatalog, manifestTask)
@@ -4689,6 +4701,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 			taskLimits = discovery.EvalResourceLimits(*manifestTask)
 			docker = resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeDocker)
 			kindCluster = taskRequiresKindCluster(*manifestTask)
+			gceMetadata = resourcesRequire(manifestTask.Resources, v1alpha1.ResourceTypeGCEMetadata)
 			if docker || kindCluster {
 				dockerLimits = discovery.DockerResourceLimits(*manifestTask)
 			}
@@ -4735,6 +4748,7 @@ func (r *RunReconciler) buildPendingTaskSandbox(
 		DindStorageClass:       dindStorageClass,
 		DindStorageSize:        dindStorageSize,
 		KindCluster:            kindCluster,
+		GCEMetadata:            gceMetadata,
 		GKECluster:             gkeClusterConfigFromResourceName(task.GKECluster, task.GKEClusterEndpoint),
 		Limits:                 taskLimits,
 		ServicePortalIntercept: r.ServicePortalClient != nil,
@@ -6675,6 +6689,7 @@ func (r *RunReconciler) executeSandboxTask(
 		Cwd:     cwd,
 		Env: evalProcessEnv(evalProcessEnvOptions{
 			model:              run.Spec.Model,
+			gceMetadata:        r.ServicePortalClient != nil && resourcesRequire(targetTask.Resources, v1alpha1.ResourceTypeGCEMetadata),
 			gcpProject:         taskGCPProject(run, taskID),
 			gkeCluster:         gkeClusterResourceName,
 			gkeClusterEndpoint: gkeClusterEndpoint,
@@ -6876,6 +6891,7 @@ func (r *RunReconciler) reconcileAgentSessionTask(
 	gkeClusterResourceName, gkeClusterEndpoint := taskGKECluster(run, task.ID)
 	taskEnv := evalProcessEnv(evalProcessEnvOptions{
 		model:              run.Spec.Model,
+		gceMetadata:        r.ServicePortalClient != nil && resourcesRequire(targetTask.Resources, v1alpha1.ResourceTypeGCEMetadata),
 		gcpProject:         taskGCPProject(run, task.ID),
 		gkeCluster:         gkeClusterResourceName,
 		gkeClusterEndpoint: gkeClusterEndpoint,
@@ -7695,6 +7711,7 @@ func (r *RunReconciler) reconcileAsyncSandboxTask(ctx context.Context, run *v1al
 			Cwd:     cwd,
 			Env: evalProcessEnv(evalProcessEnvOptions{
 				model:              run.Spec.Model,
+				gceMetadata:        r.ServicePortalClient != nil && resourcesRequire(targetTask.Resources, v1alpha1.ResourceTypeGCEMetadata),
 				gcpProject:         task.GCPProject,
 				gkeCluster:         task.GKECluster,
 				gkeClusterEndpoint: task.GKEClusterEndpoint,
@@ -7857,6 +7874,7 @@ func (r *RunReconciler) reconcileAsyncInspectTask(ctx context.Context, run *v1al
 			Cwd:     cwd,
 			Env: evalProcessEnv(evalProcessEnvOptions{
 				model:              run.Spec.Model,
+				gceMetadata:        r.ServicePortalClient != nil && resourcesRequire(targetTask.Resources, v1alpha1.ResourceTypeGCEMetadata),
 				gcpProject:         task.GCPProject,
 				gkeCluster:         task.GKECluster,
 				gkeClusterEndpoint: task.GKEClusterEndpoint,
