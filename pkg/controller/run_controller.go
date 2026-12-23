@@ -3991,6 +3991,17 @@ func (r *RunReconciler) reconcileRunning(ctx context.Context, req reconcile.Requ
 	if supersede.state != supersedeNone || isRunSuperseded(run) {
 		availableSlots = 0
 	}
+	if availableSlots > 0 && evalSetPlan.hasPooledTasks() {
+		adoptedCount, adoptErr := r.adoptParkedEvalSetSandboxes(ctx, req, run, evalSetPlan, availableSlots, &taskSetResult, poolScheduler)
+		if adoptErr != nil {
+			return ctrl.Result{}, adoptErr
+		}
+		availableSlots -= adoptedCount
+		if adoptedCount > 0 && availableSlots > 0 {
+			remainingAllocations := r.planSlotAllocations(run, evalSetPlan, availableSlots, availableSlots, nil)
+			availableSlots = min(availableSlots, len(remainingAllocations.taskSetBootOrder)+remainingAllocations.standaloneSlots)
+		}
+	}
 	waitingForOldSandbox := prebuildResult.waitingForOldSandbox
 	availableSlots, availableKindSlots, releaseEvalSlots, reserveErr := poolScheduler.reserveEvalSlots(ctx, evalSetPlan, availableSlots)
 	if reserveErr != nil {

@@ -583,15 +583,22 @@ func (s *resourceScheduler) gatePooledResourceLease(ctx context.Context, poolNam
 
 // evalSetBootAction returns the bootIndex-th highest-ROI ready pending eval action for booting a cold sandbox in evalSetName.
 func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string) (scheduler.Action, bool) {
+	return r.evalSetPoolAction(run, plan, evalSetName, pool, prebuildPhases, bootIndex, evalAffinity, false)
+}
+
+func (r *RunReconciler) evalSetPoolAction(run *v1alpha1.Run, plan *evalSetPlan, evalSetName string, pool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, bootIndex int, evalAffinity map[string]string, warmSandbox bool) (scheduler.Action, bool) {
 	evalSet, exists := plan.taskSetsByName[evalSetName]
 	if !exists {
 		return scheduler.Action{}, false
 	}
-	setupCost := r.evalSetSetupCost(evalSet, pool)
+	setupCost := 0.0
+	if !warmSandbox {
+		setupCost = r.evalSetSetupCost(evalSet, pool)
+	}
 	var candidates []scheduler.Action
 	for _, evalStatus := range run.Status.Evals {
 		if manifestEval, ok := plan.manifestTasksByID[evalStatus.ID]; ok && evalStatus.Phase == v1alpha1.EvalPhasePending && plan.pooledTaskSetByTaskID[evalStatus.ID] == evalSetName && isTaskPrebuildReady(evalStatus.ID, evalSetName, plan, prebuildPhases) {
-			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, false))
+			candidates = append(candidates, r.buildEvalAction(run, evalStatus, manifestEval, evalAffinity[evalStatus.ID], setupCost, warmSandbox))
 		}
 	}
 	result := scheduler.Rank(candidates)
@@ -602,6 +609,47 @@ func (r *RunReconciler) evalSetBootAction(run *v1alpha1.Run, plan *evalSetPlan, 
 		return result.Skipped[0].Action, true
 	}
 	return scheduler.Action{}, false
+}
+
+// canAdoptParkedEvalSetSandbox reports whether adopting an already-parked warm sandbox
+// for evalSetName respects configured resource pool limits and competing ROI budgets.
+// Because a parked sandbox is already counted in active pool usage, adopting it consumes
+// zero additional slots, so adoption is permitted while remaining >= 0 and strictly
+// higher-ROI competing actions do not exceed remaining free slots.
+func (s *resourceScheduler) canAdoptParkedEvalSetSandbox(
+	ctx context.Context, plan *evalSetPlan, evalSetName string, evalSetPool *evalSetPool, prebuildPhases map[string]v1alpha1.PrebuildPhase, adoptIndex int,
+) (bool, error) {
+	if s == nil || len(s.pools) == 0 {
+		return true, nil
+	}
+	evalSet := plan.taskSetsByName[evalSetName]
+	for _, pool := range s.pools {
+		if pool.matchSandbox == nil || pool.matchesEvalSet == nil || !pool.matchesEvalSet(evalSet) {
+			continue
+		}
+		remaining, _, err := s.reconciler.resourcePoolRemainingSlots(ctx, pool)
+		if err != nil {
+			return false, err
+		}
+		if remaining < 0 {
+			return false, nil
+		}
+		competingRanked, err := s.competingActions(ctx, pool.name)
+		if err != nil {
+			return false, err
+		}
+		if len(competingRanked) == 0 {
+			continue
+		}
+		warmAction, ok := s.reconciler.evalSetPoolAction(s.run, plan, evalSetName, evalSetPool, prebuildPhases, adoptIndex, s.evalAffinityForRun(ctx, s.run), true)
+		if !ok {
+			return false, nil
+		}
+		if countHigherROI(competingRanked, scheduler.Score(warmAction).ROI) > remaining {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // listPrebuildSandboxesByRun indexes namespace prebuild sandboxes once per reconcile so ready checks avoid per-Run Lists.

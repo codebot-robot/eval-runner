@@ -43,6 +43,7 @@ import (
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/kindbootstrap"
 	"github.com/gke-labs/eval-runner/pkg/pki"
 	"github.com/gke-labs/eval-runner/pkg/sandboxclient"
@@ -5884,5 +5885,175 @@ func TestEvalSetPool_ParkAndReclaim(t *testing.T) {
 		if err := kubeClient.Get(ctx, client.ObjectKeyFromObject(key), key.DeepCopyObject().(client.Object)); !apierrors.IsNotFound(err) {
 			t.Fatalf("expected unhealthy %s deleted, err=%v", key.GetName(), err)
 		}
+	}
+}
+
+func TestEvalSetPool_AdoptParkedWarmSandbox(t *testing.T) {
+	ctx, scheme := t.Context(), setupScheme(t)
+	now := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	kindResources := []v1alpha1.ManifestResource{{Type: v1alpha1.ResourceTypeSandbox}, {Type: v1alpha1.ResourceTypeKindCluster}}
+	manifest := &v1alpha1.Manifest{
+		EvalSets: []v1alpha1.ManifestEvalSet{{Name: "kind-suite", Image: "suite:v1", Resources: kindResources, SetupCommand: []string{"./setup.sh"}, ResetCommand: []string{"./reset.sh"}}},
+		Evals: []v1alpha1.ManifestEval{
+			{ID: "eval-1", Spec: "e@1", Image: "suite:v1", Command: []string{"./run.sh", "1"}, Resources: kindResources, EvalSet: "kind-suite"},
+			{ID: "eval-2", Spec: "e@2", Image: "suite:v1", Command: []string{"./run.sh", "2"}, Resources: kindResources, EvalSet: "kind-suite"},
+		},
+	}
+	plan := buildEvalSetPlan(manifest)
+	newRun := func(name, commit string) *v1alpha1.Run {
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", UID: types.UID("uid-" + name)},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/example/repo.git", Commit: commit}, Model: "mock/model"},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhasePending}, {ID: "eval-2", Phase: v1alpha1.EvalPhasePending}}},
+		}
+	}
+	seedParked := func(kubeClient client.Client, reconciler *RunReconciler, targetRun *v1alpha1.Run, sandboxName string, idleSince time.Time, readyStatus corev1.ConditionStatus) {
+		t.Helper()
+		sandbox := &sandboxv1beta1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: sandboxName, Namespace: "eval-runner-sandbox", UID: types.UID("uid-" + sandboxName), CreationTimestamp: metav1.NewTime(now.Add(-time.Hour)),
+				Labels: map[string]string{discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelEvalSetParked: "true"},
+				Annotations: map[string]string{
+					discovery.AnnotationEvalSetName: "kind-suite", discovery.AnnotationEvalSetSandboxID: "9",
+					discovery.AnnotationEvalSetFingerprint: reconciler.resolveEvalSetSandboxRuntime(targetRun, plan, manifest.EvalSets[0]).fingerprint,
+					discovery.AnnotationEvalSetIdleSince:   idleSince.UTC().Format(time.RFC3339Nano),
+				},
+			},
+		}
+		sandbox.Spec.PodTemplate.Spec.NodeSelector = map[string]string{discovery.KindNodeSelectorLabel: "true"}
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: sandboxName, Namespace: "eval-runner-sandbox", UID: types.UID("pod-" + sandboxName), OwnerReferences: []metav1.OwnerReference{{UID: sandbox.UID, Controller: ptr.To(true)}}},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning, PodIP: "10.0.8.1", Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: readyStatus}}},
+		}
+		for _, object := range []client.Object{sandbox, pod,
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: discovery.EvalSetAuthSecretNameForSandbox(sandboxName), Namespace: "eval-runner"}, Data: map[string][]byte{"token": []byte("tok-" + sandboxName)}},
+			&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: pki.ServerSecretName(sandboxName), Namespace: "eval-runner-sandbox"}},
+		} {
+			if err := kubeClient.Create(ctx, object); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	// 1. Saturated pool: skips PodReady=Unknown, adopts healthy match without double-counting, guards split-cluster stale Run cache, skips setupCommand, and scopes resetExecutionID with sandboxID.
+	var startedIDs []string
+	var setupRuns int
+	podClient := &sandboxclient.FakeClient{
+		ExecFn: func(_ int, _ context.Context, _ sandboxclient.ProcessConfig) (*sandboxclient.ExecuteResult, error) {
+			return &sandboxclient.ExecuteResult{ExitCode: 0}, nil
+		},
+		StartAsyncFn: func(_ context.Context, executionID string, cfg sandboxclient.ProcessConfig) error {
+			if slices.Equal(cfg.Command, manifest.EvalSets[0].SetupCommand) {
+				setupRuns++
+			}
+			startedIDs = append(startedIDs, executionID)
+			return nil
+		},
+		PollAsyncFn: func(_ context.Context, _ string) (*sandboxclient.AsyncTaskStatus, error) {
+			return &sandboxclient.AsyncTaskStatus{State: sandboxclient.AsyncTaskCompleted, ExitCode: 0}, nil
+		},
+	}
+	run := newRun("run-adopt", "sha-match")
+	runClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(run).Build()
+	sandboxClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+	reconciler := &RunReconciler{
+		Client: sandboxClient, RunClient: runClient, RunAPIReader: runClient, Scheme: scheme, InstanceID: "ctrl-new", SandboxNamespace: "eval-runner-sandbox", SandboxClient: podClient,
+		Now: func() time.Time { return now }, Config: ClusterConfig{MaxParallelEvals: 2, MaxParallelKindSandboxes: 2, GlobalMaxParallelEvals: 2},
+	}
+	reconciler.SetCachedManifest(run.Namespace, run.Name, manifest)
+	seedParked(sandboxClient, reconciler, run, "sandbox-unknown", now.Add(-time.Minute), corev1.ConditionUnknown)
+	seedParked(sandboxClient, reconciler, run, "sandbox-ready", now.Add(-2*time.Minute), corev1.ConditionTrue)
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(run)}
+	if res, err := reconciler.Reconcile(ctx, req); err != nil || !res.Requeue {
+		t.Fatalf("Reconcile(adopt) = (%+v, %v), want Requeue=true", res, err)
+	}
+	var claimed sandboxv1beta1.Sandbox
+	if err := sandboxClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: "sandbox-ready"}, &claimed); err != nil ||
+		discovery.IsParkedEvalSetSandbox(&claimed) || claimed.Labels[discovery.LabelRunName] != run.Name || claimed.Annotations[discovery.AnnotationControllerInstance] != "ctrl-new" || claimed.Annotations[discovery.AnnotationEvalSetSandboxID] != "1" {
+		t.Fatalf("unexpected claimed sandbox: err=%v labels=%+v annotations=%+v", err, claimed.Labels, claimed.Annotations)
+	}
+	if _, err := reconciler.reconcileExistingEvalSetPools(ctx, req, run.DeepCopy(), plan, false, reconciler.newResourceScheduler(run)); err != nil {
+		t.Fatal(err)
+	}
+	if err := sandboxClient.Get(ctx, client.ObjectKeyFromObject(&claimed), &sandboxv1beta1.Sandbox{}); err != nil {
+		t.Fatalf("expected adopted sandbox preserved in split-cluster stale cache: %v", err)
+	}
+	for range 2 {
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if wantResetID := fmt.Sprintf("%s-%s-1-reset-1", run.Name, "sandbox-ready"); setupRuns != 0 || !slices.Contains(startedIDs, wantResetID) {
+		t.Fatalf("setupRuns=%d startedIDs=%v, want setupRuns=0 and reset %q", setupRuns, startedIDs, wantResetID)
+	}
+
+	// 2. Optimistic-concurrency conflict falls through to next parked sandbox; mismatch does not adopt; higher-ROI competing PR blocks backfill adoption.
+	runConflict, runMismatch, prRun := newRun("run-conflict", "sha-c"), newRun("run-mismatch", "sha-other"), newRun("run-pr", "sha-pr")
+	runConflict.Labels, prRun.Labels = map[string]string{LabelRole: RoleCandidateBackfill}, map[string]string{consumer.LabelPR: "99"}
+	var injectedConflict, failStatus, failRepark, injectedReparkConflict bool
+	kubeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Run{}).WithObjects(runConflict, runMismatch, prRun).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, underlying client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if sandbox, ok := obj.(*sandboxv1beta1.Sandbox); ok {
+					if sandbox.Name == "sandbox-second" && !injectedConflict {
+						injectedConflict = true
+						return apierrors.NewConflict(sandboxv1beta1.GroupVersion.WithResource("sandboxes").GroupResource(), sandbox.Name, errors.New("concurrent claim"))
+					}
+					if discovery.IsParkedEvalSetSandbox(sandbox) && failStatus {
+						if failRepark {
+							return errors.New("repark failed")
+						}
+						if !injectedReparkConflict {
+							injectedReparkConflict = true
+							return apierrors.NewConflict(sandboxv1beta1.GroupVersion.WithResource("sandboxes").GroupResource(), sandbox.Name, errors.New("status bump"))
+						}
+					}
+				}
+				return underlying.Update(ctx, obj, opts...)
+			},
+			SubResourceUpdate: func(ctx context.Context, underlying client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+				if subResource == "status" && failStatus {
+					return errors.New("status write failed")
+				}
+				return underlying.SubResource(subResource).Update(ctx, obj, opts...)
+			},
+		}).Build()
+	testReconciler := &RunReconciler{Client: kubeClient, Scheme: scheme, SandboxNamespace: "eval-runner-sandbox", Now: func() time.Time { return now }, Config: ClusterConfig{MaxParallelEvals: 1, MaxParallelKindSandboxes: 2}}
+	testReconciler.SetCachedManifest(prRun.Namespace, prRun.Name, &v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "eval-1", Resources: kindResources}}})
+	seedParked(kubeClient, testReconciler, runConflict, "sandbox-first", now.Add(-time.Minute), corev1.ConditionTrue)
+	seedParked(kubeClient, testReconciler, runConflict, "sandbox-second", now.Add(-2*time.Minute), corev1.ConditionTrue)
+
+	// Competing higher-ROI PR blocks adoption when pool is saturated (2 parked == limit 2).
+	if adopted, err := testReconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(runConflict)}, runConflict, plan, 1, &evalSetReconcileResult{}, testReconciler.newResourceScheduler(runConflict)); err != nil || adopted != 0 {
+		t.Fatalf("expected competing PR to block backfill adoption, got (adopted=%d, err=%v)", adopted, err)
+	}
+	// Mismatched commit adopts nothing.
+	if adopted, err := testReconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(runMismatch)}, runMismatch, plan, 1, &evalSetReconcileResult{}, nil); err != nil || adopted != 0 {
+		t.Fatalf("expected mismatched commit to adopt 0, got (%d, %v)", adopted, err)
+	}
+	// Rollback on status error: conflict retries re-park when still owned by same Run; non-conflict failure deletes + cleans secrets.
+	failStatus = true
+	for _, fail := range []bool{false, true} {
+		failRepark = fail
+		if _, err := testReconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(runConflict)}, runConflict, plan, 1, &evalSetReconcileResult{}, nil); err == nil {
+			t.Fatalf("failRepark=%v: expected status persistence error", fail)
+		}
+		var after sandboxv1beta1.Sandbox
+		err := kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner-sandbox", Name: "sandbox-first"}, &after)
+		if !fail && (err != nil || !discovery.IsParkedEvalSetSandbox(&after) || after.Annotations[discovery.AnnotationEvalSetIdleSince] != now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)) {
+			t.Fatalf("expected sandbox-first re-parked after conflict retry, err=%v metadata=%+v", err, after.ObjectMeta)
+		}
+		if fail && (!apierrors.IsNotFound(err) || !apierrors.IsNotFound(kubeClient.Get(ctx, types.NamespacedName{Namespace: "eval-runner", Name: discovery.EvalSetAuthSecretNameForSandbox("sandbox-first")}, &corev1.Secret{}))) {
+			t.Fatalf("expected sandbox-first and auth secret deleted on re-park failure, err=%v", err)
+		}
+	}
+	// Conflict on sandbox-second falls through cleanly to sandbox-third.
+	failStatus, injectedConflict = false, false
+	seedParked(kubeClient, testReconciler, runConflict, "sandbox-third", now.Add(-3*time.Minute), corev1.ConditionTrue)
+	if adopted, err := testReconciler.adoptParkedEvalSetSandboxes(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(runConflict)}, runConflict, plan, 1, &evalSetReconcileResult{}, nil); err != nil || adopted != 1 {
+		t.Fatalf("conflict fallback adopt = (%d, %v), want (1, nil)", adopted, err)
+	}
+	if len(runConflict.Status.EvalSetPools) != 1 || runConflict.Status.EvalSetPools[0].Sandboxes[0].SandboxName != "sandbox-third" {
+		t.Fatalf("expected conflict fallback to sandbox-third, got %+v", runConflict.Status.EvalSetPools)
 	}
 }

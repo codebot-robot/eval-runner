@@ -744,6 +744,56 @@ func (r *RunReconciler) cleanupEvalSetAuthToken(
 	}
 }
 
+type evalSetSandboxRuntime struct {
+	image                  string
+	resolvedImages         map[string]string
+	imageRegistry          string
+	prebuildHash           string
+	servicePortalIntercept bool
+	fingerprint            string
+}
+
+func (r *RunReconciler) resolveEvalSetSandboxRuntime(run *v1alpha1.Run, plan *evalSetPlan, evalSet v1alpha1.ManifestEvalSet) evalSetSandboxRuntime {
+	resolvedImage, resolvedImages := r.resolveEvalSetSandboxImages(run, run.Status.Evals, plan, evalSet)
+	resolvedMockImages := r.resolveEvalSetMockImages(run, plan, evalSet)
+
+	var imageRegistry string
+	if len(resolvedImages) > 0 || evalSetHasDeclaredImages(plan, evalSet) {
+		imageRegistry, _ = r.resolveImageRegistry(run)
+	} else if evalSetNeedsRegistry(plan, evalSet) {
+		r.cfgMu.RLock()
+		imageRegistry = r.Config.ServicePortal.RegistryServicePortalHostForRun(run)
+		r.cfgMu.RUnlock()
+	}
+
+	prebuildHash := prebuildInputHash(run, evalSet.Prebuild)
+	servicePortalIntercept := r.ServicePortalClient != nil
+	fingerprint := discovery.EvalSetCompatibilityFingerprint(discovery.EvalSetCompatibilitySpec{
+		RepoURL:                run.Spec.Repo.URL,
+		RepoCommit:             run.Spec.Repo.Commit,
+		EvalSetName:            evalSet.Name,
+		Image:                  resolvedImage,
+		SetupCommand:           evalSet.SetupCommand,
+		ResetCommand:           evalSet.ResetCommand,
+		Resources:              evalSet.Resources,
+		RepoCheckout:           evalSet.RepoCheckout,
+		PrebuildInputHash:      prebuildHash,
+		ImageRegistry:          imageRegistry,
+		ResolvedImages:         resolvedImages,
+		Mocks:                  evalSet.Mocks,
+		ResolvedMockImages:     resolvedMockImages,
+		ServicePortalIntercept: servicePortalIntercept,
+	})
+	return evalSetSandboxRuntime{
+		image:                  resolvedImage,
+		resolvedImages:         resolvedImages,
+		imageRegistry:          imageRegistry,
+		prebuildHash:           prebuildHash,
+		servicePortalIntercept: servicePortalIntercept,
+		fingerprint:            fingerprint,
+	}
+}
+
 func (r *RunReconciler) buildTaskSetSandbox(
 	run *v1alpha1.Run,
 	plan *evalSetPlan,
@@ -760,44 +810,15 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		dockerLimits = discovery.EvalSetDockerResourceLimits(taskSet)
 	}
 
-	resolvedEvalSetImage, evalSetResolvedImages := r.resolveEvalSetSandboxImages(run, run.Status.Evals, plan, taskSet)
-	resolvedMockImages := r.resolveEvalSetMockImages(run, plan, taskSet)
-
-	var imageRegistry string
-	if len(evalSetResolvedImages) > 0 || evalSetHasDeclaredImages(plan, taskSet) {
-		imageRegistry, _ = r.resolveImageRegistry(run)
-	} else if evalSetNeedsRegistry(plan, taskSet) {
-		r.cfgMu.RLock()
-		imageRegistry = r.Config.ServicePortal.RegistryServicePortalHostForRun(run)
-		r.cfgMu.RUnlock()
-	}
-
+	runtime := r.resolveEvalSetSandboxRuntime(run, plan, taskSet)
 	dindStorageClass, dindStorageSize := r.dindStorageConfig()
 	sandboxRuntimeClassName, dindSandboxRuntimeClassName := r.sandboxRuntimeClassNames()
-	prebuildHash := prebuildInputHash(run, taskSet.Prebuild)
-	servicePortalIntercept := r.ServicePortalClient != nil
-	fingerprint := discovery.EvalSetCompatibilityFingerprint(discovery.EvalSetCompatibilitySpec{
-		RepoURL:                run.Spec.Repo.URL,
-		RepoCommit:             run.Spec.Repo.Commit,
-		EvalSetName:            taskSet.Name,
-		Image:                  resolvedEvalSetImage,
-		SetupCommand:           taskSet.SetupCommand,
-		ResetCommand:           taskSet.ResetCommand,
-		Resources:              taskSet.Resources,
-		RepoCheckout:           taskSet.RepoCheckout,
-		PrebuildInputHash:      prebuildHash,
-		ImageRegistry:          imageRegistry,
-		ResolvedImages:         evalSetResolvedImages,
-		Mocks:                  taskSet.Mocks,
-		ResolvedMockImages:     resolvedMockImages,
-		ServicePortalIntercept: servicePortalIntercept,
-	})
 
 	return discovery.BuildEvalSetSandbox(run, taskSet.Name, sandboxID, discovery.EvalSandboxConfig{
 		Namespace:              r.sandboxNamespace(),
 		ControllerInstance:     r.InstanceID,
 		ControllerImage:        r.ControllerImage,
-		Image:                  resolvedEvalSetImage,
+		Image:                  runtime.image,
 		AuthTokenDigest:        discovery.AuthTokenDigest(authToken),
 		ServerCertSecret:       pki.ServerSecretName(sandboxName),
 		CAConfigMap:            pki.DefaultCAConfigMapName,
@@ -814,11 +835,11 @@ func (r *RunReconciler) buildTaskSetSandbox(
 		KindCluster:            requiresKindCluster,
 		GKECluster:             gkeCluster,
 		Limits:                 discovery.EvalSetResourceLimits(taskSet),
-		ServicePortalIntercept: servicePortalIntercept,
-		ImageRegistry:          imageRegistry,
-		ResolvedImages:         evalSetResolvedImages,
-		PrebuildInputHash:      prebuildHash,
-		EvalSetFingerprint:     fingerprint,
+		ServicePortalIntercept: runtime.servicePortalIntercept,
+		ImageRegistry:          runtime.imageRegistry,
+		ResolvedImages:         runtime.resolvedImages,
+		PrebuildInputHash:      runtime.prebuildHash,
+		EvalSetFingerprint:     runtime.fingerprint,
 	})
 }
 
@@ -1452,6 +1473,16 @@ func (r *RunReconciler) reconcileExistingEvalSetPools(
 				continue
 			}
 			if discovery.IsParkedEvalSetSandbox(&liveSandbox) || liveSandbox.Labels[discovery.LabelRunName] != run.Name {
+				continue
+			}
+			var liveRun v1alpha1.Run
+			if getErr := r.uncachedRunReader().Get(ctx, req.NamespacedName, &liveRun); getErr != nil {
+				if !apierrors.IsNotFound(getErr) {
+					logger.V(1).Info("Deferring orphan cleanup for evalSet sandbox after live Run lookup error", "sandbox", sandbox.Name, "evalSet", taskSetName, "error", getErr)
+					continue
+				}
+			} else if _, trackedLive := collectTrackedTaskSetSandboxNames(evalSetPoolsFromStatus(liveRun.Status.EvalSetPools))[sandbox.Name]; trackedLive {
+				result.waitingForPod = true
 				continue
 			}
 			sandboxID := sandbox.Annotations[discovery.AnnotationEvalSetSandboxID]
@@ -2386,6 +2417,9 @@ func (r *RunReconciler) startWarmSandboxReset(
 
 	warm.resetCount++
 	resetExecutionID := fmt.Sprintf("%s-reset-%d", warm.sandboxName, warm.resetCount)
+	if warm.sandboxName != discovery.EvalSetSandboxNameForRun(run.Name, taskSet.Name, warm.sandboxID) {
+		resetExecutionID = fmt.Sprintf("%s-%s-%s-reset-%d", run.Name, warm.sandboxName, warm.sandboxID, warm.resetCount)
+	}
 	startContext, startCancel := r.stepContext(ctx, run.Status.ExecutionDeadline, r.executionStepTimeout())
 	workingDirectory := resolveSandboxWorkingDir(startContext, run, taskSet.RepoCheckout, taskSet.Workdir, evalPhaseCommand, sandboxClient)
 	startErr := sandboxClient.StartAsync(startContext, resetExecutionID, sandboxclient.ProcessConfig{
@@ -3158,6 +3192,206 @@ func (r *RunReconciler) planSlotAllocations(
 		standaloneKindSlots: standaloneKindSlots,
 		taskSetBootOrder:    taskSetBootOrder,
 	}
+}
+
+func isParkedSandboxPodHealthy(sandbox *sandboxv1beta1.Sandbox, pod *corev1.Pod) bool {
+	if pod == nil || pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" || warmSandboxPodFailureReason(sandbox, pod) != "" {
+		return false
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodReady && condition.Status != corev1.ConditionTrue {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *RunReconciler) hasSandboxAuthToken(ctx context.Context, reader client.Reader, sandboxKey types.NamespacedName) (bool, error) {
+	if token, ok := r.getAuthToken(sandboxKey.String()); ok && token != "" {
+		return true, nil
+	}
+	var secret corev1.Secret
+	err := reader.Get(ctx, types.NamespacedName{Namespace: r.controllerNamespace(), Name: discovery.EvalSetAuthSecretNameForSandbox(sandboxKey.Name)}, &secret)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil && len(secret.Data["token"]) > 0, err
+}
+
+func (r *RunReconciler) releaseAdoptedSandbox(ctx context.Context, run *v1alpha1.Run, claimed *sandboxv1beta1.Sandbox, previousIdleSince string) {
+	logger := log.FromContext(ctx).WithValues("run", run.Name, "sandbox", claimed.Name)
+	current := claimed
+	for attempt := range 2 {
+		released := current.DeepCopy()
+		delete(released.Labels, discovery.LabelRunName)
+		delete(released.Labels, discovery.LabelRunNamespace)
+		delete(released.Labels, discovery.LabelRunUID)
+		released.Labels[discovery.LabelEvalSetParked] = "true"
+		released.Annotations[discovery.AnnotationEvalSetIdleSince] = cmp.Or(previousIdleSince, r.now().UTC().Format(time.RFC3339Nano))
+		err := r.Update(ctx, released)
+		if err == nil || apierrors.IsNotFound(err) {
+			return
+		}
+		if apierrors.IsConflict(err) {
+			var live sandboxv1beta1.Sandbox
+			if getErr := r.uncachedReader().Get(ctx, client.ObjectKeyFromObject(current), &live); getErr != nil {
+				if !apierrors.IsNotFound(getErr) {
+					logger.Error(getErr, "Failed to re-fetch adopted evalSet sandbox after re-park conflict")
+				}
+				return
+			}
+			if discovery.IsParkedEvalSetSandbox(&live) || live.Labels[discovery.LabelRunName] != run.Name ||
+				live.Labels[discovery.LabelRunNamespace] != run.Namespace || (run.UID != "" && live.Labels[discovery.LabelRunUID] != string(run.UID)) {
+				return
+			}
+			current = &live
+			if attempt == 0 {
+				continue
+			}
+		}
+		logger.Error(err, "Failed to re-park adopted evalSet sandbox after status persistence failure; deleting")
+		break
+	}
+	if _, err := r.deleteParkedWarmSandbox(ctx, current, "adoption status persistence failed"); err != nil {
+		logger.Error(err, "Failed to delete adopted evalSet sandbox after status persistence failure")
+	}
+}
+
+type adoptedWarmSandbox struct {
+	claimed           *sandboxv1beta1.Sandbox
+	previousIdleSince string
+}
+
+// adoptParkedEvalSetSandboxes atomically claims healthy unclaimed parked warm evalSet
+// sandboxes matching run's desired evalSets and persists them into Run.Status.EvalSetPools
+// in Idle state so setupCommand is skipped without double-counting their cluster slots.
+func (r *RunReconciler) adoptParkedEvalSetSandboxes(
+	ctx context.Context, req ctrl.Request, run *v1alpha1.Run, plan *evalSetPlan, availableSlots int, result *evalSetReconcileResult, poolScheduler *resourceScheduler,
+) (int, error) {
+	if availableSlots <= 0 || !plan.hasPooledTasks() {
+		return 0, nil
+	}
+	desiredOrder := r.planSlotAllocations(run, plan, availableSlots, availableSlots, nil).taskSetBootOrder
+	fingerprintsByEvalSet, wantedFingerprints := make(map[string]string), make(map[string]bool)
+	for _, evalSetName := range desiredOrder {
+		if _, computed := fingerprintsByEvalSet[evalSetName]; computed {
+			continue
+		}
+		if evalSet, exists := plan.taskSetsByName[evalSetName]; exists && len(evalSet.SetupCommand) > 0 && !evalSetRequiresGCPProject(evalSet) && !evalSetRequiresGKECluster(evalSet) {
+			fingerprint := r.resolveEvalSetSandboxRuntime(run, plan, evalSet).fingerprint
+			fingerprintsByEvalSet[evalSetName], wantedFingerprints[fingerprint] = fingerprint, true
+		}
+	}
+	if len(wantedFingerprints) == 0 {
+		return 0, nil
+	}
+
+	reader := r.uncachedReader()
+	var parkedList sandboxv1beta1.SandboxList
+	if err := reader.List(ctx, &parkedList, client.InNamespace(r.sandboxNamespace()), client.MatchingLabels{
+		discovery.LabelRole: discovery.RoleEvalSet, discovery.LabelEvalSetParked: "true",
+	}); err != nil {
+		return 0, fmt.Errorf("listing parked warm evalSet sandboxes for adoption: %w", err)
+	}
+	candidatesByFingerprint := make(map[string][]*sandboxv1beta1.Sandbox)
+	for i := range parkedList.Items {
+		candidate := &parkedList.Items[i]
+		if fingerprint := candidate.Annotations[discovery.AnnotationEvalSetFingerprint]; candidate.DeletionTimestamp.IsZero() && discovery.IsParkedEvalSetSandbox(candidate) && wantedFingerprints[fingerprint] {
+			candidatesByFingerprint[fingerprint] = append(candidatesByFingerprint[fingerprint], candidate)
+		}
+	}
+	if len(candidatesByFingerprint) == 0 {
+		return 0, nil
+	}
+	for _, candidates := range candidatesByFingerprint {
+		slices.SortFunc(candidates, func(left, right *sandboxv1beta1.Sandbox) int {
+			return cmp.Or(parkedSandboxIdleSince(right).Compare(parkedSandboxIdleSince(left)), right.CreationTimestamp.Time.Compare(left.CreationTimestamp.Time), cmp.Compare(left.Name, right.Name))
+		})
+	}
+
+	logger, runPools, prebuildPhases := log.FromContext(ctx).WithValues("run", run.Name), evalSetPoolsFromStatus(run.Status.EvalSetPools), prebuildPhaseByName(run.Status.Prebuilds)
+	adoptedByEvalSet, claimedNames := make(map[string]int), make(map[string]bool)
+	var adopted []adoptedWarmSandbox
+	for _, evalSetName := range desiredOrder {
+		candidates := candidatesByFingerprint[fingerprintsByEvalSet[evalSetName]]
+		if len(candidates) == 0 {
+			continue
+		}
+		pool := runPools.getOrCreatePool(evalSetName)
+		canAdopt, gateErr := poolScheduler.canAdoptParkedEvalSetSandbox(ctx, plan, evalSetName, pool, prebuildPhases, adoptedByEvalSet[evalSetName])
+		if gateErr != nil {
+			if len(adopted) == 0 {
+				return 0, gateErr
+			}
+			logger.Error(gateErr, "Failed to evaluate resource pool gate for parked evalSet sandbox; persisting already-adopted sandboxes", "evalSet", evalSetName, "adoptedCount", len(adopted))
+			break
+		}
+		if !canAdopt {
+			continue
+		}
+		for _, candidate := range candidates {
+			if claimedNames[candidate.Name] || candidate.Annotations[discovery.AnnotationEvalSetName] != evalSetName {
+				continue
+			}
+			claimedNames[candidate.Name] = true
+			if pod, podErr := r.observeSandboxPod(ctx, reader, candidate); podErr != nil {
+				logger.Error(podErr, "Failed to observe parked warm evalSet sandbox pod; skipping candidate", "evalSet", evalSetName, "sandbox", candidate.Name)
+				continue
+			} else if !isParkedSandboxPodHealthy(candidate, pod) {
+				continue
+			}
+			if hasAuth, authErr := r.hasSandboxAuthToken(ctx, reader, types.NamespacedName{Namespace: candidate.Namespace, Name: candidate.Name}); authErr != nil {
+				logger.Error(authErr, "Failed to verify auth token for parked warm evalSet sandbox; skipping candidate", "evalSet", evalSetName, "sandbox", candidate.Name)
+				continue
+			} else if !hasAuth {
+				continue
+			}
+
+			nextSandboxID, claimed := strconv.FormatInt(int64(pool.nextSandboxSequence+1), 10), candidate.DeepCopy()
+			delete(claimed.Labels, discovery.LabelEvalSetParked)
+			claimed.Labels[discovery.LabelRunName], claimed.Labels[discovery.LabelRunNamespace] = run.Name, run.Namespace
+			if run.UID != "" {
+				claimed.Labels[discovery.LabelRunUID] = string(run.UID)
+			} else {
+				delete(claimed.Labels, discovery.LabelRunUID)
+			}
+			previousIdleSince := claimed.Annotations[discovery.AnnotationEvalSetIdleSince]
+			delete(claimed.Annotations, discovery.AnnotationEvalSetIdleSince)
+			claimed.Annotations[discovery.AnnotationEvalSetSandboxID] = nextSandboxID
+			if r.InstanceID != "" {
+				claimed.Annotations[discovery.AnnotationControllerInstance] = r.InstanceID
+			}
+			if updateErr := r.Update(ctx, claimed); updateErr != nil {
+				if apierrors.IsConflict(updateErr) || apierrors.IsNotFound(updateErr) {
+					logger.V(1).Info("Parked warm evalSet sandbox already claimed or deleted; trying next candidate", "evalSet", evalSetName, "sandbox", candidate.Name)
+				} else {
+					logger.Error(updateErr, "Failed to claim parked warm evalSet sandbox; falling through", "evalSet", evalSetName, "sandbox", candidate.Name)
+				}
+				continue
+			}
+
+			pool.nextSandboxSequence++
+			createdAt := metav1.NewTime(r.now())
+			pool.sandboxes[nextSandboxID] = &warmSandbox{sandboxID: nextSandboxID, sandboxName: claimed.Name, state: v1alpha1.EvalSetSandboxStateIdle, createdAt: &createdAt}
+			adopted = append(adopted, adoptedWarmSandbox{claimed: claimed, previousIdleSince: previousIdleSince})
+			adoptedByEvalSet[evalSetName]++
+			result.stateChanged = true
+			logger.Info("Adopted parked warm evalSet sandbox", "evalSet", evalSetName, "sandbox", claimed.Name, "sandboxID", nextSandboxID)
+			break
+		}
+	}
+
+	if len(adopted) == 0 {
+		return 0, nil
+	}
+	if err := r.persistEvalSetPoolsStatus(ctx, req.NamespacedName, run, runPools); err != nil {
+		for _, item := range adopted {
+			r.releaseAdoptedSandbox(ctx, run, item.claimed, item.previousIdleSince)
+		}
+		return 0, err
+	}
+	result.activeWarmSandboxCount = runPools.activeSandboxCount()
+	return len(adopted), nil
 }
 
 type pendingTaskSetSandboxBoot struct {
