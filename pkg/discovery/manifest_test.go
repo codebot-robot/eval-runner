@@ -3809,3 +3809,169 @@ func TestDiscoveryCommand_StaticManifestPrecedence(t *testing.T) {
 		})
 	}
 }
+
+func TestParseAndValidateManifest_EvalSetMocks(t *testing.T) {
+	manifestYAML := `
+evalSets:
+  - name: mock-suite
+    image: eval:v1
+    resources: [{type: sandbox}]
+    mocks:
+      - name: github
+        image: ghcr.io/example/mock-github:v1
+        args: ["--listen=:8080"]
+        env: {LOG_LEVEL: debug}
+        limits: {cpu: "1", memory: 512Mi}
+        routes:
+          - {protocol: https, hostnames: ["github.com", "*.github.com"], targetPort: 8080}
+          - {protocol: http, hostnames: ["api.github.com"], targetPort: 8080}
+        readiness: {path: /healthz, port: 8081}
+        reset: {path: /_admin/reset, port: 8081}
+      - name: token-broker
+        imageBuild: {context: tests/mocks/token-broker, dockerfile: Dockerfile}
+        routes: [{protocol: https, hostnames: ["tokens.example.test"], port: 8443, targetPort: 9000}]
+    evals: [{id: mock/case-1, spec: mock.py@case1}]
+`
+	manifest, err := ParseManifest([]byte(manifestYAML))
+	if err != nil {
+		t.Fatalf("ParseManifest: %v", err)
+	}
+	if err := ValidateManifest(manifest); err != nil {
+		t.Fatalf("ValidateManifest: %v", err)
+	}
+	NormalizeManifest(manifest)
+	rawJSON, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatalf("json.Marshal: %v", err)
+	}
+	roundTripped, err := ParseManifest(rawJSON)
+	if err != nil || ValidateManifest(roundTripped) != nil {
+		t.Fatalf("round-trip failed: parse=%v", err)
+	}
+	if !reflect.DeepEqual(manifest.EvalSets[0].Mocks, roundTripped.EvalSets[0].Mocks) {
+		t.Fatalf("round-trip mocks mismatch:\ngot:  %+v\nwant: %+v", roundTripped.EvalSets[0].Mocks, manifest.EvalSets[0].Mocks)
+	}
+
+	copied := manifest.DeepCopy()
+	copied.EvalSets[0].Mocks[0].Args[0] = "mutated"
+	copied.EvalSets[0].Mocks[0].Env["LOG_LEVEL"] = "error"
+	copied.EvalSets[0].Mocks[0].Limits[corev1.ResourceCPU] = resource.MustParse("2")
+	copied.EvalSets[0].Mocks[0].Routes[0].Hostnames[0] = "other.test"
+	copied.EvalSets[0].Mocks[0].Readiness.Path = "/mutated"
+	copied.EvalSets[0].Mocks[0].Reset.Port = 9999
+	*copied.EvalSets[0].Mocks[1].Routes[0].Port = 9443
+	copied.EvalSets[0].Mocks[1].ImageBuild.Context = "other"
+
+	original := manifest.EvalSets[0].Mocks
+	originalCPU := original[0].Limits[corev1.ResourceCPU]
+	if original[0].Args[0] != "--listen=:8080" || original[0].Env["LOG_LEVEL"] != "debug" ||
+		originalCPU.Cmp(resource.MustParse("1")) != 0 || original[0].Routes[0].Hostnames[0] != "github.com" ||
+		original[0].Readiness.Path != "/healthz" || original[0].Reset.Port != 8081 ||
+		*original[1].Routes[0].Port != 8443 || original[1].ImageBuild.Context != "tests/mocks/token-broker" {
+		t.Fatalf("DeepCopy mutated original mocks: %+v", original)
+	}
+
+	port := func(portNumber int32) *int32 { return &portNumber }
+	validMock := func() v1alpha1.ManifestMockService {
+		return v1alpha1.ManifestMockService{
+			Name:   "github",
+			Image:  "ghcr.io/example/mock-github:v1",
+			Routes: []v1alpha1.ManifestMockRoute{{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"api.github.com"}, TargetPort: 8080}},
+		}
+	}
+	cases := []struct {
+		name    string
+		mutate  func(*[]v1alpha1.ManifestEvalSet)
+		wantErr string
+	}{
+		{"same mock in separate evalSets", func(sets *[]v1alpha1.ManifestEvalSet) {
+			*sets = append(*sets, v1alpha1.ManifestEvalSet{Name: "other", Image: "eval:v1", Mocks: []v1alpha1.ManifestMockService{validMock()}, Evals: []v1alpha1.ManifestEval{{ID: "other/1", Spec: "s.py@o"}}})
+		}, ""},
+		{"invalid name", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Name = "Mock_One" }, "invalid name"},
+		{"duplicate name", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks = append((*sets)[0].Mocks, validMock()) }, "duplicate mock name"},
+		{"missing image and imageBuild", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Image = "" }, "either image or imageBuild"},
+		{"both image and imageBuild", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].ImageBuild = &v1alpha1.ManifestImageBuild{Context: "mocks"}
+		}, "both image and imageBuild"},
+		{"loopback image", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Image = "127.0.0.1:5000/mock:v1" }, "forbidden image"},
+		{"invalid imageBuild", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Image = ""
+			(*sets)[0].Mocks[0].ImageBuild = &v1alpha1.ManifestImageBuild{Context: "../escape"}
+		}, "imageBuild context"},
+		{"invalid env key", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Env = map[string]string{"1BAD": "x"} }, "invalid env key"},
+		{"env NUL byte", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Env = map[string]string{"K": "a\x00b"} }, "NUL bytes"},
+		{"excessive CPU limit", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("32")}
+		}, "exceeds maximum allowed"},
+		{"unsupported limit key", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Limits = corev1.ResourceList{corev1.ResourceEphemeralStorage: resource.MustParse("1Gi")}
+		}, "unsupported resource key"},
+		{"empty routes", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes = nil }, "at least one route"},
+		{"invalid protocol", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].Protocol = "tcp" }, "invalid protocol"},
+		{"invalid route port", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].Port = port(0) }, "invalid port"},
+		{"invalid targetPort", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].TargetPort = 70000 }, "invalid targetPort"},
+		{"empty hostnames", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].Hostnames = nil }, "at least one hostname"},
+		{"bare wildcard", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"*"} }, "invalid hostname"},
+		{"single-label wildcard", func(sets *[]v1alpha1.ManifestEvalSet) { (*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"*.com"} }, "invalid hostname"},
+		{"uppercase hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"API.github.com"}
+		}, "invalid hostname"},
+		{"IP literal hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"169.254.169.254"}
+		}, "invalid hostname"},
+		{"localhost hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"localhost"}
+		}, "invalid hostname"},
+		{"duplicate route default vs explicit 443", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes = append((*sets)[0].Mocks[0].Routes, v1alpha1.ManifestMockRoute{Protocol: v1alpha1.MockProtocolHTTPS, Hostnames: []string{"api.github.com"}, Port: port(443), TargetPort: 8081})
+		}, "duplicate route"},
+		{"duplicate route across mocks and protocols on same port", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Port = port(8443)
+			other := validMock()
+			other.Name = "other"
+			other.Routes[0].Protocol, other.Routes[0].Port = v1alpha1.MockProtocolHTTP, port(8443)
+			(*sets)[0].Mocks = append((*sets)[0].Mocks, other)
+		}, "duplicate route"},
+		{"overlapping wildcard and exact hostname", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Routes[0].Hostnames = []string{"*.github.com"}
+			other := validMock()
+			other.Name = "api"
+			(*sets)[0].Mocks = append((*sets)[0].Mocks, other)
+		}, "overlapping route"},
+		{"readiness missing leading slash", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Readiness = &v1alpha1.ManifestMockHTTPEndpoint{Path: "healthz", Port: 8080}
+		}, "starting with a single '/'"},
+		{"reset protocol-relative path", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Reset = &v1alpha1.ManifestMockHTTPEndpoint{Path: "//evil.com/reset", Port: 8080}
+		}, "starting with a single '/'"},
+		{"reset traversal path", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Reset = &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/../secret", Port: 8080}
+		}, "must not contain '..'"},
+		{"reset query string", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Reset = &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset?all=1", Port: 8080}
+		}, "forbidden characters"},
+		{"readiness control char", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Readiness = &v1alpha1.ManifestMockHTTPEndpoint{Path: "/healthz\r\nX: 1", Port: 8080}
+		}, "forbidden characters"},
+		{"invalid reset port", func(sets *[]v1alpha1.ManifestEvalSet) {
+			(*sets)[0].Mocks[0].Reset = &v1alpha1.ManifestMockHTTPEndpoint{Path: "/_admin/reset", Port: 0}
+		}, "invalid port"},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			sets := []v1alpha1.ManifestEvalSet{{
+				Name: "suite", Image: "eval:v1", Mocks: []v1alpha1.ManifestMockService{validMock()},
+				Evals: []v1alpha1.ManifestEval{{ID: "suite/e1", Spec: "s.py@e1"}},
+			}}
+			testCase.mutate(&sets)
+			err := ValidateManifest(&v1alpha1.Manifest{EvalSets: sets})
+			if testCase.wantErr == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if testCase.wantErr != "" && (err == nil || !strings.Contains(err.Error(), testCase.wantErr)) {
+				t.Fatalf("ValidateManifest error = %v, want substring %q", err, testCase.wantErr)
+			}
+		})
+	}
+}
