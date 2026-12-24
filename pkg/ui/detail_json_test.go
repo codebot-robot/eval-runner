@@ -108,7 +108,7 @@ func TestComparisonDetailJSONEndpoints(t *testing.T) {
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/json; charset=utf-8" || strings.Contains(rawJSON, "<") || json.Unmarshal(response.Body.Bytes(), &view) != nil {
 		t.Fatalf("comparison JSON: status=%d contentType=%q body=%s", response.Code, response.Header().Get("Content-Type"), rawJSON)
 	}
-	for _, forbidden := range []string{`"ActiveTab"`, `"MarkdownLink"`, `"JSONLink"`, `"VerdictChip"`, `"StatusClass"`, `"CILeftPx"`, `"CIWidthPx"`, `"CIDotPx"`, `"Histories"`} {
+	for _, forbidden := range []string{`"ActiveTab"`, `"MarkdownLink"`, `"JSONLink"`, `"VerdictChip"`, `"StatusClass"`, `"CILeftPx"`, `"CIWidthPx"`, `"CIDotPx"`, `"Histories"`, `"HeadlineChip"`, `"ChipClass"`} {
 		if strings.Contains(rawJSON, forbidden) {
 			t.Errorf("HTML-only field %s leaked into JSON: %s", forbidden, rawJSON)
 		}
@@ -119,6 +119,11 @@ func TestComparisonDetailJSONEndpoints(t *testing.T) {
 		view.BaseRun != "base-aaaa111" || view.BaseRunLink != "/github.com/gke-labs/eval-runner/runs/base-aaaa111" ||
 		view.CandRun != "pr-42-bbbb222" || view.SuiteEstimate == nil || view.Tokens == nil || view.Tokens.Total != 2100 {
 		t.Fatalf("unexpected ComparisonDetailView JSON: %+v", view)
+	}
+	if view.EvidenceSummary == nil || view.EvidenceSummary.Headline != "New eval failures" ||
+		len(view.EvidenceSummary.TargetedEvals) != 2 || view.EvidenceSummary.UnrunNewEvalsCount != 1 ||
+		view.EvidenceSummary.RegressionSweep.Status != "no_regressions" {
+		t.Errorf("unexpected evidenceSummary in comparison JSON: %+v", view.EvidenceSummary)
 	}
 	if len(view.Evals) != 2 || view.Evals[0].Affinity != "matched" || view.Evals[0].DeltaCI == nil || view.Evals[0].BaseSamplesLink == "" ||
 		!view.Evals[1].CandidateOnly || view.Evals[1].Label != "new" || view.Evals[1].BaseSamplesLink != "" || view.Evals[1].CandSamplesLink == "" {
@@ -131,7 +136,7 @@ func TestComparisonDetailJSONEndpoints(t *testing.T) {
 	if redirect := get("/comparisons/eval-runner/pr-42.json"); redirect.Code != http.StatusPermanentRedirect || redirect.Header().Get("Location") != "/github.com/gke-labs/eval-runner/comparisons/pr-42.json" {
 		t.Errorf("legacy redirect = %d %q, want 308 to repo .json", redirect.Code, redirect.Header().Get("Location"))
 	}
-	if legacy := get("/comparisons/eval-runner/legacy-comp.json"); legacy.Code != http.StatusOK || strings.Contains(legacy.Body.String(), `"pullRequest"`) || strings.Contains(legacy.Body.String(), `"unrunNewEvals"`) {
+	if legacy := get("/comparisons/eval-runner/legacy-comp.json"); legacy.Code != http.StatusOK || strings.Contains(legacy.Body.String(), `"pullRequest"`) || strings.Contains(legacy.Body.String(), `"unrunNewEvals"`) || strings.Contains(legacy.Body.String(), `"evidenceSummary"`) {
 		t.Errorf("legacy comparison JSON: status=%d body=%s", legacy.Code, legacy.Body.String())
 	}
 

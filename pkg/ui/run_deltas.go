@@ -40,22 +40,23 @@ const minusSign = "\u2212"
 type MetricDelta struct {
 	// Text is the display value, e.g. "+6.7 pp", "−3.2%" or "+$0.07 (+1.8%)", or "—" when
 	// one or both Runs lack the data.
-	Text string
+	Text string `json:"text,omitempty"`
 
 	// Title describes the inputs behind Text, e.g. both totals and the number of shared tasks.
-	Title string
+	Title string `json:"title,omitempty"`
 
 	// Class is the CSS class for the direction of the change: delta-good, delta-bad,
 	// delta-zero or delta-missing.
-	Class string
+	Class string `json:"-"`
 }
 
-// RunDeltas holds the Quality, Tokens and Cost changes between the baseline and candidate
-// Runs of a Comparison.
+// RunDeltas holds the Quality, Latency, Tokens and Cost changes between the baseline and
+// candidate Runs of a Comparison.
 type RunDeltas struct {
-	Quality MetricDelta
-	Tokens  MetricDelta
-	Cost    MetricDelta
+	Quality MetricDelta `json:"quality"`
+	Latency MetricDelta `json:"latency"`
+	Tokens  MetricDelta `json:"tokens"`
+	Cost    MetricDelta `json:"cost"`
 }
 
 func missingDelta(title string) MetricDelta {
@@ -69,18 +70,21 @@ func missingDelta(title string) MetricDelta {
 //     percentage points, over shared evals that have a rate in both Runs. When the Runs have
 //     no such evals (for example, a Run was deleted), it falls back to the Comparison's
 //     per-eval baseRate and candidateRate.
+//   - Latency is the relative change in mean p50 latency over shared evals that record positive
+//     p50 latency in both Runs.
 //   - Tokens is the relative change in the sum of evals[].tokens.total over shared evals that
 //     record tokens in both Runs.
 //   - Cost is the absolute and relative change in the sum of evals[].costUSD over shared evals
 //     that record a cost in both Runs, falling back to each Run's status.costUSD.
 //
-// Higher quality and lower tokens or cost are classed delta-good.
+// Higher quality and lower latency, tokens, or cost are classed delta-good.
 func ComputeRunDeltas(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run) RunDeltas {
 	base := evalsByID(baseRun)
 	cand := evalsByID(candRun)
 	ids := sharedEvalIDs(comp, base, cand)
 	return RunDeltas{
 		Quality: qualityDelta(comp, ids, base, cand),
+		Latency: latencyDelta(ids, base, cand),
 		Tokens:  tokensDelta(ids, base, cand),
 		Cost:    costDelta(ids, base, cand, baseRun, candRun),
 	}
@@ -177,6 +181,34 @@ func qualityDelta(comp *v1alpha1.Comparison, ids []string, base, cand map[string
 		Text:  text + " pp",
 		Title: fmt.Sprintf("Mean success rate %.1f%% → %.1f%% over %s (%s)", meanBase, meanCand, pluralEvals(n), source),
 		Class: directionClass(sign, true),
+	}
+}
+
+func isPositiveFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0) && v > 0
+}
+
+func latencyDelta(ids []string, base, cand map[string]v1alpha1.EvalStatus) MetricDelta {
+	var sumBase, sumCand float64
+	n := 0
+	for _, id := range ids {
+		b, c := base[id].Latency, cand[id].Latency
+		if b == nil || c == nil || !isPositiveFinite(b.P50) || !isPositiveFinite(c.P50) {
+			continue
+		}
+		sumBase += b.P50
+		sumCand += c.P50
+		n++
+	}
+	if n == 0 || !isPositiveFinite(sumBase) || !isPositiveFinite(sumCand) {
+		return missingDelta("Latency is missing from one or both Runs")
+	}
+	meanBase, meanCand := sumBase/float64(n), sumCand/float64(n)
+	text, sign := pooling.SignedFixed((meanCand-meanBase)/meanBase*100, 1)
+	return MetricDelta{
+		Text:  text + "%",
+		Title: fmt.Sprintf("Mean p50 latency %.2fs → %.2fs over %s", meanBase, meanCand, pluralEvals(n)),
+		Class: directionClass(sign, false),
 	}
 }
 

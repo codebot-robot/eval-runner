@@ -1242,6 +1242,7 @@ func applyComparisonManifestNewEvals(comparison *v1alpha1.Comparison, baselineMa
 
 	view.UnrunNewEvals = unrun
 	view.DiscoveredNewEvalsCount = executedNewCount + len(unrun)
+	view.EvidenceSummary = buildComparisonEvidenceSummary(view)
 }
 
 // ComparisonRowsWithRuns maps a Comparison resource and resolves eval latency,
@@ -1973,8 +1974,12 @@ type ComparisonDetailView struct {
 	Batches []ComparisonBatchRow  `json:"batches,omitempty"`
 	Actions []ComparisonActionRow `json:"actions,omitempty"`
 
-	// Deltas are the Quality, Tokens and Cost changes from the baseline Run to the candidate Run.
+	// Deltas are the Quality, Latency, Tokens and Cost changes from the baseline Run to the candidate Run.
 	Deltas RunDeltas `json:"-"`
+
+	// EvidenceSummary distills targeted/new/changed evals, regression sweep status, and
+	// quality/efficiency deltas for reviewers above the full comparison table.
+	EvidenceSummary *ComparisonEvidenceSummary `json:"evidenceSummary,omitempty"`
 
 	// RegressedEvals lists evals labeled regressed, most negative delta first.
 	RegressedEvals []RegressedEvalRow `json:"-"`
@@ -2988,7 +2993,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		candRunLink = runLink(ref, summary.CandRun, linkNS, comp.Namespace)
 	}
 
-	return ComparisonDetailView{
+	view := ComparisonDetailView{
 		ActiveTab:         NavTabComparisons,
 		Repo:              ref,
 		Name:              comp.Name,
@@ -3047,6 +3052,8 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		PossibleSamples:   summary.PossibleSamples,
 		SamplesSummary:    summary.SamplesSummary,
 	}
+	view.EvidenceSummary = buildComparisonEvidenceSummary(&view)
+	return view
 }
 
 // Helpers for CSS status classes
