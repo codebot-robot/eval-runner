@@ -277,9 +277,9 @@ func comparisonRepoRef(ctx context.Context, comp *v1alpha1.Comparison, r client.
 			return ref, true
 		}
 	}
-	if comp.Spec.Baseline.Run != "" && r != nil {
+	if baseRunName := comp.EffectiveBaselineRun(); baseRunName != "" && r != nil {
 		var baseRun v1alpha1.Run
-		if err := r.Get(ctx, client.ObjectKey{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &baseRun); err != nil {
+		if err := r.Get(ctx, client.ObjectKey{Namespace: comp.Namespace, Name: baseRunName}, &baseRun); err != nil {
 			return RepoRef{}, false
 		}
 		return runRepoRef(&baseRun)

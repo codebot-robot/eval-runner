@@ -105,8 +105,12 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 	if pImprovement == "" {
 		pImprovement = "—"
 	}
-	fmt.Fprintf(&builder, "# %s\n\n- **Verdict:** %s (phase: %s, P(improvement): %s)\n- **Baseline:** %s\n- **Candidate:** %s\n",
-		title, verdict, phase, pImprovement,
+	baselineHeading := "Baseline"
+	if view.FallbackBaseline != nil {
+		baselineHeading = "Nearest baseline"
+	}
+	fmt.Fprintf(&builder, "# %s\n\n- **Verdict:** %s (phase: %s, P(improvement): %s)\n- **%s:** %s\n- **Candidate:** %s\n",
+		title, verdict, phase, pImprovement, baselineHeading,
 		formatRunRef(view.BaseRun, view.BaseCommitShort, view.Repo, view.LinkNamespace, view.Namespace),
 		formatRunRef(view.CandRun, view.CandCommitShort, view.Repo, view.LinkNamespace, view.Namespace))
 	if message := strings.TrimSpace(view.Message); message != "" {
@@ -225,6 +229,13 @@ func writeMarkdownCaveats(builder *strings.Builder, view ComparisonDetailView, o
 	var caveats []string
 	if phase == v1alpha1.ComparisonPhaseRunning {
 		caveats = append(caveats, "**In progress:** comparison is still running.")
+	}
+	if view.FallbackBaseline != nil {
+		label := view.FallbackBaselineLabel
+		if label == "" {
+			label = "nearest baseline"
+		}
+		caveats = append(caveats, fmt.Sprintf("**Fallback baseline:** exact base commit baseline had no overlapping completed evals; evaluated against %s (`%s`).", EscapeMarkdownCell(label), EscapeMarkdownCell(view.FallbackBaseline.Run)))
 	}
 	if lowPairCount > 0 {
 		caveats = append(caveats, fmt.Sprintf("**Low sample count:** %d of %d paired evals have fewer than %d paired samples (min n=%d).", lowPairCount, pairedCount, stats.MinPairsToDecide, minPairs))

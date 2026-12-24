@@ -1267,7 +1267,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		}
 	}
 
-	baseRunName := comp.Spec.Baseline.Run
+	baseRunName := comp.EffectiveBaselineRun()
 	if baseRunName == "" && baseRun != nil {
 		baseRunName = baseRun.Name
 	}
@@ -1493,6 +1493,9 @@ type ComparisonSummaryData struct {
 	AffinityMatched  int
 	HasAffinity      bool
 
+	FallbackBaseline      *v1alpha1.ComparisonFallbackBaselineStatus
+	FallbackBaselineLabel string // e.g. "nearest baseline a81d0c4"
+
 	// Delta metrics between candidate and baseline
 	CostPerSampleDelta string // e.g. "cost per sample −61%"
 	P50LatencyDelta    string // e.g. "p50 latency −38%"
@@ -1519,6 +1522,9 @@ func comparisonColumnLabels(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 		isPR = true
 	}
 	baselineLabel = "baseline"
+	if comp != nil && comp.Status.FallbackBaseline != nil && comp.Status.FallbackBaseline.Run != "" {
+		baselineLabel = "nearest baseline"
+	}
 	candidateLabel = "candidate"
 	if isPR && !modelsDiffer {
 		candidateLabel = "this PR"
@@ -1539,10 +1545,11 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		}
 	}
 
+	effectiveBaseRunName := comp.EffectiveBaselineRun()
 	// Match by name if possible in case caller passed them in reverse order
 	if baseRun != nil && candRun != nil {
-		if comp.Spec.Baseline.Run != "" && comp.Spec.Candidate.Run != "" {
-			if baseRun.Name == comp.Spec.Candidate.Run && candRun.Name == comp.Spec.Baseline.Run {
+		if effectiveBaseRunName != "" && comp.Spec.Candidate.Run != "" {
+			if baseRun.Name == comp.Spec.Candidate.Run && candRun.Name == effectiveBaseRunName {
 				baseRun, candRun = candRun, baseRun
 			}
 		}
@@ -1560,6 +1567,9 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		if baseRun.Status.Summary != nil {
 			baseTotalSamples = baseRun.Status.Summary.TotalSamples
 		}
+	}
+	if baseCommit == "" && comp.Status.FallbackBaseline != nil {
+		baseCommit = comp.Status.FallbackBaseline.Commit
 	}
 
 	if candRun != nil {
@@ -1604,21 +1614,39 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		baseRef = baseRun.Name
 	}
 	if baseRef == "" {
-		baseRef = comp.Spec.Baseline.Run
+		baseRef = effectiveBaseRunName
+	}
+
+	var fallbackBaseline *v1alpha1.ComparisonFallbackBaselineStatus
+	var fallbackBaselineLabel string
+	if comp.Status.FallbackBaseline != nil && comp.Status.FallbackBaseline.Run != "" {
+		fallbackBaseline = comp.Status.FallbackBaseline.DeepCopy()
+		if fallbackBaseline.Commit == "" && baseCommit != "" {
+			fallbackBaseline.Commit = baseCommit
+		}
+		fallbackBaselineLabel = fallbackBaseline.Label()
 	}
 
 	headlineParts := make([]string, 0, 2)
 	if modelsDiffer {
+		baseDisplay := baseCommitShort
+		if fallbackBaselineLabel != "" {
+			baseDisplay = fallbackBaselineLabel
+		}
 		switch {
-		case candCommitShort != "" && candCommitShort == baseCommitShort:
+		case candCommitShort != "" && candCommitShort == baseCommitShort && fallbackBaselineLabel == "":
 			headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s (%s)", candidateModel, baselineModel, candCommitShort))
-		case candCommitShort != "" && baseCommitShort != "":
-			headlineParts = append(headlineParts, fmt.Sprintf("%s (%s) vs %s (%s)", candidateModel, candCommitShort, baselineModel, baseCommitShort))
+		case candCommitShort != "" && baseDisplay != "":
+			headlineParts = append(headlineParts, fmt.Sprintf("%s (%s) vs %s (%s)", candidateModel, candCommitShort, baselineModel, baseDisplay))
 		default:
 			headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s", candidateModel, baselineModel))
 		}
 	} else if candRef != "" || baseRef != "" {
-		headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s", candRef, baseRef))
+		baseDisplay := baseRef
+		if fallbackBaselineLabel != "" {
+			baseDisplay = fallbackBaselineLabel
+		}
+		headlineParts = append(headlineParts, fmt.Sprintf("%s vs %s", candRef, baseDisplay))
 	}
 	if comp.Status.PImprovement != nil {
 		headlineParts = append(headlineParts, fmt.Sprintf("P(improvement) = %.2f", *comp.Status.PImprovement))
@@ -1666,7 +1694,7 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		samplesSummary = samplesStr
 	}
 
-	baseRunName := comp.Spec.Baseline.Run
+	baseRunName := effectiveBaseRunName
 	if baseRunName == "" && baseRun != nil {
 		baseRunName = baseRun.Name
 	}
@@ -1676,7 +1704,13 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	}
 
 	baseSummary := baseRunName
-	if baseCommitShort != "" {
+	if fallbackBaselineLabel != "" {
+		if baseRunName != "" {
+			baseSummary = fmt.Sprintf("%s (%s)", fallbackBaselineLabel, baseRunName)
+		} else {
+			baseSummary = fallbackBaselineLabel
+		}
+	} else if baseCommitShort != "" {
 		if baseSummary != "" {
 			baseSummary = fmt.Sprintf("commit %s (%s)", baseCommitShort, baseSummary)
 		} else {
@@ -1849,6 +1883,9 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 		CostPerSampleDelta: costDeltaStr,
 		P50LatencyDelta:    latDeltaStr,
 		FooterMetricsDelta: footerMetricsDelta,
+
+		FallbackBaseline:      fallbackBaseline,
+		FallbackBaselineLabel: fallbackBaselineLabel,
 	}
 }
 
@@ -2045,6 +2082,9 @@ type ComparisonDetailView struct {
 	Tokens           *v1alpha1.EvalTokens `json:"tokens,omitempty"`
 	PossibleSamples  int                  `json:"possibleSamples,omitempty"`
 	SamplesSummary   string               `json:"-"`
+
+	FallbackBaseline      *v1alpha1.ComparisonFallbackBaselineStatus `json:"fallbackBaseline,omitempty"`
+	FallbackBaselineLabel string                                     `json:"-"`
 
 	// Histories contains per-eval CI history points and inline SVG for evals with pairs >= 2.
 	Histories []ComparisonEvalHistory `json:"-"`
@@ -3078,6 +3118,9 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		Tokens:            totalTokens,
 		PossibleSamples:   summary.PossibleSamples,
 		SamplesSummary:    summary.SamplesSummary,
+
+		FallbackBaseline:      summary.FallbackBaseline,
+		FallbackBaselineLabel: summary.FallbackBaselineLabel,
 	}
 	view.EvidenceSummary = buildComparisonEvidenceSummary(&view)
 	return view

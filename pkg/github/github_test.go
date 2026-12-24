@@ -839,7 +839,25 @@ func TestBuildComparisonFooter_OmitsSummaryPath(t *testing.T) {
 	// Verify PR markdown comment also omits SummaryPath
 	markdown := RenderComparisonMarkdown(comp, nil, nil, "")
 	if strings.Contains(markdown, comp.Status.SummaryPath) {
-		t.Errorf("expected markdown comment to omit SummaryPath %q, got: %q", comp.Status.SummaryPath, markdown)
+		t.Errorf("expected markdown comment to omit SummaryPath %q, got:\n%s", comp.Status.SummaryPath, markdown)
+	}
+}
+
+func TestBuildComparisonFooter_FallbackBaseline(t *testing.T) {
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "eval-runner", Name: "pr-456-eval"},
+		Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-exact-failed"}, Candidate: v1alpha1.ComparisonRunRef{Run: "pr-456-cand"}},
+		Status: v1alpha1.ComparisonStatus{
+			FallbackBaseline: &v1alpha1.ComparisonFallbackBaselineStatus{
+				Run:           "base-main-a81d0c4",
+				Commit:        "a81d0c4123456789",
+				ConfiguredRun: "base-exact-failed",
+			},
+		},
+	}
+	footer := BuildComparisonFooter(comp, nil, nil, "")
+	if !strings.Contains(footer, "paired against nearest baseline a81d0c4") {
+		t.Errorf("expected fallback baseline footer, got: %q", footer)
 	}
 }
 

@@ -258,6 +258,8 @@ type ComparisonArtifact struct {
 	AffinityMatched       int                                `json:"affinityMatched,omitempty"`
 	Budget                *v1alpha1.ComparisonBudgetStatus   `json:"budget,omitempty"`
 	SuiteEstimate         *v1alpha1.SuiteEstimateStatus      `json:"suiteEstimate,omitempty"`
+
+	FallbackBaseline *v1alpha1.ComparisonFallbackBaselineStatus `json:"fallbackBaseline,omitempty"`
 }
 
 // StoredArtifact contains the storage location and content hash of a stored task artifact.

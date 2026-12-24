@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ import (
 	forgegithub "github.com/gke-labs/eval-runner/pkg/forge/github"
 	"github.com/gke-labs/eval-runner/pkg/forge/gitremote"
 	"github.com/gke-labs/eval-runner/pkg/github"
+	"github.com/gke-labs/eval-runner/pkg/pooling"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -1412,7 +1414,7 @@ func (r *ComparisonReconciler) findComparisonsForRun(ctx context.Context, obj cl
 	var requests []reconcile.Request
 	for _, comp := range compList.Items {
 		matched := false
-		if comp.Spec.Baseline.Run == run.Name || comp.Spec.Candidate.Run == run.Name {
+		if comp.Spec.Baseline.Run == run.Name || comp.EffectiveBaselineRun() == run.Name || comp.Spec.Candidate.Run == run.Name {
 			matched = true
 		}
 		if !matched {
@@ -1617,6 +1619,116 @@ func (r *ComparisonReconciler) findCompletedBaselineRun(ctx context.Context, nam
 		}
 	}
 	return selectBaselineCandidate(candidates, options.preferOwnerUID), nil
+}
+
+// findFallbackBaselineRun searches the Comparison's namespace for a completed non-PR, non-replay,
+// non-top-up, non-batch branch baseline Run matching configuredBaseline's repository URL, model,
+// and branch (when labeled) with overlapping completed evals under its commit artifact prefix.
+// Eligible runs are ranked by: existing Comparison OwnerReference, tracked branch label (when
+// unbranched), commit time at or before configuredBaseline's commit/creation time, most recent
+// commit time, highest overlap count, newest creation time, and name.
+func (r *ComparisonReconciler) findFallbackBaselineRun(ctx context.Context, comp *v1alpha1.Comparison, configuredBaseline, candidateRun *v1alpha1.Run) (*v1alpha1.Run, error) {
+	if comp == nil || configuredBaseline == nil || candidateRun == nil {
+		return nil, nil
+	}
+	repoURL, model := configuredBaseline.Spec.Repo.URL, configuredBaseline.Spec.Model
+	if repoURL == "" || model == "" {
+		return nil, nil
+	}
+	if !slices.ContainsFunc(candidateRun.Status.Evals, func(e v1alpha1.EvalStatus) bool {
+		return e.Phase == v1alpha1.EvalPhaseCompleted
+	}) {
+		return nil, nil
+	}
+
+	configuredBranch := strings.TrimSpace(configuredBaseline.Labels[consumer.LabelBranch])
+	if configuredBranch == "" {
+		configuredBranch = strings.TrimSpace(comp.Labels[consumer.LabelBranch])
+	}
+	referenceTime, _ := pooling.RunCommitTime(configuredBaseline)
+	if referenceTime.IsZero() {
+		referenceTime = candidateRun.CreationTimestamp.Time
+	}
+	if referenceTime.IsZero() {
+		referenceTime = comp.CreationTimestamp.Time
+	}
+
+	var runList v1alpha1.RunList
+	if err := r.runClient().List(ctx, &runList, client.InNamespace(comp.Namespace)); err != nil {
+		return nil, fmt.Errorf("failed to list runs for fallback baseline: %w", err)
+	}
+
+	type fallbackCandidate struct {
+		run          *v1alpha1.Run
+		commitTime   time.Time
+		overlapCount int
+		owned        bool
+		hasBranch    bool
+	}
+	var candidates []fallbackCandidate
+	for i := range runList.Items {
+		run := &runList.Items[i]
+		if run.Status.Phase != v1alpha1.RunPhaseCompleted || run.DeletionTimestamp != nil ||
+			run.Name == configuredBaseline.Name || run.Name == candidateRun.Name ||
+			run.Labels[LabelPR] != "" || run.Labels[consumer.LabelTopUp] != "" ||
+			run.Labels[LabelComparison] != "" || run.Labels[LabelBatch] != "" || run.Labels[LabelRole] != "" ||
+			strings.EqualFold(strings.TrimSpace(run.Annotations[discovery.AnnotationModelCacheMode]), "replay") ||
+			run.Spec.Model != model || !sameRepoURL(run.Spec.Repo.URL, repoURL) {
+			continue
+		}
+		runBranch := strings.TrimSpace(run.Labels[consumer.LabelBranch])
+		if configuredBranch != "" && runBranch != configuredBranch {
+			continue
+		}
+		overlapIDs, _, _ := determineCompletedTaskIDs(comp, run, candidateRun)
+		if len(overlapIDs) == 0 {
+			continue
+		}
+		var expectedPrefix string
+		if r.ArtifactSink != nil {
+			expectedPrefix = r.ArtifactSink.ArtifactPrefix(run.Spec.Repo.Commit)
+		}
+		if !baselineRunCompletedEvals(run, overlapIDs, expectedPrefix, false) {
+			continue
+		}
+		commitTime, _ := pooling.RunCommitTime(run)
+		owned := comp.UID != "" && slices.ContainsFunc(run.OwnerReferences, func(ref metav1.OwnerReference) bool {
+			return ref.UID == comp.UID
+		})
+		candidates = append(candidates, fallbackCandidate{
+			run: run, commitTime: commitTime, overlapCount: len(overlapIDs), owned: owned, hasBranch: runBranch != "",
+		})
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		left, right := candidates[i], candidates[j]
+		if left.owned != right.owned {
+			return left.owned
+		}
+		if configuredBranch == "" && left.hasBranch != right.hasBranch {
+			return left.hasBranch
+		}
+		if !referenceTime.IsZero() {
+			leftPrior := !left.commitTime.IsZero() && !left.commitTime.After(referenceTime)
+			rightPrior := !right.commitTime.IsZero() && !right.commitTime.After(referenceTime)
+			if leftPrior != rightPrior {
+				return leftPrior
+			}
+		}
+		if !left.commitTime.Equal(right.commitTime) {
+			return left.commitTime.After(right.commitTime)
+		}
+		if left.overlapCount != right.overlapCount {
+			return left.overlapCount > right.overlapCount
+		}
+		if !left.run.CreationTimestamp.Equal(&right.run.CreationTimestamp) {
+			return left.run.CreationTimestamp.After(right.run.CreationTimestamp.Time)
+		}
+		return left.run.Name < right.run.Name
+	})
+	return candidates[0].run, nil
 }
 
 func (r *ComparisonReconciler) addOwnerReferenceToRun(ctx context.Context, run *v1alpha1.Run, comp *v1alpha1.Comparison) error {
@@ -2368,6 +2480,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.Message = msg
 			status.ObservedCandidateRun = comp.Spec.Candidate.Run
 			status.ObservedBaselineRun = comp.Spec.Baseline.Run
+			status.FallbackBaseline = nil
 			if status.Reporting != nil {
 				migrateReportingCheckRunIDs(status.Reporting, oldHeadSHA)
 				if headChanged {
@@ -2423,7 +2536,8 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 					// Time-gated: not yet eligible for retry; do not consume an attempt.
 				} else {
 					var bRun, cRun v1alpha1.Run
-					baseErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &bRun)
+					effectiveBaseName := comp.EffectiveBaselineRun()
+					baseErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: effectiveBaseName}, &bRun)
 					candErr := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &cRun)
 					if baseErr == nil && candErr == nil {
 						fetchedBaselineRun, fetchedCandidateRun = &bRun, &cRun
@@ -2448,7 +2562,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 						}
 					} else {
 						if baseErr != nil && !apierrors.IsNotFound(baseErr) {
-							return ctrl.Result{}, fmt.Errorf("failed to get baseline run %s: %w", comp.Spec.Baseline.Run, baseErr)
+							return ctrl.Result{}, fmt.Errorf("failed to get baseline run %s: %w", effectiveBaseName, baseErr)
 						}
 						if candErr != nil && !apierrors.IsNotFound(candErr) {
 							return ctrl.Result{}, fmt.Errorf("failed to get candidate run %s: %w", comp.Spec.Candidate.Run, candErr)
@@ -2483,20 +2597,21 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
-	baselineRunKey := types.NamespacedName{
-		Namespace: comp.Namespace,
-		Name:      comp.Spec.Baseline.Run,
-	}
-	candidateRunKey := types.NamespacedName{
-		Namespace: comp.Namespace,
-		Name:      comp.Spec.Candidate.Run,
-	}
-
+	fallbackBaseline := comp.Status.FallbackBaseline.DeepCopy()
 	var baselineRun v1alpha1.Run
-	errBase := r.runClient().Get(ctx, baselineRunKey, &baselineRun)
+	var errBase error
+	if fallbackBaseline != nil && fallbackBaseline.Run != "" {
+		errBase = r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: fallbackBaseline.Run}, &baselineRun)
+		if apierrors.IsNotFound(errBase) {
+			fallbackBaseline = nil
+			errBase = r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &baselineRun)
+		}
+	} else {
+		errBase = r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Baseline.Run}, &baselineRun)
+	}
 
 	var candidateRun v1alpha1.Run
-	errCand := r.runClient().Get(ctx, candidateRunKey, &candidateRun)
+	errCand := r.runClient().Get(ctx, types.NamespacedName{Namespace: comp.Namespace, Name: comp.Spec.Candidate.Run}, &candidateRun)
 
 	if apierrors.IsNotFound(errBase) || apierrors.IsNotFound(errCand) {
 		var missing []string
@@ -2533,6 +2648,37 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		return ctrl.Result{}, fmt.Errorf("failed to get candidate run: %w", errCand)
 	}
 
+	if fallbackBaseline == nil &&
+		len(comp.Status.Batches) <= 1 &&
+		isTerminalRunPhase(baselineRun.Status.Phase) &&
+		isTerminalRunPhase(candidateRun.Status.Phase) {
+		if overlapIDs, _, _ := determineCompletedTaskIDs(&comp, &baselineRun, &candidateRun); len(overlapIDs) == 0 {
+			fallbackRun, err := r.findFallbackBaselineRun(ctx, &comp, &baselineRun, &candidateRun)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if fallbackRun != nil {
+				if err := r.addOwnerReferenceToRun(ctx, fallbackRun, &comp); err != nil {
+					logger.Error(err, "failed to add OwnerReference to fallback baseline run", "run", fallbackRun.Name)
+					return ctrl.Result{}, err
+				}
+				fallbackBaseline = &v1alpha1.ComparisonFallbackBaselineStatus{
+					Run:           fallbackRun.Name,
+					Commit:        pooling.RunCommitSHA(fallbackRun),
+					ConfiguredRun: comp.Spec.Baseline.Run,
+				}
+				logger.Info("using nearest completed branch baseline fallback",
+					"comparison", comp.Name,
+					"configuredBaseline", comp.Spec.Baseline.Run,
+					"fallbackBaseline", fallbackRun.Name,
+					"fallbackCommit", fallbackBaseline.Commit,
+				)
+				baselineRun = *fallbackRun
+			}
+		}
+	}
+	comp.Status.FallbackBaseline = fallbackBaseline.DeepCopy()
+
 	seedHasWindow := candidateRun.Spec.SampleRange != nil || (candidateRun.Spec.Limit != nil && *candidateRun.Spec.Limit > 0) ||
 		baselineRun.Spec.SampleRange != nil || (baselineRun.Spec.Limit != nil && *baselineRun.Spec.Limit > 0)
 
@@ -2540,12 +2686,16 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	var batches []v1alpha1.ComparisonBatchStatus
 	if len(comp.Status.Batches) > 0 {
 		batches = append([]v1alpha1.ComparisonBatchStatus(nil), comp.Status.Batches...)
+		if fallbackBaseline != nil && batches[0].BaselineRun != baselineRun.Name {
+			batches[0].BaselineRun = baselineRun.Name
+			batches[0].SampleRange = nil
+		}
 	} else {
 		batches = []v1alpha1.ComparisonBatchStatus{
 			{
 				Index:        1,
 				CandidateRun: comp.Spec.Candidate.Run,
-				BaselineRun:  comp.Spec.Baseline.Run,
+				BaselineRun:  baselineRun.Name,
 			},
 		}
 	}
@@ -2805,6 +2955,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			status.Batches = batches
 			status.ObservedCandidateRun = comp.Spec.Candidate.Run
 			status.ObservedBaselineRun = comp.Spec.Baseline.Run
+			status.FallbackBaseline = fallbackBaseline
 			status.Evals = tasks
 			status.Summary = &v1alpha1.ComparisonSummary{
 				Evals:   fmt.Sprintf("%d/%d", completedTasks, len(tasks)-prunedTasksCount),
@@ -3563,6 +3714,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				status.Batches = batches
 				status.ObservedCandidateRun = comp.Spec.Candidate.Run
 				status.ObservedBaselineRun = comp.Spec.Baseline.Run
+				status.FallbackBaseline = fallbackBaseline
 				status.Evals = partialStatuses
 				status.SuiteEstimate = partialSuiteEstimate
 				status.CostUSD = partialCompCost
@@ -3789,6 +3941,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 				status.Batches = batches
 				status.ObservedCandidateRun = comp.Spec.Candidate.Run
 				status.ObservedBaselineRun = comp.Spec.Baseline.Run
+				status.FallbackBaseline = fallbackBaseline
 				status.Evals = partialStatuses
 				status.ExtraSamplesApplied = newExtraApplied
 				status.CostUSD = partialCompCost
@@ -4084,6 +4237,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		sort.Strings(prunedTasks)
 		unexecutedNotes = append(unexecutedNotes, fmt.Sprintf("skipped (unmatched): %s", github.FormatIDList(prunedTasks, github.MaxIDList)))
 	}
+	if fallbackBaseline != nil {
+		unexecutedNotes = append([]string{fmt.Sprintf("%s (%s)", fallbackBaseline.Label(), fallbackBaseline.Run)}, unexecutedNotes...)
+	}
 
 	message := runVerdict.Summary
 	if len(unexecutedNotes) > 0 {
@@ -4147,8 +4303,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 	artifact := ComparisonArtifact{
 		Comparison:            comp.Name,
 		Namespace:             comp.Namespace,
-		Baseline:              comp.Spec.Baseline.Run,
+		Baseline:              baselineRun.Name,
 		Candidate:             comp.Spec.Candidate.Run,
+		FallbackBaseline:      fallbackBaseline,
 		Verdict:               string(runVerdict.Verdict),
 		PImprovement:          runVerdict.PImprovement,
 		CostUSD:               compCost,
@@ -4217,6 +4374,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		status.Batches = batches
 		status.ObservedCandidateRun = comp.Spec.Candidate.Run
 		status.ObservedBaselineRun = comp.Spec.Baseline.Run
+		status.FallbackBaseline = fallbackBaseline
 		status.Evals = taskStatuses
 		status.SuiteEstimate = suiteEstimate
 		status.CostUSD = compCost
@@ -4391,6 +4549,9 @@ func (r *ComparisonReconciler) completeInconclusiveArtifactsUnreadable(
 		status.Verdict = v1alpha1.ComparisonVerdictInconclusive
 		status.ObservedCandidateRun = comp.Spec.Candidate.Run
 		status.ObservedBaselineRun = comp.Spec.Baseline.Run
+		if comp.Status.FallbackBaseline != nil {
+			status.FallbackBaseline = comp.Status.FallbackBaseline.DeepCopy()
+		}
 		if comp.Spec.ExtraSamples > status.ExtraSamplesApplied {
 			status.ExtraSamplesApplied = comp.Spec.ExtraSamples
 		}
