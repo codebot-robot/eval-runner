@@ -9468,3 +9468,106 @@ func TestServerRunsList_CostStatsAndGracefulDegradation(t *testing.T) {
 		}
 	})
 }
+
+func TestServerComparisonDetail_CopyMarkdownButtonAndSummary(t *testing.T) {
+	scheme := newTestScheme(t)
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	rate := func(value float64) *float64 { return &value }
+
+	baselineRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-aaaa111", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "aaaa111111111111"}},
+		Status: v1alpha1.RunStatus{
+			Phase:     v1alpha1.RunPhaseCompleted,
+			Discovery: &v1alpha1.RunDiscoveryStatus{EvalIDs: []string{"suite/unchanged"}},
+			Evals:     []v1alpha1.EvalStatus{{ID: "suite/unchanged", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: rate(1.0), Latency: &v1alpha1.EvalLatency{P50: 20, P95: 25}, Tokens: &v1alpha1.EvalTokens{Total: 1000}, CostUSD: rate(0.01)}},
+		},
+	}
+	candidateRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-42-bbbb222", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: "bbbb222222222222"}},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "suite/unchanged", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, SuccessRate: rate(1.0), Latency: &v1alpha1.EvalLatency{P50: 18, P95: 22}, Tokens: &v1alpha1.EvalTokens{Total: 950}, CostUSD: rate(0.009)},
+				{ID: "memory/recall", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(1.0), Latency: &v1alpha1.EvalLatency{P50: 19.5, P95: 22.0}, CostUSD: rate(0.015)},
+			},
+		},
+	}
+	comparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner"},
+		Spec: v1alpha1.ComparisonSpec{
+			Baseline:    v1alpha1.ComparisonRunRef{Run: "base-aaaa111"},
+			Candidate:   v1alpha1.ComparisonRunRef{Run: "pr-42-bbbb222"},
+			PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/eval-runner", Number: 42},
+		},
+		Status: v1alpha1.ComparisonStatus{
+			Phase:   v1alpha1.ComparisonPhaseCompleted,
+			Verdict: v1alpha1.ComparisonVerdictUnchanged,
+			Evals:   []v1alpha1.ComparisonEvalStatus{{ID: "suite/unchanged", BaseRate: rate(1.0), CandidateRate: rate(1.0), Delta: rate(0), Pairs: 10, Label: v1alpha1.ComparisonEvalLabelUnchanged}},
+		},
+	}
+	otherNamespaceComparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-99", Namespace: "team-a"},
+		Spec:       v1alpha1.ComparisonSpec{PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/eval-runner", Number: 99}},
+		Status: v1alpha1.ComparisonStatus{
+			Phase:   v1alpha1.ComparisonPhaseCompleted,
+			Verdict: v1alpha1.ComparisonVerdictUnchanged,
+			Evals:   []v1alpha1.ComparisonEvalStatus{{ID: "suite/unchanged", BaseRate: rate(1.0), CandidateRate: rate(1.0), Delta: rate(0), Pairs: 10, Label: v1alpha1.ComparisonEvalLabelUnchanged}},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(baselineRun, candidateRun, comparison, otherNamespaceComparison).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+	get := func(path string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		return recorder
+	}
+
+	htmlResp := get("/github.com/gke-labs/eval-runner/comparisons/pr-42")
+	if htmlResp.Code != http.StatusOK {
+		t.Fatalf("GET HTML status = %d, want 200", htmlResp.Code)
+	}
+	htmlBody := htmlResp.Body.String()
+	const wantMarkdownURL = "/github.com/gke-labs/eval-runner/comparisons/pr-42.md"
+	wantButton := `<button type="button" class="copy-md-btn" data-markdown-url="` + wantMarkdownURL + `" aria-live="polite">Copy Markdown</button>`
+	cardIndex, verdictIndex := strings.Index(htmlBody, `class="evidence-card"`), strings.Index(htmlBody, `class="verdict"`)
+	if cardIndex == -1 || verdictIndex == -1 || !strings.Contains(htmlBody[cardIndex:verdictIndex], wantButton) {
+		t.Fatalf("expected Copy Markdown button inside PR Evidence Summary card before verdict")
+	}
+	for _, scriptToken := range []string{"navigator.clipboard.writeText", `execCommand("copy")`, `"Copied!"`} {
+		if !strings.Contains(htmlBody, scriptToken) {
+			t.Errorf("expected clipboard script token %q in comparison detail HTML", scriptToken)
+		}
+	}
+
+	markdownResp := get(wantMarkdownURL)
+	if markdownResp.Code != http.StatusOK || markdownResp.Header().Get("Content-Type") != "text/markdown; charset=utf-8" {
+		t.Fatalf("GET %s = %d (%q), want 200 text/markdown", wantMarkdownURL, markdownResp.Code, markdownResp.Header().Get("Content-Type"))
+	}
+	markdownBody := markdownResp.Body.String()
+	summaryIndex := strings.Index(markdownBody, "## PR Evidence Summary — New evals passed · no regressions detected")
+	newSectionIndex := strings.Index(markdownBody, "## Candidate-Only New Evals")
+	if summaryIndex == -1 || newSectionIndex == -1 || summaryIndex >= newSectionIndex {
+		t.Fatalf("expected PR Evidence Summary before detail sections:\n%s", markdownBody)
+	}
+	for _, want := range []string{
+		"| memory/recall | new | [1.00](/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222/evals/memory%2Frecall/samples) (new) | 3 | 19.50s / 22.00s | $0.0150 |",
+		"- **Regression sweep:** 0 regressions across 1 unchanged eval",
+		"- **Efficiency & quality delta:** Quality 0.0 pp · Latency −10.0% · Tokens −5.0% · Cost −$0.0010 (−10.0%)",
+	} {
+		if !strings.Contains(markdownBody[summaryIndex:newSectionIndex], want) {
+			t.Errorf("markdown PR Evidence Summary missing %q:\n%s", want, markdownBody)
+		}
+	}
+
+	otherResp := get("/github.com/gke-labs/eval-runner/comparisons/pr-99?namespace=team-a")
+	const wantOtherURL = "/github.com/gke-labs/eval-runner/comparisons/pr-99.md?namespace=team-a"
+	if otherResp.Code != http.StatusOK || !strings.Contains(otherResp.Body.String(), `data-markdown-url="`+wantOtherURL+`"`) {
+		t.Errorf("expected non-default namespace Copy Markdown URL %q (status=%d)", wantOtherURL, otherResp.Code)
+	}
+	if otherMarkdownResp := get(wantOtherURL); otherMarkdownResp.Code != http.StatusOK || !strings.Contains(otherMarkdownResp.Body.String(), "## PR Evidence Summary — No regressions") {
+		t.Errorf("GET %s = %d, want 200 with PR Evidence Summary", wantOtherURL, otherMarkdownResp.Code)
+	}
+}

@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"cmp"
 	"fmt"
 	"sort"
 	"strings"
@@ -73,9 +74,9 @@ func FormatSuiteEstimateMarkdown(estimate *v1alpha1.SuiteEstimateStatus) string 
 	return builder.String()
 }
 
-// RenderComparisonMarkdown renders a compact, agent-readable Markdown summary for a
-// ComparisonDetailView, leading with verdict/metadata, coverage caveats, actionable findings,
-// candidate-only new evals (including unrun new evals), and a bounded tail for large suites.
+// RenderComparisonMarkdown renders a compact, PR-comment- and agent-readable Markdown summary
+// for a ComparisonDetailView, leading with the 3-part PR Evidence Summary (targeted/new/changed
+// evals, regression sweep, efficiency/quality deltas) before coverage caveats and detail tables.
 func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkdownOptions) string {
 	candidateEvals := make(map[string]v1alpha1.EvalStatus)
 	if options.CandidateRun != nil {
@@ -122,6 +123,7 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 	if links := joinPair(" · ", markdownLink("HTML", options.HTMLURL), markdownLink("JSON", options.JSONURL)); links != "" {
 		fmt.Fprintf(&builder, "- **Links:** %s\n", links)
 	}
+	writeEvidenceSummaryMarkdown(&builder, view, phase)
 
 	var actionable, attentionNew []rankedMarkdownRow
 	var passingNew, inconclusiveItems, unchangedItems, skippedItems []string
@@ -232,6 +234,80 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 		writeCompactList(&builder, "Skipped", skippedItems)
 	}
 	return truncateUTF8Markdown(builder.String(), maxSummaryMarkdownBytes)
+}
+
+func writeEvidenceSummaryMarkdown(builder *strings.Builder, view ComparisonDetailView, phase v1alpha1.ComparisonPhase) {
+	summary := view.EvidenceSummary
+	if summary == nil {
+		if view.Phase == "" {
+			view.Phase = phase
+		}
+		summary = buildComparisonEvidenceSummary(&view)
+	}
+	if summary == nil {
+		return
+	}
+
+	fmt.Fprintf(builder, "\n## PR Evidence Summary — %s\n\n", EscapeMarkdownCell(summary.Headline))
+	if len(summary.TargetedEvals) > 0 {
+		builder.WriteString("### Targeted, New, & Changed Evals\n\n")
+		headers := []string{"eval", "signal", "rate / Δ", "n", "latency", "cost"}
+		builder.WriteString("| " + strings.Join(headers, " | ") + " |\n|" + strings.Repeat(" --- |", len(headers)) + "\n")
+		for _, eval := range summary.TargetedEvals[:min(len(summary.TargetedEvals), maxMarkdownTableRows)] {
+			samples := "—"
+			if eval.SamplesRun > 0 {
+				samples = fmt.Sprintf("%d", eval.SamplesRun)
+			} else if eval.Pairs > 0 {
+				samples = fmt.Sprintf("%d", eval.Pairs)
+			}
+			fmt.Fprintf(builder, "| %s | %s | %s | %s | %s | %s |\n",
+				EscapeMarkdownCell(eval.ID),
+				EscapeMarkdownCell(strings.Join(eval.Reasons, ", ")),
+				formatEvidenceRateMarkdown(eval),
+				samples,
+				cmp.Or(EscapeMarkdownCell(eval.Latency), "—"),
+				cmp.Or(EscapeMarkdownCell(cmp.Or(eval.CandCostStr, eval.CostStr)), "—"),
+			)
+		}
+		if len(summary.TargetedEvals) > maxMarkdownTableRows {
+			fmt.Fprintf(builder, "\n... and %d more evals (see HTML view)\n", len(summary.TargetedEvals)-maxMarkdownTableRows)
+		}
+		builder.WriteString("\n")
+	} else {
+		builder.WriteString("- **Targeted, new, & changed evals:** None\n")
+	}
+	if summary.UnrunNewEvalsCount > 0 {
+		fmt.Fprintf(builder, "- **New evals not run:** %d (see below)\n", summary.UnrunNewEvalsCount)
+	}
+	fmt.Fprintf(builder, "- **Regression sweep:** %s\n", EscapeMarkdownCell(summary.RegressionSweep.Summary))
+	fmt.Fprintf(builder, "- **Efficiency & quality delta:** Quality %s · Latency %s · Tokens %s · Cost %s\n",
+		cmp.Or(EscapeMarkdownCell(summary.Deltas.Quality.Text), "—"),
+		cmp.Or(EscapeMarkdownCell(summary.Deltas.Latency.Text), "—"),
+		cmp.Or(EscapeMarkdownCell(summary.Deltas.Tokens.Text), "—"),
+		cmp.Or(EscapeMarkdownCell(summary.Deltas.Cost.Text), "—"),
+	)
+}
+
+func formatEvidenceRateMarkdown(eval ComparisonEvidenceEval) string {
+	rateLink := func(rate, link string) string {
+		text := cmp.Or(EscapeMarkdownCell(rate), "—")
+		if linked := markdownLink(text, link); linked != "" {
+			return linked
+		}
+		return text
+	}
+	if eval.CandidateOnly {
+		suffix := " (new)"
+		if eval.ZeroOverlap {
+			suffix = " (no baseline)"
+		}
+		return rateLink(eval.CandRate, eval.CandSamplesLink) + suffix
+	}
+	cell := rateLink(eval.BaseRate, eval.BaseSamplesLink) + " → " + rateLink(eval.CandRate, eval.CandSamplesLink)
+	if eval.Delta != "" && eval.Delta != "—" {
+		cell += fmt.Sprintf(" (%s)", EscapeMarkdownCell(eval.Delta))
+	}
+	return cell
 }
 
 func writeMarkdownCaveats(builder *strings.Builder, view ComparisonDetailView, options ComparisonMarkdownOptions, phase v1alpha1.ComparisonPhase, pairedCount, lowPairCount, minPairs, skippedCount, executedNewCount, erroredCount int) {

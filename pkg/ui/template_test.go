@@ -1679,13 +1679,13 @@ func TestEscapingHostileFixtures(t *testing.T) {
 		}
 		html := buf.String()
 
-		for _, dangerous := range []string{"<script", "<img", "<iframe"} {
+		for _, dangerous := range []string{hostileScript, "<img", "<iframe"} {
 			if strings.Contains(html, dangerous) {
 				t.Errorf("unescaped dangerous tag found in ComparisonDetail HTML: %q", dangerous)
 			}
 		}
-		if !strings.Contains(html, "&lt;img") {
-			t.Errorf("expected escaped regressed task ID in HTML")
+		if !strings.Contains(html, "&lt;script&gt;") || !strings.Contains(html, "&lt;img") {
+			t.Errorf("expected escaped hostile script and regressed task ID in HTML")
 		}
 	})
 
