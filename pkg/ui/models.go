@@ -962,6 +962,8 @@ type ComparisonEvalRow struct {
 	DeltaValue         *float64                          `json:"delta,omitempty"`
 	DeltaCI            *v1alpha1.DeltaConfidenceInterval `json:"deltaCI,omitempty"`
 	CostUSD            *float64                          `json:"costUSD,omitempty"`
+	ZeroOverlap        bool                              `json:"-"`
+	CandidateOutcome   stats.CandidateOnlyOutcome        `json:"-"`
 }
 
 // FormatCostTooltip returns a human-readable tooltip describing the cost provenance.
@@ -1124,6 +1126,7 @@ func candidateOnlyEvalRow(eval v1alpha1.EvalStatus, candidateRunName, namespace 
 
 		CandidateRateValue: rate,
 		CostUSD:            eval.CostUSD,
+		CandidateOutcome:   stats.ClassifyCandidateOnlyEval(string(eval.Phase), rate, eval.ErrorSamples),
 	}
 }
 
@@ -1215,22 +1218,29 @@ func applyComparisonManifestNewEvals(comparison *v1alpha1.Comparison, baselineMa
 	}
 	baselineIDs := manifestEvalSet(baselineManifest)
 	allowedEvals := comparisonAllowedEvals(comparison)
+	recordedCandidateOnly := make(map[string]bool)
+	for _, evalStatus := range comparison.Status.Evals {
+		if evalStatus.CandidateOnly {
+			recordedCandidateOnly[evalStatus.ID] = true
+		}
+	}
 
 	filteredRows := view.Evals[:0]
 	pairedOrExecuted := make(map[string]bool, len(view.Evals))
 	executedNewCount := 0
 	for _, row := range view.Evals {
-		if row.CandidateOnly && baselineIDs[row.ID] {
+		if row.CandidateOnly && baselineIDs[row.ID] && !recordedCandidateOnly[row.ID] {
 			continue
 		}
 		filteredRows = append(filteredRows, row)
 		pairedOrExecuted[row.ID] = true
-		if row.CandidateOnly {
+		if row.CandidateOnly && !baselineIDs[row.ID] {
 			executedNewCount++
 		}
 	}
 	view.Evals = filteredRows
 	view.NewEvalsCount = executedNewCount
+	view.CandidateSummary = applyZeroOverlapCandidateSummary(comparison, view.Evals)
 
 	var unrun []string
 	for id := range manifestEvalSet(candidateManifest) {
@@ -1244,6 +1254,34 @@ func applyComparisonManifestNewEvals(comparison *v1alpha1.Comparison, baselineMa
 	view.UnrunNewEvals = unrun
 	view.DiscoveredNewEvalsCount = executedNewCount + len(unrun)
 	view.EvidenceSummary = buildComparisonEvidenceSummary(view)
+}
+
+// candidateOnlyEvalRowFromStatus projects a persisted CandidateOnly ComparisonEvalStatus into a
+// table row, backfilling missing fields (and error counts/links) from candidateEval when present.
+func candidateOnlyEvalRowFromStatus(
+	evalStatus v1alpha1.ComparisonEvalStatus, candidateEval v1alpha1.EvalStatus, hasCandidateEval bool,
+	candidateRunName, namespace string, repoRef RepoRef, linkNamespace string,
+) ComparisonEvalRow {
+	eval := v1alpha1.EvalStatus{
+		ID: evalStatus.ID, Phase: evalStatus.CandidatePhase, SuccessRate: evalStatus.CandidateRate,
+		Samples: evalStatus.SamplesRun, Tokens: evalStatus.Tokens, Latency: evalStatus.Latency,
+		CostUSD: evalStatus.CostUSD, CostSource: evalStatus.CostSource,
+	}
+	if hasCandidateEval {
+		eval.Phase = cmp.Or(eval.Phase, candidateEval.Phase)
+		eval.SuccessRate = cmp.Or(eval.SuccessRate, evalRate(candidateEval))
+		eval.Samples = cmp.Or(eval.Samples, candidateEval.Samples)
+		eval.SamplesDone = candidateEval.SamplesDone
+		eval.Tokens = cmp.Or(eval.Tokens, candidateEval.Tokens)
+		eval.Latency = cmp.Or(eval.Latency, candidateEval.Latency)
+		eval.CostUSD = cmp.Or(eval.CostUSD, candidateEval.CostUSD)
+		eval.CostSource = cmp.Or(eval.CostSource, candidateEval.CostSource)
+		eval.ErrorSamples = candidateEval.ErrorSamples
+		eval.LogPath, eval.Artifacts = candidateEval.LogPath, candidateEval.Artifacts
+	}
+	row := candidateOnlyEvalRow(eval, candidateRunName, namespace, repoRef, linkNamespace)
+	row.Affinity = evalStatus.Affinity
+	return row
 }
 
 // ComparisonRowsWithRuns maps a Comparison resource and resolves eval latency,
@@ -1280,6 +1318,11 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 	rows := make([]ComparisonEvalRow, 0, len(comp.Status.Evals))
 	for _, task := range comp.Status.Evals {
 		seen[task.ID] = true
+		if task.CandidateOnly {
+			candEval, hasCandEval := candEvals[task.ID]
+			rows = append(rows, candidateOnlyEvalRowFromStatus(task, candEval, hasCandEval, candRunName, comp.Namespace, ref, linkNS))
+			continue
+		}
 		leftPx, widthPx, dotPx, hasCI := CalculateComparisonBarGeometry(task.Delta, task.DeltaCI, 340.0)
 
 		baseRate := "—"
@@ -1591,6 +1634,9 @@ func ComparisonSummary(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1.Run
 	totalSamples := baseTotalSamples + candTotalSamples
 	if totalSamples == 0 {
 		totalSamples = (totalPairs + totalDroppedCand) + (totalPairs + totalDroppedBase)
+	}
+	if totalSamples == 0 {
+		totalSamples = ComparisonSamplesRun(comp)
 	}
 
 	pImpStr := "—"
@@ -2003,6 +2049,59 @@ type PullComparisonContext struct {
 	Comparisons   []PullComparisonOption
 }
 
+// CandidateRunSummary summarizes candidate-only eval outcomes when paired baseline overlap is 0.
+type CandidateRunSummary struct {
+	Total   int    `json:"total"`
+	Passed  int    `json:"passed"`
+	Partial int    `json:"partial,omitempty"`
+	Failed  int    `json:"failed"`
+	Summary string `json:"summary"`
+}
+
+// applyZeroOverlapCandidateSummary computes a CandidateRunSummary when a non-running Comparison has
+// zero paired evals and at least one terminal candidate-only eval, and updates those rows to show
+// pass/partial/fail chips instead of neutral "new" badges.
+func applyZeroOverlapCandidateSummary(comparison *v1alpha1.Comparison, rows []ComparisonEvalRow) *CandidateRunSummary {
+	if comparison != nil && comparison.Status.Phase == v1alpha1.ComparisonPhaseRunning {
+		return nil
+	}
+	var counts stats.CandidateOnlySummary
+	for _, row := range rows {
+		if !row.CandidateOnly {
+			if row.Label != string(v1alpha1.ComparisonEvalLabelSkipped) {
+				return nil
+			}
+			continue
+		}
+		counts.Add(row.CandidateOutcome)
+	}
+	if counts.Total == 0 {
+		return nil
+	}
+	for index := range rows {
+		if !rows[index].CandidateOnly {
+			continue
+		}
+		rows[index].ZeroOverlap = true
+		switch rows[index].CandidateOutcome {
+		case stats.CandidateOnlyOutcomePassed:
+			rows[index].Label, rows[index].StatusClass = "passed", "good"
+		case stats.CandidateOnlyOutcomePartial:
+			rows[index].Label, rows[index].StatusClass = "partial", "warn"
+		case stats.CandidateOnlyOutcomeFailed:
+			rows[index].Label, rows[index].StatusClass = "failed", "bad"
+		case stats.CandidateOnlyOutcomeCompleted:
+			rows[index].Label, rows[index].StatusClass = "completed", "neutral"
+		default:
+			rows[index].Label = strings.TrimSuffix(strings.TrimPrefix(rows[index].Label, "new ("), ")")
+		}
+	}
+	return &CandidateRunSummary{
+		Total: counts.Total, Passed: counts.Passed, Partial: counts.Partial, Failed: counts.Failed,
+		Summary: stats.FormatCandidateOnlyCounts(counts),
+	}
+}
+
 // ComparisonDetailView is the view model for the /comparisons/<ns>/<name> detail page and .json endpoint.
 type ComparisonDetailView struct {
 	ActiveTab         NavTab                     `json:"-"`
@@ -2021,6 +2120,7 @@ type ComparisonDetailView struct {
 	PImprovementValue *float64                   `json:"pImprovement,omitempty"`
 	SummaryPath       string                     `json:"summaryPath,omitempty"`
 	Message           string                     `json:"message,omitempty"`
+	CandidateSummary  *CandidateRunSummary       `json:"candidateSummary,omitempty"`
 	PullRequest       *ComparisonPullRequest     `json:"pullRequest,omitempty"`
 	Metric            MetricFilter               `json:"-"`
 
@@ -2960,6 +3060,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	}
 	summary := ComparisonSummary(comp, baseRun, candRun)
 	taskRows := ComparisonRowsWithRuns(comp, baseRun, candRun, ref, linkNS)
+	candidateSummary := applyZeroOverlapCandidateSummary(comp, taskRows)
 
 	hasTokens := false
 	hasLatency := false
@@ -2968,7 +3069,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 	newEvalsCount := 0
 	var totalTokens *v1alpha1.EvalTokens
 	for _, tr := range taskRows {
-		if tr.CandidateOnly {
+		if tr.CandidateOnly && candidateSummary == nil {
 			newEvalsCount++
 		}
 		if tr.Tokens != nil {
@@ -3076,6 +3177,7 @@ func NewComparisonDetailView(comp *v1alpha1.Comparison, baseRun, candRun *v1alph
 		PImprovementValue: comp.Status.PImprovement,
 		SummaryPath:       comp.Status.SummaryPath,
 		Message:           comp.Status.Message,
+		CandidateSummary:  candidateSummary,
 		PullRequest:       pullRequest,
 		Metric:            MetricFilterAll,
 		Evals:             taskRows,

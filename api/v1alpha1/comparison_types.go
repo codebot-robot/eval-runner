@@ -306,6 +306,14 @@ type ComparisonEvalStatus struct {
 	// Affinity is the changed-file affinity for this eval: always, matched, or unmatched.
 	// +optional
 	Affinity string `json:"affinity,omitempty"`
+
+	// CandidateOnly is true when this eval was executed only in the candidate Run with no paired baseline eval.
+	// +optional
+	CandidateOnly bool `json:"candidateOnly,omitempty"`
+
+	// CandidatePhase records the candidate execution phase for a candidate-only eval (e.g. Completed, Failed).
+	// +optional
+	CandidatePhase EvalPhase `json:"candidatePhase,omitempty"`
 }
 
 const (

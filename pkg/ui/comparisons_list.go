@@ -159,14 +159,14 @@ func TruncateAtWord(s string, maxRunes int) string {
 	return strings.TrimRight(string(runes[:cut]), " ,;:") + "…"
 }
 
-// evaluatedEvalCount counts the evals of comp that were not skipped.
+// evaluatedEvalCount counts the paired evals of comp that were not skipped.
 func evaluatedEvalCount(comp *v1alpha1.Comparison) int {
 	if comp == nil {
 		return 0
 	}
 	n := 0
 	for _, t := range comp.Status.Evals {
-		if t.Label != v1alpha1.ComparisonEvalLabelSkipped {
+		if t.Label != v1alpha1.ComparisonEvalLabelSkipped && !t.CandidateOnly {
 			n++
 		}
 	}

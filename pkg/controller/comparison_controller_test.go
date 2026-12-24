@@ -4690,17 +4690,21 @@ func TestComparisonReconciler_ManifestOnlyTasksExcluded(t *testing.T) {
 			t.Fatalf("Failed to get updated comparison: %v", err)
 		}
 
-		if len(updated.Status.Evals) != 0 {
-			t.Fatalf("Expected 0 tasks in comparison status.tasks, got %d: %+v", len(updated.Status.Evals), updated.Status.Evals)
+		if len(updated.Status.Evals) != 2 || !updated.Status.Evals[0].CandidateOnly || !updated.Status.Evals[1].CandidateOnly {
+			t.Fatalf("Expected 2 CandidateOnly evals in comparison status.evals, got %+v", updated.Status.Evals)
+		}
+		if updated.Status.Evals[0].ID != "task-cand-only" || updated.Status.Evals[0].CandidatePhase != v1alpha1.EvalPhaseCompleted ||
+			updated.Status.Evals[1].ID != "task-failed-both" || updated.Status.Evals[1].CandidatePhase != v1alpha1.EvalPhaseFailed {
+			t.Errorf("Unexpected CandidateOnly evals: %+v", updated.Status.Evals)
 		}
 		if updated.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive {
 			t.Errorf("Expected aggregate verdict %s, got %s", v1alpha1.ComparisonVerdictInconclusive, updated.Status.Verdict)
 		}
-		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "0/0" {
-			t.Errorf("Expected summary tasks 0/0, got %+v", updated.Status.Summary)
+		if updated.Status.Summary == nil || updated.Status.Summary.Evals != "2/2" {
+			t.Errorf("Expected summary evals 2/2, got %+v", updated.Status.Summary)
 		}
-		if !strings.Contains(updated.Status.Message, "no tasks evaluated") {
-			t.Errorf("Expected status.message to mention 'no tasks evaluated', got %q", updated.Status.Message)
+		if !strings.Contains(updated.Status.Message, "no overlapping baseline evals") || !strings.Contains(updated.Status.Message, "candidate: 1 completed, 1 failed") {
+			t.Errorf("Expected status.message to report candidate summary without overlapping baseline, got %q", updated.Status.Message)
 		}
 
 		artObj, ok := fakeGCS.Objects["test-bucket/comparisons/cmp-no-common-tasks.json"]
@@ -20900,4 +20904,70 @@ func TestComparisonReconciler_FallbackToNearestBranchBaseline(t *testing.T) {
 			t.Fatalf("expected exact baseline preserved and FallbackBaseline cleared: %+v", updated.Status)
 		}
 	})
+}
+
+func TestComparisonReconciler_ZeroOverlapPreservesCandidateOnlyEvals(t *testing.T) {
+	scheme := setupScheme(t)
+	fakeStorage := fakes.NewFakeStorageClient()
+	sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakeStorage))
+	if err != nil {
+		t.Fatalf("create GCS sink: %v", err)
+	}
+	rate1, rateHalf, costPass, costPartial := 1.0, 0.5, 0.0125, 0.025
+	baseRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-zero", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "base1111"}, Model: "google/gemini-2.5-pro"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseFailed},
+	}
+	candRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "cand-zero", Namespace: "eval-runner"},
+		Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/kube-agents.git", Commit: "cand2222"}, Model: "google/gemini-2.5-pro"},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				{ID: "new/pass", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: &rate1, Latency: &v1alpha1.EvalLatency{P50: 1.5, P95: 2.5}, Tokens: &v1alpha1.EvalTokens{Total: 1000}, CostUSD: &costPass, CostSource: v1alpha1.CostSourceDefault, PossibleSamples: 4},
+				{ID: "new/partial", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 1, SuccessRate: &rateHalf, CostUSD: &costPartial, PossibleSamples: 2},
+				{ID: "new/fail", Phase: v1alpha1.EvalPhaseFailed, Samples: 1},
+				{ID: "new/skipped", Phase: v1alpha1.EvalPhaseSkipped},
+			},
+		},
+	}
+	emptyCand := candRun.DeepCopy()
+	emptyCand.Name, emptyCand.Status = "cand-empty", v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseFailed}
+	comp := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "cmp-zero-overlap", Namespace: "eval-runner"}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: baseRun.Name}, Candidate: v1alpha1.ComparisonRunRef{Run: candRun.Name}}}
+	emptyComp := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "cmp-zero-both", Namespace: "eval-runner"}, Spec: v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: baseRun.Name}, Candidate: v1alpha1.ComparisonRunRef{Run: emptyCand.Name}}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Comparison{}, &v1alpha1.Run{}).WithObjects(baseRun, candRun, emptyCand, comp, emptyComp).Build()
+	reconciler := &ComparisonReconciler{Client: cl, Scheme: scheme, ArtifactSink: sink}
+
+	reconcileAndGet := func(name string) v1alpha1.Comparison {
+		t.Helper()
+		key := types.NamespacedName{Namespace: "eval-runner", Name: name}
+		if _, err := reconciler.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatalf("Reconcile(%s) failed: %v", name, err)
+		}
+		var updated v1alpha1.Comparison
+		if err := cl.Get(t.Context(), key, &updated); err != nil {
+			t.Fatalf("Get(%s) failed: %v", name, err)
+		}
+		return updated
+	}
+
+	updated := reconcileAndGet(comp.Name)
+	if updated.Status.Verdict != v1alpha1.ComparisonVerdictInconclusive || updated.Status.PImprovement != nil || len(updated.Status.Evals) != 3 ||
+		!strings.Contains(updated.Status.Message, "INCONCLUSIVE: no overlapping baseline evals; candidate: 1/3 passed, 1 partial, 1 failed") || strings.Contains(updated.Status.Message, "no tasks evaluated") ||
+		updated.Status.CostUSD == nil || math.Abs(*updated.Status.CostUSD-(costPass+costPartial)) > 1e-9 || updated.Status.PossibleSamples != 6 ||
+		!updated.Status.Evals[0].CandidateOnly || updated.Status.Evals[0].CandidatePhase != v1alpha1.EvalPhaseFailed ||
+		!updated.Status.Evals[2].CandidateOnly || updated.Status.Evals[2].CandidateRate == nil || *updated.Status.Evals[2].CandidateRate != 1.0 ||
+		updated.Status.Evals[2].SamplesRun != 4 || updated.Status.Evals[2].Latency == nil || updated.Status.Evals[2].Latency.P50 != 1.5 {
+		t.Fatalf("unexpected zero-overlap status: %+v", updated.Status)
+	}
+	var artifact ComparisonArtifact
+	if err := json.Unmarshal(fakeStorage.Objects["test-bucket/comparisons/cmp-zero-overlap.json"].Data, &artifact); err != nil || len(artifact.Evals) != 3 || !artifact.Evals[2].CandidateOnly {
+		t.Errorf("unexpected artifact: err=%v evals=%+v", err, artifact.Evals)
+	}
+
+	updatedEmpty := reconcileAndGet(emptyComp.Name)
+	if len(updatedEmpty.Status.Evals) != 0 || !strings.Contains(updatedEmpty.Status.Message, "INCONCLUSIVE: no tasks evaluated") {
+		t.Errorf("expected empty fallback, got evals=%d message=%q", len(updatedEmpty.Status.Evals), updatedEmpty.Status.Message)
+	}
 }

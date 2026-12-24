@@ -2120,7 +2120,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
     <tbody>
       {{ range .Evals }}
       <tr>
-        <td class="mono" style="font-weight:600">{{ .ID }}{{ if .CandidateOnly }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Present in candidate run only (not in baseline)">new</span>{{ end }}</td>{{ if $.HasAffinity }}
+        <td class="mono" style="font-weight:600">{{ .ID }}{{ if and .CandidateOnly (not .ZeroOverlap) }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Present in candidate run only (not in baseline)">new</span>{{ end }}</td>{{ if $.HasAffinity }}
         <td class="mono">{{ if .Affinity }}{{ .Affinity }}{{ else }}—{{ end }}</td>{{ end }}
         {{ if eq $.Metric "rate" }}
         <td class="num">{{ if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ .BaseRate }}</a>{{ else }}{{ .BaseRate }}{{ end }}</td>
@@ -2135,7 +2135,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
             <div class="pt {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CIDotPx }}px"></div>
           </div>
           {{ else if .CandidateOnly }}
-          <span style="color:var(--muted);font-size:12px">not in baseline</span>
+          <span style="color:var(--muted);font-size:12px">{{ if .ZeroOverlap }}no baseline{{ else }}not in baseline{{ end }}</span>
           {{ else }}
           <span style="color:var(--muted)">—</span>
           {{ end }}
@@ -2173,7 +2173,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
             <div class="pt {{ .StatusClass }}-c" style="left:{{ printf "%.1f" .CIDotPx }}px"></div>
           </div>
           {{ else if .CandidateOnly }}
-          <span style="color:var(--muted);font-size:12px">not in baseline</span>
+          <span style="color:var(--muted);font-size:12px">{{ if .ZeroOverlap }}no baseline{{ else }}not in baseline{{ end }}</span>
           {{ else }}
           <span style="color:var(--muted)">—</span>
           {{ end }}
@@ -2302,6 +2302,13 @@ const comparisonDetailTemplate = `
           {{- end }}
         {{ else }}<div class="reason-text">{{ template "reason_segments" $reason.Plain }}</div>{{ end }}</div>
         {{ end }}
+
+        {{- with .CandidateSummary }}
+        <div style="margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-left:3px solid var(--indigo);border-radius:6px;background:var(--canvas);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div><b style="color:var(--ink)">Candidate results (no overlapping baseline evals):</b> <span class="mono" style="color:var(--ink)">{{ .Summary }}</span></div>
+          {{- if $.CandRunLink }}<a href="{{ $.CandRunLink }}" style="font-size:13px">View candidate run →</a>{{- end }}
+        </div>
+        {{- end }}
 
         {{- with .SuiteEstimate }}{{ template "suite_estimate_banner" . }}{{- end }}
 

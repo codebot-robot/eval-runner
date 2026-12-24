@@ -558,3 +558,41 @@ func TestFormatIDList(t *testing.T) {
 		t.Errorf("FormatIDList(25, 20) = %q, want %q", got25, want25)
 	}
 }
+
+func TestCandidateOnlyVerdict(t *testing.T) {
+	nan, zero, half, one := math.NaN(), 0.0, 0.5, 1.0
+	for _, tc := range []struct {
+		phase  string
+		rate   *float64
+		errors int
+		want   CandidateOnlyOutcome
+	}{
+		{"Pending", &one, 0, CandidateOnlyOutcomeNone},
+		{"Running", &one, 0, CandidateOnlyOutcomeNone},
+		{"Skipped", nil, 0, CandidateOnlyOutcomeNone},
+		{"Failed", nil, 0, CandidateOnlyOutcomeFailed},
+		{"Completed", &nan, 0, CandidateOnlyOutcomeCompleted},
+		{"Completed", &one, 0, CandidateOnlyOutcomePassed},
+		{"Completed", &one, 1, CandidateOnlyOutcomePartial},
+		{"Completed", &half, 0, CandidateOnlyOutcomePartial},
+		{"Completed", &zero, 0, CandidateOnlyOutcomeFailed},
+	} {
+		if got := ClassifyCandidateOnlyEval(tc.phase, tc.rate, tc.errors); got != tc.want {
+			t.Errorf("ClassifyCandidateOnlyEval(%q, %v, %d) = %q, want %q", tc.phase, tc.rate, tc.errors, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		summary CandidateOnlySummary
+		want    string
+	}{
+		{CandidateOnlySummary{}, "INCONCLUSIVE: no tasks evaluated"},
+		{CandidateOnlySummary{Total: 2, Passed: 2}, "INCONCLUSIVE: no overlapping baseline evals; candidate: 2/2 passed"},
+		{CandidateOnlySummary{Total: 3, Passed: 1, Partial: 1, Failed: 1}, "INCONCLUSIVE: no overlapping baseline evals; candidate: 1/3 passed, 1 partial, 1 failed"},
+		{CandidateOnlySummary{Total: 2, Failed: 1}, "INCONCLUSIVE: no overlapping baseline evals; candidate: 1 completed, 1 failed"},
+		{CandidateOnlySummary{Total: 1}, "INCONCLUSIVE: no overlapping baseline evals; candidate: 1 eval completed"},
+	} {
+		if got := CandidateOnlyVerdict(tc.summary); got.Verdict != VerdictInconclusive || got.Summary != tc.want {
+			t.Errorf("CandidateOnlyVerdict(%+v) = %+v, want %q", tc.summary, got, tc.want)
+		}
+	}
+}
