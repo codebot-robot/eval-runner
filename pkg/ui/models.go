@@ -850,6 +850,7 @@ type PullRequestDetailView struct {
 	Number        int
 	GitHubURL     string
 	BackLink      string
+	LatestLink    string
 	Comparisons   []PullRequestHistoryItem
 	TotalCount    int
 	Version       string
@@ -1940,6 +1941,31 @@ func ComparisonActions(comp *v1alpha1.Comparison) []ComparisonActionRow {
 	return actions
 }
 
+// PullComparisonOption represents one historical comparison in the PR switcher banner.
+type PullComparisonOption struct {
+	Name    string
+	Model   string
+	Verdict v1alpha1.ComparisonVerdict
+	Link    string
+	Active  bool
+}
+
+// PullComparisonContext supplies PR metadata and switcher links when a ComparisonDetailView
+// is rendered directly at /{host}/{owner}/{repo}/pulls/{number}.
+type PullComparisonContext struct {
+	Repository    string
+	Number        int
+	GitHubURL     string
+	BackLink      string
+	HistoryLink   string
+	CanonicalLink string
+	MarkdownLink  string
+	JSONLink      string
+	SelectedQuery string
+	TotalCount    int
+	Comparisons   []PullComparisonOption
+}
+
 // ComparisonDetailView is the view model for the /comparisons/<ns>/<name> detail page and .json endpoint.
 type ComparisonDetailView struct {
 	ActiveTab         NavTab                     `json:"-"`
@@ -1949,6 +1975,7 @@ type ComparisonDetailView struct {
 	LinkNamespace     string                     `json:"-"`
 	MarkdownLink      string                     `json:"-"`
 	JSONLink          string                     `json:"-"`
+	PullContext       *PullComparisonContext     `json:"-"`
 	Phase             v1alpha1.ComparisonPhase   `json:"phase,omitempty"`
 	Verdict           v1alpha1.ComparisonVerdict `json:"verdict,omitempty"`
 	VerdictChip       string                     `json:"-"`

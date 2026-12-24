@@ -2212,7 +2212,7 @@ const comparisonDetailTemplate = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ .Name }} · Comparison · eval-runner</title>
+  <title>{{ if .PullContext }}{{ .PullContext.Repository }} #{{ .PullContext.Number }} · {{ end }}{{ .Name }} · Comparison · eval-runner</title>
   {{- if .MarkdownLink }}
   <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
   {{- end }}
@@ -2229,8 +2229,29 @@ const comparisonDetailTemplate = `
         <div style="display:flex;align-items:center;gap:12px">
           <h1 class="card-title mono">{{ .Name }}</h1>
         </div>
-        <div style="font-size:13px;color:var(--muted)"><a href="{{ if .Repo.Host }}{{ repoLink .Repo "/comparisons" .LinkNamespace }}{{ else }}/comparisons{{ end }}">← Back to Comparisons</a></div>
+        <div style="font-size:13px;color:var(--muted)">{{ if .PullContext }}<a href="{{ .PullContext.BackLink }}">← Back to Pull Requests</a>{{ else }}<a href="{{ if .Repo.Host }}{{ repoLink .Repo "/comparisons" .LinkNamespace }}{{ else }}/comparisons{{ end }}">← Back to Comparisons</a>{{ end }}</div>
       </div>
+      {{- with .PullContext }}
+      <div style="padding:10px 24px;border-bottom:1px solid var(--line);background:var(--canvas);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;font-size:13px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <span><b>PR <a href="{{ .GitHubURL }}" target="_blank" rel="noopener">#{{ .Number }}</a></b></span>
+          {{- if gt .TotalCount 1 }}
+          <span style="color:var(--muted)">·</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            {{- range .Comparisons }}
+            <a href="{{ .Link }}" class="filter-chip{{ if .Active }} active{{ end }}"><span class="mono">{{ .Name }}</span>{{ if .Model }} <span style="font-size:11px;opacity:0.85">{{ .Model }}</span>{{ end }}{{ if .Verdict }} <span style="font-size:11px;opacity:0.8">{{ .Verdict }}</span>{{ end }}</a>
+            {{- end }}
+          </div>
+          {{- end }}
+        </div>
+        <div style="display:flex;align-items:center;gap:12px;color:var(--muted)">
+          {{- if .CanonicalLink }}
+          <a href="{{ .CanonicalLink }}" class="mono" style="font-size:12px">Permalink</a>
+          {{- end }}
+          <a href="{{ .HistoryLink }}">All history ({{ .TotalCount }})</a>
+        </div>
+      </div>
+      {{- end }}
       <div class="card-body">
         {{- with .EvidenceSummary }}{{ template "evidence_summary" . }}{{- end }}
         <div class="verdict">
@@ -2333,12 +2354,13 @@ const comparisonDetailTemplate = `
         <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:16px 0 8px;gap:12px">
           <h2 style="font-size:17px;font-weight:600;margin:0">Eval Comparisons{{ if .UnrunNewEvals }} <span class="chip warn" style="font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Only a subset of evals added in the candidate manifest were executed (excluded from paired verdict and delta)">{{ .NewEvalsCount }} of {{ .DiscoveredNewEvalsCount }} new evals run</span>{{ else if gt .NewEvalsCount 0 }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-size:12px;padding:2px 8px;margin-left:6px;vertical-align:middle" title="Evals present only in the candidate run (excluded from paired verdict and delta)">{{ .NewEvalsCount }} new</span>{{ end }}</h2>
           <div class="metric-filter-bar" style="margin:0">
+            {{- $selectedComparison := "" }}{{- if .PullContext }}{{- $selectedComparison = .PullContext.SelectedQuery }}{{- end }}
             <span class="filter-label">View:</span>
-            <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
-            <a href="{{ metricLink .LinkNamespace "rate" }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
-            <a href="{{ metricLink .LinkNamespace "latency" }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
-            <a href="{{ metricLink .LinkNamespace "tokens" }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
-            <a href="{{ metricLink .LinkNamespace "cost" }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "all" $selectedComparison }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "rate" $selectedComparison }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "latency" $selectedComparison }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "tokens" $selectedComparison }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "cost" $selectedComparison }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
           </div>
         </div>
 
@@ -2852,6 +2874,17 @@ var funcMap = template.FuncMap{
 		}
 		return "?" + v.Encode()
 	},
+	"comparisonMetricLink": func(linkNamespace, metric, selectedComparison string) string {
+		values := url.Values{}
+		values.Set("metric", metric)
+		if linkNamespace != "" {
+			values.Set("namespace", linkNamespace)
+		}
+		if selectedComparison != "" {
+			values.Set("comparison", selectedComparison)
+		}
+		return "?" + values.Encode()
+	},
 }
 
 const suiteEstimateBannerPartial = `{{ define "suite_estimate_banner" }}
@@ -3110,7 +3143,7 @@ const pullDetailTemplate = `
         <div style="display:flex;align-items:center;gap:12px">
           <h1 class="card-title">{{ if not .Repo.Host }}{{ .Repository }} {{ end }}<a href="{{ .GitHubURL }}" target="_blank" rel="noopener">#{{ .Number }}</a></h1>
         </div>
-        <div style="font-size:13px;color:var(--muted)"><a href="{{ .BackLink }}">← Back to Pull Requests</a></div>
+        <div style="font-size:13px;color:var(--muted)">{{ if .LatestLink }}<a href="{{ .LatestLink }}">Latest comparison</a> · {{ end }}<a href="{{ .BackLink }}">← Back to Pull Requests</a></div>
       </div>
       <div class="card-body">
         <div style="overflow-x:auto">

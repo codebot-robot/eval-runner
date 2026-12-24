@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -243,6 +244,7 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/pulls", s.handleRepoPullsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/pulls/{$}", s.handleRepoPullsList)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/pulls/{number}", s.handleRepoPullDetail)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/pulls/{number}/eval/{evalID...}", s.handleRepoPullEvalDetail)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/pull/{number}", s.handleRepoPullAlias)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/series", s.handleRepoSeries)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/series/{$}", s.handleRepoSeries)
@@ -2066,9 +2068,10 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{})
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{})
+		htmlURL := comparisonDetailURL(RepoRef{}, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns))
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{}, htmlURL, "")
 	default:
-		s.renderComparisonDetail(w, r, &comp, ns, RepoRef{})
+		s.renderComparisonDetail(w, r, &comp, ns, RepoRef{}, nil)
 	}
 }
 
@@ -2116,9 +2119,10 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref)
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref)
+		htmlURL := comparisonDetailURL(ref, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns))
+		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref, htmlURL, "")
 	default:
-		s.renderComparisonDetail(w, r, &comp, ns, ref)
+		s.renderComparisonDetail(w, r, &comp, ns, ref, nil)
 	}
 }
 
@@ -2153,11 +2157,17 @@ func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1al
 	return view, baselineRun, candidateRun
 }
 
-func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, comp *v1alpha1.Comparison, ns string, ref RepoRef) {
+func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, comp *v1alpha1.Comparison, ns string, ref RepoRef, pullContext *PullComparisonContext) {
 	ctx := r.Context()
 	view, _, _ := s.buildComparisonDetailView(ctx, comp, ns, ref)
 	view.Version = s.cfg.Version
 	view.Metric = parseMetricFilter(r)
+	if pullContext != nil {
+		view.ActiveTab = NavTabPulls
+		view.PullContext = pullContext
+		view.MarkdownLink = pullContext.MarkdownLink
+		view.JSONLink = pullContext.JSONLink
+	}
 	s.populateComparisonHistories(ctx, comp, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2166,15 +2176,15 @@ func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (s *Server) renderComparisonDetailMarkdown(w http.ResponseWriter, r *http.Request, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef) {
+func (s *Server) renderComparisonDetailMarkdown(w http.ResponseWriter, r *http.Request, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef, htmlURL, jsonURL string) {
 	ctx := r.Context()
-	linkNamespace := s.linkNamespace(namespace)
 	view, baselineRun, candidateRun := s.buildComparisonDetailView(ctx, comparison, namespace, repoRef)
 	markdown := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{
 		Comparison:   comparison,
 		BaselineRun:  baselineRun,
 		CandidateRun: candidateRun,
-		HTMLURL:      comparisonDetailURL(repoRef, comparison.Name, "", linkNamespace, cmp.Or(comparison.Namespace, namespace)),
+		HTMLURL:      htmlURL,
+		JSONURL:      jsonURL,
 	})
 
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
@@ -2688,58 +2698,235 @@ func (s *Server) handlePullDetail(w http.ResponseWriter, r *http.Request) {
 	s.renderPullHistory(w, r, ns, nil, repohash, num)
 }
 
-func (s *Server) handleRepoPullDetail(w http.ResponseWriter, r *http.Request) {
-	ref, ok := s.parseRouteRepo(r)
+const maxPullSwitcherItems = 6
+
+type repoPullRoute struct {
+	repoRef   RepoRef
+	number    int
+	suffix    string
+	namespace string
+}
+
+// parseRepoPullRoute validates repo-scoped PR path parameters and optional .json/.md
+// suffixes in one place so pull detail, alias, and eval handlers share identical 400/404 behavior.
+func (s *Server) parseRepoPullRoute(w http.ResponseWriter, r *http.Request, allowSuffix bool) (repoPullRoute, bool) {
+	repoRef, ok := s.parseRouteRepo(r)
 	if !ok {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
-		return
+		return repoPullRoute{}, false
 	}
-	numberStr := r.PathValue("number")
-	num, err := strconv.Atoi(numberStr)
-	if err != nil || num <= 0 {
-		httpError(w, http.StatusNotFound, "not found", fmt.Sprintf("invalid pr number: %q", numberStr), nil)
-		return
+	rawNumber := r.PathValue("number")
+	numberStr, suffix := rawNumber, ""
+	if allowSuffix {
+		var wantJSON, wantMarkdown bool
+		numberStr, wantJSON, wantMarkdown = parseComparisonDetailName(rawNumber)
+		if wantJSON {
+			suffix = ".json"
+		} else if wantMarkdown {
+			suffix = ".md"
+		}
 	}
-	ns, err := s.namespaceFor(r)
+	number, err := strconv.Atoi(numberStr)
+	if err != nil || number <= 0 {
+		httpError(w, http.StatusNotFound, "not found", fmt.Sprintf("invalid pr number: %q", rawNumber), nil)
+		return repoPullRoute{}, false
+	}
+	namespace, err := s.namespaceFor(r)
 	if err != nil {
 		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
+		return repoPullRoute{}, false
+	}
+	return repoPullRoute{repoRef: repoRef, number: number, suffix: suffix, namespace: namespace}, true
+}
+
+func pullComparisonURL(repoRef RepoRef, number int, suffix, selectedComparison, linkNamespace string) string {
+	path := fmt.Sprintf("/pulls/%d%s", number, suffix)
+	if selectedComparison != "" {
+		path += "?comparison=" + url.QueryEscape(selectedComparison)
+	}
+	return repoLink(repoRef, path, linkNamespace)
+}
+
+// selectPullComparison returns the requested PR comparison or the newest match when omitted.
+func selectPullComparison(matched []v1alpha1.Comparison, requestedName string) *v1alpha1.Comparison {
+	if len(matched) == 0 {
+		return nil
+	}
+	if requestedName == "" {
+		return &matched[0]
+	}
+	for i := range matched {
+		if matched[i].Name == requestedName {
+			return &matched[i]
+		}
+	}
+	return nil
+}
+
+// buildPullComparisonContext builds the compact PR switcher banner capped at maxPullSwitcherItems
+// while keeping the active comparison visible and showing models only when comparisons differ.
+func (s *Server) buildPullComparisonContext(ctx context.Context, namespace string, repoRef RepoRef, repoDisplay string, number int, matched []v1alpha1.Comparison, selected *v1alpha1.Comparison, requestedComparison string) *PullComparisonContext {
+	linkNamespace := s.linkNamespace(namespace)
+	var options []PullComparisonOption
+	if len(matched) > 1 {
+		visible := matched[:min(len(matched), maxPullSwitcherItems)]
+		if !slices.ContainsFunc(visible, func(comparison v1alpha1.Comparison) bool { return comparison.Name == selected.Name }) {
+			visible = append(slices.Clone(visible), *selected)
+		}
+		models := make(map[string]struct{})
+		for index, comparison := range visible {
+			optionQuery, model := "", ""
+			if index > 0 {
+				optionQuery = comparison.Name
+			}
+			if comparison.Spec.Candidate.Run != "" {
+				var candidateRun v1alpha1.Run
+				if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Spec.Candidate.Run}, &candidateRun); err == nil {
+					if model = strings.TrimSpace(candidateRun.Spec.Model); model != "" {
+						models[model] = struct{}{}
+					}
+				} else if !apierrors.IsNotFound(err) {
+					log.Printf("failed to get candidate run %s/%s for PR switcher: %v", namespace, comparison.Spec.Candidate.Run, err)
+				}
+			}
+			options = append(options, PullComparisonOption{
+				Name:    comparison.Name,
+				Model:   model,
+				Verdict: comparison.Status.Verdict,
+				Link:    pullComparisonURL(repoRef, number, "", optionQuery, linkNamespace),
+				Active:  comparison.Name == selected.Name,
+			})
+		}
+		if len(models) <= 1 {
+			for i := range options {
+				options[i].Model = ""
+			}
+		}
+	}
+	return &PullComparisonContext{
+		Repository:    repoDisplay,
+		Number:        number,
+		GitHubURL:     BuildGitHubPRURL(repoDisplay, number),
+		BackLink:      repoLink(repoRef, "/pulls", linkNamespace),
+		HistoryLink:   repoLink(repoRef, fmt.Sprintf("/pulls/%d?view=history", number), linkNamespace),
+		CanonicalLink: comparisonDetailURL(repoRef, selected.Name, "", linkNamespace, selected.Namespace),
+		MarkdownLink:  pullComparisonURL(repoRef, number, ".md", requestedComparison, linkNamespace),
+		JSONLink:      pullComparisonURL(repoRef, number, ".json", requestedComparison, linkNamespace),
+		SelectedQuery: requestedComparison,
+		TotalCount:    len(matched),
+		Comparisons:   options,
+	}
+}
+
+func (s *Server) handleRepoPullDetail(w http.ResponseWriter, r *http.Request) {
+	route, ok := s.parseRepoPullRoute(w, r, true)
+	if !ok {
 		return
 	}
+	ctx := r.Context()
+	matched, repoDisplay, ok := s.listPullComparisonsOrError(w, ctx, route.namespace, &route.repoRef, route.repoRef.Owner+"/"+route.repoRef.Name, route.number)
+	if !ok {
+		return
+	}
+	if route.suffix == "" && r.URL.Query().Get("view") == "history" {
+		s.renderPullHistoryMatches(w, route.namespace, &route.repoRef, repoDisplay, route.number, matched, true)
+		return
+	}
+	requestedComparison := strings.TrimSpace(r.URL.Query().Get("comparison"))
+	selected := selectPullComparison(matched, requestedComparison)
+	if selected == nil {
+		httpError(w, http.StatusNotFound, "comparison not found", "", nil)
+		return
+	}
+	linkNamespace := s.linkNamespace(route.namespace)
+	switch route.suffix {
+	case ".json":
+		view, _, _ := s.buildComparisonDetailView(ctx, selected, route.namespace, route.repoRef)
+		writeDetailJSON(w, view)
+	case ".md":
+		htmlURL := pullComparisonURL(route.repoRef, route.number, "", requestedComparison, linkNamespace)
+		jsonURL := pullComparisonURL(route.repoRef, route.number, ".json", requestedComparison, linkNamespace)
+		s.renderComparisonDetailMarkdown(w, r, selected, route.namespace, route.repoRef, htmlURL, jsonURL)
+	default:
+		pullContext := s.buildPullComparisonContext(ctx, route.namespace, route.repoRef, repoDisplay, route.number, matched, selected, requestedComparison)
+		s.renderComparisonDetail(w, r, selected, route.namespace, route.repoRef, pullContext)
+	}
+}
 
-	s.renderPullHistory(w, r, ns, &ref, ref.Owner+"/"+ref.Name, num)
+func (s *Server) handleRepoPullEvalDetail(w http.ResponseWriter, r *http.Request) {
+	route, ok := s.parseRepoPullRoute(w, r, false)
+	if !ok {
+		return
+	}
+	evalID := strings.Trim(r.PathValue("evalID"), "/")
+	if evalID == "" {
+		httpError(w, http.StatusNotFound, "eval not found", "empty eval id", nil)
+		return
+	}
+	ctx := r.Context()
+	matched, _, ok := s.listPullComparisonsOrError(w, ctx, route.namespace, &route.repoRef, route.repoRef.Owner+"/"+route.repoRef.Name, route.number)
+	if !ok {
+		return
+	}
+	selected := selectPullComparison(matched, strings.TrimSpace(r.URL.Query().Get("comparison")))
+	if selected == nil || selected.Spec.Candidate.Run == "" {
+		httpError(w, http.StatusNotFound, "eval not found", "", nil)
+		return
+	}
+	var candidateRun v1alpha1.Run
+	if err := s.readerFor(route.namespace).Get(ctx, types.NamespacedName{Namespace: route.namespace, Name: selected.Spec.Candidate.Run}, &candidateRun); err != nil {
+		switch {
+		case apierrors.IsNotFound(err):
+			httpError(w, http.StatusNotFound, "eval not found", "", nil)
+		case apierrors.IsForbidden(err):
+			httpError(w, http.StatusForbidden, "forbidden", fmt.Sprintf("access to run %s/%s denied", route.namespace, selected.Spec.Candidate.Run), err)
+		default:
+			httpError(w, http.StatusInternalServerError, "failed to get run", fmt.Sprintf("failed to get run %s/%s", route.namespace, selected.Spec.Candidate.Run), err)
+		}
+		return
+	}
+	if !slices.ContainsFunc(candidateRun.Status.Evals, func(eval v1alpha1.EvalStatus) bool { return eval.ID == evalID }) {
+		httpError(w, http.StatusNotFound, "eval not found", "", nil)
+		return
+	}
+	redirectRequest := *r
+	if query := r.URL.Query(); query.Has("comparison") {
+		query.Del("comparison")
+		urlCopy := *r.URL
+		urlCopy.RawQuery = query.Encode()
+		redirectRequest.URL = &urlCopy
+	}
+	target := s.redirectURLWithQuery(route.repoRef.Path()+fmt.Sprintf("/runs/%s/evals/%s/samples", candidateRun.Name, url.PathEscape(evalID)), &redirectRequest, route.namespace)
+	http.Redirect(w, r, target, http.StatusFound)
 }
 
 func (s *Server) handleRepoPullAlias(w http.ResponseWriter, r *http.Request) {
-	ref, ok := s.parseRouteRepo(r)
+	route, ok := s.parseRepoPullRoute(w, r, true)
 	if !ok {
-		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
 		return
 	}
-	numberStr := r.PathValue("number")
-	num, err := strconv.Atoi(numberStr)
-	if err != nil || num <= 0 {
-		httpError(w, http.StatusNotFound, "not found", fmt.Sprintf("invalid pr number: %q", numberStr), nil)
-		return
-	}
-	ns, err := s.namespaceFor(r)
-	if err != nil {
-		httpError(w, http.StatusBadRequest, "invalid namespace", "invalid namespace query param", err)
-		return
-	}
-	target := s.redirectURLWithQuery(ref.Path()+fmt.Sprintf("/pulls/%d", num), r, ns)
+	target := s.redirectURLWithQuery(route.repoRef.Path()+fmt.Sprintf("/pulls/%d%s", route.number, route.suffix), r, route.namespace)
 	http.Redirect(w, r, target, http.StatusPermanentRedirect)
 }
 
 func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns string, filter *RepoRef, repoOrHash string, num int) {
-	ctx := r.Context()
+	matched, repoDisplay, ok := s.listPullComparisonsOrError(w, r.Context(), ns, filter, repoOrHash, num)
+	if !ok {
+		return
+	}
+	s.renderPullHistoryMatches(w, ns, filter, repoDisplay, num, matched, false)
+}
+
+// listPullComparisonsOrError lists and sorts a PR's comparisons newest-first, writing the HTTP error response on failure or empty match.
+func (s *Server) listPullComparisonsOrError(w http.ResponseWriter, ctx context.Context, ns string, filter *RepoRef, repoOrHash string, num int) ([]v1alpha1.Comparison, string, bool) {
 	var compList v1alpha1.ComparisonList
 	if err := s.readerFor(ns).List(ctx, &compList, client.InNamespace(ns)); err != nil {
 		if apierrors.IsForbidden(err) {
 			httpError(w, http.StatusForbidden, "forbidden: access to namespace denied", fmt.Sprintf("access to namespace %q denied", ns), err)
-			return
+			return nil, "", false
 		}
 		httpError(w, http.StatusInternalServerError, "failed to list comparisons", fmt.Sprintf("failed to list comparisons in namespace %s", ns), err)
-		return
+		return nil, "", false
 	}
 
 	var matched []v1alpha1.Comparison
@@ -2782,7 +2969,7 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 			targetDesc = filter.String()
 		}
 		httpError(w, http.StatusNotFound, "pull request not found", fmt.Sprintf("no comparisons for %s #%d in %s", targetDesc, num, ns), nil)
-		return
+		return nil, "", false
 	}
 
 	// Sort matched comparisons newest first (by CreationTimestamp descending, tiebreaker Name ascending)
@@ -2793,6 +2980,10 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 		return matched[i].Name < matched[j].Name
 	})
 
+	return matched, repoDisplay, true
+}
+
+func (s *Server) renderPullHistoryMatches(w http.ResponseWriter, ns string, filter *RepoRef, repoDisplay string, num int, matched []v1alpha1.Comparison, showLatestLink bool) {
 	linkNS := s.linkNamespace(ns)
 	historyItems := make([]PullRequestHistoryItem, 0, len(matched))
 	for _, comp := range matched {
@@ -2850,8 +3041,12 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 	}
 
 	backLink := "/pulls"
+	latestLink := ""
 	if filter != nil {
 		backLink = repoLink(*filter, "/pulls", linkNS)
+		if showLatestLink {
+			latestLink = repoLink(*filter, fmt.Sprintf("/pulls/%d", num), linkNS)
+		}
 	} else if linkNS != "" {
 		backLink += "?namespace=" + url.QueryEscape(linkNS)
 	}
@@ -2871,6 +3066,7 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 		Number:        num,
 		GitHubURL:     BuildGitHubPRURL(repoDisplay, num),
 		BackLink:      backLink,
+		LatestLink:    latestLink,
 		Comparisons:   historyItems,
 		TotalCount:    len(historyItems),
 		Version:       s.cfg.Version,
