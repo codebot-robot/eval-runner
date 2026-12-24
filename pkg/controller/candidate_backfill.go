@@ -52,7 +52,7 @@ func (r *ComparisonReconciler) reconcileCandidateOnlyBackfill(
 	for _, target := range []struct {
 		slot **v1alpha1.Run
 		name string
-	}{{&baselineRun, comparison.Spec.Baseline.Run}, {&candidateRun, comparison.Spec.Candidate.Run}} {
+	}{{&baselineRun, comparison.EffectiveBaselineRun()}, {&candidateRun, comparison.Spec.Candidate.Run}} {
 		if *target.slot == nil {
 			var fetched v1alpha1.Run
 			if err := r.runClient().Get(ctx, types.NamespacedName{Namespace: comparison.Namespace, Name: target.name}, &fetched); err != nil {

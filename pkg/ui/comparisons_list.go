@@ -310,7 +310,7 @@ func runsFor(comp *v1alpha1.Comparison, runs map[string]*v1alpha1.Run) (baseRun,
 	if comp == nil || runs == nil {
 		return nil, nil
 	}
-	return runs[comp.Spec.Baseline.Run], runs[comp.Spec.Candidate.Run]
+	return runs[comp.EffectiveBaselineRun()], runs[comp.Spec.Candidate.Run]
 }
 
 // NewComparisonListItem builds the flat /comparisons row for comp. baseRun and candRun are
@@ -330,7 +330,7 @@ func NewComparisonListItem(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 		VerdictChip:    verdictChipClass(comp.Status.Verdict),
 		PImprovement:   formatPImprovement(comp.Status.PImprovement),
 		Evals:          evals,
-		BaselineRun:    comp.Spec.Baseline.Run,
+		BaselineRun:    comp.EffectiveBaselineRun(),
 		CandidateRun:   comp.Spec.Candidate.Run,
 		BaselineModel:  baselineModel,
 		CandidateModel: candidateModel,
@@ -495,6 +495,7 @@ func newComparisonCell(comps []*v1alpha1.Comparison, runs map[string]*v1alpha1.R
 	baseRun, candRun := runsFor(comp, runs)
 	baselineModel, candidateModel, modelsDiffer := comparisonRunModels(baseRun, candRun)
 	reason, reasonFull := ComparisonReason(comp)
+	baseRunName := comp.EffectiveBaselineRun()
 	cell := &ComparisonCell{
 		Name:           comp.Name,
 		Link:           comparisonLink(comp),
@@ -502,7 +503,7 @@ func newComparisonCell(comps []*v1alpha1.Comparison, runs map[string]*v1alpha1.R
 		VerdictChip:    verdictChipClass(comp.Status.Verdict),
 		PImprovement:   formatPImprovement(comp.Status.PImprovement),
 		Completed:      FormatUTCTimestamp(comp.Status.CompletionTime),
-		BaselineRun:    comp.Spec.Baseline.Run,
+		BaselineRun:    baseRunName,
 		BaselineModel:  baselineModel,
 		CandidateModel: candidateModel,
 		ModelsDiffer:   modelsDiffer,
@@ -510,8 +511,8 @@ func newComparisonCell(comps []*v1alpha1.Comparison, runs map[string]*v1alpha1.R
 		ReasonFull:     reasonFull,
 		Deltas:         ComputeRunDeltas(comp, baseRun, candRun),
 	}
-	if comp.Spec.Baseline.Run != "" {
-		cell.BaselineLink = legacyRunLink(comp.Namespace, comp.Spec.Baseline.Run)
+	if baseRunName != "" {
+		cell.BaselineLink = legacyRunLink(comp.Namespace, baseRunName)
 	}
 	for _, older := range comps[1:] {
 		cell.Older = append(cell.Older, ComparisonRef{Name: older.Name, Link: comparisonLink(older)})

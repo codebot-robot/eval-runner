@@ -335,7 +335,9 @@ func BuildComparisonFooter(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha1
 	}
 
 	pairedAgainstStr := ""
-	if summary.BaseCommitShort != "" {
+	if summary.FallbackBaselineLabel != "" {
+		pairedAgainstStr = fmt.Sprintf("paired against %s", EscapeCell(summary.FallbackBaselineLabel))
+	} else if summary.BaseCommitShort != "" {
 		pairedAgainstStr = fmt.Sprintf("paired against base commit %s", EscapeCell(summary.BaseCommitShort))
 	} else if summary.BaseRun != "" {
 		pairedAgainstStr = fmt.Sprintf("paired against base commit %s", EscapeCell(summary.BaseRun))

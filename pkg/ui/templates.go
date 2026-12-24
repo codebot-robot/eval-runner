@@ -2142,7 +2142,8 @@ const comparisonDetailTemplate = `
       <div class="card-body">
         <div class="verdict">
           <span class="chip {{ .VerdictChip }}" style="font-size:16px;padding:4px 14px"><span class="dot"></span>{{ .Verdict }}</span>
-          <span class="verdict-headline">{{ .Headline }}</span>{{ if .HasAffinity }}
+          <span class="verdict-headline">{{ .Headline }}</span>{{ if .FallbackBaselineLabel }}
+          <span class="chip warn" style="font-size:13px;padding:2px 8px" title="Exact base commit baseline had no overlapping completed evals; evaluated against nearest completed branch baseline">{{ .FallbackBaselineLabel }}</span>{{ end }}{{ if .HasAffinity }}
           <span class="chip neutral" style="font-size:13px;padding:2px 8px">{{ .AffinityMatched }} matched</span>{{ end }}{{ if .UnrunNewEvals }}
           <span class="chip warn" style="font-size:13px;padding:2px 8px" title="Only a subset of newly added evals in the candidate manifest were executed">{{ .NewEvalsCount }} of {{ .DiscoveredNewEvalsCount }} new evals run</span>{{ end }}
         </div>
@@ -2364,7 +2365,7 @@ const comparisonDetailTemplate = `
       </div>
 
       <div class="card-footer">
-        <span><b>Baseline:</b> commit <span class="mono">{{ if .BaseCommitShort }}{{ .BaseCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .BaseRun .LinkNamespace .Namespace }}">{{ .BaseRun }}</a>){{ if .BaselineModel }} · model <span class="mono">{{ .BaselineModel }}</span>{{ end }}</span>
+        <span><b>{{ if .FallbackBaseline }}Nearest baseline:{{ else }}Baseline:{{ end }}</b> commit <span class="mono">{{ if .BaseCommitShort }}{{ .BaseCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .BaseRun .LinkNamespace .Namespace }}">{{ .BaseRun }}</a>){{ if .BaselineModel }} · model <span class="mono">{{ .BaselineModel }}</span>{{ end }}</span>
         <span><b>Candidate:</b> commit <span class="mono">{{ if .CandCommitShort }}{{ .CandCommitShort }}{{ else }}—{{ end }}</span> (<a href="{{ runLink .Repo .CandRun .LinkNamespace .Namespace }}">{{ .CandRun }}</a>){{ if .CandidateModel }} · model <span class="mono">{{ .CandidateModel }}</span>{{ end }}</span>
         <span><b>Samples:</b> {{ if .SamplesSummary }}{{ .SamplesSummary }}{{ else }}{{ .TotalSamples }} run · {{ .TotalPairs }} paired{{ if or (gt .TotalDroppedCand 0) (gt .TotalDroppedBase 0) }} · dropped: {{ .TotalDroppedCand }} cand, {{ .TotalDroppedBase }} base{{ end }}{{ end }}</span>
         {{- if .Batches }}

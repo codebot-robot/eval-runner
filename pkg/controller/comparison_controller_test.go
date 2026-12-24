@@ -41,6 +41,7 @@ import (
 	"github.com/gke-labs/eval-runner/pkg/configkeys"
 	"github.com/gke-labs/eval-runner/pkg/discovery"
 	"github.com/gke-labs/eval-runner/pkg/forge"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	"github.com/gke-labs/eval-runner/pkg/github"
 	"github.com/gke-labs/eval-runner/pkg/stats"
 	corev1 "k8s.io/api/core/v1"
@@ -20580,4 +20581,172 @@ func TestFindCompletedBaselineRun_RepeatableReuseFilters(t *testing.T) {
 	if reconciler.isRepeatableBatchRun(t.Context(), &v1alpha1.Run{}, &v1alpha1.Run{}, inspectBatch, &inspectManifest) {
 		t.Fatalf("expected finite Inspect batch to stay on exact LabelBatchKey recovery")
 	}
+}
+
+func TestComparisonReconciler_FallbackToNearestBranchBaseline(t *testing.T) {
+	scheme := setupScheme(t)
+	const (
+		namespace = "eval-runner"
+		repoURL   = "https://github.com/gke-labs/kube-agents.git"
+		modelName = "google/gemini-2.5-pro"
+		evalID    = "k8s/fix-pod"
+	)
+	baseTime := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	makeRun := func(name, commit string, phase v1alpha1.RunPhase, commitTime time.Time, labels, annotations map[string]string, logPath string) *v1alpha1.Run {
+		runAnnotations := map[string]string{"evalrunner.gke-labs.dev/commit-time": commitTime.Format(time.RFC3339)}
+		for key, value := range annotations {
+			runAnnotations[key] = value
+		}
+		var evals []v1alpha1.EvalStatus
+		if logPath != "" {
+			evals = []v1alpha1.EvalStatus{{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, LogPath: logPath, Samples: 2, PossibleSamples: 2}}
+		}
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels, Annotations: runAnnotations, CreationTimestamp: metav1.NewTime(commitTime)},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: commit}, Model: modelName},
+			Status:     v1alpha1.RunStatus{Phase: phase, Evals: evals},
+		}
+	}
+
+	t.Run("FilterAndRankCandidates", func(t *testing.T) {
+		sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakes.NewFakeStorageClient()))
+		if err != nil {
+			t.Fatalf("create GCS sink: %v", err)
+		}
+		logFor := func(commit, name string) string {
+			return fmt.Sprintf("gs://test-bucket/runs/%s/%s/%s/log.json", commit, name, evalID)
+		}
+		configuredBaseline := makeRun("base-exact", "exact000", v1alpha1.RunPhaseFailed, baseTime, nil, nil, "")
+		candidateRun := makeRun("pr-1-cand", "cand1111", v1alpha1.RunPhaseCompleted, baseTime.Add(5*time.Minute), map[string]string{LabelPR: "1"}, nil, logFor("cand1111", "pr-1-cand"))
+		comp := &v1alpha1.Comparison{ObjectMeta: metav1.ObjectMeta{Name: "comp-1", Namespace: namespace, UID: "uid-1"}}
+		wrongModel := makeRun("wrong-model", "mod66666", v1alpha1.RunPhaseCompleted, baseTime.Add(-5*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("mod66666", "wrong-model"))
+		wrongModel.Spec.Model = "other/model"
+		topUp := makeRun("main-near-topup", "near2222", v1alpha1.RunPhaseCompleted, baseTime.Add(-30*time.Minute), map[string]string{configkeys.LabelBranch: "main", consumer.LabelTopUp: "2"}, nil, logFor("near2222", "main-near-topup"))
+		topUp.CreationTimestamp = metav1.NewTime(baseTime.Add(-5 * time.Minute))
+
+		objects := []client.Object{
+			configuredBaseline, candidateRun, wrongModel, topUp,
+			makeRun("main-old", "old11111", v1alpha1.RunPhaseCompleted, baseTime.Add(-2*time.Hour), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("old11111", "main-old")),
+			makeRun("main-near", "near2222", v1alpha1.RunPhaseCompleted, baseTime.Add(-30*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("near2222", "main-near")),
+			makeRun("main-newer", "new33333", v1alpha1.RunPhaseCompleted, baseTime.Add(30*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("new33333", "main-newer")),
+			makeRun("pr-run", "pr999999", v1alpha1.RunPhaseCompleted, baseTime.Add(-5*time.Minute), map[string]string{LabelPR: "99"}, nil, logFor("pr999999", "pr-run")),
+			makeRun("batch-base", "bat88888", v1alpha1.RunPhaseCompleted, baseTime.Add(-5*time.Minute), map[string]string{LabelComparison: "other", LabelBatch: "2", LabelRole: RoleBaseline}, nil, logFor("bat88888", "batch-base")),
+			makeRun("replay-run", "rep44444", v1alpha1.RunPhaseCompleted, baseTime.Add(-5*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, map[string]string{discovery.AnnotationModelCacheMode: "replay"}, logFor("rep44444", "replay-run")),
+			makeRun("wrong-prefix", "pfx77777", v1alpha1.RunPhaseCompleted, baseTime.Add(-5*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("near2222", "main-near")),
+		}
+		reconciler := &ComparisonReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), Scheme: scheme, ArtifactSink: sink}
+		if got, err := reconciler.findFallbackBaselineRun(t.Context(), comp, configuredBaseline, candidateRun); err != nil || got == nil || got.Name != "main-near" {
+			t.Fatalf("nearest prior fallback = (%v, %v), want main-near", got, err)
+		}
+		// Branched comparison ignores runs on other branches.
+		branchedComp := comp.DeepCopy()
+		branchedComp.Labels = map[string]string{configkeys.LabelBranch: "release-1"}
+		if got, err := reconciler.findFallbackBaselineRun(t.Context(), branchedComp, configuredBaseline, candidateRun); err != nil || got != nil {
+			t.Fatalf("cross-branch fallback = (%v, %v), want nil", got, err)
+		}
+
+		// When only newer branch baselines exist, pick the latest completed one.
+		newerOnlyClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			configuredBaseline, candidateRun,
+			makeRun("main-t1", "new11111", v1alpha1.RunPhaseCompleted, baseTime.Add(10*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("new11111", "main-t1")),
+			makeRun("main-t2", "new22222", v1alpha1.RunPhaseCompleted, baseTime.Add(30*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, logFor("new22222", "main-t2")),
+		).Build()
+		reconciler.Client = newerOnlyClient
+		if got, err := reconciler.findFallbackBaselineRun(t.Context(), comp, configuredBaseline, candidateRun); err != nil || got == nil || got.Name != "main-t2" {
+			t.Fatalf("latest newer fallback = (%v, %v), want main-t2", got, err)
+		}
+	})
+
+	t.Run("ReconcileFallbackLifecycleAndExactPreservation", func(t *testing.T) {
+		fakeStorage := fakes.NewFakeStorageClient()
+		sink, err := gcs.New(t.Context(), "gs://test-bucket", gcs.WithStorageClient(fakeStorage))
+		if err != nil {
+			t.Fatalf("create GCS sink: %v", err)
+		}
+		storeLog := func(commit, name string, score float64) string {
+			key := fmt.Sprintf("runs/%s/%s/%s/log.json", commit, name, evalID)
+			fakeStorage.Objects["test-bucket/"+key] = fakes.FakeObject{
+				Data: makeSyntheticInspectLogWithDataset(evalID, []stats.SampleScore{{ID: "1", Score: score}, {ID: "2", Score: score}}, 2),
+			}
+			return "gs://test-bucket/" + key
+		}
+
+		configuredBaseline := makeRun("base-exact-failed", "exact000", v1alpha1.RunPhaseFailed, baseTime, map[string]string{configkeys.LabelBranch: "main"}, nil, "")
+		fallbackCandidate := makeRun("base-main-near", "near2222", v1alpha1.RunPhaseCompleted, baseTime.Add(-30*time.Minute), map[string]string{configkeys.LabelBranch: "main"}, nil, storeLog("near2222", "base-main-near", 0.0))
+		candidateRun := makeRun("pr-1-cand", "cand1111", v1alpha1.RunPhaseCompleted, baseTime.Add(5*time.Minute), map[string]string{LabelPR: "1"}, nil, storeLog("cand1111", "pr-1-cand", 1.0))
+		comp := &v1alpha1.Comparison{
+			ObjectMeta: metav1.ObjectMeta{Name: "comp-pr-1", Namespace: namespace, UID: "comp-uid-1", Labels: map[string]string{configkeys.LabelBranch: "main"}},
+			Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: configuredBaseline.Name}, Candidate: v1alpha1.ComparisonRunRef{Run: candidateRun.Name}},
+		}
+		fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&v1alpha1.Comparison{}, &v1alpha1.Run{}).
+			WithObjects(comp, configuredBaseline, fallbackCandidate, candidateRun).Build()
+		reconciler := &ComparisonReconciler{Client: fakeClient, Scheme: scheme, ArtifactSink: sink}
+		req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: namespace, Name: comp.Name}}
+
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("Reconcile failed: %v", err)
+		}
+		var updated v1alpha1.Comparison
+		if err := fakeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get comparison: %v", err)
+		}
+		if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted || len(updated.Status.Evals) != 1 || updated.Status.Evals[0].Pairs != 2 ||
+			updated.Status.FallbackBaseline == nil || updated.Status.FallbackBaseline.Run != "base-main-near" || updated.Status.FallbackBaseline.Commit != "near2222" ||
+			updated.Status.ObservedBaselineRun != "base-exact-failed" || updated.Status.Batches[0].BaselineRun != "base-main-near" ||
+			!strings.Contains(updated.Status.Message, "nearest baseline near222") {
+			t.Fatalf("unexpected fallback status: %+v", updated.Status)
+		}
+		var ownedFallback v1alpha1.Run
+		if err := fakeClient.Get(t.Context(), types.NamespacedName{Namespace: namespace, Name: "base-main-near"}, &ownedFallback); err != nil {
+			t.Fatalf("get fallback run: %v", err)
+		}
+		if len(ownedFallback.OwnerReferences) != 1 || ownedFallback.OwnerReferences[0].UID != comp.UID || ptr.Deref(ownedFallback.OwnerReferences[0].Controller, true) {
+			t.Fatalf("unexpected OwnerReferences on fallback run: %+v", ownedFallback.OwnerReferences)
+		}
+		var artifact ComparisonArtifact
+		if err := json.Unmarshal(fakeStorage.Objects["test-bucket/comparisons/comp-pr-1.json"].Data, &artifact); err != nil {
+			t.Fatalf("unmarshal artifact: %v", err)
+		}
+		if artifact.Baseline != "base-main-near" || artifact.FallbackBaseline == nil || artifact.FallbackBaseline.Commit != "near2222" {
+			t.Fatalf("unexpected artifact: baseline=%q fallback=%+v", artifact.Baseline, artifact.FallbackBaseline)
+		}
+
+		// Non-terminal reconcile (e.g. /eval more) after dead configured baseline is deleted must load fallback directly.
+		if err := fakeClient.Delete(t.Context(), configuredBaseline); err != nil {
+			t.Fatalf("delete configured baseline: %v", err)
+		}
+		updated.Spec.ExtraSamples = 1
+		if err := fakeClient.Update(t.Context(), &updated); err != nil {
+			t.Fatalf("bump extraSamples: %v", err)
+		}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("reconcile after configured baseline deletion failed: %v", err)
+		}
+		if err := fakeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get comparison: %v", err)
+		}
+		if updated.Status.Phase != v1alpha1.ComparisonPhaseCompleted || updated.Status.FallbackBaseline == nil {
+			t.Fatalf("unexpected reset after configured baseline deletion: %+v", updated.Status)
+		}
+
+		// Updating spec.baseline.run to a completed baseline preserves exact matching and clears FallbackBaseline.
+		exactBaseline := makeRun("base-exact-ok", "exact111", v1alpha1.RunPhaseCompleted, baseTime, map[string]string{configkeys.LabelBranch: "main"}, nil, storeLog("exact111", "base-exact-ok", 0.0))
+		if err := fakeClient.Create(t.Context(), exactBaseline); err != nil {
+			t.Fatalf("create exact baseline: %v", err)
+		}
+		updated.Spec.Baseline.Run = exactBaseline.Name
+		if err := fakeClient.Update(t.Context(), &updated); err != nil {
+			t.Fatalf("update comparison spec: %v", err)
+		}
+		if _, err := reconciler.Reconcile(t.Context(), req); err != nil {
+			t.Fatalf("Reconcile after baseline update failed: %v", err)
+		}
+		if err := fakeClient.Get(t.Context(), req.NamespacedName, &updated); err != nil {
+			t.Fatalf("get comparison: %v", err)
+		}
+		if updated.Status.FallbackBaseline != nil || updated.Status.ObservedBaselineRun != exactBaseline.Name || updated.Status.Batches[0].BaselineRun != exactBaseline.Name {
+			t.Fatalf("expected exact baseline preserved and FallbackBaseline cleared: %+v", updated.Status)
+		}
+	})
 }

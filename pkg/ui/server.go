@@ -2126,11 +2126,11 @@ func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1al
 	linkNamespace := s.linkNamespace(namespace)
 	// Fetch baseline and candidate Run resources to discover commits and sample counts
 	var baselineRun, candidateRun *v1alpha1.Run
-	if comparison.Spec.Baseline.Run != "" {
+	if baseRunName := comparison.EffectiveBaselineRun(); baseRunName != "" {
 		var run v1alpha1.Run
-		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: comparison.Spec.Baseline.Run}, &run); err != nil {
+		if err := s.readerFor(namespace).Get(ctx, types.NamespacedName{Namespace: namespace, Name: baseRunName}, &run); err != nil {
 			if !apierrors.IsNotFound(err) {
-				log.Printf("failed to get baseline run %s/%s: %v", namespace, comparison.Spec.Baseline.Run, err)
+				log.Printf("failed to get baseline run %s/%s: %v", namespace, baseRunName, err)
 			}
 		} else {
 			baselineRun = &run
@@ -2811,19 +2811,20 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 		link := fmt.Sprintf("/comparisons/%s/%s", comp.Namespace, comp.Name)
 		candLink := ""
 		baseLink := ""
+		baseRunName := comp.EffectiveBaselineRun()
 		if comp.Spec.Candidate.Run != "" {
 			candLink = fmt.Sprintf("/runs/%s/%s", comp.Namespace, comp.Spec.Candidate.Run)
 		}
-		if comp.Spec.Baseline.Run != "" {
-			baseLink = fmt.Sprintf("/runs/%s/%s", comp.Namespace, comp.Spec.Baseline.Run)
+		if baseRunName != "" {
+			baseLink = fmt.Sprintf("/runs/%s/%s", comp.Namespace, baseRunName)
 		}
 		if filter != nil {
 			link = repoLink(*filter, "/comparisons/"+comp.Name, linkNS)
 			if comp.Spec.Candidate.Run != "" {
 				candLink = repoLink(*filter, "/runs/"+comp.Spec.Candidate.Run, linkNS)
 			}
-			if comp.Spec.Baseline.Run != "" {
-				baseLink = repoLink(*filter, "/runs/"+comp.Spec.Baseline.Run, linkNS)
+			if baseRunName != "" {
+				baseLink = repoLink(*filter, "/runs/"+baseRunName, linkNS)
 			}
 		}
 
@@ -2835,7 +2836,7 @@ func (s *Server) renderPullHistory(w http.ResponseWriter, r *http.Request, ns st
 			BaseSHA:        baseSHA,
 			BaseSHAShort:   ShortCommit(baseSHA),
 			CandidateRun:   comp.Spec.Candidate.Run,
-			BaselineRun:    comp.Spec.Baseline.Run,
+			BaselineRun:    baseRunName,
 			CandidateLink:  candLink,
 			BaselineLink:   baseLink,
 			Verdict:        comp.Status.Verdict,

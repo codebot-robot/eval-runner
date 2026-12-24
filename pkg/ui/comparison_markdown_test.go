@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -81,5 +82,39 @@ func TestRenderComparisonMarkdown(t *testing.T) {
 	}
 	if truncated := truncateUTF8Markdown(strings.Repeat("→", 40), 50); !utf8.ValidString(truncated) {
 		t.Errorf("truncateUTF8Markdown split a multi-byte UTF-8 rune: %q", truncated)
+	}
+}
+
+func TestComparisonFallbackBaselineDisplay(t *testing.T) {
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-c6633c7-10802", Namespace: "eval-runner"},
+		Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-exact-failed"}, Candidate: v1alpha1.ComparisonRunRef{Run: "pr-c6633c7"}},
+		Status: v1alpha1.ComparisonStatus{
+			Phase: v1alpha1.ComparisonPhaseCompleted, Verdict: v1alpha1.ComparisonVerdictImproved, PImprovement: floatPtr(0.96),
+			FallbackBaseline: &v1alpha1.ComparisonFallbackBaselineStatus{Run: "base-main-a81d0c4", Commit: "a81d0c4123456789", ConfiguredRun: "base-exact-failed"},
+			Evals:            []v1alpha1.ComparisonEvalStatus{{ID: "k8s/fix-pod", BaseRate: floatPtr(0.5), CandidateRate: floatPtr(1.0), Delta: floatPtr(0.5), Pairs: 10, Label: v1alpha1.ComparisonEvalLabelImproved}},
+		},
+	}
+	baseRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-main-a81d0c4"}, Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "a81d0c4123456789"}}}
+	candidateRun := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-c6633c7"}, Spec: v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{Commit: "c6633c7abcdef"}}}
+
+	view := NewComparisonDetailView(comp, baseRun, candidateRun, RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}, "")
+	if view.BaseRun != "base-main-a81d0c4" || view.FallbackBaselineLabel != "nearest baseline a81d0c4" || view.BaselineLabel != "nearest baseline" || !strings.Contains(view.Headline, "c6633c7 vs nearest baseline a81d0c4") {
+		t.Fatalf("unexpected fallback view: baseRun=%q label=%q col=%q headline=%q", view.BaseRun, view.FallbackBaselineLabel, view.BaselineLabel, view.Headline)
+	}
+	var htmlBuf bytes.Buffer
+	if err := tmplComparisonDetail.Execute(&htmlBuf, view); err != nil {
+		t.Fatalf("render template: %v", err)
+	}
+	for _, want := range []string{"nearest baseline a81d0c4", "Nearest baseline:", "base-main-a81d0c4"} {
+		if !strings.Contains(htmlBuf.String(), want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+	md := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{Comparison: comp, BaselineRun: baseRun, CandidateRun: candidateRun})
+	for _, want := range []string{"- **Nearest baseline:** [base-main-a81d0c4]", "**Fallback baseline:**", "nearest baseline a81d0c4"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q", want)
+		}
 	}
 }
