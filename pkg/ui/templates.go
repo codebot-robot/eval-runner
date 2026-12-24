@@ -3834,7 +3834,12 @@ const repoEvalDetailTemplate = `
           {{- if .Model }}
           <span class="eval-meta-chip"><span class="eval-meta-label">Model</span> <span class="mono">{{ .Model }}</span></span>
           {{- end }}
+          {{- if gt .TotalExecutions 0 }}
           <span class="eval-meta-chip"><strong>{{ .TotalExecutions }}</strong> {{ if eq .TotalExecutions 1 }}execution{{ else }}executions{{ end }} · <strong>{{ .TotalSamples }}</strong> {{ if eq .TotalSamples 1 }}sample{{ else }}samples{{ end }}</span>
+          {{- end }}
+          {{- if .PullRequestExecutions }}
+          <a href="#recent-pr-runs" class="eval-meta-chip" style="text-decoration:none"><strong>{{ len .PullRequestExecutions }}</strong> recent PR {{ if eq (len .PullRequestExecutions) 1 }}run{{ else }}runs{{ end }}</a>
+          {{- end }}
           {{- if .MedianDurationStr }}
           <span class="eval-meta-chip"><span class="eval-meta-label">Median duration</span> <span class="mono">{{ .MedianDurationStr }}</span></span>
           {{- end }}
@@ -3897,6 +3902,8 @@ const repoEvalDetailTemplate = `
           <span class="eval-score-value mono {{ .ScoreClass }}">{{ .ScoreStr }}</span>
           {{- if .HasScore }}
           <span class="eval-score-ci mono">95% CI {{ .CIStr }}</span>
+          {{- else if eq .TotalExecutions 0 }}
+          <span class="eval-score-ci">No baseline executions on {{ .Branch }} yet</span>
           {{- else }}
           <span class="eval-score-ci">No scored samples on {{ .Branch }}</span>
           {{- end }}
@@ -3964,7 +3971,7 @@ const repoEvalDetailTemplate = `
     </div>
     {{- end }}
 
-    {{- if not .IsFilteredEmpty }}
+    {{- if .Executions }}
     <!-- Recent Executions Table -->
     <div class="card" style="margin-top:20px">
       <div class="card-header">
@@ -3990,6 +3997,63 @@ const repoEvalDetailTemplate = `
             {{- $hasCost := .HasCost }}
             {{- range .Executions }}
             <tr>
+              {{- template "eval_execution_core_cells" . }}
+              {{- if $hasCost }}
+              <td class="num mono" style="white-space:nowrap{{ if not .HasCost }};color:var(--muted){{ end }}"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+              {{- end }}
+              {{- template "eval_execution_tail_cells" . }}
+            </tr>
+            {{- end }}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{- end }}
+
+    {{- if .PullRequestExecutions }}
+    <!-- Recent PR Runs Table -->
+    <div id="recent-pr-runs" class="card" style="margin-top:20px">
+      <div class="card-header">
+        <h2 class="card-title">Recent PR Runs</h2>
+        <span style="font-size:12px;color:var(--muted)">Newest first across pull request Runs{{ if .Model }} for <span class="mono">{{ .Model }}</span>{{ end }} (excluded from <span class="mono">{{ .Branch }}</span> summary &amp; chart)</span>
+      </div>
+      <div style="overflow-x:auto">
+        <table class="ci">
+          <thead>
+            <tr>
+              <th>PR</th>
+              <th>Status &amp; Score</th>
+              <th>Commit &amp; Time</th>
+              <th>Duration &amp; Tokens</th>
+              {{- if .HasPullRequestCost }}
+              <th style="text-align:right">Cost</th>
+              {{- end }}
+              <th>Model</th>
+              <th>Transcript</th>
+              <th>Run</th>
+            </tr>
+          </thead>
+          <tbody>
+            {{- $hasPRCost := .HasPullRequestCost }}
+            {{- range .PullRequestExecutions }}
+            <tr>
+              <td class="mono" style="white-space:nowrap"><a href="{{ .PullRequestLink }}" style="font-weight:600">#{{ .PullRequestNumber }}</a></td>
+              {{- template "eval_execution_core_cells" . }}
+              {{- if $hasPRCost }}
+              <td class="num mono" style="white-space:nowrap{{ if not .HasCost }};color:var(--muted){{ end }}"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+              {{- end }}
+              {{- template "eval_execution_tail_cells" . }}
+            </tr>
+            {{- end }}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{- end }}
+  </main>
+</body>
+</html>
+{{- define "eval_execution_core_cells" }}
               <td>
                 <div class="exec-status-cell">
                   <span class="chip {{ .StatusClass }}"><span class="dot"></span>{{ .StatusLabel }}</span>
@@ -4013,9 +4077,8 @@ const repoEvalDetailTemplate = `
                 <div class="exec-sub-meta mono">{{ .TokensStr }} tok</div>
                 {{- end }}
               </td>
-              {{- if $hasCost }}
-              <td class="num mono" style="white-space:nowrap{{ if not .HasCost }};color:var(--muted){{ end }}"{{ if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .HasCost }}{{ .CostStr }}{{ else }}—{{ end }}</td>
-              {{- end }}
+{{- end }}
+{{- define "eval_execution_tail_cells" }}
               <td class="mono">{{ if .Model }}{{ .Model }}{{ else }}—{{ end }}</td>
               <td>
                 {{- if .ActionLink }}
@@ -4027,14 +4090,5 @@ const repoEvalDetailTemplate = `
               <td>
                 <a href="{{ .RunLink }}" class="exec-run-link mono">{{ .RunName }}</a>
               </td>
-            </tr>
-            {{- end }}
-          </tbody>
-        </table>
-      </div>
-    </div>
-    {{- end }}
-  </main>
-</body>
-</html>
+{{- end }}
 `
