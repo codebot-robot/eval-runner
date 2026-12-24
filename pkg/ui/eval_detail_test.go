@@ -23,7 +23,9 @@ import (
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
 	"github.com/gke-labs/eval-runner/pkg/artifacts"
+	"github.com/gke-labs/eval-runner/pkg/forge/consumer"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
@@ -1495,7 +1497,7 @@ func TestRepoEvalDetail_TrendChartAnchorsToBranchSpanWithGaps(t *testing.T) {
 
 	t.Run("InteriorGapAndTrailingBlankSpace", func(t *testing.T) {
 		allCollection := collectEvalExecutions(seriesRuns, "suite/target")
-		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/target", seriesRuns, allCollection, false)
+		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/target", seriesRuns, allCollection, evalExecutionCollection{}, false)
 
 		if !view.HasTrendChart {
 			t.Fatalf("expected HasTrendChart = true")
@@ -1540,7 +1542,7 @@ func TestRepoEvalDetail_TrendChartAnchorsToBranchSpanWithGaps(t *testing.T) {
 
 	t.Run("ModelFilterKeepsBranchTimeWindow", func(t *testing.T) {
 		allCollection := collectEvalExecutions(seriesRuns, "suite/target")
-		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "gemini-2.5-pro", "suite/target", seriesRuns, allCollection, false)
+		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "gemini-2.5-pro", "suite/target", seriesRuns, allCollection, evalExecutionCollection{}, false)
 
 		if !view.HasTrendChart {
 			t.Fatalf("expected HasTrendChart = true under model filter")
@@ -1555,19 +1557,165 @@ func TestRepoEvalDetail_TrendChartAnchorsToBranchSpanWithGaps(t *testing.T) {
 
 	t.Run("SingleScoredPointRendersInBranchWindowAndZeroScoredOmitsChart", func(t *testing.T) {
 		onceCollection := collectEvalExecutions(seriesRuns, "suite/once")
-		onceView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/once", seriesRuns, onceCollection, false)
+		onceView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/once", seriesRuns, onceCollection, evalExecutionCollection{}, false)
 		if !onceView.HasTrendChart || len(onceView.SVG.Circles) != 1 || onceView.SVG.Circles[0].CX != 60.0 || len(onceView.SVG.Polylines) != 0 {
 			t.Errorf("expected 1 point at x=60.0 with trailing blank space and no polyline, got has=%v circles=%+v lines=%+v",
 				onceView.HasTrendChart, onceView.SVG.Circles, onceView.SVG.Polylines)
 		}
 		if onceView.FirstCommitShort != "1111111" || onceView.LastCommitShort != "6666666" {
-			t.Errorf("single-point commit span = %q -> %q, want 1111111 -> 6666666", onceView.FirstCommitShort, onceView.LastCommitShort)
+			t.Errorf("single-point commit span = %q -> %q, want %q -> %q", onceView.FirstCommitShort, onceView.LastCommitShort, "1111111", "6666666")
 		}
 
 		unscoredCollection := collectEvalExecutions(seriesRuns, "suite/never-scored")
-		unscoredView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/never-scored", seriesRuns, unscoredCollection, false)
+		unscoredView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/never-scored", seriesRuns, unscoredCollection, evalExecutionCollection{}, false)
 		if unscoredView.HasTrendChart {
 			t.Errorf("expected HasTrendChart = false when eval has zero scored observations")
+		}
+	})
+}
+
+func TestRepoEvalDetail_RecentPullRequestRunsAndUnpollutedMainStats(t *testing.T) {
+	scheme := newTestScheme(t)
+	sink := &artifacts.LocalDirStore{BaseDir: t.TempDir()}
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	evalID := "suite/red-to-green"
+	prOnlyEvalID := "suite/new-on-pr"
+	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+
+	storedPRLog, err := artifacts.StoreArtifact(t.Context(), sink, artifacts.RunMetadata{
+		EvalID: evalID, Commit: "cccc333333333333", Model: "gemini-2.5-pro", SampleCount: 1,
+	}, "results.json", []byte(`{"schemaVersion":1,"samples":[{"id":"s1","passed":true,"score":1.0}]}`))
+	if err != nil {
+		t.Fatalf("store PR artifact: %v", err)
+	}
+
+	rateZero, ratePass := 0.0, 1.0
+	mainCost, prCost := 0.02, 0.15
+	makeRun := func(name, repoURL, commit, model string, labels map[string]string, at time.Time, evals []v1alpha1.EvalStatus) v1alpha1.Run {
+		ts := metav1.NewTime(at)
+		var annotations map[string]string
+		if labels[consumer.LabelBranch] != "" {
+			annotations = map[string]string{"evalrunner.gke-labs.dev/commit-time": at.Format(time.RFC3339)}
+		}
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", CreationTimestamp: ts, Labels: labels, Annotations: annotations},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: commit}, Model: model},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: evals},
+		}
+	}
+
+	mainStart1, mainFinish1 := metav1.NewTime(now.Add(-4*time.Hour)), metav1.NewTime(now.Add(-4*time.Hour+60*time.Second))
+	mainStart2, mainFinish2 := metav1.NewTime(now.Add(-3*time.Hour)), metav1.NewTime(now.Add(-3*time.Hour+60*time.Second))
+	prStart, prFinish := metav1.NewTime(now.Add(-20*time.Minute)), metav1.NewTime(now.Add(-20*time.Minute+300*time.Second))
+
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	runs := []v1alpha1.Run{
+		makeRun("base-1111111", repoURL, "1111111aaaaaaaaa", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, mainStart1.Time, []v1alpha1.EvalStatus{
+			{ID: evalID, EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 0, SuccessRate: &rateZero, StartedAt: &mainStart1, FinishedAt: &mainFinish1, CostUSD: &mainCost, CostSource: v1alpha1.CostSourceDefault},
+		}),
+		makeRun("base-2222222", repoURL, "2222222bbbbbbbbb", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, mainStart2.Time, []v1alpha1.EvalStatus{
+			{ID: evalID, EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 0, SuccessRate: &rateZero, StartedAt: &mainStart2, FinishedAt: &mainFinish2, CostUSD: &mainCost, CostSource: v1alpha1.CostSourceDefault},
+		}),
+		// Fork PR run targeting gke-labs/eval-runner turning the failing main eval green.
+		makeRun("pr-42-cccc333", "https://github.com/contributor/eval-runner.git", "cccc333333333333", "gemini-2.5-pro",
+			map[string]string{consumer.LabelPR: "42", consumer.LabelTargetRepo: "gke-labs_eval-runner"}, prStart.Time, []v1alpha1.EvalStatus{
+				{ID: evalID, EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass, StartedAt: &prStart, FinishedAt: &prFinish, CostUSD: &prCost, CostSource: v1alpha1.CostSourceConfigMap, LogPath: storedPRLog.Location},
+				{ID: prOnlyEvalID, EvalSet: "experimental", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass, StartedAt: &prStart, FinishedAt: &prFinish, CostUSD: &prCost, CostSource: v1alpha1.CostSourceConfigMap, LogPath: storedPRLog.Location},
+			}),
+		makeRun("pr-41-dddd444", repoURL, "dddd444444444444", "gemini-2.5-flash", map[string]string{consumer.LabelPR: "41"}, now.Add(-1*time.Hour), []v1alpha1.EvalStatus{
+			{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass},
+		}),
+		makeRun("pr-99-other-repo", "https://github.com/other-org/other-repo.git", "eeee555555555555", "gemini-2.5-pro",
+			map[string]string{consumer.LabelPR: "99", consumer.LabelTargetRepo: "other-org_other-repo"}, prStart.Time, []v1alpha1.EvalStatus{
+				{ID: evalID, Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass},
+			}),
+	}
+
+	t.Run("ViewModelExposesPRRunsWithoutPollutingMain", func(t *testing.T) {
+		seriesRuns := collectSeries(runs, repo, "main", "")
+		mainCollection := collectEvalExecutions(seriesRuns, evalID)
+		prCollection := collectEvalExecutions(collectPullRequestRuns(runs, repo), evalID)
+		view := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", evalID, seriesRuns, mainCollection, prCollection, true)
+
+		if !view.HasScore || view.ScoreStr != "0.00" || view.MedianDurationStr != "1m" || view.MedianCostStr != "$0.02" || view.TotalExecutions != 2 {
+			t.Errorf("main stats polluted: hasScore=%v score=%q dur=%q cost=%q execs=%d",
+				view.HasScore, view.ScoreStr, view.MedianDurationStr, view.MedianCostStr, view.TotalExecutions)
+		}
+		if view.HasMultipleModels || len(view.SVG.Circles) != 2 || view.LastCommitShort != "2222222" {
+			t.Errorf("main chart or models polluted: multi=%v circles=%d lastCommit=%q",
+				view.HasMultipleModels, len(view.SVG.Circles), view.LastCommitShort)
+		}
+		if len(view.PullRequestExecutions) != 2 || !view.HasPullRequestCost {
+			t.Fatalf("got %d PR rows (hasCost=%v), want 2 (hasCost=true)", len(view.PullRequestExecutions), view.HasPullRequestCost)
+		}
+		pr42 := view.PullRequestExecutions[0]
+		if pr42.PullRequestNumber != 42 || pr42.PullRequestLink != "/github.com/gke-labs/eval-runner/pulls/42" ||
+			pr42.CommitShort != "cccc333" || pr42.StatusLabel != "Pass" || pr42.DurationStr != "5m" || pr42.CostStr != "$0.15" ||
+			pr42.ActionLink != "/github.com/gke-labs/eval-runner/runs/pr-42-cccc333/evals/suite%2Fred-to-green/samples?view=transcript" {
+			t.Errorf("unexpected PR #42 row: %+v", pr42)
+		}
+		if view.PullRequestExecutions[1].PullRequestNumber != 41 {
+			t.Errorf("second PR row = #%d, want #41", view.PullRequestExecutions[1].PullRequestNumber)
+		}
+	})
+
+	objects := make([]client.Object, len(runs))
+	for i := range runs {
+		objects[i] = runs[i].DeepCopy()
+	}
+	server := NewServer(Config{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(), DefaultNamespace: "eval-runner", ArtifactSink: sink})
+
+	t.Run("RendersRecentPRRunsSectionAlongsideMainAndFiltersByModel", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/"+evalID, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, "ZgotmplZ") || strings.Contains(body, "pr-99-other-repo") {
+			t.Errorf("unexpected ZgotmplZ or other-repo PR run in response")
+		}
+		for _, expected := range []string{
+			"Recent PR Runs",
+			`href="/github.com/gke-labs/eval-runner/pulls/42"`,
+			">#42</a>",
+			"cccc333",
+			"$0.15",
+			"5m",
+			`/github.com/gke-labs/eval-runner/runs/pr-42-cccc333/evals/suite%2Fred-to-green/samples?view=transcript`,
+			`<span class="eval-score-value mono bad">0.00</span>`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected body to contain %q", expected)
+			}
+		}
+
+		filteredRec := httptest.NewRecorder()
+		server.ServeHTTP(filteredRec, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/"+evalID+"?model=gemini-2.5-pro", nil))
+		if filteredRec.Code != http.StatusOK || !strings.Contains(filteredRec.Body.String(), "pr-42-cccc333") || strings.Contains(filteredRec.Body.String(), "pr-41-dddd444") {
+			t.Errorf("expected ?model= filter to keep pr-42-cccc333 and exclude pr-41-dddd444 (status=%d)", filteredRec.Code)
+		}
+	})
+
+	t.Run("PROnlyEvalRenders200WithoutMainHistory", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		server.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/eval/"+prOnlyEvalID, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+		}
+		body := recorder.Body.String()
+		for _, expected := range []string{
+			prOnlyEvalID, "experimental", "No baseline executions on main yet", "Recent PR Runs",
+			`href="/github.com/gke-labs/eval-runner/pulls/42"`, "cccc333", "$0.15",
+			`/github.com/gke-labs/eval-runner/runs/pr-42-cccc333/evals/suite%2Fnew-on-pr/samples?view=transcript`,
+		} {
+			if !strings.Contains(body, expected) {
+				t.Errorf("expected PR-only eval body to contain %q", expected)
+			}
+		}
+		if strings.Contains(body, "Recent Executions") {
+			t.Errorf("did not expect empty baseline Recent Executions table for PR-only eval")
 		}
 	})
 }

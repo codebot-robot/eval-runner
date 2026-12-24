@@ -2533,8 +2533,14 @@ func TestBranchSeriesAndObservationsExcludePRRuns(t *testing.T) {
 	)
 	checkHTTP("/github.com/gke-labs/eval-runner/evals/suite", http.StatusOK, []string{"aaaa111", "0.90"}, []string{"bbbb222", "pr-only-model"})
 	checkHTTP("/github.com/gke-labs/eval-runner/evals/prsuite", http.StatusNotFound, nil, nil)
-	checkHTTP("/github.com/gke-labs/eval-runner/eval/suite/eval-a", http.StatusOK, []string{"base-main-1"}, []string{"base-pr-42-main", "bbbb222"})
-	checkHTTP("/github.com/gke-labs/eval-runner/eval/prsuite/eval-pr", http.StatusNotFound, nil, nil)
+	checkHTTP("/github.com/gke-labs/eval-runner/eval/suite/eval-a", http.StatusOK,
+		[]string{"base-main-1", "0.90", "$0.20", "Recent PR Runs", "base-pr-42-main", "bbbb222"},
+		[]string{"$10.19", "0.50"},
+	)
+	checkHTTP("/github.com/gke-labs/eval-runner/eval/prsuite/eval-pr", http.StatusOK,
+		[]string{"No baseline executions on main yet", "Recent PR Runs", "base-pr-42-main"},
+		[]string{"Recent Executions"},
+	)
 	checkHTTP("/series", http.StatusOK, []string{"main"}, []string{"pr-feature"})
 	checkHTTP("/github.com/gke-labs/eval-runner/series/main", http.StatusOK, []string{"base-main-1"}, []string{"base-pr-42-main", "base-pr-44-running"})
 	checkHTTP("/github.com/gke-labs/eval-runner/series/pr-feature", http.StatusNotFound, nil, nil)

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -106,11 +107,16 @@ type RepoEvalDetailView struct {
 	FirstCommitShort           string
 	LastCommitShort            string
 	Executions                 []RepoEvalExecutionRow
+	PullRequestExecutions      []RepoEvalExecutionRow
+	HasPullRequestCost         bool
 	ArtifactStorageSet         bool
 }
 
-// RepoEvalExecutionRow represents one recent execution of an eval in a baseline Run.
+// RepoEvalExecutionRow represents one recent execution of an eval in a baseline or pull request Run.
 type RepoEvalExecutionRow struct {
+	PullRequestNumber int
+	PullRequestLink   string
+
 	StatusLabel  string // "Pass", "Partial", "Fail", "Error"
 	StatusClass  string // "good", "warn", "bad"
 	ScoreSummary string
@@ -610,6 +616,53 @@ func formatEvalExecutionTimestamp(commitTime, executionTime time.Time) (string, 
 	return "—", ""
 }
 
+const maxRecentPullRequestExecutions = 20
+
+func parsePullRequestNumber(run *v1alpha1.Run) (int, bool) {
+	if !isPRRun(run) {
+		return 0, false
+	}
+	number, err := strconv.Atoi(strings.TrimSpace(run.Labels[consumer.LabelPR]))
+	if err != nil || number <= 0 {
+		return 0, false
+	}
+	return number, true
+}
+
+func collectPullRequestRuns(runs []v1alpha1.Run, repo RepoRef) []seriesRun {
+	var matched []seriesRun
+	for i := range runs {
+		run := &runs[i]
+		if run.Status.Phase != v1alpha1.RunPhaseCompleted && run.Status.Phase != v1alpha1.RunPhaseFailed {
+			continue
+		}
+		if _, ok := parsePullRequestNumber(run); !ok {
+			continue
+		}
+		if !runBelongsToRepo(run, repo) {
+			continue
+		}
+		commitTime, fallback := pooling.RunCommitTime(run)
+		matched = append(matched, seriesRun{
+			run:        run,
+			commitTime: commitTime,
+			isFallback: fallback,
+		})
+	}
+	return matched
+}
+
+func filterEvalExecutionRecordsByModel(records []evalExecutionRecord, model string) []evalExecutionRecord {
+	trimmedModel := strings.TrimSpace(model)
+	filtered := make([]evalExecutionRecord, 0, len(records))
+	for _, record := range records {
+		if record.run != nil && strings.TrimSpace(record.run.Spec.Model) == trimmedModel {
+			filtered = append(filtered, record)
+		}
+	}
+	return filtered
+}
+
 func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch string, includeBranch bool, linkNamespace string, hasStorage bool) []RepoEvalExecutionRow {
 	executionRows := make([]RepoEvalExecutionRow, 0, len(records))
 	for _, record := range records {
@@ -667,27 +720,35 @@ func buildEvalExecutionRows(records []evalExecutionRecord, repo RepoRef, branch 
 			}
 		}
 
+		pullRequestNumber, hasPullRequest := parsePullRequestNumber(run)
+		pullRequestLink := ""
+		if hasPullRequest {
+			pullRequestLink = repoLink(repo, fmt.Sprintf("/pulls/%d", pullRequestNumber), linkNamespace)
+		}
+
 		executionRows = append(executionRows, RepoEvalExecutionRow{
-			StatusLabel:  statusLabel,
-			StatusClass:  statusClass,
-			ScoreSummary: scoreSummary,
-			ErrorSummary: errorSummary,
-			ErrorFull:    errorFull,
-			ErrorSamples: evalStatus.ErrorSamples,
-			CommitSHA:    record.commitSHA,
-			CommitShort:  ShortCommit(record.commitSHA),
-			TimeStr:      timeStr,
-			TimeUTC:      timeUTC,
-			DurationStr:  durationStr,
-			TokensStr:    tokensStr,
-			HasCost:      hasCost,
-			CostStr:      costStr,
-			CostTooltip:  costTooltip,
-			Model:        run.Spec.Model,
-			ActionLabel:  actionLabel,
-			ActionLink:   actionLink,
-			RunName:      run.Name,
-			RunLink:      runLink(repo, run.Name, linkNamespace, run.Namespace),
+			PullRequestNumber: pullRequestNumber,
+			PullRequestLink:   pullRequestLink,
+			StatusLabel:       statusLabel,
+			StatusClass:       statusClass,
+			ScoreSummary:      scoreSummary,
+			ErrorSummary:      errorSummary,
+			ErrorFull:         errorFull,
+			ErrorSamples:      evalStatus.ErrorSamples,
+			CommitSHA:         record.commitSHA,
+			CommitShort:       ShortCommit(record.commitSHA),
+			TimeStr:           timeStr,
+			TimeUTC:           timeUTC,
+			DurationStr:       durationStr,
+			TokensStr:         tokensStr,
+			HasCost:           hasCost,
+			CostStr:           costStr,
+			CostTooltip:       costTooltip,
+			Model:             run.Spec.Model,
+			ActionLabel:       actionLabel,
+			ActionLink:        actionLink,
+			RunName:           run.Name,
+			RunLink:           runLink(repo, run.Name, linkNamespace, run.Namespace),
 		})
 	}
 	return executionRows
@@ -840,9 +901,33 @@ func buildRepoEvalDetailView(
 	evalID string,
 	seriesRuns []seriesRun,
 	allCollection evalExecutionCollection,
+	allPullRequestCollection evalExecutionCollection,
 	hasStorage bool,
 ) RepoEvalDetailView {
-	availableModels := collectEvalAvailableModels(allCollection.records)
+	pullRequestRecords := allPullRequestCollection.records
+	if selectedModel != "" {
+		pullRequestRecords = filterEvalExecutionRecordsByModel(pullRequestRecords, selectedModel)
+	}
+	if len(pullRequestRecords) > maxRecentPullRequestExecutions {
+		pullRequestRecords = pullRequestRecords[:maxRecentPullRequestExecutions]
+	}
+	var pullRequestRows []RepoEvalExecutionRow
+	if len(pullRequestRecords) > 0 {
+		pullRequestRows = buildEvalExecutionRows(pullRequestRecords, repo, branch, includeBranch, linkNamespace, hasStorage)
+	}
+	hasPullRequestCost := false
+	for _, row := range pullRequestRows {
+		if row.HasCost {
+			hasPullRequestCost = true
+			break
+		}
+	}
+
+	modelSourceRecords := allCollection.records
+	if len(modelSourceRecords) == 0 {
+		modelSourceRecords = allPullRequestCollection.records
+	}
+	availableModels := collectEvalAvailableModels(modelSourceRecords)
 	hasMultipleModels := len(availableModels) > 1
 	modelColors := buildModelColorMap(availableModels)
 	modelFilters := buildModelFilterPills(availableModels, modelColors, selectedModel, func(model string) string {
@@ -855,30 +940,36 @@ func buildRepoEvalDetailView(
 	if selectedModel != "" {
 		filteredSeriesRuns := filterSeriesRunsByModel(seriesRuns, selectedModel)
 		collection = collectEvalExecutions(filteredSeriesRuns, evalID)
-	} else if hasMultipleModels {
+	} else if hasMultipleModels && len(allCollection.records) > 0 {
 		modelScores = buildEvalModelScores(seriesRuns, evalID, availableModels, modelColors, repo, branch, includeBranch, linkNamespace)
 	}
 
 	if len(collection.records) == 0 {
-		allSummary := computeEvalSummary(allCollection)
+		evalSet := computeEvalSummary(allCollection).evalSet
+		if evalSet == "" {
+			evalSet = computeEvalSummary(allPullRequestCollection).evalSet
+		}
+		isFilteredEmpty := selectedModel != "" && (len(allCollection.records) > 0 || len(pullRequestRows) == 0)
 		return RepoEvalDetailView{
-			ActiveTab:          NavTabEvals,
-			Repo:               repo,
-			Namespace:          namespace,
-			LinkNamespace:      linkNamespace,
-			Branch:             branch,
-			Model:              selectedModel,
-			HasMultipleModels:  hasMultipleModels,
-			ModelFilters:       modelFilters,
-			IsFilteredEmpty:    true,
-			EvalID:             evalID,
-			EvalSet:            allSummary.evalSet,
-			OverviewLink:       overviewLink,
-			EvalsLink:          evalsLink,
-			ScoreStr:           "—",
-			CIStr:              "—",
-			ScoreClass:         "neutral",
-			ArtifactStorageSet: hasStorage,
+			ActiveTab:             NavTabEvals,
+			Repo:                  repo,
+			Namespace:             namespace,
+			LinkNamespace:         linkNamespace,
+			Branch:                branch,
+			Model:                 selectedModel,
+			HasMultipleModels:     hasMultipleModels,
+			ModelFilters:          modelFilters,
+			IsFilteredEmpty:       isFilteredEmpty,
+			EvalID:                evalID,
+			EvalSet:               evalSet,
+			OverviewLink:          overviewLink,
+			EvalsLink:             evalsLink,
+			ScoreStr:              "—",
+			CIStr:                 "—",
+			ScoreClass:            "neutral",
+			PullRequestExecutions: pullRequestRows,
+			HasPullRequestCost:    hasPullRequestCost,
+			ArtifactStorageSet:    hasStorage,
 		}
 	}
 
@@ -940,6 +1031,8 @@ func buildRepoEvalDetailView(
 		FirstCommitShort:           trendChart.firstCommitShort,
 		LastCommitShort:            trendChart.lastCommitShort,
 		Executions:                 executionRows,
+		PullRequestExecutions:      pullRequestRows,
+		HasPullRequestCost:         hasPullRequestCost,
 		ArtifactStorageSet:         hasStorage,
 	}
 }
@@ -987,12 +1080,26 @@ func (s *Server) handleRepoEvalDetail(w http.ResponseWriter, r *http.Request) {
 
 	seriesRuns := collectSeries(runList.Items, repo, branch, "")
 	allCollection := collectEvalExecutions(seriesRuns, evalID)
-	if len(allCollection.records) == 0 {
+	pullRequestRuns := collectPullRequestRuns(runList.Items, repo)
+	allPullRequestCollection := collectEvalExecutions(pullRequestRuns, evalID)
+	if len(allCollection.records) == 0 && len(allPullRequestCollection.records) == 0 {
 		httpError(w, http.StatusNotFound, "eval not found", "", nil)
 		return
 	}
 
-	view := buildRepoEvalDetailView(repo, namespace, linkNamespace, branch, includeBranch, selectedModel, evalID, seriesRuns, allCollection, hasStorage)
+	view := buildRepoEvalDetailView(
+		repo,
+		namespace,
+		linkNamespace,
+		branch,
+		includeBranch,
+		selectedModel,
+		evalID,
+		seriesRuns,
+		allCollection,
+		allPullRequestCollection,
+		hasStorage,
+	)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplRepoEvalDetail.Execute(w, view); err != nil {
