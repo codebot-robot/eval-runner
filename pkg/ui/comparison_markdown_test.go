@@ -64,21 +64,34 @@ func TestRenderComparisonMarkdown(t *testing.T) {
 			t.Errorf("markdown missing %q", expected)
 		}
 	}
-	previousIndex := -1
-	for _, token := range []string{"suite/regressed", "suite/drop-n0", "suite/drop-n1", "new/fail", "new/partial", "new/pass", "new/unrun-a", "## Other Paired Evals", "suite/unchanged"} {
-		if index := strings.Index(markdown, token); index <= previousIndex {
-			t.Errorf("expected %q (pos %d) after previous token (pos %d)", token, index, previousIndex)
-		} else {
-			previousIndex = index
+	summaryIndex := strings.Index(markdown, "## PR Evidence Summary — 1 regression detected")
+	caveatsIndex := strings.Index(markdown, "## Coverage & Caveats")
+	actionableIndex := strings.Index(markdown, "## Actionable Findings")
+	candidateNewIndex := strings.Index(markdown, "## Candidate-Only New Evals")
+	if summaryIndex == -1 || caveatsIndex == -1 || actionableIndex == -1 || candidateNewIndex == -1 ||
+		!(summaryIndex < caveatsIndex && caveatsIndex < actionableIndex && actionableIndex < candidateNewIndex) {
+		t.Fatalf("expected PR Evidence Summary before caveats and detail sections (summary=%d caveats=%d actionable=%d new=%d)", summaryIndex, caveatsIndex, actionableIndex, candidateNewIndex)
+	}
+	assertOrder := func(section string, tokens ...string) {
+		t.Helper()
+		previousIndex := -1
+		for _, token := range tokens {
+			if index := strings.Index(section, token); index <= previousIndex {
+				t.Errorf("expected %q (pos %d) after previous token (pos %d)", token, index, previousIndex)
+			} else {
+				previousIndex = index
+			}
 		}
 	}
+	assertOrder(markdown[actionableIndex:candidateNewIndex], "suite/regressed", "suite/drop-n0", "suite/drop-n1")
+	assertOrder(markdown[candidateNewIndex:], "new/fail", "new/partial", "new/pass", "new/unrun-a", "## Other Paired Evals", "suite/unchanged")
 
 	rows := make([]ComparisonEvalRow, 500)
 	for index := range rows {
 		rows[index] = ComparisonEvalRow{ID: fmt.Sprintf("suite/unchanged-%03d", index), BaseRate: "1.00", CandRate: "1.00", Delta: "+0.00", Pairs: 16, Label: "unchanged"}
 	}
 	largeMarkdown := RenderComparisonMarkdown(ComparisonDetailView{Name: "large-suite", Verdict: v1alpha1.ComparisonVerdictUnchanged, PImprovement: "0.50", Evals: rows}, ComparisonMarkdownOptions{})
-	if len(largeMarkdown) > 4096 || !strings.Contains(largeMarkdown, "**Unchanged (500):**") || !strings.Contains(largeMarkdown, "and 485 more") {
+	if len(largeMarkdown) > 4096 || !strings.Contains(largeMarkdown, "- **Regression sweep:** 0 regressions across 500 unchanged evals") || !strings.Contains(largeMarkdown, "**Unchanged (500):**") || !strings.Contains(largeMarkdown, "and 485 more") {
 		t.Errorf("unexpected large-suite markdown (len=%d)", len(largeMarkdown))
 	}
 	if truncated := truncateUTF8Markdown(strings.Repeat("→", 40), 50); !utf8.ValidString(truncated) {
@@ -172,10 +185,13 @@ func TestComparisonZeroOverlapCandidateOnlyDisplay(t *testing.T) {
 		}
 	}
 	md := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{Comparison: comp, CandidateRun: candRun})
-	for _, want := range []string{"- **Candidate results:** 1/3 passed, 1 partial, 1 failed (no overlapping baseline evals)", "## Candidate Results (No Baseline Overlap)", "**No overlapping baseline evals:**", "new/alert-probe", "**Passing evals (1):**"} {
+	for _, want := range []string{"- **Candidate results:** 1/3 passed, 1 partial, 1 failed (no overlapping baseline evals)", "## PR Evidence Summary — Candidate eval failures", "(no baseline)", "## Candidate Results (No Baseline Overlap)", "**No overlapping baseline evals:**", "new/alert-probe", "**Passing evals (1):**"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q", want)
 		}
+	}
+	if strings.Count(md, "**Candidate results:**") != 1 || strings.Index(md, "## PR Evidence Summary") >= strings.Index(md, "## Candidate Results (No Baseline Overlap)") {
+		t.Errorf("expected single Candidate results metadata and leading PR Evidence Summary:\n%s", md)
 	}
 	rawJSON, err := json.Marshal(view)
 	if err != nil {
@@ -203,5 +219,81 @@ func TestComparisonZeroOverlapCandidateOnlyDisplay(t *testing.T) {
 	baseDiscovered := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-failed", Namespace: "eval-runner"}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseDiscovered, Discovery: &v1alpha1.RunDiscoveryStatus{EvalIDs: []string{"suite/a"}}}}
 	if pendingView := NewComparisonDetailView(skippedComp, baseDiscovered, pendingCand, repo, ""); pendingView.CandidateSummary != nil {
 		t.Errorf("non-terminal CandidateSummary = %+v, want nil", pendingView.CandidateSummary)
+	}
+}
+
+func TestRenderComparisonMarkdown_PREvidenceSummary(t *testing.T) {
+	evalStatus := func(id string, p50 float64, tokens int, cost float64) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{
+			ID: id, Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, SuccessRate: floatPtr(1.0),
+			Latency: &v1alpha1.EvalLatency{P50: p50, P95: p50 + 5}, Tokens: &v1alpha1.EvalTokens{Total: tokens}, CostUSD: floatPtr(cost),
+		}
+	}
+	baselineRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-aaaa111", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{
+			Phase:     v1alpha1.RunPhaseCompleted,
+			Discovery: &v1alpha1.RunDiscoveryStatus{EvalIDs: []string{"suite/matched", "suite/unchanged", "suite/inconclusive"}},
+			Evals:     []v1alpha1.EvalStatus{evalStatus("suite/matched", 20, 1000, 0.01), evalStatus("suite/unchanged", 20, 1000, 0.01), evalStatus("suite/inconclusive", 20, 1000, 0.01)},
+		},
+	}
+	candidateRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-42-bbbb222", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{
+			Phase: v1alpha1.RunPhaseCompleted,
+			Evals: []v1alpha1.EvalStatus{
+				evalStatus("suite/matched", 18, 950, 0.009),
+				evalStatus("suite/unchanged", 18, 950, 0.009),
+				evalStatus("suite/inconclusive", 18, 950, 0.009),
+				{ID: "memory/recall", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: floatPtr(1.0), Latency: &v1alpha1.EvalLatency{P50: 19.5, P95: 22.0}, CostUSD: floatPtr(0.015), LogPath: "gs://b/recall/inspect.json"},
+			},
+		},
+	}
+	comparison := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-42", Namespace: "eval-runner"},
+		Spec:       v1alpha1.ComparisonSpec{PullRequest: &v1alpha1.PullRequestSpec{Repository: "gke-labs/kube-agents", Number: 42}},
+		Status: v1alpha1.ComparisonStatus{
+			Phase:   v1alpha1.ComparisonPhaseCompleted,
+			Verdict: v1alpha1.ComparisonVerdictInconclusive,
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "suite/matched", Affinity: v1alpha1.ComparisonEvalAffinityMatched, BaseRate: floatPtr(1.0), CandidateRate: floatPtr(1.0), Delta: floatPtr(0), Pairs: 1, Label: v1alpha1.ComparisonEvalLabelInconclusive},
+				{ID: "suite/unchanged", Affinity: v1alpha1.ComparisonEvalAffinityUnmatched, BaseRate: floatPtr(1.0), CandidateRate: floatPtr(1.0), Delta: floatPtr(0), Pairs: 1, Label: v1alpha1.ComparisonEvalLabelUnchanged},
+				{ID: "suite/inconclusive", Affinity: v1alpha1.ComparisonEvalAffinityUnmatched, BaseRate: floatPtr(1.0), CandidateRate: floatPtr(1.0), Delta: floatPtr(0), Pairs: 1, Label: v1alpha1.ComparisonEvalLabelInconclusive},
+			},
+		},
+	}
+
+	view := NewComparisonDetailView(comparison, baselineRun, candidateRun, RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}, "")
+	markdown := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{Comparison: comparison, BaselineRun: baselineRun, CandidateRun: candidateRun, HTMLURL: "/github.com/gke-labs/kube-agents/comparisons/pr-42"})
+
+	summaryIndex := strings.Index(markdown, "## PR Evidence Summary — New evals passed · no regressions detected")
+	caveatsIndex := strings.Index(markdown, "## Coverage & Caveats")
+	if summaryIndex == -1 || caveatsIndex == -1 || summaryIndex >= caveatsIndex {
+		t.Fatalf("expected PR Evidence Summary before caveats:\n%s", markdown)
+	}
+	summarySection := markdown[summaryIndex:caveatsIndex]
+	for _, want := range []string{
+		"### Targeted, New, & Changed Evals",
+		"| memory/recall | new | [1.00](/github.com/gke-labs/kube-agents/runs/pr-42-bbbb222/evals/memory%2Frecall/samples) (new) | 3 | 19.50s / 22.00s | $0.0150 |",
+		"| suite/matched | matched | [1.00](/github.com/gke-labs/kube-agents/runs/base-aaaa111/evals/suite%2Fmatched/samples) → [1.00](/github.com/gke-labs/kube-agents/runs/pr-42-bbbb222/evals/suite%2Fmatched/samples) (+0.00) | 1 | 18.00s / 23.00s | $0.0090 |",
+		"- **Regression sweep:** 0 regressions detected across 3 unchanged/inconclusive evals",
+		"- **Efficiency & quality delta:** Quality 0.0 pp · Latency −10.0% · Tokens −5.0% · Cost −$0.0030 (−10.0%)",
+	} {
+		if !strings.Contains(summarySection, want) {
+			t.Errorf("PR Evidence Summary section missing %q:\n%s", want, summarySection)
+		}
+	}
+	if strings.Contains(summarySection, "suite/unchanged") {
+		t.Errorf("expected unmatched unchanged eval omitted from PR Evidence Summary table:\n%s", summarySection)
+	}
+
+	manyTargeted := make([]ComparisonEvalRow, maxMarkdownTableRows+5)
+	for i := range manyTargeted {
+		manyTargeted[i] = ComparisonEvalRow{ID: fmt.Sprintf("eval/regressed-%02d", i), BaseRate: "1.00", CandRate: "0.00", Delta: "-1.00", Pairs: 10, Label: "regressed"}
+	}
+	manyTargeted[0].ID = "eval/<hostile|id>"
+	bounded := RenderComparisonMarkdown(ComparisonDetailView{Name: "many-regressed", Verdict: v1alpha1.ComparisonVerdictRegressed, Evals: manyTargeted}, ComparisonMarkdownOptions{})
+	if !strings.Contains(bounded, `eval/&lt;hostile\|id&gt;`) || !strings.Contains(bounded, "... and 5 more evals (see HTML view)") {
+		t.Errorf("expected escaped ID and bounded targeted table:\n%s", bounded)
 	}
 }

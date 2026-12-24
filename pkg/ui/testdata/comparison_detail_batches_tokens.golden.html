@@ -289,6 +289,10 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
 .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
 .evidence-tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
 .evidence-tile .delta-strip { font-size: 13px; gap: 4px 16px; margin: 2px 0 0; }
+.copy-md-btn { font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); cursor: pointer; transition: all 0.15s ease; }
+.copy-md-btn:hover { border-color: var(--muted); color: var(--ink); background: var(--neutral-soft); }
+.copy-md-btn.copied { border-color: var(--good); background: var(--good-soft); color: var(--good); }
+.copy-md-btn.copy-error { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
 </style>
 </head>
 <body>
@@ -318,6 +322,7 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
               <strong class="evidence-title">PR Evidence Summary</strong>
               <span class="chip pending"><span class="dot"></span>In progress</span>
             </div>
+            <button type="button" class="copy-md-btn" data-markdown-url="/comparisons/eval-runner/docs-eval-batches-tokens.md" aria-live="polite">Copy Markdown</button>
           </div>
 
           <div class="evidence-section">
@@ -574,5 +579,47 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
       </div>
     </div>
   </main>
+  <script>
+  (() => {
+    const button = document.querySelector(".copy-md-btn[data-markdown-url]");
+    if (!button) return;
+    const label = button.textContent;
+    let timer;
+    const showStatus = (text, className) => {
+      clearTimeout(timer);
+      button.textContent = text;
+      button.className = className ? "copy-md-btn " + className : "copy-md-btn";
+      timer = setTimeout(() => { button.textContent = label; button.className = "copy-md-btn"; }, 2000);
+    };
+    const fallbackCopy = (text) => {
+      const area = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+      area.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(area);
+      area.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch (_) {}
+      area.remove();
+      return copied;
+    };
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const resp = await fetch(button.dataset.markdownUrl, { headers: { Accept: "text/markdown" } });
+        if (!resp.ok) throw new Error(resp.statusText);
+        const text = await resp.text();
+        let copied = false;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          try { await navigator.clipboard.writeText(text); copied = true; } catch (_) {}
+        }
+        if (!copied) copied = fallbackCopy(text);
+        showStatus(copied ? "Copied!" : "Copy failed", copied ? "copied" : "copy-error");
+      } catch (_) {
+        showStatus("Copy failed", "copy-error");
+      } finally {
+        button.disabled = false;
+      }
+    });
+  })();
+  </script>
 </body>
 </html>
