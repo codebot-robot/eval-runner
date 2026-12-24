@@ -515,6 +515,26 @@ spec:
                 description: ExtraSamplesApplied records the number of extra samples
                   that have been consumed into extension batches.
                 type: integer
+              fallbackBaseline:
+                description: |-
+                  FallbackBaseline records the nearest completed branch baseline Run used when the
+                  configured baseline Run terminated with zero overlapping completed evals.
+                properties:
+                  commit:
+                    description: Commit is the git commit SHA of the fallback baseline
+                      Run.
+                    type: string
+                  configuredRun:
+                    description: ConfiguredRun is the configured spec.baseline.run
+                      that had no overlapping completed evals.
+                    type: string
+                  run:
+                    description: Run is the name of the fallback baseline Run used
+                      for evaluation.
+                    type: string
+                required:
+                - run
+                type: object
               handledCommands:
                 description: HandledCommands records review comment commands that
                   have been processed by the controller.

@@ -571,6 +571,11 @@ type ComparisonStatus struct {
 	// +optional
 	ObservedBaselineRun string `json:"observedBaselineRun,omitempty"`
 
+	// FallbackBaseline records the nearest completed branch baseline Run used when the
+	// configured baseline Run terminated with zero overlapping completed evals.
+	// +optional
+	FallbackBaseline *ComparisonFallbackBaselineStatus `json:"fallbackBaseline,omitempty"`
+
 	// Evals records the status and paired comparison results for each evaluated eval.
 	// +optional
 	Evals []ComparisonEvalStatus `json:"evals,omitempty"`
@@ -629,6 +634,36 @@ type ComparisonStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// ComparisonFallbackBaselineStatus records when a Comparison fell back from its configured
+// baseline Run to a nearest completed branch baseline Run.
+type ComparisonFallbackBaselineStatus struct {
+	// Run is the name of the fallback baseline Run used for evaluation.
+	Run string `json:"run"`
+
+	// Commit is the git commit SHA of the fallback baseline Run.
+	// +optional
+	Commit string `json:"commit,omitempty"`
+
+	// ConfiguredRun is the configured spec.baseline.run that had no overlapping completed evals.
+	// +optional
+	ConfiguredRun string `json:"configuredRun,omitempty"`
+}
+
+// Label returns a short human-readable label such as "nearest baseline a81d0c4".
+func (f *ComparisonFallbackBaselineStatus) Label() string {
+	if f == nil || f.Run == "" {
+		return ""
+	}
+	ref := f.Commit
+	if len(ref) > 7 {
+		ref = ref[:7]
+	}
+	if ref == "" {
+		ref = f.Run
+	}
+	return "nearest baseline " + ref
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Namespaced,shortName=comp;comparison
@@ -647,6 +682,18 @@ type Comparison struct {
 
 	Spec   ComparisonSpec   `json:"spec,omitempty"`
 	Status ComparisonStatus `json:"status,omitempty"`
+}
+
+// EffectiveBaselineRun returns the fallback baseline Run name when FallbackBaseline is set,
+// otherwise Spec.Baseline.Run.
+func (c *Comparison) EffectiveBaselineRun() string {
+	if c == nil {
+		return ""
+	}
+	if c.Status.FallbackBaseline != nil && c.Status.FallbackBaseline.Run != "" {
+		return c.Status.FallbackBaseline.Run
+	}
+	return c.Spec.Baseline.Run
 }
 
 // +kubebuilder:object:root=true
