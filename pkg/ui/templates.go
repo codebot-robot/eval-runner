@@ -1921,6 +1921,98 @@ const reasonCSS = `
 .reason-panel a { overflow-wrap: anywhere; }
 `
 
+// evidenceSummaryCSS styles the PR Evidence Summary card above the Comparison verdict.
+const evidenceSummaryCSS = `
+.chip.indigo { background: var(--indigo-soft); color: var(--indigo); }
+.evidence-card { border: 1px solid var(--line); border-radius: 10px; background: var(--canvas); padding: 16px 18px; margin-bottom: 18px; }
+.evidence-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.evidence-title { font-size: 15px; font-weight: 600; color: var(--ink); }
+.evidence-section { margin-bottom: 14px; }
+.evidence-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
+.evidence-table { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; font-size: 14px; }
+.evidence-table th, .evidence-table td { padding: 8px 12px; }
+.evidence-muted { font-size: 13px; color: var(--muted); }
+.evidence-note { margin-top: 8px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.evidence-tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.evidence-tile .delta-strip { font-size: 13px; gap: 4px 16px; margin: 2px 0 0; }
+`
+
+// evidenceSummaryTemplate renders the PR Evidence Summary card above the comparison verdict.
+const evidenceSummaryTemplate = `{{ define "evidence_summary" }}
+        <section class="evidence-card" aria-label="PR Evidence Summary">
+          <div class="evidence-header">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <strong class="evidence-title">PR Evidence Summary</strong>
+              <span class="chip {{ .HeadlineChip }}"><span class="dot"></span>{{ .Headline }}</span>
+            </div>
+          </div>
+
+          <div class="evidence-section">
+            <div class="evidence-label">Targeted, New, &amp; Changed Evals</div>
+            {{- if .TargetedEvals }}
+            <div style="overflow-x:auto">
+              <table class="ci evidence-table">
+                <thead>
+                  <tr>
+                    <th>Eval</th>
+                    <th>Signal</th>
+                    <th>Rate / Δ</th>
+                    <th>Samples</th>
+                    <th>Latency</th>
+                    <th>Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {{- range .TargetedEvals }}
+                  <tr>
+                    <td class="mono" style="font-weight:600">{{ .ID }}</td>
+                    <td>
+                      {{- range .Reasons }}
+                      <span class="chip {{ evidenceReasonChipClass . }}"><span class="dot"></span>{{ . }}</span>
+                      {{- end }}
+                    </td>
+                    <td class="num">
+                      {{- if .CandidateOnly }}
+                        {{- if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ .CandRate }}</a>{{ else }}{{ .CandRate }}{{ end }} <span style="font-size:12px;color:var(--muted)">(new)</span>
+                      {{- else }}
+                        {{- if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ .BaseRate }}</a>{{ else }}{{ .BaseRate }}{{ end }} → {{ if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ .CandRate }}</a>{{ else }}{{ .CandRate }}{{ end }}{{ if and .Delta (ne .Delta "—") }} <span style="color:var(--muted)">({{ .Delta }})</span>{{ end }}
+                      {{- end }}
+                    </td>
+                    <td class="num">{{ if gt .SamplesRun 0 }}{{ .SamplesRun }}{{ else if gt .Pairs 0 }}{{ .Pairs }}{{ else }}—{{ end }}</td>
+                    <td class="num" style="font-size:13px">{{ if .Latency }}{{ .Latency }}{{ else }}—{{ end }}</td>
+                    <td class="num" style="font-size:13px"{{ if .CandCostTooltip }} title="{{ .CandCostTooltip }}"{{ else if .CostTooltip }} title="{{ .CostTooltip }}"{{ end }}>{{ if .CandCostStr }}{{ .CandCostStr }}{{ else if .CostStr }}{{ .CostStr }}{{ else }}—{{ end }}</td>
+                  </tr>
+                  {{- end }}
+                </tbody>
+              </table>
+            </div>
+            {{- else }}
+            <div class="evidence-muted">No new, PR-matched, improved, or regressed evals spotlighted.</div>
+            {{- end }}
+            {{- if gt .UnrunNewEvalsCount 0 }}
+            <div class="evidence-note"><span class="chip warn" style="font-size:11px;padding:1px 7px">{{ .UnrunNewEvalsCount }} new eval{{ if ne .UnrunNewEvalsCount 1 }}s{{ end }} not run</span> See "New evals not run" below for details.</div>
+            {{- end }}
+          </div>
+
+          <div class="evidence-grid">
+            <div class="evidence-tile">
+              <div class="evidence-label">Regression Sweep</div>
+              <div><span class="chip {{ .RegressionSweep.ChipClass }}"><span class="dot"></span>{{ .RegressionSweep.Summary }}</span></div>
+            </div>
+            <div class="evidence-tile">
+              <div class="evidence-label">Efficiency &amp; Quality Delta</div>
+              <div class="delta-strip">
+                <span class="delta-item"><span class="delta-k">Quality</span> {{ template "delta_value" .Deltas.Quality }}</span>
+                <span class="delta-item"><span class="delta-k">Latency</span> {{ template "delta_value" .Deltas.Latency }}</span>
+                <span class="delta-item"><span class="delta-k">Tokens</span> {{ template "delta_value" .Deltas.Tokens }}</span>
+                <span class="delta-item"><span class="delta-k">Cost</span> {{ template "delta_value" .Deltas.Cost }}</span>
+              </div>
+            </div>
+          </div>
+        </section>
+{{ end }}`
+
 // reasonSegmentsTemplate renders a []ReasonSegment. Link segments become anchors that open in
 // a new tab; html/template escapes both the text and the URL.
 const reasonSegmentsTemplate = `{{ define "reason_segments" }}{{ range . }}{{ if .URL }}<a href="{{ .URL }}" target="_blank" rel="noopener noreferrer">{{ .Text }}</a>{{ else }}{{ .Text }}{{ end }}{{ end }}{{ end }}`
@@ -2127,7 +2219,7 @@ const comparisonDetailTemplate = `
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
-  <style>` + baseCSS + reasonCSS + `</style>
+  <style>` + baseCSS + reasonCSS + evidenceSummaryCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
 
@@ -2140,6 +2232,7 @@ const comparisonDetailTemplate = `
         <div style="font-size:13px;color:var(--muted)"><a href="{{ if .Repo.Host }}{{ repoLink .Repo "/comparisons" .LinkNamespace }}{{ else }}/comparisons{{ end }}">← Back to Comparisons</a></div>
       </div>
       <div class="card-body">
+        {{- with .EvidenceSummary }}{{ template "evidence_summary" . }}{{- end }}
         <div class="verdict">
           <span class="chip {{ .VerdictChip }}" style="font-size:16px;padding:4px 14px"><span class="dot"></span>{{ .Verdict }}</span>
           <span class="verdict-headline">{{ .Headline }}</span>{{ if .HasAffinity }}
@@ -2746,10 +2839,11 @@ const sampleTranscriptTemplate = `
 `
 
 var funcMap = template.FuncMap{
-	"repoLink":       repoLink,
-	"repoIndexLink":  repoIndexLink,
-	"runLink":        runLink,
-	"escapeEvalPath": escapeEvalPath,
+	"repoLink":                repoLink,
+	"repoIndexLink":           repoIndexLink,
+	"runLink":                 runLink,
+	"escapeEvalPath":          escapeEvalPath,
+	"evidenceReasonChipClass": evidenceReasonChipClass,
 	"metricLink": func(linkNS, metric string) string {
 		v := url.Values{}
 		v.Set("metric", metric)
@@ -2822,6 +2916,7 @@ func parseComparisonDetailTemplate(name, text string) *template.Template {
 	template.Must(t.Parse(ComparisonTableTemplate))
 	template.Must(t.Parse(deltaStripTemplate))
 	template.Must(t.Parse(reasonSegmentsTemplate))
+	template.Must(t.Parse(evidenceSummaryTemplate))
 	return template.Must(t.Parse(text))
 }
 
