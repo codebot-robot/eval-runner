@@ -267,3 +267,99 @@ func CapForCandidateFailures(v RunVerdict, failed []string) (RunVerdict, bool) {
 
 	return v, true
 }
+
+// CandidateOnlyOutcome classifies a single terminal candidate-only eval.
+type CandidateOnlyOutcome string
+
+const (
+	CandidateOnlyOutcomeNone      CandidateOnlyOutcome = ""
+	CandidateOnlyOutcomePassed    CandidateOnlyOutcome = "passed"
+	CandidateOnlyOutcomePartial   CandidateOnlyOutcome = "partial"
+	CandidateOnlyOutcomeFailed    CandidateOnlyOutcome = "failed"
+	CandidateOnlyOutcomeCompleted CandidateOnlyOutcome = "completed"
+)
+
+// ClassifyCandidateOnlyEval classifies a candidate-only eval from its phase, optional rate, and
+// errored sample count. Non-terminal phases return CandidateOnlyOutcomeNone.
+func ClassifyCandidateOnlyEval(phase string, rate *float64, errorSamples int) CandidateOnlyOutcome {
+	switch phase {
+	case "Failed":
+		return CandidateOnlyOutcomeFailed
+	case "Completed", "":
+		switch {
+		case rate == nil || math.IsNaN(*rate):
+			return CandidateOnlyOutcomeCompleted
+		case *rate >= 1.0 && errorSamples == 0:
+			return CandidateOnlyOutcomePassed
+		case *rate <= 0:
+			return CandidateOnlyOutcomeFailed
+		default:
+			return CandidateOnlyOutcomePartial
+		}
+	default:
+		return CandidateOnlyOutcomeNone
+	}
+}
+
+// CandidateOnlySummary counts terminal candidate-run eval outcomes when paired baseline overlap is 0.
+type CandidateOnlySummary struct {
+	Total, Passed, Partial, Failed int
+}
+
+// Add records one candidate-only eval outcome; non-terminal outcomes are ignored.
+func (summary *CandidateOnlySummary) Add(outcome CandidateOnlyOutcome) {
+	if outcome == CandidateOnlyOutcomeNone {
+		return
+	}
+	summary.Total++
+	switch outcome {
+	case CandidateOnlyOutcomePassed:
+		summary.Passed++
+	case CandidateOnlyOutcomePartial:
+		summary.Partial++
+	case CandidateOnlyOutcomeFailed:
+		summary.Failed++
+	}
+}
+
+// FormatCandidateOnlyCounts formats candidate-only outcome counts (e.g. "2/3 passed, 1 failed").
+func FormatCandidateOnlyCounts(summary CandidateOnlySummary) string {
+	if summary.Total <= 0 {
+		return ""
+	}
+	unscored := summary.Total - summary.Passed - summary.Partial - summary.Failed
+	if unscored == summary.Total {
+		if summary.Total == 1 {
+			return "1 eval completed"
+		}
+		return fmt.Sprintf("%d evals completed", summary.Total)
+	}
+	var parts []string
+	if summary.Passed > 0 || unscored == 0 {
+		parts = append(parts, fmt.Sprintf("%d/%d passed", summary.Passed, summary.Total))
+	} else {
+		parts = append(parts, fmt.Sprintf("%d completed", unscored))
+	}
+	if summary.Partial > 0 {
+		parts = append(parts, fmt.Sprintf("%d partial", summary.Partial))
+	}
+	if summary.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", summary.Failed))
+	}
+	if summary.Passed > 0 && unscored > 0 {
+		parts = append(parts, fmt.Sprintf("%d unscored", unscored))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// CandidateOnlyVerdict returns an INCONCLUSIVE RunVerdict summarizing candidate-only eval outcomes
+// when paired baseline overlap is 0. Falls back to Verdict(nil) when summary.Total == 0.
+func CandidateOnlyVerdict(summary CandidateOnlySummary) RunVerdict {
+	if summary.Total <= 0 {
+		return Verdict(nil)
+	}
+	return RunVerdict{
+		Verdict: VerdictInconclusive,
+		Summary: fmt.Sprintf("INCONCLUSIVE: no overlapping baseline evals; candidate: %s", FormatCandidateOnlyCounts(summary)),
+	}
+}

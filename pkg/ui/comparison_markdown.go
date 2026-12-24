@@ -113,6 +113,9 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 		title, verdict, phase, pImprovement, baselineHeading,
 		formatRunRef(view.BaseRun, view.BaseCommitShort, view.Repo, view.LinkNamespace, view.Namespace),
 		formatRunRef(view.CandRun, view.CandCommitShort, view.Repo, view.LinkNamespace, view.Namespace))
+	if view.CandidateSummary != nil {
+		fmt.Fprintf(&builder, "- **Candidate results:** %s (no overlapping baseline evals)\n", EscapeMarkdownCell(view.CandidateSummary.Summary))
+	}
 	if message := strings.TrimSpace(view.Message); message != "" {
 		fmt.Fprintf(&builder, "- **Reason:** %s\n", EscapeMarkdownCell(TruncateAtWord(message, 240)))
 	}
@@ -126,7 +129,7 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 	for _, row := range view.Evals {
 		candidateEval := candidateEvals[row.ID]
 		errorText := formatEvalErrorText(candidateEval)
-		isFailed := candidateEval.Phase == v1alpha1.EvalPhaseFailed || candidateEval.ErrorSamples > 0 || errorText != ""
+		isFailed := candidateEval.Phase == v1alpha1.EvalPhaseFailed || candidateEval.ErrorSamples > 0 || errorText != "" || (row.CandidateOnly && (row.CandidateOutcome == stats.CandidateOnlyOutcomeFailed || strings.Contains(row.Label, "failed")))
 		if isFailed {
 			erroredCount++
 		}
@@ -140,7 +143,7 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 		}
 		if row.CandidateOnly {
 			isPending := candidateEval.Phase == v1alpha1.EvalPhaseRunning || candidateEval.Phase == v1alpha1.EvalPhasePending
-			if !isFailed && !isPending && row.CandRate == "1.00" {
+			if !isFailed && !isPending && row.CandidateOutcome != stats.CandidateOnlyOutcomePartial && row.CandRate == "1.00" {
 				name := escapedID
 				if linked := markdownLink(escapedID, row.CandSamplesLink); linked != "" {
 					name = linked
@@ -201,7 +204,13 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 		writeRankedTable(&builder, []string{"eval", "base → cand", "Δ (95% CI)", "n", "label", "error", "samples"}, actionable)
 	}
 	if len(attentionNew)+len(passingNew)+len(view.UnrunNewEvals) > 0 {
-		builder.WriteString("\n## Candidate-Only New Evals\n\nExcluded from paired verdict and deltas (not present in baseline).\n\n")
+		passingLabel := "Passing new evals"
+		if pairedCount == 0 && view.CandidateSummary != nil {
+			fmt.Fprintf(&builder, "\n## Candidate Results (No Baseline Overlap)\n\nNo overlapping completed baseline evals; showing candidate run outcomes (%s).\n\n", EscapeMarkdownCell(view.CandidateSummary.Summary))
+			passingLabel = "Passing evals"
+		} else {
+			builder.WriteString("\n## Candidate-Only New Evals\n\nExcluded from paired verdict and deltas (not present in baseline).\n\n")
+		}
 		if len(attentionNew) > 0 {
 			writeRankedTable(&builder, []string{"eval", "cand", "n", "status", "error", "samples"}, attentionNew)
 			if len(passingNew)+len(view.UnrunNewEvals) > 0 {
@@ -209,7 +218,7 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 			}
 		}
 		sort.Strings(passingNew)
-		writeCompactList(&builder, "Passing new evals", passingNew)
+		writeCompactList(&builder, passingLabel, passingNew)
 		unrunItems := make([]string, len(view.UnrunNewEvals))
 		for index, evalID := range view.UnrunNewEvals {
 			unrunItems[index] = EscapeMarkdownCell(evalID)
@@ -237,6 +246,9 @@ func writeMarkdownCaveats(builder *strings.Builder, view ComparisonDetailView, o
 		}
 		caveats = append(caveats, fmt.Sprintf("**Fallback baseline:** exact base commit baseline had no overlapping completed evals; evaluated against %s (`%s`).", EscapeMarkdownCell(label), EscapeMarkdownCell(view.FallbackBaseline.Run)))
 	}
+	if pairedCount == 0 && view.CandidateSummary != nil {
+		caveats = append(caveats, fmt.Sprintf("**No overlapping baseline evals:** candidate run executed %d eval(s) (%s); no paired verdict or deltas computed.", view.CandidateSummary.Total, EscapeMarkdownCell(view.CandidateSummary.Summary)))
+	}
 	if lowPairCount > 0 {
 		caveats = append(caveats, fmt.Sprintf("**Low sample count:** %d of %d paired evals have fewer than %d paired samples (min n=%d).", lowPairCount, pairedCount, stats.MinPairsToDecide, minPairs))
 	}
@@ -254,7 +266,7 @@ func writeMarkdownCaveats(builder *strings.Builder, view ComparisonDetailView, o
 	}
 	if unrunCount := len(view.UnrunNewEvals); unrunCount > 0 {
 		caveats = append(caveats, fmt.Sprintf("**Candidate-only new evals:** %d of %d new evals executed (%d unrun); excluded from paired verdict and deltas.", executedNewCount, max(view.DiscoveredNewEvalsCount, executedNewCount+unrunCount), unrunCount))
-	} else if executedNewCount > 0 {
+	} else if executedNewCount > 0 && pairedCount > 0 {
 		caveats = append(caveats, fmt.Sprintf("**Candidate-only new evals:** %d new eval(s) executed (not in baseline; excluded from paired verdict and deltas).", executedNewCount))
 	}
 	if erroredCount > 0 {

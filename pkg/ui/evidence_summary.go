@@ -20,6 +20,7 @@ import (
 	"slices"
 
 	"github.com/gke-labs/eval-runner/api/v1alpha1"
+	"github.com/gke-labs/eval-runner/pkg/stats"
 )
 
 // ComparisonEvidenceEval spotlights one targeted, new, or changed eval in the PR Evidence Summary.
@@ -57,7 +58,7 @@ type ComparisonEvidenceSummary struct {
 }
 
 func evidenceReasonChipClass(reason string) string {
-	return cmp.Or(map[string]string{"regressed": "bad", "improved": "good", "new": "indigo"}[reason], "neutral")
+	return cmp.Or(map[string]string{"regressed": "bad", "failed": "bad", "partial": "warn", "improved": "good", "new": "indigo"}[reason], "neutral")
 }
 
 func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvidenceSummary {
@@ -70,19 +71,23 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	var newCount, newPassed, newFailed, newRunning, matchedCount int
 
 	for _, row := range view.Evals {
-		if row.CandidateOnly {
+		if row.CandidateOnly && !row.ZeroOverlap {
 			newCount++
 			switch {
-			case row.StatusClass == "bad":
-				newFailed++
 			case row.StatusClass == "pending":
 				newRunning++
-			case row.CandidateRateValue != nil && *row.CandidateRateValue >= 1.0-1e-9:
-				newPassed++
-			case row.CandidateRateValue != nil:
+			case row.CandidateOutcome == stats.CandidateOnlyOutcomeFailed || row.CandidateOutcome == stats.CandidateOnlyOutcomePartial || row.StatusClass == "bad":
 				newFailed++
+			case row.CandidateOutcome == stats.CandidateOnlyOutcomePassed:
+				newPassed++
+			case row.CandidateOutcome == stats.CandidateOnlyOutcomeNone && row.CandidateRateValue != nil:
+				if *row.CandidateRateValue >= 1.0-1e-9 {
+					newPassed++
+				} else {
+					newFailed++
+				}
 			}
-		} else if row.Label != string(v1alpha1.ComparisonEvalLabelSkipped) {
+		} else if !row.CandidateOnly && row.Label != string(v1alpha1.ComparisonEvalLabelSkipped) {
 			sweep.PairedEvals++
 			switch row.Label {
 			case string(v1alpha1.ComparisonEvalLabelRegressed):
@@ -103,7 +108,16 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 			reasons = append(reasons, "regressed")
 		}
 		if row.CandidateOnly {
-			reasons = append(reasons, "new")
+			if row.ZeroOverlap {
+				switch row.CandidateOutcome {
+				case stats.CandidateOnlyOutcomeFailed:
+					reasons = append(reasons, "failed")
+				case stats.CandidateOnlyOutcomePartial:
+					reasons = append(reasons, "partial")
+				}
+			} else {
+				reasons = append(reasons, "new")
+			}
 		}
 		if row.Label == string(v1alpha1.ComparisonEvalLabelImproved) {
 			reasons = append(reasons, "improved")
@@ -125,7 +139,7 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	isRunning := sweep.RunningCount > 0 || newRunning > 0 ||
 		view.Phase == v1alpha1.ComparisonPhaseRunning || view.Verdict == v1alpha1.ComparisonVerdictRunning
 	populateRegressionSweep(&sweep, isRunning)
-	headline, headlineChip := evidenceHeadline(view.Verdict, sweep, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
+	headline, headlineChip := evidenceHeadline(view.Verdict, sweep, view.CandidateSummary, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
 
 	return &ComparisonEvidenceSummary{
 		Headline:           headline,
@@ -140,7 +154,7 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	}
 }
 
-var evidenceBucketOrder = map[string]int{"regressed": 0, "new": 1, "improved": 2, "matched": 3}
+var evidenceBucketOrder = map[string]int{"regressed": 0, "failed": 0, "partial": 1, "new": 1, "improved": 2, "matched": 3}
 
 func sortEvidenceEvals(evals []ComparisonEvidenceEval) {
 	newRank := func(eval ComparisonEvidenceEval) int {
@@ -216,7 +230,7 @@ func populateRegressionSweep(sweep *RegressionSweepSummary, isRunning bool) {
 	}
 }
 
-func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepSummary, newCount, newPassed, newFailed, unrunNew int, isRunning bool) (string, string) {
+func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepSummary, candidateSummary *CandidateRunSummary, newCount, newPassed, newFailed, unrunNew int, isRunning bool) (string, string) {
 	switch {
 	case sweep.RegressedCount > 0:
 		return fmt.Sprintf("%s detected", pluralCount(sweep.RegressedCount, "regression", "regressions")), "bad"
@@ -224,18 +238,24 @@ func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepS
 		return "In progress", "pending"
 	case newFailed > 0:
 		return "New eval failures", "bad"
+	case candidateSummary != nil && (candidateSummary.Failed > 0 || candidateSummary.Partial > 0):
+		return "Candidate eval failures", "bad"
 	case verdict == v1alpha1.ComparisonVerdictImproved:
 		return "Improved", "good"
 	case newCount > 0 && newPassed == newCount && unrunNew == 0 && sweep.PairedEvals > 0:
 		return "New evals passed · no regressions detected", "good"
 	case newCount > 0 && newPassed == newCount && unrunNew == 0:
 		return "New evals passed", "good"
+	case candidateSummary != nil && candidateSummary.Passed == candidateSummary.Total && unrunNew == 0:
+		return "Candidate evals passed", "good"
 	case sweep.PairedEvals > 0 && sweep.InconclusiveCount == 0:
 		return "No regressions", "good"
 	case sweep.PairedEvals > 0:
 		return "No regressions detected", "neutral"
 	case newCount > 0:
 		return "New evals recorded", "neutral"
+	case candidateSummary != nil:
+		return "Candidate results recorded", "neutral"
 	default:
 		return "Summary", "neutral"
 	}

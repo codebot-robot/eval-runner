@@ -15,6 +15,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -4241,6 +4242,16 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		taskArtifacts = append(taskArtifacts, taskArt)
 	}
 
+	var candidateOnlySummary stats.CandidateOnlySummary
+	if len(taskEvals) == 0 && len(prunedTasks) == 0 {
+		candidateStatuses, candidateArtifacts, summary := buildCandidateOnlyComparisonEvals(&comp, &candidateRun, aff)
+		if summary.Total > 0 {
+			taskStatuses = append(taskStatuses, candidateStatuses...)
+			taskArtifacts = append(taskArtifacts, candidateArtifacts...)
+			candidateOnlySummary = summary
+		}
+	}
+
 	var compCost *float64
 	totalCompCost := 0.0
 	hasAnyTaskCost := false
@@ -4258,14 +4269,34 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 		totalPossibleSamples += te.possibleSamples
 	}
+	if candidateOnlySummary.Total > 0 {
+		for _, evalStatus := range taskStatuses {
+			if evalStatus.CostUSD != nil {
+				totalCompCost += *evalStatus.CostUSD
+				hasAnyTaskCost = true
+			} else if evalStatus.Tokens != nil {
+				allTasksWithTokensHaveCost = false
+			}
+			totalPossibleSamples += evalStatus.PossibleSamples
+		}
+	}
 	if hasAnyTaskCost && allTasksWithTokensHaveCost {
 		compCost = &totalCompCost
 	}
 
-	runVerdict := stats.AggregateVerdict(reports)
+	var runVerdict stats.RunVerdict
+	if len(reports) == 0 && candidateOnlySummary.Total > 0 {
+		runVerdict = stats.CandidateOnlyVerdict(candidateOnlySummary)
+	} else {
+		runVerdict = stats.AggregateVerdict(reports)
+	}
 	sort.Strings(candidateFailed)
 	runVerdict, capped := stats.CapForCandidateFailures(runVerdict, candidateFailed)
-	pImp := runVerdict.PImprovement
+	var pImprovement *float64
+	if len(reports) > 0 || candidateOnlySummary.Total == 0 {
+		pImp := runVerdict.PImprovement
+		pImprovement = &pImp
+	}
 
 	var unexecutedNotes []string
 	if len(missingBatchRuns) > 0 {
@@ -4469,7 +4500,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		status.Phase = phase
 		status.CompletionTime = compTime
 		status.Verdict = v1alpha1.ComparisonVerdict(runVerdict.Verdict)
-		status.PImprovement = &pImp
+		status.PImprovement = pImprovement
 		status.Batches = batches
 		status.ObservedCandidateRun = comp.Spec.Candidate.Run
 		status.ObservedBaselineRun = comp.Spec.Baseline.Run
@@ -4769,4 +4800,63 @@ func (r *ComparisonReconciler) updateComparisonStatus(
 		return ctrl.Result{RequeueAfter: wait}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// buildCandidateOnlyComparisonEvals projects executed candidate evals into ComparisonEvalStatus
+// and ComparisonEvalArtifact rows when paired baseline overlap is 0.
+func buildCandidateOnlyComparisonEvals(
+	comparison *v1alpha1.Comparison, candidateRun *v1alpha1.Run, affinity resolvedAffinity,
+) ([]v1alpha1.ComparisonEvalStatus, []ComparisonEvalArtifact, stats.CandidateOnlySummary) {
+	if candidateRun == nil {
+		return nil, nil, stats.CandidateOnlySummary{}
+	}
+	var executed []v1alpha1.EvalStatus
+	for _, candidateEval := range candidateRun.Status.Evals {
+		if candidateEval.Phase != v1alpha1.EvalPhaseCompleted && candidateEval.Phase != v1alpha1.EvalPhaseFailed {
+			continue
+		}
+		if comparison != nil && len(comparison.Spec.Evals) > 0 && !slices.Contains(comparison.Spec.Evals, candidateEval.ID) {
+			continue
+		}
+		executed = append(executed, candidateEval)
+	}
+	if len(executed) == 0 {
+		return nil, nil, stats.CandidateOnlySummary{}
+	}
+	slices.SortFunc(executed, func(a, b v1alpha1.EvalStatus) int { return cmp.Compare(a.ID, b.ID) })
+
+	statuses := make([]v1alpha1.ComparisonEvalStatus, 0, len(executed))
+	artifactsList := make([]ComparisonEvalArtifact, 0, len(executed))
+	var summary stats.CandidateOnlySummary
+	for _, candidateEval := range executed {
+		candidateRate := cmp.Or(candidateEval.SuccessRate, candidateEval.MeanScore)
+		if candidateRate != nil {
+			candidateRate = ptr.To(*candidateRate)
+		} else if candidateEval.Samples > 0 {
+			candidateRate = ptr.To(float64(candidateEval.Successes) / float64(candidateEval.Samples))
+		}
+		samplesRun := cmp.Or(candidateEval.Samples, candidateEval.SamplesDone)
+		tokens, latency := candidateEval.Tokens.DeepCopy(), candidateEval.Latency.DeepCopy()
+		var costUSD *float64
+		if candidateEval.CostUSD != nil {
+			costUSD = ptr.To(*candidateEval.CostUSD)
+		}
+		evalAffinity := ""
+		if affinity.active {
+			evalAffinity = cmp.Or(affinity.taskAffinity[candidateEval.ID], v1alpha1.ComparisonEvalAffinityAlways)
+		}
+		statuses = append(statuses, v1alpha1.ComparisonEvalStatus{
+			ID: candidateEval.ID, CandidateOnly: true, CandidatePhase: candidateEval.Phase, CandidateRate: candidateRate,
+			SamplesRun: samplesRun, Tokens: tokens, Latency: latency, CostUSD: costUSD,
+			CostSource: candidateEval.CostSource, PossibleSamples: candidateEval.PossibleSamples, Affinity: evalAffinity,
+		})
+		artifactsList = append(artifactsList, ComparisonEvalArtifact{
+			ID: candidateEval.ID, CandidateOnly: true, CandidatePhase: candidateEval.Phase, CandidateRate: ptr.Deref(candidateRate, 0),
+			SamplesRun: samplesRun, Tokens: tokens, CandidateTokens: tokens, Latency: latency, CandidateLatency: latency,
+			CostUSD: costUSD, CostSource: candidateEval.CostSource, CandidateCostUSD: costUSD,
+			PossibleSamples: candidateEval.PossibleSamples, Affinity: evalAffinity,
+		})
+		summary.Add(stats.ClassifyCandidateOnlyEval(string(candidateEval.Phase), candidateRate, candidateEval.ErrorSamples))
+	}
+	return statuses, artifactsList, summary
 }

@@ -229,6 +229,8 @@ type ComparisonEvalArtifact struct {
 	BaseCostUSD      *float64                         `json:"baseCostUSD,omitempty"`
 	PossibleSamples  int                              `json:"possibleSamples,omitempty"`
 	Affinity         string                           `json:"affinity,omitempty"`
+	CandidateOnly    bool                             `json:"candidateOnly,omitempty"`
+	CandidatePhase   v1alpha1.EvalPhase               `json:"candidatePhase,omitempty"`
 	// PairsTable records paired scores for each sample in execution order (candidate log order).
 	// Callers (such as the UI CI-history chart) rely on this ordering to reconstruct batch prefix series.
 	PairsTable []stats.PairedSampleScore `json:"pairsTable,omitempty"`

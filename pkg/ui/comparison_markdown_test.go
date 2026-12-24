@@ -16,6 +16,7 @@ package ui
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -116,5 +117,91 @@ func TestComparisonFallbackBaselineDisplay(t *testing.T) {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q", want)
 		}
+	}
+}
+
+func TestComparisonZeroOverlapCandidateOnlyDisplay(t *testing.T) {
+	costPass := 0.0125
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-c6633c7-10802", Namespace: "eval-runner"},
+		Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: "base-failed"}, Candidate: v1alpha1.ComparisonRunRef{Run: "pr-c6633c7"}},
+		Status: v1alpha1.ComparisonStatus{
+			Phase: v1alpha1.ComparisonPhaseCompleted, Verdict: v1alpha1.ComparisonVerdictInconclusive,
+			Message: "INCONCLUSIVE: no overlapping baseline evals; candidate: 1/3 passed, 1 partial, 1 failed",
+			Evals: []v1alpha1.ComparisonEvalStatus{
+				{ID: "suite/existing-pass", CandidateOnly: true, CandidatePhase: v1alpha1.EvalPhaseCompleted, CandidateRate: floatPtr(1.0), SamplesRun: 4, Latency: &v1alpha1.EvalLatency{P50: 1.5, P95: 2.5}, CostUSD: &costPass},
+				{ID: "suite/existing-partial", CandidateOnly: true, CandidatePhase: v1alpha1.EvalPhaseCompleted, CandidateRate: floatPtr(1.0), SamplesRun: 2},
+				{ID: "new/alert-probe", CandidateOnly: true, CandidatePhase: v1alpha1.EvalPhaseFailed, SamplesRun: 1},
+			},
+		},
+	}
+	candRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-c6633c7", Namespace: "eval-runner"},
+		Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: []v1alpha1.EvalStatus{{ID: "suite/existing-partial", Phase: v1alpha1.EvalPhaseCompleted, ErrorSamples: 1}}},
+	}
+	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}
+	view := NewComparisonDetailView(comp, nil, candRun, repo, "")
+	if view.CandidateSummary == nil || view.CandidateSummary.Summary != "1/3 passed, 1 partial, 1 failed" || view.NewEvalsCount != 0 ||
+		view.Evals[0].Label != "passed" || view.Evals[0].StatusClass != "good" || view.Evals[1].Label != "partial" || view.Evals[1].StatusClass != "warn" || view.Evals[2].Label != "failed" || view.Evals[2].StatusClass != "bad" {
+		t.Fatalf("unexpected zero-overlap view: summary=%+v newCount=%d evals=%+v", view.CandidateSummary, view.NewEvalsCount, view.Evals)
+	}
+	if view.EvidenceSummary == nil || view.EvidenceSummary.Headline != "Candidate eval failures" || view.EvidenceSummary.NewEvalsCount != 0 ||
+		len(view.EvidenceSummary.TargetedEvals) != 2 || view.EvidenceSummary.TargetedEvals[0].ID != "new/alert-probe" || view.EvidenceSummary.TargetedEvals[1].ID != "suite/existing-partial" {
+		t.Fatalf("unexpected zero-overlap evidenceSummary: %+v", view.EvidenceSummary)
+	}
+	applyComparisonManifestNewEvals(comp,
+		&v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "suite/existing-pass"}, {ID: "suite/existing-partial"}}},
+		&v1alpha1.Manifest{Evals: []v1alpha1.ManifestEval{{ID: "suite/existing-pass"}, {ID: "suite/existing-partial"}, {ID: "new/alert-probe"}}}, &view)
+	if len(view.Evals) != 3 || view.NewEvalsCount != 1 || view.EvidenceSummary.Headline != "Candidate eval failures" {
+		t.Fatalf("unexpected manifest reconciliation: len=%d newCount=%d evidence=%+v", len(view.Evals), view.NewEvalsCount, view.EvidenceSummary)
+	}
+
+	var htmlBuf bytes.Buffer
+	if err := tmplComparisonDetail.Execute(&htmlBuf, view); err != nil {
+		t.Fatalf("render template: %v", err)
+	}
+	html := htmlBuf.String()
+	for _, want := range []string{"Candidate results (no overlapping baseline evals):", "1/3 passed, 1 partial, 1 failed", "Candidate eval failures", "chip good", "chip warn", "chip bad", "no baseline", "$0.0125"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"No eval comparisons recorded.", "not in baseline"} {
+		if strings.Contains(html, forbidden) {
+			t.Errorf("HTML should not contain %q", forbidden)
+		}
+	}
+	md := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{Comparison: comp, CandidateRun: candRun})
+	for _, want := range []string{"- **Candidate results:** 1/3 passed, 1 partial, 1 failed (no overlapping baseline evals)", "## Candidate Results (No Baseline Overlap)", "**No overlapping baseline evals:**", "new/alert-probe", "**Passing evals (1):**"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing %q", want)
+		}
+	}
+	rawJSON, err := json.Marshal(view)
+	if err != nil {
+		t.Fatalf("marshal JSON: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"candidateSummary":{"total":3,"passed":1,"partial":1,"failed":1,"summary":"1/3 passed, 1 partial, 1 failed"}`) {
+		t.Errorf("JSON missing candidateSummary: %s", rawJSON)
+	}
+
+	// All-passed zero-overlap comparison emits "Candidate evals passed" without dumping passing evals into TargetedEvals.
+	allPassComp := comp.DeepCopy()
+	allPassComp.Status.Evals = allPassComp.Status.Evals[:1]
+	if passView := NewComparisonDetailView(allPassComp, nil, nil, repo, ""); passView.EvidenceSummary == nil || passView.EvidenceSummary.Headline != "Candidate evals passed" || len(passView.EvidenceSummary.TargetedEvals) != 0 {
+		t.Errorf("all-passed evidenceSummary = %+v", passView.EvidenceSummary)
+	}
+	// Running comparisons and non-terminal candidate-only rows must not emit CandidateSummary.
+	runningComp := comp.DeepCopy()
+	runningComp.Status.Phase = v1alpha1.ComparisonPhaseRunning
+	if runningView := NewComparisonDetailView(runningComp, nil, candRun, repo, ""); runningView.CandidateSummary != nil {
+		t.Errorf("running comparison CandidateSummary = %+v, want nil", runningView.CandidateSummary)
+	}
+	skippedComp := comp.DeepCopy()
+	skippedComp.Status.Evals = []v1alpha1.ComparisonEvalStatus{{ID: "suite/a", Label: v1alpha1.ComparisonEvalLabelSkipped}}
+	pendingCand := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "pr-c6633c7", Namespace: "eval-runner"}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseRunning, Evals: []v1alpha1.EvalStatus{{ID: "new/pending", Phase: v1alpha1.EvalPhasePending}}}}
+	baseDiscovered := &v1alpha1.Run{ObjectMeta: metav1.ObjectMeta{Name: "base-failed", Namespace: "eval-runner"}, Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseDiscovered, Discovery: &v1alpha1.RunDiscoveryStatus{EvalIDs: []string{"suite/a"}}}}
+	if pendingView := NewComparisonDetailView(skippedComp, baseDiscovered, pendingCand, repo, ""); pendingView.CandidateSummary != nil {
+		t.Errorf("non-terminal CandidateSummary = %+v, want nil", pendingView.CandidateSummary)
 	}
 }
