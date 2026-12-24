@@ -350,6 +350,20 @@ spec:
                       maximum: 1
                       minimum: 0
                       type: number
+                    candidateOnly:
+                      description: CandidateOnly is true when this eval was executed
+                        only in the candidate Run with no paired baseline eval.
+                      type: boolean
+                    candidatePhase:
+                      description: CandidatePhase records the candidate execution
+                        phase for a candidate-only eval (e.g. Completed, Failed).
+                      enum:
+                      - Pending
+                      - Running
+                      - Completed
+                      - Failed
+                      - Skipped
+                      type: string
                     candidateRate:
                       description: CandidateRate is the mean score or success rate
                         of candidate samples.
