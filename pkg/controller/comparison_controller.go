@@ -149,7 +149,13 @@ type ComparisonReconciler struct {
 	cfgMu sync.RWMutex
 }
 
-const maxCachedAffinityEntries = 100
+const (
+	maxCachedAffinityEntries = 100
+	// maxMatchedEvalMinSamplesEvals caps how many PR-matched evals qualify for
+	// repository-configured minSamples front-loading so broad refactors touching
+	// the whole suite stay on normal single-pass behavior.
+	maxMatchedEvalMinSamplesEvals = 10
+)
 
 type cachedPRFiles struct {
 	files          []string
@@ -1305,6 +1311,16 @@ func isTerminalRunPhase(phase v1alpha1.RunPhase) bool {
 
 func isTerminalComparisonPhase(phase v1alpha1.ComparisonPhase) bool {
 	return phase == v1alpha1.ComparisonPhaseCompleted
+}
+
+// runExceededExecutionDeadline reports whether a Run was cut off by its execution deadline
+// so ComparisonReconciler stops scheduling additional minSamples trials.
+func runExceededExecutionDeadline(run *v1alpha1.Run) bool {
+	if run == nil {
+		return false
+	}
+	condition := meta.FindStatusCondition(run.Status.Conditions, "Completed")
+	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == "ExecutionDeadlineExceeded"
 }
 
 func (r *ComparisonReconciler) comparisonAge(comp *v1alpha1.Comparison) (time.Duration, bool) {
@@ -3506,12 +3522,90 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 		}
 	}
 
+	matchedMinSamples := 0
+	if !isTerminalComparisonPhase(comp.Status.Phase) && comp.Spec.PullRequest != nil && aff.active &&
+		aff.matchedCount > 0 && aff.matchedCount <= maxMatchedEvalMinSamplesEvals &&
+		!(budgetVal > 0 && spentVal >= budgetVal) {
+		batchStopped := false
+		for _, pair := range batchRuns {
+			if isRunSuperseded(pair.candRun) || runExceededExecutionDeadline(pair.candRun) || runExceededExecutionDeadline(pair.baseRun) {
+				batchStopped = true
+				break
+			}
+		}
+		if !batchStopped {
+			if subsetManifest == nil {
+				loadedManifest, manifestError := r.loadManifest(ctx, &candidateRun, &baselineRun)
+				if manifestError != nil {
+					if !artifacts.IsNotFound(manifestError) {
+						return ctrl.Result{}, manifestError
+					}
+					logger.V(1).Info("manifest not found while checking matchedEvals.minSamples", "error", manifestError)
+				} else {
+					subsetManifest = loadedManifest
+				}
+			}
+			if subsetManifest != nil {
+				matchedMinSamples = subsetManifest.Config.MatchedEvalMinSamples()
+				if comp.Spec.Sampling != nil {
+					matchedMinSamples = min(matchedMinSamples, maxSamples)
+				}
+			}
+		}
+	}
+
 	// Check if any tasks need to continue sampling
 	var continueTasks []string
 	maxRemaining := 0
-	if comp.Spec.Sampling != nil {
+	repeatableBatch := false
+	priorDecisions := make(map[string]stats.Decision)
+	if matchedMinSamples > 1 {
+		var repeatableIndices, datasetIndices []int
+		for evalIndex := range taskEvals {
+			te := &taskEvals[evalIndex]
+			collectedSamples := max(te.samplesRun, len(te.candScores), len(te.baseScores))
+			if aff.taskAffinity[te.taskID] != v1alpha1.ComparisonEvalAffinityMatched ||
+				te.failed || te.est.NumPairs == 0 || collectedSamples >= matchedMinSamples {
+				continue
+			}
+			if isRepeatableCommandEval(subsetManifest, te.taskID, te.singleSample, te.possibleSamples, te.est.NumPairs, te.failed) {
+				repeatableIndices = append(repeatableIndices, evalIndex)
+			} else if !te.exhausted {
+				datasetIndices = append(datasetIndices, evalIndex)
+			}
+		}
+		selectedIndices := datasetIndices
+		if len(repeatableIndices) > 0 {
+			repeatableBatch = true
+			selectedIndices = repeatableIndices
+		}
+		for _, evalIndex := range selectedIndices {
+			te := &taskEvals[evalIndex]
+			collectedSamples := max(te.samplesRun, len(te.candScores), len(te.baseScores))
+			remaining := matchedMinSamples - collectedSamples
+			batchCap := remaining
+			if repeatableBatch {
+				batchCap = 1
+			} else if te.dec.Label == stats.EvalLabelContinue && comp.Spec.Sampling != nil && maxSamples-te.samplesRun > batchCap {
+				batchCap = maxSamples - te.samplesRun
+			}
+			if te.dec.Label != stats.EvalLabelContinue {
+				priorDecisions[te.taskID] = te.dec
+				te.dec = stats.Decision{
+					Label:            stats.EvalLabelContinue,
+					Reason:           fmt.Sprintf("matched eval minSamples (%d) not yet reached (%d/%d)", matchedMinSamples, collectedSamples, matchedMinSamples),
+					NextBatchSize:    batchCap,
+					EstimatedSamples: remaining,
+				}
+				te.suggestedNext = remaining
+			}
+			continueTasks = append(continueTasks, te.taskID)
+			maxRemaining = max(maxRemaining, batchCap)
+		}
+	}
+	if !repeatableBatch && comp.Spec.Sampling != nil {
 		for _, te := range taskEvals {
-			if te.dec.Label == stats.EvalLabelContinue && !te.exhausted && !te.failed {
+			if te.dec.Label == stats.EvalLabelContinue && !te.exhausted && !te.failed && !containsTask(continueTasks, te.taskID) {
 				rem := maxSamples - te.samplesRun
 				if rem > 0 {
 					continueTasks = append(continueTasks, te.taskID)
@@ -3567,7 +3661,7 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 
 		nextBatchIndex := len(batches) + 1
 		lastBatch := batches[len(batches)-1]
-		nextStart := 1
+		nextStart := nextBatchIndex
 		if lastBatch.SampleRange != nil {
 			nextStart = lastBatch.SampleRange.End + 1
 		}
@@ -3577,6 +3671,10 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			// No window can be issued; stop continuing tasks as inconclusive
 			for i := range taskEvals {
 				if taskEvals[i].dec.Label == stats.EvalLabelContinue {
+					if prior, ok := priorDecisions[taskEvals[i].taskID]; ok && prior.Stop && prior.Label != stats.EvalLabelInconclusive {
+						taskEvals[i].dec = prior
+						continue
+					}
 					taskEvals[i].dec.Label = stats.EvalLabelInconclusive
 					taskEvals[i].dec.Stop = true
 					taskEvals[i].dec.Reason = stopReason
@@ -3592,8 +3690,9 @@ func (r *ComparisonReconciler) Reconcile(ctx context.Context, req reconcile.Requ
 			}
 
 			baseRunName, err := r.ensureBatchRun(ctx, &comp, &baselineRun, RoleBaseline, tasksToRun, batchRange, nextBatchIndex, baselineReuseOptions{
-				excludeRuns:    usedBatchRunNames(&comp, batches),
-				preferOwnerUID: comp.UID,
+				allowRepeatable: repeatableBatch,
+				excludeRuns:     usedBatchRunNames(&comp, batches),
+				preferOwnerUID:  comp.UID,
 			})
 			if err != nil {
 				if isBatchRunTerminating(err) {
