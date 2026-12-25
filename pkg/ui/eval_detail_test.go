@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -1718,4 +1719,138 @@ func TestRepoEvalDetail_RecentPullRequestRunsAndUnpollutedMainStats(t *testing.T
 			t.Errorf("did not expect empty baseline Recent Executions table for PR-only eval")
 		}
 	})
+}
+
+func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
+	scheme := newTestScheme(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	rateHalf, rateThreeQuarters, ratePass := 0.5, 0.75, 1.0
+	costBase, costPR := 0.04, 0.12
+
+	makeRun := func(name, commit, model string, labels map[string]string, at time.Time, evals []v1alpha1.EvalStatus) *v1alpha1.Run {
+		ts := metav1.NewTime(at)
+		var annotations map[string]string
+		if labels[consumer.LabelBranch] != "" {
+			annotations = map[string]string{"evalrunner.gke-labs.dev/commit-time": at.Format(time.RFC3339)}
+		}
+		return &v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "eval-runner", CreationTimestamp: ts, Labels: labels, Annotations: annotations},
+			Spec:       v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: commit}, Model: model},
+			Status:     v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: evals},
+		}
+	}
+
+	t1Start, t1Finish := metav1.NewTime(now.Add(-3*time.Hour)), metav1.NewTime(now.Add(-3*time.Hour+45*time.Second))
+	t2Start, t2Finish := metav1.NewTime(now.Add(-2*time.Hour)), metav1.NewTime(now.Add(-2*time.Hour+60*time.Second))
+	prStart, prFinish := metav1.NewTime(now.Add(-30*time.Minute)), metav1.NewTime(now.Add(-30*time.Minute+90*time.Second))
+
+	runs := []client.Object{
+		makeRun("base-1111111", "1111111aaaaaaaaa", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, t1Start.Time, []v1alpha1.EvalStatus{
+			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 2, SuccessRate: &rateHalf, StartedAt: &t1Start, FinishedAt: &t1Finish, CostUSD: &costBase},
+			{ID: "configs/schema.json", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 2, SuccessRate: &ratePass},
+		}),
+		makeRun("base-2222222-pro", "2222222bbbbbbbbb", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "main"}, t2Start.Time, []v1alpha1.EvalStatus{
+			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 3, SuccessRate: &rateThreeQuarters, StartedAt: &t2Start, FinishedAt: &t2Finish, CostUSD: &costBase},
+		}),
+		makeRun("base-2222222-flash", "2222222bbbbbbbbb", "gemini-2.5-flash", map[string]string{consumer.LabelBranch: "main"}, t2Start.Time, []v1alpha1.EvalStatus{
+			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 4, Successes: 4, SuccessRate: &ratePass},
+		}),
+		makeRun("base-release-3333333", "3333333ccccccccc", "gemini-2.5-pro", map[string]string{consumer.LabelBranch: "release"}, t2Start.Time, []v1alpha1.EvalStatus{
+			{ID: "docs/readme", EvalSet: "release-set", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 2, SuccessRate: &ratePass},
+		}),
+		makeRun("pr-42-dddd444", "dddd444444444444", "gemini-2.5-pro", map[string]string{consumer.LabelPR: "42"}, prStart.Time, []v1alpha1.EvalStatus{
+			{ID: "docs/readme", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 2, SuccessRate: &ratePass, StartedAt: &prStart, FinishedAt: &prFinish, CostUSD: &costPR},
+		}),
+	}
+
+	server := NewServer(Config{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(runs...).Build(), DefaultNamespace: "eval-runner"})
+	get := func(path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec
+	}
+
+	// HTML advertises alternate link and subtle header JSON link preserving query parameters.
+	htmlResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme?branch=release&model=gemini-2.5-pro")
+	wantJSONHref := "/github.com/gke-labs/eval-runner/eval/docs/readme.json?branch=release&amp;model=gemini-2.5-pro"
+	if htmlResp.Code != http.StatusOK ||
+		!strings.Contains(htmlResp.Body.String(), `<link rel="alternate" type="application/json" href="`+wantJSONHref+`">`) ||
+		!strings.Contains(htmlResp.Body.String(), `href="`+wantJSONHref+`" style="font-size:13px;color:var(--muted)">JSON</a>`) {
+		t.Fatalf("HTML response (status=%d) missing expected JSON links for %q", htmlResp.Code, wantJSONHref)
+	}
+
+	// Unfiltered multi-model .json returns model breakdown, commit history, and PR runs without HTML/SVG fields.
+	multiResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme.json")
+	rawJSON := multiResp.Body.String()
+	var multiView RepoEvalDetailView
+	if multiResp.Code != http.StatusOK ||
+		multiResp.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
+		multiResp.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		strings.Contains(rawJSON, "<") ||
+		json.Unmarshal(multiResp.Body.Bytes(), &multiView) != nil {
+		t.Fatalf("multi-model JSON failed: status=%d ct=%q body=%s", multiResp.Code, multiResp.Header().Get("Content-Type"), rawJSON)
+	}
+	for _, forbidden := range []string{`"ActiveTab"`, `"SVG"`, `"ModelFilters"`, `"ModelLegend"`, `"ScoreClass"`, `"ScorePercent"`, `"OverviewLink"`, `"EvalsLink"`, `"JSONLink"`, `"StatusClass"`, `"ActionLabel"`, `"CostTooltip"`, `"FilterLink"`} {
+		if strings.Contains(rawJSON, forbidden) {
+			t.Errorf("presentation field %s leaked into JSON: %s", forbidden, rawJSON)
+		}
+	}
+	if multiView.Repo.Name != "eval-runner" || multiView.Branch != "main" || multiView.EvalID != "docs/readme" ||
+		multiView.EvalSet != "core" || !multiView.HasMultipleModels || len(multiView.ModelScores) != 2 ||
+		multiView.HasScore || multiView.LatestCommitSHA != "2222222bbbbbbbbb" ||
+		multiView.FirstCommitShort != "1111111" || multiView.LastCommitShort != "2222222" ||
+		len(multiView.Executions) != 3 || len(multiView.PullRequestExecutions) != 1 ||
+		multiView.PullRequestExecutions[0].PullRequestNumber != 42 || multiView.PullRequestExecutions[0].CostStr != "$0.12" {
+		t.Fatalf("unexpected multi-model JSON view: %+v", multiView)
+	}
+
+	// ?model= and ?branch= filtering work on .json.
+	modelResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme.json?model=gemini-2.5-pro")
+	var modelView RepoEvalDetailView
+	if modelResp.Code != http.StatusOK || json.Unmarshal(modelResp.Body.Bytes(), &modelView) != nil {
+		t.Fatalf("model-filtered JSON failed: status=%d body=%s", modelResp.Code, modelResp.Body.String())
+	}
+	if modelView.Model != "gemini-2.5-pro" || !modelView.HasScore || modelView.ScoreStr != "0.75" ||
+		modelView.CIStr == "" || modelView.MedianCostStr != "$0.04" || len(modelView.Executions) != 2 {
+		t.Fatalf("unexpected model-filtered JSON view: %+v", modelView)
+	}
+
+	branchResp := get("/github.com/gke-labs/eval-runner/eval/docs/readme.json?branch=release")
+	var branchView RepoEvalDetailView
+	if branchResp.Code != http.StatusOK || json.Unmarshal(branchResp.Body.Bytes(), &branchView) != nil {
+		t.Fatalf("branch-filtered JSON failed: status=%d body=%s", branchResp.Code, branchResp.Body.String())
+	}
+	if branchView.Branch != "release" || branchView.EvalSet != "release-set" || !branchView.HasScore ||
+		branchView.ScoreStr != "1.00" || branchView.LatestCommitSHA != "3333333ccccccccc" || len(branchView.Executions) != 1 {
+		t.Fatalf("unexpected branch-filtered JSON view: %+v", branchView)
+	}
+
+	// Eval ID literally ending in .json matches HTML exactly first, and serves JSON via double .json suffix.
+	literalHTML := get("/github.com/gke-labs/eval-runner/eval/configs/schema.json")
+	if literalHTML.Code != http.StatusOK || !strings.HasPrefix(literalHTML.Header().Get("Content-Type"), "text/html") ||
+		!strings.Contains(literalHTML.Body.String(), `href="/github.com/gke-labs/eval-runner/eval/configs/schema.json.json"`) {
+		t.Fatalf("literal .json eval HTML failed: status=%d ct=%q", literalHTML.Code, literalHTML.Header().Get("Content-Type"))
+	}
+	literalJSON := get("/github.com/gke-labs/eval-runner/eval/configs/schema.json.json")
+	var literalView RepoEvalDetailView
+	if literalJSON.Code != http.StatusOK || literalJSON.Header().Get("Content-Type") != "application/json; charset=utf-8" ||
+		json.Unmarshal(literalJSON.Body.Bytes(), &literalView) != nil || literalView.EvalID != "configs/schema.json" || literalView.ScoreStr != "1.00" {
+		t.Fatalf("literal .json eval JSON failed: status=%d body=%s", literalJSON.Code, literalJSON.Body.String())
+	}
+
+	// Missing evals, empty suffix, trailing slash, and invalid namespace return appropriate status codes.
+	for _, check := range []struct {
+		path string
+		want int
+	}{
+		{"/github.com/gke-labs/eval-runner/eval/missing/eval.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/.json", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/docs/readme.json/", http.StatusNotFound},
+		{"/github.com/gke-labs/eval-runner/eval/docs/readme.json?namespace=BAD_NS", http.StatusBadRequest},
+	} {
+		if got := get(check.path); got.Code != check.want {
+			t.Errorf("GET %s = %d, want %d", check.path, got.Code, check.want)
+		}
+	}
 }
