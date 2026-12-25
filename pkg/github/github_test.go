@@ -28,6 +28,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -4445,4 +4446,101 @@ func TestCheckRunStateForComparison_ExternalID(t *testing.T) {
 	if stateCandidate.ExternalID != expectedCandidateExternalID {
 		t.Errorf("stateCandidate.ExternalID = %q, want %q", stateCandidate.ExternalID, expectedCandidateExternalID)
 	}
+}
+
+func TestCheckRunStateForComparison_RunningProgressAndNewEvalEvidence(t *testing.T) {
+	rate := func(value float64) *float64 { return &value }
+	intPointer := func(value int) *int { return &value }
+	completedRun := func(evals ...v1alpha1.EvalStatus) *v1alpha1.Run {
+		return &v1alpha1.Run{Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: evals}}
+	}
+	scoredEval := func(id string, score float64) v1alpha1.EvalStatus {
+		return v1alpha1.EvalStatus{ID: id, Phase: v1alpha1.EvalPhaseCompleted, SuccessRate: rate(score)}
+	}
+	prSpec := &v1alpha1.PullRequestSpec{Repository: "gke-labs/kube-agents", Number: 42, HeadSHA: "abcdef1234567890"}
+	const wantDetailsURL = "https://eval.example.com/github.com/gke-labs/kube-agents/pulls/42"
+
+	for _, testCase := range []struct {
+		name         string
+		message      string
+		candidateRun *v1alpha1.Run
+		wantTitle    string
+	}{
+		{
+			name:         "RunningSummaryEvalsWithGenericMessage",
+			message:      "Runs are still executing",
+			candidateRun: &v1alpha1.Run{Status: v1alpha1.RunStatus{Summary: &v1alpha1.RunSummary{Evals: "42/132", EvalsCompleted: 42, EvalsTotal: 132, TotalSamples: 42}}},
+			wantTitle:    "running 42/132",
+		},
+		{
+			name: "RunningStatusEvalsFallback",
+			candidateRun: &v1alpha1.Run{Status: v1alpha1.RunStatus{Evals: []v1alpha1.EvalStatus{
+				{ID: "eval-1", Phase: v1alpha1.EvalPhaseCompleted},
+				{ID: "eval-2", Phase: v1alpha1.EvalPhaseFailed},
+				{ID: "eval-3", Phase: v1alpha1.EvalPhaseRunning},
+			}}},
+			wantTitle: "running 2/3",
+		},
+		{
+			name: "RunningMultiSamplePreservedAfterEvalCompletes",
+			candidateRun: &v1alpha1.Run{
+				Spec: v1alpha1.RunSpec{Limit: intPointer(48)},
+				Status: v1alpha1.RunStatus{
+					Summary: &v1alpha1.RunSummary{Evals: "1/2", EvalsCompleted: 1, EvalsTotal: 2, TotalSamples: 60},
+					Evals:   []v1alpha1.EvalStatus{{ID: "eval-1", Phase: v1alpha1.EvalPhaseCompleted}, {ID: "eval-2", Phase: v1alpha1.EvalPhaseRunning}},
+				},
+			},
+			wantTitle: "running · 60 of 96 samples",
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			comparison := &v1alpha1.Comparison{
+				Spec:   v1alpha1.ComparisonSpec{PullRequest: prSpec},
+				Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseRunning, Verdict: v1alpha1.ComparisonVerdictRunning, Message: testCase.message},
+			}
+			state := CheckRunStateForComparison(comparison, nil, testCase.candidateRun, "", "https://eval.example.com")
+			if state.Status != "in_progress" || state.Conclusion != "" || state.Title != testCase.wantTitle || state.Summary != testCase.wantTitle || state.DetailsURL != wantDetailsURL {
+				t.Errorf("got (%q, %q, %q, %q, %q), want in_progress / %q / %q", state.Status, state.Conclusion, state.Title, state.Summary, state.DetailsURL, testCase.wantTitle, wantDetailsURL)
+			}
+		})
+	}
+
+	paired2 := []v1alpha1.ComparisonEvalStatus{{ID: "suite/a", Label: v1alpha1.ComparisonEvalLabelInconclusive}, {ID: "suite/b", Label: v1alpha1.ComparisonEvalLabelInconclusive}}
+	base2 := []v1alpha1.EvalStatus{scoredEval("suite/a", 1.0), scoredEval("suite/b", 1.0)}
+	for _, testCase := range []struct {
+		name           string
+		verdict        v1alpha1.ComparisonVerdict
+		policy         string
+		message        string
+		evals          []v1alpha1.ComparisonEvalStatus
+		baselineRun    *v1alpha1.Run
+		candidateRun   *v1alpha1.Run
+		wantConclusion string
+		wantTitle      string
+	}{
+		{"InconclusiveNewPassed", v1alpha1.ComparisonVerdictInconclusive, "", "INCONCLUSIVE: 2 task(s) inconclusive", paired2, completedRun(base2...), completedRun(base2[0], base2[1], scoredEval("new/a", 1.0), scoredEval("new/b", 1.0)), "neutral", "INCONCLUSIVE: 2 new passed, 0 regressions, 2 inconclusive"},
+		{"InconclusiveNewFailed", v1alpha1.ComparisonVerdictInconclusive, "", "", paired2, completedRun(base2...), completedRun(base2[0], base2[1], scoredEval("new/fail", 0.0)), "neutral", "INCONCLUSIVE: 1 new failed, 0 regressions, 2 inconclusive"},
+		{"InconclusivePolicyFailure", v1alpha1.ComparisonVerdictInconclusive, "failure", "", []v1alpha1.ComparisonEvalStatus{{ID: "new/a", CandidateOnly: true, CandidatePhase: v1alpha1.EvalPhaseCompleted, CandidateRate: rate(1.0)}, {ID: "new/b", CandidateOnly: true, CandidatePhase: v1alpha1.EvalPhaseCompleted, CandidateRate: rate(1.0)}}, nil, nil, "failure", "INCONCLUSIVE: 2 new passed"},
+		{"RegressedWithNewPassed", v1alpha1.ComparisonVerdictRegressed, "", "", []v1alpha1.ComparisonEvalStatus{{ID: "base/r", Label: v1alpha1.ComparisonEvalLabelRegressed}, {ID: "base/i", Label: v1alpha1.ComparisonEvalLabelInconclusive}}, completedRun(v1alpha1.EvalStatus{ID: "base/r"}, v1alpha1.EvalStatus{ID: "base/i"}), completedRun(v1alpha1.EvalStatus{ID: "base/r"}, v1alpha1.EvalStatus{ID: "base/i"}, scoredEval("new/ok", 1.0)), "failure", "REGRESSED: 1 new passed, 1 regressed, 1 inconclusive"},
+		{"ImprovedWithNewPassed", v1alpha1.ComparisonVerdictImproved, "", "", []v1alpha1.ComparisonEvalStatus{{ID: "base/ok", Label: v1alpha1.ComparisonEvalLabelImproved}}, completedRun(v1alpha1.EvalStatus{ID: "base/ok"}), completedRun(v1alpha1.EvalStatus{ID: "base/ok"}, scoredEval("new/ok", 1.0)), "success", "IMPROVED: 1 new passed, 0 regressions, 1 improved"},
+		{"UnchangedWithNewPassed", v1alpha1.ComparisonVerdictUnchanged, "", "", []v1alpha1.ComparisonEvalStatus{{ID: "base/u", Label: v1alpha1.ComparisonEvalLabelUnchanged}}, completedRun(v1alpha1.EvalStatus{ID: "base/u"}), completedRun(v1alpha1.EvalStatus{ID: "base/u"}, scoredEval("new/ok", 1.0)), "success", "UNCHANGED: 1 new passed, 0 regressions, 1 unchanged"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			comparison := &v1alpha1.Comparison{
+				Spec:   v1alpha1.ComparisonSpec{PullRequest: prSpec},
+				Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted, Verdict: testCase.verdict, Message: testCase.message, Evals: testCase.evals},
+			}
+			state := CheckRunStateForComparison(comparison, testCase.baselineRun, testCase.candidateRun, testCase.policy, "https://eval.example.com")
+			if state.Status != "completed" || state.Conclusion != testCase.wantConclusion || state.Title != testCase.wantTitle || !strings.HasPrefix(state.Summary, testCase.wantTitle) || len(state.Title) > MaxCheckRunTitleBytes || state.DetailsURL != wantDetailsURL {
+				t.Errorf("got (%q, %q, %q, %q, %q), want completed/%q/%q/%q", state.Status, state.Conclusion, state.Title, state.Summary, state.DetailsURL, testCase.wantConclusion, testCase.wantTitle, wantDetailsURL)
+			}
+		})
+	}
+
+	t.Run("TitleBoundedToGitHubLimit", func(t *testing.T) {
+		bounded := boundCheckRunTitle(strings.Repeat("é", 200))
+		if len(bounded) > MaxCheckRunTitleBytes || !utf8.ValidString(bounded) || !strings.HasSuffix(bounded, "...") {
+			t.Errorf("boundCheckRunTitle produced len=%d validUTF8=%v suffix=%q", len(bounded), utf8.ValidString(bounded), bounded[max(0, len(bounded)-5):])
+		}
+	})
 }
