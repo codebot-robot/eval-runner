@@ -4512,14 +4512,23 @@ func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment strin
 
 	samplesPrefix, samplesSuffix, samplesIndex, foundSamples := findLastRestSection(rest, "samples")
 	artifactsPrefix, artifactsSuffix, artifactsIndex, foundArtifacts := findLastRestSection(rest, "artifacts")
+	isArtifactLeaf := foundArtifacts && (artifactsPrefix != "" || queryEval != "") && !strings.Contains(artifactsSuffix, "/") && querySample == ""
+	isSampleLeaf := foundSamples && (samplesPrefix != "" || queryEval != "") && !strings.Contains(samplesSuffix, "/") && querySample == ""
 	format := ""
-	if !(foundArtifacts && !strings.Contains(artifactsSuffix, "/") && querySample == "") {
-		for _, section := range []struct{ name, format string }{{"samples.json", ".json"}, {"samples.md", ".md"}} {
+	if !isArtifactLeaf && !isSampleLeaf && !strings.HasSuffix(rest, "/") {
+		for _, section := range []struct {
+			name      string
+			format    string
+			allowList bool
+		}{
+			{name: "samples.json", format: ".json", allowList: true},
+			{name: "samples.md", format: ".md", allowList: false},
+		} {
 			if prefix, sectionSuffix, index, found := findLastRestSection(rest, section.name); found && sectionSuffix == "" {
-				if querySample != "" && (!foundSamples || index > samplesIndex) {
+				if (querySample != "" || section.allowList) && (!foundSamples || index > samplesIndex) {
 					samplesPrefix, samplesSuffix, samplesIndex, foundSamples = prefix, "", index, true
 					format = section.format
-				} else if !foundSamples {
+				} else if !foundSamples || index > samplesIndex {
 					return parsedRunEvalRoute{}, false
 				}
 				break
@@ -4591,7 +4600,7 @@ func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment strin
 		}
 	}
 
-	if evalID == "" || (format != "" && sampleID == "") {
+	if evalID == "" || (format != "" && format != ".json" && sampleID == "") {
 		return parsedRunEvalRoute{}, false
 	}
 	return parsedRunEvalRoute{
@@ -4903,6 +4912,10 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 	if !s.hasArtifactStorage() {
 		log.Printf("artifact storage not configured for UI (namespace=%s, run=%s, eval=%s)", ns, name, evalID)
 		if sampleID == "" {
+			if parsedRoute.format == ".json" {
+				httpError(w, http.StatusServiceUnavailable, "artifact storage is not configured", "", nil)
+				return
+			}
 			view := EvalSamplesListView{
 				ActiveTab:      activeTab,
 				Repo:           ref,
@@ -4972,7 +4985,7 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 	}
 
 	if sampleID == "" {
-		s.renderEvalSamplesList(w, r, ns, ref, run, matchedEval, commit, run.Spec.Model, artifactRows)
+		s.renderEvalSamplesList(w, r, ns, ref, run, matchedEval, commit, run.Spec.Model, parsedRoute.format, artifactRows)
 		return
 	}
 	s.renderSampleTranscript(w, r, ns, ref, run, matchedEval, sampleID, parsedRoute.format, artifactRows)
@@ -4984,7 +4997,24 @@ const (
 	maxSampleTooltipBytes = 512
 )
 
-func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, commit, model string, artifactRows []EvalArtifactRow) {
+func evalSamplesListURL(ref RepoRef, ns, linkNS, runName, evalID, suffix, requestedBranch string, page int) string {
+	var rawURL string
+	if ref.Host != "" {
+		samplesPath := fmt.Sprintf("/runs/%s/evals/%s/samples%s", runName, url.PathEscape(evalID), suffix)
+		if requestedBranch != "" {
+			samplesPath += "?branch=" + url.QueryEscape(requestedBranch)
+		}
+		rawURL = repoLink(ref, samplesPath, linkNS)
+	} else {
+		rawURL = BuildEvalSamplesListLink(ns, runName, evalID) + suffix
+	}
+	if page > 1 {
+		rawURL = withQueryParam(rawURL, "page", strconv.Itoa(page))
+	}
+	return rawURL
+}
+
+func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, commit, model, format string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	name := run.Name
@@ -4992,6 +5022,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 	logPath := matchedEval.LogPath
 	logHash := matchedEval.LogHash
 	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	wantJSON := format == ".json"
 	overviewLink, evalDetailPageLink, runDetailLink, _ := evalSamplesBreadcrumbLinks(ref, run, evalID, requestedBranch, linkNS)
 	activeTab := NavTabRuns
 	if ref.Host != "" {
@@ -5023,6 +5054,11 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 
 	if logPath == "" {
 		view.NoResultsMessage = "No evaluation results log recorded for this eval."
+		if wantJSON {
+			writeDetailJSON(w, view)
+			return
+		}
+		view.JSONLink = evalSamplesListURL(ref, ns, linkNS, name, evalID, ".json", requestedBranch, 1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := tmplEvalSamplesList.Execute(w, view); err != nil {
 			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
@@ -5066,6 +5102,10 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 	}
 	if !isFallback {
 		if loadErrorMessage := evalLogMismatchMessage(failureReason, err, summaryError, "Sample details"); loadErrorMessage != "" {
+			if wantJSON {
+				httpError(w, http.StatusNotFound, "samples unavailable: log could not be loaded", "", nil)
+				return
+			}
 			view.LoadErrorMessage = loadErrorMessage
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if renderErr := tmplEvalSamplesList.Execute(w, view); renderErr != nil {
@@ -5075,6 +5115,10 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		}
 	}
 	if !isFallback && failureReason == inspectFailureUnparsable {
+		if wantJSON {
+			httpError(w, http.StatusNotFound, "samples unavailable: log could not be parsed", "", nil)
+			return
+		}
 		view.IsTruncatedLog = true
 		view.TruncatedMessage = "The evaluation log could not be parsed. Sample details cannot be displayed."
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -5087,6 +5131,11 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		if errors.Is(err, artifacts.ErrNotFound) {
 			if len(artifactRows) > 0 {
 				view.NoResultsMessage = "The evaluation results log was not found in storage."
+				if wantJSON {
+					writeDetailJSON(w, view)
+					return
+				}
+				view.JSONLink = evalSamplesListURL(ref, ns, linkNS, name, evalID, ".json", requestedBranch, 1)
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				if renderErr := tmplEvalSamplesList.Execute(w, view); renderErr != nil {
 					httpError(w, http.StatusInternalServerError, "template render error", "template render error", renderErr)
@@ -5100,7 +5149,7 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 		return
 	}
 
-	if r.URL.Query().Get("view") == "transcript" && !isFallback && len(samples) == 1 && samples[0].ID != "" {
+	if !wantJSON && r.URL.Query().Get("view") == "transcript" && !isFallback && len(samples) == 1 && samples[0].ID != "" {
 		var sampleLink string
 		if ref.Host != "" {
 			suffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(samples[0].ID))
@@ -5191,6 +5240,20 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			}
 		}
 
+		var latencySeconds *float64
+		if sRecord.Latency != nil {
+			seconds := *sRecord.Latency
+			latencySeconds = &seconds
+		}
+		var tokens *v1alpha1.EvalTokens
+		if sRecord.TotalTokens > 0 || sRecord.InputTokens > 0 || sRecord.OutputTokens > 0 {
+			tokens = &v1alpha1.EvalTokens{
+				Input:  sRecord.InputTokens,
+				Output: sRecord.OutputTokens,
+				Total:  sRecord.TotalTokens,
+			}
+		}
+
 		sampleRows = append(sampleRows, EvalSampleRow{
 			ID:                 sRecord.ID,
 			EscapedID:          url.PathEscape(sRecord.ID),
@@ -5207,11 +5270,19 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 			Explanation:        TruncateFieldBytes(sRecord.Explanation, maxSampleTooltipBytes),
 			ExplanationPreview: TruncateRunes(sRecord.Explanation, sampleNotePreviewRunes),
 			LatencyStr:         FormatLatency(sRecord.Latency),
+			LatencySeconds:     latencySeconds,
 			TokensStr:          FormatTokens(sRecord.TotalTokens),
+			Tokens:             tokens,
 			Link:               sampleLink,
 		})
 	}
 	view.Samples = sampleRows
+	view.JSONLink = evalSamplesListURL(ref, ns, linkNS, name, evalID, ".json", requestedBranch, page)
+
+	if wantJSON {
+		writeDetailJSON(w, view)
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplEvalSamplesList.Execute(w, view); err != nil {

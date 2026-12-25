@@ -2687,6 +2687,9 @@ const evalSamplesListTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .EvalID }} · Samples · eval-runner</title>
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
   <style>` + baseCSS + trajectoryCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
@@ -2704,7 +2707,7 @@ const evalSamplesListTemplate = `
       <div class="card-header" style="align-items:flex-start;flex-direction:column;gap:8px">
         <h1 class="card-title mono" style="font-size:22px">{{ .EvalID }}{{- if eq .Phase "Failed" }} <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- end }}{{- if gt .ErrorSamples 0 }} <span class="chip bad"><span class="dot"></span>{{ .ErrorSamples }} {{ if eq .ErrorSamples 1 }}err{{ else }}errs{{ end }}</span>{{- end }}</h1>
         <div class="meta mono" style="font-size:12px;color:var(--muted);display:flex;align-items:center;flex-wrap:wrap;gap:6px">
-          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span>{{- end }}<span>commit <span class="mono">{{ .Commit }}</span></span><span>·</span><span>{{ .Model }}</span>{{- if .LogPath }}<span>·</span><span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- end }}
+          {{- if .Repo.Host }}<a href="{{ if .RunLink }}{{ .RunLink }}{{ else }}{{ repoLink .Repo (printf "/runs/%s" .RunName) .LinkNamespace }}{{ end }}" class="run-meta-badge mono">Run {{ .RunName }}</a><span>·</span>{{- end }}<span>commit <span class="mono">{{ .Commit }}</span></span><span>·</span><span>{{ .Model }}</span>{{- if .LogPath }}<span>·</span><span class="log-path mono" title="{{ .LogPath }}">{{ logLabel .LogPath }}</span>{{- end }}{{- if .JSONLink }}<span>·</span><a href="{{ .JSONLink }}" style="color:var(--muted)">JSON</a>{{- end }}
         </div>
       </div>
       {{- if .EvalMessage }}
