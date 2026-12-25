@@ -5394,6 +5394,22 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	}
 
 	view.Score = matchedSample.ScoreStr
+	if len(matchedSample.Scores) > 0 {
+		scores := make([]SampleScorerRow, 0, len(matchedSample.Scores))
+		for _, scorer := range matchedSample.Scores {
+			scoreText := scorer.ScoreStr
+			if scoreText == "" {
+				scoreText = "—"
+			}
+			scores = append(scores, SampleScorerRow{
+				Name:        scorer.Name,
+				Score:       scoreText,
+				Explanation: TruncateFieldBytes(scorer.Explanation, maxTranscriptFieldBytes),
+				Primary:     scorer.Primary,
+			})
+		}
+		view.Scores = scores
+	}
 	view.Status = matchedSample.Status
 	view.StatusUpper = statusUpper
 	view.StatusClass = statusClass
