@@ -4141,6 +4141,9 @@ const repoEvalDetailTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .EvalID }} · {{ .Repo.Owner }}/{{ .Repo.Name }} · eval-runner</title>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
@@ -4196,6 +4199,9 @@ const repoEvalDetailTemplate = `
         <a href="{{ .OverviewLink }}">{{ .Repo.Name }}</a> / <a href="{{ .EvalsLink }}">Evals</a> / <span class="mono">{{ .EvalID }}</span>
       </div>
       <div style="display:flex;align-items:center;gap:12px">
+        {{- if .MarkdownLink }}
+        <a href="{{ .MarkdownLink }}" style="font-size:13px;color:var(--muted)">Markdown</a>
+        {{- end }}
         {{- if .JSONLink }}
         <a href="{{ .JSONLink }}" style="font-size:13px;color:var(--muted)">JSON</a>
         {{- end }}
