@@ -453,11 +453,19 @@ When `/out/results.json` is absent, the controller also checks Harbor-style veri
 3. `/out/reward.json`
 4. `/out/reward.txt`
 
-The sandbox container mounts `/logs/verifier` as a `SubPath` of the workspace volume alongside `/out`, so verifiers writing to `/logs/verifier/reward.json` or `/logs/verifier/reward.txt` require no wrapper shim. `reward.txt` must contain a single finite score in `[0, 1]`; `reward.json` must contain either a JSON object mapping metric names to numeric values (preferring `"reward"`, then a single-key object, then `"score"`, then the mean of unit-interval metrics) or a bare JSON number in `[0, 1]`. Harbor verifier outputs are normalized into canonical Inspect AI JSON (`version: 2`) at ingestion time and stored as `results.json` (with agent trajectory enrichment applied when `evals[].agent` is set). Existing `/out/results.json` behavior is unchanged and always takes precedence when present.
+The sandbox container mounts `/logs/verifier` as a `SubPath` of the workspace volume alongside `/out`, so verifiers writing to `/logs/verifier/reward.json` or `/logs/verifier/reward.txt` require no wrapper shim. `reward.txt` must contain a single finite score in `[0, 1]`; `reward.json` must contain either a JSON object mapping metric names to numeric values (preferring `"reward"`, then a single-key object, then `"score"`, then the mean of unit-interval metrics) or a bare JSON number in `[0, 1]`. Harbor verifier outputs are normalized into Inspect AI JSON (`version: 2`) at ingestion time and stored as `results.json` (with agent trajectory enrichment applied when `evals[].agent` is set). Existing `/out/results.json` behavior is unchanged and always takes precedence when present.
 
-#### Preferred Format: Inspect AI JSON (`version: 2`)
+#### Canonical Trajectory Format: ATIF v2.0 (`trajectory.atif.jsonl`)
 
-Inspect AI JSON (`version: 2`) is the preferred interchange format for `/out/results.json`. Emitting Inspect AI JSON natively populates per-sample scores, `messages`/`tool_calls` trajectories, `model_usage` token counts and computed cost, `total_time` / timestamp latency percentiles, `eval.dataset.samples` (`possibleSamples`), and per-sample `error` summaries in both `Run.status.evals[]`, `summary.json`, and the web UI:
+ATIF v2.0 consolidated NDJSON (`schema_version: "ATIF-v2.0"`, `document_type: "trajectories"`, `pkg/artifacts/atif.go`) paired with Harbor verifier rewards (`/logs/verifier/reward.json`, `/logs/verifier/reward.txt`, `/out/reward.json`, `/out/reward.txt`) or `results.json` is the canonical trajectory format:
+
+- **Controller-driven `Session` evals (`evals[].agent`)**: On eval finalization, `RunReconciler` (`pkg/controller/sandbox_atif.go`) serializes the completed `Session` instruction, turns (assistant text, shell tool calls, tool outputs/exit codes), model metadata, timestamps, and final token metrics into consolidated ATIF v2.0 NDJSON and stores it best-effort as `trajectory.atif.jsonl` in `Run.status.evals[].artifacts[]` alongside enriched Inspect AI JSON `results.json`. Serialization or upload errors are logged without failing an otherwise passing eval, and `trajectory.atif.jsonl` is merged ahead of `/out/logs/*` artifacts so it is not overwritten or duplicated.
+- **External sandbox agents**: When no controller-driven `Session` outcome is present, `RunReconciler` (`pkg/controller/sandbox_atif_ingest.go`) best-effort probes `/logs/agent/trajectory.atif.jsonl` (Harbor standard path, preferred) then `/out/trajectory.atif.jsonl` (bounded by `min(2 MiB, artifactMaxUploadBytes)` and the ATIF v2.0 16 MiB per-line parser limit `ATIFMaxLineBytes`). Valid ATIF v2.0 trajectories are stored as `trajectory.atif.jsonl` on `Run.status.evals[].artifacts[]` (deduplicated against `/out/logs/trajectory.atif.jsonl`), and extracted token/cost metrics (from `final_metrics`, falling back to summed step metrics) populate `Run.status.evals[]` and `summary.json` when not already provided by `results.json`. Missing, malformed, oversized, or unstorable trajectory files are logged and ignored so optional trajectory ingestion never fails an eval.
+- **Web UI transcript rendering**: For single-sample evals, the web UI (`pkg/ui/server.go`) prefers the stored eval-level `trajectory.atif.jsonl` (or fallback `*.atif.jsonl`) artifact when rendering sample transcripts (enforcing commit-prefix validation, `DefaultMaxLoadBytes`, and event/message size limits), falling back gracefully to embedded Inspect AI JSON transcripts if absent, invalid, or multi-sample. Raw `trajectory.atif.jsonl` remains downloadable under Logs & Artifacts.
+
+#### Ingest Adapter: Inspect AI JSON (`version: 2`)
+
+Inspect AI JSON (`version: 2`) remains a supported ingest and storage format for `/out/results.json` (including multi-sample evals). Emitting Inspect AI JSON natively populates per-sample scores, `messages`/`tool_calls` trajectories, `model_usage` token counts and computed cost, `total_time` / timestamp latency percentiles, `eval.dataset.samples` (`possibleSamples`), and per-sample `error` summaries in both `Run.status.evals[]`, `summary.json`, and the web UI:
 
 ```json
 {
@@ -509,7 +517,7 @@ In both formats, the controller computes eval aggregates (samples planned and co
 
 ## Stored Artifact Formats
 
-Artifact sinks store evaluation logs and metadata according to the [functionality concept](concept/functionality.md §6). Each eval run writes its evaluation log (an Inspect JSON log) and a companion `summary.json` metadata document under `runs/<commit>/<eval>/summary.json` (or `runs/<namespace>/<runName>/<eval>/summary.json` when commit is empty).
+Artifact sinks store evaluation logs and metadata according to the [functionality concept](concept/functionality.md §6). Each eval run writes its evaluation log (an Inspect JSON log), an optional ATIF v2.0 trajectory artifact (`trajectory.atif.jsonl`), and a companion `summary.json` metadata document under `runs/<commit>/<eval>/summary.json` (or `runs/<namespace>/<runName>/<eval>/summary.json` when commit is empty).
 
 ### Eval Summary (`summary.json`)
 
@@ -589,6 +597,8 @@ Limits on exec streams and sandbox file reads are owned exclusively by `pkg/sand
 | Max parallel kind sandboxes | `--max-parallel-kind-sandboxes` / ConfigMap `maxParallelKindSandboxes` | `""` (inherits `maxParallelEvals`) | Caps concurrent DinD (`docker` and `kind-cluster`) sandboxes across `evalSet` pools, standalone evals, and concurrent Runs in the sandbox namespace so heavy DinD pods do not saturate node ephemeral storage. Non-DinD evals may still use remaining `maxParallelEvals` slots. |
 | DinD storage class | `--dind-storage-class` / ConfigMap `dindStorageClass` | `""` (disabled) | Optional Kubernetes `StorageClass` name for backing the `dind` sidecar's `/var/lib/docker` with a generic `ephemeral` `volumeMode: Block` (`ReadWriteOnce`) volume (formatted `ext4`, mounted at `/var/lib/docker`, and ensuring `/dev/kmsg` exists before `dockerd-entrypoint.sh`) so `overlay2` and `kind` run natively inside Kata Containers microVMs. Must be a valid DNS subdomain when set; leave empty or set to `none` to keep default container storage. |
 | DinD storage size | `--dind-storage-size` / ConfigMap `dindStorageSize` | `50Gi` | Storage request size (positive Kubernetes resource quantity) for generic ephemeral block volumes created when `dindStorageClass` is set. |
+| Registry service portal PVC size | `--registry-service-portal-storage-size` / ConfigMap `registryServicePortalStorageSize` | `50Gi` | Positive Kubernetes storage quantity for each per-repository OCI registry PVC provisioned when `registryServicePortalEnabled=true`. Increasing the configured size monotonically expands existing PVCs (shrinks are ignored; permanent expansion rejections such as `Forbidden`/`Invalid`/`BadRequest` are logged without failing reconciliation, while transient errors are retried). |
+| Registry service portal GC interval | `--registry-service-portal-gc-interval` / ConfigMap `registryServicePortalGCInterval` | `6h` | Interval between leader-elected periodic idle per-repository OCI registry tag-pruning and GC rollouts (`<= 0` disables). Skips repositories with active `Run`s, prunes stale tags (keeping the 10 most recent tags and tags newer than 7 days), re-checks active `Run`s, and patches `evalrunner.gke-labs.dev/last-gc-at` on the Deployment pod template to trigger a `Recreate` rollout whose startup `garbage-collect` initContainer runs `registry garbage-collect --delete-untagged`. |
 | Sandbox runtime class | `--sandbox-runtime-class-name` / ConfigMap `sandboxRuntimeClassName` | `""` (cluster default) | Optional Kubernetes `RuntimeClassName` applied to standard (non-DinD) sandboxes: discovery, non-DinD eval/`evalSet`/prebuild sandboxes, and the `git-mirror` sandbox (e.g. `gvisor`). Must be a valid DNS-1123 subdomain name (or `none` to clear). |
 | DinD sandbox runtime class | `--dind-sandbox-runtime-class-name` / ConfigMap `dindSandboxRuntimeClassName` | `""` (cluster default) | Optional Kubernetes `RuntimeClassName` applied to Docker-in-Docker (`docker` and `kind-cluster`) eval, `evalSet`, and prebuild sandboxes (e.g. `kata-qemu` or `kata-clh`). Does not fall back to `sandboxRuntimeClassName`. Must be a valid DNS-1123 subdomain name (or `none` to clear). |
 | GCP project pool | `--gcp-project-pool` / ConfigMap `gcpProjectPool` | `""` (disabled) | Comma-separated list of pre-created GCP project IDs reconciled into `PooledResource` CRs (`type: gcp-project`) in the controller namespace for exclusive leasing to `gcp-project` evals and warm `evalSet` sandboxes. Manually created `PooledResource` CRs are also honored without requiring `gcpProjectPool`. |
@@ -1071,6 +1081,20 @@ gcp-project-eval-pool-1                       gcp-project   eval-pool-1         
 gke-cluster-eval-fleet-us-central1-seeded-1   gke-cluster   projects/eval-fleet/locations/us-central1/clusters/seeded-1   Leased      run-abc123    2d
 ```
 
+---
 
+# Web UI Machine-Readable Endpoints (`.json` / `.md`)
 
+`eval-runner-ui` (`pkg/ui`) serves read-only `GET` `.json` and `.md` variants alongside its HTML views for scripts, agents, and reviewers:
 
+- **Response headers**: `.json` endpoints return `Content-Type: application/json; charset=utf-8`; `.md` endpoints return bounded Markdown summaries with `Content-Type: text/markdown; charset=utf-8`. Both set `X-Content-Type-Options: nosniff`.
+- **Discovery**: Repository overview, eval detail, run detail, comparison detail, and PR detail HTML pages advertise both endpoints in `<head>` via `<link rel="alternate" type="application/json" href="...">` and `<link rel="alternate" type="text/markdown" href="...">` (preserving active filter query parameters). EvalSet comparison and model comparison pages expose `.json` and `.md` links in the page header.
+
+| View | Endpoints (`GET`) | Supported Query Parameters | `<link rel="alternate">` |
+|---|---|---|---|
+| Repository overview | `/{host}/{owner}/{repo}.json`, `/{host}/{owner}/{repo}.md` | `branch`, `model`, `cohort`, `evalSet`, `suite`, `status`, `q`, `sort`, `namespace` | Yes |
+| Eval detail | `/{host}/{owner}/{repo}/eval/{evalID}.json`, `/{host}/{owner}/{repo}/eval/{evalID}.md` *(exact `evalID` checked before stripping suffix)* | `branch`, `model`, `namespace` | Yes |
+| Run detail | `/{host}/{owner}/{repo}/runs/{name}.json`, `/{host}/{owner}/{repo}/runs/{name}.md` *(legacy `/runs/{namespace}/{name}.{json,md}` redirects when repo is known)* | `evalSet`, `namespace` | Yes |
+| Comparison / PR detail | `/{host}/{owner}/{repo}/comparisons/{name}.{json,md}` *(legacy `/comparisons/{namespace}/{name}.{json,md}`)*; `/{host}/{owner}/{repo}/pulls/{number}.{json,md}` | `evalSet`, `namespace` *(plus `comparison` on PR detail)* | Yes |
+| EvalSet comparison | `/{host}/{owner}/{repo}/evalsets/compare.json`, `/{host}/{owner}/{repo}/evalsets/compare.md` | `left`, `right`, `branch`, `model`, `namespace` | Header links |
+| Model comparison | `/{host}/{owner}/{repo}/models/compare.json`, `/{host}/{owner}/{repo}/models/compare.md` | `left`, `right`, `branch`, `evalSet`, `namespace` | Header links |
