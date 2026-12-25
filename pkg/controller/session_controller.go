@@ -724,6 +724,7 @@ func buildAgentOutcomeFromSession(session *v1alpha1.Session, messages []v1alpha1
 	}
 
 	outcome := agentPhaseOutcome{
+		sessionName: session.Name,
 		instruction: session.Spec.Instruction,
 		duration:    duration,
 		startedAt:   startedAt,

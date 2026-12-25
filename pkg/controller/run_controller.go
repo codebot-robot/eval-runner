@@ -6653,6 +6653,7 @@ func (r *RunReconciler) agentModelForRun(run *v1alpha1.Run) (agent.Model, error)
 }
 
 type agentPhaseOutcome struct {
+	sessionName       string
 	loopEndingMessage string
 	instruction       string
 	duration          time.Duration
@@ -7637,6 +7638,13 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 	logPath := storedArtifact.Location
 	logHash := storedArtifact.Hash
 
+	evalArtifacts := ingestedArtifacts
+	if agentOutcome.result != nil {
+		if atifArtifact, ok := r.storeAgentATIFArtifact(ctx, logger, run, taskID, agentOutcome, finishTime); ok {
+			evalArtifacts = mergeEvalArtifacts([]v1alpha1.EvalArtifact{atifArtifact}, evalArtifacts)
+		}
+	}
+
 	if aggregates.Samples == 0 {
 		message := "no scored samples"
 		logger.Error(errors.New(message), "Task completed without scored samples", "task", taskID)
@@ -7648,7 +7656,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 			errorSummary:    errorSummary,
 			logPath:         logPath,
 			logHash:         logHash,
-			artifacts:       ingestedArtifacts,
+			artifacts:       evalArtifacts,
 			sampleRange:     effRange,
 			possibleSamples: possibleSamples,
 			timeoutSeconds:  effectiveTimeoutSeconds,
@@ -7685,7 +7693,7 @@ func (r *RunReconciler) finalizeSandboxTaskResult(ctx context.Context, run *v1al
 		errorSummary:    errorSummary,
 		logPath:         logPath,
 		logHash:         logHash,
-		artifacts:       ingestedArtifacts,
+		artifacts:       evalArtifacts,
 		sampleRange:     effRange,
 	}
 	applyTokensAndCost(&completedResult, effectiveTokensAndCost)
