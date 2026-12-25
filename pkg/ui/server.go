@@ -4474,6 +4474,7 @@ type parsedRunEvalRoute struct {
 	kind                runEvalRouteKind
 	evalID              string
 	sampleID            string
+	wantJSON            bool
 	artifactName        string
 	invalidArtifactName bool
 }
@@ -4497,7 +4498,8 @@ func findLastRestSection(rest, section string) (prefix, suffix string, index int
 // parseRunEvalRest parses the {rest...} path segment and query parameters into either
 // an eval samples/transcript route or an eval artifact route.
 // It splits rest at the last "/samples" or "/artifacts" segment.
-// Query parameters ?eval=&sample= and ?eval=&artifact= serve as explicit escape hatches.
+// Query parameters ?eval=&sample= (optionally with samples.json) and
+// ?eval=&artifact= serve as explicit escape hatches.
 func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment string) (parsedRunEvalRoute, bool) {
 	queryEval := query.Get("eval")
 	querySample := query.Get("sample")
@@ -4510,6 +4512,17 @@ func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment strin
 
 	samplesPrefix, samplesSuffix, samplesIndex, foundSamples := findLastRestSection(rest, "samples")
 	artifactsPrefix, artifactsSuffix, artifactsIndex, foundArtifacts := findLastRestSection(rest, "artifacts")
+	wantJSON := false
+	if !(foundArtifacts && !strings.Contains(artifactsSuffix, "/") && querySample == "") {
+		if prefix, sectionSuffix, index, found := findLastRestSection(rest, "samples.json"); found && sectionSuffix == "" {
+			if querySample != "" && (!foundSamples || index > samplesIndex) {
+				samplesPrefix, samplesSuffix, samplesIndex, foundSamples = prefix, "", index, true
+				wantJSON = true
+			} else if !foundSamples {
+				return parsedRunEvalRoute{}, false
+			}
+		}
+	}
 
 	isArtifactRoute := hasQueryArtifact || (foundArtifacts && (!foundSamples || artifactsIndex > samplesIndex))
 	if isArtifactRoute {
@@ -4575,13 +4588,14 @@ func parseRunEvalRest(rest string, query url.Values, fragment, rawFragment strin
 		}
 	}
 
-	if evalID == "" {
+	if evalID == "" || (wantJSON && sampleID == "") {
 		return parsedRunEvalRoute{}, false
 	}
 	return parsedRunEvalRoute{
 		kind:     runEvalRouteSamples,
 		evalID:   evalID,
 		sampleID: sampleID,
+		wantJSON: wantJSON,
 	}, true
 }
 
@@ -4914,6 +4928,10 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 			}
 			return
 		}
+		if inferredSampleTranscriptJSON(parsedRoute.wantJSON, sampleID, r.URL.Path, r.URL.Query().Get("sample") != "") {
+			httpError(w, http.StatusServiceUnavailable, "artifact storage is not configured", "", nil)
+			return
+		}
 		var evalLogsLink string
 		if len(artifactRows) > 0 {
 			if ref.Host != "" {
@@ -4954,7 +4972,7 @@ func (s *Server) renderRunEvals(w http.ResponseWriter, r *http.Request, run *v1a
 		s.renderEvalSamplesList(w, r, ns, ref, run, matchedEval, commit, run.Spec.Model, artifactRows)
 		return
 	}
-	s.renderSampleTranscript(w, r, ns, ref, run, matchedEval, sampleID, artifactRows)
+	s.renderSampleTranscript(w, r, ns, ref, run, matchedEval, sampleID, parsedRoute.wantJSON, artifactRows)
 }
 
 // Eval samples list size guards.
@@ -5274,7 +5292,31 @@ func (s *Server) loadATIFTranscriptRows(ctx context.Context, run *v1alpha1.Run, 
 	return rows
 }
 
-func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, sampleID string, artifactRows []EvalArtifactRow) {
+func sampleTranscriptURL(ref RepoRef, ns, linkNS, runName, evalID, sampleID, suffix, requestedBranch string) string {
+	if ref.Host != "" {
+		samplePath := fmt.Sprintf("/runs/%s/evals/%s/samples/%s%s", runName, url.PathEscape(evalID), url.PathEscape(sampleID), suffix)
+		if requestedBranch != "" {
+			samplePath += "?branch=" + url.QueryEscape(requestedBranch)
+		}
+		return repoLink(ref, samplePath, linkNS)
+	}
+	return BuildEvalSampleLink(ns, runName, evalID, sampleID) + suffix
+}
+
+// inferredSampleTranscriptJSON detects .json requests for early 503/404 paths before
+// sample IDs are loaded; the success path checks exact sample IDs before stripping .json.
+func inferredSampleTranscriptJSON(explicitJSON bool, sampleID, rawPath string, hasQuerySample bool) bool {
+	if explicitJSON {
+		return true
+	}
+	if strings.HasSuffix(rawPath, "/") || hasQuerySample {
+		return false
+	}
+	trimmed, ok := strings.CutSuffix(sampleID, ".json")
+	return ok && trimmed != ""
+}
+
+func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, sampleID string, wantJSON bool, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
 	linkNS := s.linkNamespace(ns)
 	name := run.Name
@@ -5282,6 +5324,8 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	logPath := matchedEval.LogPath
 	logHash := matchedEval.LogHash
 	requestedBranch := strings.TrimSpace(r.URL.Query().Get("branch"))
+	hasQuerySample := r.URL.Query().Get("sample") != ""
+	requestedJSON := inferredSampleTranscriptJSON(wantJSON, sampleID, r.URL.Path, hasQuerySample)
 	overviewLink, evalDetailPageLink, runDetailLink, samplesListLink := evalSamplesBreadcrumbLinks(ref, run, evalID, requestedBranch, linkNS)
 	activeTab := NavTabRuns
 	if ref.Host != "" {
@@ -5342,6 +5386,10 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 	if loadErrorMessage := evalLogMismatchMessage(failureReason, err, summaryError, "Transcript details"); loadErrorMessage != "" {
+		if requestedJSON {
+			httpError(w, http.StatusNotFound, "transcript unavailable: log could not be loaded", "", nil)
+			return
+		}
 		view.LoadErrorMessage = loadErrorMessage
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if renderErr := tmplSampleTranscript.Execute(w, view); renderErr != nil {
@@ -5350,6 +5398,10 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if failureReason == inspectFailureUnparsable {
+		if requestedJSON {
+			httpError(w, http.StatusNotFound, "transcript unavailable: log could not be parsed", "", nil)
+			return
+		}
 		view.IsTruncatedLog = true
 		view.TruncatedMessage = "The evaluation log could not be parsed. Transcript details cannot be displayed."
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -5367,11 +5419,23 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	var matchedSample *artifacts.ParsedInspectSample
-	for i := range samples {
-		if samples[i].ID == sampleID {
-			matchedSample = &samples[i]
-			break
+	findSample := func(id string) *artifacts.ParsedInspectSample {
+		for i := range samples {
+			if samples[i].ID == id {
+				return &samples[i]
+			}
+		}
+		return nil
+	}
+	matchedSample := findSample(sampleID)
+	resolvedJSON := wantJSON
+	if matchedSample == nil && !resolvedJSON && !strings.HasSuffix(r.URL.Path, "/") && !hasQuerySample {
+		if trimmed, ok := strings.CutSuffix(sampleID, ".json"); ok && trimmed != "" {
+			if candidate := findSample(trimmed); candidate != nil {
+				matchedSample = candidate
+				sampleID = trimmed
+				resolvedJSON = true
+			}
 		}
 	}
 
@@ -5379,6 +5443,8 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		httpError(w, http.StatusNotFound, "sample not found", "", nil)
 		return
 	}
+	view.SampleID = sampleID
+	view.EscapedSampleID = url.PathEscape(sampleID)
 
 	statusClass := "neutral"
 	statusUpper := "UNKNOWN"
@@ -5415,7 +5481,18 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	view.StatusClass = statusClass
 	view.Error = TruncateFieldBytes(matchedSample.Error, maxTranscriptFieldBytes)
 	view.LatencyStr = FormatLatency(matchedSample.Latency)
+	if matchedSample.Latency != nil {
+		latencySeconds := *matchedSample.Latency
+		view.LatencySeconds = &latencySeconds
+	}
 	view.TokensStr = FormatTokens(matchedSample.TotalTokens)
+	if matchedSample.TotalTokens > 0 || matchedSample.InputTokens > 0 || matchedSample.OutputTokens > 0 {
+		view.Tokens = &v1alpha1.EvalTokens{
+			Input:  matchedSample.InputTokens,
+			Output: matchedSample.OutputTokens,
+			Total:  matchedSample.TotalTokens,
+		}
+	}
 	view.Target = TruncateFieldBytes(matchedSample.Target, maxTranscriptFieldBytes)
 	view.Explanation = TruncateFieldBytes(matchedSample.Explanation, maxTranscriptFieldBytes)
 
@@ -5444,23 +5521,11 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
-	var collapseAllLink, expandAllLink string
-	if ref.Host != "" {
-		sampleSuffix := fmt.Sprintf("/runs/%s/evals/%s/samples/%s", name, url.PathEscape(evalID), url.PathEscape(sampleID))
-		if requestedBranch != "" {
-			collapseAllLink = repoLink(ref, sampleSuffix+"?branch="+url.QueryEscape(requestedBranch), linkNS)
-			expandAllLink = repoLink(ref, sampleSuffix+"?branch="+url.QueryEscape(requestedBranch)+"&expand=all", linkNS)
-		} else {
-			collapseAllLink = repoLink(ref, sampleSuffix, linkNS)
-			expandAllLink = repoLink(ref, sampleSuffix+"?expand=all", linkNS)
-		}
-	} else {
-		collapseAllLink = BuildEvalSampleLink(ns, name, evalID, sampleID)
-		expandAllLink = collapseAllLink + "?expand=all"
-	}
+	htmlURL := sampleTranscriptURL(ref, ns, linkNS, name, evalID, sampleID, "", requestedBranch)
+	view.JSONLink = sampleTranscriptURL(ref, ns, linkNS, name, evalID, sampleID, ".json", requestedBranch)
 	view.ExpandAll = strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("expand")), "all")
-	view.ExpandAllLink = expandAllLink
-	view.CollapseAllLink = collapseAllLink
+	view.CollapseAllLink = htmlURL
+	view.ExpandAllLink = withQueryParam(htmlURL, "expand", "all")
 
 	var rowViews []TranscriptRowView
 	for i, r := range rows {
@@ -5476,6 +5541,11 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 		rowViews = append(rowViews, NewTranscriptRowView(r.Kind, class, TruncateMessageBytes(r.Content, maxMessageBytes)))
 	}
 	view.Rows = rowViews
+
+	if resolvedJSON {
+		writeDetailJSON(w, view)
+		return
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tmplSampleTranscript.Execute(w, view); err != nil {
