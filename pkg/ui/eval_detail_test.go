@@ -1854,3 +1854,67 @@ func TestRepoEvalDetail_JSONEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoEvalDetail_IgnoresUnstartedDeadlineCutoff(t *testing.T) {
+	baseTime := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	repoURL := "https://github.com/gke-labs/eval-runner.git"
+	ratePass := 1.0
+	startedAt := metav1.NewTime(baseTime.Add(2*time.Hour + time.Minute))
+
+	makeRun := func(name, commit string, offset time.Duration, phase v1alpha1.RunPhase, evals []v1alpha1.EvalStatus) v1alpha1.Run {
+		commitTime := baseTime.Add(offset)
+		return v1alpha1.Run{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(commitTime),
+				Labels:            map[string]string{consumer.LabelBranch: "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": commitTime.Format(time.RFC3339)},
+			},
+			Spec:   v1alpha1.RunSpec{Repo: v1alpha1.RepoSpec{URL: repoURL, Commit: commit}, Model: "gemini-2.5-pro"},
+			Status: v1alpha1.RunStatus{Phase: phase, Evals: evals},
+		}
+	}
+
+	runs := []v1alpha1.Run{
+		makeRun("base-1", "1111111", 0, v1alpha1.RunPhaseCompleted, []v1alpha1.EvalStatus{
+			{ID: "suite/clean", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass},
+			{ID: "suite/mixed", Phase: v1alpha1.EvalPhaseCompleted, Samples: 1, Successes: 1, SuccessRate: &ratePass},
+		}),
+		makeRun("base-2-unstarted-cutoff", "2222222", time.Hour, v1alpha1.RunPhaseFailed, []v1alpha1.EvalStatus{
+			{ID: "suite/clean", Phase: v1alpha1.EvalPhaseFailed, Message: "cut off by Run execution deadline (not started)"},
+			{ID: "suite/mixed", Phase: v1alpha1.EvalPhaseFailed, Message: "cut off by Run execution deadline (not started)"},
+		}),
+		makeRun("base-3-started-cutoff", "3333333", 2*time.Hour, v1alpha1.RunPhaseFailed, []v1alpha1.EvalStatus{
+			{ID: "suite/mixed", Phase: v1alpha1.EvalPhaseFailed, StartedAt: &startedAt, Message: "cut off by Run execution deadline after running for 3m0s"},
+		}),
+		makeRun("base-4-real-error", "4444444", 3*time.Hour, v1alpha1.RunPhaseFailed, []v1alpha1.EvalStatus{
+			{ID: "suite/mixed", Phase: v1alpha1.EvalPhaseFailed, Message: "sandbox startup failed"},
+		}),
+	}
+	seriesRuns := collectSeries(runs, repo, "main", "")
+
+	cleanCollection := collectEvalExecutions(seriesRuns, "suite/clean")
+	cleanView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/clean", seriesRuns, cleanCollection, evalExecutionCollection{}, false)
+	if cleanView.TotalExecutions != 1 || len(cleanView.Executions) != 1 || cleanView.Executions[0].RunName != "base-1" {
+		t.Errorf("clean executions = %+v (total=%d), want only base-1", cleanView.Executions, cleanView.TotalExecutions)
+	}
+	if cleanView.HasInfrastructureErrorRate || cleanView.InfrastructureErrorRateStr != "" {
+		t.Errorf("clean infra error rate = (%v, %q), want (false, \"\")", cleanView.HasInfrastructureErrorRate, cleanView.InfrastructureErrorRateStr)
+	}
+
+	mixedCollection := collectEvalExecutions(seriesRuns, "suite/mixed")
+	mixedView := buildRepoEvalDetailView(repo, "eval-runner", "", "main", false, "", "suite/mixed", seriesRuns, mixedCollection, evalExecutionCollection{}, false)
+	if mixedView.TotalExecutions != 3 || len(mixedView.Executions) != 3 {
+		t.Fatalf("mixed executions = %d (total=%d), want 3", len(mixedView.Executions), mixedView.TotalExecutions)
+	}
+	for i, wantRun := range []string{"base-4-real-error", "base-3-started-cutoff", "base-1"} {
+		if mixedView.Executions[i].RunName != wantRun {
+			t.Errorf("mixed Executions[%d].RunName = %q, want %q", i, mixedView.Executions[i].RunName, wantRun)
+		}
+	}
+	if !mixedView.HasInfrastructureErrorRate || mixedView.InfrastructureErrorRateStr != "67%" {
+		t.Errorf("mixed infra error rate = (%v, %q), want (true, \"67%%\")", mixedView.HasInfrastructureErrorRate, mixedView.InfrastructureErrorRateStr)
+	}
+}
