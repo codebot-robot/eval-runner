@@ -1546,6 +1546,9 @@ const runDetailTemplate = `
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .Name }} · Run · eval-runner</title>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
@@ -1564,7 +1567,7 @@ const runDetailTemplate = `
           <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- if gt .TotalErrorSamples 0 }}
           <span class="chip bad"><span class="dot"></span>{{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample error{{ else }}sample errors{{ end }}</span>{{- end }}
         </h1>
-        <div style="font-size:13px;color:var(--muted)"><a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></div>
+        <div style="font-size:13px;color:var(--muted)">{{- if .MarkdownLink }}<a href="{{ .MarkdownLink }}">Markdown</a> · {{ end }}<a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></div>
       </div>
       <div class="card-body">
         <div class="meta-grid">

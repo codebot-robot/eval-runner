@@ -416,7 +416,10 @@ func formatEvalErrorText(evalStatus v1alpha1.EvalStatus) string {
 		return escaped
 	}
 	if evalStatus.ErrorSamples > 0 {
-		return fmt.Sprintf("%d/%d samples errored", evalStatus.ErrorSamples, evalStatus.Samples)
+		if evalStatus.Samples > 0 {
+			return fmt.Sprintf("%d/%d samples errored", evalStatus.ErrorSamples, evalStatus.Samples)
+		}
+		return fmt.Sprintf("%d err", evalStatus.ErrorSamples)
 	}
 	return ""
 }

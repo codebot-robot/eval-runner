@@ -1359,7 +1359,7 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ns := r.PathValue("namespace")
 	rawName := r.PathValue("name")
-	name, wantJSON := strings.CutSuffix(rawName, ".json")
+	name, wantJSON, wantMarkdown := parseComparisonDetailName(rawName)
 	if !isValidNamespace(ns) || !isValidResourceName(name) {
 		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid route params: namespace=%q name=%q", ns, rawName), nil)
 		return
@@ -1390,12 +1390,7 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if wantJSON {
-		view, _ := s.buildRunDetailView(ctx, &run, ns, RepoRef{}, parseEvalSetFilter(r))
-		writeDetailJSON(w, view)
-		return
-	}
-	s.renderRunDetail(w, r, &run, ns, RepoRef{})
+	s.serveRunDetail(w, r, &run, ns, RepoRef{}, wantJSON, wantMarkdown)
 }
 
 func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
@@ -1405,7 +1400,7 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rawName := r.PathValue("name")
-	name, wantJSON := strings.CutSuffix(rawName, ".json")
+	name, wantJSON, wantMarkdown := parseComparisonDetailName(rawName)
 	if !isValidResourceName(name) {
 		httpError(w, http.StatusBadRequest, "invalid route params", fmt.Sprintf("invalid run name: %q", rawName), nil)
 		return
@@ -1444,12 +1439,27 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.serveRunDetail(w, r, &run, ns, ref, wantJSON, wantMarkdown)
+}
+
+func (s *Server) serveRunDetail(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef, wantJSON, wantMarkdown bool) {
+	if !wantJSON && !wantMarkdown {
+		s.renderRunDetail(w, r, run, ns, ref)
+		return
+	}
+	selectedEvalSet := parseEvalSetFilter(r)
+	view, _ := s.buildRunDetailView(r.Context(), run, ns, ref, selectedEvalSet)
 	if wantJSON {
-		view, _ := s.buildRunDetailView(ctx, &run, ns, ref, parseEvalSetFilter(r))
 		writeDetailJSON(w, view)
 		return
 	}
-	s.renderRunDetail(w, r, &run, ns, ref)
+	htmlURL := withQueryParam(runLink(ref, run.Name, view.LinkNamespace, ns), "evalSet", selectedEvalSet)
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	if _, err := io.WriteString(w, RenderRunDetailMarkdown(view, htmlURL)); err != nil {
+		log.Printf("failed to write run markdown for %s/%s: %v", ns, run.Name, err)
+	}
 }
 
 func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns string, ref RepoRef, selectedEvalSet string) (RunDetailView, evalSetDistribution) {
@@ -1764,7 +1774,10 @@ func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns s
 		SuiteEstimate:     suiteEstimate,
 		Evals:             evalRows,
 
+		MarkdownLink:          runLink(ref, run.Name+".md", linkNS, ns),
 		JSONLink:              detailJSONLink(ref, "runs", run.Name, linkNS, ns),
+		Branch:                strings.TrimSpace(run.Labels[consumer.LabelBranch]),
+		Prebuilds:             run.Status.Prebuilds,
 		CostUSD:               costUSD,
 		Tokens:                totalTokens,
 		MeanSuccessRateValue:  meanSuccessRateValue,
