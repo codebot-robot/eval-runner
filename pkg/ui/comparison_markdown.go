@@ -114,6 +114,9 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 		title, verdict, phase, pImprovement, baselineHeading,
 		formatRunRef(view.BaseRun, view.BaseCommitShort, view.Repo, view.LinkNamespace, view.Namespace),
 		formatRunRef(view.CandRun, view.CandCommitShort, view.Repo, view.LinkNamespace, view.Namespace))
+	if view.SelectedEvalSet != "" {
+		fmt.Fprintf(&builder, "- **EvalSet filter:** %s\n", EscapeMarkdownCell(view.SelectedEvalSet))
+	}
 	if view.CandidateSummary != nil {
 		fmt.Fprintf(&builder, "- **Candidate results:** %s (no overlapping baseline evals)\n", EscapeMarkdownCell(view.CandidateSummary.Summary))
 	}
@@ -329,13 +332,15 @@ func writeMarkdownCaveats(builder *strings.Builder, view ComparisonDetailView, o
 		caveats = append(caveats, fmt.Sprintf("**Low sample count:** %d of %d paired evals have fewer than %d paired samples (min n=%d).", lowPairCount, pairedCount, stats.MinPairsToDecide, minPairs))
 	}
 	subsetRun, subsetTotal, suiteLine := pairedCount, pairedCount+skippedCount, ""
-	if options.Comparison != nil && options.Comparison.Status.SuiteEstimate != nil && options.Comparison.Status.SuiteEstimate.IsSubset && options.Comparison.Status.SuiteEstimate.TotalEvals > 0 {
-		subsetRun, subsetTotal = options.Comparison.Status.SuiteEstimate.EvaluatedEvals, options.Comparison.Status.SuiteEstimate.TotalEvals
-		suiteLine = FormatSuiteEstimateMarkdown(options.Comparison.Status.SuiteEstimate)
-	} else if view.SuiteEstimate != nil && view.SuiteEstimate.TotalEvals > 0 {
-		subsetRun, subsetTotal = view.SuiteEstimate.EvaluatedEvals, view.SuiteEstimate.TotalEvals
-	} else if options.BaselineRun != nil && options.BaselineRun.Status.Discovery != nil && options.BaselineRun.Status.Discovery.EvalCount > pairedCount {
-		subsetTotal = options.BaselineRun.Status.Discovery.EvalCount
+	if view.SelectedEvalSet == "" {
+		if options.Comparison != nil && options.Comparison.Status.SuiteEstimate != nil && options.Comparison.Status.SuiteEstimate.IsSubset && options.Comparison.Status.SuiteEstimate.TotalEvals > 0 {
+			subsetRun, subsetTotal = options.Comparison.Status.SuiteEstimate.EvaluatedEvals, options.Comparison.Status.SuiteEstimate.TotalEvals
+			suiteLine = FormatSuiteEstimateMarkdown(options.Comparison.Status.SuiteEstimate)
+		} else if view.SuiteEstimate != nil && view.SuiteEstimate.TotalEvals > 0 {
+			subsetRun, subsetTotal = view.SuiteEstimate.EvaluatedEvals, view.SuiteEstimate.TotalEvals
+		} else if options.BaselineRun != nil && options.BaselineRun.Status.Discovery != nil && options.BaselineRun.Status.Discovery.EvalCount > pairedCount {
+			subsetTotal = options.BaselineRun.Status.Discovery.EvalCount
+		}
 	}
 	if subsetTotal > subsetRun {
 		caveats = append(caveats, strings.TrimSpace(fmt.Sprintf("**Subset execution:** %d / %d evals paired. %s", subsetRun, subsetTotal, suiteLine)))

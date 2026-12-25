@@ -23,6 +23,7 @@ import (
 	"log"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -297,29 +298,64 @@ func (s *Server) loadParsedRunManifest(ctx context.Context, run *v1alpha1.Run, n
 	return manifest, result.data, true
 }
 
-// populateComparisonManifestNewEvals loads the full baseline and candidate manifests from
-// artifact storage to surface discovered-but-unrun candidate-only evals beyond the 50-entry
-// Run.Status.Discovery.EvalIDs cap, leaving view unchanged when manifests cannot be loaded.
-func (s *Server) populateComparisonManifestNewEvals(ctx context.Context, comparison *v1alpha1.Comparison, baselineRun, candidateRun *v1alpha1.Run, namespace string, view *ComparisonDetailView) {
-	if !s.hasArtifactStorage() || comparison == nil || baselineRun == nil || candidateRun == nil || view == nil ||
-		baselineRun.Status.Discovery == nil || candidateRun.Status.Discovery == nil {
+func (s *Server) backfillRunEvalSets(ctx context.Context, run *v1alpha1.Run, namespace string, rows []RunEvalRow) {
+	if !s.hasArtifactStorage() || !slices.ContainsFunc(rows, func(row RunEvalRow) bool { return row.EvalSet == "" }) {
 		return
 	}
-	baselineDiscovery, candidateDiscovery := baselineRun.Status.Discovery, candidateRun.Status.Discovery
-	if baselineDiscovery.ManifestPath == "" || candidateDiscovery.ManifestPath == "" {
-		return
+	if manifest, _, ok := s.loadParsedRunManifest(ctx, run, namespace); ok {
+		evalSets := manifestEvalSetNames([]*v1alpha1.Manifest{manifest})
+		for index := range rows {
+			if rows[index].EvalSet == "" {
+				rows[index].EvalSet = evalSets[rows[index].ID]
+			}
+		}
 	}
-	if view.NewEvalsCount == 0 && (baselineDiscovery.ManifestPath == candidateDiscovery.ManifestPath ||
-		(baselineDiscovery.ManifestHash != "" && baselineDiscovery.ManifestHash == candidateDiscovery.ManifestHash)) {
-		return
+}
+
+// populateComparisonManifestNewEvals loads baseline and candidate manifests to surface unrun
+// candidate-only evals beyond the Discovery.EvalIDs cap and backfill missing evalSet metadata.
+func (s *Server) populateComparisonManifestNewEvals(ctx context.Context, comparison *v1alpha1.Comparison, baselineRun, candidateRun *v1alpha1.Run, namespace string, view *ComparisonDetailView) map[string]string {
+	if !s.hasArtifactStorage() || comparison == nil || view == nil {
+		return nil
 	}
-	baselineManifest, baselineData, ok := s.loadParsedRunManifest(ctx, baselineRun, namespace)
-	if !ok {
-		return
+	var baselineManifest, candidateManifest *v1alpha1.Manifest
+	bothHaveManifest := baselineRun != nil && candidateRun != nil &&
+		baselineRun.Status.Discovery != nil && candidateRun.Status.Discovery != nil &&
+		baselineRun.Status.Discovery.ManifestPath != "" && candidateRun.Status.Discovery.ManifestPath != ""
+	sameManifest := bothHaveManifest && (baselineRun.Status.Discovery.ManifestPath == candidateRun.Status.Discovery.ManifestPath ||
+		(baselineRun.Status.Discovery.ManifestHash != "" && baselineRun.Status.Discovery.ManifestHash == candidateRun.Status.Discovery.ManifestHash))
+	if bothHaveManifest && (view.NewEvalsCount > 0 || !sameManifest) {
+		if loadedBaseline, baselineData, ok := s.loadParsedRunManifest(ctx, baselineRun, namespace); ok {
+			baselineManifest = loadedBaseline
+			if loadedCandidate, candidateData, ok := s.loadParsedRunManifest(ctx, candidateRun, namespace); ok {
+				candidateManifest = loadedCandidate
+				if view.NewEvalsCount > 0 || !bytes.Equal(baselineData, candidateData) {
+					applyComparisonManifestNewEvals(comparison, baselineManifest, candidateManifest, view)
+				}
+			}
+		}
 	}
-	candidateManifest, candidateData, ok := s.loadParsedRunManifest(ctx, candidateRun, namespace)
-	if !ok || (view.NewEvalsCount == 0 && bytes.Equal(baselineData, candidateData)) {
-		return
+	backfill := func() (map[string]string, bool) {
+		evalSets := manifestEvalSetNames([]*v1alpha1.Manifest{baselineManifest, candidateManifest})
+		missing := false
+		for index := range view.Evals {
+			if view.Evals[index].EvalSet == "" {
+				view.Evals[index].EvalSet = evalSets[view.Evals[index].ID]
+			}
+			missing = missing || view.Evals[index].EvalSet == ""
+		}
+		return evalSets, missing
 	}
-	applyComparisonManifestNewEvals(comparison, baselineManifest, candidateManifest, view)
+	evalSets, missing := backfill()
+	if missing && candidateManifest == nil {
+		if candidateManifest, _, _ = s.loadParsedRunManifest(ctx, candidateRun, namespace); candidateManifest != nil {
+			evalSets, missing = backfill()
+		}
+	}
+	if missing && baselineManifest == nil && !sameManifest {
+		if baselineManifest, _, _ = s.loadParsedRunManifest(ctx, baselineRun, namespace); baselineManifest != nil {
+			evalSets, _ = backfill()
+		}
+	}
+	return evalSets
 }

@@ -661,6 +661,8 @@ type RunDetailView struct {
 	Namespace       string               `json:"namespace,omitempty"`
 	LinkNamespace   string               `json:"-"`
 	JSONLink        string               `json:"-"`
+	SelectedEvalSet string               `json:"evalSet,omitempty"`
+	EvalSetFilters  []EvalSetFilterChip  `json:"-"`
 	Phase           v1alpha1.RunPhase    `json:"phase,omitempty"`
 	PhaseChip       string               `json:"-"`
 	RepoURL         string               `json:"repoURL,omitempty"`
@@ -912,6 +914,7 @@ type ComparisonTableView struct {
 // ComparisonEvalRow represents a single eval row in the PR-comment table.
 type ComparisonEvalRow struct {
 	ID            string               `json:"id"`
+	EvalSet       string               `json:"evalSet,omitempty"`
 	BaseRate      string               `json:"-"` // e.g. "0.61"
 	CandRate      string               `json:"-"` // e.g. "0.84"
 	Delta         string               `json:"-"` // e.g. "+0.23"
@@ -1105,6 +1108,7 @@ func candidateOnlyEvalRow(eval v1alpha1.EvalStatus, candidateRunName, namespace 
 	label, statusClass := candidateOnlyEvalLabel(eval.Phase)
 	return ComparisonEvalRow{
 		ID:              eval.ID,
+		EvalSet:         eval.EvalSet,
 		BaseRate:        "—",
 		CandRate:        candidateRate,
 		Delta:           "—",
@@ -1268,6 +1272,7 @@ func candidateOnlyEvalRowFromStatus(
 		CostUSD: evalStatus.CostUSD, CostSource: evalStatus.CostSource,
 	}
 	if hasCandidateEval {
+		eval.EvalSet = candidateEval.EvalSet
 		eval.Phase = cmp.Or(eval.Phase, candidateEval.Phase)
 		eval.SuccessRate = cmp.Or(eval.SuccessRate, evalRate(candidateEval))
 		eval.Samples = cmp.Or(eval.Samples, candidateEval.Samples)
@@ -1458,6 +1463,7 @@ func ComparisonRowsWithRuns(comp *v1alpha1.Comparison, baseRun, candRun *v1alpha
 
 		rows = append(rows, ComparisonEvalRow{
 			ID:              task.ID,
+			EvalSet:         cmp.Or(candEvals[task.ID].EvalSet, baseEvals[task.ID].EvalSet),
 			BaseRate:        baseRate,
 			CandRate:        candRate,
 			Delta:           deltaStr,
@@ -2144,6 +2150,9 @@ type ComparisonDetailView struct {
 	// EvidenceSummary distills targeted/new/changed evals, regression sweep status, and
 	// quality/efficiency deltas for reviewers above the full comparison table.
 	EvidenceSummary *ComparisonEvidenceSummary `json:"evidenceSummary,omitempty"`
+
+	SelectedEvalSet string              `json:"evalSet,omitempty"`
+	EvalSetFilters  []EvalSetFilterChip `json:"-"`
 
 	// RegressedEvals lists evals labeled regressed, most negative delta first.
 	RegressedEvals []RegressedEvalRow `json:"-"`

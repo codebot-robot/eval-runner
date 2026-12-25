@@ -1620,13 +1620,14 @@ const runDetailTemplate = `
           <h2 style="font-size:17px;font-weight:600;margin:0">Evals</h2>
           <div class="metric-filter-bar" style="margin:0">
             <span class="filter-label">View:</span>
-            <a href="{{ metricLink .LinkNamespace "all" }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
-            <a href="{{ metricLink .LinkNamespace "rate" }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
-            <a href="{{ metricLink .LinkNamespace "latency" }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
-            <a href="{{ metricLink .LinkNamespace "tokens" }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
-            <a href="{{ metricLink .LinkNamespace "cost" }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
+            <a href="{{ metricLink .LinkNamespace "all" .SelectedEvalSet }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
+            <a href="{{ metricLink .LinkNamespace "rate" .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
+            <a href="{{ metricLink .LinkNamespace "latency" .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
+            <a href="{{ metricLink .LinkNamespace "tokens" .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
+            <a href="{{ metricLink .LinkNamespace "cost" .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
           </div>
         </div>
+        {{- if .EvalSetFilters }}{{ template "evalset_filter_bar" .EvalSetFilters }}{{- end }}
         <div style="overflow-x:auto">
           <table class="ci">
             <thead>
@@ -2262,6 +2263,7 @@ const comparisonDetailTemplate = `
       </div>
       {{- end }}
       <div class="card-body">
+        {{- if .EvalSetFilters }}{{ template "evalset_filter_bar" .EvalSetFilters }}{{- end }}
         {{- if .EvidenceSummary }}{{ template "evidence_summary" . }}{{- end }}
         <div class="verdict">
           <span class="chip {{ .VerdictChip }}" style="font-size:16px;padding:4px 14px"><span class="dot"></span>{{ .Verdict }}</span>
@@ -2373,11 +2375,11 @@ const comparisonDetailTemplate = `
           <div class="metric-filter-bar" style="margin:0">
             {{- $selectedComparison := "" }}{{- if .PullContext }}{{- $selectedComparison = .PullContext.SelectedQuery }}{{- end }}
             <span class="filter-label">View:</span>
-            <a href="{{ comparisonMetricLink .LinkNamespace "all" $selectedComparison }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
-            <a href="{{ comparisonMetricLink .LinkNamespace "rate" $selectedComparison }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
-            <a href="{{ comparisonMetricLink .LinkNamespace "latency" $selectedComparison }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
-            <a href="{{ comparisonMetricLink .LinkNamespace "tokens" $selectedComparison }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
-            <a href="{{ comparisonMetricLink .LinkNamespace "cost" $selectedComparison }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "all" $selectedComparison .SelectedEvalSet }}" class="filter-chip {{ if or (eq .Metric "all") (eq .Metric "") }}active{{ end }}">All Metrics</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "rate" $selectedComparison .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "rate" }}active{{ end }}">Accuracy / Rate</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "latency" $selectedComparison .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "latency" }}active{{ end }}">Latency (p50/p95)</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "tokens" $selectedComparison .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "tokens" }}active{{ end }}">Tokens</a>
+            <a href="{{ comparisonMetricLink .LinkNamespace "cost" $selectedComparison .SelectedEvalSet }}" class="filter-chip {{ if eq .Metric "cost" }}active{{ end }}">Cost ($ USD)</a>
           </div>
         </div>
 
@@ -2927,15 +2929,18 @@ var funcMap = template.FuncMap{
 	"runLink":                 runLink,
 	"escapeEvalPath":          escapeEvalPath,
 	"evidenceReasonChipClass": evidenceReasonChipClass,
-	"metricLink": func(linkNS, metric string) string {
-		v := url.Values{}
-		v.Set("metric", metric)
-		if linkNS != "" {
-			v.Set("namespace", linkNS)
+	"metricLink": func(linkNamespace, metric, selectedEvalSet string) string {
+		values := url.Values{}
+		values.Set("metric", metric)
+		if linkNamespace != "" {
+			values.Set("namespace", linkNamespace)
 		}
-		return "?" + v.Encode()
+		if selectedEvalSet != "" {
+			values.Set("evalSet", selectedEvalSet)
+		}
+		return "?" + values.Encode()
 	},
-	"comparisonMetricLink": func(linkNamespace, metric, selectedComparison string) string {
+	"comparisonMetricLink": func(linkNamespace, metric, selectedComparison, selectedEvalSet string) string {
 		values := url.Values{}
 		values.Set("metric", metric)
 		if linkNamespace != "" {
@@ -2944,9 +2949,21 @@ var funcMap = template.FuncMap{
 		if selectedComparison != "" {
 			values.Set("comparison", selectedComparison)
 		}
+		if selectedEvalSet != "" {
+			values.Set("evalSet", selectedEvalSet)
+		}
 		return "?" + values.Encode()
 	},
 }
+
+const evalSetFilterBarPartial = `{{ define "evalset_filter_bar" }}
+        <div class="metric-filter-bar" style="margin:0 0 14px" aria-label="EvalSet filters">
+          <span class="filter-label">EvalSet:</span>
+          {{- range . }}
+          <a href="{{ .Link }}" class="filter-chip{{ if .Active }} active{{ end }}"><span{{ if .Name }} class="mono"{{ end }}>{{ .Label }}</span> <span style="font-size:11px;opacity:0.8">({{ .Count }})</span></a>
+          {{- end }}
+        </div>
+{{ end }}`
 
 const suiteEstimateBannerPartial = `{{ define "suite_estimate_banner" }}
         <div class="suite-estimate-banner" style="margin:14px 0;padding:12px 16px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt, #f8fafc)">
@@ -2992,6 +3009,7 @@ func parseTemplate(name, text string) *template.Template {
 	t := template.New(name).Funcs(funcMap)
 	template.Must(t.Parse(repoHeaderPartial))
 	template.Must(t.Parse(suiteEstimateBannerPartial))
+	template.Must(t.Parse(evalSetFilterBarPartial))
 	return template.Must(t.Parse(text))
 }
 
@@ -3007,6 +3025,7 @@ func parseComparisonDetailTemplate(name, text string) *template.Template {
 	t := template.New(name).Funcs(funcMap)
 	template.Must(t.Parse(repoHeaderPartial))
 	template.Must(t.Parse(suiteEstimateBannerPartial))
+	template.Must(t.Parse(evalSetFilterBarPartial))
 	template.Must(t.Parse(ComparisonTableTemplate))
 	template.Must(t.Parse(deltaStripTemplate))
 	template.Must(t.Parse(reasonSegmentsTemplate))
