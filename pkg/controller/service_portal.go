@@ -50,6 +50,11 @@ const (
 	// ecosystem caching service portals run.
 	DefaultServicePortalsNamespace = "eval-runner-service-portals"
 
+	// Periodic idle per-repository OCI registry GC cadence and tag-retention defaults.
+	DefaultRegistryServicePortalGCInterval      = 6 * time.Hour
+	DefaultRegistryServicePortalPruneKeepRecent = 10
+	DefaultRegistryServicePortalPruneMaxAge     = 7 * 24 * time.Hour
+
 	// DefaultServicePortalBindTimeout is the bounded per-reconcile timeout for a single
 	// ServicePortalClient.Bind or Get RPC so one slow pod does not stall a reconcile worker.
 	DefaultServicePortalBindTimeout = 10 * time.Second
@@ -265,6 +270,10 @@ type CachingServicePortalOptions struct {
 	// Defaults to registryportal.DefaultStorageSize when empty.
 	RegistryServicePortalStorageSize string `desc:"PersistentVolumeClaim storage size for each per-repository OCI registry (e.g. 50Gi)"`
 
+	// RegistryServicePortalGCInterval is the interval between periodic idle per-repository OCI registry
+	// pruning and GC rollouts. Values <= 0 disable periodic GC. Defaults to DefaultRegistryServicePortalGCInterval.
+	RegistryServicePortalGCInterval time.Duration `desc:"Interval between periodic idle per-repository OCI registry pruning and GC rollouts (<= 0 disables)"`
+
 	// HTTPCacheServicePortalEnabled forwards package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal.
 	HTTPCacheServicePortalEnabled bool `desc:"Enable forwarding package and tool download HTTP/HTTPS traffic to the in-cluster HTTP cache service portal"`
 
@@ -282,6 +291,7 @@ var _ options.Defaulter = (*CachingServicePortalOptions)(nil)
 func (cachingOptions *CachingServicePortalOptions) InitDefaults() {
 	cachingOptions.ServicePortalsNamespace = DefaultServicePortalsNamespace
 	cachingOptions.RegistryServicePortalStorageSize = registryportal.DefaultStorageSize
+	cachingOptions.RegistryServicePortalGCInterval = DefaultRegistryServicePortalGCInterval
 }
 
 // Normalize restores required defaults when whitespace-only.

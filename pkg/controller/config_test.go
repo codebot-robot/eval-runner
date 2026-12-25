@@ -390,6 +390,7 @@ func TestUnknownConfigMapKeys(t *testing.T) {
 			"goproxyServicePortalEnabled":      "true",
 			"registryServicePortalEnabled":     "true",
 			"registryServicePortalStorageSize": "100Gi",
+			"registryServicePortalGCInterval":  "6h",
 			"httpCacheServicePortalEnabled":    "true",
 			"ociCacheServicePortalEnabled":     "true",
 			"servicePortalsNamespace":          "eval-runner-service-portals",
@@ -1279,6 +1280,7 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 				"servicePortalModelBaseURL":        "none",
 				"registryServicePortalEnabled":     "true",
 				"registryServicePortalStorageSize": "120Gi",
+				"registryServicePortalGCInterval":  "2h",
 				"servicePortalsNamespace":          "custom-service-portals",
 			},
 		}
@@ -1295,6 +1297,9 @@ func TestResolveConfig_ServicePortalValidation(t *testing.T) {
 		}
 		if cfg.ServicePortal.RegistryServicePortalStorageSize != "120Gi" {
 			t.Errorf("RegistryServicePortalStorageSize = %q, want 120Gi", cfg.ServicePortal.RegistryServicePortalStorageSize)
+		}
+		if cfg.ServicePortal.RegistryServicePortalGCInterval != 2*time.Hour {
+			t.Errorf("RegistryServicePortalGCInterval = %s, want 2h", cfg.ServicePortal.RegistryServicePortalGCInterval)
 		}
 		wantHost := registryportal.ServiceHost("gke-labs_eval-runner", "custom-service-portals")
 		if got := cfg.ServicePortal.RegistryServicePortalHostForRepoKey("gke-labs_eval-runner"); got != wantHost {

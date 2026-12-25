@@ -224,6 +224,7 @@ rules:
   - deployments
   verbs:
   - get
+  - list
   - create
   - update
   - patch
