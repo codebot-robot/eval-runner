@@ -94,8 +94,29 @@ func resourceAnnotations(repoKey string) map[string]string {
 	}
 }
 
+// ParseStorageSize parses storageSize as a positive Kubernetes storage quantity,
+// defaulting to DefaultStorageSize when empty or whitespace-only.
+func ParseStorageSize(storageSize string) (resource.Quantity, error) {
+	trimmed := strings.TrimSpace(storageSize)
+	if trimmed == "" {
+		trimmed = DefaultStorageSize
+	}
+	quantity, err := resource.ParseQuantity(trimmed)
+	if err != nil {
+		return resource.Quantity{}, fmt.Errorf("invalid registry storage size %q: %w", trimmed, err)
+	}
+	if quantity.Sign() <= 0 {
+		return resource.Quantity{}, fmt.Errorf("invalid registry storage size %q: must be a positive Kubernetes storage quantity", trimmed)
+	}
+	return quantity, nil
+}
+
 // RenderPVC builds the desired PersistentVolumeClaim backing a repository's dedicated OCI registry.
-func RenderPVC(repoKey string, namespace string) *corev1.PersistentVolumeClaim {
+func RenderPVC(repoKey string, namespace string, storageSize string) (*corev1.PersistentVolumeClaim, error) {
+	storageQuantity, err := ParseStorageSize(storageSize)
+	if err != nil {
+		return nil, err
+	}
 	serviceName := ServiceName(repoKey)
 	effectiveNamespace := EffectiveNamespace(namespace)
 	return &corev1.PersistentVolumeClaim{
@@ -111,11 +132,11 @@ func RenderPVC(repoKey string, namespace string) *corev1.PersistentVolumeClaim {
 			},
 			Resources: corev1.VolumeResourceRequirements{
 				Requests: corev1.ResourceList{
-					corev1.ResourceStorage: resource.MustParse(DefaultStorageSize),
+					corev1.ResourceStorage: storageQuantity,
 				},
 			},
 		},
-	}
+	}, nil
 }
 
 // RenderDeployment builds the desired Deployment for a repository's dedicated registry:2 instance.

@@ -26,6 +26,7 @@ import (
 	portalsv1 "github.com/gke-labs/service-portals/pkg/portals/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -168,8 +169,23 @@ func TestLazyRepoRegistryProvisioning_AndReadyCache(t *testing.T) {
 		t.Errorf("expected 0 API-server Gets on cached ensureRepoRegistry, got %d", servicePortalsGetCount.Load()-getsBeforeCachedCall)
 	}
 
-	// Changing registry Service Portal config via UpdateConfig invalidates the cache.
+	// Changing RegistryServicePortalStorageSize via UpdateConfig invalidates the cache and grows the existing PVC.
 	updatedConfig := reconciler.Config
+	updatedConfig.ServicePortal.RegistryServicePortalStorageSize = "100Gi"
+	reconciler.UpdateConfig(updatedConfig)
+	ready, err = reconciler.ensureRepoRegistry(t.Context(), kindRun)
+	if err != nil || !ready {
+		t.Fatalf("ensureRepoRegistry after storage size change = (%v, %v), want (true, nil)", ready, err)
+	}
+	var expandedPVC corev1.PersistentVolumeClaim
+	if err := kubeClient.Get(t.Context(), registryKey, &expandedPVC); err != nil {
+		t.Fatalf("get registry PVC after storage size change: %v", err)
+	}
+	if got := expandedPVC.Spec.Resources.Requests[corev1.ResourceStorage]; got.Cmp(resource.MustParse("100Gi")) != 0 {
+		t.Errorf("registry PVC storage after config reload = %s, want 100Gi", got.String())
+	}
+
+	// Changing registry Service Portal namespace via UpdateConfig invalidates the cache.
 	updatedConfig.ServicePortal.ServicePortalsNamespace = "other-portals"
 	reconciler.UpdateConfig(updatedConfig)
 	ready, err = reconciler.ensureRepoRegistry(t.Context(), kindRun)

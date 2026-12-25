@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -63,7 +64,7 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 
 	// First reconcile creates PVC, single-container registry:2 Deployment, and port-5000 Service;
 	// reports ready=false until ReadyReplicas >= 1.
-	ready, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, logr.Discard())
+	ready, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, DefaultStorageSize, logr.Discard())
 	if err != nil {
 		t.Fatalf("first ReconcileRepoRegistry failed: %v", err)
 	}
@@ -126,7 +127,7 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	deploymentResourceVersion := deployment.ResourceVersion
 	serviceResourceVersion := service.ResourceVersion
 
-	ready, err = ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, logr.Discard())
+	ready, err = ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, DefaultStorageSize, logr.Discard())
 	if err != nil {
 		t.Fatalf("second ReconcileRepoRegistry failed: %v", err)
 	}
@@ -144,6 +145,83 @@ func TestReconcileRepoRegistry_CreatesAndChecksReadiness(t *testing.T) {
 	}
 	if service.ResourceVersion != serviceResourceVersion {
 		t.Errorf("Service ResourceVersion changed on idempotent reconcile: %s -> %s", serviceResourceVersion, service.ResourceVersion)
+	}
+}
+
+func TestReconcileRepoRegistry_MonotonicPVCGrowth(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme corev1: %v", err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme appsv1: %v", err)
+	}
+
+	var rejectPVCUpdate atomic.Bool
+	kubeClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&appsv1.Deployment{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Update: func(ctx context.Context, underlyingClient client.WithWatch, object client.Object, options ...client.UpdateOption) error {
+				if _, isPVC := object.(*corev1.PersistentVolumeClaim); isPVC && rejectPVCUpdate.Load() {
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "persistentvolumeclaims"}, object.GetName(), nil)
+				}
+				return underlyingClient.Update(ctx, object, options...)
+			},
+		}).
+		Build()
+
+	ctx := t.Context()
+	const repoKey = "gke-labs_kube-agents"
+	const namespace = "eval-runner-service-portals"
+	key := types.NamespacedName{Namespace: namespace, Name: ServiceName(repoKey)}
+
+	assertPVCStorage := func(wantSize string, wantResourceVersion string) string {
+		t.Helper()
+		var pvc corev1.PersistentVolumeClaim
+		if err := kubeClient.Get(ctx, key, &pvc); err != nil {
+			t.Fatalf("get PVC: %v", err)
+		}
+		if got := pvc.Spec.Resources.Requests[corev1.ResourceStorage]; got.Cmp(resource.MustParse(wantSize)) != 0 {
+			t.Fatalf("PVC storage = %s, want %s", got.String(), wantSize)
+		}
+		if wantResourceVersion != "" && pvc.ResourceVersion != wantResourceVersion {
+			t.Errorf("PVC ResourceVersion changed on no-op: %s -> %s", wantResourceVersion, pvc.ResourceVersion)
+		}
+		return pvc.ResourceVersion
+	}
+
+	// Create at 50Gi, then grow upward to 100Gi.
+	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "50Gi", logr.Discard()); err != nil {
+		t.Fatalf("initial ReconcileRepoRegistry failed: %v", err)
+	}
+	assertPVCStorage("50Gi", "")
+
+	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "100Gi", logr.Discard()); err != nil {
+		t.Fatalf("expand ReconcileRepoRegistry failed: %v", err)
+	}
+	expandedVersion := assertPVCStorage("100Gi", "")
+
+	// Desired == current and desired < current are no-ops (never shrink).
+	for _, desiredSize := range []string{"100Gi", "50Gi"} {
+		if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, desiredSize, logr.Discard()); err != nil {
+			t.Fatalf("ReconcileRepoRegistry(%s) failed: %v", desiredSize, err)
+		}
+		assertPVCStorage("100Gi", expandedVersion)
+	}
+
+	// Cluster rejecting PVC expansion logs cleanly without failing reconciliation.
+	rejectPVCUpdate.Store(true)
+	if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, "200Gi", logr.Discard()); err != nil {
+		t.Fatalf("expected rejected PVC expansion to succeed cleanly, got error: %v", err)
+	}
+	assertPVCStorage("100Gi", expandedVersion)
+
+	// Invalid quantities are rejected cleanly.
+	for _, invalidSize := range []string{"not-a-size", "0", "-10Gi"} {
+		if _, err := ReconcileRepoRegistry(ctx, kubeClient, repoKey, namespace, invalidSize, logr.Discard()); err == nil {
+			t.Errorf("expected error for invalid storageSize %q, got nil", invalidSize)
+		}
 	}
 }
 
@@ -189,7 +267,7 @@ func TestReconcileRepoRegistry_RetriesAlreadyExistsRace(t *testing.T) {
 		}).
 		Build()
 
-	ready, err := ReconcileRepoRegistry(t.Context(), kubeClient, repoKey, namespace, logr.Discard())
+	ready, err := ReconcileRepoRegistry(t.Context(), kubeClient, repoKey, namespace, DefaultStorageSize, logr.Discard())
 	if err != nil {
 		t.Fatalf("expected ReconcileRepoRegistry to recover from AlreadyExists race, got error: %v", err)
 	}

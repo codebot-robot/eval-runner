@@ -1113,7 +1113,8 @@ func (r *RunReconciler) lookupModelPrice(model string) (ModelPrice, v1alpha1.Cos
 func (r *RunReconciler) UpdateConfig(cfg ClusterConfig) {
 	r.cfgMu.Lock()
 	registryConfigChanged := r.Config.ServicePortal.RegistryServicePortalEnabled != cfg.ServicePortal.RegistryServicePortalEnabled ||
-		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace()
+		r.Config.ServicePortal.EffectiveServicePortalsNamespace() != cfg.ServicePortal.EffectiveServicePortalsNamespace() ||
+		r.Config.ServicePortal.EffectiveRegistryServicePortalStorageSize() != cfg.ServicePortal.EffectiveRegistryServicePortalStorageSize()
 	poolConfigChanged := !slices.Equal(r.Config.GCPProjectPool, cfg.GCPProjectPool) ||
 		!slices.Equal(r.Config.GKEClusterPool, cfg.GKEClusterPool)
 	r.Config = cfg

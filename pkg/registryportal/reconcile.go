@@ -38,6 +38,7 @@ func ReconcileRepoRegistry(
 	kubeClient client.Client,
 	repoKey string,
 	namespace string,
+	storageSize string,
 	logger logr.Logger,
 ) (bool, error) {
 	if kubeClient == nil {
@@ -50,7 +51,11 @@ func ReconcileRepoRegistry(
 	effectiveNamespace := EffectiveNamespace(namespace)
 	key := types.NamespacedName{Namespace: effectiveNamespace, Name: serviceName}
 
-	if err := ensurePVC(ctx, kubeClient, key, RenderPVC(repoKey, effectiveNamespace), logger); err != nil {
+	desiredPVC, err := RenderPVC(repoKey, effectiveNamespace, storageSize)
+	if err != nil {
+		return false, fmt.Errorf("failed to render registry PVC %s: %w", key, err)
+	}
+	if err := ensurePVC(ctx, kubeClient, key, desiredPVC, logger); err != nil {
 		return false, fmt.Errorf("failed to reconcile registry PVC %s: %w", key, err)
 	}
 
@@ -121,6 +126,14 @@ func isDeploymentReady(deployment *appsv1.Deployment) bool {
 	return false
 }
 
+// isPVCExpansionRejected reports permanent API/admission rejections of PVC resize
+// (for example, a StorageClass with allowVolumeExpansion=false). These are logged
+// while keeping the existing PVC usable; Conflict and transient API errors still
+// retry or fail reconciliation normally.
+func isPVCExpansionRejected(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err)
+}
+
 func ensurePVC(
 	ctx context.Context,
 	kubeClient client.Client,
@@ -128,22 +141,54 @@ func ensurePVC(
 	desired *corev1.PersistentVolumeClaim,
 	logger logr.Logger,
 ) error {
-	var existing corev1.PersistentVolumeClaim
-	err := kubeClient.Get(ctx, key, &existing)
-	if err == nil {
-		return nil
-	}
-	if !apierrors.IsNotFound(err) {
-		return err
-	}
-	if createErr := kubeClient.Create(ctx, desired); createErr != nil {
-		if apierrors.IsAlreadyExists(createErr) {
+	desiredStorage := desired.Spec.Resources.Requests[corev1.ResourceStorage]
+	return retry.OnError(retry.DefaultRetry, isConflictOrAlreadyExists, func() error {
+		var existing corev1.PersistentVolumeClaim
+		err := kubeClient.Get(ctx, key, &existing)
+		if apierrors.IsNotFound(err) {
+			if createErr := kubeClient.Create(ctx, desired.DeepCopy()); createErr != nil {
+				return createErr
+			}
+			logger.Info("created per-repository registry PVC",
+				"namespace", key.Namespace,
+				"name", key.Name,
+				"storageSize", desiredStorage.String(),
+			)
 			return nil
 		}
-		return createErr
-	}
-	logger.Info("created per-repository registry PVC", "namespace", key.Namespace, "name", key.Name)
-	return nil
+		if err != nil {
+			return err
+		}
+
+		currentStorage := existing.Spec.Resources.Requests[corev1.ResourceStorage]
+		if currentStorage.Cmp(desiredStorage) >= 0 {
+			return nil
+		}
+
+		if existing.Spec.Resources.Requests == nil {
+			existing.Spec.Resources.Requests = corev1.ResourceList{}
+		}
+		existing.Spec.Resources.Requests[corev1.ResourceStorage] = desiredStorage.DeepCopy()
+		if updateErr := kubeClient.Update(ctx, &existing); updateErr != nil {
+			if isPVCExpansionRejected(updateErr) {
+				logger.Error(updateErr, "cluster rejected per-repository registry PVC expansion; keeping existing size",
+					"namespace", key.Namespace,
+					"name", key.Name,
+					"currentStorageSize", currentStorage.String(),
+					"desiredStorageSize", desiredStorage.String(),
+				)
+				return nil
+			}
+			return updateErr
+		}
+		logger.Info("expanded per-repository registry PVC",
+			"namespace", key.Namespace,
+			"name", key.Name,
+			"previousStorageSize", currentStorage.String(),
+			"storageSize", desiredStorage.String(),
+		)
+		return nil
+	})
 }
 
 func mergeMaps(existing map[string]string, required map[string]string) map[string]string {
