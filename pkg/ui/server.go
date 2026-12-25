@@ -15,6 +15,7 @@
 package ui
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -5199,10 +5200,79 @@ func (s *Server) renderEvalSamplesList(w http.ResponseWriter, r *http.Request, n
 
 // Transcript size guards.
 const (
-	maxEvents               = 500
-	maxMessageBytes         = 16 * 1024
-	maxTranscriptFieldBytes = 16 * 1024
+	maxEvents                       = 500
+	maxMessageBytes                 = 16 * 1024
+	maxTranscriptFieldBytes         = 16 * 1024
+	atifTrajectoryArtifactSuffix    = ".atif.jsonl"
+	canonicalATIFTrajectoryArtifact = "trajectory.atif.jsonl"
 )
+
+// findATIFTrajectoryArtifact selects the eval-level ATIF v2.0 trajectory artifact,
+// preferring the canonical trajectory.atif.jsonl name over other *.atif.jsonl files.
+func findATIFTrajectoryArtifact(evalArtifacts []v1alpha1.EvalArtifact) *v1alpha1.EvalArtifact {
+	var fallback *v1alpha1.EvalArtifact
+	for i := range evalArtifacts {
+		artifact := &evalArtifacts[i]
+		if !isValidEvalArtifactName(artifact.Name) || artifact.Path == "" {
+			continue
+		}
+		lowerName := strings.ToLower(artifact.Name)
+		if lowerName == canonicalATIFTrajectoryArtifact {
+			return artifact
+		}
+		if fallback == nil && len(lowerName) > len(atifTrajectoryArtifactSuffix) && strings.HasSuffix(lowerName, atifTrajectoryArtifactSuffix) {
+			fallback = artifact
+		}
+	}
+	return fallback
+}
+
+// loadATIFTranscriptRows loads and converts an eval's ATIF v2.0 trajectory artifact
+// into transcript rows, enforcing commit-prefix path validation and DefaultMaxLoadBytes
+// limits and returning nil so callers gracefully fall back on any error.
+func (s *Server) loadATIFTranscriptRows(ctx context.Context, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus) []artifacts.InspectTranscriptRow {
+	if !s.hasArtifactStorage() || run == nil || matchedEval == nil {
+		return nil
+	}
+	artifact := findATIFTrajectoryArtifact(matchedEval.Artifacts)
+	if artifact == nil {
+		return nil
+	}
+	if statusCode, message := s.validateRunArtifactPath(run.Name, run.Spec.Repo.Commit, artifact.Path, "artifact path"); statusCode != 0 {
+		log.Printf("skipping ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %s", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, message)
+		return nil
+	}
+	if artifact.SizeBytes > artifacts.DefaultMaxLoadBytes {
+		log.Printf("skipping oversized ATIF trajectory artifact %q for %s/%s eval %s (%d bytes > %d)", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.SizeBytes, artifacts.DefaultMaxLoadBytes)
+		return nil
+	}
+	data, err := s.artifactSink.Load(ctx, artifact.Path)
+	if err != nil {
+		log.Printf("failed to load ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %v", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, err)
+		return nil
+	}
+	if int64(len(data)) > artifacts.DefaultMaxLoadBytes {
+		log.Printf("skipping oversized ATIF trajectory artifact %q for %s/%s eval %s (%d bytes > %d)", artifact.Name, run.Namespace, run.Name, matchedEval.ID, len(data), artifacts.DefaultMaxLoadBytes)
+		return nil
+	}
+	document, err := artifacts.ParseATIFTrajectories(bytes.NewReader(data))
+	if err != nil {
+		log.Printf("failed to parse ATIF trajectory artifact %q for %s/%s eval %s (path=%s): %v", artifact.Name, run.Namespace, run.Name, matchedEval.ID, artifact.Path, err)
+		return nil
+	}
+	atifRows := artifacts.ATIFDocumentToTranscript(document)
+	if len(atifRows) == 0 {
+		return nil
+	}
+	rows := make([]artifacts.InspectTranscriptRow, len(atifRows))
+	for i, row := range atifRows {
+		rows[i] = artifacts.InspectTranscriptRow{
+			Kind:    row.Kind,
+			Content: row.Content,
+		}
+	}
+	return rows
+}
 
 func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, ns string, ref RepoRef, run *v1alpha1.Run, matchedEval *v1alpha1.EvalStatus, sampleID string, artifactRows []EvalArtifactRow) {
 	ctx := r.Context()
@@ -5333,10 +5403,18 @@ func (s *Server) renderSampleTranscript(w http.ResponseWriter, r *http.Request, 
 	view.Target = TruncateFieldBytes(matchedSample.Target, maxTranscriptFieldBytes)
 	view.Explanation = TruncateFieldBytes(matchedSample.Explanation, maxTranscriptFieldBytes)
 
-	totalEvents := len(matchedSample.Transcript)
+	rows := matchedSample.Transcript
+	// EvalStatus.Artifacts is eval-scoped rather than sample-scoped, so only
+	// attach an eval-level ATIF trajectory when the eval has a single sample.
+	if len(samples) == 1 {
+		if atifRows := s.loadATIFTranscriptRows(ctx, run, matchedEval); len(atifRows) > 0 {
+			rows = atifRows
+		}
+	}
+
+	totalEvents := len(rows)
 	view.TotalEvents = totalEvents
 
-	rows := matchedSample.Transcript
 	if len(rows) > maxEvents {
 		rows = rows[:maxEvents]
 		view.IsEventsTruncated = true
