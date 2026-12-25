@@ -2546,3 +2546,177 @@ func TestBranchSeriesAndObservationsExcludePRRuns(t *testing.T) {
 	checkHTTP("/github.com/gke-labs/eval-runner/series/pr-feature", http.StatusNotFound, nil, nil)
 	checkHTTP("/github.com/gke-labs/eval-runner/badge.json", http.StatusOK, []string{`"message":"90%`}, nil)
 }
+
+func TestExtractEvalObservationCounts_UnstartedDeadlineCutoff(t *testing.T) {
+	startedAt := metav1.NewTime(time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC))
+
+	tests := []struct {
+		name        string
+		evalStatus  v1alpha1.EvalStatus
+		wantScored  bool
+		wantErrored bool
+	}{
+		{
+			name: "skipped unstarted deadline cutoff is ignored",
+			evalStatus: v1alpha1.EvalStatus{
+				ID:      "suite/unstarted-skipped",
+				Phase:   v1alpha1.EvalPhaseSkipped,
+				Message: "cut off by Run execution deadline (not started)",
+			},
+			wantScored:  false,
+			wantErrored: false,
+		},
+		{
+			name: "historical failed unstarted deadline cutoff is ignored",
+			evalStatus: v1alpha1.EvalStatus{
+				ID:      "suite/unstarted-historical",
+				Phase:   v1alpha1.EvalPhaseFailed,
+				Message: "cut off by Run execution deadline (not started)",
+			},
+			wantScored:  false,
+			wantErrored: false,
+		},
+		{
+			name: "started mid-execution deadline cutoff remains errored",
+			evalStatus: v1alpha1.EvalStatus{
+				ID:        "suite/running-cutoff",
+				Phase:     v1alpha1.EvalPhaseFailed,
+				StartedAt: &startedAt,
+				Message:   "cut off by Run execution deadline after running for 3m0s",
+			},
+			wantScored:  false,
+			wantErrored: true,
+		},
+		{
+			name: "failed eval with other message and nil StartedAt remains errored",
+			evalStatus: v1alpha1.EvalStatus{
+				ID:      "suite/start-failed",
+				Phase:   v1alpha1.EvalPhaseFailed,
+				Message: "sandbox timed out",
+			},
+			wantScored:  false,
+			wantErrored: true,
+		},
+		{
+			name: "failed eval with StartedAt set is not ignored even with unstarted message",
+			evalStatus: v1alpha1.EvalStatus{
+				ID:        "suite/started-unexpected",
+				Phase:     v1alpha1.EvalPhaseFailed,
+				StartedAt: &startedAt,
+				Message:   "cut off by Run execution deadline (not started)",
+			},
+			wantScored:  false,
+			wantErrored: true,
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			_, _, _, scored, errored := extractEvalObservationCounts(testCase.evalStatus)
+			if scored != testCase.wantScored || errored != testCase.wantErrored {
+				t.Errorf("extractEvalObservationCounts() = (scored=%v, errored=%v), want (scored=%v, errored=%v)",
+					scored, errored, testCase.wantScored, testCase.wantErrored)
+			}
+		})
+	}
+}
+
+func TestRepoOverview_UnstartedDeadlineCutoffPreservesPreviousScore(t *testing.T) {
+	commit1Time := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	commit2Time := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+	runningStartedAt := metav1.NewTime(commit2Time.Add(2 * time.Minute))
+
+	runs := []v1alpha1.Run{
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "base-main-1",
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(commit1Time),
+				Labels:            map[string]string{consumer.LabelBranch: "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": commit1Time.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "1111111"},
+				Model: "gemini-4",
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseCompleted,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "suite/unstarted-skipped", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 8},
+					{ID: "suite/unstarted-historical", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 9},
+					{ID: "suite/running-cutoff", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 7},
+				},
+			},
+		},
+		{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "base-main-2",
+				Namespace:         "eval-runner",
+				CreationTimestamp: metav1.NewTime(commit2Time),
+				Labels:            map[string]string{consumer.LabelBranch: "main"},
+				Annotations:       map[string]string{"evalrunner.gke-labs.dev/commit-time": commit2Time.Format(time.RFC3339)},
+			},
+			Spec: v1alpha1.RunSpec{
+				Repo:  v1alpha1.RepoSpec{URL: "https://github.com/gke-labs/eval-runner.git", Commit: "2222222"},
+				Model: "gemini-4",
+			},
+			Status: v1alpha1.RunStatus{
+				Phase: v1alpha1.RunPhaseFailed,
+				Evals: []v1alpha1.EvalStatus{
+					{ID: "suite/unstarted-skipped", Phase: v1alpha1.EvalPhaseSkipped, Message: "cut off by Run execution deadline (not started)"},
+					{ID: "suite/unstarted-historical", Phase: v1alpha1.EvalPhaseFailed, Message: "cut off by Run execution deadline (not started)"},
+					{ID: "suite/running-cutoff", Phase: v1alpha1.EvalPhaseFailed, StartedAt: &runningStartedAt, Message: "cut off by Run execution deadline after running for 3m0s"},
+				},
+			},
+		},
+	}
+
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+	observations := buildRepoObservations(runs, ref, "main", "", "", false)
+
+	for _, evalID := range []string{"suite/unstarted-skipped", "suite/unstarted-historical"} {
+		if len(observations.ErrorsByCommit[evalID]) != 0 {
+			t.Errorf("expected no ErrorsByCommit for %s, got %+v", evalID, observations.ErrorsByCommit[evalID])
+		}
+		if got := observations.LatestAttemptCommit[evalID]; got != "1111111" {
+			t.Errorf("LatestAttemptCommit[%s] = %q, want %q", evalID, got, "1111111")
+		}
+	}
+	if len(observations.ErrorsByCommit["suite/running-cutoff"]["2222222"]) != 1 {
+		t.Fatalf("expected running-cutoff error observation at commit 2222222, got %+v", observations.ErrorsByCommit["suite/running-cutoff"])
+	}
+	if got := observations.LatestAttemptCommit["suite/running-cutoff"]; got != "2222222" {
+		t.Errorf("LatestAttemptCommit[suite/running-cutoff] = %q, want %q", got, "2222222")
+	}
+
+	fakeClient := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithLists(&v1alpha1.RunList{Items: runs}).Build()
+	server := NewServer(Config{Client: fakeClient, DefaultNamespace: "eval-runner"})
+
+	overviewRecorder := httptest.NewRecorder()
+	server.ServeHTTP(overviewRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil))
+	if overviewRecorder.Code != http.StatusOK {
+		t.Fatalf("GET /: status = %d, want 200", overviewRecorder.Code)
+	}
+	overviewBody := overviewRecorder.Body.String()
+	for _, expected := range []string{"suite/unstarted-skipped", "suite/unstarted-historical", "80.0%", "90.0%"} {
+		if !strings.Contains(overviewBody, expected) {
+			t.Errorf("GET /: expected body to contain %q", expected)
+		}
+	}
+
+	errRecorder := httptest.NewRecorder()
+	server.ServeHTTP(errRecorder, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner?status=errored", nil))
+	if errRecorder.Code != http.StatusOK {
+		t.Fatalf("GET ?status=errored: status = %d, want 200", errRecorder.Code)
+	}
+	errBody := errRecorder.Body.String()
+	if strings.Count(errBody, `class="eval-row"`) != 1 {
+		t.Errorf("expected 1 errored eval row, got %d", strings.Count(errBody, `class="eval-row"`))
+	}
+	if !strings.Contains(errBody, "suite/running-cutoff") {
+		t.Errorf("expected suite/running-cutoff in errored view")
+	}
+	if strings.Contains(errBody, "suite/unstarted-skipped") || strings.Contains(errBody, "suite/unstarted-historical") {
+		t.Errorf("did not expect unstarted deadline-cutoff evals in errored view")
+	}
+}

@@ -325,8 +325,19 @@ func pooledObservationEstimate(observations []EvalObservation, confidence float6
 	return estimate
 }
 
+const unstartedExecutionDeadlineCutoffMessage = "cut off by Run execution deadline (not started)"
+
+func isUnstartedDeadlineCutoff(evalStatus v1alpha1.EvalStatus) bool {
+	return evalStatus.Phase == v1alpha1.EvalPhaseFailed &&
+		(evalStatus.StartedAt == nil || evalStatus.StartedAt.IsZero()) &&
+		strings.TrimSpace(evalStatus.Message) == unstartedExecutionDeadlineCutoffMessage
+}
+
 func extractEvalObservationCounts(evalStatus v1alpha1.EvalStatus) (samples int, successes int, meanScore *float64, scored bool, errored bool) {
 	if evalStatus.Phase != v1alpha1.EvalPhaseCompleted && evalStatus.Phase != v1alpha1.EvalPhaseFailed {
+		return 0, 0, nil, false, false
+	}
+	if isUnstartedDeadlineCutoff(evalStatus) {
 		return 0, 0, nil, false, false
 	}
 
