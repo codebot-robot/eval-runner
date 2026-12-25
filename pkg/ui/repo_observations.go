@@ -212,6 +212,7 @@ type EvalErrorObservation struct {
 	HasDuration     bool
 	CostUSD         *float64
 	CostSource      v1alpha1.CostSource
+	ExpectedFail    bool
 }
 
 // RepoObservations holds baseline observations for a repository on a resolved branch.
@@ -234,6 +235,7 @@ type RepoObservations struct {
 	ErrorsByEval        map[string][]EvalErrorObservation
 	ErrorsByCommit      map[string]map[string][]EvalErrorObservation // evalID -> commitSHA -> error observations
 	LatestAttemptCommit map[string]string                            // evalID -> newest commitSHA where eval was observed
+	ExpectedFailByEval  map[string]bool                              // evalID -> expectedFail on latest baseline execution
 	AllEvalIDs          []string
 	Suites              map[string][]string // suiteName -> sorted scored evalIDs
 	SortedSuites        []string
@@ -244,6 +246,7 @@ type RepoObservations struct {
 type EvalScore struct {
 	ID                 string
 	EvalSet            string
+	ExpectedFail       bool
 	Point              float64
 	ScoreStr           string
 	CIStr              string
@@ -602,6 +605,7 @@ func buildRepoObservationsFromSeries(
 	errorsByCommit := make(map[string]map[string][]EvalErrorObservation)
 	errorsByEval := make(map[string][]EvalErrorObservation)
 	latestAttemptCommit := make(map[string]string)
+	expectedFailByEval := make(map[string]bool)
 	allEvalIDSet := make(map[string]bool)
 	suitesMap := make(map[string]map[string]bool)
 	var allObs []EvalObservation
@@ -655,6 +659,7 @@ func buildRepoObservationsFromSeries(
 					CostSource:      evalStatus.CostSource,
 					ErrorSamples:    evalStatus.ErrorSamples,
 					ErrorSummary:    evalStatus.ErrorSummary,
+					ExpectedFail:    evalStatus.ExpectedFail,
 					ScoreStr:        scoreStr,
 					CIStr:           ciStr,
 					Est:             est,
@@ -669,6 +674,7 @@ func buildRepoObservationsFromSeries(
 				allObs = append(allObs, obs)
 
 				latestAttemptCommit[evalStatus.ID] = commit
+				expectedFailByEval[evalStatus.ID] = evalStatus.ExpectedFail
 				allEvalIDSet[evalStatus.ID] = true
 
 				suite := SuiteOf(evalStatus.ID)
@@ -689,6 +695,7 @@ func buildRepoObservationsFromSeries(
 					HasDuration:     hasDuration,
 					CostUSD:         evalStatus.CostUSD,
 					CostSource:      evalStatus.CostSource,
+					ExpectedFail:    evalStatus.ExpectedFail,
 				}
 				if errorsByCommit[evalStatus.ID] == nil {
 					errorsByCommit[evalStatus.ID] = make(map[string][]EvalErrorObservation)
@@ -696,6 +703,7 @@ func buildRepoObservationsFromSeries(
 				errorsByCommit[evalStatus.ID][commit] = append(errorsByCommit[evalStatus.ID][commit], errorObservation)
 				errorsByEval[evalStatus.ID] = append(errorsByEval[evalStatus.ID], errorObservation)
 				latestAttemptCommit[evalStatus.ID] = commit
+				expectedFailByEval[evalStatus.ID] = evalStatus.ExpectedFail
 				allEvalIDSet[evalStatus.ID] = true
 			}
 		}
@@ -739,6 +747,7 @@ func buildRepoObservationsFromSeries(
 		ErrorsByEval:        errorsByEval,
 		ErrorsByCommit:      errorsByCommit,
 		LatestAttemptCommit: latestAttemptCommit,
+		ExpectedFailByEval:  expectedFailByEval,
 		AllEvalIDs:          allEvalIDs,
 		Suites:              suites,
 		SortedSuites:        sortedSuites,
@@ -834,6 +843,7 @@ func suiteScores(obs *RepoObservations) RepoScores {
 			evalScoresInSuite = append(evalScoresInSuite, EvalScore{
 				ID:                 evalID,
 				EvalSet:            evalSet,
+				ExpectedFail:       obs.ExpectedFailByEval[evalID],
 				Point:              evalEst.Point,
 				ScoreStr:           evalScoreStr,
 				CIStr:              evalCIStr,
@@ -964,16 +974,29 @@ func suiteScores(obs *RepoObservations) RepoScores {
 		sortedSuiteNames = append(sortedSuiteNames, suiteName)
 	}
 
-	// Overall headline score across all tracked scored evals
+	// Overall headline score across tracked scored evals, excluding evals whose latest baseline execution is expectedFail.
 	var overallPoint float64
+	var headlineSuites int
 	var allNewestObservations []EvalObservation
 	for _, suiteName := range sortedSuiteNames {
 		suiteResult := suitesResult[suiteName]
-		overallPoint += suiteResult.Point
-		allNewestObservations = append(allNewestObservations, suiteResult.NewestObservations...)
+		var suiteHeadlineSum float64
+		var suiteHeadlineCount int
+		for _, evalScore := range suiteResult.Evals {
+			if evalScore.ExpectedFail {
+				continue
+			}
+			suiteHeadlineSum += evalScore.Point
+			suiteHeadlineCount++
+			allNewestObservations = append(allNewestObservations, evalScore.NewestObservations...)
+		}
+		if suiteHeadlineCount > 0 {
+			overallPoint += suiteHeadlineSum / float64(suiteHeadlineCount)
+			headlineSuites++
+		}
 	}
-	if len(sortedSuiteNames) > 0 {
-		overallPoint /= float64(len(sortedSuiteNames))
+	if headlineSuites > 0 {
+		overallPoint /= float64(headlineSuites)
 	}
 	overallPooled := pooledObservationEstimate(allNewestObservations, 0.95)
 	overallScoreStr := fmt.Sprintf("%.2f", overallPoint)
@@ -1106,7 +1129,11 @@ func (obs *RepoObservations) OverallSparklineItems(sparklineCommits []CommitEntr
 		}
 		var commitObservations []EvalObservation
 		for _, obsList := range obs.ByCommit {
-			commitObservations = append(commitObservations, obsList[commit.SHA]...)
+			for _, observation := range obsList[commit.SHA] {
+				if !observation.ExpectedFail {
+					commitObservations = append(commitObservations, observation)
+				}
+			}
 		}
 		if len(commitObservations) > 0 {
 			commitEstimate := pooledObservationEstimate(commitObservations, 0.95)

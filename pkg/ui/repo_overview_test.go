@@ -2889,3 +2889,66 @@ func TestRepoOverviewJSONEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestRepoOverview_ExpectedFailExcludedFromHeadline(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	rate100, rate0 := 1.0, 0.0
+	ref := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "eval-runner"}
+
+	commit1Run := createTestRun("base-c1", "main", "1111111111111111111111111111111111111111", now.Add(-time.Hour), []v1alpha1.EvalStatus{
+		{ID: "suite/passing", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100},
+		{ID: "suite/xfail", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 0, SuccessRate: &rate0, ExpectedFail: true},
+	})
+	obs := buildRepoObservations([]v1alpha1.Run{*commit1Run}, ref, "main", "", "", false)
+	if scores := suiteScores(obs); scores.OverallEst.N != 10 || math.Abs(scores.OverallEst.Point-1.0) > 1e-9 {
+		t.Fatalf("OverallEst = (point=%.2f, n=%d), want (1.00, 10)", scores.OverallEst.Point, scores.OverallEst.N)
+	}
+	view := buildRepoOverviewView(obs, "eval-runner", repoOverviewQueryParams{Status: EvalStatusBucketAll, Sort: EvalSortScoreAsc})
+	if view.OverallScorePercent != "100.0%" || view.OverallSamples != 10 || view.ExpectedFailCount != 1 || len(view.Evals) != 2 || !view.Evals[0].ExpectedFail || view.Evals[0].ID != "suite/xfail" {
+		t.Fatalf("unexpected overview: score=%s n=%d xfail=%d evals=%+v", view.OverallScorePercent, view.OverallSamples, view.ExpectedFailCount, view.Evals)
+	}
+
+	server := setupBadgeTestServer(t, commit1Run)
+	overviewRec, badgeRec := httptest.NewRecorder(), httptest.NewRecorder()
+	server.ServeHTTP(overviewRec, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil))
+	server.ServeHTTP(badgeRec, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json", nil))
+	for _, want := range []string{"100.0%", "1 expected fail excluded", "suite/xfail", "expected fail"} {
+		if !strings.Contains(overviewRec.Body.String(), want) {
+			t.Errorf("overview HTML missing %q", want)
+		}
+	}
+	if !strings.Contains(badgeRec.Body.String(), `"message":"100%`) || !strings.Contains(badgeRec.Body.String(), `"color":"green"`) {
+		t.Errorf("badge.json = %s, want 100%% green", badgeRec.Body.String())
+	}
+
+	// Flipping expectedFail both directions (true->false and false->true) preserves each commit's own sparkline point.
+	commit2Run := createTestRun("base-c2", "main", "2222222222222222222222222222222222222222", now, []v1alpha1.EvalStatus{
+		{ID: "suite/passing", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 0, SuccessRate: &rate0, ExpectedFail: true},
+		{ID: "suite/xfail", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 10, SuccessRate: &rate100, ExpectedFail: false},
+	})
+	obsFlipped := buildRepoObservations([]v1alpha1.Run{*commit1Run, *commit2Run}, ref, "main", "", "", false)
+	sparkFlipped := obsFlipped.OverallSparklineItems(obsFlipped.Commits)
+	if len(sparkFlipped) != 2 || !sparkFlipped[0].HasPoint || sparkFlipped[0].SamplesCount != 10 || math.Abs(*sparkFlipped[0].SuccessRate-1.0) > 1e-9 || !sparkFlipped[1].HasPoint || sparkFlipped[1].SamplesCount != 10 || math.Abs(*sparkFlipped[1].SuccessRate-1.0) > 1e-9 {
+		t.Fatalf("sparkFlipped = %+v, want two 1.0 points with n=10 each", sparkFlipped)
+	}
+
+	// All-expectedFail branch renders "—" with excluded count and badge "no data" without NaN.
+	allXFailRun := createTestRun("base-all-xfail", "main", "3333333333333333333333333333333333333333", now, []v1alpha1.EvalStatus{
+		{ID: "suite/xfail", Phase: v1alpha1.EvalPhaseCompleted, Samples: 10, Successes: 0, SuccessRate: &rate0, ExpectedFail: true},
+	})
+	allXFailObs := buildRepoObservations([]v1alpha1.Run{*allXFailRun}, ref, "main", "", "", false)
+	allXFailView := buildRepoOverviewView(allXFailObs, "eval-runner", repoOverviewQueryParams{Status: EvalStatusBucketAll, Sort: EvalSortScoreAsc})
+	if allXFailView.HasOverallScore || allXFailView.OverallScorePercent != "—" || allXFailView.ExpectedFailCount != 1 {
+		t.Fatalf("all-expectedFail overview = (has=%v score=%s xfail=%d), want (false, —, 1)", allXFailView.HasOverallScore, allXFailView.OverallScorePercent, allXFailView.ExpectedFailCount)
+	}
+	allXFailServer := setupBadgeTestServer(t, allXFailRun)
+	allXFailHTML, allXFailBadge := httptest.NewRecorder(), httptest.NewRecorder()
+	allXFailServer.ServeHTTP(allXFailHTML, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner", nil))
+	allXFailServer.ServeHTTP(allXFailBadge, httptest.NewRequest(http.MethodGet, "/github.com/gke-labs/eval-runner/badge.json", nil))
+	if !strings.Contains(allXFailHTML.Body.String(), "1 expected fail excluded") || strings.Contains(allXFailHTML.Body.String(), "NaN") {
+		t.Errorf("unexpected all-expectedFail overview HTML")
+	}
+	if !strings.Contains(allXFailBadge.Body.String(), `"message":"no data"`) {
+		t.Errorf("all-expectedFail badge.json = %s, want no data", allXFailBadge.Body.String())
+	}
+}

@@ -26,8 +26,10 @@ import (
 // ComparisonEvidenceEval spotlights one targeted, new, or changed eval in the PR Evidence Summary.
 type ComparisonEvidenceEval struct {
 	ComparisonEvalRow
-	Reasons []string `json:"reasons,omitempty"`
-	Latency string   `json:"latency,omitempty"`
+	Reasons              []string `json:"reasons,omitempty"`
+	Latency              string   `json:"latency,omitempty"`
+	BaseRatePercent      string   `json:"-"`
+	CandidateRatePercent string   `json:"-"`
 }
 
 // RegressionSweepSummary summarizes the regression sweep across paired evals in plain language.
@@ -49,6 +51,7 @@ type ComparisonEvidenceSummary struct {
 	Headline           string                   `json:"headline"`
 	HeadlineChip       string                   `json:"-"`
 	TargetedEvals      []ComparisonEvidenceEval `json:"targetedEvals,omitempty"`
+	RedToGreenCount    int                      `json:"redToGreenCount,omitempty"`
 	NewEvalsCount      int                      `json:"newEvalsCount,omitempty"`
 	NewEvalsPassed     int                      `json:"newEvalsPassed,omitempty"`
 	UnrunNewEvalsCount int                      `json:"unrunNewEvalsCount,omitempty"`
@@ -58,7 +61,7 @@ type ComparisonEvidenceSummary struct {
 }
 
 func evidenceReasonChipClass(reason string) string {
-	return cmp.Or(map[string]string{"regressed": "bad", "failed": "bad", "partial": "warn", "improved": "good", "new": "indigo"}[reason], "neutral")
+	return cmp.Or(map[string]string{"regressed": "bad", "failed": "bad", "Red → Green": "good", "partial": "warn", "improved": "good", "new": "indigo"}[reason], "neutral")
 }
 
 func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvidenceSummary {
@@ -68,7 +71,7 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 
 	var targeted []ComparisonEvidenceEval
 	var sweep RegressionSweepSummary
-	var newCount, newPassed, newFailed, newRunning, matchedCount int
+	var redToGreenCount, newCount, newPassed, newFailed, newRunning, matchedCount int
 
 	for _, row := range view.Evals {
 		if row.CandidateOnly && !row.ZeroOverlap {
@@ -103,6 +106,11 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 			}
 		}
 
+		isRedToGreen := row.RedToGreen && !row.CandidateOnly &&
+			row.Label != string(v1alpha1.ComparisonEvalLabelSkipped) &&
+			row.Label != string(v1alpha1.ComparisonEvalLabelRunning) &&
+			row.StatusClass != "pending"
+
 		var reasons []string
 		if row.Label == string(v1alpha1.ComparisonEvalLabelRegressed) {
 			reasons = append(reasons, "regressed")
@@ -119,7 +127,10 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 				reasons = append(reasons, "new")
 			}
 		}
-		if row.Label == string(v1alpha1.ComparisonEvalLabelImproved) {
+		if isRedToGreen {
+			redToGreenCount++
+			reasons = append(reasons, "Red → Green")
+		} else if row.Label == string(v1alpha1.ComparisonEvalLabelImproved) {
 			reasons = append(reasons, "improved")
 		}
 		if row.Affinity == v1alpha1.ComparisonEvalAffinityMatched {
@@ -127,11 +138,21 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 			reasons = append(reasons, "matched")
 		}
 		if len(reasons) > 0 {
-			targeted = append(targeted, ComparisonEvidenceEval{
+			evidenceEval := ComparisonEvidenceEval{
 				ComparisonEvalRow: row,
 				Reasons:           reasons,
 				Latency:           cmp.Or(row.CandLatencyStr, row.LatencyStr),
-			})
+			}
+			evidenceEval.RedToGreen = isRedToGreen
+			if isRedToGreen {
+				if row.BaseRateValue != nil {
+					evidenceEval.BaseRatePercent = formatScorePercentWhole(*row.BaseRateValue)
+				}
+				if row.CandidateRateValue != nil {
+					evidenceEval.CandidateRatePercent = formatScorePercentWhole(*row.CandidateRateValue)
+				}
+			}
+			targeted = append(targeted, evidenceEval)
 		}
 	}
 
@@ -143,12 +164,13 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	if view.SelectedEvalSet != "" && effectiveVerdict == v1alpha1.ComparisonVerdictImproved && sweep.ImprovedCount == 0 {
 		effectiveVerdict = ""
 	}
-	headline, headlineChip := evidenceHeadline(effectiveVerdict, sweep, view.CandidateSummary, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
+	headline, headlineChip := evidenceHeadline(effectiveVerdict, sweep, view.CandidateSummary, redToGreenCount, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
 
 	return &ComparisonEvidenceSummary{
 		Headline:           headline,
 		HeadlineChip:       headlineChip,
 		TargetedEvals:      targeted,
+		RedToGreenCount:    redToGreenCount,
 		NewEvalsCount:      newCount,
 		NewEvalsPassed:     newPassed,
 		UnrunNewEvalsCount: len(view.UnrunNewEvals),
@@ -158,7 +180,7 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	}
 }
 
-var evidenceBucketOrder = map[string]int{"regressed": 0, "failed": 0, "partial": 1, "new": 1, "improved": 2, "matched": 3}
+var evidenceBucketOrder = map[string]int{"regressed": 0, "failed": 0, "Red → Green": 1, "partial": 2, "new": 2, "improved": 3, "matched": 4}
 
 func sortEvidenceEvals(evals []ComparisonEvidenceEval) {
 	newRank := func(eval ComparisonEvidenceEval) int {
@@ -183,13 +205,13 @@ func sortEvidenceEvals(evals []ComparisonEvidenceEval) {
 			if left.DeltaValue != nil && right.DeltaValue != nil && *left.DeltaValue != *right.DeltaValue {
 				return cmp.Compare(*left.DeltaValue, *right.DeltaValue)
 			}
-		case 1:
-			if order := cmp.Compare(newRank(left), newRank(right)); order != 0 {
-				return order
-			}
-		case 2:
+		case 1, 3:
 			if left.DeltaValue != nil && right.DeltaValue != nil && *left.DeltaValue != *right.DeltaValue {
 				return cmp.Compare(*right.DeltaValue, *left.DeltaValue)
+			}
+		case 2:
+			if order := cmp.Compare(newRank(left), newRank(right)); order != 0 {
+				return order
 			}
 		}
 		return cmp.Compare(left.ID, right.ID)
@@ -234,7 +256,7 @@ func populateRegressionSweep(sweep *RegressionSweepSummary, isRunning bool) {
 	}
 }
 
-func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepSummary, candidateSummary *CandidateRunSummary, newCount, newPassed, newFailed, unrunNew int, isRunning bool) (string, string) {
+func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepSummary, candidateSummary *CandidateRunSummary, redToGreenCount, newCount, newPassed, newFailed, unrunNew int, isRunning bool) (string, string) {
 	switch {
 	case sweep.RegressedCount > 0:
 		return fmt.Sprintf("%s detected", pluralCount(sweep.RegressedCount, "regression", "regressions")), "bad"
@@ -244,6 +266,10 @@ func evidenceHeadline(verdict v1alpha1.ComparisonVerdict, sweep RegressionSweepS
 		return "New eval failures", "bad"
 	case candidateSummary != nil && (candidateSummary.Failed > 0 || candidateSummary.Partial > 0):
 		return "Candidate eval failures", "bad"
+	case redToGreenCount > 0 && sweep.PairedEvals > redToGreenCount:
+		return fmt.Sprintf("%s · no regressions detected", pluralCount(redToGreenCount, "Red → Green win", "Red → Green wins")), "good"
+	case redToGreenCount > 0:
+		return pluralCount(redToGreenCount, "Red → Green win", "Red → Green wins"), "good"
 	case verdict == v1alpha1.ComparisonVerdictImproved:
 		return "Improved", "good"
 	case newCount > 0 && newPassed == newCount && unrunNew == 0 && sweep.PairedEvals > 0:

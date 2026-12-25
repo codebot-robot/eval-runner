@@ -151,3 +151,90 @@ func TestComputeRunDeltas_Latency(t *testing.T) {
 	assertDelta(t, "missing latency", ComputeRunDeltas(nil, base, &v1alpha1.Run{}).Latency, "—", deltaClassMissing)
 	assertDelta(t, "NaN and Inf latency ignored", ComputeRunDeltas(nil, runWithP50(math.NaN(), math.Inf(1)), runWithP50(10.0, math.Inf(-1))).Latency, "—", deltaClassMissing)
 }
+
+func TestComparisonEvidenceSummary_RedToGreen(t *testing.T) {
+	rate := func(value float64) *float64 { return &value }
+	repo := RepoRef{Host: "github.com", Owner: "gke-labs", Name: "kube-agents"}
+	baseRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "base-aaaa111", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: []v1alpha1.EvalStatus{
+			{ID: "session/remembers-fact", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "session/still-xfail", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "session/partial", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 1, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "session/failed-cand", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "session/errored-cand", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "core/healthy", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: rate(1.0)},
+		}},
+	}
+	candRun := &v1alpha1.Run{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-10771-bbbb222", Namespace: "eval-runner"},
+		Status: v1alpha1.RunStatus{Phase: v1alpha1.RunPhaseCompleted, Evals: []v1alpha1.EvalStatus{
+			{ID: "session/remembers-fact", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, Successes: 3, SuccessRate: rate(1.0)},
+			{ID: "session/still-xfail", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, SuccessRate: rate(0.0), ExpectedFail: true},
+			{ID: "session/partial", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 2, Successes: 1, SuccessRate: rate(0.5)},
+			{ID: "session/failed-cand", EvalSet: "session", Phase: v1alpha1.EvalPhaseFailed, Samples: 3, Successes: 3, SuccessRate: rate(1.0)},
+			{ID: "session/errored-cand", EvalSet: "session", Phase: v1alpha1.EvalPhaseCompleted, Samples: 3, Successes: 3, ErrorSamples: 1, SuccessRate: rate(1.0)},
+			{ID: "core/healthy", EvalSet: "core", Phase: v1alpha1.EvalPhaseCompleted, Samples: 5, Successes: 5, SuccessRate: rate(1.0)},
+		}},
+	}
+	comp := &v1alpha1.Comparison{
+		ObjectMeta: metav1.ObjectMeta{Name: "pr-10771", Namespace: "eval-runner"},
+		Spec:       v1alpha1.ComparisonSpec{Baseline: v1alpha1.ComparisonRunRef{Run: baseRun.Name}, Candidate: v1alpha1.ComparisonRunRef{Run: candRun.Name}},
+		Status: v1alpha1.ComparisonStatus{Phase: v1alpha1.ComparisonPhaseCompleted, Verdict: v1alpha1.ComparisonVerdictInconclusive, Evals: []v1alpha1.ComparisonEvalStatus{
+			{ID: "session/remembers-fact", Label: v1alpha1.ComparisonEvalLabelInconclusive, BaseRate: rate(0.0), CandidateRate: rate(1.0), Delta: rate(1.0), Pairs: 3, SamplesRun: 3},
+			{ID: "session/still-xfail", Label: v1alpha1.ComparisonEvalLabelUnchanged, BaseRate: rate(0.0), CandidateRate: rate(0.0), Delta: rate(0.0), Pairs: 3, SamplesRun: 3},
+			{ID: "session/partial", Label: v1alpha1.ComparisonEvalLabelInconclusive, BaseRate: rate(0.0), CandidateRate: rate(0.5), Delta: rate(0.5), Pairs: 2, SamplesRun: 2},
+			{ID: "session/failed-cand", Label: v1alpha1.ComparisonEvalLabelInconclusive, BaseRate: rate(0.0), CandidateRate: rate(1.0), Delta: rate(1.0), Pairs: 3, SamplesRun: 3},
+			{ID: "session/errored-cand", Label: v1alpha1.ComparisonEvalLabelInconclusive, BaseRate: rate(0.0), CandidateRate: rate(1.0), Delta: rate(1.0), Pairs: 3, SamplesRun: 3},
+			{ID: "core/healthy", Label: v1alpha1.ComparisonEvalLabelUnchanged, BaseRate: rate(1.0), CandidateRate: rate(1.0), Delta: rate(0.0), Pairs: 5, SamplesRun: 5},
+		}},
+	}
+
+	view := NewComparisonDetailView(comp, baseRun, candRun, repo, "")
+	for _, row := range view.Evals {
+		if want := row.ID == "session/remembers-fact"; row.RedToGreen != want {
+			t.Errorf("row %s RedToGreen = %v, want %v", row.ID, row.RedToGreen, want)
+		}
+	}
+	if isRedToGreenEval(true, false, rate(0.0), rate(1.0), v1alpha1.EvalPhaseRunning, 0) {
+		t.Errorf("expected running candidate eval not to qualify as Red -> Green")
+	}
+	summary := view.EvidenceSummary
+	if summary == nil || summary.RedToGreenCount != 1 || summary.HeadlineChip != "good" || summary.Headline != "1 Red → Green win · no regressions detected" ||
+		len(summary.TargetedEvals) != 1 || summary.TargetedEvals[0].ID != "session/remembers-fact" || summary.TargetedEvals[0].BaseRatePercent != "0%" || summary.TargetedEvals[0].CandidateRatePercent != "100%" {
+		t.Fatalf("unexpected evidence summary: %+v", summary)
+	}
+
+	var rendered bytes.Buffer
+	if err := tmplComparisonDetail.Execute(&rendered, view); err != nil {
+		t.Fatalf("execute comparison detail template: %v", err)
+	}
+	for _, want := range []string{"1 Red → Green win · no regressions detected", "Red → Green", ">0%</a> → <a", ">100%</a>"} {
+		if !strings.Contains(rendered.String(), want) {
+			t.Errorf("comparison HTML missing %q", want)
+		}
+	}
+	md := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{Comparison: comp, CandidateRun: candRun})
+	for _, want := range []string{"## PR Evidence Summary — 1 Red → Green win · no regressions detected", "| session/remembers-fact | Red → Green | [0%](", " → [100%](", "0% → 100%"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("comparison markdown missing %q", want)
+		}
+	}
+
+	compWithRegression := comp.DeepCopy()
+	compWithRegression.Status.Verdict = v1alpha1.ComparisonVerdictRegressed
+	compWithRegression.Status.Evals[5] = v1alpha1.ComparisonEvalStatus{ID: "core/healthy", Label: v1alpha1.ComparisonEvalLabelRegressed, BaseRate: rate(1.0), CandidateRate: rate(0.2), Delta: rate(-0.8), Pairs: 5, SamplesRun: 5}
+	regressedView := NewComparisonDetailView(compWithRegression, baseRun, candRun, repo, "")
+	if regressedView.EvidenceSummary.Headline != "1 regression detected" || len(regressedView.EvidenceSummary.TargetedEvals) != 2 || regressedView.EvidenceSummary.TargetedEvals[0].ID != "core/healthy" {
+		t.Fatalf("expected regression headline and priority before Red -> Green, got %+v", regressedView.EvidenceSummary)
+	}
+
+	// Filtering by ?evalSet= scopes Red -> Green spotlighting to the selected evalSet only.
+	sessionView := NewComparisonDetailView(comp, baseRun, candRun, repo, "")
+	applyComparisonEvalSetFilter(&sessionView, comp, baseRun, candRun, nil, "session")
+	coreView := NewComparisonDetailView(comp, baseRun, candRun, repo, "")
+	applyComparisonEvalSetFilter(&coreView, comp, baseRun, candRun, nil, "core")
+	if sessionView.EvidenceSummary.RedToGreenCount != 1 || coreView.EvidenceSummary.RedToGreenCount != 0 || coreView.EvidenceSummary.Headline != "No regressions" {
+		t.Fatalf("evalSet filter mismatch: session=%+v core=%+v", sessionView.EvidenceSummary, coreView.EvidenceSummary)
+	}
+}

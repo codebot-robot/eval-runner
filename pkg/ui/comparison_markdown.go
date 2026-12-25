@@ -185,6 +185,9 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 			if candidateEval.Phase == v1alpha1.EvalPhaseFailed && !strings.Contains(label, "failed") {
 				label = strings.TrimSpace(label + " (failed)")
 			}
+		case row.RedToGreen:
+			tier = 2
+			label = "Red → Green"
 		case row.Label == string(v1alpha1.ComparisonEvalLabelUnchanged):
 			unchangedItems = append(unchangedItems, fmt.Sprintf("%s (%s→%s, n=%d)", escapedID, row.BaseRate, row.CandRate, row.Pairs))
 		case strings.HasPrefix(row.Delta, "-") && row.Delta != "-0.00":
@@ -199,7 +202,11 @@ func RenderComparisonMarkdown(view ComparisonDetailView, options ComparisonMarkd
 			if row.Delta != "—" && row.CILabel != "—" && row.CILabel != "" {
 				deltaCell += " " + row.CILabel
 			}
-			actionable = append(actionable, rankedMarkdownRow{row.ID, tier, []string{escapedID, row.BaseRate + " → " + row.CandRate, deltaCell, fmt.Sprintf("%d", row.Pairs), EscapeMarkdownCell(label), errorText, samples}})
+			rateTransition := row.BaseRate + " → " + row.CandRate
+			if row.RedToGreen && row.BaseRateValue != nil && row.CandidateRateValue != nil {
+				rateTransition = formatScorePercentWhole(*row.BaseRateValue) + " → " + formatScorePercentWhole(*row.CandidateRateValue)
+			}
+			actionable = append(actionable, rankedMarkdownRow{row.ID, tier, []string{escapedID, rateTransition, deltaCell, fmt.Sprintf("%d", row.Pairs), EscapeMarkdownCell(label), errorText, samples}})
 		}
 	}
 
@@ -306,7 +313,12 @@ func formatEvidenceRateMarkdown(eval ComparisonEvidenceEval) string {
 		}
 		return rateLink(eval.CandRate, eval.CandSamplesLink) + suffix
 	}
-	cell := rateLink(eval.BaseRate, eval.BaseSamplesLink) + " → " + rateLink(eval.CandRate, eval.CandSamplesLink)
+	baseRate, candidateRate := eval.BaseRate, eval.CandRate
+	if eval.RedToGreen {
+		baseRate = cmp.Or(eval.BaseRatePercent, baseRate)
+		candidateRate = cmp.Or(eval.CandidateRatePercent, candidateRate)
+	}
+	cell := rateLink(baseRate, eval.BaseSamplesLink) + " → " + rateLink(candidateRate, eval.CandSamplesLink)
 	if eval.Delta != "" && eval.Delta != "—" {
 		cell += fmt.Sprintf(" (%s)", EscapeMarkdownCell(eval.Delta))
 	}

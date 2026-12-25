@@ -1109,7 +1109,9 @@ const repoOverviewTemplate = `
           <span class="hero-score score-{{ .OverallScoreClass }}">{{ .OverallScorePercent }}</span>
           {{- if .HasOverallScore }}
           <span class="hero-ci">{{ .OverallCIPercent }}</span>
-          <span class="hero-samples">95% CI · n={{ .OverallSamples }}</span>
+          <span class="hero-samples">95% CI · n={{ .OverallSamples }}{{- if gt .ExpectedFailCount 0 }} · {{ .ExpectedFailCount }} expected fail excluded{{- end }}</span>
+          {{- else if gt .ExpectedFailCount 0 }}
+          <span class="hero-samples">{{ .ExpectedFailCount }} expected fail excluded</span>
           {{- end }}
         </div>
         {{- if .OverallSparkline.HasPoints }}
@@ -1303,6 +1305,9 @@ const repoOverviewTemplate = `
                   {{- if .EvalSet }}
                   <a href="{{ .EvalSetFilterLink }}" class="evalset-badge">{{ .EvalSet }}</a>
                   {{- end }}
+                  {{- if .ExpectedFail }}
+                  <span class="chip warn" style="font-size:11px;padding:1px 7px" title="Declared expectedFail: true in .evals/list; excluded from headline pass rate">expected fail</span>
+                  {{- end }}
                 </div>
               </td>
               {{- range .ModelCells }}
@@ -1374,6 +1379,9 @@ const repoOverviewTemplate = `
                   {{- end }}
                   {{- if .EvalSet }}
                   <a href="{{ .EvalSetFilterLink }}" class="evalset-badge">{{ .EvalSet }}</a>
+                  {{- end }}
+                  {{- if .ExpectedFail }}
+                  <span class="chip warn" style="font-size:11px;padding:1px 7px" title="Declared expectedFail: true in .evals/list; excluded from headline pass rate">expected fail</span>
                   {{- end }}
                   {{- if .IsErrored }}
                   <span class="chip bad">Errored</span>
@@ -1990,6 +1998,10 @@ const evidenceSummaryTemplate = `{{ define "evidence_summary" }}
                     <td class="num">
                       {{- if .CandidateOnly }}
                         {{- if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ .CandRate }}</a>{{ else }}{{ .CandRate }}{{ end }} <span style="font-size:12px;color:var(--muted)">(new)</span>
+                      {{- else if .RedToGreen }}
+                        {{- $base := .BaseRatePercent }}{{ if not $base }}{{ $base = .BaseRate }}{{ end }}
+                        {{- $cand := .CandidateRatePercent }}{{ if not $cand }}{{ $cand = .CandRate }}{{ end }}
+                        {{- if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ $base }}</a>{{ else }}{{ $base }}{{ end }} → {{ if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ $cand }}</a>{{ else }}{{ $cand }}{{ end }}{{ if and .Delta (ne .Delta "—") }} <span style="color:var(--muted)">({{ .Delta }})</span>{{ end }}
                       {{- else }}
                         {{- if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ .BaseRate }}</a>{{ else }}{{ .BaseRate }}{{ end }} → {{ if .CandSamplesLink }}<a href="{{ .CandSamplesLink }}">{{ .CandRate }}</a>{{ else }}{{ .CandRate }}{{ end }}{{ if and .Delta (ne .Delta "—") }} <span style="color:var(--muted)">({{ .Delta }})</span>{{ end }}
                       {{- end }}
@@ -2136,7 +2148,7 @@ const ComparisonTableTemplate = `{{ define "comparison_table" }}
     <tbody>
       {{ range .Evals }}
       <tr>
-        <td class="mono" style="font-weight:600">{{ .ID }}{{ if and .CandidateOnly (not .ZeroOverlap) }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Present in candidate run only (not in baseline)">new</span>{{ end }}</td>{{ if $.HasAffinity }}
+        <td class="mono" style="font-weight:600">{{ .ID }}{{ if and .CandidateOnly (not .ZeroOverlap) }} <span class="chip" style="background:var(--indigo-soft);color:var(--indigo);font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Present in candidate run only (not in baseline)">new</span>{{ else if .RedToGreen }} <span class="chip good" style="font-family:var(--sans);font-size:11px;padding:1px 7px;margin-left:6px" title="Flipped from expectedFail on baseline to passing on candidate">Red → Green</span>{{ end }}</td>{{ if $.HasAffinity }}
         <td class="mono">{{ if .Affinity }}{{ .Affinity }}{{ else }}—{{ end }}</td>{{ end }}
         {{ if eq $.Metric "rate" }}
         <td class="num">{{ if .BaseSamplesLink }}<a href="{{ .BaseSamplesLink }}">{{ .BaseRate }}</a>{{ else }}{{ .BaseRate }}{{ end }}</td>
