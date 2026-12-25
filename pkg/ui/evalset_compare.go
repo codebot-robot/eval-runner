@@ -93,18 +93,34 @@ type EvalSetCompareView struct {
 	Version           string                `json:"-"`
 }
 
-func evalSetCompareURL(ref RepoRef, suffix, left, right, explicitBranch, model, linkNamespace string) string {
+func sideBySideCompareURL(ref RepoRef, basePath, suffix, left, right, explicitBranch, scopeKey, scopeValue, linkNamespace string) string {
 	query := url.Values{}
-	for _, entry := range [][2]string{{"left", left}, {"right", right}, {"branch", explicitBranch}, {"model", normalizeOverviewModelParam(model)}} {
+	for _, entry := range [][2]string{{"left", left}, {"right", right}, {"branch", explicitBranch}, {scopeKey, scopeValue}} {
 		if entry[1] != "" {
 			query.Set(entry[0], entry[1])
 		}
 	}
-	path := "/evalsets/compare" + suffix
+	path := basePath + suffix
 	if encoded := query.Encode(); encoded != "" {
 		path += "?" + encoded
 	}
 	return repoLink(ref, path, linkNamespace)
+}
+
+func selectComparePair(available []string, leftParam, rightParam string) (string, string) {
+	left, right := strings.TrimSpace(leftParam), strings.TrimSpace(rightParam)
+	for _, candidate := range available {
+		if left == "" && candidate != right {
+			left = candidate
+		} else if right == "" && candidate != left {
+			right = candidate
+		}
+	}
+	return left, right
+}
+
+func evalSetCompareURL(ref RepoRef, suffix, left, right, explicitBranch, model, linkNamespace string) string {
+	return sideBySideCompareURL(ref, "/evalsets/compare", suffix, left, right, explicitBranch, "model", normalizeOverviewModelParam(model), linkNamespace)
 }
 
 func evalSetCompareOverviewLink(ref RepoRef, params repoOverviewQueryParams, evalSetGroups map[string]*evalGroupAccumulator) string {
@@ -125,7 +141,7 @@ func evalSetCompareOverviewLink(ref RepoRef, params repoOverviewQueryParams, eva
 	return evalSetCompareURL(ref, "", left, right, params.ExplicitBranch, params.Model, params.LinkNamespace)
 }
 
-func collectEvalSetSides(observations *RepoObservations, preserveBranch bool) map[string]map[string]EvalSetCompareSide {
+func collectCompareSidesByGroup(observations *RepoObservations, preserveBranch bool, groupKey func(evalSet string) string) map[string]map[string]EvalSetCompareSide {
 	commitRank := make(map[string]int, len(observations.Commits))
 	for index, commit := range observations.Commits {
 		commitRank[commit.SHA] = index
@@ -138,16 +154,17 @@ func collectEvalSetSides(observations *RepoObservations, preserveBranch bool) ma
 	latest := make(map[string]map[string]*latestEval)
 	entryFor := func(evalSet, evalID, commitSHA string) *latestEval {
 		rank, ok := commitRank[commitSHA]
-		if !ok || evalSet == "" || evalID == "" {
+		group := groupKey(evalSet)
+		if !ok || group == "" || evalID == "" {
 			return nil
 		}
-		if latest[evalSet] == nil {
-			latest[evalSet] = make(map[string]*latestEval)
+		if latest[group] == nil {
+			latest[group] = make(map[string]*latestEval)
 		}
-		entry := latest[evalSet][evalID]
+		entry := latest[group][evalID]
 		if entry == nil || rank > entry.bestRank {
 			entry = &latestEval{bestRank: rank}
-			latest[evalSet][evalID] = entry
+			latest[group][evalID] = entry
 		}
 		if rank < entry.bestRank {
 			return nil
@@ -168,7 +185,7 @@ func collectEvalSetSides(observations *RepoObservations, preserveBranch bool) ma
 	}
 
 	result := make(map[string]map[string]EvalSetCompareSide, len(latest))
-	for evalSet, evalMap := range latest {
+	for group, evalMap := range latest {
 		sides := make(map[string]EvalSetCompareSide, len(evalMap))
 		for evalID, entry := range evalMap {
 			side := EvalSetCompareSide{
@@ -208,9 +225,13 @@ func collectEvalSetSides(observations *RepoObservations, preserveBranch bool) ma
 			}
 			sides[evalID] = side
 		}
-		result[evalSet] = sides
+		result[group] = sides
 	}
 	return result
+}
+
+func collectEvalSetSides(observations *RepoObservations, preserveBranch bool) map[string]map[string]EvalSetCompareSide {
+	return collectCompareSidesByGroup(observations, preserveBranch, func(evalSet string) string { return evalSet })
 }
 
 type matchedEvalPair struct{ name, leftID, rightID string }
@@ -299,13 +320,13 @@ func formatEvalSetRateDelta(leftRate, rightRate float64, basis string) (MetricDe
 	return MetricDelta{Text: text + " pp", Title: fmt.Sprintf("%s → %s%s", formatScorePercent(leftRate), formatScorePercent(rightRate), basis), Class: directionClass(sign, true)}, sign
 }
 
-func computeEvalSetMetricDeltas(leftSeconds, rightSeconds float64, leftCost, rightCost *float64, basis string) (MetricDelta, MetricDelta) {
-	latency := missingDelta("Latency is missing from one or both evalSets")
+func computeSideBySideMetricDeltas(leftSeconds, rightSeconds float64, leftCost, rightCost *float64, basis, entityPlural string) (MetricDelta, MetricDelta) {
+	latency := missingDelta("Latency is missing from one or both " + entityPlural)
 	if leftSeconds > 0 && rightSeconds > 0 {
 		text, sign := pooling.SignedFixed((rightSeconds-leftSeconds)/leftSeconds*100.0, 1)
 		latency = MetricDelta{Text: text + "%", Title: fmt.Sprintf("%s → %s%s", formatDurationSeconds(leftSeconds), formatDurationSeconds(rightSeconds), basis), Class: directionClass(sign, false)}
 	}
-	cost := missingDelta("Cost is missing from one or both evalSets")
+	cost := missingDelta("Cost is missing from one or both " + entityPlural)
 	if leftCost != nil && rightCost != nil {
 		diff := *rightCost - *leftCost
 		text, sign := signedUSD(diff)
@@ -318,25 +339,15 @@ func computeEvalSetMetricDeltas(leftSeconds, rightSeconds float64, leftCost, rig
 	return latency, cost
 }
 
-func buildEvalSetCompareView(observations *RepoObservations, namespace, explicitBranch, leftParam, rightParam string) EvalSetCompareView {
-	byEvalSet := collectEvalSetSides(observations, explicitBranch != "" || observations.Branch != defaultRepoBranch)
-	available := slices.Collect(maps.Keys(byEvalSet))
-	slices.SortFunc(available, func(a, b string) int {
-		return cmp.Or(cmp.Compare(len(byEvalSet[b]), len(byEvalSet[a])), cmp.Compare(a, b))
-	})
-	leftEvalSet, rightEvalSet := strings.TrimSpace(leftParam), strings.TrimSpace(rightParam)
-	for _, candidate := range available {
-		if leftEvalSet == "" && candidate != rightEvalSet {
-			leftEvalSet = candidate
-		} else if rightEvalSet == "" && candidate != leftEvalSet {
-			rightEvalSet = candidate
-		}
-	}
-	leftMap, rightMap := byEvalSet[leftEvalSet], byEvalSet[rightEvalSet]
-	pairs, leftOnlyIDs, rightOnlyIDs := matchEvalSetIDs(leftEvalSet, slices.Collect(maps.Keys(leftMap)), rightEvalSet, slices.Collect(maps.Keys(rightMap)))
-
-	var leftRateSum, rightRateSum, leftDurationSum, rightDurationSum, leftCostSum, rightCostSum float64
-	var scoredCount, durationCount, costCount int
+func buildSideBySideComparison(
+	leftMap, rightMap map[string]EvalSetCompareSide,
+	pairs []matchedEvalPair,
+	leftOnlyIDs, rightOnlyIDs []string,
+	entityPlural string,
+) (EvalSetCompareSummary, []EvalSetCompareRow, []EvalSetCompareSide, []EvalSetCompareSide) {
+	var leftRateSum, rightRateSum, leftCostSum, rightCostSum float64
+	var leftDurations, rightDurations []float64
+	var scoredCount, costCount int
 	summary := EvalSetCompareSummary{
 		SharedCount: len(pairs), LeftOnlyCount: len(leftOnlyIDs), RightOnlyCount: len(rightOnlyIDs),
 		LeftMeanRateStr: "—", RightMeanRateStr: "—", MeanRateDelta: missingDelta("No shared scored evals"),
@@ -344,7 +355,7 @@ func buildEvalSetCompareView(observations *RepoObservations, namespace, explicit
 	shared := make([]EvalSetCompareRow, 0, len(pairs))
 	for _, pair := range pairs {
 		leftSide, rightSide := leftMap[pair.leftID], rightMap[pair.rightID]
-		latencyDelta, costDelta := computeEvalSetMetricDeltas(leftSide.DurationSeconds, rightSide.DurationSeconds, leftSide.CostUSD, rightSide.CostUSD, "")
+		latencyDelta, costDelta := computeSideBySideMetricDeltas(leftSide.DurationSeconds, rightSide.DurationSeconds, leftSide.CostUSD, rightSide.CostUSD, "", entityPlural)
 		row := EvalSetCompareRow{Name: pair.name, Left: leftSide, Right: rightSide, RateDelta: missingDelta("Score is missing"), LatencyDelta: latencyDelta, CostDelta: costDelta}
 		if leftSide.Rate != nil && rightSide.Rate != nil {
 			diff := *rightSide.Rate - *leftSide.Rate
@@ -362,8 +373,8 @@ func buildEvalSetCompareView(observations *RepoObservations, namespace, explicit
 			}
 		}
 		if leftSide.DurationSeconds > 0 && rightSide.DurationSeconds > 0 {
-			durationCount++
-			leftDurationSum, rightDurationSum = leftDurationSum+leftSide.DurationSeconds, rightDurationSum+rightSide.DurationSeconds
+			leftDurations = append(leftDurations, leftSide.DurationSeconds)
+			rightDurations = append(rightDurations, rightSide.DurationSeconds)
 		}
 		if leftSide.CostUSD != nil && rightSide.CostUSD != nil {
 			costCount++
@@ -386,16 +397,16 @@ func buildEvalSetCompareView(observations *RepoObservations, namespace, explicit
 		summary.ScoredSharedCount, summary.LeftMeanRateStr, summary.RightMeanRateStr = scoredCount, formatScorePercent(leftMean), formatScorePercent(rightMean)
 		summary.MeanRateDelta, _ = formatEvalSetRateDelta(leftMean, rightMean, " over "+pluralEvals(scoredCount))
 	}
-	var leftMeanDuration, rightMeanDuration float64
-	if durationCount > 0 {
-		leftMeanDuration, rightMeanDuration = leftDurationSum/float64(durationCount), rightDurationSum/float64(durationCount)
+	var leftMedianDuration, rightMedianDuration float64
+	if len(leftDurations) > 0 {
+		leftMedianDuration, rightMedianDuration = stats.Median(leftDurations), stats.Median(rightDurations)
 	}
 	var leftTotalCost, rightTotalCost *float64
 	if costCount > 0 {
 		leftTotalCost, rightTotalCost = &leftCostSum, &rightCostSum
 	}
-	summary.LatencyDelta, _ = computeEvalSetMetricDeltas(leftMeanDuration, rightMeanDuration, nil, nil, " over "+pluralEvals(durationCount))
-	_, summary.CostDelta = computeEvalSetMetricDeltas(0, 0, leftTotalCost, rightTotalCost, " over "+pluralEvals(costCount))
+	summary.LatencyDelta, _ = computeSideBySideMetricDeltas(leftMedianDuration, rightMedianDuration, nil, nil, " over "+pluralEvals(len(leftDurations)), entityPlural)
+	_, summary.CostDelta = computeSideBySideMetricDeltas(0, 0, leftTotalCost, rightTotalCost, " over "+pluralEvals(costCount), entityPlural)
 
 	leftOnly, rightOnly := make([]EvalSetCompareSide, 0, len(leftOnlyIDs)), make([]EvalSetCompareSide, 0, len(rightOnlyIDs))
 	for _, id := range leftOnlyIDs {
@@ -404,6 +415,19 @@ func buildEvalSetCompareView(observations *RepoObservations, namespace, explicit
 	for _, id := range rightOnlyIDs {
 		rightOnly = append(rightOnly, rightMap[id])
 	}
+	return summary, shared, leftOnly, rightOnly
+}
+
+func buildEvalSetCompareView(observations *RepoObservations, namespace, explicitBranch, leftParam, rightParam string) EvalSetCompareView {
+	byEvalSet := collectEvalSetSides(observations, explicitBranch != "" || observations.Branch != defaultRepoBranch)
+	available := slices.Collect(maps.Keys(byEvalSet))
+	slices.SortFunc(available, func(a, b string) int {
+		return cmp.Or(cmp.Compare(len(byEvalSet[b]), len(byEvalSet[a])), cmp.Compare(a, b))
+	})
+	leftEvalSet, rightEvalSet := selectComparePair(available, leftParam, rightParam)
+	leftMap, rightMap := byEvalSet[leftEvalSet], byEvalSet[rightEvalSet]
+	pairs, leftOnlyIDs, rightOnlyIDs := matchEvalSetIDs(leftEvalSet, slices.Collect(maps.Keys(leftMap)), rightEvalSet, slices.Collect(maps.Keys(rightMap)))
+	summary, shared, leftOnly, rightOnly := buildSideBySideComparison(leftMap, rightMap, pairs, leftOnlyIDs, rightOnlyIDs, "evalSets")
 	overviewParams := repoOverviewQueryParams{LinkNamespace: observations.LinkNS, ExplicitBranch: explicitBranch, Model: observations.Model}
 	return EvalSetCompareView{
 		ActiveTab: NavTabOverview, Repo: observations.Ref, Namespace: namespace, LinkNamespace: observations.LinkNS,
@@ -418,28 +442,68 @@ func buildEvalSetCompareView(observations *RepoObservations, namespace, explicit
 	}
 }
 
-// RenderEvalSetCompareMarkdown renders a concise, bounded Markdown summary for side-by-side evalSet comparison.
-func RenderEvalSetCompareMarkdown(view EvalSetCompareView) string {
-	leftLabel, rightLabel := EscapeMarkdownCell(cmp.Or(view.LeftEvalSet, "—")), EscapeMarkdownCell(cmp.Or(view.RightEvalSet, "—"))
+type sideBySideCompareData struct {
+	ActiveTab      NavTab
+	Repo           RepoRef
+	LinkNamespace  string
+	Branch         string
+	ExplicitBranch string
+	PageTitle      string
+	Heading        string
+	EntityPlural   string
+	FormPath       string
+	ScopeParam     string
+	ScopeLabel     string
+	ScopeValue     string
+	Left           string
+	Right          string
+	Available      []string
+	Summary        EvalSetCompareSummary
+	Shared         []EvalSetCompareRow
+	LeftOnly       []EvalSetCompareSide
+	RightOnly      []EvalSetCompareSide
+	OverviewLink   string
+	SwapLink       string
+	HTMLURL        string
+	JSONLink       string
+	MarkdownLink   string
+	Version        string
+}
+
+func (view EvalSetCompareView) compareData() sideBySideCompareData {
+	return sideBySideCompareData{
+		ActiveTab: view.ActiveTab, Repo: view.Repo, LinkNamespace: view.LinkNamespace,
+		Branch: view.Branch, ExplicitBranch: view.ExplicitBranch,
+		PageTitle: "Compare EvalSets", Heading: "EvalSet Comparison", EntityPlural: "evalSets",
+		FormPath: "/evalsets/compare", ScopeParam: "model", ScopeLabel: "Model", ScopeValue: view.Model,
+		Left: view.LeftEvalSet, Right: view.RightEvalSet, Available: view.AvailableEvalSets,
+		Summary: view.Summary, Shared: view.Shared, LeftOnly: view.LeftOnly, RightOnly: view.RightOnly,
+		OverviewLink: view.OverviewLink, SwapLink: view.SwapLink, HTMLURL: view.HTMLURL,
+		JSONLink: view.JSONLink, MarkdownLink: view.MarkdownLink, Version: view.Version,
+	}
+}
+
+func renderSideBySideCompareMarkdown(data sideBySideCompareData) string {
+	leftLabel, rightLabel := EscapeMarkdownCell(cmp.Or(data.Left, "—")), EscapeMarkdownCell(cmp.Or(data.Right, "—"))
 	lines := []string{
-		fmt.Sprintf("# EvalSet Comparison: %s vs %s", leftLabel, rightLabel), "",
-		fmt.Sprintf("- **Repository:** %s", EscapeMarkdownCell(view.Repo.String())),
-		fmt.Sprintf("- **Branch:** %s", EscapeMarkdownCell(view.Branch)),
+		fmt.Sprintf("# %s: %s vs %s", data.Heading, leftLabel, rightLabel), "",
+		fmt.Sprintf("- **Repository:** %s", EscapeMarkdownCell(data.Repo.String())),
+		fmt.Sprintf("- **Branch:** %s", EscapeMarkdownCell(data.Branch)),
 	}
-	if view.Model != "" {
-		lines = append(lines, fmt.Sprintf("- **Model:** %s", EscapeMarkdownCell(view.Model)))
+	if data.ScopeValue != "" {
+		lines = append(lines, fmt.Sprintf("- **%s:** %s", data.ScopeLabel, EscapeMarkdownCell(data.ScopeValue)))
 	}
-	if links := joinPair(" · ", markdownLink("HTML", view.HTMLURL), markdownLink("JSON", view.JSONLink)); links != "" {
+	if links := joinPair(" · ", markdownLink("HTML", data.HTMLURL), markdownLink("JSON", data.JSONLink)); links != "" {
 		lines = append(lines, "- **Links:** "+links)
 	}
 	lines = append(lines, "", "## Summary", "",
-		fmt.Sprintf("- **Shared evals:** %d (left-only: %d, right-only: %d)", view.Summary.SharedCount, view.Summary.LeftOnlyCount, view.Summary.RightOnlyCount))
-	if view.Summary.ScoredSharedCount > 0 {
+		fmt.Sprintf("- **Shared evals:** %d (left-only: %d, right-only: %d)", data.Summary.SharedCount, data.Summary.LeftOnlyCount, data.Summary.RightOnlyCount))
+	if data.Summary.ScoredSharedCount > 0 {
 		lines = append(lines,
-			fmt.Sprintf("- **Mean pass rate:** %s → %s (%s)", view.Summary.LeftMeanRateStr, view.Summary.RightMeanRateStr, view.Summary.MeanRateDelta.Text),
-			fmt.Sprintf("- **Parity / deltas:** %d parity, %d right higher, %d left higher", view.Summary.ParityCount, view.Summary.RightHigherCount, view.Summary.LeftHigherCount))
+			fmt.Sprintf("- **Mean pass rate:** %s → %s (%s)", data.Summary.LeftMeanRateStr, data.Summary.RightMeanRateStr, data.Summary.MeanRateDelta.Text),
+			fmt.Sprintf("- **Parity / deltas:** %d parity, %d right higher, %d left higher", data.Summary.ParityCount, data.Summary.RightHigherCount, data.Summary.LeftHigherCount))
 	}
-	lines = append(lines, fmt.Sprintf("- **Latency delta:** %s", view.Summary.LatencyDelta.Text), fmt.Sprintf("- **Cost delta:** %s", view.Summary.CostDelta.Text))
+	lines = append(lines, fmt.Sprintf("- **Latency delta:** %s", data.Summary.LatencyDelta.Text), fmt.Sprintf("- **Cost delta:** %s", data.Summary.CostDelta.Text))
 	formatSide := func(side EvalSetCompareSide) string {
 		text := side.ScoreStr
 		if side.Samples > 0 {
@@ -453,9 +517,9 @@ func RenderEvalSetCompareMarkdown(view EvalSetCompareView) string {
 		}
 		return fmt.Sprintf("%s → %s", left, right)
 	}
-	if len(view.Shared) > 0 {
+	if len(data.Shared) > 0 {
 		lines = append(lines, "", "## Shared Evals", "", fmt.Sprintf("| Eval | %s | %s | Delta | Latency | Cost |", leftLabel, rightLabel), "|---|---|---|---|---|---|")
-		for _, row := range view.Shared {
+		for _, row := range data.Shared {
 			lines = append(lines, fmt.Sprintf("| %s | %s | %s | %s | %s | %s |",
 				EscapeMarkdownCell(row.Name), formatSide(row.Left), formatSide(row.Right), row.RateDelta.Text,
 				formatPair(row.Left.DurationStr, row.Right.DurationStr, row.LatencyDelta.Text),
@@ -465,7 +529,7 @@ func RenderEvalSetCompareMarkdown(view EvalSetCompareView) string {
 	for _, section := range []struct {
 		label string
 		sides []EvalSetCompareSide
-	}{{leftLabel, view.LeftOnly}, {rightLabel, view.RightOnly}} {
+	}{{leftLabel, data.LeftOnly}, {rightLabel, data.RightOnly}} {
 		if len(section.sides) == 0 {
 			continue
 		}
@@ -476,4 +540,9 @@ func RenderEvalSetCompareMarkdown(view EvalSetCompareView) string {
 		}
 	}
 	return truncateUTF8Markdown(strings.Join(lines, "\n")+"\n", maxSummaryMarkdownBytes)
+}
+
+// RenderEvalSetCompareMarkdown renders a concise, bounded Markdown summary for side-by-side evalSet comparison.
+func RenderEvalSetCompareMarkdown(view EvalSetCompareView) string {
+	return renderSideBySideCompareMarkdown(view.compareData())
 }

@@ -909,6 +909,9 @@ const repoOverviewTemplate = `
       {{- if .HasScore }}<span class="model-option-score">{{ .ScorePercent }}</span>{{- end }}
     </a>
     {{- end }}
+    {{- if .ModelCompareLink }}
+    <a href="{{ .ModelCompareLink }}" class="filter-chip" style="border-style:dashed">Compare models →</a>
+    {{- end }}
   </div>
   {{- end }}
   {{- end }}
@@ -3717,7 +3720,12 @@ func RenderRepoOverview(w io.Writer, view RepoOverviewView) error {
 
 // RenderEvalSetCompare renders the side-by-side evalSet comparison template to the given writer.
 func RenderEvalSetCompare(w io.Writer, view EvalSetCompareView) error {
-	return tmplEvalSetCompare.Execute(w, view)
+	return tmplEvalSetCompare.Execute(w, view.compareData())
+}
+
+// RenderModelCompare renders the side-by-side model comparison template to the given writer.
+func RenderModelCompare(w io.Writer, view ModelCompareView) error {
+	return tmplEvalSetCompare.Execute(w, view.compareData())
 }
 
 const evalSetCompareTemplate = `<!doctype html>
@@ -3725,7 +3733,7 @@ const evalSetCompareTemplate = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ .Repo.Name }} · Compare EvalSets · eval-runner</title>
+  <title>{{ .Repo.Name }} · {{ .PageTitle }} · eval-runner</title>
   <style>` + baseCSS + `</style>
 </head>
 <body>
@@ -3733,9 +3741,9 @@ const evalSetCompareTemplate = `<!doctype html>
   <main class="container">
     <div class="card">
       <div class="card-header">
-        <h1 class="card-title">EvalSet Comparison <span class="chip neutral mono">{{ .Branch }}</span>{{ if .Model }} <span class="chip neutral mono">{{ .Model }}</span>{{ end }}</h1>
+        <h1 class="card-title">{{ .Heading }} <span class="chip neutral mono">{{ .Branch }}</span>{{ if .ScopeValue }} <span class="chip neutral mono">{{ .ScopeValue }}</span>{{ end }}</h1>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          {{- if and .LeftEvalSet .RightEvalSet }}
+          {{- if and .Left .Right }}
           <a href="{{ .SwapLink }}" class="filter-chip">Swap</a>
           <a href="{{ .MarkdownLink }}" class="filter-chip">Markdown</a>
           <a href="{{ .JSONLink }}" class="filter-chip">JSON</a>
@@ -3744,16 +3752,16 @@ const evalSetCompareTemplate = `<!doctype html>
         </div>
       </div>
       <div class="card-body">
-        {{- if ge (len .AvailableEvalSets) 2 }}
-        <form method="GET" action="{{ repoLink .Repo "/evalsets/compare" "" }}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px">
+        {{- if ge (len .Available) 2 }}
+        <form method="GET" action="{{ repoLink .Repo .FormPath "" }}" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:16px">
           {{- if .LinkNamespace }}<input type="hidden" name="namespace" value="{{ .LinkNamespace }}">{{- end }}
           {{- if .ExplicitBranch }}<input type="hidden" name="branch" value="{{ .ExplicitBranch }}">{{- end }}
-          {{- if .Model }}<input type="hidden" name="model" value="{{ .Model }}">{{- end }}
-          <label class="filter-label" for="evalset-left">Left</label>
-          <select id="evalset-left" name="left" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .AvailableEvalSets }}<option value="{{ . }}"{{ if eq . $.LeftEvalSet }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
+          {{- if .ScopeValue }}<input type="hidden" name="{{ .ScopeParam }}" value="{{ .ScopeValue }}">{{- end }}
+          <label class="filter-label" for="compare-left">Left</label>
+          <select id="compare-left" name="left" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .Available }}<option value="{{ . }}"{{ if eq . $.Left }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
           <span class="cmp-meta">vs</span>
-          <label class="filter-label" for="evalset-right">Right</label>
-          <select id="evalset-right" name="right" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .AvailableEvalSets }}<option value="{{ . }}"{{ if eq . $.RightEvalSet }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
+          <label class="filter-label" for="compare-right">Right</label>
+          <select id="compare-right" name="right" class="mono" style="padding:5px 8px;border:1px solid var(--line);border-radius:6px">{{- range .Available }}<option value="{{ . }}"{{ if eq . $.Right }} selected{{ end }}>{{ . }}</option>{{- end }}</select>
           <button type="submit" class="filter-chip active" style="cursor:pointer">Compare</button>
         </form>
         {{- end }}
@@ -3766,7 +3774,7 @@ const evalSetCompareTemplate = `<!doctype html>
         {{- if .Shared }}
         <div style="overflow-x:auto">
           <table class="ci">
-            <thead><tr><th>Eval</th><th class="mono">{{ .LeftEvalSet }}</th><th class="mono">{{ .RightEvalSet }}</th><th>Delta</th><th>Latency</th><th>Cost</th></tr></thead>
+            <thead><tr><th>Eval</th><th class="mono">{{ .Left }}</th><th class="mono">{{ .Right }}</th><th>Delta</th><th>Latency</th><th>Cost</th></tr></thead>
             <tbody>
               {{- range .Shared }}
               <tr>
@@ -3782,12 +3790,12 @@ const evalSetCompareTemplate = `<!doctype html>
           </table>
         </div>
         {{- else }}
-        <div class="empty-state">No shared evals found{{ if and .LeftEvalSet .RightEvalSet }} between <span class="mono">{{ .LeftEvalSet }}</span> and <span class="mono">{{ .RightEvalSet }}</span>{{ end }} on branch <span class="mono">{{ .Branch }}</span>.</div>
+        <div class="empty-state">{{ if and .Left .Right }}No shared evals found between <span class="mono">{{ .Left }}</span> and <span class="mono">{{ .Right }}</span> on branch <span class="mono">{{ .Branch }}</span>.{{ else }}At least two tracked {{ .EntityPlural }} are required to compare side by side on branch <span class="mono">{{ .Branch }}</span>.{{ end }}</div>
         {{- end }}
         {{- if or .LeftOnly .RightOnly }}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:20px">
-          {{- if .LeftOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .LeftEvalSet }}</span> ({{ len .LeftOnly }})</div>{{- range .LeftOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
-          {{- if .RightOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .RightEvalSet }}</span> ({{ len .RightOnly }})</div>{{- range .RightOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
+          {{- if .LeftOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .Left }}</span> ({{ len .LeftOnly }})</div>{{- range .LeftOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
+          {{- if .RightOnly }}<div><div class="filter-label">Only in <span class="mono">{{ .Right }}</span> ({{ len .RightOnly }})</div>{{- range .RightOnly }}<div style="display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:13px"><a href="{{ .EvalLink }}" class="mono">{{ .ID }}</a><span class="num">{{ .ScoreStr }}</span></div>{{- end }}</div>{{- end }}
         </div>
         {{- end }}
       </div>

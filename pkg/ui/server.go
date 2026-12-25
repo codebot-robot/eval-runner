@@ -254,6 +254,9 @@ func (s *Server) routes() {
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/evalsets/compare", s.handleRepoEvalSetsCompare)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/evalsets/compare.json", s.handleRepoEvalSetsCompare)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/evalsets/compare.md", s.handleRepoEvalSetsCompare)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/models/compare", s.handleRepoModelsCompare)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/models/compare.json", s.handleRepoModelsCompare)
+	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/models/compare.md", s.handleRepoModelsCompare)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/badge.svg", s.handleRepoBadgeSVG)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/sparkline.svg", s.handleRepoSparklineSVG)
 	s.repoMux.HandleFunc("GET /{host}/{owner}/{repo}/badge.json", s.handleRepoBadgeJSON)
@@ -842,6 +845,14 @@ func (s *Server) renderRepoOverview(w http.ResponseWriter, r *http.Request, ns s
 }
 
 func (s *Server) handleRepoEvalSetsCompare(w http.ResponseWriter, r *http.Request) {
+	s.handleRepoSideBySideCompare(w, r, false)
+}
+
+func (s *Server) handleRepoModelsCompare(w http.ResponseWriter, r *http.Request) {
+	s.handleRepoSideBySideCompare(w, r, true)
+}
+
+func (s *Server) handleRepoSideBySideCompare(w http.ResponseWriter, r *http.Request, compareModels bool) {
 	ref, ok := s.parseRouteRepo(r)
 	if !ok {
 		httpError(w, http.StatusNotFound, "not found", "invalid repo route params", nil)
@@ -863,23 +874,39 @@ func (s *Server) handleRepoEvalSetsCompare(w http.ResponseWriter, r *http.Reques
 		httpError(w, http.StatusInternalServerError, "failed to list runs", "k8s list runs failed", err)
 		return
 	}
-	if model := normalizeOverviewModelParam(query.Get("model")); model != "" {
-		observations = observations.forModel(model)
+
+	var jsonView any
+	var markdown string
+	var renderHTML func(io.Writer) error
+	if compareModels {
+		view := buildModelCompareView(observations, namespace, explicitBranch, query.Get("evalSet"), query.Get("left"), query.Get("right"))
+		view.Version = s.cfg.Version
+		jsonView = view
+		markdown = RenderModelCompareMarkdown(view)
+		renderHTML = func(writer io.Writer) error { return RenderModelCompare(writer, view) }
+	} else {
+		if model := normalizeOverviewModelParam(query.Get("model")); model != "" {
+			observations = observations.forModel(model)
+		}
+		view := buildEvalSetCompareView(observations, namespace, explicitBranch, query.Get("left"), query.Get("right"))
+		view.Version = s.cfg.Version
+		jsonView = view
+		markdown = RenderEvalSetCompareMarkdown(view)
+		renderHTML = func(writer io.Writer) error { return RenderEvalSetCompare(writer, view) }
 	}
-	view := buildEvalSetCompareView(observations, namespace, explicitBranch, query.Get("left"), query.Get("right"))
-	view.Version = s.cfg.Version
+
 	switch {
 	case strings.HasSuffix(r.URL.Path, ".json"):
-		writeDetailJSON(w, view)
+		writeDetailJSON(w, jsonView)
 	case strings.HasSuffix(r.URL.Path, ".md"):
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if _, err := io.WriteString(w, RenderEvalSetCompareMarkdown(view)); err != nil {
-			log.Printf("failed to write evalset comparison markdown: %v", err)
+		if _, err := io.WriteString(w, markdown); err != nil {
+			log.Printf("failed to write side-by-side comparison markdown: %v", err)
 		}
 	default:
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := RenderEvalSetCompare(w, view); err != nil {
+		if err := renderHTML(w); err != nil {
 			httpError(w, http.StatusInternalServerError, "template render error", "template render error", err)
 		}
 	}
