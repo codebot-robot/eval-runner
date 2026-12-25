@@ -105,11 +105,17 @@ func TestModelCompareHTTPAndFallback(t *testing.T) {
 	if htmlResponse.Code != http.StatusOK {
 		t.Fatalf("HTML model compare status = %d", htmlResponse.Code)
 	}
+	wantModelQuery := "?branch=release-1&amp;evalSet=core&amp;left=google%2Fgemini-3.8-flash&amp;right=google%2Fgemini-3.7-flash&amp;namespace=team-ns"
+	wantModelMarkdown := "/github.com/gke-labs/eval-runner/models/compare.md" + wantModelQuery
+	wantModelJSON := "/github.com/gke-labs/eval-runner/models/compare.json" + wantModelQuery
 	for _, want := range []string{
 		"Model Comparison", "google/gemini-3.8-flash", "google/gemini-3.7-flash", "core/alpha", "core/beta", "core/gamma",
 		"&#43;30.0 pp", "−60.0 pp", "0.0 pp", "Errored", "core/only-flash", "core/only-prev",
 		`<input type="hidden" name="evalSet" value="core">`, "/github.com/gke-labs/eval-runner/eval/core/alpha?",
-		"/models/compare.md?", "/models/compare.json?",
+		`<link rel="alternate" type="text/markdown" href="` + wantModelMarkdown + `">`,
+		`<link rel="alternate" type="application/json" href="` + wantModelJSON + `">`,
+		`<button type="button" class="copy-md-btn" data-markdown-url="` + wantModelMarkdown + `" aria-live="polite">Copy Markdown</button>`,
+		`document.querySelectorAll(".copy-md-btn[data-markdown-url]")`,
 	} {
 		if !strings.Contains(htmlBody, want) {
 			t.Errorf("HTML model compare missing %q", want)
@@ -172,7 +178,9 @@ func TestModelCompareHTTPAndFallback(t *testing.T) {
 	}
 
 	// Single-model fallback returns 200 OK across HTML, JSON, and Markdown.
-	if resp := get("/github.com/gke-labs/single-model/models/compare?namespace=team-ns"); resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "At least two tracked models are required") || !strings.Contains(resp.Body.String(), "core/smoke") {
+	if resp := get("/github.com/gke-labs/single-model/models/compare?namespace=team-ns"); resp.Code != http.StatusOK ||
+		!strings.Contains(resp.Body.String(), "At least two tracked models are required") || !strings.Contains(resp.Body.String(), "core/smoke") ||
+		!strings.Contains(resp.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="/github.com/gke-labs/single-model/models/compare.md?left=google%2Fgemini-3.8-flash&amp;namespace=team-ns" aria-live="polite">Copy Markdown</button>`) {
 		t.Fatalf("unexpected single-model HTML fallback: status=%d", resp.Code)
 	}
 	var singleView ModelCompareView

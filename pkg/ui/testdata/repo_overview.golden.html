@@ -267,6 +267,11 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
 .reason-panel .reason-label { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
 .reason-panel .reason-text { white-space: pre-line; line-height: 1.5; }
 
+.copy-md-btn { font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); cursor: pointer; transition: all 0.15s ease; }
+.copy-md-btn:hover { border-color: var(--muted); color: var(--ink); background: var(--neutral-soft); }
+.copy-md-btn.copied { border-color: var(--good); background: var(--good-soft); color: var(--good); }
+.copy-md-btn.copy-error { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+
 .hero-card {
   background: var(--surface);
   border: 1px solid var(--line);

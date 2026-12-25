@@ -124,11 +124,18 @@ func TestEvalSetCompareHTTPAndRegressions(t *testing.T) {
 	if htmlResponse.Code != http.StatusOK {
 		t.Fatalf("HTML compare status = %d", htmlResponse.Code)
 	}
+	wantCompareQuery := "?branch=release-1&amp;left=kind-kube-agents&amp;model=gemini-2.5-pro&amp;right=kind-kube-agents-session&amp;namespace=team-ns"
+	wantCompareMarkdown := "/github.com/gke-labs/kube-agents/evalsets/compare.md" + wantCompareQuery
+	wantCompareJSON := "/github.com/gke-labs/kube-agents/evalsets/compare.json" + wantCompareQuery
 	for _, want := range []string{
 		"EvalSet Comparison", "chat-model-identity-truth", "pod-crashloop", "&#43;30.0 pp", "0.0 pp", "Errored",
 		"/github.com/gke-labs/kube-agents/eval/kube-agents/chat-model-identity-truth?",
 		"/github.com/gke-labs/kube-agents/eval/kube-agents-session/chat-model-identity-truth?",
-		"kube-agents/only-platform(v2)", "kube-agents-session/only-session", "/evalsets/compare.md?", "/evalsets/compare.json?",
+		"kube-agents/only-platform(v2)", "kube-agents-session/only-session",
+		`<link rel="alternate" type="text/markdown" href="` + wantCompareMarkdown + `">`,
+		`<link rel="alternate" type="application/json" href="` + wantCompareJSON + `">`,
+		`<button type="button" class="copy-md-btn" data-markdown-url="` + wantCompareMarkdown + `" aria-live="polite">Copy Markdown</button>`,
+		`document.querySelectorAll(".copy-md-btn[data-markdown-url]")`,
 	} {
 		if !strings.Contains(htmlBody, want) {
 			t.Errorf("HTML compare missing %q", want)

@@ -89,8 +89,10 @@ func TestRunDetailMarkdownEndpoints(t *testing.T) {
 	}
 	if htmlResponse := get("/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222?evalSet=docs"); htmlResponse.Code != http.StatusOK ||
 		!strings.Contains(htmlResponse.Body.String(), `<link rel="alternate" type="text/markdown" href="/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.md?evalSet=docs">`) ||
-		!strings.Contains(htmlResponse.Body.String(), `<a href="/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.md?evalSet=docs">Markdown</a> · <a href="/github.com/gke-labs/eval-runner/runs">← Back to Runs</a>`) {
-		t.Errorf("run HTML missing markdown links (status=%d)", htmlResponse.Code)
+		!strings.Contains(htmlResponse.Body.String(), `<button type="button" class="copy-md-btn" data-markdown-url="/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.md?evalSet=docs" aria-live="polite">Copy Markdown</button>`) ||
+		!strings.Contains(htmlResponse.Body.String(), `<a href="/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.md?evalSet=docs">Markdown</a> · <a href="/github.com/gke-labs/eval-runner/runs">← Back to Runs</a>`) ||
+		!strings.Contains(htmlResponse.Body.String(), `document.querySelectorAll(".copy-md-btn[data-markdown-url]")`) {
+		t.Errorf("run HTML missing markdown links or Copy Markdown button (status=%d)", htmlResponse.Code)
 	}
 	if jsonResponse := get("/github.com/gke-labs/eval-runner/runs/pr-42-bbbb222.json"); jsonResponse.Code != http.StatusOK ||
 		strings.Contains(jsonResponse.Body.String(), `"MarkdownLink"`) || strings.Contains(jsonResponse.Body.String(), `"Branch"`) || strings.Contains(jsonResponse.Body.String(), `"Prebuilds"`) {

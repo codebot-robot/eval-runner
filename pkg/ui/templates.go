@@ -283,6 +283,62 @@ table.ci td.delta-cell .delta-strip { flex-direction: column; gap: 1px; margin: 
 .reason-panel .reason-text { white-space: pre-line; line-height: 1.5; }
 `
 
+// copyMarkdownCSS styles the Copy Markdown clipboard button shared across detail pages.
+const copyMarkdownCSS = `
+.copy-md-btn { font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); cursor: pointer; transition: all 0.15s ease; }
+.copy-md-btn:hover { border-color: var(--muted); color: var(--ink); background: var(--neutral-soft); }
+.copy-md-btn.copied { border-color: var(--good); background: var(--good-soft); color: var(--good); }
+.copy-md-btn.copy-error { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
+`
+
+const copyMarkdownButtonPartial = `{{- define "copy_markdown_button" }}<button type="button" class="copy-md-btn" data-markdown-url="{{ . }}" aria-live="polite">Copy Markdown</button>{{- end -}}`
+
+const copyMarkdownScriptPartial = `{{ define "copy_markdown_script" }}
+  <script>
+  (() => {
+    const buttons = document.querySelectorAll(".copy-md-btn[data-markdown-url]");
+    if (!buttons.length) return;
+    const fallbackCopy = (text) => {
+      const area = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+      area.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(area);
+      area.select();
+      let copied = false;
+      try { copied = document.execCommand("copy"); } catch (_) {}
+      area.remove();
+      return copied;
+    };
+    buttons.forEach((button) => {
+      const label = button.textContent;
+      let timer;
+      const showStatus = (text, className) => {
+        clearTimeout(timer);
+        button.textContent = text;
+        button.className = className ? "copy-md-btn " + className : "copy-md-btn";
+        timer = setTimeout(() => { button.textContent = label; button.className = "copy-md-btn"; }, 2000);
+      };
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          const resp = await fetch(button.dataset.markdownUrl, { headers: { Accept: "text/markdown" } });
+          if (!resp.ok) throw new Error(resp.statusText);
+          const text = await resp.text();
+          let copied = false;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            try { await navigator.clipboard.writeText(text); copied = true; } catch (_) {}
+          }
+          if (!copied) copied = fallbackCopy(text);
+          showStatus(copied ? "Copied!" : "Copy failed", copied ? "copied" : "copy-error");
+        } catch (_) {
+          showStatus("Copy failed", "copy-error");
+        } finally {
+          button.disabled = false;
+        }
+      });
+    });
+  })();
+  </script>{{ end }}`
+
 const wordmarkPartial = `{{- define "wordmark" }}<span class="wordmark"><span class="wordmark-dot">.</span>evals</span>{{- end -}}`
 
 const repoHeaderPartial = wordmarkPartial + `{{- define "repo_header" }}
@@ -393,7 +449,7 @@ const repoOverviewTemplate = `
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
-  <style>` + baseCSS + `
+  <style>` + baseCSS + copyMarkdownCSS + `
 .hero-card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -935,6 +991,10 @@ const repoOverviewTemplate = `
           {{- if gt .InProgressRunsCount 0 }}
           <a href="{{ .InProgressRunsLink }}" class="chip pending"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
           {{- end }}
+          {{- if .MarkdownLink }}
+          {{ template "copy_markdown_button" .MarkdownLink }}
+          <a href="{{ .MarkdownLink }}" style="font-size:13px;color:var(--muted)">Markdown</a>
+          {{- end }}
         </div>
       </div>
       <div class="card-body">
@@ -988,6 +1048,11 @@ const repoOverviewTemplate = `
           {{- if gt .InProgressRunsCount 0 }}
           <span class="hero-meta-sep">·</span>
           <a href="{{ .InProgressRunsLink }}" class="chip pending"><span class="dot"></span>{{ .InProgressRunsCount }} {{ if eq .InProgressRunsCount 1 }}run{{ else }}runs{{ end }} in progress</a>
+          {{- end }}
+          {{- if .MarkdownLink }}
+          <span class="hero-meta-sep">·</span>
+          {{ template "copy_markdown_button" .MarkdownLink }}
+          <a href="{{ .MarkdownLink }}" style="color:var(--muted)">Markdown</a>
           {{- end }}
         </div>
       </div>
@@ -1459,6 +1524,8 @@ const repoOverviewTemplate = `
     </section>
     {{- end }}
   </main>
+  {{- if .MarkdownLink }}{{ template "copy_markdown_script" . }}
+  {{- end }}
 </body>
 </html>
 `
@@ -1558,7 +1625,7 @@ const runDetailTemplate = `
   {{- if eq .Phase "Running" }}
   <meta http-equiv="refresh" content="15">
   {{- end }}
-  <style>` + baseCSS + runDetailCSS + `</style>
+  <style>` + baseCSS + runDetailCSS + copyMarkdownCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
 
@@ -1570,7 +1637,7 @@ const runDetailTemplate = `
           <span class="chip {{ .PhaseChip }}"><span class="dot"></span>{{ .Phase }}</span>{{- if gt .TotalErrorSamples 0 }}
           <span class="chip bad"><span class="dot"></span>{{ .TotalErrorSamples }} {{ if eq .TotalErrorSamples 1 }}sample error{{ else }}sample errors{{ end }}</span>{{- end }}
         </h1>
-        <div style="font-size:13px;color:var(--muted)">{{- if .MarkdownLink }}<a href="{{ .MarkdownLink }}">Markdown</a> · {{ end }}<a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)">{{- if .MarkdownLink }}{{ template "copy_markdown_button" .MarkdownLink }}<span><a href="{{ .MarkdownLink }}">Markdown</a> · <a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a></span>{{ else }}<a href="{{ if .Repo.Host }}{{ repoLink .Repo "/runs" .LinkNamespace }}{{ else }}/runs{{ end }}">← Back to Runs</a>{{ end }}</div>
       </div>
       <div class="card-body">
         <div class="meta-grid">
@@ -1787,6 +1854,8 @@ const runDetailTemplate = `
       </div>
     </div>
   </main>
+  {{- if .MarkdownLink }}{{ template "copy_markdown_script" . }}
+  {{- end }}
 </body>
 </html>
 `
@@ -1960,10 +2029,6 @@ const evidenceSummaryCSS = `
 .evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
 .evidence-tile { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
 .evidence-tile .delta-strip { font-size: 13px; gap: 4px 16px; margin: 2px 0 0; }
-.copy-md-btn { font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 5px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink-2); cursor: pointer; transition: all 0.15s ease; }
-.copy-md-btn:hover { border-color: var(--muted); color: var(--ink); background: var(--neutral-soft); }
-.copy-md-btn.copied { border-color: var(--good); background: var(--good-soft); color: var(--good); }
-.copy-md-btn.copy-error { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); }
 `
 
 // evidenceSummaryTemplate renders the PR Evidence Summary card above the comparison verdict.
@@ -1976,7 +2041,7 @@ const evidenceSummaryTemplate = `{{ define "evidence_summary" }}
               <span class="chip {{ .HeadlineChip }}"><span class="dot"></span>{{ .Headline }}</span>
             </div>
             {{- if $.MarkdownLink }}
-            <button type="button" class="copy-md-btn" data-markdown-url="{{ $.MarkdownLink }}" aria-live="polite">Copy Markdown</button>
+            {{ template "copy_markdown_button" $.MarkdownLink }}
             {{- end }}
           </div>
 
@@ -2256,7 +2321,7 @@ const comparisonDetailTemplate = `
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
-  <style>` + baseCSS + reasonCSS + evidenceSummaryCSS + `</style>
+  <style>` + baseCSS + reasonCSS + evidenceSummaryCSS + copyMarkdownCSS + `</style>
 </head>
 <body>{{ template "repo_header" . }}
 
@@ -2540,49 +2605,7 @@ const comparisonDetailTemplate = `
       </div>
     </div>
   </main>
-  {{- if and .EvidenceSummary .MarkdownLink }}
-  <script>
-  (() => {
-    const button = document.querySelector(".copy-md-btn[data-markdown-url]");
-    if (!button) return;
-    const label = button.textContent;
-    let timer;
-    const showStatus = (text, className) => {
-      clearTimeout(timer);
-      button.textContent = text;
-      button.className = className ? "copy-md-btn " + className : "copy-md-btn";
-      timer = setTimeout(() => { button.textContent = label; button.className = "copy-md-btn"; }, 2000);
-    };
-    const fallbackCopy = (text) => {
-      const area = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
-      area.style.cssText = "position:fixed;opacity:0";
-      document.body.appendChild(area);
-      area.select();
-      let copied = false;
-      try { copied = document.execCommand("copy"); } catch (_) {}
-      area.remove();
-      return copied;
-    };
-    button.addEventListener("click", async () => {
-      button.disabled = true;
-      try {
-        const resp = await fetch(button.dataset.markdownUrl, { headers: { Accept: "text/markdown" } });
-        if (!resp.ok) throw new Error(resp.statusText);
-        const text = await resp.text();
-        let copied = false;
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          try { await navigator.clipboard.writeText(text); copied = true; } catch (_) {}
-        }
-        if (!copied) copied = fallbackCopy(text);
-        showStatus(copied ? "Copied!" : "Copy failed", copied ? "copied" : "copy-error");
-      } catch (_) {
-        showStatus("Copy failed", "copy-error");
-      } finally {
-        button.disabled = false;
-      }
-    });
-  })();
-  </script>
+  {{- if and .EvidenceSummary .MarkdownLink }}{{ template "copy_markdown_script" . }}
   {{- end }}
 </body>
 </html>
@@ -3090,6 +3113,8 @@ func parseTemplate(name, text string) *template.Template {
 	template.Must(t.Parse(repoHeaderPartial))
 	template.Must(t.Parse(suiteEstimateBannerPartial))
 	template.Must(t.Parse(evalSetFilterBarPartial))
+	template.Must(t.Parse(copyMarkdownButtonPartial))
+	template.Must(t.Parse(copyMarkdownScriptPartial))
 	return template.Must(t.Parse(text))
 }
 
@@ -3106,6 +3131,8 @@ func parseComparisonDetailTemplate(name, text string) *template.Template {
 	template.Must(t.Parse(repoHeaderPartial))
 	template.Must(t.Parse(suiteEstimateBannerPartial))
 	template.Must(t.Parse(evalSetFilterBarPartial))
+	template.Must(t.Parse(copyMarkdownButtonPartial))
+	template.Must(t.Parse(copyMarkdownScriptPartial))
 	template.Must(t.Parse(ComparisonTableTemplate))
 	template.Must(t.Parse(deltaStripTemplate))
 	template.Must(t.Parse(reasonSegmentsTemplate))
@@ -3737,7 +3764,13 @@ const evalSetCompareTemplate = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ .Repo.Name }} · {{ .PageTitle }} · eval-runner</title>
-  <style>` + baseCSS + `</style>
+  {{- if .MarkdownLink }}
+  <link rel="alternate" type="text/markdown" href="{{ .MarkdownLink }}">
+  {{- end }}
+  {{- if .JSONLink }}
+  <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
+  {{- end }}
+  <style>` + baseCSS + copyMarkdownCSS + `</style>
 </head>
 <body>
   {{ template "repo_header" . }}
@@ -3748,7 +3781,12 @@ const evalSetCompareTemplate = `<!doctype html>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           {{- if and .Left .Right }}
           <a href="{{ .SwapLink }}" class="filter-chip">Swap</a>
+          {{- end }}
+          {{- if .MarkdownLink }}
+          {{ template "copy_markdown_button" .MarkdownLink }}
           <a href="{{ .MarkdownLink }}" class="filter-chip">Markdown</a>
+          {{- end }}
+          {{- if .JSONLink }}
           <a href="{{ .JSONLink }}" class="filter-chip">JSON</a>
           {{- end }}
           <a href="{{ .OverviewLink }}" class="filter-chip">← Overview</a>
@@ -3805,6 +3843,8 @@ const evalSetCompareTemplate = `<!doctype html>
       {{- if .Version }}<div class="card-footer"><span>eval-runner {{ .Version }}</span></div>{{- end }}
     </div>
   </main>
+  {{- if .MarkdownLink }}{{ template "copy_markdown_script" . }}
+  {{- end }}
 </body>
 </html>`
 
@@ -4150,7 +4190,7 @@ const repoEvalDetailTemplate = `
   {{- if .JSONLink }}
   <link rel="alternate" type="application/json" href="{{ .JSONLink }}">
   {{- end }}
-  <style>` + baseCSS + `
+  <style>` + baseCSS + copyMarkdownCSS + `
     .eval-top-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
     .eval-breadcrumb { font-size: 13px; color: var(--muted); }
     .eval-breadcrumb a { color: var(--indigo); text-decoration: none; }
@@ -4203,6 +4243,7 @@ const repoEvalDetailTemplate = `
       </div>
       <div style="display:flex;align-items:center;gap:12px">
         {{- if .MarkdownLink }}
+        {{ template "copy_markdown_button" .MarkdownLink }}
         <a href="{{ .MarkdownLink }}" style="font-size:13px;color:var(--muted)">Markdown</a>
         {{- end }}
         {{- if .JSONLink }}
@@ -4441,6 +4482,8 @@ const repoEvalDetailTemplate = `
     </div>
     {{- end }}
   </main>
+  {{- if .MarkdownLink }}{{ template "copy_markdown_script" . }}
+  {{- end }}
 </body>
 </html>
 {{- define "eval_execution_core_cells" }}
