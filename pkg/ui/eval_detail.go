@@ -394,6 +394,9 @@ func collectEvalExecutions(seriesRuns []seriesRun, evalID string) evalExecutionC
 			if evalStatus.Phase != v1alpha1.EvalPhaseCompleted && evalStatus.Phase != v1alpha1.EvalPhaseFailed {
 				continue
 			}
+			if isUnstartedDeadlineCutoff(evalStatus) {
+				continue
+			}
 
 			durationSeconds, hasDuration := evalExecutionDurationSeconds(evalStatus)
 			executionTime := evalExecutionTimestamp(evalStatus, seriesRunEntry.commitTime, run)
