@@ -43,6 +43,9 @@ spec:
         - --namespace=eval-runner
         - --listen-addr=:8080
         env:
+        # Soft memory limit tracks the 2Gi container memory limit with headroom for non-Go overhead.
+        - name: GOMEMLIMIT
+          value: "1750MiB"
         - name: POD_NAME
           valueFrom:
             fieldRef:
@@ -69,25 +72,34 @@ spec:
             - ALL
           seccompProfile:
             type: RuntimeDefault
+        startupProbe:
+          httpGet:
+            path: /livez
+            port: 8080
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 30
         livenessProbe:
           httpGet:
             path: /livez
             port: 8080
           initialDelaySeconds: 5
           periodSeconds: 15
+          timeoutSeconds: 5
         readinessProbe:
           httpGet:
             path: /healthz
             port: 8080
           initialDelaySeconds: 2
           periodSeconds: 10
+          timeoutSeconds: 5
         resources:
           requests:
             cpu: 50m
             memory: 256Mi
           limits:
-            cpu: 250m
-            memory: 1Gi
+            cpu: "1"
+            memory: 2Gi
       volumes:
       - name: tmp
         emptyDir: {}
