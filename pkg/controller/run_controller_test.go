@@ -50,6 +50,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -6464,6 +6465,13 @@ func TestReconcileExecutionDeadlineExceeded(t *testing.T) {
 	if updatedRun.Status.Message != expectedRunMessage {
 		t.Errorf("Expected deadline exceeded message %q, got %q", expectedRunMessage, updatedRun.Status.Message)
 	}
+	deadlineCondition := meta.FindStatusCondition(updatedRun.Status.Conditions, "Completed")
+	if deadlineCondition == nil || deadlineCondition.Status != metav1.ConditionFalse || deadlineCondition.Reason != "ExecutionDeadlineExceeded" || deadlineCondition.Message != expectedRunMessage {
+		t.Errorf("Expected Completed=False ExecutionDeadlineExceeded condition with message %q, got %+v", expectedRunMessage, deadlineCondition)
+	}
+	if updatedRun.Status.Summary == nil || updatedRun.Status.Summary.EvalsFailed != 1 || updatedRun.Status.Summary.EvalsTotal != 2 {
+		t.Errorf("Expected Summary EvalsFailed=1 EvalsTotal=2, got %+v", updatedRun.Status.Summary)
+	}
 	if len(updatedRun.Status.Evals) != 2 {
 		t.Fatalf("Expected 2 tasks, got %d", len(updatedRun.Status.Evals))
 	}
@@ -6482,8 +6490,8 @@ func TestReconcileExecutionDeadlineExceeded(t *testing.T) {
 		t.Errorf("Expected task-running FinishedAt %v, got %v", now, taskRunning.FinishedAt)
 	}
 	taskPending := updatedRun.Status.Evals[1]
-	if taskPending.Phase != v1alpha1.EvalPhaseFailed {
-		t.Errorf("Expected task-pending Phase Failed, got %s", taskPending.Phase)
+	if taskPending.Phase != v1alpha1.EvalPhaseSkipped {
+		t.Errorf("Expected task-pending Phase Skipped, got %s", taskPending.Phase)
 	}
 	expectedPendingMessage := "cut off by Run execution deadline (not started)"
 	if taskPending.Message != expectedPendingMessage {
@@ -14254,9 +14262,15 @@ func TestTaskStatusGCPProjectClearedOnLifecycleTransitions(t *testing.T) {
 		reconciler.markDeadlineCutOff(status, 1, map[string]taskExecutionResult{
 			"task-cutoff-result": {taskID: "task-cutoff-result", cutOff: true},
 		})
+		expectedPhases := map[string]v1alpha1.EvalPhase{
+			"task-cutoff-result": v1alpha1.EvalPhaseFailed,
+			"task-running":       v1alpha1.EvalPhaseFailed,
+			"task-pending":       v1alpha1.EvalPhaseSkipped,
+		}
 		for _, task := range status.Evals {
-			if task.Phase != v1alpha1.EvalPhaseFailed || task.GCPProject != "" {
-				t.Errorf("task %q = (%q, %q), want (Failed, \"\")", task.ID, task.Phase, task.GCPProject)
+			wantPhase := expectedPhases[task.ID]
+			if task.Phase != wantPhase || task.GCPProject != "" {
+				t.Errorf("task %q = (%q, %q), want (%q, \"\")", task.ID, task.Phase, task.GCPProject, wantPhase)
 			}
 		}
 	})

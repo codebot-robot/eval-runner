@@ -5995,7 +5995,7 @@ func (r *RunReconciler) markDeadlineCutOff(status *v1alpha1.RunStatus, generatio
 			task.Message = fmt.Sprintf("cut off by Run execution deadline after running for %s", formatTaskDuration(elapsed))
 			runningCutOffCount++
 		} else if task.Phase == v1alpha1.EvalPhasePending {
-			task.Phase = v1alpha1.EvalPhaseFailed
+			task.Phase = v1alpha1.EvalPhaseSkipped
 			task.ExecutionID = ""
 			task.StepStartedAt = nil
 			task.ServicePortalBoundPodUID = ""
