@@ -70,9 +70,10 @@ func TestFinalizeSandboxTaskResult_ATIFIngestion(t *testing.T) {
 			wantArtifacts: []string{sandboxATIFArtifactName}, wantATIFBody: fallbackATIFTrajectory, wantTotal: 600_000, wantCostUSD: 0.40,
 		},
 		{
-			name:        "skips ATIF when controller agent outcome is present",
-			files:       map[string]string{"/logs/verifier/reward.json": `{"reward": 1.0}`, "/logs/agent/trajectory.atif.jsonl": sampleATIFTrajectory},
-			agentResult: &agent.Result{StopReason: agent.StopReasonCompleted, InputTokens: 100, OutputTokens: 20}, wantTotal: 120,
+			name:          "skips sandbox ATIF ingestion when controller agent outcome is present",
+			files:         map[string]string{"/logs/verifier/reward.json": `{"reward": 1.0}`, "/logs/agent/trajectory.atif.jsonl": sampleATIFTrajectory},
+			agentResult:   &agent.Result{StopReason: agent.StopReasonCompleted, InputTokens: 100, OutputTokens: 20},
+			wantArtifacts: []string{sandboxATIFArtifactName}, wantTotal: 120,
 		},
 		{name: "missing ATIF file is a no-op", files: map[string]string{"/logs/verifier/reward.json": `{"reward": 1.0}`}},
 		{name: "malformed ATIF file is non-fatal", files: map[string]string{"/logs/verifier/reward.json": `{"reward": 1.0}`, "/logs/agent/trajectory.atif.jsonl": `{"type":"meta","meta":{"schema_version":"ATIF-v1.0"}}`}},
@@ -110,6 +111,10 @@ func TestFinalizeSandboxTaskResult_ATIFIngestion(t *testing.T) {
 			if testCase.wantATIFBody != "" {
 				if stored, err := sink.Load(t.Context(), result.artifacts[0].Path); err != nil || string(stored) != testCase.wantATIFBody || strings.HasSuffix(result.artifacts[0].Path, "logs-"+sandboxATIFArtifactName) {
 					t.Fatalf("stored ATIF (%q): body=%q err=%v", result.artifacts[0].Path, string(stored), err)
+				}
+			} else if testCase.agentResult != nil {
+				if stored, err := sink.Load(t.Context(), result.artifacts[0].Path); err != nil || string(stored) == sampleATIFTrajectory {
+					t.Fatalf("expected controller-emitted ATIF rather than sandbox file: err=%v body=%q", err, string(stored))
 				}
 			}
 			if testCase.wantTotal == 0 {
