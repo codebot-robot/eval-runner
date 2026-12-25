@@ -268,9 +268,71 @@ func (r *RunReconciler) recordPermanentCheckRunError(ctx context.Context, run *v
 	})
 }
 
+type branchHeadKey struct {
+	namespace, host, owner, repo, branch, model string
+}
+
+type observedBranchHead struct {
+	commitSHA  string
+	commitTime time.Time
+}
+
+func newBranchHeadKey(namespace string, repoRef forge.RepoRef, branch, model string) branchHeadKey {
+	host := repoRef.Host
+	if host == "" {
+		host = "github.com"
+	}
+	return branchHeadKey{namespace: namespace, host: host, owner: repoRef.Owner, repo: repoRef.Name, branch: branch, model: model}
+}
+
+func commitIsOlder(aTime time.Time, aSHA string, bTime time.Time, bSHA string) bool {
+	if !aTime.Equal(bTime) {
+		return aTime.Before(bTime)
+	}
+	return aSHA < bSHA
+}
+
+// observeBranchHead advances the in-memory latest-commit watermark so older
+// historical terminal Runs can be skipped without listing the entire branch.
+func (r *RunReconciler) observeBranchHead(key branchHeadKey, commitTime time.Time, commitSHA string) {
+	if commitSHA == "" || commitTime.IsZero() {
+		return
+	}
+	r.branchReportMu.Lock()
+	defer r.branchReportMu.Unlock()
+	if r.observedBranchHeads == nil {
+		r.observedBranchHeads = make(map[branchHeadKey]observedBranchHead)
+	}
+	existing, ok := r.observedBranchHeads[key]
+	if !ok || commitIsOlder(existing.commitTime, existing.commitSHA, commitTime, commitSHA) {
+		r.observedBranchHeads[key] = observedBranchHead{commitSHA: commitSHA, commitTime: commitTime}
+	}
+}
+
+// isStaleBranchHead reports whether a Run's commit is strictly older than the
+// latest observed branch head. Runs using a fallback CreationTimestamp always
+// return false so they fall through to the full branch list.
+func (r *RunReconciler) isStaleBranchHead(key branchHeadKey, commitTime time.Time, isFallback bool, commitSHA string) bool {
+	if isFallback || commitSHA == "" || commitTime.IsZero() {
+		return false
+	}
+	r.branchReportMu.Lock()
+	known, ok := r.observedBranchHeads[key]
+	r.branchReportMu.Unlock()
+	if !ok || known.commitTime.IsZero() || commitSHA == known.commitSHA {
+		return false
+	}
+	return commitIsOlder(commitTime, commitSHA, known.commitTime, known.commitSHA)
+}
+
 func (r *RunReconciler) reportBranchHeadInProgress(ctx context.Context, run *v1alpha1.Run) error {
 	if !isTrackedBranchRun(run) || isRunSuperseded(run) {
 		return nil
+	}
+	if repoRef := resolveRunRepoRef(run); repoRef.Owner != "" && repoRef.Name != "" && r.shouldReportBranchHeadModel(repoRef, run.Spec.Model) {
+		if commitTime, isFallback := pooling.RunCommitTime(run); !isFallback {
+			r.observeBranchHead(newBranchHeadKey(run.Namespace, repoRef, run.Labels[consumer.LabelBranch], run.Spec.Model), commitTime, pooling.RunCommitSHA(run))
+		}
 	}
 	// Only seed run creates in_progress check run
 	if run.Labels != nil && run.Labels[consumer.LabelTopUp] != "" {
@@ -370,12 +432,21 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 		return nil
 	}
 
+	currentCommitSHA := pooling.RunCommitSHA(run)
+	if currentCommitSHA == "" {
+		return nil
+	}
+	currentCommitTime, currentCommitTimeFallback := pooling.RunCommitTime(run)
+	headKey := newBranchHeadKey(run.Namespace, repoRef, branch, run.Spec.Model)
+	if r.isStaleBranchHead(headKey, currentCommitTime, currentCommitTimeFallback, currentCommitSHA) {
+		return nil
+	}
+
 	mu := r.branchLock(repoRef, branch)
 	mu.Lock()
 	defer mu.Unlock()
 
-	currentCommitSHA := pooling.RunCommitSHA(run)
-	if currentCommitSHA == "" {
+	if r.isStaleBranchHead(headKey, currentCommitTime, currentCommitTimeFallback, currentCommitSHA) {
 		return nil
 	}
 
@@ -423,13 +494,13 @@ func (r *RunReconciler) reportBranchHeadTerminal(ctx context.Context, run *v1alp
 	}
 
 	sort.Slice(commits, func(i, j int) bool {
-		if !commits[i].time.Equal(commits[j].time) {
-			return commits[i].time.Before(commits[j].time)
-		}
-		return commits[i].sha < commits[j].sha
+		return commitIsOlder(commits[i].time, commits[i].sha, commits[j].time, commits[j].sha)
 	})
 
 	headCommitSHA := commits[len(commits)-1].sha
+	if headTime, isFallback := pooling.RunCommitTime(runsByCommit[headCommitSHA][0]); !isFallback {
+		r.observeBranchHead(headKey, headTime, headCommitSHA)
+	}
 	if currentCommitSHA != headCommitSHA {
 		// Only the current branch-head commit reports check runs
 		return nil
@@ -582,14 +653,7 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		return 0, fmt.Errorf("listing runs for branch head backfill: %w", err)
 	}
 
-	type repoBranchKey struct {
-		host   string
-		owner  string
-		repo   string
-		branch string
-		model  string
-	}
-	runsByTarget := make(map[repoBranchKey][]*v1alpha1.Run)
+	runsByTarget := make(map[branchHeadKey][]*v1alpha1.Run)
 	for i := range runList.Items {
 		run := &runList.Items[i]
 		if !isTrackedBranchRun(run) {
@@ -602,22 +666,12 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		if !r.shouldReportBranchHeadModel(repoRef, run.Spec.Model) {
 			continue
 		}
-		host := repoRef.Host
-		if host == "" {
-			host = "github.com"
-		}
 		branch := run.Labels[consumer.LabelBranch]
-		key := repoBranchKey{
-			host:   host,
-			owner:  repoRef.Owner,
-			repo:   repoRef.Name,
-			branch: branch,
-			model:  run.Spec.Model,
-		}
+		key := newBranchHeadKey(run.Namespace, repoRef, branch, run.Spec.Model)
 		runsByTarget[key] = append(runsByTarget[key], run)
 	}
 
-	var keys []repoBranchKey
+	var keys []branchHeadKey
 	for k := range runsByTarget {
 		keys = append(keys, k)
 	}
@@ -665,14 +719,14 @@ func (r *RunReconciler) BackfillBranchHeadCheckRuns(ctx context.Context) (int, e
 		}
 
 		sort.Slice(commits, func(i, j int) bool {
-			if !commits[i].time.Equal(commits[j].time) {
-				return commits[i].time.Before(commits[j].time)
-			}
-			return commits[i].sha < commits[j].sha
+			return commitIsOlder(commits[i].time, commits[i].sha, commits[j].time, commits[j].sha)
 		})
 
 		headCommitSHA := commits[len(commits)-1].sha
 		headRuns := runsByCommit[headCommitSHA]
+		if headTime, isFallback := pooling.RunCommitTime(headRuns[0]); !isFallback {
+			r.observeBranchHead(key, headTime, headCommitSHA)
+		}
 		var seedRun *v1alpha1.Run
 		for _, hr := range headRuns {
 			if hr.Labels == nil || hr.Labels[consumer.LabelTopUp] == "" {
