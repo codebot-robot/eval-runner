@@ -1309,7 +1309,8 @@ func (s *Server) handleRunDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if wantJSON {
-		writeDetailJSON(w, s.buildRunDetailView(ctx, &run, ns, RepoRef{}))
+		view, _ := s.buildRunDetailView(ctx, &run, ns, RepoRef{}, parseEvalSetFilter(r))
+		writeDetailJSON(w, view)
 		return
 	}
 	s.renderRunDetail(w, r, &run, ns, RepoRef{})
@@ -1362,13 +1363,14 @@ func (s *Server) handleRepoRunDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if wantJSON {
-		writeDetailJSON(w, s.buildRunDetailView(ctx, &run, ns, ref))
+		view, _ := s.buildRunDetailView(ctx, &run, ns, ref, parseEvalSetFilter(r))
+		writeDetailJSON(w, view)
 		return
 	}
 	s.renderRunDetail(w, r, &run, ns, ref)
 }
 
-func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns string, ref RepoRef) RunDetailView {
+func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns string, ref RepoRef, selectedEvalSet string) (RunDetailView, evalSetDistribution) {
 	name := run.Name
 	linkNS := s.linkNamespace(ns)
 
@@ -1538,28 +1540,24 @@ func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns s
 		})
 	}
 
+	manifestLoaded := false
 	if len(run.Status.Evals) == 0 && run.Status.Discovery != nil {
 		evalIDs := run.Status.Discovery.EvalIDs
-		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(run.Status.Discovery.EvalIDs) && run.Status.Discovery.ManifestPath != "" {
-			manifestBytes, loadErr := s.artifactSink.Load(ctx, run.Status.Discovery.ManifestPath)
-			if loadErr != nil {
-				log.Printf("failed to load discovery manifest %q for run %s/%s: %v", run.Status.Discovery.ManifestPath, ns, name, loadErr)
-			} else {
-				var manifest v1alpha1.Manifest
-				if parseErr := json.Unmarshal(manifestBytes, &manifest); parseErr != nil {
-					log.Printf("failed to parse discovery manifest %q for run %s/%s: %v", run.Status.Discovery.ManifestPath, ns, name, parseErr)
-				} else {
-					var allIDs []string
-					for _, eval := range manifest.Evals {
-						allIDs = append(allIDs, eval.ID)
-					}
-					evalIDs = allIDs
+		var discoveredEvalSets map[string]string
+		if s.hasArtifactStorage() && run.Status.Discovery.EvalCount > len(evalIDs) && run.Status.Discovery.ManifestPath != "" {
+			manifestLoaded = true
+			if manifest, _, ok := s.loadParsedRunManifest(ctx, run, ns); ok {
+				evalIDs = make([]string, 0, len(manifest.Evals))
+				for _, eval := range manifest.Evals {
+					evalIDs = append(evalIDs, eval.ID)
 				}
+				discoveredEvalSets = manifestEvalSetNames([]*v1alpha1.Manifest{manifest})
 			}
 		}
 		for _, id := range evalIDs {
 			evalRows = append(evalRows, RunEvalRow{
 				ID:        id,
+				EvalSet:   discoveredEvalSets[id],
 				Phase:     "Discovered",
 				PhaseChip: "neutral",
 				RateStr:   "—",
@@ -1652,7 +1650,7 @@ func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns s
 		}
 	}
 
-	return RunDetailView{
+	view := RunDetailView{
 		ActiveTab:         NavTabRuns,
 		Repo:              ref,
 		Name:              run.Name,
@@ -1695,10 +1693,15 @@ func (s *Server) buildRunDetailView(ctx context.Context, run *v1alpha1.Run, ns s
 		RawManifestLink:     rawManifestLink,
 		ManifestUnavailable: manifestUnavailable,
 	}
+	if !manifestLoaded {
+		s.backfillRunEvalSets(ctx, run, ns, view.Evals)
+	}
+	distribution := applyRunEvalSetFilter(&view, selectedEvalSet)
+	return view, distribution
 }
 
 func (s *Server) populateRunEvalTrends(ctx context.Context, run *v1alpha1.Run, namespace string, repoRef RepoRef, view *RunDetailView) {
-	if len(run.Status.Evals) == 0 {
+	if len(run.Status.Evals) == 0 || len(view.Evals) == 0 {
 		return
 	}
 	var runList v1alpha1.RunList
@@ -1707,24 +1710,28 @@ func (s *Server) populateRunEvalTrends(ctx context.Context, run *v1alpha1.Run, n
 		return
 	}
 	priorEvalResults := previousEvalResults(run, runList.Items, repoRef)
-	for index, eval := range run.Status.Evals {
-		if index >= len(view.Evals) {
-			break
-		}
+	ratesByID := make(map[string]float64, len(run.Status.Evals))
+	for _, eval := range run.Status.Evals {
 		if rate := evalRate(eval); rate != nil {
-			if previous, ok := priorEvalResults[eval.ID]; ok {
-				view.Evals[index].TrendText, view.Evals[index].TrendClass, view.Evals[index].TrendTitle = evalTrend(*rate, previous)
-			}
+			ratesByID[eval.ID] = *rate
+		}
+	}
+	for index := range view.Evals {
+		rate, hasRate := ratesByID[view.Evals[index].ID]
+		if previous, ok := priorEvalResults[view.Evals[index].ID]; hasRate && ok {
+			view.Evals[index].TrendText, view.Evals[index].TrendClass, view.Evals[index].TrendTitle = evalTrend(rate, previous)
 		}
 	}
 }
 
 func (s *Server) renderRunDetail(w http.ResponseWriter, r *http.Request, run *v1alpha1.Run, ns string, ref RepoRef) {
 	ctx := r.Context()
-	view := s.buildRunDetailView(ctx, run, ns, ref)
+	selectedEvalSet := parseEvalSetFilter(r)
+	view, distribution := s.buildRunDetailView(ctx, run, ns, ref, selectedEvalSet)
 	view.ArtifactFooter = FormatArtifactFooter(s.ArtifactSink())
 	view.Version = s.cfg.Version
 	view.Metric = parseMetricFilter(r)
+	view.EvalSetFilters = buildEvalSetFilterChips(runLink(ref, run.Name, view.LinkNamespace, ns), view.Metric, distribution, selectedEvalSet)
 	s.populateRunEvalTrends(ctx, run, ns, ref, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2063,12 +2070,13 @@ func (s *Server) handleComparisonDetail(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	selectedEvalSet := parseEvalSetFilter(r)
 	switch {
 	case wantJSON:
-		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{})
+		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, RepoRef{}, selectedEvalSet)
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		htmlURL := comparisonDetailURL(RepoRef{}, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns))
+		htmlURL := withQueryParam(comparisonDetailURL(RepoRef{}, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns)), "evalSet", selectedEvalSet)
 		s.renderComparisonDetailMarkdown(w, r, &comp, ns, RepoRef{}, htmlURL, "")
 	default:
 		s.renderComparisonDetail(w, r, &comp, ns, RepoRef{}, nil)
@@ -2114,19 +2122,20 @@ func (s *Server) handleRepoComparisonDetail(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	selectedEvalSet := parseEvalSetFilter(r)
 	switch {
 	case wantJSON:
-		view, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref)
+		view, _, _, _ := s.buildComparisonDetailView(ctx, &comp, ns, ref, selectedEvalSet)
 		writeDetailJSON(w, view)
 	case wantMarkdown:
-		htmlURL := comparisonDetailURL(ref, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns))
+		htmlURL := withQueryParam(comparisonDetailURL(ref, comp.Name, "", s.linkNamespace(ns), cmp.Or(comp.Namespace, ns)), "evalSet", selectedEvalSet)
 		s.renderComparisonDetailMarkdown(w, r, &comp, ns, ref, htmlURL, "")
 	default:
 		s.renderComparisonDetail(w, r, &comp, ns, ref, nil)
 	}
 }
 
-func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef) (ComparisonDetailView, *v1alpha1.Run, *v1alpha1.Run) {
+func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef, selectedEvalSet string) (ComparisonDetailView, *v1alpha1.Run, *v1alpha1.Run, evalSetDistribution) {
 	linkNamespace := s.linkNamespace(namespace)
 	// Fetch baseline and candidate Run resources to discover commits and sample counts
 	var baselineRun, candidateRun *v1alpha1.Run
@@ -2153,21 +2162,26 @@ func (s *Server) buildComparisonDetailView(ctx context.Context, comparison *v1al
 	}
 
 	view := NewComparisonDetailView(comparison, baselineRun, candidateRun, repoRef, linkNamespace)
-	s.populateComparisonManifestNewEvals(ctx, comparison, baselineRun, candidateRun, namespace, &view)
-	return view, baselineRun, candidateRun
+	manifestEvalSets := s.populateComparisonManifestNewEvals(ctx, comparison, baselineRun, candidateRun, namespace, &view)
+	distribution := applyComparisonEvalSetFilter(&view, comparison, baselineRun, candidateRun, manifestEvalSets, selectedEvalSet)
+	return view, baselineRun, candidateRun, distribution
 }
 
 func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, comp *v1alpha1.Comparison, ns string, ref RepoRef, pullContext *PullComparisonContext) {
 	ctx := r.Context()
-	view, _, _ := s.buildComparisonDetailView(ctx, comp, ns, ref)
+	selectedEvalSet := parseEvalSetFilter(r)
+	view, _, _, distribution := s.buildComparisonDetailView(ctx, comp, ns, ref, selectedEvalSet)
 	view.Version = s.cfg.Version
 	view.Metric = parseMetricFilter(r)
+	filterBaseLink := comparisonDetailURL(ref, comp.Name, "", view.LinkNamespace, cmp.Or(comp.Namespace, ns))
 	if pullContext != nil {
 		view.ActiveTab = NavTabPulls
 		view.PullContext = pullContext
 		view.MarkdownLink = pullContext.MarkdownLink
 		view.JSONLink = pullContext.JSONLink
+		filterBaseLink = pullComparisonURL(ref, pullContext.Number, "", pullContext.SelectedQuery, view.LinkNamespace)
 	}
+	view.EvalSetFilters = buildEvalSetFilterChips(filterBaseLink, view.Metric, distribution, selectedEvalSet)
 	s.populateComparisonHistories(ctx, comp, &view)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -2178,7 +2192,7 @@ func (s *Server) renderComparisonDetail(w http.ResponseWriter, r *http.Request, 
 
 func (s *Server) renderComparisonDetailMarkdown(w http.ResponseWriter, r *http.Request, comparison *v1alpha1.Comparison, namespace string, repoRef RepoRef, htmlURL, jsonURL string) {
 	ctx := r.Context()
-	view, baselineRun, candidateRun := s.buildComparisonDetailView(ctx, comparison, namespace, repoRef)
+	view, baselineRun, candidateRun, _ := s.buildComparisonDetailView(ctx, comparison, namespace, repoRef, parseEvalSetFilter(r))
 	markdown := RenderComparisonMarkdown(view, ComparisonMarkdownOptions{
 		Comparison:   comparison,
 		BaselineRun:  baselineRun,
@@ -2765,7 +2779,7 @@ func selectPullComparison(matched []v1alpha1.Comparison, requestedName string) *
 
 // buildPullComparisonContext builds the compact PR switcher banner capped at maxPullSwitcherItems
 // while keeping the active comparison visible and showing models only when comparisons differ.
-func (s *Server) buildPullComparisonContext(ctx context.Context, namespace string, repoRef RepoRef, repoDisplay string, number int, matched []v1alpha1.Comparison, selected *v1alpha1.Comparison, requestedComparison string) *PullComparisonContext {
+func (s *Server) buildPullComparisonContext(ctx context.Context, namespace string, repoRef RepoRef, repoDisplay string, number int, matched []v1alpha1.Comparison, selected *v1alpha1.Comparison, requestedComparison, selectedEvalSet string) *PullComparisonContext {
 	linkNamespace := s.linkNamespace(namespace)
 	var options []PullComparisonOption
 	if len(matched) > 1 {
@@ -2793,7 +2807,7 @@ func (s *Server) buildPullComparisonContext(ctx context.Context, namespace strin
 				Name:    comparison.Name,
 				Model:   model,
 				Verdict: comparison.Status.Verdict,
-				Link:    pullComparisonURL(repoRef, number, "", optionQuery, linkNamespace),
+				Link:    withQueryParam(pullComparisonURL(repoRef, number, "", optionQuery, linkNamespace), "evalSet", selectedEvalSet),
 				Active:  comparison.Name == selected.Name,
 			})
 		}
@@ -2809,9 +2823,9 @@ func (s *Server) buildPullComparisonContext(ctx context.Context, namespace strin
 		GitHubURL:     BuildGitHubPRURL(repoDisplay, number),
 		BackLink:      repoLink(repoRef, "/pulls", linkNamespace),
 		HistoryLink:   repoLink(repoRef, fmt.Sprintf("/pulls/%d?view=history", number), linkNamespace),
-		CanonicalLink: comparisonDetailURL(repoRef, selected.Name, "", linkNamespace, selected.Namespace),
-		MarkdownLink:  pullComparisonURL(repoRef, number, ".md", requestedComparison, linkNamespace),
-		JSONLink:      pullComparisonURL(repoRef, number, ".json", requestedComparison, linkNamespace),
+		CanonicalLink: withQueryParam(comparisonDetailURL(repoRef, selected.Name, "", linkNamespace, selected.Namespace), "evalSet", selectedEvalSet),
+		MarkdownLink:  withQueryParam(pullComparisonURL(repoRef, number, ".md", requestedComparison, linkNamespace), "evalSet", selectedEvalSet),
+		JSONLink:      withQueryParam(pullComparisonURL(repoRef, number, ".json", requestedComparison, linkNamespace), "evalSet", selectedEvalSet),
 		SelectedQuery: requestedComparison,
 		TotalCount:    len(matched),
 		Comparisons:   options,
@@ -2839,16 +2853,17 @@ func (s *Server) handleRepoPullDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	linkNamespace := s.linkNamespace(route.namespace)
+	selectedEvalSet := parseEvalSetFilter(r)
 	switch route.suffix {
 	case ".json":
-		view, _, _ := s.buildComparisonDetailView(ctx, selected, route.namespace, route.repoRef)
+		view, _, _, _ := s.buildComparisonDetailView(ctx, selected, route.namespace, route.repoRef, selectedEvalSet)
 		writeDetailJSON(w, view)
 	case ".md":
-		htmlURL := pullComparisonURL(route.repoRef, route.number, "", requestedComparison, linkNamespace)
-		jsonURL := pullComparisonURL(route.repoRef, route.number, ".json", requestedComparison, linkNamespace)
+		htmlURL := withQueryParam(pullComparisonURL(route.repoRef, route.number, "", requestedComparison, linkNamespace), "evalSet", selectedEvalSet)
+		jsonURL := withQueryParam(pullComparisonURL(route.repoRef, route.number, ".json", requestedComparison, linkNamespace), "evalSet", selectedEvalSet)
 		s.renderComparisonDetailMarkdown(w, r, selected, route.namespace, route.repoRef, htmlURL, jsonURL)
 	default:
-		pullContext := s.buildPullComparisonContext(ctx, route.namespace, route.repoRef, repoDisplay, route.number, matched, selected, requestedComparison)
+		pullContext := s.buildPullComparisonContext(ctx, route.namespace, route.repoRef, repoDisplay, route.number, matched, selected, requestedComparison, selectedEvalSet)
 		s.renderComparisonDetail(w, r, selected, route.namespace, route.repoRef, pullContext)
 	}
 }
@@ -4242,6 +4257,13 @@ func (s *Server) populateComparisonHistories(ctx context.Context, comp *v1alpha1
 		for _, t := range art.Evals {
 			taskIDs = append(taskIDs, t.ID)
 		}
+	}
+	if view.SelectedEvalSet != "" {
+		allowedIDs := make(map[string]bool, len(view.Evals))
+		for _, row := range view.Evals {
+			allowedIDs[row.ID] = true
+		}
+		taskIDs = slices.DeleteFunc(taskIDs, func(id string) bool { return !allowedIDs[id] })
 	}
 
 	var histories []ComparisonEvalHistory

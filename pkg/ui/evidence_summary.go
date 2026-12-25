@@ -139,7 +139,11 @@ func buildComparisonEvidenceSummary(view *ComparisonDetailView) *ComparisonEvide
 	isRunning := sweep.RunningCount > 0 || newRunning > 0 ||
 		view.Phase == v1alpha1.ComparisonPhaseRunning || view.Verdict == v1alpha1.ComparisonVerdictRunning
 	populateRegressionSweep(&sweep, isRunning)
-	headline, headlineChip := evidenceHeadline(view.Verdict, sweep, view.CandidateSummary, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
+	effectiveVerdict := view.Verdict
+	if view.SelectedEvalSet != "" && effectiveVerdict == v1alpha1.ComparisonVerdictImproved && sweep.ImprovedCount == 0 {
+		effectiveVerdict = ""
+	}
+	headline, headlineChip := evidenceHeadline(effectiveVerdict, sweep, view.CandidateSummary, newCount, newPassed, newFailed, len(view.UnrunNewEvals), isRunning)
 
 	return &ComparisonEvidenceSummary{
 		Headline:           headline,
