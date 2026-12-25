@@ -28,8 +28,53 @@ import (
 )
 
 const (
-	kindNodeLabelKey = "eval-runner.gke-labs.dev/kind"
+	kindNodeLabelKey                = "eval-runner.gke-labs.dev/kind"
+	garbageCollectInitContainerName = "garbage-collect"
+	registryDataMountPath           = "/var/lib/registry"
+	registryConfigPath              = "/etc/docker/registry/config.yml"
+	registryRepositoriesPath        = registryDataMountPath + "/docker/registry/v2/repositories"
+	registryBlobsPath               = registryDataMountPath + "/docker/registry/v2/blobs"
 )
+
+func registryVolumeMounts() []corev1.VolumeMount {
+	return []corev1.VolumeMount{
+		{
+			Name:      "registry-data",
+			MountPath: registryDataMountPath,
+		},
+		{
+			Name:      "tmp",
+			MountPath: "/tmp",
+		},
+	}
+}
+
+func restrictedContainerSecurityContext() *corev1.SecurityContext {
+	return &corev1.SecurityContext{
+		AllowPrivilegeEscalation: ptr.To(false),
+		ReadOnlyRootFilesystem:   ptr.To(true),
+		RunAsNonRoot:             ptr.To(true),
+		Capabilities: &corev1.Capabilities{
+			Drop: []corev1.Capability{"ALL"},
+		},
+		SeccompProfile: &corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeRuntimeDefault,
+		},
+	}
+}
+
+func registryContainerResources() corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("100m"),
+			corev1.ResourceMemory: resource.MustParse("256Mi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+}
 
 func resourceLabels(repoKey string, serviceName string) map[string]string {
 	labels := map[string]string{
@@ -132,6 +177,34 @@ func RenderDeployment(repoKey string, namespace string) *appsv1.Deployment {
 							Type: corev1.SeccompProfileTypeRuntimeDefault,
 						},
 					},
+					// Safe under strategy.type=Recreate: the previous registry pod has
+					// terminated before this pod starts, so no pushes are in flight.
+					InitContainers: []corev1.Container{
+						{
+							Name:            garbageCollectInitContainerName,
+							Image:           DefaultRegistryImage,
+							ImagePullPolicy: corev1.PullIfNotPresent,
+							Command: []string{
+								"/bin/sh",
+								"-ec",
+								fmt.Sprintf(
+									"if [ -d %s ] && [ -d %s ]; then exec registry garbage-collect --delete-untagged %s; fi",
+									registryRepositoriesPath,
+									registryBlobsPath,
+									registryConfigPath,
+								),
+							},
+							Env: []corev1.EnvVar{
+								{
+									Name:  "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY",
+									Value: registryDataMountPath,
+								},
+							},
+							VolumeMounts:    registryVolumeMounts(),
+							SecurityContext: restrictedContainerSecurityContext(),
+							Resources:       registryContainerResources(),
+						},
+					},
 					Containers: []corev1.Container{
 						{
 							Name:            "registry",
@@ -155,23 +228,14 @@ func RenderDeployment(repoKey string, namespace string) *appsv1.Deployment {
 								},
 								{
 									Name:  "REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY",
-									Value: "/var/lib/registry",
+									Value: registryDataMountPath,
 								},
 								{
 									Name:  "REGISTRY_STORAGE_DELETE_ENABLED",
 									Value: "true",
 								},
 							},
-							VolumeMounts: []corev1.VolumeMount{
-								{
-									Name:      "registry-data",
-									MountPath: "/var/lib/registry",
-								},
-								{
-									Name:      "tmp",
-									MountPath: "/tmp",
-								},
-							},
+							VolumeMounts: registryVolumeMounts(),
 							LivenessProbe: &corev1.Probe{
 								ProbeHandler: corev1.ProbeHandler{
 									HTTPGet: &corev1.HTTPGetAction{
@@ -192,27 +256,8 @@ func RenderDeployment(repoKey string, namespace string) *appsv1.Deployment {
 								InitialDelaySeconds: 2,
 								PeriodSeconds:       10,
 							},
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: ptr.To(false),
-								ReadOnlyRootFilesystem:   ptr.To(true),
-								RunAsNonRoot:             ptr.To(true),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-								SeccompProfile: &corev1.SeccompProfile{
-									Type: corev1.SeccompProfileTypeRuntimeDefault,
-								},
-							},
-							Resources: corev1.ResourceRequirements{
-								Requests: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("100m"),
-									corev1.ResourceMemory: resource.MustParse("256Mi"),
-								},
-								Limits: corev1.ResourceList{
-									corev1.ResourceCPU:    resource.MustParse("1"),
-									corev1.ResourceMemory: resource.MustParse("1Gi"),
-								},
-							},
+							SecurityContext: restrictedContainerSecurityContext(),
+							Resources:       registryContainerResources(),
 						},
 					},
 					Volumes: []corev1.Volume{
